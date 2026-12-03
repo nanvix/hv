@@ -14,16 +14,16 @@ use crate::command::{self, POLLS, Timeout};
 use crate::descriptor::{self, Descriptor};
 use crate::fault::{self, Fault, Records};
 use crate::qi::{self, Queue};
-use crate::regs::{Bus, IRE, PRS, QIE, Regs, Status};
+use crate::regs::{Bus, IRE, PRS, QIE, Regs, SLOTS, Status};
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use crate::caps::spec::{spec_caps, supported};
 #[cfg(verus_only)]
-use crate::regs::spec::*;
+use crate::regs::Hw;
 #[cfg(verus_only)]
-use crate::regs::{Hw, SLOTS};
+use crate::regs::spec::*;
 
 #[cfg(test)]
 mod tests;
@@ -176,7 +176,10 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
     }
 
     /// Submits the invalidations `descs`, then a wait, and waits until the unit has completed
-    /// them all.
+    /// them all. Callers that Verus doesn't check get the same guarantees: `Timeout` also reports,
+    /// before any slot is written, more than `SLOTS - 2` descriptors, one that isn't an
+    /// invalidation, and a queue that an earlier `Timeout` may have left with descriptors pending
+    /// (`qi::invalidate`).
     pub fn invalidate(&mut self, descs: &[Descriptor]) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
@@ -193,7 +196,11 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                     == old(self).hw().submitted + descs@
             },
     {
+        if descs.len() as u64 >= SLOTS - 1 || !invalidations(descs) {
+            return Err(Timeout);
+        }
         // SAFETY: `start` turned the queue on with these registers, which the unit keeps with it.
+
         unsafe { qi::invalidate(&mut self.regs, &mut self.queue, descs) }
     }
 
@@ -275,6 +282,34 @@ fn wait_ire_off<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
         polls += 1;
     }
     false
+}
+
+/// Whether every descriptor of `descs` invalidates the context-cache or the IOTLB.
+fn invalidations(descs: &[Descriptor]) -> (b: bool)
+    ensures
+        b == forall|i: int| 0 <= i < descs.len() ==> qi::spec::invalidation(#[trigger] descs[i]),
+{
+    let mut i: usize = 0;
+    while i < descs.len()
+        invariant
+            i <= descs.len(),
+            forall|j: int| 0 <= j < i ==> qi::spec::invalidation(#[trigger] descs[j]),
+        decreases descs.len() - i,
+    {
+        if !is_invalidation(descs[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether descriptor `d` invalidates the context-cache or the IOTLB, as the model decodes it.
+fn is_invalidation(d: Descriptor) -> (b: bool)
+    ensures
+        b == qi::spec::invalidation(d),
+{
+    d.hi == 0 && (d.lo == 0x11 || d.lo & !0xc0u64 == 0x12 || d.lo & !0xffff_00c0u64 == 0x22)
 }
 
 /// Waits until the unit has fetched every descriptor in firmware's queue.
