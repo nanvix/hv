@@ -39,12 +39,13 @@ sequenceDiagram
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
     Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
+    Note over B: frame table and the root's EPT<br/>the root kernel's boot setup, on the entry identity map
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good, unless SMT is enabled<br/>x2APIC mode and VMXON on the others
-    Note over B: x2APIC mode, VMXON, build the root partition
+    Note over B: x2APIC mode, VMXON, finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
     B->>R: enter root vCPU 0 at the Linux 64-bit entry point
@@ -362,24 +363,23 @@ flowchart LR
 
 ### Booting the root kernel
 
-`hv/src/linux.rs` runs the setup at boot, on the entry identity map: after hv has built its frame table and the
-root's EPT, before VT-d and hv's own page tables come up, and only if hv runs a root.
+hv sets the root kernel up at boot, and only if it runs a root: after it has built its frame table and the root's
+EPT, and before VT-d and its own page tables come up, because until then the entry identity map reaches the ACPI
+tables and the payloads that hvloader loaded.
 
-1. It parses the bzImage that hvloader loaded, and narrows the memory map to the RAM that the root owns in the
-   frame table (`memmap::from_regions`, then `memmap::restrict`), so hv's memory and the RMRRs become reserved.
+1. It parses the root's bzImage, and narrows the memory map to the RAM that the root owns in the frame table, so
+   hv's memory and the RMRRs become reserved.
 2. It sizes the boot and firmware blocks for the longest e820 map that the reserved ranges can make. Each of them
    splits one entry into three at most: the RMRRs (at most one per 24 bytes of the DMAR), the ACPI view, and the EFI
    tables. The EFI memory map caps the map at 6,548 entries.
-3. `layout::plan` places the kernel, the initrd, and both blocks in the root's free RAM. hv copies the kernel's
-   protected-mode code there, and the initrd if the kernel can't reach hvloader's copy.
-4. It builds the root's ACPI view in the firmware block (`root_view::build`). Then it overlays the RMRRs and the
-   view's pages (`root_view::reserved`) and hv's EFI tables on the map (`overlay::overlay_all`), and writes the EFI
-   tables and the boot block (`efi::write`, `block::write`).
-5. `root::run` starts the bootstrap processor's root vCPU in the entry state that `block::write` returned
-   (`linux::start`).
+3. It places the kernel, the initrd, and both blocks in the root's free RAM (the Placement row above), copies the
+   kernel's protected-mode code there, and copies the initrd if the kernel can't reach hvloader's copy.
+4. It builds the root's ACPI view in the firmware block, reserves the RMRRs, the view's pages, and hv's EFI tables
+   in the root's map, then writes the EFI tables and the boot block.
+5. Once the root partition is ready, the bootstrap processor's root vCPU starts in the entry state above.
 
-If a step fails, as it does with the smoke scenarios' placeholder kernels, hv logs why and runs no root. The
-`root-azurelinux` scenario boots the Azure Linux root disk this way.
+The view lists every CPU that hv gives the root, because the APs start later: an AP that fails to come up gets no
+root vCPU, and Linux gives up on it after its start-up timeout. If a step fails, hv logs why and runs no root.
 
 ## Design rationale
 
