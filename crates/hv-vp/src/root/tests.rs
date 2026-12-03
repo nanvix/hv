@@ -140,6 +140,7 @@ fn root() -> Block {
     for (r, v) in [
         (Reg::Rip, RIP),
         (Reg::Rflags, 0x246),
+        (Reg::Cr0, 0x8005_0033),
         (Reg::Cr4, 0x0034_06f0),
         (Reg::Efer, 0xd01),
         (Reg::Attributes(Segment::Cs), 0xa09b),
@@ -364,6 +365,30 @@ fn xsetbv_and_cr4() {
         op: CrOp::Read { gpr: 0 },
     };
     assert_eq!(run(&mut block, read, 3, &mut cpu), Next::Reset);
+}
+
+#[test]
+fn gp_in_real_mode_has_no_error_code() {
+    let gp = Next::Enter {
+        raise: Some(Injection::Exception {
+            vector: 13,
+            error_code: None,
+        }),
+    };
+    let mut cpu = Cpu::default();
+    // A root AP's vCPU after its SIPI: CR0.PE clear, so VM entry refuses an error code.
+    let mut block = root();
+    block.set_reg(Reg::Cr0, 0x6000_0010);
+    block.set_reg(Reg::Efer, 0);
+    block.set_reg(Reg::Attributes(Segment::Cs), 0x9b);
+    assert_eq!(run(&mut block, msr_exit(0x480, false), 2, &mut cpu), gp);
+    assert_eq!(
+        run(&mut block, io_exit(0x3f8, 1, true, true), 1, &mut cpu),
+        gp
+    );
+    block.set_reg(Reg::Gpr(0), 0x1f);
+    assert_eq!(run(&mut block, Exit::Xsetbv, 3, &mut cpu), gp);
+    assert_eq!(block.reg(Reg::Rip), RIP);
 }
 
 #[test]
