@@ -220,7 +220,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   acts alike on states that it can't tell apart. hv's own choices as functions of the child's view and the step's
   inputs, spec-model: a new partition's identifier and a refused map's reason (#979), the Stats counts, the mapped
   pages being the child's address space and the pool frames those that hold its tables (#1019, #1020, #1021), and
-  where a rep call stops, a function of the clock's answers alone (#1024). The values that each VP register takes
+  where a rep call stops to continue later, which the clock's answers decide, besides the reps' own results, which
+  the call's inputs and the child's view decide (#1024). The values that each VP register takes
   (#801, world-switch), and the CPU-support model behind the CPUID policy (#812, #823, hv-abi-v0 and
   hypercall-core).
 - **In review.**
