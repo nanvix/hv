@@ -3,11 +3,11 @@
 
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Cpu, Domain, IotlbEntry, Partition, Policy, State};
+use hv_spec::state::{Domain, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
-use crate::ports::spec::{invalidated, pool_of};
+use crate::ports::spec::pool_of;
 
 verus! {
 
@@ -49,6 +49,15 @@ pub open spec fn abi_properties() -> bool {
             < 0x1_0000_0000_0000_0000)
 }
 
+/// The reps of the current VMCALL execution, which leave the invalidation in `pending` for its
+/// end, leave one of partition `p`.
+pub open spec fn pends(pending: Option<u16>, p: PartitionId) -> bool {
+    match pending {
+        Some(q) => q as nat == p,
+        None => false,
+    }
+}
+
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
 /// partitions (hv-spec's `PoolTake` and `PoolRelease` steps).
 pub open spec fn pool_moves(pre: State, post: State) -> bool {
@@ -86,8 +95,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
-    /// formed, the pool frames that hold metadata are exactly the children's tables, and the
-    /// root's EPT and identity domain hid every pool frame, so that a withdrawal needs no memory.
+    /// formed, the pool frames that hold metadata are exactly the children's tables, the root's
+    /// EPT and identity domain hid every pool frame, so that a withdrawal needs no memory, and the
+    /// IOTLBs cache no hidden frame unless a drain is pending. The root and the children are the
+    /// partitions with generations, and only the pending invalidation is pending in the protocol.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -99,7 +110,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         &&& forall|f: Frame|
             #![trigger self.frames@[f]]
             self.frames@.contains_key(f) && self.frames@[f] is HvPool ==> self.hides(f)
-        &&& !self.root.drain ==> self.root.undrained@.is_empty()
+        &&& !self.root.drain ==> self.root.iommu.stale().is_empty()
+        &&& forall|p: PartitionId| #[trigger]
+            self.cpus.generation(p) is Some <==> (p == ROOT || self.live(p))
+        &&& forall|p: PartitionId| #[trigger] self.cpus.pending(p) == pends(self.pending, p)
     }
 
     /// The root's EPT and identity domain hid frame `f`.
@@ -117,55 +131,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             props: props(c.tsc_offset),
             policy: Policy { msrs: default_msrs() },
             aspace: c.space.view(),
-            large: Set::empty(),
+            large: c.space.large(),
             vps: Map::empty(),
-            ept_gen: c.generation as nat,
+            ept_gen: self.cpus.generation(p)->0,
         }
     }
 
     /// The table refines `s` between calls: it's well formed, its parts are `s`'s, and no
-    /// invalidation or drain is pending.
+    /// invalidation or drain is pending, so the IOTLBs cache no hidden frame. What the CPUs and
+    /// the IOTLBs cache is the shootdown protocol's and the identity domain's: hv-spec asks of
+    /// them only its invariant when each call returns (`caches_settle`).
     pub open spec fn refines(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
-        &&& s.cpus == self.cpus_now()
-        &&& s.iotlb == self.iotlb_now()
         &&& self.quiet()
     }
 
-    /// The table refines `s` between two reps of a VMCALL execution: `s`'s CPUs and IOTLBs are as
-    /// they will be once the invalidation and the drain that the reps left pending are done,
-    /// which `end_reps` does before the call returns.
+    /// The table refines `s` between two reps of a VMCALL execution. The invalidation and the
+    /// drain that the reps leave pending are done by `end_reps`, before the call returns.
     pub open spec fn refines_reps(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
-        &&& s.cpus == self.cpus_view()
-        &&& s.iotlb == self.iotlb_view()
-    }
-
-    /// The CPUs as they are.
-    pub open(super) spec fn cpus_now(&self) -> Map<CpuId, Cpu> {
-        self.cpus.cpus()
-    }
-
-    /// What the IOTLBs cache.
-    pub open(super) spec fn iotlb_now(&self) -> Set<IotlbEntry> {
-        self.root.iommu.iotlb()
-    }
-
-    /// What the IOTLBs cache once the pending drain is done.
-    pub open(super) spec fn iotlb_view(&self) -> Set<IotlbEntry> {
-        self.root.iommu.iotlb().filter(
-            |e: IotlbEntry| !self.root.undrained@.contains(e.mapping.frame),
-        )
-    }
-
-    /// The CPUs once the pending invalidation is done.
-    pub open(super) spec fn cpus_view(&self) -> Map<CpuId, Cpu> {
-        match self.pending {
-            Some((p, generation)) => invalidated(self.cpus.cpus(), p as nat, generation as nat),
-            None => self.cpus.cpus(),
-        }
     }
 
     /// No invalidation or drain is pending.
@@ -173,16 +159,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         self.pending is None && !self.root.drain
     }
 
-    /// The table's frames, children, and last generation are `s`'s, as are the root's address
-    /// space, identity domain, and generation; the root has the default properties, and `s` has
-    /// v0's shape. The root's VPs are other components'.
+    /// The table's frames, children, and generations are `s`'s, as are the root's address space
+    /// and identity domain; the root has the default properties, and `s` has v0's shape. The
+    /// root's VPs are other components'.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
-        &&& s.last_gen == self.generation as nat
+        &&& s.last_gen == self.cpus.last()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
         &&& s.partitions[ROOT].aspace == self.root.ept.view()
-        &&& s.partitions[ROOT].ept_gen == self.root.generation as nat
+        &&& s.partitions[ROOT].ept_gen == self.cpus.generation(ROOT)->0
         &&& s.domains[ROOT_DOMAIN] == (Domain { owner: ROOT, map: self.root.iommu.view() })
         &&& forall|p: PartitionId|
             p != ROOT ==> (#[trigger] s.partitions.contains_key(p) <==> self.live(p))
