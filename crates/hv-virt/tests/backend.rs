@@ -367,6 +367,13 @@ fn hv_handles_cpuid_and_cr8_and_forwards_port_io() {
         stop(io, 1)
     );
     assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1006));
+    assert_eq!(
+        vp.injected,
+        [Injection::Exception {
+            vector: 17,
+            error_code: Some(0)
+        }]
+    );
 }
 
 #[test]
