@@ -125,6 +125,39 @@ impl Region {
     }
 }
 
+/// Makes `text`, read from a region's log, printable: every byte other than printable ASCII and the
+/// line break becomes `?`. A region is untrusted, so the lines that hv splits such text into then
+/// carry nothing that a console would interpret.
+pub fn make_printable(text: &mut [u8])
+    ensures
+        final(text)@.len() == old(text)@.len(),
+        forall|i: int|
+            0 <= i < final(text)@.len() ==> final(text)@[i] == spec::printable(
+                #[trigger] old(text)@[i],
+            ),
+{
+    let mut i: usize = 0;
+    while i < text.len()
+        invariant
+            text@.len() == old(text)@.len(),
+            i <= text@.len(),
+            forall|j: int| 0 <= j < i ==> text@[j] == spec::printable(#[trigger] old(text)@[j]),
+            forall|j: int| i <= j < text@.len() ==> text@[j] == old(text)@[j],
+        decreases text@.len() - i,
+    {
+        let byte = text[i];
+        let shown = if byte < 0x20 {
+            byte == 0x0a
+        } else {
+            byte <= 0x7e
+        };
+        if !shown {
+            text[i] = 0x3f;
+        }
+        i += 1;
+    }
+}
+
 } // verus!
 // Both structures are `repr(C)`, so the ring's bytes start right after the header, and its count
 // follows its bytes.
