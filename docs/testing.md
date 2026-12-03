@@ -78,8 +78,10 @@ run.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
-  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally, and CI
-  fails until it's committed.
+  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally. CI checks
+  `fuzz/` with `--locked`: until the update is committed, `lint` and `test` there leave `fuzz/` out, run the rest,
+  and fail with the fix, `cargo update --workspace --manifest-path fuzz/Cargo.toml`. Since the container reads the
+  checkout without writing to it, `cargo xtask fuzz` runs that update first, or in CI asks for it.
 - hv-partition's port doubles (`crates/hv-partition/doubles/`) are the targets' too: its host tests and `fuzz/` compile
   the same files, so a port change that updates them keeps both building. The doubles name hv-partition as
   `hv_partition`, use only its public items, and import every other name themselves, never through `super`, so what
