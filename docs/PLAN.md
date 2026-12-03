@@ -62,7 +62,8 @@ Open the repository root as the new session's workspace; this file is already th
   `cargo xtask qemu`.
 
 ### 0.5 Definition of done (every todo)
-- Builds for all affected targets; `clippy`, `rustfmt`, and `verusfmt --check` are clean.
+- Builds for all affected targets; `clippy`, `rustfmt`, `verusfmt --check`, and actionlint (on the workflows and
+  actions) are clean.
 - Verus verification passes for every touched verified crate, within its rlimit budget.
 - Tests and QEMU scenarios are added or updated, and they pass.
 - Docs are updated: `docs/*`, `docs/TRUSTED.md`, and this plan.
@@ -163,6 +164,7 @@ What the requirements mean here:
 | PR size cap (2026-12-01) | Enforced from now on | Exceptions case by case | 9 earlier PRs over the cap were accepted as they were |
 | Branch protection (2026-12-01) | Required checks, no required reviews, no force pushes or deletion; branches needn't be up to date | Required reviews; up-to-date branches before merging | The owner merges his own PRs, and stacked PRs merge in sequence |
 | Actions hardening (2026-12-01) | Read-only default token; Actions can't approve PRs; SHA-pinned actions | Write tokens by default; tag-pinned actions | |
+| actionlint (2026-12-03) | `cargo xtask lint`, and so CI's `checks`, runs actionlint over the workflows and the repository's own actions, pinned in `tools/versions.toml` (§0.5) | | It would have caught #945's invalid `fuzz.yml` before it merged (maint-tooling-2's question) |
 | Copyright (2026-12-01) | "The Maintainers of Nanvix" in `LICENSE`, and the Nanvix two-line header on every source file with comment syntax | A personal copyright holder; no per-file headers | A sweep PR adds the headers to existing files and turns on a lint check. New `.rs` files in `nanvix/openvmm` get the same header |
 | Isolation theorems (2026-12-01) | T1 without child-to-child sharing; the new T10; T3 with the root-accessible firmware regions; T4 on the *use* of stale translations, plus a tag-reuse rule | T1's "unless both explicitly share it" (the approved plan) | Child-to-child sharing has no planned future support |
 | Root-device DMA (2026-12-01) | Allowed into child RAM in v0 | Child RAM outside the root's VT-d domain | Children trust the root; zero-copy I/O stays possible |
@@ -1370,7 +1372,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - `rpms`, `images`, and `openvmm`, which run the pinned Docker build container and the Image Customizer
     container (named volumes; artifacts copied to `target\images`);
   - `image` (the USB/ESP image);
-  - `lint` (clippy, `verusfmt --check`);
+  - `lint` (clippy, `verusfmt --check`, and actionlint on the workflows and actions, 2026-12-03);
   - `trust-report` (an inventory of `external_body`, `assume_specification`, `assume`, and `admit`).
 - **Done when:**
   - `build`, `test`, `lint`, `verify` (on the spike crate), and `qemu boot-smoke` (with a stub EFI app that
@@ -1436,7 +1438,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Work:**
   - ~~Create the GitHub repo.~~ Done: public `nanvix/hv`.
   - Actions on hosted Linux runners:
-    - build all targets; clippy, fmt, and `verusfmt` checks;
+    - build all targets; clippy, fmt, `verusfmt`, and actionlint checks;
     - `cargo xtask verify`: one `cargo verus focus` per verified crate, under its budget, with Verus cached;
     - host tests and the trust-report diff gate;
     - RPMs and images built in the pinned Azure Linux 4 Docker image, when `docker/`, `packaging/`, or `images/`
