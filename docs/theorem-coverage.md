@@ -228,12 +228,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   whole, and enters through one verified path, which writes every field the checks read, with the shadow's values,
   and rechecks the shadow first, so the VMCS that each entry finds passes the checks (#894). From that guarantee,
   hv-vmx states the model's T8 predicate for hv, for the root's, the children's, and the APs' VMCSs alike (#899).
-  hv-virt's control-block and processor contracts (#194); a child's control block, verified on two trusted
-  primitives (#810). hv-hwspec models the state after INIT and SIPI, and hv-spec defines the INIT and SIPI states
-  (#325).
+  hv-virt's control-block and processor contracts (#194). hv-hwspec models the state after INIT and SIPI, and
+  hv-spec defines the INIT and SIPI states (#325).
 - **In review.** hv-vmx's backend for hv-virt, in the stack from #332 to #423, with #508, #614, #623, and #802,
   vmx-enable. The root's VMCSs and run loop, which checks every entry and resets the platform if a check fails
-  (#572, #610), root-vmx. The children's control blocks and their entry checks (#620, #748, #769), world-switch.
+  (#572, #610), root-vmx. The children's control blocks, built over hv-vmx's verified block constructor, and their
+  entry checks (#620, #748, #769, #810), world-switch.
   The APs' INIT and SIPI states (#293, #304, #310, #328, #575, #759), with the NMI glue that their signal window
   assumes (#615, smp-bringup), and the root's CR0 mode switches (#684, #685), root-vmx.
 - **Open.**
