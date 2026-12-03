@@ -220,9 +220,14 @@ level as it gets there, and it caches paging-structure entries that later walks 
 The cache model takes two facts about physical memory as hypotheses, which [composition](../composition.md) argues
 under "TLB fills": an EPT's tables in memory hold its current memory, and a dropped table reads as not present.
 
-In review: a CPU's pair stands for a flush that came once its generation had begun (O2), so what the CPU uses lies
-within what its pairs stand for. T4's assembly in the partition table puts these facts together with the coverage
-of every partition's EPT and the protocol's invariant.
+The partition table assembles T4 between calls (`lemma_t4` in hv-partition): from any state of the shootdown
+protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the ones
+that the table's lock holds, with hv-spec's CPUs the protocol's and each CPU reading a partition's EPT only from
+the memories from the one at which a generation that it flushed began, hv-spec's invariant for the CPUs' caches
+holds, and what each CPU really caches is within what hv-spec's CPU caches.
+In review (#971, #986): the cache model discharges that last hypothesis. A CPU's pair is at its last flush of the
+partition (O2), and each step of the CPU, of the protocol, and of hv's calls keeps what the CPU really caches within
+`tlb_ok` from the memory at which its pair's generation began.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
