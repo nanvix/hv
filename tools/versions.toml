@@ -80,13 +80,20 @@ kernel-srpm = "kernel-6.18.64-1.1.azl4"
 # (docs/openvmm-integration.md). Bump `commit` together with the submodule.
 repository = "https://github.com/nanvix/openvmm.git"
 branch = "hv/main"
-commit = "0f1f0f08d3010e83a1e102f59b67dc032dde3088"
+commit = "1ac547f93e96dffc2285972662d2ad2cb1da2f4b"
 # The microsoft/openvmm main commit that hv/main is based on, or last merged from.
 upstream-base = "0f1f0f08d3010e83a1e102f59b67dc032dde3088"
 upstream-date = "2026-12-01"
 # OpenVMM's own Rust toolchain at the upstream base, from
 # flowey/flowey_lib_hvlite/src/cfg_rustup_version.rs.
 rust-toolchain = "1.97.1"
+# mu_msvm, the UEFI firmware that openvmm-hv installs for UEFI children such as the Azure Linux one:
+# the microsoft/mu_msvm release that OpenVMM's flowey fetches (MU_MSVM in
+# flowey/flowey_lib_hvlite/src/_jobs/cfg_versions.rs), its default x64 flavor's asset
+# (download_uefi_mu_msvm.rs), and that asset's SHA-256.
+mu-msvm = "26.0.56"
+mu-msvm-asset = "firmware-RELEASE-X64-CLANGPDB.tar.gz"
+mu-msvm-sha256 = "11de0809a9ce7b18d35b302dce4198bccf26f2e681ffd63c54cafe9ec843bb64"
 
 [fuzz]
 # cargo-fuzz runs the fuzz targets under crates/*/fuzz in an Azure Linux 4 container

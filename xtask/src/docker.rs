@@ -77,6 +77,38 @@ pub fn build_image(workspace: &Workspace) -> Result<String> {
     Ok(tag)
 }
 
+/// Checks that the `third_party/openvmm` submodule is checked out at the commit that
+/// tools/versions.toml pins: `rpms` keys openvmm-hv's rebuilds on that pin, and builds whatever the
+/// submodule holds.
+pub fn check_openvmm(workspace: &Workspace) -> Result<()> {
+    let pinned = tools::pin(workspace, "openvmm.commit")?;
+    let status = process::stdout(Command::new("git").arg("-C").arg(&workspace.root).args([
+        "submodule",
+        "status",
+        "--",
+        "third_party/openvmm",
+    ]))?;
+    let status = String::from_utf8_lossy(&status);
+    let head = submodule_head(&status).with_context(|| {
+        "third_party/openvmm isn't checked out: run git submodule update --init third_party/openvmm"
+    })?;
+    ensure!(
+        head == pinned,
+        "third_party/openvmm is at {head}, but tools/versions.toml pins {pinned}: run git submodule \
+         update third_party/openvmm, or bump the pin together with the submodule"
+    );
+    Ok(())
+}
+
+/// The commit that a submodule has checked out, from `git submodule status`'s line for it: a
+/// status character (`-` when it isn't checked out), the commit, and the path.
+fn submodule_head(status: &str) -> Option<&str> {
+    let line = status.lines().next()?;
+    let (state, rest) = line.split_at_checked(1)?;
+    let head = rest.split_ascii_whitespace().next()?;
+    (state != "-" && head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(head)
+}
 /// The image's tag: a digest of the Dockerfile and the build arguments, so that a pin change makes
 /// a new image.
 fn tag(dockerfile: &[u8], args: &[String]) -> String {
