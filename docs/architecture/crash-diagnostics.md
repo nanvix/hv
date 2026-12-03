@@ -34,6 +34,18 @@ warm reboot.
   allocation could clear the previous log. It never clears the region itself. If the address isn't free,
   because the firmware's own allocations moved, hvloader takes a new region and records it, and the previous
   boot's log is lost.
+- **Low memory.** A new region goes as low as it fits above 64 MiB. While it boots, before hvloader runs
+  again, firmware allocates from the top of memory down, and it may also write to low memory that its memory
+  map later lists as free: OVMF decompresses its firmware volumes below 32 MiB. Under OVMF, regions near the
+  top of memory and at 23.5 MiB were overwritten by the next boot's firmware, while ones at 32 and 64 MiB kept
+  the previous boot's log across warm resets.
+- **The variable.** `HvPersistentLog`, under hv's vendor GUID `5e36b7e0-4cab-400b-9fdd-97002e8dd456`, holds the
+  region's physical address as 8 little-endian bytes, with the attributes `NON_VOLATILE` and
+  `BOOTSERVICE_ACCESS` only. hvloader uses the address only if the variable has exactly those attributes and
+  size, and the address names a page other than page 0 from which the region ends below the CPU's
+  physical-address limit; otherwise it ignores the variable, takes a new region, and saves its address. Without
+  variable storage, or without room in it, the boot goes on, and only the next boot's view of this boot's log is
+  lost.
 - **hv's memory.** BootInfo hands the region to hv as one of hv's ranges, so validation and the frame table make
   it hv's ([memory](memory.md)): the root's memory map, its EPT, and its VT-d domain leave it out, and it never
   joins the deposit pool, so nothing ever zeroes it.
