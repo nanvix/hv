@@ -1,27 +1,29 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Compares hv-guest's translation and instruction fetch with the differential tests' reference
-//! model, on guests built from the fuzzer's input. The guest's memory is the input's first 64
-//! words, repeated through the guest-physical address space, so the fuzzer writes the
-//! paging-structure entries itself. The rest of the input drives the differential tests' scenario
-//! generator, then picks the PDPTE registers, where readable memory ends, and how the words repeat:
-//! all 64 every 512 bytes, or 8 per frame every 64 bytes, by the frame's number modulo 8, so that a
-//! walk or a fetch that reads the wrong frame reads other values.
-
-#![no_main]
+//! The `walker` target: hv-guest's translation and instruction fetch, compared with the reference
+//! model of its differential tests (crates/hv-guest/tests/reference), on guests built from the
+//! fuzzer's input. The guest's memory is the input's first 64 words, repeated through the
+//! guest-physical address space, so the fuzzer writes the paging-structure entries itself. The rest
+//! of the input drives the differential tests' scenario generator, then picks the PDPTE registers,
+//! where readable memory ends, and how the words repeat: all 64 every 512 bytes, or 8 per frame
+//! every 64 bytes, by the frame's number modulo 8, so that a walk or a fetch that reads the wrong
+//! frame reads other values. Verus proves the walker against hv-hwspec's models; this checks both
+//! the models and the code against an independent reading of the SDM.
 
 // Shared with the differential tests, which use all of it.
 #[allow(dead_code)]
-#[path = "../../tests/reference/mod.rs"]
+#[path = "../../crates/hv-guest/tests/reference/mod.rs"]
 mod reference;
 
 use hv_guest::fetch::fetch;
 use hv_guest::memory::GpaReader;
 use hv_guest::translate::translate;
-use libfuzzer_sys::fuzz_target;
 use reference::scenario::{Source, scenario};
 use reference::{Guest, outcome};
+
+#[cfg(test)]
+mod tests;
 
 /// The number of 8-byte words of guest memory.
 const WORDS: usize = 64;
@@ -65,7 +67,9 @@ impl GpaReader for Memory {
     }
 }
 
-fuzz_target!(|data: &[u8]| {
+/// Builds a guest from `data`, and checks that hv-guest translates its scenario's address and
+/// fetches at its RIP as the reference model does.
+pub fn run(data: &[u8]) {
     let (words, rest) = data.split_at(data.len().min(8 * WORDS));
     let mut words = Input(words);
     let words = core::array::from_fn(|_| words.next());
@@ -87,4 +91,4 @@ fuzz_target!(|data: &[u8]| {
     let expected = guest.fetch(&s.cs, s.rip, s.cpl3);
     assert_eq!(&fetched.bytes[..fetched.len], &expected[..], "{s:?}");
     assert!(fetched.bytes[fetched.len..].iter().all(|&b| b == 0));
-});
+}
