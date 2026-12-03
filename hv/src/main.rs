@@ -20,6 +20,7 @@ mod paging;
 mod percpu;
 mod smp;
 mod stop;
+mod tsc;
 mod validation;
 
 use core::panic::PanicInfo;
@@ -38,8 +39,8 @@ static mut BSP: PerCpu = PerCpu::new();
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, logs what it finds in the ACPI tables, moves to its own page tables, logs a
-/// summary of the BootInfo, checks that NMI kicks reach it, and then stops.
+/// pool to the heap, logs what it finds in the ACPI tables and calibrates the TSC, moves to its own
+/// page tables, logs a summary of the BootInfo, checks that NMI kicks reach it, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -66,8 +67,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     log::start_gop(&boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
-    // The ACPI tables are on the entry identity map, which hv's page tables replace: nothing that
-    // points into them outlives this block.
+    // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
+    // tables replace: nothing that points into the tables outlives this block.
     {
         let memory = acpi::Memory::new(&boot);
         let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
@@ -92,6 +93,18 @@ extern "C" fn main(boot_info: u64) -> ! {
         info!(
             "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
              DMAR of {dmar} bytes"
+        );
+        let Some((tsc_hz, source)) = tsc::calibrate(
+            tables.fadt.as_ref(),
+            tables.hpet.as_ref(),
+            boot.entry.identity_end,
+        ) else {
+            stop::fatal(|| error!("no way to calibrate the TSC"));
+        };
+        info!(
+            "TSC: {}.{:03} MHz, from {source:?}",
+            tsc_hz / 1_000_000,
+            tsc_hz / 1_000 % 1_000
         );
     }
     paging::enter(paging::build(&boot, &layout, &regions));
