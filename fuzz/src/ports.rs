@@ -23,6 +23,7 @@ use hv_mm::frames::Frames;
 use hv_mm::table::PARTITIONS;
 use hv_paging::mem::DirectMem;
 use hv_partition::partition::Phase;
+use hv_partition::ports::vps::{MAX_VPS, Running, TSC};
 use hv_partition::ports::{
     AddressSpace, Iommu, LARGE_PAGE, MAX_GFN, NoMemory, Rights, RootEpt, Shootdown, Timeout, Vps,
 };
@@ -320,11 +321,57 @@ impl Iommu for Domain {
     }
 }
 
-/// The VP directory: the phase of each slot that holds a child. The partition and memory calls
-/// create no VPs, so no child has any, and no frame is in a VP's run page.
+/// The VP directory: the phase of each slot that holds a child, and the VPs, by partition and
+/// index, with their run pages and the pool frames of their records; and the VP that the lock
+/// holder holds. No dispatch runs a VP here, so none is ever found running, a VP's registers read
+/// as their reset values, and the host's TSC stays 0.
 #[derive(Default)]
 pub struct Directory {
     phases: BTreeMap<u16, Phase>,
+    run_pages: BTreeMap<(u16, u32), [u64; 2]>,
+    /// The pool frames that hold each VP's control block, registers, and XSAVE area.
+    records: BTreeMap<(u16, u32), Vec<u64>>,
+    held: Option<(u16, u32)>,
+}
+
+/// What register `name` reads as in the power-up state: hv-spec's `reset_value`, as
+/// hv-partition's double gives it (crates/hv-partition/src/ports/vps/mock.rs), with the segments
+/// in hv-abi's `SegmentRegister` format and GDTR and IDTR in its `TableRegister` format.
+fn reset_value(name: u32) -> u128 {
+    const RIP: u32 = 0x0002_0010;
+    const RFLAGS: u32 = 0x0002_0011;
+    const CR0: u32 = 0x0004_0000;
+    const XFEM: u32 = 0x0004_0005;
+    const DR6: u32 = 0x0005_0004;
+    const DR7: u32 = 0x0005_0005;
+    const ES: u32 = 0x0006_0000;
+    const CS: u32 = 0x0006_0001;
+    const SS: u32 = 0x0006_0002;
+    const GS: u32 = 0x0006_0005;
+    const LDTR: u32 = 0x0006_0006;
+    const TR: u32 = 0x0006_0007;
+    const IDTR: u32 = 0x0007_0000;
+    const GDTR: u32 = 0x0007_0001;
+    const PAT: u32 = 0x0008_0004;
+    let segment = |base: u128, limit: u128, selector: u128, attributes: u128| {
+        base | limit << 64 | selector << 96 | attributes << 112
+    };
+    match name {
+        RIP => 0xfff0,
+        RFLAGS => 2,
+        CR0 => 0x6000_0010,
+        XFEM => 1,
+        DR6 => 0xffff_0ff0,
+        DR7 => 0x400,
+        PAT => 0x0007_0406_0007_0406,
+        CS => segment(0xffff_0000, 0xffff, 0xf000, 0x9b),
+        // ES, SS, DS, FS, and GS.
+        ES | SS..=GS => segment(0, 0xffff, 0, 0x93),
+        LDTR => segment(0, 0xffff, 0, 0x82),
+        TR => segment(0, 0xffff, 0, 0x8b),
+        IDTR | GDTR => 0xffff << 48,
+        _ => 0,
+    }
 }
 
 impl Vps for Directory {
@@ -338,15 +385,76 @@ impl Vps for Directory {
     }
 
     fn close(&mut self, p: u16) {
+        assert!(self.is_empty(p));
         assert!(self.phases.remove(&p).is_some());
     }
 
-    fn is_empty(&self, _p: u16) -> bool {
-        true
+    fn is_empty(&self, p: u16) -> bool {
+        !self.run_pages.keys().any(|&(q, _)| q == p)
     }
 
-    fn in_run_page(&self, _frame: u64) -> bool {
-        false
+    fn exists(&self, p: u16, i: u32) -> bool {
+        self.run_pages.contains_key(&(p, i))
+    }
+
+    fn in_run_page(&self, frame: u64) -> bool {
+        self.run_pages.values().any(|pages| pages.contains(&frame))
+    }
+
+    fn create(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        _ept: u64,
+        run_page: [u64; 2],
+    ) -> Result<(), NoMemory> {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        assert!(i < MAX_VPS && !self.exists(p, i) && run_page[0] != run_page[1]);
+        let mut taken = Vec::new();
+        while taken.len() < 3 {
+            match frames.take(p) {
+                Ok(frame) => taken.push(frame),
+                Err(_) => {
+                    for frame in taken {
+                        frames.release(frame, p).unwrap();
+                    }
+                    return Err(NoMemory);
+                }
+            }
+        }
+        self.run_pages.insert((p, i), run_page);
+        self.records.insert((p, i), taken);
+        Ok(())
+    }
+
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
+        assert!(self.run_pages.remove(&(p, i)).is_some());
+        for frame in self.records.remove(&(p, i)).unwrap_or_default() {
+            frames.release(frame, p).unwrap();
+        }
+        Ok(())
+    }
+
+    fn hold(&mut self, p: u16, i: u32) -> Result<(), Running> {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+        assert!(self.exists(p, i) && self.held.is_none());
+        self.held = Some((p, i));
+        Ok(())
+    }
+
+    fn release(&mut self) {
+        assert!(self.held.take().is_some());
+    }
+
+    fn get(&self, p: u16, i: u32, name: u32) -> u128 {
+        assert!(self.exists(p, i) && name != TSC);
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        reset_value(name)
+    }
+
+    fn tsc(&self) -> u64 {
+        0
     }
 }
 
