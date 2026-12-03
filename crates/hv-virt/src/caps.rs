@@ -23,6 +23,8 @@ verus! {
 pub struct Intercepts {
     /// A physical interrupt arrives (VMX: external-interrupt exiting; SVM: the INTR intercept).
     pub external_interrupt: bool,
+    /// An NMI arrives (VMX: NMI exiting, with virtual NMIs; SVM: the NMI intercept). hv owns
+    /// physical NMIs, so every block has it on (`Processor::enter`).
     pub nmi: bool,
     pub hlt: bool,
     pub mwait: bool,
@@ -30,6 +32,9 @@ pub struct Intercepts {
     pub pause: bool,
     /// WBINVD and WBNOINVD.
     pub wbinvd: bool,
+    /// RDPMC (VMX: RDPMC exiting; SVM: the RDPMC intercept), which reads performance counters at
+    /// CPL 0 whatever CR4.PCE says.
+    pub rdpmc: bool,
     /// The exceptions that exit, a bit per vector (VMX: the exception bitmap; SVM: the exception
     /// intercepts). NMIs follow `nmi` instead.
     pub exceptions: u32,
@@ -50,6 +55,7 @@ impl Intercepts {
         &&& self.monitor ==> other.monitor
         &&& self.pause ==> other.pause
         &&& self.wbinvd ==> other.wbinvd
+        &&& self.rdpmc ==> other.rdpmc
         &&& self.exceptions & !other.exceptions == 0
     }
 
@@ -65,14 +71,17 @@ impl Intercepts {
         let monitor = !self.monitor || other.monitor;
         let pause = !self.pause || other.pause;
         let wbinvd = !self.wbinvd || other.wbinvd;
+        let rdpmc = !self.rdpmc || other.rdpmc;
         let exceptions = self.exceptions & !other.exceptions == 0;
-        external_interrupt && nmi && hlt && mwait && monitor && pause && wbinvd && exceptions
+        external_interrupt && nmi && hlt && mwait && monitor && pause && wbinvd && rdpmc
+            && exceptions
     }
 
     /// A child's VP may run with these intercepts: physical interrupts and NMIs end its runs
-    /// (§4.4, and hv's NMI kicks), and #DB and #AC exit.
+    /// (§4.4, and hv's NMI kicks), #DB and #AC exit, and so does RDPMC, since the PMU is hidden
+    /// from children (hv injects #GP).
     pub open spec fn spec_child_safe(self) -> bool {
-        self.external_interrupt && self.nmi && self.exceptions & CHILD_EXCEPTIONS
+        self.external_interrupt && self.nmi && self.rdpmc && self.exceptions & CHILD_EXCEPTIONS
             == CHILD_EXCEPTIONS
     }
 
@@ -81,7 +90,7 @@ impl Intercepts {
         ensures
             r == self.child_safe(),
     {
-        self.external_interrupt && self.nmi && self.exceptions & CHILD_EXCEPTIONS
+        self.external_interrupt && self.nmi && self.rdpmc && self.exceptions & CHILD_EXCEPTIONS
             == CHILD_EXCEPTIONS
     }
 
@@ -94,6 +103,7 @@ impl Intercepts {
             r == (Intercepts {
                 external_interrupt: true,
                 nmi: true,
+                rdpmc: true,
                 exceptions: self.exceptions | CHILD_EXCEPTIONS,
                 ..self
             }),
@@ -104,6 +114,7 @@ impl Intercepts {
         Intercepts {
             external_interrupt: true,
             nmi: true,
+            rdpmc: true,
             exceptions: self.exceptions | CHILD_EXCEPTIONS,
             ..self
         }
