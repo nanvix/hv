@@ -8,5 +8,6 @@ pub mod acpi;
 /// hv-partition's doubles of its ports (crates/hv-partition/doubles), which its host tests use too.
 #[path = "../../crates/hv-partition/doubles/mod.rs"]
 pub mod doubles;
+pub mod partitions;
 pub mod ports;
 pub mod walker;
