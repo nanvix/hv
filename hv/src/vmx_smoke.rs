@@ -8,8 +8,8 @@
 //! guest's code page, an EPT that maps only that page, at a low guest-physical address, and I/O and
 //! MSR bitmaps that intercept nothing, all in hv's image, and each CPU has a VMCS region of its
 //! own, with the host state that the CPU took as it entered VMX operation. The bootstrap processor
-//! builds the shared pages before it starts the APs, which run the guest as they start, one at a
-//! time, and runs the guest itself once it's on hv's page tables.
+//! builds the shared pages and runs the guest itself, on hv's page tables, before it starts the
+//! APs, which run the guest as they start, one at a time.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -122,11 +122,9 @@ pub fn build() {
 ///
 /// # Safety
 ///
-/// `cpu` is the data of the CPU that runs this, before any other CPU may read its VMX state: an AP
-/// before it comes online, and the bootstrap processor before `vmx::share`.
+/// `cpu` is the data of the CPU that runs this, before it comes online.
 pub unsafe fn run(cpu: &PerCpu) {
-    // SAFETY: as the caller guarantees, nothing else uses the CPU's VMX state: an AP isn't online,
-    // and no AP reads the bootstrap processor's.
+    // SAFETY: as the caller guarantees, the CPU isn't online, so nothing else uses its VMX state.
     let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
         stop::fatal(|| error!("vmx: CPU {}: not in VMX operation", cpu.index));
     };
