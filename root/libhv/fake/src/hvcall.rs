@@ -13,7 +13,7 @@ use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
 use libhv::hv_abi::event::{InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
-use libhv::hv_abi::policy::{CpuidEntry, MsrRange};
+use libhv::hv_abi::policy::{CpuidEntry, HANDLEABLE_MSRS, MsrRange};
 use libhv::hv_abi::register::RegisterName;
 use libhv::uapi;
 
@@ -236,7 +236,14 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 ranges.push(MsrRange { first, last });
             }
             let partition = state.partition(partition)?;
-            if reserved != 0 || ranges.iter().any(|range| range.first > range.last) {
+            // A range must be in order, and hold only MSRs that hv can handle.
+            let valid = |range: &MsrRange| {
+                let msrs = range.first..=range.last;
+                let handleable = HANDLEABLE_MSRS.iter().filter(|&&msr| msrs.contains(&msr));
+                !msrs.is_empty()
+                    && handleable.count() as u64 == u64::from(range.last - range.first) + 1
+            };
+            if reserved != 0 || !ranges.iter().all(valid) {
                 return fail(
                     status,
                     io::ErrorKind::InvalidInput,

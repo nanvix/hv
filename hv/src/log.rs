@@ -60,8 +60,8 @@ pub fn init(boot: &BootInfo) {
 /// on the serial console and in the log ring.
 pub fn start_gop(boot: &BootInfo) {
     let gop = gop(&boot.framebuffer, boot.entry.identity_end);
-    // SAFETY: hv logs only from the bootstrap processor, which calls this between records, so
-    // nothing else references the GOP console.
+    // SAFETY: the bootstrap processor calls this between records, before it starts the other CPUs,
+    // so nothing else references the GOP console.
     unsafe { GOP = gop };
 }
 
