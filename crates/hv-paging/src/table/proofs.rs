@@ -189,6 +189,53 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         );
     }
 
+    /// The table, at the level of the page that a walk from table `s` finds, whose entry for `va`
+    /// maps that page.
+    proof fn lemma_leaf_table(&self, s: u64, ls: nat, va: u64) -> (t: u64)
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            walk::<F>(self.contents(), s, ls, va) is Some,
+        ensures
+            visits::<F>(self.contents(), s, ls, va, t),
+            self.has_node(t, walk::<F>(self.contents(), s, ls, va)->0.level as nat),
+            leaf_of::<F>(
+                self.contents()[t][table_index(va, self.nodes@[t].level) as int],
+                self.nodes@[t].level,
+            ) == walk::<F>(self.contents(), s, ls, va),
+        decreases ls,
+    {
+        let i = table_index(va, ls) as int;
+        lemma_index(va, ls);
+        self.lemma_entry(s, i);
+        if let Entry::Table { addr } = F::interp(self.contents()[s][i], ls) {
+            self.lemma_leaf_table(addr, (ls - 1) as nat, va)
+        } else {
+            s
+        }
+    }
+
+    /// The addresses in the page that maps `va` map to that page.
+    pub proof fn lemma_same_leaf(&self, va: u64, v: u64)
+        requires
+            self.wf(),
+            self@(va) matches Some(leaf) && same_page(
+                v,
+                va,
+                leaf.level as nat,
+                self.spec_levels() as nat,
+            ),
+        ensures
+            self@(v) == self@(va),
+    {
+        let t = self.lemma_leaf_table(self.root, self.levels as nat, va);
+        let level = self.nodes@[t].level;
+        self.lemma_same_page_visits(self.root, self.levels as nat, va, v, t);
+        self.lemma_walk_visits(self.root, self.levels as nat, va, t);
+        self.lemma_walk_visits(self.root, self.levels as nat, v, t);
+        assert(table_index(v, level) == table_index(va, level));
+    }
+
     /// A walk from table `s`, at `ls`, reaches only tables of the tree at `ls` or below, and at
     /// `ls` only `s`.
     pub(super) proof fn lemma_visits_level(&self, s: u64, ls: nat, va: u64, t: u64)
@@ -811,6 +858,179 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         assert forall|va: u64| #[trigger]
             keeps_tables::<F>(self.contents(), new, self.root, self.levels as nat, va) by {
             self.lemma_keeps_from(new, self.root, self.levels as nat, va);
+        }
+    }
+
+    /// If every empty table but the root is on the walk of `va`, the only one that may be empty
+    /// is the last that the walk reaches, `t`: the others reference the next one.
+    pub(super) proof fn lemma_pruned_last(&self, va: u64, t: u64)
+        requires
+            self.wf(),
+            self.pruned_but(va),
+            visits::<F>(self.contents(), self.root, self.levels as nat, va, t),
+            !(F::interp(
+                self.contents()[t][table_index(va, self.nodes@[t].level) as int],
+                self.nodes@[t].level,
+            ) is Table),
+        ensures
+            forall|x: u64| #[trigger]
+                self.nodes@.contains_key(x) && x != self.root && x != t ==> !self.empty(x),
+    {
+        assert forall|x: u64| #[trigger]
+            self.nodes@.contains_key(x) && x != self.root && x != t implies !self.empty(x) by {
+            if self.empty(x) {
+                let lx = self.nodes@[x].level;
+                let lt = self.nodes@[t].level;
+                self.lemma_visits_level(self.root, self.levels as nat, va, x);
+                self.lemma_visits_level(self.root, self.levels as nat, va, t);
+                lemma_index(va, lx);
+                if lx < lt {
+                    self.lemma_visits_below(va, t, x);
+                } else if lx == lt {
+                    self.lemma_visits_unique(va, x, t);
+                } else {
+                    self.lemma_visits_below(va, x, t);
+                    assert(F::interp(self.contents()[x][table_index(va, lx) as int], lx) is Table);
+                }
+            }
+        }
+    }
+
+    /// A walk from table `s`, other than the empty table `t`, finds the same and reaches the same
+    /// tables but `t` in `mem`, if `mem` holds the same entries in every other table of the tree
+    /// but `t` and its parent, and in the parent but in the entry that referenced `t`, which is
+    /// absent in `mem`.
+    proof fn lemma_unlink_walk(
+        &self,
+        mem: Map<u64, Seq<u64>>,
+        t: u64,
+        s: u64,
+        ls: nat,
+        va: u64,
+        target: u64,
+    )
+        requires
+            self.wf(),
+            self.has_node(s, ls),
+            s != t,
+            target != t,
+            self.nodes@.contains_key(t),
+            t != self.root,
+            self.empty(t),
+            forall|x: u64| #[trigger]
+                self.nodes@.contains_key(x) && x != t && x != self.nodes@[t].parent ==> mem[x]
+                    == self.contents()[x],
+            forall|j: int|
+                0 <= j < 512 && j != self.nodes@[t].index
+                    ==> #[trigger] mem[self.nodes@[t].parent][j]
+                    == self.contents()[self.nodes@[t].parent][j],
+            F::interp(
+                mem[self.nodes@[t].parent][self.nodes@[t].index as int],
+                self.nodes@[t].level + 1,
+            ) is Absent,
+        ensures
+            walk::<F>(mem, s, ls, va) == walk::<F>(self.contents(), s, ls, va),
+            visits::<F>(mem, s, ls, va, target) == visits::<F>(self.contents(), s, ls, va, target),
+        decreases ls,
+    {
+        let p = self.nodes@[t].parent;
+        let lt = self.nodes@[t].level;
+        let j = table_index(va, ls) as int;
+        lemma_index(va, ls);
+        self.lemma_entry(s, j);
+        assert(self.node_ok(t));
+        if s == p && j == self.nodes@[t].index {
+            lemma_index(va, lt);
+            assert(F::interp(self.contents()[t][table_index(va, lt) as int], lt) is Absent);
+            assert(walk::<F>(self.contents(), t, lt, va) is None);
+            assert(!visits::<F>(self.contents(), t, lt, va, target));
+        } else {
+            assert(mem[s][j] == self.contents()[s][j]);
+            if let Entry::Table { addr } = F::interp(self.contents()[s][j], ls) {
+                self.lemma_unlink_walk(mem, t, addr, (ls - 1) as nat, va, target);
+            }
+        }
+    }
+
+    /// Setting the entry that references table `t`, which is empty, to `entry`, which is absent,
+    /// and dropping `t` keeps the tree well formed and changes no translation, and the walks
+    /// reach the same tables but `t`.
+    pub(super) proof fn lemma_unlink(&self, post: Self, t: u64, entry: u64)
+        requires
+            self.wf(),
+            self.nodes@.contains_key(t),
+            t != self.root,
+            self.empty(t),
+            absent::<F>(entry, self.nodes@[t].level + 1),
+            post.mem.inv(),
+            post.nodes@ == self.nodes@.remove(t),
+            post.root == self.root,
+            post.levels == self.levels,
+            post.max_leaf == self.max_leaf,
+            post.max_phys == self.max_phys,
+            post.contents() == self.contents().insert(
+                self.nodes@[t].parent,
+                self.contents()[self.nodes@[t].parent].update(self.nodes@[t].index as int, entry),
+            ).remove(t),
+        ensures
+            post.wf(),
+            forall|va: u64| #[trigger] post@(va) == self@(va),
+            forall|va: u64, x: u64|
+                x != t ==> #[trigger] visits::<F>(
+                    post.contents(),
+                    post.root,
+                    post.levels as nat,
+                    va,
+                    x,
+                ) == visits::<F>(self.contents(), self.root, self.levels as nat, va, x),
+    {
+        let p = self.nodes@[t].parent;
+        let i = self.nodes@[t].index as int;
+        let lt = self.nodes@[t].level;
+        assert(self.node_ok(t));
+        assert(self.node_ok(p));
+        assert forall|x: u64| #[trigger]
+            self.nodes@.contains_key(x) && x != self.root implies self.nodes@[x].parent != t by {
+            assert(self.node_ok(x));
+            if self.nodes@[x].parent == t {
+                assert(F::interp(self.contents()[t][self.nodes@[x].index as int], lt) is Absent);
+            }
+        }
+        assert(post.contents().dom() =~= post.nodes@.dom());
+        assert forall|x: u64| #[trigger] post.nodes@.contains_key(x) implies post.node_ok(x) by {
+            assert(self.node_ok(x));
+            if x != self.root {
+                let n = self.nodes@[x];
+                assert(self.nodes@[n.parent].level == n.level + 1);
+                if n.parent == p && n.index == i {
+                    assert(F::interp(self.contents()[p][i], lt + 1) == (Entry::Table::<F::Attrs> {
+                        addr: t,
+                    }));
+                }
+            }
+        }
+        assert forall|x: u64, j: int|
+            post.nodes@.contains_key(x) && 0 <= j < 512 implies #[trigger] post.entry_ok(x, j) by {
+            assert(self.entry_ok(x, j));
+        }
+        assert forall|va: u64| #[trigger] post@(va) == self@(va) by {
+            self.lemma_unlink_walk(
+                post.contents(),
+                t,
+                self.root,
+                self.levels as nat,
+                va,
+                self.root,
+            );
+        }
+        assert forall|va: u64, x: u64| x != t implies #[trigger] visits::<F>(
+            post.contents(),
+            post.root,
+            post.levels as nat,
+            va,
+            x,
+        ) == visits::<F>(self.contents(), self.root, self.levels as nat, va, x) by {
+            self.lemma_unlink_walk(post.contents(), t, self.root, self.levels as nat, va, x);
         }
     }
 }
