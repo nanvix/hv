@@ -111,11 +111,12 @@ type when they come back.
 Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, with the
 rights that the mapping call gives (always including read). A mapping is either one 4 KiB page or, with the
 large-page flag, a large page: 512 guest frames from a multiple of 512 to as many contiguous host frames from a
-multiple of 512, as one 2 MiB leaf. On processors that iTLB multihit affects (CVE-2018-12207), a large page is
-instead one table of 512 4 KiB leaves, each with the mapping's rights, which the page's map adds and its unmap
-gives back. Either way, the large page's leaves carry the EPT's software mark (bit 11, which the processor
-ignores), which tells them from 4 KiB pages. A large page is one whole mapping. It's protected and unmapped
-whole, never split, so unmapping it needs no memory, and a 4 KiB unmap or protect can't touch a frame inside it.
+multiple of 512, as one 2 MiB leaf. On processors that iTLB multihit affects (CVE-2018-12207), or whose EPT lacks
+2 MiB pages, a large page is instead one table of 512 4 KiB leaves, each with the mapping's rights, which the
+page's map adds and its unmap gives back. Either way, the large page's leaves carry the EPT's software mark (bit
+11, which the processor ignores), which tells them from 4 KiB pages. A large page is one whole mapping. It's
+protected and unmapped whole, never split, so unmapping it needs no memory, and a 4 KiB unmap or protect can't
+touch a frame inside it.
 Every page is write-back. The child's PAT combines with that type only on processors that self-snoop; elsewhere
 IPAT is set and every access is write-back, because a child's uncached alias of the root's write-back mapping
 wouldn't stay coherent ([ABI](../abi.md), "Memory").
@@ -225,12 +226,13 @@ sequenceDiagram
   machine check that can lock it up. A CPU is affected unless it enumerates PSCHANGE_MC_NO, bit 6 of
   `IA32_ARCH_CAPABILITIES`; one without that MSR (CPUID.(7,0):EDX[29] clear) counts as affected. There, hv backs
   each large mapping with one table of 512 4 KiB EPT entries, each with the mapping's rights, instead of a 2 MiB
-  leaf, so no child translation is larger than 4 KiB; elsewhere it uses the 2 MiB leaf. Both backings give the same
-  view, and the mapping stays one whole unit to the ABI, so only TLB reach changes. Unmapping a table-backed mapping
-  frees its table, so unmapping still never needs memory, but a large map on an affected CPU may need a pool frame
-  for the table, and fails with `INSUFFICIENT_MEMORY` without one, as any map that needs metadata does. The root's
-  identity EPT keeps its large pages on every CPU, since the root is trusted for availability
-  ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
+  leaf, so no child translation is larger than 4 KiB; elsewhere it uses the 2 MiB leaf. hv uses the table, too,
+  where a CPU's EPT has no 2-MByte pages (`IA32_VMX_EPT_VPID_CAP` bit 16), since a 2 MiB leaf is an EPT
+  misconfiguration there. Both backings give the same view, and the mapping stays one whole unit to the ABI, so
+  only TLB reach changes. Unmapping a table-backed mapping frees its table, so unmapping still never needs memory,
+  but a table-backed large map may need a pool frame for the table, and fails with `INSUFFICIENT_MEMORY` without
+  one, as any map that needs metadata does. The root's identity EPT keeps its large pages on affected CPUs, since the
+  root is trusted for availability ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
 
 ## Unmap and TLB shootdown
 
@@ -330,8 +332,10 @@ sequenceDiagram
   left, the rep fails with `INSUFFICIENT_MEMORY` and has no effect. Unlike a full deposit pool, that
   doesn't clear when the root deletes a partition or withdraws pages, because split tables stay, so hv must size
   its boot-time pool for the splits it allows (below).
-- hv clears a pool page when it takes the page for metadata, not when the page is deposited, because DMA through a
-  stale IOTLB entry may still write it before the drain.
+- Every frame that returns to the pool, from a deleted VP or partition, a pruned table, or any other metadata, is
+  zeroed before hv reuses it or the root withdraws it, and every page that a withdrawal returns is zero, a deposited
+  page that hv never used included (owner decision, 2026-12-02). hv zeroes or clears a page that the root deposited
+  only after the drain, because until then DMA through a stale IOTLB entry may still write it.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
   sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.
@@ -350,10 +354,10 @@ sequenceDiagram
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU
   nor the IOMMU caches non-present entries: hv refuses VT-d units in caching mode ([boot](boot.md#vt-d-first)).
-  hv doesn't scrub a withdrawn page that held a child's EPT tables, which only mirror the root's own mappings;
-  whether a page that held a VMCS or VP state must be cleared is still open (below).
+  Every page that a withdrawal returns is zero (above), so the root never gets back a child's state or hv's
+  metadata.
 - Deleting a partition, which hv allows only once the partition has no mappings and no VPs, frees its remaining
-  metadata pages into the pool, not to the root, which withdraws them afterwards
+  metadata pages into the pool, zeroed, not to the root, which withdraws them afterwards
   ([teardown](hypercall-interface.md#tearing-down-a-child)).
 
 ## Design rationale
@@ -366,7 +370,6 @@ sequenceDiagram
 
 ## Open points
 
-- Whether VMCS and VP-state pages must be cleared when they return to the pool (the VP calls).
 - The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
 - Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
   between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped
