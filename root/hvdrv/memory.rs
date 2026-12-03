@@ -22,8 +22,24 @@ const PIN_BATCH: usize = 4096;
 /// The guest pages in a large page.
 const LARGE: u64 = LARGE_PAGE_PAGES;
 
+/// A partition's guest memory: the regions that `MAP_GPA` mapped, in no order, and the pages of the
+/// calls that map and unmap them, which the partition keeps so that its teardown needs no memory.
+pub(crate) struct GuestMemory {
+    regions: KVec<Region>,
+    call: Pages,
+}
+
+impl GuestMemory {
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self {
+            regions: KVec::new(),
+            call: Pages::new()?,
+        })
+    }
+}
+
 /// A mapping that `MAP_GPA` made: the guest pages from `first`, and the pages pinned behind them.
-pub(crate) struct Region {
+struct Region {
     first: u64,
     pages: Pinned,
 }
@@ -236,52 +252,45 @@ impl Partition {
         count: usize,
         access: Access,
     ) -> Result<Status> {
-        let mut regions = self.regions.lock();
+        let mut memory = self.memory.lock();
+        let GuestMemory { regions, call } = &mut *memory;
         if regions
             .iter()
             .any(|region| region.overlaps(first, count as u64))
         {
             return Err(EEXIST);
         }
-        // The region's slot and the pages to unmap it come first: hvdrv tracks every region that
-        // it maps, or unmaps it.
+        // The region's slot comes first: hvdrv tracks every region that it maps, or unmaps it.
         regions.reserve(1, GFP_KERNEL)?;
-        let call = Pages::new()?;
         let region = Region {
             first,
             pages: Pinned::pin(address, count)?,
         };
-        match region.map(self, access, &call) {
+        match region.map(self, access, call) {
             Ok(Status::SUCCESS) => match regions.push_within_capacity(region) {
                 Ok(()) => Ok(Status::SUCCESS),
                 Err(PushError(region)) => {
-                    region.release(self, &call);
+                    region.release(self, call);
                     Err(ENOMEM)
                 }
             },
             // hv's unmap can't fail, so nothing of the range stays mapped or pinned; if it did,
             // the region would stay pinned.
             result => {
-                region.release(self, &call);
+                region.release(self, call);
                 result
             }
         }
     }
 
-    /// Unmaps every region and unpins it, for the partition's teardown. Returns false if a region
-    /// stays mapped, which hv's ABI doesn't allow.
+    /// Unmaps every region and unpins it, for the partition's teardown, with the partition's call
+    /// pages. Returns false if a region stays mapped, which hv's ABI doesn't allow.
     pub(crate) fn unmap_all(&self) -> bool {
-        let mut regions = self.regions.lock();
-        if regions.is_empty() {
-            return true;
-        }
-        let Ok(call) = Pages::new() else {
-            pr_err!("no memory to unmap partition {}\n", self.id.0);
-            return false;
-        };
+        let mut memory = self.memory.lock();
+        let GuestMemory { regions, call } = &mut *memory;
         let mut released = true;
         for region in regions.drain_all() {
-            released &= region.release(self, &call);
+            released &= region.release(self, call);
         }
         released
     }
