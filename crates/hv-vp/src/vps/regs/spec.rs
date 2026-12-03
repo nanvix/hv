@@ -14,6 +14,7 @@ use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Event, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 
 use super::Loc;
@@ -157,6 +158,81 @@ pub open spec fn placed(l: Loc) -> bool {
         Loc::Mtrr(k) => k < 28,
         Loc::Xmm(k) => k < 16,
         _ => true,
+    }
+}
+
+/// The attributes of segment register `s` in the reset state (Intel SDM Vol. 3A, Table 10-1):
+/// present and accessed, a read/write data segment, but CS, a read/execute code segment, LDTR, an
+/// LDT, and TR, a busy 32-bit TSS.
+pub open spec fn reset_attributes(s: Segment) -> u64 {
+    match s {
+        Segment::Cs => 0x9b,
+        Segment::Ldtr => 0x82,
+        Segment::Tr => 0x8b,
+        _ => 0x93,
+    }
+}
+
+/// The control block's register `r` in the reset state (Intel SDM Vol. 3A, Table 10-1): RIP at the
+/// reset vector, CS's base FFFF_0000h and selector F000h, every segment and descriptor table with
+/// limit FFFFh, RFLAGS, DR6, DR7, and PAT at their power-up values, and every other one 0.
+pub open spec fn reset_reg(r: Reg) -> u64 {
+    match r {
+        Reg::Rip => 0xfff0,
+        Reg::Rflags => 2,
+        Reg::Dr6 => 0xffff_0ff0,
+        Reg::Dr7 => 0x400,
+        Reg::Pat => 0x0007_0406_0007_0406,
+        Reg::Selector(Segment::Cs) => 0xf000,
+        Reg::Base(Segment::Cs) => 0xffff_0000,
+        Reg::Limit(_) | Reg::GdtrLimit | Reg::IdtrLimit => 0xffff,
+        Reg::Attributes(s) => reset_attributes(s),
+        _ => 0,
+    }
+}
+
+/// The control block's registers that `regs::reset` sets: every one but CR0 and CR4, which
+/// `child_block` sets, and IA32_DEBUGCTL, which no register of v0's holds.
+pub open spec fn resettable(r: Reg) -> bool {
+    match r {
+        Reg::Cr0 | Reg::Cr4 | Reg::DebugCtl => false,
+        _ => r.wf(),
+    }
+}
+
+/// The control block's registers that hold the segment registers' fields.
+pub open spec fn segment_field(r: Reg) -> bool {
+    r is Base || r is Limit || r is Selector || r is Attributes
+}
+
+/// Segment register `s` of guest `g` is in its reset state.
+pub open spec fn segment_reset(g: Guest, s: Segment) -> bool {
+    &&& g.reg(Reg::Base(s)) == reset_reg(Reg::Base(s))
+    &&& g.reg(Reg::Limit(s)) == reset_reg(Reg::Limit(s))
+    &&& g.reg(Reg::Selector(s)) == reset_reg(Reg::Selector(s))
+    &&& g.reg(Reg::Attributes(s)) == reset_reg(Reg::Attributes(s))
+}
+
+/// The control block's registers that `regs::reset_misc` sets: those that neither the general,
+/// debug-address, nor segment registers' loops of `regs::reset` reach.
+pub open spec fn misc(r: Reg) -> bool {
+    match r {
+        Reg::Rip
+        | Reg::Rflags
+        | Reg::Cr2
+        | Reg::Cr3
+        | Reg::Dr6
+        | Reg::Dr7
+        | Reg::Efer
+        | Reg::Pat
+        | Reg::SysenterCs
+        | Reg::SysenterEip
+        | Reg::SysenterEsp
+        | Reg::GdtrBase
+        | Reg::GdtrLimit
+        | Reg::IdtrBase
+        | Reg::IdtrLimit => true,
+        _ => false,
     }
 }
 

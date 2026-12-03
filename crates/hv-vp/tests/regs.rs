@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! The VP port's register mapping over virt-arch-abstraction's mock block: each register that
-//! v0 knows reads back from a record as it was written.
+//! v0 knows reads back from a record as it was written, or as the reset state has it.
 
 #[path = "../../hv-virt/tests/mock/mod.rs"]
 #[allow(dead_code)]
@@ -15,7 +15,7 @@ use hv_virt::event::Injection;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_vp::directory::Records;
 use hv_vp::record::Record;
-use hv_vp::vps::regs::{read, write};
+use hv_vp::vps::regs::{read, reset, write};
 use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
@@ -164,4 +164,45 @@ fn registers_that_v0_holds_at_zero_read_as_zero() {
     let mut rec = record(2);
     assert_eq!(set(&mut rec, name::TSC_DEADLINE.0, 0), 0);
     assert_eq!(read::<Block, Heap>(&rec, 0x9999), 0);
+}
+
+/// A segment register's value in hv-abi's `SegmentRegister` format.
+fn segment(base: u64, limit: u32, selector: u16, attributes: u16) -> u128 {
+    base as u128 | (limit as u128) << 64 | (selector as u128) << 96 | (attributes as u128) << 112
+}
+
+#[test]
+fn a_reset_block_holds_the_power_up_state() {
+    let mut rec = record(2);
+    for n in [
+        name::RIP,
+        name::RDX,
+        name::DR6,
+        name::CS,
+        name::TR,
+        name::GDTR,
+    ] {
+        write::<Block, Heap>(&mut rec, n.0, 0x1234);
+    }
+    write::<Block, Heap>(&mut rec, name::INTERRUPT_STATE.0, 3);
+    reset(&mut rec.block);
+    let cases: [(u32, u128); 14] = [
+        (name::RIP.0, 0xfff0),
+        (name::RFLAGS.0, 2),
+        (name::RDX.0, 0),
+        (name::R15.0, 0),
+        (name::DR6.0, 0xffff_0ff0),
+        (name::DR7.0, 0x400),
+        (name::EFER.0, 0),
+        (name::PAT.0, 0x0007_0406_0007_0406),
+        (name::CS.0, segment(0xffff_0000, 0xffff, 0xf000, 0x9b)),
+        (name::SS.0, segment(0, 0xffff, 0, 0x93)),
+        (name::LDTR.0, segment(0, 0xffff, 0, 0x82)),
+        (name::TR.0, segment(0, 0xffff, 0, 0x8b)),
+        (name::GDTR.0, 0xffff << 48),
+        (name::INTERRUPT_STATE.0, 0),
+    ];
+    for (n, value) in cases {
+        assert_eq!(read::<Block, Heap>(&rec, n), value, "register {n:#x}");
+    }
 }

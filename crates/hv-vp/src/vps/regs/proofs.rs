@@ -18,10 +18,12 @@ use hv_spec::abi::xsave::{XSAVE_REST, area_size};
 use hv_spec::abi::{reg_value, register_value_valid};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
+use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Segment};
 
 use super::super::policy::value_valid;
 use super::super::xsave::proofs::lemma_rest_kept;
+use super::Loc;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
@@ -154,6 +156,34 @@ pub proof fn lemma_xmm_written(
             lemma_zero_u128(cleared, o);
         } else {
             lemma_le_u64_frame(after, before, 512);
+        }
+    }
+}
+
+/// A record whose XSAVE area alone changed, as `regs::write_xmm` changes it, with XMM register `k`
+/// at `value` and every other XMM register and byte as before, moved XMM register `k` to `value`.
+pub proof fn lemma_xmm_moved<B: ControlBlock>(old: Record<B>, new: Record<B>, k: usize, value: u128)
+    requires
+        k < 16,
+        new == (Record { xsave_perm: new.xsave_perm, ..old }),
+        new.keeps_areas(old),
+        area(old).len() == 4096,
+        area(new).len() == 4096,
+        xmm_bits(area(new), k as int) == value,
+        forall|j: int|
+            0 <= j < 16 && j != k ==> #[trigger] xmm_bits(area(new), j) == xmm_bits(area(old), j),
+        forall|i: int|
+            0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> #[trigger] area(new)[i] == area(
+                old,
+            )[i],
+        area(new)[512] & 0xfd == area(old)[512] & 0xfd,
+    ensures
+        moved(old, new, Loc::Xmm(k), value as int),
+{
+    assert forall|m: Loc| #![trigger at(new, m)] placed(m) && m != Loc::Xmm(k) implies at(new, m)
+        == at(old, m) by {
+        if let Loc::Xmm(j) = m {
+            assert(xmm_bits(area(new), j as int) == xmm_bits(area(old), j as int));
         }
     }
 }
@@ -592,6 +622,29 @@ pub proof fn lemma_activated<B: ControlBlock>(
     assert forall|n: nat| known_register(n) && n != TSC implies #[trigger] value(new, n)
         == reg_value(regs, n) by {
         assert(value(new, n) == value(old, n));
+    }
+}
+
+/// The segment registers are the first eight after ES, each in its place.
+pub proof fn lemma_segment_at(k: int)
+    requires
+        0 <= k < 8,
+    ensures
+        segment_index(segment_at(k)) == k,
+        forall|j: int| 0 <= j < k ==> #[trigger] segment_at(j) != segment_at(k),
+{
+}
+
+/// A guest whose first eight segment registers after ES are in their reset state has all its
+/// segment registers so.
+pub proof fn lemma_segments_reset(g: Guest)
+    requires
+        forall|j: int| 0 <= j < 8 ==> #[trigger] segment_reset(g, segment_at(j)),
+    ensures
+        forall|s: Segment| #[trigger] segment_reset(g, s),
+{
+    assert forall|s: Segment| #[trigger] segment_reset(g, s) by {
+        assert(segment_at(segment_index(s) as int) == s);
     }
 }
 
