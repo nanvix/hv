@@ -58,7 +58,9 @@ flowchart TB
 ```
 
 - hv runs at L1 and reads the VMX capabilities that Hyper-V exposes, not QEMU's. The root and the children both run
-  at L2. WHPX supports nested virtualization on the development host.
+  at L2. WHPX gives its VMs nested VT-x only on an Intel host. On an AMD host, it gives them nested SVM instead, so
+  the scenarios that need VT-x can't run there, while builds, proofs, tests, and the scenarios that don't need it
+  can.
 - The `nested-vmx-probe` gate passed: M2 is a go, with no need for a bare-metal Linux KVM host
   ([nested-probe.md](../nested-probe.md)). Nested VMX offers EPT, VPID, unrestricted guest, MSR and I/O bitmaps, and
   `intel-iommu` DMA remapping. It has no VMX preemption timer, no wait-for-SIPI (and drops INITs sent to CPUs that
@@ -79,8 +81,10 @@ flowchart TB
 - QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
   scalar MMIO accesses.
 - QEMU's software emulator (TCG) can't emulate VT-x, so scenarios that need VT-x run under WHPX. Scenarios that
-  don't, such as `boot-smoke`, also run under TCG, which is how CI runs them. Once the SVM backend exists, TCG with
-  SVM may run AMD scenarios, after its own probe.
+  don't, such as `boot-smoke`, also run under TCG, which is how CI runs them. TCG does emulate SVM with nested
+  paging, but without next-RIP saving, decode assists, flushes by ASID, or virtual NMIs, so the SVM backend (M8) does
+  without them, and CI can run its scenarios under TCG; a manual run on an AMD host checks its TLB handling (owner
+  decision, 2026-12-03).
 
 ## The scenario framework
 
@@ -241,15 +245,16 @@ no executable form, so a target checks the outcomes that the documentation state
   nightly runs on `main` keep growing it in their cache.
 - A target may also start from files elsewhere in the repository (`[package.metadata.seeds]` in `fuzz/Cargo.toml`):
   the ACPI parsers' targets start from the QEMU fixtures' tables, which hv-acpi's tests read where they are.
-- The targets on main fuzz each ACPI table parser and the guest page-table walker. The partition table's calls come
-  next: `fuzz/` already builds doubles of its ports, which fail on demand where the real ports can (a split that
-  finds no table, a drain that times out), and assert the preconditions that each port's specification gives the
-  verified code.
+- The targets on main fuzz each ACPI table parser, the guest page-table walker, and the partition table's partition,
+  memory, and pool calls, as the root's VMCALLs reach them. That last target runs over hv-partition's own doubles of
+  the table's ports, which its host tests use too, so a port change that updates them keeps both building. The
+  doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and assert
+  the preconditions that each port's specification gives the verified code.
 
 ## Design rationale
 
 - **Windows-native QEMU with WHPX** (PLAN.md §2.2), rather than WSL2 with KVM: the development host runs Windows 11,
-  and Hyper-V provides nested VT-x to QEMU.
+  and Hyper-V provides nested VT-x to QEMU on Intel hosts.
 - **A pinned container for Linux builds,** rather than artifacts built only in CI: the same image produces the same
   artifacts locally and in CI.
 - **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x. KVM on hosted
