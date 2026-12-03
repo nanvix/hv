@@ -1,0 +1,258 @@
+//! `hv.toml`, hvloader's configuration file.
+//!
+//! hvloader reads `\EFI\hv\hv.toml` from the volume that it was started from:
+//!
+//! ```toml
+//! [hv]
+//! image = '\EFI\hv\hv.elf'    # required: hv's ELF image
+//! log = "info"                # error, warn, info (the default), debug, or trace
+//! serial = "com1"             # com1 (the default) to com4, or none
+//! reserve_mib = 256           # memory reserved for hv, in MiB (256 by default)
+//! deposit_mib = 1024          # the most the root may deposit, in MiB (1/64 of its RAM by default)
+//! partitions = 256            # the most partitions, the root's included (256 by default)
+//!
+//! [root]
+//! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
+//! initrd = '\EFI\hv\initramfs.img'
+//! cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200"
+//! ```
+//!
+//! Paths are absolute on the boot volume: they start with `\`. `initrd` is optional, and `cmdline`
+//! is empty by default. `deposit_mib` is at most 256 times `reserve_mib`, since hv keeps the
+//! deposit pool's free list in the memory it reserves. `partitions` is from 1 to 16384, and hvloader
+//! reserves 21 KiB for each on top of `reserve_mib` ([`Hv::reserve`]). The file is UTF-8, possibly with a
+//! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
+//! are errors.
+
+use alloc::format;
+use alloc::string::String;
+use core::{fmt, mem};
+
+use hv_abi::boot::{DEFAULT_PARTITIONS, LogLevel, MAX_PARTITIONS, PAGE_SIZE, PARTITION_BYTES};
+
+use crate::toml::{self, Line, Value};
+
+/// A parsed `hv.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub hv: Hv,
+    pub root: Root,
+}
+
+/// The `[hv]` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hv {
+    pub image: String,
+    pub log_level: LogLevel,
+    /// The UART's I/O port base, or 0 for none.
+    pub serial_port: u16,
+    pub reserve_mib: u32,
+    /// The most memory that the root may deposit for hv's metadata; `None` for hv's default.
+    pub deposit_mib: Option<u32>,
+    /// The most partitions that hv hosts, the root's included.
+    pub partitions: u32,
+}
+
+impl Hv {
+    /// The bytes that hvloader reserves for hv: `reserve_mib`, and [`PARTITION_BYTES`] for each
+    /// partition, in whole pages.
+    pub fn reserve(&self) -> u64 {
+        let partitions = u64::from(self.partitions) * PARTITION_BYTES;
+        (u64::from(self.reserve_mib) << 20) + partitions.next_multiple_of(PAGE_SIZE)
+    }
+}
+
+/// The `[root]` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Root {
+    pub kernel: String,
+    pub initrd: Option<String>,
+    pub cmdline: String,
+}
+
+/// Why `hv.toml` was rejected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    /// The line, counting from 1; 0 for the file as a whole.
+    pub line: usize,
+    pub message: String,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.line != 0 {
+            write!(f, "line {}: ", self.line)?;
+        }
+        f.write_str(&self.message)
+    }
+}
+
+/// Parses `hv.toml`.
+pub fn parse(text: &str) -> Result<Config, Error> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut draft = Draft::default();
+    for (index, line) in text.lines().enumerate() {
+        let error = |message: String| Error {
+            line: index + 1,
+            message,
+        };
+        match toml::parse_line(line).map_err(|message| error(message.into()))? {
+            Line::Empty => {}
+            Line::Table(name) => draft.table(name).map_err(error)?,
+            Line::Pair(key, value) => draft.set(key, value).map_err(error)?,
+        }
+    }
+    draft.finish().map_err(|message| Error { line: 0, message })
+}
+
+const COM1: u16 = 0x3f8;
+
+/// How many MiB the root may deposit per MiB that hv reserves: the deposit pool's free list takes
+/// 8 bytes per 4 KiB page, 1/512 of the deposits, and may fill at most half of hv's reserve.
+const DEPOSITS_PER_RESERVED: u64 = 256;
+
+/// The tables, in `Draft::seen` order.
+const TABLES: [&str; 2] = ["hv", "root"];
+
+/// The keys seen so far.
+#[derive(Default)]
+struct Draft {
+    table: Option<&'static str>,
+    seen: [bool; TABLES.len()],
+    image: Option<String>,
+    log_level: Option<LogLevel>,
+    serial_port: Option<u16>,
+    reserve_mib: Option<u32>,
+    deposit_mib: Option<u32>,
+    partitions: Option<u32>,
+    kernel: Option<String>,
+    initrd: Option<String>,
+    cmdline: Option<String>,
+}
+
+impl Draft {
+    fn table(&mut self, name: &str) -> Result<(), String> {
+        let index = TABLES
+            .iter()
+            .position(|&table| table == name)
+            .ok_or_else(|| format!("unknown table `[{name}]`"))?;
+        if mem::replace(&mut self.seen[index], true) {
+            return Err(format!("duplicate table `[{name}]`"));
+        }
+        self.table = Some(TABLES[index]);
+        Ok(())
+    }
+
+    fn set(&mut self, key: &str, value: Value) -> Result<(), String> {
+        let name = match self.table {
+            Some(table) => format!("{table}.{key}"),
+            None => key.into(),
+        };
+        match name.as_str() {
+            "hv.image" => put(&mut self.image, &name, path(value)),
+            "hv.log" => put(&mut self.log_level, &name, log_level(value)),
+            "hv.serial" => put(&mut self.serial_port, &name, serial_port(value)),
+            "hv.reserve_mib" => put(&mut self.reserve_mib, &name, mebibytes(value)),
+            "hv.deposit_mib" => put(&mut self.deposit_mib, &name, mebibytes(value)),
+            "hv.partitions" => put(&mut self.partitions, &name, partitions(value)),
+            "root.kernel" => put(&mut self.kernel, &name, path(value)),
+            "root.initrd" => put(&mut self.initrd, &name, path(value)),
+            "root.cmdline" => put(&mut self.cmdline, &name, string(value).ok_or("a string")),
+            _ => Err(format!("unknown key `{name}`")),
+        }
+    }
+
+    fn finish(self) -> Result<Config, String> {
+        let missing = |name| format!("missing key `{name}`");
+        let reserve_mib = self.reserve_mib.unwrap_or(256);
+        let most = DEPOSITS_PER_RESERVED * u64::from(reserve_mib);
+        if let Some(deposit_mib) = self.deposit_mib
+            && u64::from(deposit_mib) > most
+        {
+            return Err(format!(
+                "`hv.deposit_mib` must be at most {most} MiB, {DEPOSITS_PER_RESERVED} times \
+                 `hv.reserve_mib` ({reserve_mib} MiB): the deposit pool's free list, 8 bytes per \
+                 4 KiB page, may take at most half of hv's reserved memory"
+            ));
+        }
+        Ok(Config {
+            hv: Hv {
+                image: self.image.ok_or_else(|| missing("hv.image"))?,
+                log_level: self.log_level.unwrap_or(LogLevel::INFO),
+                serial_port: self.serial_port.unwrap_or(COM1),
+                reserve_mib,
+                deposit_mib: self.deposit_mib,
+                partitions: self.partitions.unwrap_or(DEFAULT_PARTITIONS),
+            },
+            root: Root {
+                kernel: self.kernel.ok_or_else(|| missing("root.kernel"))?,
+                initrd: self.initrd,
+                cmdline: self.cmdline.unwrap_or_default(),
+            },
+        })
+    }
+}
+
+/// Stores a key's value; the error describes the values that the key accepts.
+fn put<T>(slot: &mut Option<T>, name: &str, value: Result<T, &str>) -> Result<(), String> {
+    let value = value.map_err(|expected| format!("`{name}` must be {expected}"))?;
+    if slot.replace(value).is_some() {
+        return Err(format!("duplicate key `{name}`"));
+    }
+    Ok(())
+}
+
+fn string(value: Value) -> Option<String> {
+    match value {
+        Value::String(string) => Some(string),
+        Value::Integer(_) => None,
+    }
+}
+
+fn path(value: Value) -> Result<String, &'static str> {
+    let path = string(value).filter(|path| path.len() > 1 && path.starts_with('\\'));
+    path.ok_or("an absolute path, starting with `\\`")
+}
+
+fn log_level(value: Value) -> Result<LogLevel, &'static str> {
+    Ok(match string(value).as_deref() {
+        Some("error") => LogLevel::ERROR,
+        Some("warn") => LogLevel::WARN,
+        Some("info") => LogLevel::INFO,
+        Some("debug") => LogLevel::DEBUG,
+        Some("trace") => LogLevel::TRACE,
+        _ => return Err("\"error\", \"warn\", \"info\", \"debug\", or \"trace\""),
+    })
+}
+
+fn serial_port(value: Value) -> Result<u16, &'static str> {
+    Ok(match string(value).as_deref() {
+        Some("com1") => COM1,
+        Some("com2") => 0x2f8,
+        Some("com3") => 0x3e8,
+        Some("com4") => 0x2e8,
+        Some("none") => 0,
+        _ => return Err("\"com1\", \"com2\", \"com3\", \"com4\", or \"none\""),
+    })
+}
+
+fn mebibytes(value: Value) -> Result<u32, &'static str> {
+    match value {
+        Value::Integer(mib @ 1..) => u32::try_from(mib).ok(),
+        _ => None,
+    }
+    .ok_or("an integer from 1 to 4294967295")
+}
+
+fn partitions(value: Value) -> Result<u32, &'static str> {
+    match value {
+        Value::Integer(count @ 1..) => u32::try_from(count)
+            .ok()
+            .filter(|&count| count <= MAX_PARTITIONS),
+        _ => None,
+    }
+    .ok_or("an integer from 1 to 16384")
+}
+
+#[cfg(test)]
+mod tests;
