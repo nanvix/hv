@@ -1704,6 +1704,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_max_leaf() as nat,
                 old(self).spec_max_phys(),
             ),
+            old(self).synced() ==> spec::shrinking(
+                final(self).history(),
+                old(self).history().len() - 1,
+            ),
     {
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -1711,6 +1715,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         let absent = F::encode(Entry::Absent, level);
         self.mem.write(table, i, absent);
         proof {
+            assert(self.contents().dom() =~= pre.contents().dom());
             pre.lemma_entry(table, i as int);
             pre.lemma_write_leaf(*self, table, i as int, absent);
             pre.lemma_write_slots(*self, table, i as int, absent);
@@ -1797,6 +1802,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_max_leaf() as nat,
                 old(self).spec_max_phys(),
             ),
+            old(self).synced() ==> spec::shrinking(
+                final(self).history(),
+                old(self).history().len() - 1,
+            ),
     {
         proof {
             self.lemma_keeps(self.contents());
@@ -1812,6 +1821,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             let page = F::encode(Entry::Page { addr, attrs }, level);
             self.mem.write(table, i, page);
             proof {
+                assert(self.contents().dom() =~= pre.contents().dom());
                 pre.lemma_write_leaf(*self, table, i as int, page);
                 pre.lemma_write_slots(*self, table, i as int, page);
                 assert forall|v: u64| #[trigger]
@@ -2174,6 +2184,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_max_leaf() as nat,
                 old(self).spec_max_phys(),
             ),
+            old(self).synced() ==> spec::shrinking(
+                final(self).history(),
+                old(self).history().len() - 1,
+            ),
     {
         proof {
             if self.synced() {
@@ -2213,6 +2227,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     old(self).spec_max_leaf() as nat,
                     old(self).spec_max_phys(),
+                ),
+                old(self).synced() ==> spec::shrinking(
+                    self.history(),
+                    old(self).history().len() - 1,
                 ),
             decreases self.nodes@.len(),
         {
@@ -2296,6 +2314,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         pre.spec_max_leaf() as nat,
                         pre.spec_max_phys(),
                     );
+                    // The unlink keeps the frames, and the next change gives `t` up.
+                    assert(unlinked.dom() =~= pre.contents().dom());
+                    assert forall|j: int|
+                        old(self).history().len() - 1 <= j < h.len() - 1 implies h[j + 1].dom()
+                        <= #[trigger] h[j].dom() by {
+                        if j < k {
+                            assert(h[j] == pre.history()[j] && h[j + 1] == pre.history()[j + 1]);
+                        } else if j == k {
+                            assert(h[j + 1] == unlinked);
+                        } else {
+                            assert(h[j] == unlinked && h[j + 1] == self.contents());
+                        }
+                    }
                 }
             }
         }

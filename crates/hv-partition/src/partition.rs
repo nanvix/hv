@@ -152,11 +152,13 @@ pub struct Partitions<A, S, E, I, V> {
     /// with that child. CPUs may still walk them through what they cache, so they stay free
     /// until that invalidation is done (T4).
     quarantine: Ghost<Map<Frame, PartitionId>>,
-    /// What each child's address space held at each of its generations: what a CPU that flushed
-    /// the child at a generation may have cached of it since (hv-shootdown's `History`).
+    /// What each partition's address space held at each of its generations: what a CPU that
+    /// flushed the partition at a generation may have cached of it since (hv-shootdown's
+    /// `History`).
     history: Ghost<Map<(PartitionId, nat), Map<Gfn, Mapping>>>,
-    /// For each child and generation, the memory of the child's EPT that was current when the
-    /// generation came: a CPU that flushed the child at that generation reads it or later ones.
+    /// For each partition and generation, the memory of the partition's EPT that was current when
+    /// the generation came: a CPU that flushed the partition at that generation reads it or later
+    /// ones.
     from: Ghost<spec_fn(PartitionId, nat) -> nat>,
     /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
     vps: V,
@@ -206,6 +208,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             children.push(None);
         }
         let root = Root { ept, iommu, drain: false };
+        proof {
+            root.ept.lemma_current();
+        }
+        let ghost generation = cpus.generation(ROOT)->0;
+        let ghost view = root.ept.view();
+        let ghost current = (root.ept.memories().len() - 1) as nat;
         let table = Partitions {
             frames,
             children,
@@ -213,8 +221,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             cpus,
             pending: None,
             quarantine: Ghost(Map::empty()),
-            history: Ghost(Map::empty()),
-            from: Ghost(|p: PartitionId, t: nat| 0nat),
+            history: Ghost(Map::empty().insert((ROOT, generation), view)),
+            from: Ghost(
+                |p: PartitionId, t: nat|
+                    if p == ROOT {
+                        current
+                    } else {
+                        0nat
+                    },
+            ),
             vps,
         };
         proof {
@@ -223,6 +238,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 init(s) && s.frames == table.frames@ && s.platform.partition_cap == capacity
                     && s.last_gen == table.cpus.last() && s.partitions[ROOT].ept_gen
                     == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
+                coverage::lemma_covers_new(table);
                 proofs::lemma_new(table, s);
             }
         }
