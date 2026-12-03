@@ -191,8 +191,9 @@ impl Block {
     }
 
     /// Sets guest register `r` to `v`, which fits it (`spec::assigned`). A segment that isn't
-    /// present becomes unusable, and a change to RFLAGS.TF or IA32_DEBUGCTL.BTF updates a pending
-    /// single-step trap that blocking holds back.
+    /// present becomes unusable, a change to RFLAGS.TF or IA32_DEBUGCTL.BTF updates a pending
+    /// single-step trap that blocking holds back, and RFLAGS without IF turns a shadow by STI into
+    /// one by MOV SS.
     pub fn write(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
@@ -325,12 +326,26 @@ impl Block {
         }
     }
 
+    /// RFLAGS. A shadow by STI needs IF (§29.3.1.5), so without IF it becomes one by MOV SS, which
+    /// blocks at least as much (`view::blocking` likewise).
     fn set_rflags(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Rflags, v),
             spec::keeps_hidden(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.rflags = v;
+        let intr = self.vmcs.checked.guest.interruptibility;
+        if intr & 1 != 0 && v & 0x200 == 0 {
+            proof {
+                assert(intr & 3 != 0 && ((intr & !1) | 2) & 3 != 0 && ((intr & !1) | 2) & 8 == intr
+                    & 8 && ((intr & !1) | 2) & !3 == intr & !3 && ((intr & !1) | 2) & !0xb == intr
+                    & !0xb && ((intr & !1) | 2) & 1 == 0) by (bit_vector)
+                    requires
+                        intr & 1 != 0,
+                ;
+            }
+            self.vmcs.checked.guest.interruptibility = (intr & !1) | 2;
+        }
         self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             reveal(spec::hidden_clear);

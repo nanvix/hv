@@ -150,21 +150,20 @@ pub fn injection_fields(i: Option<Injection>) -> (f: (u32, u32, u32))
 }
 
 /// The interruptibility state `intr` with hv-virt's shadow `shadow` and NMI blocking
-/// `nmi_blocked`. A shadow keeps the kind of blocking that `intr` has; a new one is blocking by
-/// STI where RFLAGS.IF (`interrupts`) allows it (§29.3.1.5), and by MOV SS otherwise. The other
-/// bits stay as they were.
+/// `nmi_blocked`. A shadow by MOV SS stays one; any other shadow is by STI where RFLAGS.IF
+/// (`interrupts`) allows it (§29.3.1.5), and by MOV SS otherwise, which blocks at least as much.
+/// The kind is then a function of the shadow, IF, and the kind that the processor last saved.
+/// The other bits stay as they were.
 pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) -> (r: u32)
     ensures
         spec::shadow(r) == shadow,
         spec::nmi_blocked(r) == nmi_blocked,
         r & !0xb == intr & !0xb,
+        shadow && !interrupts ==> r & 1 == 0,
 {
-    assert(intr & 3 <= 3) by (bit_vector);
     let kind: u32 = if !shadow {
         0
-    } else if intr & 3 != 0 {
-        intr & 3
-    } else if interrupts {
+    } else if intr & 2 == 0 && interrupts {
         1
     } else {
         2
@@ -175,10 +174,10 @@ pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) ->
         0
     };
     assert((((intr & !0xb) | kind | nmi) & 3 != 0) == (kind != 0) && (((intr & !0xb) | kind | nmi)
-        & 8 != 0) == (nmi != 0) && ((intr & !0xb) | kind | nmi) & !0xb == intr & !0xb)
-        by (bit_vector)
+        & 8 != 0) == (nmi != 0) && ((intr & !0xb) | kind | nmi) & !0xb == intr & !0xb && (kind != 1
+        ==> ((intr & !0xb) | kind | nmi) & 1 == 0)) by (bit_vector)
         requires
-            kind <= 3,
+            kind <= 2,
             nmi == 0 || nmi == 8,
     ;
     (intr & !0xb) | kind | nmi

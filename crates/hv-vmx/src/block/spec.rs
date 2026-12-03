@@ -169,8 +169,9 @@ pub proof fn lemma_regs(r: Reg)
 }
 
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
-/// before, and the rest of the shadow that hv-virt sees is unchanged. Opaque, so that callers
-/// frame a register by name rather than by the view's cases.
+/// before, and the rest of the shadow that hv-virt sees is unchanged; only the interrupt shadow's
+/// kind may change (`same_blocking`). Opaque, so that callers frame a register by name rather
+/// than by the view's cases.
 #[verifier::opaque]
 pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
     &&& forall|k: Reg| #[trigger]
@@ -182,7 +183,10 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.vmcs.region == old.vmcs.region && new.vmcs.launched == old.vmcs.launched
     &&& new.vmcs.checked.controls == old.vmcs.checked.controls
     &&& new.vmcs.checked.guest.activity == old.vmcs.checked.guest.activity
-    &&& new.vmcs.checked.guest.interruptibility == old.vmcs.checked.guest.interruptibility
+    &&& same_blocking(
+        old.vmcs.checked.guest.interruptibility,
+        new.vmcs.checked.guest.interruptibility,
+    )
     &&& new.vmcs.unchecked.exception_bitmap == old.vmcs.unchecked.exception_bitmap
     &&& new.vmcs.unchecked.cr0_mask == old.vmcs.unchecked.cr0_mask
     &&& new.vmcs.unchecked.cr0_read_shadow == old.vmcs.unchecked.cr0_read_shadow
@@ -192,6 +196,13 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.filter == old.filter && new.timer == old.timer
     &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
     &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
+}
+
+/// Interruptibility states `old` and `new` block alike what hv-virt sees, the shadow and NMIs, and
+/// differ at most in the shadow's kind: blocking by STI (bit 0) or by MOV SS (bit 1).
+pub open spec fn same_blocking(old: u32, new: u32) -> bool {
+    &&& view::shadow(new) == view::shadow(old) && view::nmi_blocked(new) == view::nmi_blocked(old)
+    &&& new & !3 == old & !3
 }
 
 /// What a reset state needs of the guest state that hv-virt's view leaves out (SDM Vol. 3C
