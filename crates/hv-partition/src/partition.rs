@@ -55,6 +55,7 @@ mod coverage;
 pub mod memory;
 #[cfg(verus_keep_ghost)]
 mod o1;
+pub mod policy;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod pool_side;
