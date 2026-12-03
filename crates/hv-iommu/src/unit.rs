@@ -21,6 +21,8 @@ use vstd::prelude::*;
 #[cfg(verus_only)]
 use crate::caps::spec::{spec_caps, supported};
 #[cfg(verus_only)]
+use crate::descriptor::spec::{Desc, decode};
+#[cfg(verus_only)]
 use crate::regs::Hw;
 #[cfg(verus_only)]
 use crate::regs::spec::*;
@@ -221,6 +223,9 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                     + 1
                 &&& final(self).hw().submitted.take(old(self).hw().submitted.len() + descs.len())
                     == old(self).hw().submitted + descs@
+                &&& decode(
+                    final(self).hw().submitted[old(self).hw().submitted.len() + descs.len()],
+                ) matches Some(Desc::Wait { .. })
             },
     {
         if descs.len() as u64 >= SLOTS - 1 || !invalidations(descs) {
