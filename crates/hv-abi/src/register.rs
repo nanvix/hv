@@ -27,6 +27,9 @@ impl RegisterName {
     /// The [`InterruptState`].
     pub const INTERRUPT_STATE: Self = Self(0x0001_0003);
     /// A [`PendingException`] that hv delivers at the VP's next entry, as an emulator raises it.
+    /// `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE` if both it and
+    /// [`Self::PENDING_INTERRUPTION`] are pending. `SET_VP_REGISTERS` accepts the pair, but an
+    /// exit never leaves both pending.
     pub const PENDING_EVENT0: Self = Self(0x0001_0004);
     /// The second half of a TLFS pending event, which an emulator writes along with
     /// [`Self::PENDING_EVENT0`]. An exception's event fits in the first half, so in v0 this
@@ -107,8 +110,12 @@ impl RegisterName {
     pub const MTRR_FIX64K_00000: Self = Self(0x0008_0070);
     pub const TSC_AUX: Self = Self(0x0008_007b);
     pub const XSS: Self = Self(0x0008_008b);
+    /// `IA32_S_CET`. Children don't see CET in v0, whose CPUID bits hv hides, so this register,
+    /// [`Self::SSP`], and [`Self::INTERRUPT_SSP_TABLE_ADDR`] read as zero and take only zero.
     pub const S_CET: Self = Self(0x0008_008d);
+    /// The shadow-stack pointer: zero only in v0, as with [`Self::S_CET`].
     pub const SSP: Self = Self(0x0008_008e);
+    /// `IA32_INTERRUPT_SSP_TABLE_ADDR`: zero only in v0, as with [`Self::S_CET`].
     pub const INTERRUPT_SSP_TABLE_ADDR: Self = Self(0x0008_0093);
     /// `IA32_TSC_DEADLINE`. The VMM's APIC (stage A) has no TSC-deadline mode, which the VP's
     /// CPUID then hides, so in v0 the register reads as zero and takes only zero.
