@@ -208,7 +208,9 @@ How each case is handled:
 `hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
 basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
 them ([hvctl](../hvctl.md)). On main, hv's dispatcher refuses that scope as an invalid parameter: the glue that
-serves it comes with the hypercall line ([open points](#open-points)).
+serves it comes with the hypercall line ([open points](#open-points)). Its frames scope, refused the same way for
+now, is to count the frames of hv's frame table by owner, which `hvctl stats --frames` prints: a frame that a
+deleted child left mapped would show as `shared`.
 
 Each CPU counts its own exits: the root's and the children's run loops are to count each VM exit by its basic exit
 reason as they handle it, and only that CPU writes its counts, so counting takes no locked instruction. The `Stats`
