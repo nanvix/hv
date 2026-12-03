@@ -49,6 +49,8 @@ os:
     - kernel-modules-core
     install:
     - kernel-hv
+    # hvdrv: loads at boot, and creates /dev/hv under hv.
+    - hvdrv-kmod
     - openssh-server
     # Firmware and the regulatory database for the Intel Wi-Fi that kernel-hv
     # enables; linux-firmware's weak dependencies leave them out.
