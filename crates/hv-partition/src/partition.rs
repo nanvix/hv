@@ -88,6 +88,8 @@ pub enum Reason {
     Cpuid,
     /// A CPUID entry of leaf 0Dh sets an XSAVE feature that hv can't virtualize.
     CpuidXsave,
+    /// The pages that the call lists can't hold the VP's state.
+    Buffer,
 }
 
 /// Why a call failed.
@@ -177,7 +179,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 #![trigger table.refines(s)]
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
-                    ==> table.refines(s),
+                    && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) ==> table.refines(s),
     {
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -195,7 +197,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 #![trigger table.refines(s)]
                 init(s) && s.frames == table.frames@ && s.platform.partition_cap == capacity
                     && s.last_gen == table.cpus.last() && s.partitions[ROOT].ept_gen
-                    == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
+                    == table.cpus.generation(ROOT)->0 && s.cpus.dom() == Set::<nat>::range(
+                    0,
+                    table.vps.cpus(),
+                ) implies table.refines(s) by {
                 proofs::lemma_new(table, s);
             }
         }
@@ -560,3 +565,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 }
 
 } // verus!
+
+#[cfg(test)]
+impl<A, S, E, I, V> Partitions<A, S, E, I, V> {
+    /// The VP directory, for tests elsewhere in the crate that run its VPs.
+    pub(crate) fn directory(&mut self) -> &mut V {
+        &mut self.vps
+    }
+}

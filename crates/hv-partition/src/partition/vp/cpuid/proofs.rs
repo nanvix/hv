@@ -97,6 +97,7 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
