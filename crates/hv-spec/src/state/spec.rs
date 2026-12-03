@@ -88,7 +88,7 @@ impl State {
     pub open spec fn running(self, c: CpuId) -> VpRef {
         match self.cpus[c].mode {
             CpuMode::Root => VpRef { partition: ROOT, index: c },
-            CpuMode::Child { vp } => vp,
+            CpuMode::Child { vp, .. } => vp,
         }
     }
 

@@ -2,6 +2,38 @@
 // Licensed under the MIT License.
 
 use super::*;
+use crate::descriptor::{iotlb_global, wait};
+use sim::{Pages, Sim, Word};
+
+#[test]
+fn submits_to_the_invalidation_queue() {
+    let sim = Sim::default();
+    let mut regs = Regs::new(&sim);
+    let (mut queue, frame) = Pages::one();
+    let word = Word::alloc();
+    let status = word.status();
+    regs.set_iqa(frame);
+    regs.set_qie();
+    assert_eq!(sim.iqa.get(), frame);
+    assert_eq!(regs.status() & QIE, QIE);
+    assert_eq!(*sim.commands.borrow(), [QIE]);
+    let descs = [iotlb_global(), wait(status.addr(), 7)];
+    for (slot, d) in descs.iter().enumerate() {
+        queue.write(frame, 2 * slot as u64, d.lo);
+        queue.write(frame, 2 * slot as u64 + 1, d.hi);
+    }
+    // SAFETY: only waits submitted through these registers name the word, and nothing else
+    // writes it.
+    assert_eq!(unsafe { regs.wait_status(&status) }, 0);
+    // SAFETY: the test turned queued invalidation on with these registers and this queue, the
+    // simulated unit reads the pages themselves, and the test changes no slot. The wait writes
+    // `status`'s word, which `Word` keeps for these registers' waits alone.
+    unsafe { regs.submit(&queue, 2) };
+    // SAFETY: as for the first read.
+    assert_eq!(unsafe { regs.wait_status(&status) }, 7);
+    assert_eq!(*sim.completed.borrow(), descs);
+    assert_eq!((sim.head.get(), sim.tail.get()), (2, 2));
+}
 
 #[test]
 fn reaches_the_registers_in_the_window() {
