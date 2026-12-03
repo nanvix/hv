@@ -105,11 +105,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             }
             return (Err(Error::InsufficientMemory), pre);
         }
-        self.generation = next(self.generation);
-        self.root.generation = self.generation;
         self.root.drain = true;
         let ghost mid = *self;
-        self.pend(0, self.generation);
+        self.pend(0);
         proof {
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
         }
