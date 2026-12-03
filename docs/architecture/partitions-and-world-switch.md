@@ -173,6 +173,12 @@ switch: no child can turn them on. When a feature leaves the mask, its obligatio
 XSAVE areas are sized for the maximum over all supported features, never from the size for the current XCR0, which
 changes at run time (and which QEMU 11.1 under WHPX misreports).
 
+`DispatchVp` saves the root's XSAVE components with XSAVEC into such an area, one per CPU, and loads the child's
+from the child's own area, in the compacted format of the components that its CPUID enables. XRSTOR initializes
+every other component that hv switches, so none of the root's values reach the child. Before it loads anything, hv
+checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR takes, a CR0
+and CR4 without the bits that hv owns, and an area that XRSTOR takes.
+
 ## Speculation mitigations
 
 Every dispatch applies IBPB in both directions, from the root to the child and back, as defense in depth: enhanced

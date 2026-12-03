@@ -51,7 +51,7 @@ use crate::directory::{self, Directory, MAX_VPS, Records};
 use crate::dispatch::CHILD_VPID;
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 
-mod regs;
+pub mod regs;
 
 verus! {
 

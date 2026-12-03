@@ -1,25 +1,28 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The world switch's glue (docs/architecture/partitions-and-world-switch.md): so far, the
-//! directory of the children's VPs, which the partition table's VP calls and DispatchVp share,
-//! where hv reaches the frames of its pool that hold the VPs' records and the areas that the
-//! records name, and the parts of a new child VP that only hv's backend knows: its control block,
-//! with the children's shared intercept filter.
+//! The world switch's glue (docs/architecture/partitions-and-world-switch.md): the directory of the
+//! children's VPs, which the partition table's VP calls and DispatchVp share, where hv reaches the
+//! frames of its pool that hold the VPs' records and the areas that the records name, the parts of
+//! a new child VP that only hv's backend knows: its control block, with the children's shared
+//! intercept filter, and DispatchVp itself (`dispatch`).
 //!
 //! hv builds the directory once at boot, before the partition table starts, and keeps it for good
-//! (`start`): a call reads it without the table's lock, and its slots outlive the VPs.
+//! (`start`): a call reads it without the table's lock, and its slots outlive the VPs. With it, hv
+//! takes each CPU's area for the root's XSAVE state while a child runs.
+
+mod dispatch;
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_hypercall::page::Page;
-use hv_intrinsics::cpu::read_tsc;
-use hv_partition::root::cr::{CR0_NE, CR4_SMXE, CR4_VMXE, actual_cr0, actual_cr4};
+use hv_intrinsics::cpu::{cpuid, read_tsc};
+use hv_partition::root::cr::{actual_cr0, actual_cr4};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg};
+use hv_virt::guest::{CHILD_CR0, Owned, Reg};
 use hv_vmx::block::Block;
 use hv_vmx::caps::{Caps, discover};
 use hv_vmx::cpu::{Region, copy_host, read_raw};
@@ -27,12 +30,14 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
 use hv_vp::dispatch::CHILD_VPID;
+use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
 use hv_vp::record::Record;
 use hv_vp::switch::ChildFilter;
 use hv_vp::vps::Blocks;
 use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
+pub use self::dispatch::dispatch_vp;
 use crate::log::error;
 use crate::{memory, percpu, stop, vmx};
 
@@ -41,12 +46,6 @@ pub type Vps = Directory<Record<Block>, Frames>;
 
 /// CR0 as a VP reads it at reset: CD, NW, and ET (SDM Vol. 3A, Table 10-1).
 const RESET_CR0: u64 = 0x6000_0010;
-
-/// The bits of CR0 and CR4 that hv owns for children: the children's own (`CHILD_CR0`,
-/// `CHILD_CR4`), and those that VMX operation fixes to 1 (CR0.NE, CR4.VMXE) or that SMX uses
-/// (CR4.SMXE), which a child reads from its shadow.
-const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE;
-const OWNED_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
 
 /// Where hv reaches the frames of its pool: through its direct map, at their physical addresses.
 pub struct Frames;
@@ -138,30 +137,47 @@ static mut BITMAPS: Bitmaps = Bitmaps {
     msr: [0; 512],
 };
 
-/// The directory and the children's shared parts: built once (`claimed`), then `published`.
+/// What DispatchVp needs to switch the XSAVE state: the components that the CPUs support in XCR0
+/// (CPUID.(EAX=0DH,ECX=0):EDX:EAX), and each CPU's area for the root's state, `size` bytes from
+/// `areas` on, by CPU index.
+pub struct Xsave {
+    pub host: u64,
+    pub areas: u64,
+    pub size: u64,
+}
+
+/// The directory, the children's shared parts, and the XSAVE areas: built once (`claimed`), then
+/// `published`.
 struct Global {
     claimed: AtomicBool,
     published: AtomicBool,
+    capacity: AtomicU64,
     directory: UnsafeCell<Option<Vps>>,
     children: UnsafeCell<Option<Children>>,
+    xsave: UnsafeCell<Option<Xsave>>,
 }
 
-// SAFETY: only the call to `start` that claims the directory writes it and the children's parts,
-// before it publishes them, and `directory` and `children` read them only once they're published,
-// after which they never change. The directory's slots are atomics.
+// SAFETY: only the call to `start` that claims the directory writes it, the children's parts, and
+// the XSAVE areas' place, before it publishes them, and `directory`, `children`, and `xsave` read
+// them only once they're published, after which they never change. The directory's slots are
+// atomics, and each CPU uses only its own XSAVE area.
 unsafe impl Sync for Global {}
 
 static GLOBAL: Global = Global {
     claimed: AtomicBool::new(false),
     published: AtomicBool::new(false),
+    capacity: AtomicU64::new(0),
     directory: UnsafeCell::new(None),
     children: UnsafeCell::new(None),
+    xsave: UnsafeCell::new(None),
 };
 
 /// Builds the directory of the children's VPs, for the partition identifiers below `n`, whose VPs
-/// run on hv's CPUs, and returns it; with VMX, also what their control blocks share. The bootstrap
-/// processor calls it once, at boot, once the CPUs share their capabilities (`vmx::share`) and
-/// before the partition table starts. A second call, or a bound beyond the directory's, stops hv.
+/// run on hv's CPUs, and returns it; with VMX, also what their control blocks share, and with
+/// XSAVEC, each CPU's area for the root's XSAVE state. The bootstrap processor calls it once, at
+/// boot, once the CPUs share their capabilities (`vmx::share`) and before the partition table
+/// starts. A second call, a bound beyond the directory's, or a boot pool without room for the
+/// areas stops hv.
 pub fn start(n: u64) -> &'static Vps {
     let cpus = percpu::cpus().len() as u64;
     if n > MAX_PARTITIONS || cpus > MAX_CPUS {
@@ -170,14 +186,37 @@ pub fn start(n: u64) -> &'static Vps {
     if GLOBAL.claimed.swap(true, Ordering::AcqRel) {
         stop::fatal(|| error!("world: the VP directory starts twice"));
     }
-    // SAFETY: only the call that claimed the directory writes it and the children's parts, before
-    // it publishes them, and nothing writes them afterwards.
+    let children = shared();
+    let xsave = children.as_ref().and_then(|_| xsave_areas(cpus));
+    // SAFETY: only the call that claimed the directory writes it, the children's parts, and the
+    // XSAVE areas' place, before it publishes them, and nothing writes them afterwards.
     let vps: &'static Vps = unsafe {
-        *GLOBAL.children.get() = shared();
+        *GLOBAL.children.get() = children;
+        *GLOBAL.xsave.get() = xsave;
         (*GLOBAL.directory.get()).insert(Directory::new(n, cpus))
     };
+    GLOBAL.capacity.store(n, Ordering::Relaxed);
     GLOBAL.published.store(true, Ordering::Release);
     vps
+}
+
+/// Each of the `cpus` CPUs' area for the root's XSAVE state while a child runs, from the boot pool,
+/// large enough for every component that the CPU supports in XCR0, if the CPU has XSAVEC, which
+/// the children's compacted areas need. Stops hv if the boot pool can't spare them.
+fn xsave_areas(cpus: u64) -> Option<Xsave> {
+    const XSAVE: u32 = 1 << 26;
+    const XSAVEC: u32 = 1 << 1;
+    if cpuid(1, 0).ecx & XSAVE == 0 || cpuid(0xd, 1).eax & XSAVEC == 0 {
+        error!("world: children can't run: the CPU lacks XSAVEC");
+        return None;
+    }
+    let leaf = cpuid(0xd, 0);
+    let host = (u64::from(leaf.edx) << 32) | u64::from(leaf.eax);
+    let size = u64::from(leaf.ecx).div_ceil(4096) * 4096;
+    let Some(areas) = memory::alloc_frames(size / 4096 * cpus) else {
+        stop::fatal(|| error!("world: the boot pool has no room for {cpus} XSAVE areas"));
+    };
+    Some(Xsave { host, areas, size })
 }
 
 /// What the children's control blocks share, from the bootstrap processor, which runs this, if it
@@ -204,11 +243,30 @@ fn shared() -> Option<Children> {
 }
 
 /// The directory of the children's VPs, once it has started.
-#[allow(dead_code, reason = "DispatchVp reads it")]
 pub fn directory() -> Option<&'static Vps> {
     if GLOBAL.published.load(Ordering::Acquire) {
         // SAFETY: the directory never changes once published.
         unsafe { (*GLOBAL.directory.get()).as_ref() }
+    } else {
+        None
+    }
+}
+
+/// The number of partition identifiers that the directory has, once it has started, else 0.
+fn capacity() -> u64 {
+    if GLOBAL.published.load(Ordering::Acquire) {
+        GLOBAL.capacity.load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+/// What DispatchVp needs to switch the XSAVE state, once the directory has started, if children
+/// can run.
+fn xsave() -> Option<&'static Xsave> {
+    if GLOBAL.published.load(Ordering::Acquire) {
+        // SAFETY: the areas' place never changes once published.
+        unsafe { (*GLOBAL.xsave.get()).as_ref() }
     } else {
         None
     }

@@ -27,7 +27,6 @@ use hv_console::ring::LogRing;
 use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
-use hv_hypercall::result;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::read_tsc;
 use hv_mm::frames::Frames;
@@ -189,7 +188,7 @@ pub fn vmcall<T: Table>(
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = dispatch_vp(cpu, vmx, block, partition, vp);
+            let (rax, fast_out) = world::dispatch_vp(cpu, vmx, block, partition, vp);
             complete(block, len, rax, fast_out);
         }
     }
@@ -205,18 +204,6 @@ fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) 
         block.set_reg(Reg::Gpr(8), r8);
     }
     exits::complete(block, len);
-}
-
-/// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, and returns its
-/// RAX and its outputs. No child runs yet, so it fails as if `partition` weren't a child.
-fn dispatch_vp(
-    _cpu: &'static PerCpu,
-    _vmx: &mut Cpu,
-    _block: &mut Block,
-    _partition: u64,
-    _vp: u64,
-) -> (u64, Option<(u64, u64)>) {
-    (result::value(Status::INVALID_PARTITION_ID, 0), None)
 }
 
 /// The time bound of one execution of a rep call: a TSC deadline.
