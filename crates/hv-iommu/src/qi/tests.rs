@@ -11,7 +11,7 @@ use crate::regs::sim::{Pages, QEMU_HAW, Sim, Word};
 fn start(regs: &mut Regs<&Sim>, word: &Word) -> Result<Queue<Pages>, Timeout> {
     let (pages, frame) = Pages::one();
     // SAFETY: the test builds no waits of its own, and the simulated unit reads the pages
-    // themselves.
+    // themselves, only while the test submits, so dropping them frees nothing it may fetch.
     unsafe { enable(regs, pages, frame, word.status()) }
 }
 
