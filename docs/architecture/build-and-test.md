@@ -1,6 +1,7 @@
 # Build and test
 
-Plan: §7 and §8, with details from the `xtask-build-test`, `nested-vmx-probe`, and `ci-pipeline` entries in §9.4.
+Plan: §7 and §8, with details from the `xtask-build-test`, `nested-vmx-probe`, `ci-pipeline`, `azurelinux-images`,
+`linux-child`, and `baremetal-laptop` entries in §9.4.
 Setup steps are in `docs/dev-setup.md`, CI details in `docs/ci.md`, and the test inventory in [testing.md](../testing.md).
 
 hv is developed on Windows 11. Everything that targets Windows or bare metal builds natively there, and everything
@@ -72,8 +73,9 @@ flowchart TB
   that come from 11.1.0, until the first complete 11.2 installer ships and replaces the pin.
 - Nesting needs QEMU's in-kernel APIC, the default under WHPX, so there's no split irqchip, and with it no
   interrupt remapping: `intel-iommu` does DMA remapping only.
-- QEMU's DMAR lists explicit device scopes, with no INCLUDE_PCI_ALL unit, and its VT-d keeps a single fault record.
-  Real hardware may differ in both.
+- QEMU's DMAR lists explicit device scopes, with no INCLUDE_PCI_ALL unit, so QEMU runs set hv's development-only
+  override of the catch-all check ([boot](boot.md#vt-d-first)); and its VT-d keeps a single fault record. Real
+  hardware may differ in both.
 - QEMU's instruction emulator can't handle MMX, SSE, or AVX accesses to MMIO, so hv and its test payloads use
   scalar MMIO accesses.
 - QEMU's software emulator (TCG) can't emulate VT-x, so scenarios that need VT-x run under WHPX. Scenarios that
@@ -107,6 +109,61 @@ timeout. A test ends a run by writing a value to the exit device's I/O port, and
 `(value << 1) | 1`. xtask builds the ESP image itself, and attaches the root disk built in the container. The same
 definition runs under WHPX on the development host, or under TCG when the scenario doesn't need VT-x.
 
+## Disk layouts and images
+
+```mermaid
+flowchart LR
+    subgraph OUT["Build outputs"]
+        HVB["hvloader and hv"]
+        RB["The root's kernel,<br/>initramfs, and command line"]
+        RD["Root disk: Azure Linux 4,<br/>with its own ESP"]
+        CD["Azure Linux child disk"]
+        MC["Minimal child:<br/>kernel and initramfs"]
+    end
+    subgraph RL["QEMU, root layout"]
+        ESP["hv's ESP, built per run:<br/>hv, the root's boot files, hv.toml,<br/>and the scenario's own files"]
+        RDQ["The root disk, as a snapshot"]
+        CDQ["A child's disk, as a snapshot"]
+    end
+    USB["USB image: the root disk,<br/>with hv's ESP in place of its own"]
+    QU["QEMU's usb-boot: a disk with the<br/>same layout, as a USB stick"]
+    BM["A USB stick for the<br/>bare-metal test machine"]
+    HVB --> ESP
+    RB --> ESP
+    MC --> ESP
+    RD --> RDQ
+    CD --> CDQ
+    HVB --> USB
+    RB --> USB
+    RD --> USB
+    USB -. "same layout,<br/>QEMU's hv.toml" .- QU
+    USB --> BM
+```
+
+- **The root layout,** which most scenarios use: xtask builds hv's ESP for each run, with hvloader, hv, the root's
+  kernel and initramfs, an `hv.toml` that boots them with the root disk's own command line, and the files that the
+  scenario adds. QEMU attaches the root disk as a snapshot, so a run's writes are discarded. The root can read hv's
+  ESP, which is how a scenario hands files to the root, such as a child and the script that drives it.
+- **The USB layout** is the bare-metal medium. `cargo xtask image usb` makes one disk: the root disk, with an ESP that
+  boots hv in place of its own. That ESP holds hvloader, both as the loader that firmware starts from removable media
+  and for a firmware boot entry, hv, the root's kernel and initramfs, and an `hv.toml` with no development-only
+  setting. Every partition keeps its GUID, because the root's command line and file systems name them. The
+  `usb-boot` scenario checks the layout before a stick is written: it builds a disk laid out the same way, from the
+  root disk and the scenario's ESP with QEMU's `hv.toml`, and boots it as a USB stick in QEMU
+  ([bare metal](../bare-metal.md)).
+- **Children:** the minimal child is a kernel and initramfs that a VMM boots directly, for fast tests, and the Azure
+  Linux child is a disk that boots through UEFI and VMBus, with the UEFI firmware from the `openvmm-hv` package
+  ([root-side software](root-software.md#deployment)). The `image-minimal` scenario boots the minimal child under
+  plain QEMU, without hv.
+- **Child scenarios** (`linux-child`), which are being added: `child-linux`, `child-linux-smp`, and
+  `child-azurelinux` run under WHPX only, since a child needs hv and hv needs VT-x. The root's command line starts
+  the scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts the child
+  through `hvctl`, whose service for the partition runs OpenVMM
+  ([partitions as services](root-software.md#partitions-as-services)). The script relays the child's console to the
+  root's, and ends the run through the exit device: after the child's marker, or with a line that says what failed.
+  The minimal child comes from hv's ESP; the Azure Linux child's disk is attached as one more disk, which the root's
+  OpenVMM gives the child as a VMBus SCSI disk. The run's memory must hold the root and the child.
+
 ## CI topology
 
 ```mermaid
@@ -115,13 +172,15 @@ flowchart LR
     CHG["Changes to the container, packaging,<br/>image definitions, or version pins"]
     NIGHT["Nightly schedule"]
     subgraph HOSTED["GitHub-hosted Linux runners"]
-        subgraph PRW["PR workflow: one cargo xtask command per job"]
-            TR["trust-report"]
-            LINT["lint: rustfmt,<br/>clippy per target, verusfmt"]
-            B["build: hv and hvloader"]
-            BS["boot-smoke:<br/>QEMU under TCG"]
-            UT["test: host tests"]
-            VER["verify: Verus"]
+        subgraph PRW["PR workflow: one cargo xtask command per check"]
+            subgraph CHK["checks: one job, whose steps<br/>keep going after a failure"]
+                TR["trust-report"]
+                LINT["lint: rustfmt,<br/>clippy per target, verusfmt,<br/>actionlint"]
+                B["build: hv and hvloader"]
+                UT["test: host tests"]
+                BS["boot-smoke:<br/>QEMU under TCG"]
+            end
+            VER["verify: Verus,<br/>a job of its own"]
         end
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
         STAB["Verification stability:<br/>Verus with other Z3 seeds"]
@@ -137,20 +196,47 @@ flowchart LR
 ```
 
 - The PR workflow runs on every pull request, whatever its base branch, on every push to `main`, and on demand.
-  Draft pull requests skip its jobs, and marking one ready for review runs them. Its jobs are independent, and each
-  runs one `cargo xtask` command, so CI and the development host share their entry points.
+  Draft pull requests skip its jobs, and marking one ready for review runs them. It has two jobs: `checks`, whose
+  steps are the trust report, lint, the build, the host tests, and `boot-smoke`, and `verify`, which runs Verus.
+  Each check runs one `cargo xtask` command, so CI and the development host share their entry points. A step of
+  `checks` runs even after another fails, so every run shows each check's result. A pull request that changes only
+  documentation skips the work of every check but the trust report, which reads TRUSTED.md. Lint also runs
+  actionlint on the workflows whenever `.github/` changes, so an invalid workflow fails its pull request rather than
+  every later push.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
-- `main` is protected: it requires resolved review conversations and every check of the PR workflow.
+- `main` is protected: it requires resolved review conversations, and both jobs of the PR workflow to pass.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
   instance per function, so that a proof that passes by luck shows up.
+- Nightly, the fuzz workflow runs the targets in `fuzz/`, 20 minutes in all ([fuzzing](#fuzzing)). No pull
+  request runs them.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
   on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How
   verified".
 - CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
   prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
+
+## Fuzzing
+
+Verus proves the verified crates against their specifications, but a proof covers only what it states, under what
+it assumes. It assumes that the trusted code it calls, such as hv's ports and glue, keeps its specification. It
+assumes that the hardware models are right. And it says nothing past the specification. Fuzzing complements the
+proofs where input comes from outside hv: the firmware's tables, the guests' page tables, and the root's calls. A
+target runs real code on libFuzzer's inputs, with overflow checks and AddressSanitizer on, so a run checks it end
+to end, trusted code included. Where verified code calls a port, the target's double asserts the preconditions
+that the port's specification gives that code, so a call outside them is a finding too. hv-spec's predicates have
+no executable form, so a target checks the outcomes that the documentation states, not the whole specification.
+
+- `fuzz/` holds the targets, as a workspace of its own: outside the production crates, and out of the build, the
+  verification, and the trust report. `cargo xtask fuzz <target>` builds one with the nightly that `[fuzz]` pins,
+  and runs it in the build container on any host. `cargo xtask lint` and `test` check `fuzz/` with the stable
+  toolchain when it changes, or when a crate that it fuzzes does.
+- Each target's corpus starts from the seeds in `fuzz/corpus/<target>/`, derived from the crate's tests, and the
+  nightly runs on `main` keep growing it in their cache.
+- A target may also start from files elsewhere in the repository (`[package.metadata.seeds]` in `fuzz/Cargo.toml`):
+  the ACPI parsers' targets start from the QEMU fixtures' tables, which hv-acpi's tests read where they are.
 
 ## Design rationale
 
@@ -161,6 +247,9 @@ flowchart LR
 - **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x. KVM on hosted
   runners proved unreliable for OVMF, and most of them are AMD, so CI runs QEMU under TCG, and the scenarios that
   need VT-x run on the development host.
+- **The Rust checks in one job:** CI and the Copilot reviews share GitHub Free's 20 concurrent hosted jobs, so a job
+  waits for a runner far longer than it runs. The checks that build Rust queue once, in one job, and share one setup
+  and one compile cache. Verus, the slowest check, keeps a job of its own.
 
 ## Open points
 

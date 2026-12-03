@@ -6,12 +6,20 @@
 //! run on it.
 //!
 //! hv requires what its VMCSs use and treats every other feature as optional. It accepts a
-//! processor that forces controls on, as long as hv's VMCSs can carry them. Nested VMX under
-//! QEMU/WHPX (docs/nested-probe.md) passes: it forces HLT, MWAIT, and MONITOR exiting on, and it has
-//! no VMX-preemption timer, no wait-for-SIPI activity state, no APIC virtualization, VMCS
-//! shadowing, PML, or WBINVD exiting, and only write-back EPT paging structures. A processor
-//! without the TRUE capability MSRs (IA32_VMX_BASIC[55]) forces CR3-load and CR3-store exiting on,
-//! which hv doesn't handle, so hv refuses it.
+//! processor that forces controls on, as long as hv's VMCSs can carry them. It also requires the
+//! bits that VMX operation fixes in CR0 and CR4 to let a guest run in real mode, as RESET, INIT, and
+//! a new VP start one (`spec::fixed_ok`): Intel's processors and nested VMX fix only PE, NE, and PG
+//! in CR0, and VMXE in CR4, to 1. Nested VMX under QEMU/WHPX (docs/nested-probe.md) passes: it
+//! forces HLT, MWAIT, and MONITOR exiting on, and it has no VMX-preemption timer, no wait-for-SIPI
+//! activity state, no APIC virtualization, VMCS shadowing, PML, or WBINVD exiting, and only
+//! write-back EPT paging structures. A processor without the TRUE capability MSRs
+//! (IA32_VMX_BASIC[55]) forces CR3-load and CR3-store exiting on, which hv doesn't handle, so hv
+//! refuses it.
+//!
+//! Discovery also reports whether the processor is immune to iTLB multihit (CVE-2018-12207), a
+//! machine check when a guest executes from a page whose size the paging structures change. On a
+//! processor that isn't, hv backs a child's large pages with 4 KiB EPT entries instead of 2 MiB
+//! ones (owner decision, 2026-12-02), as it does where EPT has no 2-MByte pages.
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use vstd::prelude::*;
@@ -36,6 +44,8 @@ pub struct Raw {
     pub cpuid_1_ecx: u32,
     /// CPUID.(EAX=07H,ECX=0):EBX, whose bit 2 enumerates SGX and bit 11 RTM.
     pub cpuid_7_ebx: u32,
+    /// CPUID.(EAX=07H,ECX=0):EDX, whose bit 29 enumerates IA32_ARCH_CAPABILITIES.
+    pub cpuid_7_edx: u32,
     /// CPUID.(EAX=07H,ECX=1):EAX, whose bit 26 enumerates linear-address masking.
     pub cpuid_7_1_eax: u32,
     /// CPUID.80000001H:EDX, whose bit 20 enumerates execute-disable (IA32_EFER.NXE).
@@ -44,6 +54,9 @@ pub struct Raw {
     pub cpuid_80000008_eax: u32,
     /// IA32_TME_ACTIVATE, where CPUID.(EAX=07H,ECX=0):ECX[13] enumerates TME.
     pub tme_activate: u64,
+    /// IA32_ARCH_CAPABILITIES (10AH), where CPUID.(EAX=07H,ECX=0):EDX[29] enumerates it. Its bit 6
+    /// is PSCHANGE_MC_NO.
+    pub arch_capabilities: u64,
     /// IA32_VMX_BASIC.
     pub basic: u64,
     /// IA32_VMX_PINBASED_CTLS, IA32_VMX_PROCBASED_CTLS, IA32_VMX_EXIT_CTLS, and
@@ -97,6 +110,12 @@ pub const PROC_FORCEABLE: u64 = 0xf600_65f2;
 /// EPT (bit 1), enable VPID (5), and unrestricted guest (7). A processor may force only these on.
 pub const PROC2_USED: u64 = 0xa2;
 
+/// The secondary controls that let guests execute instructions natively, which would raise #UD
+/// in VMX non-root operation without them (Table 27-7): enable RDTSCP (bit 3), enable INVPCID
+/// (12), enable XSAVES/XRSTORS (20), and enable user wait and pause (26). hv's VMCSs set the ones
+/// that the processor allows, and hv-virt's capabilities report them (`Caps::offer`).
+pub const PROC2_NATIVE: u64 = 0x0410_1008;
+
 /// The primary VM-exit controls that hv's VMCSs set (Table 27-14): save debug controls (bit 2),
 /// host address-space size (9), save and load IA32_PAT (18, 19), and save and load IA32_EFER (20,
 /// 21).
@@ -126,6 +145,18 @@ pub const EPT_VPID_USED: u64 = 0x0601_0610_4040;
 /// larger, so hv traps guest writes to IA32_DEBUGCTL and keeps them within these bits.
 pub const DEBUGCTL_SUPPORTED: u64 = 0x3;
 
+/// The CR0 bits that hv lets VMX operation fix to 1 (IA32_VMX_CR0_FIXED0, A.7): PE and PG, which
+/// unrestricted guest frees, NE, and ET, which a real-mode guest of hv's sets.
+pub const CR0_FIXABLE: u64 = 0x8000_0031;
+
+/// The CR0 bits that a real-mode guest of hv's sets, which IA32_VMX_CR0_FIXED1 must let be 1: NE
+/// and ET.
+pub const CR0_REAL: u64 = 0x30;
+
+/// The CR4 bit that hv lets VMX operation fix to 1 (IA32_VMX_CR4_FIXED0, A.8), and which
+/// IA32_VMX_CR4_FIXED1 must let be 1: VMXE, the only CR4 bit that a real-mode guest of hv's sets.
+pub const CR4_FIXABLE: u64 = 0x2000;
+
 /// What a processor lacks that hv needs from VMX.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
@@ -150,12 +181,18 @@ pub enum Missing {
     /// CPUID reports a linear-address width other than 48 or 57 bits, or a MAXPHYADDR above 52
     /// bits or not above the TME key-ID bits.
     AddressWidths,
+    /// VMX operation fixes a CR0 or CR4 bit that a real-mode guest of hv's can't have
+    /// (`spec::fixed_ok`): IA32_VMX_CR0_FIXED0 fixes to 1 a bit other than PE, ET, NE, and PG,
+    /// IA32_VMX_CR0_FIXED1 fixes ET or NE to 0, IA32_VMX_CR4_FIXED0 fixes to 1 a bit other than
+    /// VMXE, or IA32_VMX_CR4_FIXED1 fixes VMXE to 0.
+    FixedBits,
 }
 
 /// The VMX capabilities of a processor that has everything hv needs (`spec::requirements_met`):
 /// `discover` makes them.
 pub struct Caps {
     pub(crate) vmx: VmxCaps,
+    pub(crate) pschange_mc_no: bool,
 }
 
 impl Caps {
@@ -165,6 +202,26 @@ impl Caps {
             *vmx == self@,
     {
         &self.vmx
+    }
+
+    /// Whether the processor enumerates PSCHANGE_MC_NO (`spec::pschange_mc_no`): a guest can't
+    /// cause a machine check by executing from a page whose size the paging structures change, so
+    /// 2 MiB EPT leaves are safe for children (iTLB multihit, CVE-2018-12207).
+    pub fn pschange_mc_no(&self) -> (r: bool)
+        ensures
+            r == self.spec_pschange_mc_no(),
+    {
+        self.pschange_mc_no
+    }
+
+    /// Whether a child's large page may be a single 2 MiB EPT leaf on the processor: EPT supports
+    /// 2-MByte pages (IA32_VMX_EPT_VPID_CAP[16], A.10), and the processor enumerates
+    /// PSCHANGE_MC_NO.
+    pub fn large_leaf(&self) -> (r: bool)
+        ensures
+            r == self.spec_large_leaf(),
+    {
+        bit(self.vmx.ept_vpid_cap, 16) && self.pschange_mc_no
     }
 
     /// The VMCS revision identifier (IA32_VMX_BASIC[30:0]), which the VMXON region and every
@@ -177,6 +234,55 @@ impl Caps {
             proofs::lemma_revision(self.vmx.basic);
         }
         (self.vmx.basic & 0x7fff_ffff) as u32
+    }
+}
+
+/// Whether children's large pages may be single 2 MiB EPT leaves, given the CPUs that hv adds:
+/// only if every one of them allows it (`Caps::large_leaf`): its EPT supports 2-MByte pages, and it
+/// enumerates PSCHANGE_MC_NO (iTLB multihit). Otherwise a child's large page is a table of 4 KiB
+/// leaves, which every CPU supports. hv adds every CPU in VMX operation, as it meets their offers
+/// (`offer::meet`), and publishes `allowed`.
+pub struct LargeLeaves {
+    pub(crate) all: bool,
+    // Ghost state: plain builds erase every read of it.
+    #[allow(dead_code)]
+    pub(crate) seen: Ghost<Seq<bool>>,
+}
+
+impl LargeLeaves {
+    /// No CPU yet.
+    pub fn start() -> (r: LargeLeaves)
+        ensures
+            r.seen() == Seq::<bool>::empty(),
+    {
+        LargeLeaves { all: true, seen: Ghost(Seq::empty()) }
+    }
+
+    /// Adds `cpu`'s capabilities.
+    pub fn add(&mut self, cpu: &Caps)
+        ensures
+            final(self).seen() == old(self).seen().push(cpu.spec_large_leaf()),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let b = cpu.large_leaf();
+        let ghost s = self.seen@;
+        proof {
+            proofs::lemma_every_push(s, b);
+        }
+        *self = LargeLeaves { all: self.all && b, seen: Ghost(s.push(b)) };
+    }
+
+    /// Whether every CPU added allows 2 MiB leaves for children: none was added, or all were.
+    pub fn allowed(&self) -> (r: bool)
+        ensures
+            r == spec::every(self.seen()),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.all
     }
 }
 
@@ -235,7 +341,8 @@ fn controls_ok(msr: u64, used: u64, forceable: u64) -> (r: bool)
 pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     ensures
         r is Ok <==> spec::supported(*raw),
-        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw),
+        r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw) && caps.spec_pschange_mc_no()
+            == spec::pschange_mc_no(*raw),
 {
     let vmx = vmx_caps(raw);
     if !bit(raw.cpuid_1_ecx as u64, 5) {
@@ -269,7 +376,16 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         || vmx.linear_width == 57)) {
         return Err(Missing::AddressWidths);
     }
-    Ok(Caps { vmx })
+    if vmx.cr0_fixed0 & !CR0_FIXABLE != 0 || vmx.cr0_fixed1 & CR0_REAL != CR0_REAL || vmx.cr4_fixed0
+        & !CR4_FIXABLE != 0 || vmx.cr4_fixed1 & CR4_FIXABLE != CR4_FIXABLE {
+        return Err(Missing::FixedBits);
+    }
+    Ok(
+        Caps {
+            vmx,
+            pschange_mc_no: bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6),
+        },
+    )
 }
 
 } // verus!
