@@ -245,6 +245,7 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
     } by {
         assert(after.frames@[f] != before.frames@[f]);
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 } // verus!
