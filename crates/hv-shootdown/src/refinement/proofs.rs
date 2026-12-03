@@ -106,6 +106,15 @@ pub proof fn lemma_inv_tlbs(s: ShootdownProtocol::State, h: History, st: State)
     }
 }
 
+/// A generation's coverage starts with the memories that hv writes from the moment it comes: none
+/// yet.
+pub proof fn lemma_covered_start(mems: Memories, h: History, p: PartitionId, t: nat, g: nat)
+    ensures
+        covered(mems, mems.len() as int, h, p, t, g),
+{
+    reveal(covered);
+}
+
 /// A translation that covered memories hold, from their first covered one on, is one that the
 /// pair `(p, t)` stands for.
 pub proof fn lemma_covered_since(
@@ -125,6 +134,7 @@ pub proof fn lemma_covered_since(
     ensures
         since(h, p, t, g).contains(TlbEntry { partition: p, gfn, mapping: mems[k][gfn] }),
 {
+    reveal(covered);
     let u = choose|u: nat| t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn]);
     assert(held(h, p, u).contains(TlbEntry { partition: p, gfn, mapping: mems[k][gfn] }));
     assert(Set::<nat>::range(t, g + 1).contains(u));
@@ -152,6 +162,8 @@ pub proof fn lemma_covered_grow(
     ensures
         covered(next, from, h.insert((p, g), after), p, t, g),
 {
+    reveal(covered);
+    reveal(old_or_new);
     let grown = h.insert((p, g), after);
     assert forall|k: int, gfn: Gfn|
         from <= k < next.len() && #[trigger] next[k].contains_key(gfn) implies exists|u: nat|
@@ -191,6 +203,8 @@ pub proof fn lemma_covered_shrink(
     ensures
         covered(next, from, h.insert((p, g + 1), after), p, t, g + 1),
 {
+    reveal(covered);
+    reveal(old_or_new);
     let shrunk = h.insert((p, g + 1), after);
     assert forall|k: int, gfn: Gfn|
         from <= k < next.len() && #[trigger] next[k].contains_key(gfn) implies exists|u: nat|
@@ -226,6 +240,7 @@ pub proof fn lemma_covered_other(
     ensures
         covered(mems, from, h.insert((p, u), a), q, t, g),
 {
+    reveal(covered);
     let other = h.insert((p, u), a);
     assert forall|k: int, gfn: Gfn|
         from <= k < mems.len() && #[trigger] mems[k].contains_key(gfn) implies exists|v: nat|
