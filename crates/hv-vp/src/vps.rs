@@ -105,6 +105,11 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     offsets: Vec<u64>,
     /// The VPs, by their slot's key.
     entries: Vec<Option<Entry<B, M>>>,
+    /// Each partition slot's VP high-water mark: its VPs' indices are below it.
+    tops: Vec<u32>,
+    /// The partition high-water mark: only the partition slots below it have VPs. With `tops`, it
+    /// keeps the scans of every VP to the slots that VPs may hold.
+    ptop: usize,
     /// The VP that the lock holder holds, whose entry holds the claim on its record.
     held: Option<(u16, u32)>,
     /// The paging features of hv's CPUs, with which TranslateGva walks.
@@ -310,17 +315,21 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         let n = capacity as usize;
         let mut phases: Vec<directory::Phase> = Vec::with_capacity(n);
         let mut offsets: Vec<u64> = Vec::with_capacity(n);
+        let mut tops: Vec<u32> = Vec::with_capacity(n);
         let mut p: usize = 0;
         while p < n
             invariant
                 p <= n,
                 phases@.len() == p,
                 offsets@.len() == p,
+                tops@.len() == p,
                 forall|q: int| 0 <= q < p ==> #[trigger] phases@[q] == directory::Phase::None,
+                forall|q: int| 0 <= q < p ==> #[trigger] tops@[q] == 0,
             decreases n - p,
         {
             phases.push(directory::Phase::None);
             offsets.push(0);
+            tops.push(0);
             p += 1;
         }
         proof {
@@ -347,6 +356,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             phases,
             offsets,
             entries,
+            tops,
+            ptop: 0,
             held: None,
             paging: Paging::new::<B, M>(),
             vps: Ghost(Map::empty()),
@@ -354,12 +365,13 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             msrs: Ghost(Map::empty()),
         };
         proof {
-            assert forall|q: nat| #[trigger] c.part_wf(q) by {
-                assert forall|i: nat| !#[trigger] c.present(q, i) by {
-                    if q < c.phases@.len() && i < MAX_VPS {
-                        proofs::lemma_key_range(q, i, c.phases@.len());
-                    }
+            assert forall|q: nat, i: nat| !#[trigger] c.present(q, i) by {
+                if q < c.phases@.len() && i < MAX_VPS {
+                    proofs::lemma_key_range(q, i, c.phases@.len());
                 }
+            }
+            assert forall|q: nat| #[trigger] c.part_wf(q) by {
+                assert forall|i: nat| !#[trigger] c.present(q, i) by {}
             }
             assert forall|q: nat| #[trigger] c.vps(q).is_empty() by {
                 assert(c.vps(q).dom() =~= Set::empty());
@@ -561,6 +573,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             if let Some((hp, hi)) = self.held {
                 assert(before.present(hp as nat, hi as nat));
             }
+            assert forall|q2: nat, j: nat| #[trigger] self.present(q2, j) implies before.present(
+                q2,
+                j,
+            ) by {}
+            Self::lemma_bounds_kept(before, *self);
         }
     }
 
@@ -578,6 +595,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 self.directory == before.directory,
                 self.phases@ == before.phases@,
                 self.offsets@ == before.offsets@,
+                self.tops@ == before.tops@,
+                self.ptop == before.ptop,
                 self.held == before.held,
                 self.vps@ == before.vps@,
                 self.owners@ == before.owners@,
@@ -682,13 +701,29 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 assert(self.entries@[slot_key(hp as nat, hi as nat) as int]
                     == before.entries@[slot_key(hp as nat, hi as nat) as int]);
             }
+            assert forall|q2: nat, j: nat| #[trigger] self.present(q2, j) implies before.present(
+                q2,
+                j,
+            ) by {
+                proofs::lemma_key_range(q2, j, before.phases@.len());
+                proofs::lemma_key_range(q, 0, before.phases@.len());
+                if q2 == q {
+                    assert(self.entries@[slot_key(q, j) as int] == unclaimed(
+                        before.entries@[slot_key(q, j) as int],
+                    ));
+                } else {
+                    assert(self.entries@[slot_key(q2, j) as int] == before.entries@[slot_key(
+                        q2,
+                        j,
+                    ) as int]);
+                }
+            }
+            Self::lemma_bounds_kept(before, *self);
         }
     }
 
     fn close(&mut self, p: u16) {
         let ghost before = *self;
-        self.phases.set(p as usize, directory::Phase::None);
-        self.directory.set_phase(p as u64, directory::Phase::None);
         proof {
             let q = p as nat;
             assert(before.part_wf(q));
@@ -698,6 +733,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     assert(before.vps_of(q).dom().contains(i));
                 }
             }
+        }
+        self.phases.set(p as usize, directory::Phase::None);
+        self.directory.set_phase(p as u64, directory::Phase::None);
+        // The partition slot has no VPs: lower the high-water marks past the slots without any.
+        self.tops.set(p as usize, 0);
+        let mut top = self.ptop;
+        while top > 0 && self.tops[top - 1] == 0
+            invariant
+                top <= self.ptop <= self.tops@.len(),
+                forall|q: nat, j: nat| #[trigger]
+                    before.present(q, j) ==> q < top && j < self.tops@[q as int],
+            decreases top,
+        {
+            top -= 1;
+        }
+        self.ptop = top;
+        proof {
+            let q = p as nat;
             assert forall|f: Frame| !#[trigger] before.owners_of(q).contains_key(f) by {
                 if before.owners_of(q).contains_key(f) {
                     assert(before.owned_frame(q, f));
@@ -721,6 +774,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             }
             if let Some((hp, hi)) = self.held {
                 assert(before.present(hp as nat, hi as nat));
+            }
+            assert forall|q2: nat, j: nat| #[trigger] self.present(q2, j) implies q2 < self.ptop
+                && j < self.tops@[q2 as int] by {
+                assert(before.present(q2, j));
             }
         }
     }
@@ -837,35 +894,34 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     fn in_run_page(&self, frame: u64) -> (r: bool) {
-        let n = self.phases.len();
         let mut p: usize = 0;
-        while p < n
+        while p < self.ptop
             invariant
-                p <= n,
-                n == self.phases@.len(),
+                p <= self.ptop,
                 self.inv(),
                 forall|q: nat, j: nat|
                     q < p && #[trigger] self.vps_of(q).contains_key(j) ==> !self.vps_of(
                         q,
                     )[j].run_page.contains(frame as nat),
-            decreases n - p,
+            decreases self.ptop - p,
         {
             proof {
                 assert(self.part_wf(p as nat));
             }
+            let top = self.tops[p];
             let mut i: u32 = 0;
-            while i < MAX_VPS as u32
+            while i < top
                 invariant
-                    i <= MAX_VPS,
-                    p < n,
-                    n == self.phases@.len(),
+                    i <= top <= MAX_VPS,
+                    top == self.tops@[p as int],
+                    p < self.ptop,
                     self.inv(),
                     self.part_wf(p as nat),
                     forall|j: nat|
                         j < i && #[trigger] self.vps_of(p as nat).contains_key(j) ==> !self.vps_of(
                             p as nat,
                         )[j].run_page.contains(frame as nat),
-                decreases MAX_VPS - i,
+                decreases top - i,
             {
                 proof {
                     proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
@@ -959,6 +1015,12 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         },
                     ),
                 );
+                if self.tops[p as usize] <= i {
+                    self.tops.set(p as usize, i + 1);
+                }
+                if self.ptop <= p as usize {
+                    self.ptop = p as usize + 1;
+                }
                 let ghost vp = reset_vp(run_page);
                 self.vps = Ghost(
                     self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp)),
@@ -983,6 +1045,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         }
                     }
                     assert(self.entry_wf(q, j));
+                    Self::lemma_bounds_grown(before, *self, q, j);
                     Self::lemma_created(before, *self, q, j, vp);
                     let (from, to) = (before.owners_of(q).dom(), self.owners_of(q).dom());
                     assert forall|f: Frame| #[trigger]
