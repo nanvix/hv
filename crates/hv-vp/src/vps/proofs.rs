@@ -4,8 +4,12 @@
 use vstd::prelude::*;
 
 use hv_spec::prim::Frame;
+use hv_spec::state::CpuidKey;
 
+use super::policy::Limits;
+use super::regs::spec::{agrees, lemma_agrees, value};
 use super::spec::{frame_set, has_frame};
+use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
 use crate::directory::spec::key;
 
@@ -44,6 +48,29 @@ pub proof fn lemma_address(f: u64)
 {
     assert(0 < f < 0x100_0000_0000 ==> f << 12 != 0 && (f << 12) & !0x000f_ffff_ffff_f000u64 == 0)
         by (bit_vector);
+}
+
+/// What the invariant says of a claimed record doesn't depend on the record's limits: its
+/// agreement with the VP's view, and its CPUID table.
+pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
+    ensures
+        forall|vp: Vp, features: u64| #[trigger]
+            agrees(vp, features, Record { limits, ..rec }) == agrees(vp, features, rec),
+        forall|cpuid: Map<CpuidKey, (nat, nat, nat, nat)>| #[trigger]
+            table_ok(cpuid, Record { limits, ..rec }) == table_ok(cpuid, rec),
+{
+    let new = Record { limits, ..rec };
+    assert forall|n: nat| #[trigger] value(new, n) == value(rec, n) by {}
+    assert forall|vp: Vp, features: u64| #[trigger]
+        agrees(vp, features, new) == agrees(vp, features, rec) by {
+        lemma_agrees(vp, features, rec);
+        lemma_agrees(vp, features, new);
+    }
+    assert forall|cpuid: Map<CpuidKey, (nat, nat, nat, nat)>| #[trigger]
+        table_ok(cpuid, new) == table_ok(cpuid, rec) by {
+        lemma_table_ok(cpuid, rec);
+        lemma_table_ok(cpuid, new);
+    }
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {

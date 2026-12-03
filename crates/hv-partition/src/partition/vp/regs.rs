@@ -3,15 +3,15 @@
 
 //! SetVpRegisters' register lists: the input's `RegisterAssoc`s, where a later pair for a name
 //! replaces an earlier one, over the fields that the VMM changed in the VP's register page and the
-//! interrupt state that a dirty RIP takes. The call checks each value that it would leave in a
-//! register before it writes any, all or none, and then writes only those values, so that a
-//! register never holds a value that it can't.
+//! interrupt state that a dirty RIP takes. The call checks every pair's value, and each value that
+//! it would leave in a register, before it writes any, all or none, and then writes only the values
+//! that stay, so that a register never holds a value that it can't.
 
 use vstd::prelude::*;
 
 use super::lookup;
 #[cfg(verus_only)]
-use super::spec::{last, lists, only_vps, regs_of, still, valid_all, written};
+use super::spec::{last, lists, only_vps, pairs_valid, regs_of, still, valid_all, written};
 use crate::ports::Vps;
 use crate::ports::vps::{INTERRUPT_STATE, TSC};
 #[cfg(verus_only)]
@@ -44,6 +44,105 @@ pub fn is_last(pairs: &[(u32, u128)], k: usize) -> (r: bool)
             return false;
         }
         j += 1;
+    }
+    true
+}
+
+/// Whether VP `i` of child `p` may hold each of the input's `pairs`, those that a later pair
+/// replaces included.
+pub fn pairs_ok<V: Vps>(vps: &V, p: u16, i: u32, pairs: &[(u32, u128)]) -> (ok: bool)
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        forall|k: int| 0 <= k < pairs@.len() ==> V::known(#[trigger] pairs@[k].0 as nat),
+    ensures
+        ok == pairs_valid::<V>(vps.vps(p as nat)[i as nat].cpuid, pairs@),
+{
+    let ghost cpuid = vps.vps(p as nat)[i as nat].cpuid;
+    let mut k: usize = 0;
+    while k < pairs.len()
+        invariant
+            k <= pairs@.len(),
+            vps.wf(),
+            vps.vps(p as nat).contains_key(i as nat),
+            cpuid == vps.vps(p as nat)[i as nat].cpuid,
+            forall|j: int| 0 <= j < pairs@.len() ==> V::known(#[trigger] pairs@[j].0 as nat),
+            forall|m: int|
+                #![trigger pairs@[m]]
+                0 <= m < k ==> V::value_valid(cpuid, pairs@[m].0 as nat, pairs@[m].1 as int),
+        decreases pairs@.len() - k,
+    {
+        if !vps.check(p, i, pairs[k].0, pairs[k].1) {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Whether VP `i` of child `p` may hold each register that a call that sets its state takes from
+/// its register page, whatever the call sets over them: the dirty fields `dirty`, and the
+/// interrupt state `state` that a dirty RIP takes (hv-spec's `decode::vp::merged`).
+pub fn taken_ok<V: Vps>(vps: &V, p: u16, i: u32, dirty: &[(u32, u128)], state: Option<u128>) -> (ok:
+    bool)
+    requires
+        vps.wf(),
+        vps.vps(p as nat).contains_key(i as nat),
+        lists::<V>(Seq::empty(), dirty@),
+    ensures
+        ok == valid_all::<V>(
+            vps.vps(p as nat)[i as nat].cpuid,
+            written(regs_of(dirty@), state, Map::empty()),
+        ),
+{
+    let ghost cpuid = vps.vps(p as nat)[i as nat].cpuid;
+    let ghost d = regs_of(dirty@);
+    let ghost w = written(d, state, Map::empty());
+    let mut k: usize = 0;
+    while k < dirty.len()
+        invariant
+            k <= dirty@.len(),
+            vps.wf(),
+            vps.vps(p as nat).contains_key(i as nat),
+            cpuid == vps.vps(p as nat)[i as nat].cpuid,
+            lists::<V>(Seq::empty(), dirty@),
+            d == regs_of(dirty@),
+            w == written(d, state, Map::empty()),
+            forall|m: int|
+                #![trigger dirty@[m]]
+                0 <= m < k ==> V::value_valid(cpuid, dirty@[m].0 as nat, dirty@[m].1 as int),
+        decreases dirty@.len() - k,
+    {
+        let (name, value) = dirty[k];
+        if !vps.check(p, i, name, value) {
+            proof {
+                super::proofs::lemma_regs_of_last(dirty@, k as int, name as nat);
+                assert(w.contains_key(name as nat) && w[name as nat] == value as int);
+            }
+            return false;
+        }
+        k += 1;
+    }
+    let state_ok = match state {
+        Some(value) => vps.check(p, i, INTERRUPT_STATE, value),
+        None => true,
+    };
+    if !state_ok {
+        proof {
+            assert(w.contains_key(INTERRUPT_STATE as nat));
+        }
+        return false;
+    }
+    proof {
+        assert forall|n: RegId| #[trigger] w.contains_key(n) implies V::value_valid(
+            cpuid,
+            n,
+            w[n],
+        ) by {
+            if !(n == INTERRUPT_STATE as nat && state is Some) {
+                let m = super::proofs::lemma_regs_of_present(dirty@, n);
+            }
+        }
     }
     true
 }
