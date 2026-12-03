@@ -378,20 +378,22 @@ pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     )
 }
 
-/// The order in which hv injects a VP's pending events, the ABI's: an NMI (vector 2) first, then
-/// the fixed interrupts by vector, the highest first.
-pub open spec fn rank(e: Event) -> nat {
+/// Event `f` comes before `e` in the order in which hv injects a VP's pending events, the ABI's:
+/// an NMI (vector 2) first, then the fixed interrupts by vector, the highest first. The model
+/// doesn't bound vectors, so the NMI test comes before any vectors are compared: no vector
+/// outranks an NMI.
+pub open spec fn outranks(f: Event, e: Event) -> bool {
     if e.vector == 2 {
-        256
+        false
     } else {
-        e.vector
+        f.vector == 2 || f.vector > e.vector
     }
 }
 
 /// No event pending at VP `vp` that it can take now outranks `e`.
 pub open spec fn first(vp: Vp, e: Event) -> bool {
     forall|f: Event| #[trigger]
-        vp.events.contains(f) && can_take(vp.regs, vp.activity, f) ==> rank(f) <= rank(e)
+        vp.events.contains(f) && can_take(vp.regs, vp.activity, f) ==> !outranks(f, e)
 }
 
 } // verus!
