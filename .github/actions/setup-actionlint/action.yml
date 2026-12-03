@@ -1,0 +1,40 @@
+name: Set up actionlint
+description: >-
+  Installs the actionlint Linux release that tools/versions.toml pins, after checking its SHA-256
+  digest. It's 2 MB, so it isn't cached.
+
+outputs:
+  actionlint-dir:
+    description: The directory with actionlint, for HV_ACTIONLINT_DIR
+    value: ${{ steps.pin.outputs.dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read the pin
+      id: pin
+      shell: bash
+      run: |
+        python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+        import os
+        import tomllib
+        with open("tools/versions.toml", "rb") as f:
+            pin = tomllib.load(f)["actionlint"]
+        url = "https://github.com/rhysd/actionlint/releases/download/v{}/{}"
+        print("url=" + url.format(pin["version"], pin["linux-asset"]))
+        print("sha256=" + pin["linux-sha256"])
+        print("dir=" + os.path.join(os.environ["RUNNER_TEMP"], "actionlint"))
+        EOF
+
+    - name: Download and check the release
+      shell: bash
+      env:
+        URL: ${{ steps.pin.outputs.url }}
+        SHA256: ${{ steps.pin.outputs.sha256 }}
+        DIR: ${{ steps.pin.outputs.dir }}
+      run: |
+        cd "$RUNNER_TEMP"
+        curl --fail --silent --show-error --location --retry 3 -o actionlint.tar.gz "$URL"
+        echo "$SHA256  actionlint.tar.gz" | sha256sum --check --strict
+        mkdir -p "$DIR"
+        tar -xzf actionlint.tar.gz -C "$DIR" actionlint

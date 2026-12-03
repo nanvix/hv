@@ -35,8 +35,12 @@ pub enum Exit {
     Init,
     /// The guest triple-faulted (SVM: shutdown).
     TripleFault,
-    /// An exception that hv intercepts, with its error code if it pushes one.
-    Exception { vector: u8, error_code: Option<u32> },
+    /// An exception that hv intercepts: its vector, its error code if it pushes one, and the
+    /// payload that delivering it records, which the exit leaves out (`reflect`): for #DB, the
+    /// debug conditions, active high, in the layout of VMX's pending debug exceptions; for #PF,
+    /// the faulting address, for CR2; 0 otherwise. `software` marks INT1, INT3, and INTO, which
+    /// exit on the instruction itself, with neither an error code nor a payload.
+    Exception { vector: u8, error_code: Option<u32>, payload: u64, software: bool },
     Cpuid,
     Hlt,
     Mwait,
@@ -45,6 +49,9 @@ pub enum Exit {
     Invd,
     /// WBINVD or WBNOINVD.
     Wbinvd,
+    /// RDPMC, which hv intercepts for every child (`Intercepts::child_safe`): the PMU is hidden
+    /// from children, so hv injects #GP.
+    Rdpmc,
     Xsetbv,
     /// GETSEC (VMX only; SVM's SKINIT is a virtualization instruction).
     Getsec,
@@ -62,6 +69,10 @@ pub enum Exit {
     /// A malformed nested paging structure (VMX: EPT misconfiguration; SVM: a nested page fault
     /// on a reserved bit).
     NestedMisconfig { gpa: u64 },
+    /// The processor's gate held the entry back (`Processor::enter`): the guest didn't run, and
+    /// `ExitInfo::interrupted` holds the injection that the entry would have made. hv has work
+    /// for the CPU first, such as a kick whose NMI arrived while the CPU was in hv.
+    Gated,
     /// An exit that hv never enables, by the backend's reason code.
     Unsupported { reason: u32 },
 }
@@ -85,41 +96,65 @@ pub struct ExitInfo {
     pub exit: Exit,
     /// The length of the instruction that exited, which hv skips when it completes it.
     pub insn_len: u8,
-    /// The event whose delivery the exit interrupted, which hv redelivers (`event::plan`).
+    /// The event whose delivery the exit interrupted, which hv redelivers (`event::plan`): some
+    /// exactly when the exit interrupted a delivery (VMX: the IDT-vectoring information is valid;
+    /// SVM: EXITINTINFO is). After it reflects an exception whose exit interrupted a delivery,
+    /// hv returns a child's CPU to the root (`reflect::reflection`).
     pub interrupted: Option<Injection>,
 }
+
+/// The most exits of a child's VP in a row that hv handles itself in one dispatch: then it returns
+/// the CPU to the root, with DispatchVp's interrupted outcome, and the root dispatches the VP
+/// again (owner decision, 2026-12-02). Beside the return after an exception that interrupted a
+/// delivery (`reflect::reflection`), this bounds the time that a child can keep a CPU in hv, with
+/// its interrupts off, whatever loop of exits the child finds.
+pub const HANDLED_LIMIT: u32 = 64;
 
 /// What hv does with an exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Disposition {
-    /// hv handles it from the VP's own state and its partition's policy, then re-enters.
+    /// hv handles it from the VP's own state and its partition's policy, then re-enters, unless
+    /// it returns a child's CPU to the root (`HANDLED_LIMIT`, `reflect::reflection`).
     Handle,
-    /// hv injects the events that wait (`event::plan`), then re-enters.
+    /// hv injects its own events that wait (`event::plan`), then re-enters, unless it returns a
+    /// child's CPU to the root (`HANDLED_LIMIT`).
     Deliver,
     /// At the root: hv serves its mailbox and pends an NMI that no request explains for the
-    /// root, then re-enters.
+    /// root, then re-enters. An entry that the gate held back (`Exit::Gated`) is a kick that came
+    /// before the entry: hv serves its mailbox and enters again.
     Nmi,
     /// The CPU returns to the root: to take a physical interrupt or, as the child's VMM, to handle
-    /// the exit.
+    /// the exit, or to inject the event for which it asked for a window. After an entry that the
+    /// gate held back, the root dispatches the VP again (DispatchVp's interrupted outcome).
     ToRoot,
     /// The root's hypercall: hv's dispatcher runs it, or injects #UD if the root's user mode
     /// issued it.
     Hypercall,
-    /// hv ignores it and re-enters.
+    /// hv ignores it and re-enters, unless it returns a child's CPU to the root
+    /// (`HANDLED_LIMIT`).
     Drop,
     /// hv resets the platform: the root failed, or hv's tables did, which the proofs rule out.
     Reset,
 }
 
-/// Where hv routes `exit` of a root VP (`root`) or a child VP, `covered` telling whether the
-/// partition's MSR policy covers the MSR of an MSR exit.
-pub open spec fn spec_route(exit: Exit, root: bool, covered: bool) -> Disposition {
+/// Where hv routes `exit` of a root VP (`root`) or a child VP. `covered` tells whether the
+/// partition's MSR policy covers the MSR of an MSR exit, and `vmm_window` whether a window exit's
+/// window is one that the child's VMM asked for (stage A), with no event of hv's own waiting for
+/// it: the VMM owns its events, so the window goes to the VMM.
+pub open spec fn spec_route(
+    exit: Exit,
+    root: bool,
+    covered: bool,
+    vmm_window: bool,
+) -> Disposition {
     match (exit, root) {
+        (Exit::InterruptWindow, false) if vmm_window => Disposition::ToRoot,
+        (Exit::NmiWindow, false) if vmm_window => Disposition::ToRoot,
         (Exit::InterruptWindow | Exit::NmiWindow | Exit::TimerExpired, _) => Disposition::Deliver,
         (Exit::Init, _) => Disposition::Drop,
         (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
-        (Exit::Nmi, true) => Disposition::Nmi,
+        (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
@@ -131,7 +166,8 @@ pub open spec fn spec_route(exit: Exit, root: bool, covered: bool) -> Dispositio
             | Exit::Unsupported { .. }
             | Exit::Hlt
             | Exit::PortIo { .. }
-            | Exit::NestedFault { .. },
+            | Exit::NestedFault { .. }
+            | Exit::Gated,
             false,
         ) => Disposition::ToRoot,
         _ => Disposition::Handle,
@@ -139,16 +175,18 @@ pub open spec fn spec_route(exit: Exit, root: bool, covered: bool) -> Dispositio
 }
 
 #[verifier::when_used_as_spec(spec_route)]
-pub fn route(exit: Exit, root: bool, covered: bool) -> (d: Disposition)
+pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool) -> (d: Disposition)
     ensures
-        d == route(exit, root, covered),
+        d == route(exit, root, covered, vmm_window),
 {
     match (exit, root) {
+        (Exit::InterruptWindow, false) if vmm_window => Disposition::ToRoot,
+        (Exit::NmiWindow, false) if vmm_window => Disposition::ToRoot,
         (Exit::InterruptWindow | Exit::NmiWindow | Exit::TimerExpired, _) => Disposition::Deliver,
         (Exit::Init, _) => Disposition::Drop,
         (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
-        (Exit::Nmi, true) => Disposition::Nmi,
+        (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
@@ -160,7 +198,8 @@ pub fn route(exit: Exit, root: bool, covered: bool) -> (d: Disposition)
             | Exit::Unsupported { .. }
             | Exit::Hlt
             | Exit::PortIo { .. }
-            | Exit::NestedFault { .. },
+            | Exit::NestedFault { .. }
+            | Exit::Gated,
             false,
         ) => Disposition::ToRoot,
         _ => Disposition::Handle,
