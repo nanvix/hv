@@ -7,17 +7,28 @@
 //! a child, in the wrong phase, and for a property that v0 doesn't have. A child's EPT root comes
 //! from hv's pool, so a create fails with INSUFFICIENT_MEMORY until the root deposits a page, which
 //! it withdraws again once the child is gone. The case first takes every page from hv's pool, so
-//! that the pool starts empty.
+//! that the pool starts empty. Last, it fills hv's partition table up to the cap that discovery
+//! reports: one more child fails with NO_RESOURCES, even with a page in the pool, until a deletion
+//! frees a slot.
 
+use hv_abi::discovery::LEAF_LIMITS;
 use hv_abi::hypercall::{CallCode, Control, Status};
+use hv_abi::memory::WITHDRAW_MAX_REPS;
 use hv_abi::partition::{PartitionId, Property};
 
 use crate::catch::Exception;
 use crate::harness::Harness;
 use crate::hypercall::{self, Frames, Regs};
+use crate::x86;
 
 /// The page that the case deposits for its child's EPT root.
 static TABLE: Frames<1> = Frames::new();
+/// The most children that the case fills hv's table with: those of hv's default cap, 256
+/// partitions, the root's included.
+const CHILDREN: usize = 255;
+/// The pages that the case deposits to fill the table: an EPT root for each child, and one more,
+/// which stays in hv's pool.
+static ROOTS: Frames<{ CHILDREN + 1 }> = Frames::new();
 
 /// A property that v0 doesn't have.
 const UNKNOWN: Property = Property(2);
@@ -72,6 +83,86 @@ pub fn run(h: &mut Harness) {
         "WithdrawMemory fails with NO_RESOURCES once hv's pool is empty",
         hypercall::withdraw(1) == (Status::NO_RESOURCES, 0),
     );
+    full_table(h);
+}
+
+/// Fills hv's partition table, whose cap, the root's slot included, is ECX of discovery leaf
+/// 4000_0004h. With the cap's children, CreatePartition fails with NO_RESOURCES, never
+/// INSUFFICIENT_MEMORY, though hv's pool still has a page, and a deletion frees a slot. Leaves no
+/// child, and hv's pool empty.
+fn full_table(h: &mut Harness) {
+    const WHAT: &str = "a full partition table";
+    let cap = x86::cpuid(LEAF_LIMITS, 0).ecx as usize;
+    if cap == 0 {
+        return h.skip(WHAT, "hv doesn't report its partition cap");
+    }
+    if cap > CHILDREN + 1 {
+        return h.skip(WHAT, "hv's cap needs more pages than the case has");
+    }
+    let frames: [u64; CHILDREN + 1] = core::array::from_fn(|i| ROOTS.frame(i));
+    let pages = &frames[..cap];
+    // SAFETY: the payload never touches `ROOTS`.
+    let deposited = unsafe { hypercall::deposit(0, pages) };
+    if deposited != (Status::SUCCESS, cap as u16) {
+        h.check(
+            format_args!("DepositMemory takes a page for each child, and one more ({deposited:?})"),
+            false,
+        );
+        hypercall::drain();
+        return;
+    }
+    let mut children = [0; CHILDREN];
+    let mut made = 0;
+    let refused = loop {
+        match hypercall::create(0) {
+            Ok(child) if made < CHILDREN => {
+                children[made] = child;
+                made += 1;
+            }
+            result => break result,
+        }
+    };
+    h.check(
+        "CreatePartition makes one child fewer than hv's cap, which counts the root",
+        made == cap - 1,
+    );
+    h.check(
+        "a full table refuses a child with NO_RESOURCES, though hv's pool has a page",
+        refused == Err(Status::NO_RESOURCES),
+    );
+    if made > 0 {
+        let freed = delete(children[0]) == Status::SUCCESS;
+        let again = hypercall::create(0);
+        h.check(
+            "a deletion frees a slot for a new child",
+            freed && again.is_ok(),
+        );
+        match again {
+            Ok(child) => children[0] = child,
+            Err(_) if freed => {
+                made -= 1;
+                children[0] = children[made];
+            }
+            Err(_) => {}
+        }
+    }
+    let failed = children[..made]
+        .iter()
+        .filter(|&&child| delete(child) != Status::SUCCESS)
+        .count();
+    h.check("DeletePartition deletes every child", failed == 0);
+    let (withdrawn, reps) = hypercall::withdraw(WITHDRAW_MAX_REPS);
+    h.check(
+        "WithdrawMemory returns every page, then fails with NO_RESOURCES",
+        withdrawn == Status::NO_RESOURCES
+            && usize::from(reps) == cap
+            && (0..cap).all(|i| pages.contains(&hypercall::output(i))),
+    );
+}
+
+/// DeletePartition of `child`.
+fn delete(child: u64) -> Status {
+    status(fast(CallCode::DELETE_PARTITION, child))
 }
 
 /// The calls on `child`, which is new: its properties, then finalization and deletion.
