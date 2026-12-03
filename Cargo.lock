@@ -223,6 +223,7 @@ dependencies = [
  "hv-partition",
  "hv-smp",
  "hv-virt",
+ "hv-vmx",
  "hv-vp",
 ]
 
@@ -267,6 +268,14 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-paging",
+ "vstd",
+]
+
+[[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
  "vstd",
 ]
 
