@@ -68,12 +68,21 @@ impl Vp {
     /// `DeleteVp`.
     fn delete(&self, partition: PartitionId) -> Result<Status> {
         let claim = self.claim()?;
-        let (status, _) = hypercall::fast(CallCode::DELETE_VP, partition.0, self.index.0.into());
+        let status = self.delete_claimed(partition);
         if status == Status::SUCCESS {
             mem::forget(claim);
-            self.state.store(OFF, Ordering::Release);
         }
         Ok(status)
+    }
+
+    /// Deletes the VP, which the calling thread has claimed, from `partition`: the VP is off once hv
+    /// deleted it, and stays claimed if hv refused. Returns the status of `DeleteVp`.
+    fn delete_claimed(&self, partition: PartitionId) -> Status {
+        let (status, _) = hypercall::fast(CallCode::DELETE_VP, partition.0, self.index.0.into());
+        if status == Status::SUCCESS {
+            self.state.store(OFF, Ordering::Release);
+        }
+        status
     }
 
     /// The run page's `immediate_exit`, which the VMM sets to stop a run.
@@ -127,10 +136,46 @@ impl Drop for Claim<'_> {
     }
 }
 
+/// A VP that `CREATE_VP` created, which stays claimed for it until its caller learns the run
+/// page's offset: no thread runs or deletes the VP before then. Dropping it lets them.
+pub(crate) struct Created<'a> {
+    partition: &'a Partition,
+    vp: Arc<Vp>,
+}
+
+impl Created<'_> {
+    /// Deletes the VP again, for a caller that can't learn its run page's offset. Returns the
+    /// status of `DeleteVp`; if hv refused, the VP stays, and goes to the partition as if created.
+    pub(crate) fn undo(self) -> Status {
+        let mut vps = self.partition.vps.lock();
+        let status = self.vp.delete_claimed(self.partition.id);
+        let position = vps.iter().position(|vp| vp.offset == self.vp.offset);
+        if let (Status::SUCCESS, Some(position)) = (status, position) {
+            let _ = vps.remove(position);
+        }
+        status
+    }
+}
+
+impl Drop for Created<'_> {
+    fn drop(&mut self) {
+        // Unless `undo` deleted it, the creation's claim goes, and the VP is the partition's.
+        let _ = self
+            .vp
+            .state
+            .compare_exchange(BUSY, IDLE, Ordering::Release, Ordering::Relaxed);
+    }
+}
+
 impl Partition {
     /// `CREATE_VP`: creates VP `index`, with a new run page that the VMM maps at `offset` pages.
-    /// Returns the status of `CreateVp`.
-    pub(crate) fn create_vp(&self, index: VpIndex, offset: u64) -> Result<Status> {
+    /// Returns the status of `CreateVp`, and the VP if hv created it, which stays claimed until
+    /// the creation goes.
+    pub(crate) fn create_vp(
+        &self,
+        index: VpIndex,
+        offset: u64,
+    ) -> Result<(Status, Option<Created<'_>>)> {
         let page = || Page::alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
         let vp = Vp {
             index,
@@ -153,28 +198,24 @@ impl Partition {
         let status = self
             .deposits
             .call(&self.deposited, || call.simple(CallCode::CREATE_VP));
-        if status == Status::SUCCESS {
-            vp.state.store(IDLE, Ordering::Release);
-            vps.push(vp, GFP_KERNEL)?;
+        if status != Status::SUCCESS {
+            return Ok((status, None));
         }
-        Ok(status)
+        // Claimed for its creator, until its caller learns where the run page is.
+        vp.state.store(BUSY, Ordering::Release);
+        vps.push(vp.clone(), GFP_KERNEL)?;
+        let created = Created {
+            partition: self,
+            vp,
+        };
+        Ok((status, Some(created)))
     }
 
     /// `DELETE_VP`: deletes VP `index`, unless a thread runs it (`EBUSY`). Returns the status of
     /// `DeleteVp`.
     pub(crate) fn delete_vp(&self, index: VpIndex) -> Result<Status> {
-        self.delete_vp_where(|vp| vp.index == index)
-    }
-
-    /// Deletes the VP whose run page is at `offset` pages, which `CREATE_VP` created, if it's still
-    /// there: no other VP ever gets that offset, so this never deletes one that replaced it.
-    pub(crate) fn delete_vp_at(&self, offset: u64) -> Result<Status> {
-        self.delete_vp_where(|vp| vp.offset == offset)
-    }
-
-    fn delete_vp_where(&self, which: impl Fn(&Vp) -> bool) -> Result<Status> {
         let mut vps = self.vps.lock();
-        let position = vps.iter().position(|vp| which(vp)).ok_or(ENOENT)?;
+        let position = vps.iter().position(|vp| vp.index == index).ok_or(ENOENT)?;
         let status = vps[position].delete(self.id)?;
         if status == Status::SUCCESS {
             vps.remove(position)?;
