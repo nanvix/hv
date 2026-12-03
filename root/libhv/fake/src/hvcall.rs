@@ -240,6 +240,10 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                     let vp = state.partition(partition)?.vp(vp)?;
                     vec![vp.dispatches, vp.vmm_exits, 0, 0]
                 }
+                // hv-wide, so it names no partition or VP.
+                StatsScope::EXITS if partition == 0 && vp == 0 => (state.exits.reasons.iter())
+                    .flat_map(|counts| [counts.root, counts.children])
+                    .collect(),
                 _ => {
                     return fail(
                         status,

@@ -63,14 +63,11 @@ use crate::{apic, hypercall, shootdown, sipi, stop, vmx};
 /// own, and never a child's.
 const VPID: u64 = 1;
 
-/// The exceptions that hv raises in the root.
+/// The #UD that hv raises in the root. Its #GP depends on the vCPU's mode
+/// (`exits::gp_injection`).
 pub(crate) const UD: Injection = Injection::Exception {
     vector: 6,
     error_code: None,
-};
-const GP: Injection = Injection::Exception {
-    vector: 13,
-    error_code: Some(0),
 };
 
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
@@ -350,12 +347,12 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
                     Ok(()) => exits::complete(&mut block, info.insn_len),
-                    Err(_) => interrupted = Some(GP),
+                    Err(_) => interrupted = Some(exits::gp_injection(&block)),
                 }
             }
             Next::Mtrr { msr, value } => {
                 if !mtrr(&mut block, msr, value) {
-                    interrupted = Some(GP);
+                    interrupted = Some(exits::gp_injection(&block));
                 } else {
                     exits::complete(&mut block, info.insn_len);
                 }
