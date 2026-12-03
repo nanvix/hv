@@ -16,12 +16,12 @@ use hv_abi_verus::hypercall::{Status, status as code};
 #[cfg(verus_only)]
 use hv_abi_verus::policy::call_code::SET_MSR_POLICY;
 use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry};
+#[cfg(verus_only)]
+use hv_abi_verus::{event::call_code::ASSERT_INTERRUPT, vp::call_code::SET_VP_STATE};
 use hv_abi_verus::{
-    event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA},
+    event::call_code::TRANSLATE_GVA,
     policy::call_code::{GET_SUPPORTED_CPUID, SET_VP_CPUID},
-    vp::call_code::{
-        CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS, SET_VP_STATE,
-    },
+    vp::call_code::{CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS},
 };
 #[cfg(verus_only)]
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
@@ -34,9 +34,13 @@ use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::policy::{cpuid_entry_wf, cpuid_key};
 #[cfg(verus_only)]
+use hv_spec::abi::decode::vp::known_register;
+#[cfg(verus_only)]
 use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, value};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
+#[cfg(verus_only)]
+use hv_spec::abi::reset_value;
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
@@ -45,23 +49,25 @@ use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::cpuid_allowed;
+use hv_spec::hypercall::vp::{cpuid_allowed, values_valid};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, supported_cpuid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
 #[cfg(verus_only)]
-use hv_spec::prim::VpRef;
-#[cfg(verus_only)]
-use hv_spec::state::CpuidKey;
+use hv_spec::prim::{Regs, VpRef};
 use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::state::{CpuidKey, Vp};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use super::spec::{entry_at, query_at, range_at, result_bytes, result_status};
+use super::spec::{entry_at, query_at, range_at, result_bytes, result_status, vp_checked, vp_ran};
 use super::status;
 #[cfg(verus_only)]
 use crate::partition::Reason;
+#[cfg(verus_only)]
+use crate::partition::vp::spec::valid_all;
 use crate::partition::{Error, Partitions};
 #[cfg(verus_only)]
 use crate::ports::spec::cpuid_of;
@@ -672,21 +678,34 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Partitions<
-    A,
-    S,
-    E,
-    I,
-    V,
-> {
-    fn vp_call(
+/// What the VP calls return to the dispatcher (`VpCalls::vp_call`): the status, the output's
+/// length, the lock holder's view after the call, its output, the state that it ran in, and the
+/// state after it.
+type VpRan = (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>);
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// The VP calls (class 2) but DispatchVp, which `vp_call` hands over, by call code.
+    fn object_call(
         &mut self,
         pre: Ghost<State>,
         cpu: u32,
         regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>)) {
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) / 0x100 == 2,
+            forall|n: nat| known_register(n) ==> #[trigger] V::known(n),
+            forall|n: nat| #[trigger] V::reset_value(n) == reset_value(n),
+            forall|vp: Vp, regs: Regs| #[trigger]
+                values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+        ensures
+            final(self).refines(r.2@),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
         hide(decode::decode);
         hide(decode::vp::decode);
         hide(decode::event::decode);
@@ -696,8 +715,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
         hide(simple_wrote);
         hide(runs_settle);
         proof {
-            V::lemma_abi();
-            proofs::lemma_values_valid::<V>();
             lemma_runs_settle_refl(pre@, cpu as nat);
         }
         let code = control::code(regs.rcx);
@@ -798,7 +815,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
                 );
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
-        } else if code == SET_VP_STATE.0 {
+        } else {
             let r = self.set_vp_state_call(pre, cpu, input);
             proof {
                 let w = Inputs { registers: r.6@, state: r.7@, ..w };
@@ -807,7 +824,52 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
                 proofs::lemma_vp_ran(pre@, r.4@, r.5@, cpu as nat, w, hc, r.0, r.3@, output@, 0);
             }
             (r.0, r.1, r.2, r.3, r.4, r.5)
-        } else if code == TRANSLATE_GVA.0 {
+        }
+    }
+
+    /// The translation and event calls (class 3), which `vp_call` hands over, by call code.
+    fn event_call(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) / 0x100 == 3,
+        ensures
+            final(self).refines(r.2@),
+            vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
+    {
+        hide(decode::decode);
+        hide(decode::vp::decode);
+        hide(decode::event::decode);
+        hide(decode::policy::decode);
+        hide(decode::generic_failure);
+        hide(simple_ran);
+        hide(simple_wrote);
+        hide(runs_settle);
+        proof {
+            lemma_runs_settle_refl(pre@, cpu as nat);
+        }
+        let code = control::code(regs.rcx);
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+        };
+        proof {
+            proofs::lemma_vp_codes(pre@, w);
+        }
+        if code == TRANSLATE_GVA.0 {
             let r = self.translate_gva_call(pre, cpu, input, output);
             proof {
                 let hc = decode::event::decode(w);
@@ -825,7 +887,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
                 );
             }
             r
-        } else if code == ASSERT_INTERRUPT.0 {
+        } else {
             let (st, post) = self.assert_interrupt_call(pre, input);
             proof {
                 let hc = decode::event::decode(w);
@@ -844,22 +906,62 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
                 );
             }
             (st, 0, post, Ghost(Output::None), pre, post)
-        } else if code == GET_SUPPORTED_CPUID.0 {
+        }
+    }
+
+    /// The policy calls (class 4), which `vp_call` hands over, by call code.
+    // Three adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
+    #[verifier::rlimit(30)]
+    fn policy_call(
+        &mut self,
+        pre: Ghost<State>,
+        _cpu: Ghost<nat>,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan)
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            vp_checked(pre@, regs),
+            call_code(regs.rcx as nat) / 0x100 == 4,
+            V::handleable() == handleable_msrs(),
+            forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
+                cpuid_allowed(key, result) == V::cpuid_allowed(key, result),
+            forall|q: (nat, nat)| #[trigger] V::supported(q) == supported_cpuid(q),
+        ensures
+            final(self).refines(r.2@),
+            vp_ran(pre@, _cpu@, regs, input@, final(output)@, r),
+    {
+        hide(decode::decode);
+        hide(decode::vp::decode);
+        hide(decode::event::decode);
+        hide(decode::policy::decode);
+        hide(decode::generic_failure);
+        hide(simple_ran);
+        hide(simple_wrote);
+        hide(runs_settle);
+        proof {
+            lemma_runs_settle_refl(pre@, _cpu@);
+        }
+        let code = control::code(regs.rcx);
+        let ghost w = Inputs {
+            rcx: regs.rcx as nat,
+            rdx: regs.rdx as nat,
+            r8: regs.r8 as nat,
+            page: input@,
+            state: Seq::empty(),
+            control: Seq::empty(),
+            registers: Seq::empty(),
+        };
+        proof {
+            proofs::lemma_vp_codes(pre@, w);
+        }
+        if code == GET_SUPPORTED_CPUID.0 {
             let (st, len, out) = self.supported_cpuid_call(pre, input, output);
             proof {
                 let hc = decode::policy::decode(w);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    pre@,
-                    pre@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    st,
-                    out@,
-                    output@,
-                    len as nat,
-                );
+                proofs::lemma_vp_ran(pre@, pre@, pre@, _cpu@, w, hc, st, out@, output@, len as nat);
             }
             (st, len, pre, out, pre, pre)
         } else if code == SET_VP_CPUID.0 {
@@ -867,18 +969,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
             proof {
                 let hc = decode::policy::decode(w);
                 proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    pre@,
-                    post@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    st,
-                    Output::None,
-                    output@,
-                    0,
-                );
+                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
             }
             (st, 0, post, Ghost(Output::None), pre, post)
         } else {
@@ -886,20 +977,38 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Pa
             proof {
                 let hc = decode::policy::decode(w);
                 proofs::lemma_no_output(pre@, w, st, Output::None, output@);
-                proofs::lemma_vp_ran(
-                    pre@,
-                    pre@,
-                    post@,
-                    cpu as nat,
-                    w,
-                    hc,
-                    st,
-                    Output::None,
-                    output@,
-                    0,
-                );
+                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
             }
             (st, 0, post, Ghost(Output::None), pre, post)
+        }
+    }
+}
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> VpCalls for Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
+    fn vp_call(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (r: VpRan) {
+        proof {
+            V::lemma_abi();
+            proofs::lemma_values_valid::<V>();
+        }
+        if control::code(regs.rcx) < 0x300 {
+            self.object_call(pre, cpu, regs, input, output)
+        } else if control::code(regs.rcx) < 0x400 {
+            self.event_call(pre, cpu, regs, input, output)
+        } else {
+            self.policy_call(pre, Ghost(cpu as nat), regs, input, output)
         }
     }
 }

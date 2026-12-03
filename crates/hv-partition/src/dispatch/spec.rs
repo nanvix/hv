@@ -1,15 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_abi_verus::hypercall::{Status, status as code};
+use hv_abi_verus::hypercall::{PAGE_SIZE, Status, status as code};
+use hv_hypercall::call::spec::{simple_ran, simple_wrote};
+use hv_hypercall::handler::spec::vp_class;
+use hv_hypercall::vmcall::VmcallRegs;
 use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
-use hv_spec::abi::decode::{le_u32, le_u128};
+use hv_spec::abi::decode::{Inputs, decode, generic_failure, le_u32, le_u128};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, in_setup};
 use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, values_valid};
-use hv_spec::hypercall::{Call, Rep};
+use hv_spec::hypercall::{Call, Output, Rep};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES, VpRef};
 use hv_spec::state::{CpuidKey, State};
 use vstd::prelude::*;
@@ -192,6 +196,40 @@ pub open spec fn rep_refused(s: State, r: Rep, reason: Reason) -> bool {
         },
         Rep::QueryGpa { partition: _, gfn: _ } => reason == Reason::Partition,
     }
+}
+
+/// The VMCALL with registers `regs` makes a VP call but DispatchVp, a translation or event call,
+/// or a policy call (classes 2 to 4), which passed the generic checks in `s`.
+pub open spec fn vp_checked(s: State, regs: VmcallRegs) -> bool {
+    &&& vp_class(regs.rcx)
+    &&& forall|i: Inputs|
+        i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 ==> #[trigger] generic_failure(
+            s,
+            i,
+        ) is None
+}
+
+/// What `VpCalls::vp_call` ensures of the call that VMCALL registers `regs` and input page `input`
+/// make from CPU `cpu` in `pre`, which returned `r` (as `vp_call` returns it) and left `page` in
+/// the output buffer, but the components' refinement.
+pub open spec fn vp_ran(
+    pre: State,
+    cpu: nat,
+    regs: VmcallRegs,
+    input: Seq<u8>,
+    page: Seq<u8>,
+    r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>),
+) -> bool {
+    &&& r.1 <= PAGE_SIZE
+    &&& runs_settle(pre, r.4@, cpu)
+    &&& r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu)
+    &&& exists|i: Inputs|
+        {
+            &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+            &&& i.page == input
+            &&& simple_ran(r.4@, r.5@, #[trigger] decode(r.4@, i), r.0, r.3@)
+            &&& simple_wrote(r.4@, i, decode(r.4@, i), r.0, r.3@, page, r.1 as nat)
+        }
 }
 
 } // verus!
