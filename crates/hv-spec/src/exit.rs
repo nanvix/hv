@@ -138,12 +138,12 @@ pub open spec fn hypervisor_leaf(leaf: nat) -> bool {
     0x4000_0000 <= leaf < 0x5000_0000
 }
 
-/// hv's discovery leaves (§4.8): its vendor signature, version, features, privileges, limits, and
-/// the TSC frequency that hv calibrated at boot (the platform's), whatever the subleaf
-/// (`abi::discovery`).
+/// hv's discovery leaves (§4.8): its vendor signature, version, features, privileges, and limits,
+/// with the partition cap that hv set at boot, and the TSC frequency that hv calibrated then, both
+/// the platform's, whatever the subleaf (`abi::discovery`).
 #[verifier::opaque]
-pub open spec fn discovery(tsc_frequency: nat, leaf: nat, subleaf: nat) -> (nat, nat, nat, nat) {
-    crate::abi::discovery(tsc_frequency, leaf)
+pub open spec fn discovery(platform: Platform, leaf: nat, subleaf: nat) -> (nat, nat, nat, nat) {
+    crate::abi::discovery(platform, leaf)
 }
 
 /// What CPUID reports to the root VP on `cpu` outside the hypervisor range (§4.3): the CPU's own
@@ -184,7 +184,7 @@ pub open spec fn cpuid_result(s: State, v: VpRef, leaf: nat, subleaf: nat) -> (n
     let any = CpuidKey { leaf, subleaf: None };
     let base = if v.partition == ROOT {
         if hypervisor_leaf(leaf) {
-            discovery(s.platform.tsc_frequency, leaf, subleaf)
+            discovery(s.platform, leaf, subleaf)
         } else {
             root_cpuid(v.index, leaf, subleaf)
         }
@@ -337,9 +337,10 @@ pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
 }
 
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
-/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), and a triple
-/// fault shuts the VP down. Entering the root, the CPU flushes the root's translations if its
-/// flushed generation is behind, since a deposit may have run meanwhile.
+/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), except after
+/// a yield, which keeps the state that the handled exit left, and a triple fault shuts the VP
+/// down. Entering the root, the CPU flushes the root's translations if its flushed generation is
+/// behind, since a deposit may have run meanwhile.
 pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> State {
     let v = s.running(cpu);
     let r = VpRef { partition: ROOT, index: cpu };
@@ -348,7 +349,11 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     } else {
         s.vp(v).activity
     };
-    let regs = saved(exit, s.vp(v).regs, info);
+    let regs = if exit is Yield {
+        s.vp(v).regs
+    } else {
+        saved(exit, s.vp(v).regs, info)
+    };
     let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
     let resumed = stopped.with_vp(
         r,

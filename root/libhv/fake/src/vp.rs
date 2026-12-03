@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use libhv::RunPage;
+use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::message::{
     HypercallIntercept, InterceptHeader, InterruptionDeliverable, InvalidVpRegister,
@@ -46,6 +47,10 @@ pub(crate) struct Vp {
     pub(crate) vmm_exits: u64,
     /// The registers that libhv set, by name.
     pub(crate) registers: BTreeMap<u32, u128>,
+    /// The CPUID table, by leaf, subleaf, and flags: EAX, EBX, ECX, and EDX.
+    pub(crate) cpuid: BTreeMap<(u32, u32, u32), [u32; 4]>,
+    /// The events asserted, in order.
+    pub(crate) interrupts: Vec<(InterruptType, u32)>,
     /// The XSAVE state.
     xsave: Vec<u8>,
     /// Whether a thread runs the VP.
@@ -81,6 +86,8 @@ impl Vp {
             dispatches: 0,
             vmm_exits: 0,
             registers: BTreeMap::new(),
+            cpuid: BTreeMap::new(),
+            interrupts: Vec::new(),
             xsave: vec![0; XSAVE_SIZE],
             running: Arc::default(),
         }

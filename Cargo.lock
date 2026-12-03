@@ -363,6 +363,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-testvmm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libhv",
+ "libhv-fake",
+]
+
+[[package]]
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
@@ -398,6 +408,8 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "libhv",
+ "libhv-fake",
  "serde",
  "toml",
 ]
