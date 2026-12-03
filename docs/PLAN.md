@@ -221,6 +221,8 @@ What the requirements mean here:
 | Nested HLT activity state (2026-12-02) | hv resumes a halted vCPU in the HLT activity state only when no hypervisor runs below it (CPUID.1:ECX[31] clear). Under nesting, a halted root vCPU re-enters active past its HLT, and the root's idle loop spins through HLT exits (§4.3, §7.5) | Resuming in that state wherever `IA32_VMX_MISC` bit 6 advertises it (the 2026-12-01 fallback); probing each CPU at VMXON | WHPX fails every VM entry in that state as invalid guest state (exit reason 0x80000021). A probe would rely on a failed entry being harmless and would need a scratch VMCS on every CPU. Only development and test runs spin, and bare metal keeps the HLT state (#614) |
 | Table-backed large mappings (2026-12-02) | Protect and unmap rewrite the 512 entries one at a time. While a protect that widens rights runs, a child's EPT violation can therefore be spurious: hv's child exit path re-checks the current EPT and resumes the VP when it now allows the access, instead of reporting the violation to the VMM (§4.5) | An atomic swap to a new table | A swap would need a pool frame, and protect can't fail. Every translation is the old one or the new one, so T4 holds after the final invalidation. As `ept-manager` recommended on #578 |
 | Root security policies (2026-12-02, owner) | MSRs are default-deny: a root access to an MSR outside hv's reviewed table (about 70 ranges) gets #GP. A root triple fault, or a root EPT violation (an access to hv's frames or the IOMMU's registers), resets the platform. A root write that changes `IA32_MISC_ENABLE` bit 18, 22, or 34 gets #GP, and the other bits pass through. The root's XSAVE allowlist stays XCR0 `0x602E7` (x87, SSE, AVX, AVX-512, PKRU, AMX) and `IA32_XSS` `0x11800` (CET user and supervisor, HWP). ENCLS stays untrapped in v0, since SGX is hidden from the root (§4.3) | Native access to unlisted MSRs, with a denylist of the risky ones (the "minimal intercepts" reading of §4.3); injecting a fault, so that the root might recover; letting the root change those bits; a smaller allowlist; trapping ENCLS with #UD now | Some MSRs take addresses that EPT doesn't confine, such as Processor Trace's output, the PEBS debug-store area, and the hardware-feedback pointer: through them, the root could make the CPU write hv's or a child's memory. New CPUs keep adding such MSRs, so a denylist would leave each new one open until someone listed it, and Linux tolerates #GP on MSR accesses. A working root never triple-faults or touches those regions, and children depend on the root anyway. Bits 18 (MONITOR/MWAIT) and 22 (the CPUID maximum-leaf limit) change the CPUID results that hv reads, and bit 34 would turn off no-execute paging for hv too. ENCLS exiting with #UD, already in the hardware model, comes with `perf-hardening`. As `root-vmx` recommended |
+| VT-d and ACPI (2026-12-02, owner) | The VT-d hardware models in `hv-iommu` (`caps::spec`, `regs::spec`, and `descriptor::spec`, with their extensions) are approved. On bare metal, hv refuses to start without a catch-all VT-d unit (`INCLUDE_PCI_ALL`); a development-only `hv.toml` override, off by default and documented as unsafe, covers QEMU. The IOMMU cache proof holds after every individual table write: in every intermediate state, whatever a unit may walk or cache maps only frames that the root's devices may reach at that point. hv collects run-time DMA faults whenever the root asks for stats or reads the log. An invalid firmware ACPI table, DSDT, or FACS stops the boot in v0 (§4.2, §9.4) | Holding the models for review; starting with a warning when no unit is a catch-all; a cache proof per whole hide or reveal that relies on the paging code's write order (the recommendation); collecting faults after each IOTLB drain, or only at boot; leaving a bad table out of the root's view and booting on | Devices that no unit covers do DMA untranslated, so they could reach hv's memory; QEMU's DMAR lists its devices explicitly. The models are checked by review against the VT-d specification, by host tests, and by QEMU runs under TCG and WHPX, with no real-hardware run yet. Until this decision, hv read DMA faults only at the end of boot. The strict ACPI rule is revisited if real firmware trips it during bare-metal bring-up |
+| Root MTRR writes (2026-12-02) | A root MTRR write takes effect through two acknowledged invalidations of the root: hv splits the large pages that the new types cut, keeping their types, invalidates the root, changes the types, and invalidates the root again. The root's MTRRs are one shadow for the whole root (§4.3) | One rendezvous of all CPUs, followed by INVEPT (the approved plan) | The acknowledged invalidation needs no new SMP primitive, and Linux writes MTRRs rarely, inside its own rendezvous. Splitting first means that no CPU ever holds a large translation and a smaller one of another memory type for the same frame. As `hypercall-core` and `root-vmx` proposed (#558) |
 
 ### 2.3 Corrections folded in while writing this handoff (2026-12-01)
 - **Verus pin:** the latest release, `0.2026.11.29.f823b28`, requires **Rust 1.100.0**. The approved plan said
@@ -326,14 +328,17 @@ flowchart TB
    mode, and builds initial page tables for hv's entry (an identity map plus the hv image; hv replaces them in
    `hv-early`). Then it calls **ExitBootServices** and jumps to hv with a `BootInfo` record (`hv-abi::boot`).
 3. **hv validates `BootInfo`** (verified code) and parses ACPI, **DMAR first**. It marks RMRRs and ACPI regions
-   `Reserved` before it allocates anything.
+   `Reserved` before it allocates anything. An invalid firmware table, DSDT, or FACS stops the boot in v0
+   (owner, 2026-12-02: fail closed, revisited if real firmware trips it).
    - **hv refuses to start while a chipset or firmware lock bit is open**, because the root could then remap
      memory or move the IOMMU's registers around hv. If QEMU's q35 leaves them open, hv needs an explicit,
      documented dev-only override.
    - **VT-d comes up as early as possible**, on every DRHD (IOMMU unit), with a root identity domain that
      excludes hv frames. If firmware already enabled VT-d for pre-boot DMA protection, hv takes it over. hv
      refuses to start unless every DRHD supports read and write draining and needs no write-buffer flush
-     (RWBF = 0).
+     (RWBF = 0). On bare metal, it also refuses to start without a catch-all unit (`INCLUDE_PCI_ALL`), since
+     devices that no unit covers do DMA untranslated; a development-only `hv.toml` override, off by default and
+     documented as unsafe, covers QEMU, whose DMAR lists its devices explicitly (owner, 2026-12-02).
    - ATS, PRI, and PASID stay disabled. Invalidations use the queued interface, with wait descriptors that drain
      reads and writes.
    - hv only treats its own memory as DMA-protected after this step. It then builds its page tables and IDT,
@@ -415,9 +420,10 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - hv's cross-CPU requests use **generation-numbered mailboxes with acks and retries**.
   - The kick is an NMI, sent only to CPUs that must invalidate *now*:
     - for a child unmap, the CPUs currently running that child;
-    - for root-EPT changes (deposits, MTRR updates), all CPUs. These changes are rare and batched.
+    - for root-EPT changes (deposits, MTRR writes), the CPUs currently running the root. These changes are rare,
+      and deposits are batched.
 
-    Everything else is invalidated lazily through per-CPU EPT-generation checks at dispatch.
+    Everything else is invalidated lazily through per-CPU EPT-generation checks at dispatch or root entry.
   - NMIs that no mailbox explains are re-injected into the root as virtual NMIs.
   - **Restartable VM entry** (2026-12-02, #572, #575): the window from a per-CPU gate check to VMLAUNCH or
     VMRESUME is a restartable sequence. hv's NMI handler rewinds an RIP that it interrupts inside the window to the
@@ -432,7 +438,10 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
     resources. RAM is WB and MMIO is UC unless the MTRRs say otherwise.
   - EPT IPAT is 0, so the root's PAT still applies: EPT UC combined with PAT WC gives WC, so WC framebuffers work.
   - The root's MTRR reads and writes are virtualized in one shadow for the whole root, since Linux programs the same
-    MTRRs on every CPU, and changes go through a rendezvous on all CPUs followed by INVEPT.
+    MTRRs on every CPU. A write takes effect through two acknowledged invalidations of the root (orchestrator,
+    2026-12-02, #558): hv splits the large pages that the new types cut, keeping their types, invalidates the root,
+    changes the types, and invalidates the root again, so no CPU ever holds a large translation and a smaller one
+    of another memory type for the same frame.
 - **CPUID:** native, minus VMX and any feature hv can't support. The hypervisor bit is hidden by default, so the
   root behaves as on bare metal. hv's discovery leaves at `0x4000_0000..` are always present, for the root only
   (§4.8).
@@ -866,7 +875,7 @@ so a state that passes the modeled checks passes the processor's.
 | Linux boot-protocol setup | Instruction wrappers (VMX, MSR, port I/O, CR, XSAVE), specified with `external_body` |
 | Frame ownership and allocators; hv page tables | `hvloader` (UEFI phase) |
 | EPT and NPT; VT-d | Output-only console drivers |
-| Partitions and VPs; VMCS shadow and validity | The hardware models in `hv-hwspec` |
+| Partitions and VPs; VMCS shadow and validity | The hardware models in `hv-hwspec`, and the VT-d models in `hv-iommu` |
 | Exit handlers and CPUID/MSR policy | Linker layout |
 | Guest page-table walker; vLAPIC; MOV decoder fallback | Root-side software (`hvdrv`, `libhv`, `hvctl`, OpenVMM): trusted by children, not verified |
 | Hypercall dispatcher; SMP locks, mailboxes, shootdowns | |
@@ -1560,7 +1569,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     pages even on CPUs affected by iTLB multihit, an accepted risk because the root is trusted for availability;
   - the LAPIC contract;
   - the NMI policy, with NMI exiting and virtual NMIs, and the restartable VM entry (§4.3);
-  - virtualized MTRR reads and writes, in one shadow for the whole root, with a rendezvous plus INVEPT;
+  - virtualized MTRR reads and writes, in one shadow for the whole root, each write taking effect through two
+    acknowledged invalidations of the root (§4.3);
   - the CPUID policy: VMX and the hypervisor bit hidden (MONITOR/MWAIT too under nested VMX); the discovery leaves
     present; the XSAVE allowlist;
   - the MSR policy, default-deny, with `IA32_MISC_ENABLE`'s pinned bits and microcode loads blocked; the I/O
@@ -1608,7 +1618,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 - **Work:**
   - Verified construction of root-owned RSDP, RSDT, and XSDT copies without DMAR (and later without IVRS), with
     correct checksums, placed in root-reserved memory.
-  - Validation of every referenced physical pointer.
+  - Validation of every referenced physical pointer. An invalid firmware table, DSDT, or FACS stops the boot in v0
+    (owner, 2026-12-02; §4.2).
   - Every RMRR and copied ACPI region is reserved in the e820 map.
 - **Done when:**
   - The construction verifies.
@@ -1618,12 +1629,18 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
 #### `vtd-iommu` — Verifying the VT-d IOMMU driver
 - **Depends on:** `acpi-parse`, `ept-manager`
 - **Work:**
-  - DRHD discovery, and takeover of firmware-enabled VT-d if present.
+  - DRHD discovery, and takeover of firmware-enabled VT-d if present. On bare metal, a catch-all unit
+    (`INCLUDE_PCI_ALL`) is required, with a development-only `hv.toml` override for QEMU (§4.2).
   - Root and context tables, and second-level tables that share the verified paging code with EPT where the
     formats match.
-  - A root identity domain that excludes hv frames, with RMRRs identity-mapped.
+  - A root identity domain that excludes hv frames, with RMRRs identity-mapped. Its cache proof holds after every
+    individual table write, not only after each whole hide or reveal: in every intermediate state, whatever a unit
+    may walk or cache maps only frames that the root's devices may reach at that point (owner, 2026-12-02).
   - ATS, PRI, and PASID stay disabled.
-  - Queued invalidation with wait descriptors and read/write drain; fault reporting.
+  - Queued invalidation with wait descriptors and read/write drain; fault reporting, at boot and, once the root
+    runs, whenever the root asks for stats or reads the log (owner, 2026-12-02).
+  - The hardware models in `hv-iommu` (`caps::spec`, `regs::spec`, and `descriptor::spec`), approved by the
+    owner on 2026-12-02.
   - It hooks into early boot right after DMAR parsing (§4.2). Interrupt remapping is deferred.
 - **Done when:**
   - The driver verifies.
