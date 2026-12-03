@@ -48,7 +48,7 @@ flowchart LR
     DRV["hvdrv"]
     VA -- "APIC register access,<br/>ICR write, timer" --> EX --> LA
     LA -- "IPI" --> RS --> LB
-    VMM -- "AssertInterrupt" --> LB
+    VMM -- "AssertInterrupt, and<br/>LINT0 and LINT1" --> LB
     LB -- "highest pending vector<br/>above the processor priority" --> IJ --> VB
     LA -- "EOI broadcast of a<br/>level-triggered vector" --> VMM
     LB -. "wake-up of a halted VP<br/>(hv-ctl MSI-X)" .-> DRV
@@ -58,23 +58,27 @@ flowchart LR
 - the child's accesses: RDMSR and WRMSR of the x2APIC MSRs, accesses to the xAPIC page, IA32_APIC_BASE, CR8,
   and IA32_TSC_DEADLINE;
 - fixed interrupts and NMIs that the VMM asserts for its device models;
+- interrupts that the VMM signals at the local interrupt pins: its PIC's through LINT0, and NMIs through LINT1;
 - IPIs from the partition's other VPs, including INIT and SIPI;
 - the passage of time, against the TSC deadline.
 
 **Outputs:**
 - the next event for the VP: the highest pending vector whose priority class is above the processor priority, an
-  NMI, an INIT, or a SIPI;
+  NMI, an INIT, a SIPI, or an external interrupt whose vector the VMM's PIC supplies;
 - IPIs to the partition's VPs, which hv wakes or kicks;
 - #GP for the x2APIC MSR accesses that the architecture faults;
 - EOI broadcasts of level-triggered vectors, which the VMM's IOAPIC takes;
 - wake-ups of halted VPs, which reach `hvdrv` through the hv-ctl device.
+
+The vLAPIC also raises interrupts of its own: the timer's, and the error interrupt, when it detects an error such as
+an IPI with an illegal vector.
 
 ## Invariants and theorems
 
 | Invariant | Why it holds | Theorem |
 |---|---|---|
 | An IPI reaches only VPs of the sender's partition | The resolution looks only at the sender's partition's VPs, so a target outside it can't be named | T5 |
-| Each access, IPI, EOI, INIT, and mode switch takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
+| Each access, IPI, EOI, INIT, mode switch, timer expiry, and local interrupt takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
 
 The first is T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition.
@@ -86,8 +90,10 @@ how.
 - **Modelled:** hv-hwspec's local-APIC models, which are trusted and need the owner's approval, like every
   hardware model ([verification](verification.md#growing-the-trusted-base)). They cover fixed interrupts and the
   priorities, the register interface with what each read and write does, IPI destinations in either mode with
-  lowest-priority delivery, and the registers across power-up, INIT, and mode switches. A timer model comes next.
-  The x2APIC IPI model that hv already uses for the root is approved; the vLAPIC's pieces await approval.
+  lowest-priority delivery, the registers across power-up, INIT, and mode switches, the TSC-deadline timer, and the
+  local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved all but the last on 2026-12-03;
+  the local interrupts' model awaits approval. The models describe a processor with TSC-deadline mode, as the
+  vLAPIC is.
 - **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code.
 - **Trusted code:** none beyond the models above, which the proofs rely on. Exit handling, injection, kicks, and the
   hv-ctl device come later in `vlapic-hv`, under the usual rules for the trusted base.
@@ -108,8 +114,14 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | A logical destination of FFH | Every VP, even one whose logical ID is 0 | A broadcast, as KVM treats it |
 | DFR models other than flat and cluster | No VP addressed | The SDM defines none; KVM addresses none |
 | ICR combinations that the SDM marks invalid, and lowest-priority broadcasts | Delivered as if valid, a lowest-priority one to one VP | Still within the partition, so the child only affects itself |
-| Reserved delivery modes | Dropped | The SDM doesn't say what they do |
+| Reserved delivery modes, of IPIs and of LVT entries | Dropped | The SDM doesn't say what they do |
 | Registers left undefined across mode switches | Their power-up values | Predictable for the child |
+| A timer expiry through a masked LVT entry | Disarms the timer | The SDM doesn't say; KVM disarms too |
+| The reserved timer mode | IA32_TSC_DEADLINE reads 0 and ignores writes | As in the one-shot and periodic modes |
+| The local interrupt pins of a globally disabled APIC | LINT0 is the VP's INTR input, and LINT1 its NMI input | The processor then works as one without an APIC |
+| A level-triggered, fixed LINT1 entry | Delivered edge-triggered | LINT1 doesn't support level-sensitive interrupts |
+| Errors detected after the first since the last ESR write | No further error interrupt until the next ESR write | An ESR write rearms the error interrupt |
+| The LVT's delivery-status and remote IRR flags | Read 0 | The vLAPIC delivers at once and keeps no remote IRR |
 
 ## Design rationale
 
@@ -127,13 +139,14 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 ## Open points
 
 - The stage B contract between hv and `virt_hv`: how a partition starts in stage B, the APIC in a VP's saved state,
-  what `AssertInterrupt` means in stage B, and the PIC's ExtINT path (`vlapic-hv`).
+  what `AssertInterrupt` means in stage B, the PIC's ExtINT path through LINT0, and the CPUID that a stage B
+  child sees, which must report TSC-deadline mode (`vlapic-hv`).
 - The timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
 - The hv-ctl device contract (`vlapic-hv`).
 - APICv and posted interrupts, the APIC-access page and APIC-write exits, and the verified MOV decoder that backs
   them up (`vlapic-hv`).
 - The one-shot and periodic timer modes (`vlapic-hv`).
-- The owner's approval of the local-APIC models (`vlapic-hv`).
+- The owner's approval of the local interrupts' model (`vlapic-hv`).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),
