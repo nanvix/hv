@@ -31,6 +31,7 @@ mod discovery;
 mod helpers;
 mod hypercall;
 mod partition;
+mod passthrough;
 
 module! {
     type: HvDrv,

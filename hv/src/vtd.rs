@@ -12,7 +12,7 @@ use hv_acpi::dmar::{self, RemappingStructure};
 use hv_iommu::boot::{self, Frames, Resources};
 use hv_iommu::domain::Domain;
 use hv_iommu::drhd::{self, Drhd};
-use hv_iommu::iommu::Iommu;
+use hv_iommu::iommu::{DmaFault, Iommu};
 use hv_iommu::mem::VtdMem;
 use hv_iommu::regs::{Mmio, Status};
 use hv_mm::table::{FrameTable, Owner};
@@ -28,8 +28,9 @@ const MAX_UNITS: usize = (PAGE_SIZE / 4) as usize;
 /// The widest addresses, in bits, that the identity domain's 4-level tables translate.
 const DOMAIN_BITS: u64 = 48;
 
-/// The faults that hv takes from a unit's records at a time.
-const MAX_FAULTS: usize = 16;
+/// The most fault reports that `log_faults` takes at a time: a device that keeps faulting keeps
+/// the units reporting.
+const MAX_REPORTS: usize = 64;
 
 /// hv's VT-d units, translating with the root identity domain.
 pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
@@ -218,21 +219,29 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
     }
 }
 
-/// Logs the DMA faults that the units recorded, and clears their records.
-pub fn log_faults(iommu: &mut Vtd) {
-    for unit in 0..iommu.count() {
-        for _ in 0..MAX_FAULTS {
-            let Some(fault) = iommu.take_fault(unit) else {
-                break;
-            };
-            error!(
-                "VT-d unit {unit}: DMA {} of page {:#x} by {:#06x} faulted, reason {:#x}",
-                if fault.read { "read" } else { "write" },
-                fault.page,
-                fault.source_id,
-                fault.reason
-            );
+/// Logs a report from the units' fault registers (`Iommu::next_fault`).
+pub fn log(report: DmaFault) {
+    match report {
+        DmaFault::Recorded { unit, fault } => error!(
+            "VT-d unit {unit}: DMA {} of page {:#x} by {:#06x} faulted, reason {:#x}",
+            if fault.read { "read" } else { "write" },
+            fault.page,
+            fault.source_id,
+            fault.reason
+        ),
+        DmaFault::Lost { unit } => {
+            error!("VT-d unit {unit} dropped faults: its fault-recording registers were full")
         }
+    }
+}
+
+/// Logs the faults that the units reported, at most `MAX_REPORTS`, and clears their records.
+pub fn log_faults(iommu: &mut Vtd) {
+    for _ in 0..MAX_REPORTS {
+        let Some(report) = iommu.next_fault() else {
+            break;
+        };
+        log(report);
     }
 }
 

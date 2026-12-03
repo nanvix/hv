@@ -141,11 +141,11 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
             pending.interrupt,
             block.interruptibility(),
         );
-        match p.inject {
-            Some(Injection::Interrupt { .. }) if pending.redo.is_none() => pending.interrupt = None,
-            Some(Injection::Nmi) if pending.redo.is_none() => pending.nmi = false,
-            _ => {}
-        }
+        let fresh = if pending.redo.is_none() {
+            p.inject
+        } else {
+            None
+        };
         let held = if p.inject.is_none() {
             pending.redo
         } else {
@@ -159,9 +159,14 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
             return Stop::Invalid;
         }
         let info = cpu.enter(block);
+        match fresh {
+            Some(Injection::Interrupt { .. }) => pending.interrupt = None,
+            Some(Injection::Nmi) => pending.nmi = false,
+            _ => {}
+        }
         pending.redo = info.interrupted.or(held);
         match route(info.exit, root, false, false) {
-            Disposition::Deliver => {}
+            Disposition::Deliver | Disposition::Drop => {}
             Disposition::Handle if matches!(info.exit, Exit::Exception { .. }) => {
                 let Reflection::Inject {
                     now,
@@ -567,14 +572,30 @@ fn flushes_drop_the_tags_they_name() {
 fn hv_enters_only_blocks_that_pass_the_check() {
     let mut cpu = Cpu::new(0, caps(true));
     let mut vp = child(0x1000);
+    vp.set_reg(Reg::Rflags, IF | 2);
     vp.set_reg(Reg::Rip, 0x8000_0000_0000);
     cpu.load(&mut vp);
     cpu.script([Run::exit(Exit::Hlt, 1)]);
-    assert_eq!(
-        run(&mut cpu, &mut vp, &mut Pending::default(), false),
-        Stop::Invalid
-    );
+    let mut pending = Pending::interrupt(0x30);
+    assert_eq!(run(&mut cpu, &mut vp, &mut pending, false), Stop::Invalid);
     assert_eq!((vp.launched, cpu.left()), (false, 1));
+    assert_eq!(
+        pending,
+        Pending::interrupt(0x30),
+        "an interrupt that no entry delivered still waits"
+    );
+}
+
+#[test]
+fn a_dropped_exit_resumes_the_guest() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = root_block(0x1000, caps(true));
+    cpu.load(&mut root);
+    cpu.script([Run::exit(Exit::Init, 0), Run::exit(Exit::Hypercall, 3)]);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut Pending::default(), true),
+        stop(Exit::Hypercall, 3)
+    );
 }
 
 #[test]
