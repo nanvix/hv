@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a child's VPs may hold: so far, the MSRs that hv can handle for a child, and the policy
-//! words that the directory keeps of them.
+//! What a child's VPs may hold: so far, the MSRs that hv can handle for a child, the policy words
+//! that the directory keeps of them, and checks of single register values (`values`).
 
 use vstd::prelude::*;
 
@@ -24,6 +24,7 @@ mod proofs;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+pub mod values;
 
 verus! {
 
