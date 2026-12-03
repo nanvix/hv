@@ -17,10 +17,11 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 
 hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
 line, and hv's settings. Those are the serial port, the log level, the size of hv's reserved memory, the capacity of
-its deposit pool, and the most partitions that it holds, the root's included: by default COM1, `info`, 256 MiB, 1/64
-of the root's RAM frames, and 256 partitions, at most 16,384. Each partition's slot costs boot-time memory and
-shootdown state, so hvloader reserves 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed
-values, so a typo stops the boot instead of being ignored.
+its deposit pool, the most partitions that it holds, the root's included, and how long hv shows its panic screen
+before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
+most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
+21 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
+of being ignored.
 
 ## End-to-end sequence
 
@@ -119,7 +120,8 @@ changed table line back from the CPU caches.
 
 BootInfo is the only interface between the trusted loader and hv. It's defined by the boot protocol in the shared
 ABI crate, and carries:
-- hv's console settings from the boot configuration: the serial port and the log level;
+- hv's console settings from the boot configuration: the serial port, the log level, and how long hv shows its panic
+  screen before it resets the platform ([crash diagnostics](crash-diagnostics.md));
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
@@ -131,6 +133,8 @@ ABI crate, and carries:
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
   which Linux reads when it looks for an MP table, and which the root couldn't read in hv's pages;
+- the persistent log region, 17 pages that keep hv's log across a warm reset, or none if the loader couldn't claim
+  it ([crash diagnostics](crash-diagnostics.md));
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
