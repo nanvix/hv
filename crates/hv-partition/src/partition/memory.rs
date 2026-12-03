@@ -372,6 +372,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// A MapGpaPages rep with the large-page flag, for child `p` in slot `i`.
+    #[verifier::spinoff_prover]
     fn map_large_rep(
         &mut self,
         i: usize,
