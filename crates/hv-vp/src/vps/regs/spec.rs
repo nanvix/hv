@@ -533,6 +533,7 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& new.run_page == old.run_page
     &&& new.last_cpu == old.last_cpu
     &&& new.keeps_areas(old)
+    &&& new.cpuid_perm == old.cpuid_perm
     &&& area(new).len() == area(old).len()
     &&& forall|k: int|
         0 <= k < area(old).len() && !(160 <= k < 416) && k != 512 ==> #[trigger] area(new)[k]

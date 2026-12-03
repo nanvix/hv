@@ -31,7 +31,9 @@ use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
-use super::xsave::spec::{features_ok, lemma_features_ok};
+use super::xsave::spec::{
+    features_ok, lemma_features_ok, lemma_table_empty, lemma_table_kept, table_ok,
+};
 use super::xsave::{RESET_FEATURES, reset_area};
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -770,6 +772,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.areas::<M>(),
         r.run_page == run_page,
         agrees(reset_vp(run_page), RESET_FEATURES, r),
+        table_ok(Map::empty(), r),
 {
     let Tracked(mut xsave_perm) = xsave_perm;
     ptr_mut_write(
@@ -791,6 +794,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_reset_record(r);
         lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);
+        lemma_table_empty(r);
     }
     r
 }
@@ -845,6 +849,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
     let _ = features;
     let ghost before = *rec;
@@ -859,6 +864,9 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
         lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+        if table_ok(vp.cpuid, before) {
+            lemma_table_kept(vp.cpuid, before, *rec);
+        }
     }
 }
 
@@ -877,6 +885,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
     let _ = features;
     proof {
@@ -887,6 +896,9 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *rec);
         lemma_activated(*old(rec), *rec, features, vp.regs);
+        if table_ok(vp.cpuid, *old(rec)) {
+            lemma_table_kept(vp.cpuid, *old(rec), *rec);
+        }
     }
 }
 

@@ -3,6 +3,7 @@
 
 use vstd::arithmetic::div_mod::{lemma_div_denominator, lemma_fundamental_div_mod_converse};
 use vstd::arithmetic::power::{lemma_pow_adds, lemma_pow_positive, lemma_pow0, lemma_pow1, pow};
+use vstd::bits::lemma_u32_shr_is_div;
 use vstd::prelude::*;
 
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
@@ -17,12 +18,12 @@ use hv_spec::abi::xsave::{
     CHILD_XSTATE, LAST_COMPONENT, XSAVE_REST, align64, area, area_end, area_size, features, has,
     le_value, rest, table_result, xcomp_bv, xcomp_byte, xmm_byte,
 };
-use hv_spec::abi::{cpu_support, host_cpuid, reg_value, reset_value};
+use hv_spec::abi::{cpu_support, field, host_cpuid, reg_value, reset_value};
 use hv_spec::prim::Regs;
 use hv_spec::state::CpuidKey;
 
 use super::RESET_FEATURES;
-use super::spec::reset_bytes;
+use super::spec::{keys_distinct, reset_bytes};
 
 verus! {
 
@@ -39,7 +40,7 @@ pub proof fn lemma_features_within(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>)
 /// `align64`.
 pub proof fn lemma_align64(n: u64, m: u64)
     requires
-        n < 0x1_0000_0000,
+        n < 0x1_0000_0000_0000,
         m == n + 63,
     ensures
         m & !63u64 == align64(n as nat),
@@ -48,15 +49,95 @@ pub proof fn lemma_align64(n: u64, m: u64)
     assert(n % 64 == n & 63) by (bit_vector);
     assert(n & 63 == 0 ==> m & !63u64 == n) by (bit_vector)
         requires
-            n < 0x1_0000_0000,
+            n < 0x1_0000_0000_0000,
             m == n + 63,
     ;
     assert(n & 63 != 0 ==> m & !63u64 == n + 64 - (n & 63)) by (bit_vector)
         requires
-            n < 0x1_0000_0000,
+            n < 0x1_0000_0000_0000,
             m == n + 63,
     ;
     assert(m & !63u64 <= m) by (bit_vector);
+}
+
+/// Bit `b` of `x` is set exactly where hv-spec's `field` reads 1 for it.
+pub proof fn lemma_field_bit(x: u32, b: u32)
+    requires
+        b < 32,
+    ensures
+        (x & (1u32 << b) != 0) == (field(x as nat, b as nat, 2) == 1),
+{
+    lemma_u32_shr_is_div(x, b);
+    let y = x >> b;
+    assert((x & (1u32 << b) != 0) == (y % 2 == 1)) by (bit_vector)
+        requires
+            y == x >> b,
+            b < 32,
+    ;
+}
+
+/// The two low bytes of `x` are hv-spec's `field`s of 8 bits at bits 8 and 0.
+pub proof fn lemma_field_bytes(x: u32)
+    ensures
+        field(x as nat, 8, 0x100) == ((x >> 8u32) as u8) as nat,
+        field(x as nat, 0, 0x100) == (x as u8) as nat,
+{
+    lemma_u32_shr_is_div(x, 8);
+    lemma_u32_shr_is_div(x, 0);
+    assert(((x >> 8u32) as u8) as u32 == (x >> 8u32) % 256 && (x as u8) as u32 == x % 256 && x
+        >> 0u32 == x) by (bit_vector);
+}
+
+/// Appending entry `e` to CPUID entries `s` gives `e`'s key `e`'s results.
+pub proof fn lemma_cpuid_of_push(s: Seq<CpuidEntry>, e: CpuidEntry)
+    ensures
+        cpuid_of(s.push(e)) == cpuid_of(s).insert(e@.0, e@.1),
+{
+    assert(s.push(e).drop_last() =~= s);
+    assert(s.push(e).last() == e);
+}
+
+/// Replacing entry `j` of CPUID entries `s`, whose keys are distinct, with entry `e` of the same
+/// key gives the key `e`'s results, and keeps the keys distinct.
+pub proof fn lemma_cpuid_of_update(s: Seq<CpuidEntry>, j: int, e: CpuidEntry)
+    requires
+        0 <= j < s.len(),
+        s[j]@.0 == e@.0,
+        keys_distinct(s),
+    ensures
+        cpuid_of(s.update(j, e)) == cpuid_of(s).insert(e@.0, e@.1),
+        keys_distinct(s.update(j, e)),
+    decreases s.len(),
+{
+    let t = s.update(j, e);
+    let last = s.len() - 1;
+    let r = s.drop_last();
+    assert(s.last() == s[last] && t.last() == t[last]);
+    if j == last {
+        assert(t.drop_last() =~= r);
+        assert(cpuid_of(t) =~= cpuid_of(s).insert(e@.0, e@.1));
+    } else {
+        assert(t.drop_last() =~= r.update(j, e));
+        assert forall|a: int, b: int| #![trigger r[a], r[b]] 0 <= a < b < r.len() implies r[a]@.0
+            != r[b]@.0 by {
+            assert(r[a] == s[a] && r[b] == s[b]);
+        }
+        assert(r[j] == s[j]);
+        lemma_cpuid_of_update(r, j, e);
+        assert(t[last] == s[last]);
+        assert(s[j]@.0 != s[last]@.0);
+        assert(cpuid_of(t) =~= cpuid_of(s).insert(e@.0, e@.1));
+    }
+    assert forall|a: int, b: int| #![trigger t[a], t[b]] 0 <= a < b < t.len() implies t[a]@.0
+        != t[b]@.0 by {
+        if a == j {
+            assert(t[b] == s[b] && s[j]@.0 != s[b]@.0);
+        } else if b == j {
+            assert(t[a] == s[a] && s[a]@.0 != s[j]@.0);
+        } else {
+            assert(t[a] == s[a] && t[b] == s[b]);
+        }
+    }
 }
 
 /// A compacted area's end only grows as its components from `c` on are laid out.
@@ -407,8 +488,20 @@ pub proof fn lemma_reset_rest(s: Seq<u8>)
         rest(RESET_FEATURES, s) == reset_value(XSAVE_REST),
 {
     assert(area_size(RESET_FEATURES) == 576) by (compute_only);
+    lemma_reset_rest_any(RESET_FEATURES, s);
+}
+
+/// The rest of the XSAVE state of an area of components `e` in its reset state is its reset value,
+/// as for a new VP's (`lemma_reset_rest`): a SetVpCpuid that changes the components resets it so.
+pub proof fn lemma_reset_rest_any(e: u64, s: Seq<u8>)
+    requires
+        reset_bytes(e, s),
+        26 <= area_size(e) <= 4096,
+    ensures
+        rest(e, s) == reset_value(XSAVE_REST),
+{
     let q = Seq::new(
-        area_size(RESET_FEATURES),
+        area_size(e),
         |k: int|
             if xmm_byte(k) || xcomp_byte(k) {
                 0
