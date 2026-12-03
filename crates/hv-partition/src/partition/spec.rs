@@ -297,8 +297,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// The history holds each child's address space at its generation, and from the memory at
-    /// which each generation up to the child's began, the memories of its EPT hold only
-    /// translations that the child's address space held from that generation on
+    /// which each generation up to the child's began, one of its EPT's memories, the memories
+    /// hold only translations that the child's address space held from that generation on
     /// (hv-shootdown's `covered`): what a CPU that flushed the child then may read. So do the
     /// root's (`root_covers`).
     pub open(super) spec fn covers(&self) -> bool {
@@ -307,14 +307,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             self.live(p) ==> self.history@[(p, self.generation(p))] == self.child(p).space.view()
         &&& forall|p: PartitionId, t: nat|
             #![trigger self.start(p, t)]
-            self.live(p) && t <= self.generation(p) ==> covered(
-                self.child(p).space.memories(),
-                self.start(p, t),
-                self.history@,
-                p,
-                t,
-                self.generation(p),
-            )
+            self.live(p) && t <= self.generation(p) ==> {
+                &&& self.start(p, t) < self.child(p).space.memories().len()
+                &&& covered(
+                    self.child(p).space.memories(),
+                    self.start(p, t),
+                    self.history@,
+                    p,
+                    t,
+                    self.generation(p),
+                )
+            }
     }
 
     /// The root's MTRR values, which the memory types of its EPT follow.

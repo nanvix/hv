@@ -37,7 +37,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             s.partitions.contains_key(p),
             t <= s.partitions[p].ept_gen,
         ensures
-            0 <= self.start(p, t),
+            0 <= self.start(p, t) < self.memories(p).len(),
             self.generation(p) == s.partitions[p].ept_gen,
             self.history()[(p, self.generation(p))] == s.aspace(p),
             covered(self.memories(p), self.start(p, t), self.history(), p, t, self.generation(p)),
@@ -82,7 +82,9 @@ pub(super) proof fn lemma_covers_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
     }
     assert forall|p: PartitionId, t: nat|
         #![trigger after.start(p, t)]
-        after.live(p) && t <= after.generation(p) implies covered(
+        after.live(p) && t <= after.generation(p) implies after.start(p, t) < after.child(
+        p,
+    ).space.memories().len() && covered(
         after.child(p).space.memories(),
         after.start(p, t),
         after.history@,
@@ -130,6 +132,12 @@ pub(super) proof fn lemma_covers_grow<A: AddressSpace, S: Shootdown, E: RootEpt,
 {
     let g = before.generation(p);
     let after_view = after.child(p).space.view();
+    lemma_grows(
+        before.child(p).space.memories(),
+        after.child(p).space.memories(),
+        before.child(p).space.view(),
+        after_view,
+    );
     assert forall|t: nat| #[trigger] after.start(ROOT, t) == before.start(ROOT, t) by {}
     lemma_root_other(before, after, p, g, after_view);
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.history@[(
@@ -140,7 +148,9 @@ pub(super) proof fn lemma_covers_grow<A: AddressSpace, S: Shootdown, E: RootEpt,
     }
     assert forall|q: PartitionId, t: nat|
         #![trigger after.start(q, t)]
-        after.live(q) && t <= after.generation(q) implies covered(
+        after.live(q) && t <= after.generation(q) implies after.start(q, t) < after.child(
+        q,
+    ).space.memories().len() && covered(
         after.child(q).space.memories(),
         after.start(q, t),
         after.history@,
@@ -222,6 +232,7 @@ pub(super) proof fn lemma_covers_bump<A: AddressSpace, S: Shootdown, E: RootEpt,
     let next = after.generation(p);
     let mems = after.child(p).space.memories();
     let after_view = after.child(p).space.view();
+    lemma_grows(before.child(p).space.memories(), mems, before.child(p).space.view(), after_view);
     assert forall|t: nat| #[trigger] after.start(ROOT, t) == before.start(ROOT, t) by {}
     lemma_root_other(before, after, p, next, after_view);
     after.child(p).space.lemma_current();
@@ -234,7 +245,9 @@ pub(super) proof fn lemma_covers_bump<A: AddressSpace, S: Shootdown, E: RootEpt,
     }
     assert forall|q: PartitionId, t: nat|
         #![trigger after.start(q, t)]
-        after.live(q) && t <= after.generation(q) implies covered(
+        after.live(q) && t <= after.generation(q) implies after.start(q, t) < after.child(
+        q,
+    ).space.memories().len() && covered(
         after.child(q).space.memories(),
         after.start(q, t),
         after.history@,
@@ -327,7 +340,9 @@ pub(super) proof fn lemma_covers_create<A: AddressSpace, S: Shootdown, E: RootEp
     }
     assert forall|q: PartitionId, t: nat|
         #![trigger after.start(q, t)]
-        after.live(q) && t <= after.generation(q) implies covered(
+        after.live(q) && t <= after.generation(q) implies after.start(q, t) < after.child(
+        q,
+    ).space.memories().len() && covered(
         after.child(q).space.memories(),
         after.start(q, t),
         after.history@,
@@ -452,7 +467,9 @@ proof fn lemma_children_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu
             ).space.view(),
         forall|q: PartitionId, t: nat|
             #![trigger after.start(q, t)]
-            after.live(q) && t <= after.generation(q) ==> covered(
+            after.live(q) && t <= after.generation(q) ==> after.start(q, t) < after.child(
+                q,
+            ).space.memories().len() && covered(
                 after.child(q).space.memories(),
                 after.start(q, t),
                 after.history@,
@@ -469,7 +486,9 @@ proof fn lemma_children_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu
     }
     assert forall|q: PartitionId, t: nat|
         #![trigger after.start(q, t)]
-        after.live(q) && t <= after.generation(q) implies covered(
+        after.live(q) && t <= after.generation(q) implies after.start(q, t) < after.child(
+        q,
+    ).space.memories().len() && covered(
         after.child(q).space.memories(),
         after.start(q, t),
         after.history@,
