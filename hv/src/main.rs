@@ -11,7 +11,7 @@ mod apic;
 mod entry;
 mod exception;
 mod gdt;
-#[cfg(any(feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
 mod hooks;
 mod idt;
 mod log;
@@ -20,10 +20,14 @@ mod nmi;
 mod paging;
 mod percpu;
 mod smp;
+mod stacks;
 mod stop;
 mod trampoline;
 mod tsc;
 mod validation;
+mod vmx;
+#[cfg(feature = "test-vmx")]
+mod vmx_smoke;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
@@ -44,8 +48,8 @@ const CR4_MCE: u64 = 1 << 6;
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, starts the other
-/// CPUs, moves to its own page tables, logs a summary of the BootInfo, checks that NMI kicks reach
+/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, moves to its own
+/// page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach
 /// every CPU, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
@@ -85,14 +89,12 @@ extern "C" fn main(boot_info: u64) -> ! {
         };
         survey(&tables, boot.entry.identity_end);
     }
-    if !apic::enable() {
-        stop::fatal(|| error!("the processor has no x2APIC"));
-    }
-    cpu.online.store(true, Ordering::Release);
-    // The trampoline runs on the entry page tables, which identity-map its page, and the APs stay
-    // on them: hv starts the APs before it moves onto its own page tables.
-    start_aps(&boot);
-    paging::enter(paging::build(&boot, &layout, &regions));
+    let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
+        stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
+    };
+    paging::enter(paging::build(&boot, &layout, &regions, &stacks));
+    // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
+    unsafe { percpu::adopt_stacks() };
     info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
@@ -101,6 +103,29 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
+    if !apic::enable() {
+        stop::fatal(|| error!("the processor has no x2APIC"));
+    }
+    // Every CPU's VMXON region needs this.
+    vmx::locate(&boot);
+    #[cfg(feature = "test-vmx")]
+    vmx_smoke::build();
+    // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
+    // does once it has moved onto them, so that its host state holds their CR3.
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe { vmx::start(cpu) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data.
+    unsafe {
+        vmx_smoke::run(cpu)
+    };
+    // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
+    #[cfg(feature = "test-gp")]
+    hooks::recover_general_protection();
+    cpu.online.store(true, Ordering::Release);
+    start_aps(&boot);
+    // SAFETY: this is the bootstrap processor.
+    unsafe { vmx::summarize(percpu::cpus()) };
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
@@ -166,14 +191,17 @@ fn survey(tables: &acpi::Tables, identity_end: u64) {
 
 /// Starts the APs through the trampoline, and logs which ones came online.
 fn start_aps(boot: &BootInfo) {
-    let page = boot.hv.ap_trampoline;
-    // SAFETY: only this code uses the trampoline's page, and the entry page tables stay in place.
-    let trampoline = match unsafe { Trampoline::install(page, boot.entry.identity_end) } {
-        Ok(trampoline) => trampoline,
-        Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
+    let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
+        stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
     };
-    // SAFETY: the CPUs are listed, this processor is set up, and the entry page tables, which the
-    // APs keep, stay in place.
+    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back,
+    // and this processor runs on hv's page tables, whose root CR3 holds.
+    let trampoline =
+        match unsafe { Trampoline::install(boot.hv.ap_trampoline, tables, cr::read_cr3()) } {
+            Ok(trampoline) => trampoline,
+            Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
+        };
+    // SAFETY: the CPUs are listed, this processor is set up, and the startup tables stay in place.
     unsafe { ap::start(&trampoline) };
     let cpus = percpu::cpus();
     let mut online = 0;
