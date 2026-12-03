@@ -58,9 +58,34 @@ impl VmcsControls {
         bit(self.pin as u64, 6)
     }
 
+    /// "CR3-load exiting": primary bit 15.
+    pub open spec fn cr3_load_exiting(self) -> bool {
+        bit(self.proc1 as u64, 15)
+    }
+
+    /// "CR3-store exiting": primary bit 16.
+    pub open spec fn cr3_store_exiting(self) -> bool {
+        bit(self.proc1 as u64, 16)
+    }
+
+    /// "CR8-load exiting": primary bit 19.
+    pub open spec fn cr8_load_exiting(self) -> bool {
+        bit(self.proc1 as u64, 19)
+    }
+
+    /// "CR8-store exiting": primary bit 20.
+    pub open spec fn cr8_store_exiting(self) -> bool {
+        bit(self.proc1 as u64, 20)
+    }
+
     /// "NMI-window exiting": primary bit 22.
     pub open spec fn nmi_window_exiting(self) -> bool {
         bit(self.proc1 as u64, 22)
+    }
+
+    /// "Unconditional I/O exiting": primary bit 24.
+    pub open spec fn unconditional_io_exiting(self) -> bool {
+        bit(self.proc1 as u64, 24)
     }
 
     /// "Use I/O bitmaps": primary bit 25.
