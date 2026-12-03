@@ -5,11 +5,97 @@
 use super::AcpiMemory;
 use super::spec::*;
 use crate::bytes::proofs::{lemma_u32_at, lemma_u64_at};
+use crate::bytes::spec::spec_u32;
 use crate::sdt::HEADER_LEN;
+use crate::sdt::spec::table_at;
 use crate::write::proofs::{lemma_le32, lemma_le64};
+use crate::write::spec::same_outside;
 use vstd::prelude::*;
 
 verus! {
+
+/// The first `len` bytes of `b`, where `len` is `b`'s `Length`, are a whole table.
+pub(super) proof fn lemma_whole(b: Seq<u8>, len: int)
+    requires
+        HEADER_LEN <= len <= b.len(),
+        len == spec_u32(b, 4),
+    ensures
+        table_at(b.subrange(0, len)) == Some(b.subrange(0, len)),
+{
+    let t = b.subrange(0, len);
+    assert forall|x: int| 0 <= x < len implies #[trigger] t[0 + x] == b[0 + x] by {}
+    lemma_u32_at(t, 0, b, 0, len, 4);
+    assert(t.subrange(0, len) =~= t);
+}
+
+/// Looking for `signature` from the entry at `pos` on either ends at that entry's table or goes on
+/// with the next entry.
+pub(super) proof fn lemma_find_step<M: AcpiMemory>(
+    mem: &M,
+    t: Seq<u8>,
+    pos: int,
+    wide: bool,
+    signature: Seq<u8>,
+)
+    requires
+        0 <= pos,
+        pos + width(wide) <= t.len(),
+    ensures
+        find_in(mem, listed(t, pos, wide), signature) == match table(mem, entry_at(t, pos, wide)) {
+            Some(found) => if found.subrange(0, 4) == signature {
+                Some(found)
+            } else {
+                find_in(mem, listed(t, pos + width(wide), wide), signature)
+            },
+            None => None,
+        },
+{
+    lemma_listed(mem, t, pos, wide);
+    assert(listed(t, pos, wide).drop_first() =~= listed(t, pos + width(wide), wide));
+}
+
+/// The table that `out` holds at `address`, `len` bytes long, is the copy at `address`.
+pub(super) proof fn lemma_placed(out: Seq<u8>, base: u64, address: u64, len: int)
+    requires
+        base <= address,
+        HEADER_LEN <= len,
+        address - base + len <= out.len(),
+        spec_u32(out.subrange(address - base, address - base + len), 4) == len,
+    ensures
+        spec_u32(out, address - base + 4) == len,
+        copy_at(out, base, address) == out.subrange(address - base, address - base + len),
+{
+    let off = address - base;
+    let c = out.subrange(off, off + len);
+    assert forall|x: int| 0 <= x < len implies #[trigger] out[off + x] == c[0 + x] by {}
+    lemma_u32_at(out, off, c, 0, len, 4);
+}
+
+/// The copy at `address` in `before` stays in `after` when `after` changes only bytes outside it.
+pub(super) proof fn lemma_kept_at(
+    before: Seq<u8>,
+    after: Seq<u8>,
+    start: int,
+    end: int,
+    base: u64,
+    address: u64,
+)
+    requires
+        base <= address,
+        HEADER_LEN <= spec_u32(before, address - base + 4),
+        address - base + spec_u32(before, address - base + 4) <= before.len(),
+        same_outside(before, after, start, end),
+        address - base + spec_u32(before, address - base + 4) <= start || end <= address - base,
+    ensures
+        spec_u32(after, address - base + 4) == spec_u32(before, address - base + 4),
+        copy_at(after, base, address) == copy_at(before, base, address),
+{
+    let off = address - base;
+    let len = spec_u32(before, off + 4) as int;
+    assert forall|x: int| 0 <= x < len implies #[trigger] after[off + x] == before[off + x] by {}
+    lemma_u32_at(after, off, before, off, len, 4);
+    assert(copy_at(after, base, address) =~= copy_at(before, base, address));
+}
 
 /// The entry at `pos` comes first in the addresses that `t` lists from `pos` on, and they're all
 /// valid exactly when it is and the ones after it are.
@@ -19,17 +105,16 @@ pub(super) proof fn lemma_listed<M: AcpiMemory>(mem: &M, t: Seq<u8>, pos: int, w
         pos + width(wide) <= t.len(),
     ensures
         listed(t, pos, wide) == seq![entry_at(t, pos, wide)] + listed(t, pos + width(wide), wide),
-        all_valid(mem, listed(t, pos, wide)) == (table(mem, entry_at(t, pos, wide)) is Some
-            && all_valid(mem, listed(t, pos + width(wide), wide))),
+        all_valid(mem, listed(t, pos, wide)) == (valid(mem, entry_at(t, pos, wide)) && all_valid(
+            mem,
+            listed(t, pos + width(wide), wide),
+        )),
 {
     let all = listed(t, pos, wide);
     let rest = listed(t, pos + width(wide), wide);
     assert(all == seq![entry_at(t, pos, wide)] + rest);
-    if table(mem, entry_at(t, pos, wide)) is Some && all_valid(mem, rest) {
-        assert forall|i: int| 0 <= i < all.len() implies (#[trigger] table(
-            mem,
-            all[i],
-        )) is Some by {
+    if valid(mem, entry_at(t, pos, wide)) && all_valid(mem, rest) {
+        assert forall|i: int| 0 <= i < all.len() implies #[trigger] valid(mem, all[i]) by {
             if i > 0 {
                 assert(all[i] == rest[i - 1]);
             }
@@ -37,10 +122,7 @@ pub(super) proof fn lemma_listed<M: AcpiMemory>(mem: &M, t: Seq<u8>, pos: int, w
     }
     if all_valid(mem, all) {
         assert(all[0] == entry_at(t, pos, wide));
-        assert forall|i: int| 0 <= i < rest.len() implies (#[trigger] table(
-            mem,
-            rest[i],
-        )) is Some by {
+        assert forall|i: int| 0 <= i < rest.len() implies #[trigger] valid(mem, rest[i]) by {
             assert(all[i + 1] == rest[i]);
         }
     }
@@ -132,11 +214,8 @@ proof fn lemma_resolves<M: AcpiMemory>(mem: &M, madt: u64, es: Seq<u64>)
 {
     if es.len() > 0 {
         let rest = es.drop_first();
-        assert(table(mem, es[0]) is Some);
-        assert forall|i: int| 0 <= i < rest.len() implies (#[trigger] table(
-            mem,
-            rest[i],
-        )) is Some by {
+        assert(valid(mem, es[0]));
+        assert forall|i: int| 0 <= i < rest.len() implies #[trigger] valid(mem, rest[i]) by {
             assert(rest[i] == es[i + 1]);
         }
         lemma_resolves(mem, madt, rest);

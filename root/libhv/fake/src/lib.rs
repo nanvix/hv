@@ -283,10 +283,12 @@ fn run_vp(fake: &FakeHv, mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -
         }
     };
     run(view);
-    // hv's copy of the registers is what the exit left in the register page.
+    // The run ended with an exit for the VMM, and hv's copy of the registers is what the exit
+    // left in the register page.
     let mut state = fake.state();
     let vps = state.partitions.get_mut(&arg.partition).map(|p| &mut p.vps);
     if let Some(vp) = vps.and_then(|vps| vps.get_mut(&arg.vp)) {
+        vp.vmm_exits += 1;
         // SAFETY: As above.
         unsafe { vp.read_page() };
     }
@@ -339,9 +341,11 @@ unsafe impl Device for FakeHv {
             }
             Ioctl::SetVpState(arg) => {
                 let vp = state.partition(arg.partition)?.vp(arg.vp)?.idle()?;
+                vp.set_state(arg)?;
+                // A failed call leaves the dirty fields dirty. The state holds none of them, so
+                // taking them after it puts them below its values, as hv does.
                 // SAFETY: The request is on the VP, which is idle.
                 unsafe { vp.take_dirty() };
-                vp.set_state(arg);
             }
             Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,
         }

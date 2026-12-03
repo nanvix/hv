@@ -3,6 +3,8 @@
 
 //! hv's diagnostics: reading its log, and the counters of hv, a partition, and a VP.
 
+use std::sync::Arc;
+
 use libhv::hv_abi::diag::{HvStats, PartitionStats, VpStats};
 use libhv::hv_abi::message::{AccessType, ExecutionState, InterceptHeader, MessageType};
 use libhv::hv_abi::register::SegmentRegister;
@@ -43,7 +45,7 @@ fn reads_the_counters() {
     let hv = Hv::with_device(fake.clone());
     fake.log("hv: started\n");
     let partition = hv.create_partition().unwrap();
-    let vp = partition.create_vp(0).unwrap();
+    let vp = Arc::new(partition.create_vp(0).unwrap());
     let flags = MapFlags::default();
     // SAFETY: The fake doesn't access the memory, which outlives the partition.
     unsafe { partition.map_gpa_range(memory.0.as_mut_ptr(), 2 * 4096, 0, flags) }.unwrap();
@@ -58,7 +60,13 @@ fn reads_the_counters() {
         rflags: 2,
     };
     let halt = message(MessageType::X64_HALT, header);
-    fake.on_run(partition.id().0, 0, move |run| *run.message = halt);
+    let running = vp.clone();
+    fake.on_run(partition.id().0, 0, move |run| {
+        // The dispatch entered the VP, and hasn't exited yet.
+        let stats = running.stats().unwrap();
+        assert_eq!((stats.dispatches, stats.vmm_exits), (1, 0));
+        *run.message = halt;
+    });
     vp.dispatch().unwrap();
     let hv_stats = HvStats {
         partitions: 1,
