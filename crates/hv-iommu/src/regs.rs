@@ -33,9 +33,14 @@ pub const GSTS: usize = 0x1c;
 
 pub const RTADDR: usize = 0x20;
 
+pub const FSTS: usize = 0x34;
+
 /// The bytes of a unit's register set that hv maps: its first 4-KByte page, which every unit has
 /// (§8.3).
 pub const WINDOW: u64 = 0x1000;
+
+/// FSTS_REG.PFO: the unit dropped faults because its fault-recording registers were full.
+pub const PFO: u32 = 1 << 0;
 
 /// GCMD_REG.TE and GSTS_REG.TES: translation enable.
 pub const TE: u32 = 1 << 31;
@@ -177,6 +182,49 @@ impl<B: Bus> Regs<B> {
     {
         self.enables |= TE;
         self.bus.write32(GCMD, self.enables)
+    }
+
+    /// Reads FSTS_REG, which the unit sets as it records faults (§11.4.9).
+    #[verifier::external_body]
+    pub fn fault_status(&self) -> u32 {
+        self.bus.read32(FSTS)
+    }
+
+    /// Reads the 128-bit fault-recording register at `offset`: its low and high halves
+    /// (§11.4.14). It reads the high half, which holds F, first: the unit sets F once it has
+    /// filled the record, and leaves a record alone while F is set, so the low half that follows
+    /// a set F is the same fault's.
+    #[verifier::external_body]
+    pub fn fault_record(&self, offset: u64) -> (u64, u64)
+        requires
+            crate::fault::spec::record(self.hw().cap, offset),
+            offset + 16 <= WINDOW,
+    {
+        let offset = offset as usize;
+        let hi = self.bus.read64(offset + 8);
+        (self.bus.read64(offset), hi)
+    }
+
+    /// Clears the fault in the fault-recording register at `offset`: writes 1 to its F bit
+    /// (bit 127), which frees the register for the unit's next fault.
+    #[verifier::external_body]
+    pub fn clear_fault(&mut self, offset: u64)
+        requires
+            crate::fault::spec::record(old(self).hw().cap, offset),
+            offset + 16 <= WINDOW,
+        ensures
+            final(self).hw() == old(self).hw(),
+    {
+        self.bus.write32(offset as usize + 12, 1 << 31)
+    }
+
+    /// Clears FSTS_REG.PFO.
+    #[verifier::external_body]
+    pub fn clear_overflow(&mut self)
+        ensures
+            final(self).hw() == old(self).hw(),
+    {
+        self.bus.write32(FSTS, PFO)
     }
 }
 
