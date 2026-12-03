@@ -82,14 +82,16 @@ docker run --rm --name hv-build-<checkout> -e HV_JOBS=5 `
 ### `rpms`
 
 `rpms.sh` (`cargo xtask rpms`) builds each package in `packaging/rpm/` with its `build.sh`, then
-publishes all the RPMs as a local repository in `/out/rpms` (`<repo>\target\images\rpms`). A
-package is rebuilt only when its directory, its pinned source, or any package installed in the
-image changes; delete `/cache/rpms/<package>` to force a rebuild. The rpmbuild trees stay in
-`/cache/rpmbuild`, including the debuginfo packages, which aren't published.
+publishes all the RPMs as a local repository in `/out/rpms` (`<repo>\target\images\rpms`).
+`kernel-hv` is rebuilt only when its directory, its pinned source, or any package installed in the
+image changes; delete `/cache/rpms/kernel-hv` to force a rebuild. `hvdrv-kmod` takes seconds, so
+it's rebuilt every time, for that `kernel-hv`. The rpmbuild trees stay in `/cache/rpmbuild`,
+including the debuginfo packages, which aren't published.
 
 | Package | Source | Outputs |
 |---|---|---|
 | `kernel-hv` | `azurelinux.kernel-srpm` | `kernel-hv`, `-core`, `-modules*`, and `-devel`, whose `/usr/src/kernels/<release>/rust/` holds the Rust artifacts for out-of-tree Rust modules |
+| `hvdrv-kmod` | `root/hvdrv`, and the `crates/hv-abi` sources that it includes | `hvdrv-kmod`: hvdrv for that `kernel-hv` release, which loads at boot (docs/hvdrv.md) |
 
 ### `images`
 
