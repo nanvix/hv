@@ -257,8 +257,14 @@ unsafe impl Device for FakeHv {
                 drop(removed);
             }
             Ioctl::RunVp(arg) => return run_vp(state, arg),
-            Ioctl::GetVpState(arg) => state.partition(arg.partition)?.vp(arg.vp)?.get_state(arg)?,
-            Ioctl::SetVpState(arg) => state.partition(arg.partition)?.vp(arg.vp)?.set_state(arg),
+            Ioctl::GetVpState(arg) => {
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
+                vp.idle()?.get_state(arg)?;
+            }
+            Ioctl::SetVpState(arg) => {
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
+                vp.idle()?.set_state(arg);
+            }
             Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,
         }
         Ok(())

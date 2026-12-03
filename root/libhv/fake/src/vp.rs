@@ -96,6 +96,15 @@ impl Vp {
     pub(crate) fn is_running(&self) -> bool {
         self.running.load(Ordering::Acquire)
     }
+
+    /// The VP, for a request that needs it idle: hvdrv claims the VP for such a request as for a
+    /// run, so the request fails with `EBUSY` while a thread runs the VP.
+    pub(crate) fn idle(&mut self) -> io::Result<&mut Self> {
+        if self.is_running() {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        Ok(self)
+    }
 }
 
 /// A run's claim on its VP, which ends with the run, even if the run panics.
