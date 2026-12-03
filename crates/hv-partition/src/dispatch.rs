@@ -15,7 +15,7 @@ use hv_spec::state::State;
 use vstd::prelude::*;
 
 use crate::partition::{Error, Partitions, Reason};
-use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
+use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -43,7 +43,13 @@ fn status(e: Error) -> (st: Status)
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Model for Partitions<A, S, E, I> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     open spec fn refines(&self, s: State) -> bool {
         Partitions::refines(self, s)
     }
@@ -53,11 +59,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Model for Partitions<A
     }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> PartitionCalls for Partitions<
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> PartitionCalls for Partitions<
     A,
     S,
     E,
     I,
+    V,
 > {
     fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Status>, Ghost<State>)) {
         let (r, post) = Partitions::create_partition(self, pre);
