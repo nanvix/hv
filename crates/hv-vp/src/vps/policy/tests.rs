@@ -80,6 +80,9 @@ fn msrs_follow_the_tables_features() {
     assert!(!new_vp(name::TSC_AUX.0, 1) && wide(name::TSC_AUX.0, 1));
     assert!(wide(name::XSS.0, 0) && !wide(name::XSS.0, 0x100));
     assert!(!wide(name::TSC_DEADLINE.0, 1));
+    for n in [name::S_CET, name::SSP, name::INTERRUPT_SSP_TABLE_ADDR] {
+        assert!(wide(n.0, 0) && !wide(n.0, 0x8000), "children don't see CET");
+    }
 }
 
 #[test]

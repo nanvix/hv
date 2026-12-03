@@ -357,10 +357,11 @@ fn writes_are_all_or_none() {
 #[test]
 fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
     let mut t = vp();
-    // The register page's values that the input replaces needn't be valid, but every pair must be.
+    // Every pair must be valid, and so must every register page field that the call takes, even
+    // one that a pair sets.
     let pairs = [(RAX, 7), (RAX, 1), (XMM0, 4)];
     assert_eq!(
-        set_vp_registers(&mut t, 1, 0, &pairs, &[(XMM0, INVALID), (RCX, 3)]),
+        set_vp_registers(&mut t, 1, 0, &pairs, &[(XMM0, 9), (RCX, 3)]),
         Ok(())
     );
     assert_eq!(
@@ -372,8 +373,12 @@ fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
         Err(Error::Invalid(Reason::RegisterValue))
     );
     assert_eq!(
-        get_vp_registers(&mut t, 1, 0, &[RAX], &[]),
-        Ok([1].to_vec())
+        set_vp_registers(&mut t, 1, 0, &[(XMM0, 5)], &[(XMM0, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, XMM0], &[]),
+        Ok([1, 4].to_vec())
     );
 }
 
@@ -657,15 +662,19 @@ fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
         set_vp_state(&mut t, 1, 0, 1, &mxcsr, &[]),
         Err(Error::Invalid(Reason::RegisterValue))
     );
-    // The values that a call leaves in the registers must be valid, the register page's among
-    // them.
+    // The register page's fields that the call takes must be valid, even those that the state
+    // replaces.
     assert_eq!(
         set_vp_state(&mut t, 1, 0, 1, &state, &[(ES, INVALID)]),
         Err(Error::Invalid(Reason::RegisterValue))
     );
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &state, &[(XMM0, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
     assert!(!t.vps.regs.contains_key(&(1, 0)) && !t.vps.states.contains_key(&(1, 0)));
     // The state's XMM registers replace the register page's, whose other fields the call takes.
-    let dirty = [(XMM0, INVALID), (XMM0 + 1, 6), (RAX, 1)];
+    let dirty = [(XMM0, 9), (XMM0 + 1, 6), (RAX, 1)];
     assert_eq!(set_vp_state(&mut t, 1, 0, 1, &state, &dirty), Ok(()));
     let regs = &t.vps.regs[&(1, 0)];
     assert_eq!(

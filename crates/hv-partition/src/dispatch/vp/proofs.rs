@@ -427,18 +427,6 @@ proof fn lemma_entry_valid<V: Vps>(vp: Vp, p: Seq<u8>, pairs: Seq<(u32, u128)>, 
     assert(one.dom() =~= set![id]);
 }
 
-/// A VP can't hold registers `a` with `b` over them when it can't hold `b`'s.
-pub(super) proof fn lemma_union_invalid(vp: Vp, a: Regs, b: Regs)
-    requires
-        !values_valid(vp, b),
-    ensures
-        !values_valid(vp, a.union_prefer_right(b)),
-{
-    reveal(values_valid);
-    let id = choose|id: RegId| #[trigger] b.contains_key(id) && !abi_value_valid(vp, id, b[id]);
-    assert(a.union_prefer_right(b).contains_key(id) && a.union_prefer_right(b)[id] == b[id]);
-}
-
 /// GET_VP_REGISTERS' values take 16 bytes each.
 pub(super) proof fn lemma_register_values_len(p: Seq<u8>, regs: Regs, n: nat)
     ensures

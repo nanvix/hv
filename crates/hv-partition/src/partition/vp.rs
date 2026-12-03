@@ -34,7 +34,7 @@ use page::{DIRTY_MAX, dirty_fields};
 #[cfg(verus_only)]
 use spec::{
     hold_failed, in_use, lists, names_of, pairs_valid, refreshed, reg_value, regs_of,
-    set_registers, state_out, valid_all, written,
+    set_registers, state_out, taken, valid_all, written,
 };
 
 pub mod cpuid;
@@ -299,6 +299,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& r.2@ == r.1@
                         &&& !dirty_wf(final(page)@)
                         &&& refreshed(pre@, r.1@, v)
+                        &&& r.1@.is_child(p as nat)
                         &&& inv(r.1@)
                     },
                     Err(e) => {
@@ -469,7 +470,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// it takes from the VP's register page: the fields that the VMM changed there, `dirty`, and
     /// with a dirty RIP the interrupt state without its shadow, since the VMM completed the
     /// instruction that exited. Each register must be able to hold its value, and so must every
-    /// pair's register, even when a later pair replaces it. Writing the TSC sets the child's TSC
+    /// pair's register, even when a later pair replaces it, and every field that the call takes
+    /// from the register page, even one that a pair sets. Writing the TSC sets the child's TSC
     /// offset, which all its VPs share, so that the VP's TSC reads as the value now; writing the
     /// internal activity state makes the VP active. The call holds a finalized child's VP while it
     /// works. It takes effect in `lin`, `r.2`, where the VP is as the hold found it, with output
@@ -506,6 +508,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& refreshed(pre@, lin, v)
                         &&& inv(lin)
                         &&& pairs_valid::<V>(lin.vp(v).cpuid, pairs@)
+                        &&& valid_all::<V>(
+                            lin.vp(v).cpuid,
+                            taken::<V>(dirty(final(page)@), lin.vp(v)),
+                        )
                         &&& valid(lin, call)
                         &&& output(lin, call, out)
                         &&& post == model::set_state(lin, v, call->regs, call->activity, out->value)
@@ -514,7 +520,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& dirty_wf(final(page)@)
                         &&& refreshed(pre@, lin, v)
                         &&& inv(lin)
-                        &&& !(pairs_valid::<V>(lin.vp(v).cpuid, pairs@) && valid(lin, call))
+                        &&& !(pairs_valid::<V>(lin.vp(v).cpuid, pairs@) && valid_all::<V>(
+                            lin.vp(v).cpuid,
+                            taken::<V>(dirty(final(page)@), lin.vp(v)),
+                        ) && valid(lin, call))
                         &&& lin.is_child(p as nat)
                         &&& lin.vp(v).run is Idle
                         &&& post == lin
@@ -522,6 +531,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Err(Error::Invalid(Reason::Parameter)) => {
                         &&& !dirty_wf(final(page)@)
                         &&& refreshed(pre@, lin, v)
+                        &&& lin.is_child(p as nat)
                         &&& inv(lin)
                         &&& post == lin
                     },
@@ -635,15 +645,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             assert(lin.vp(v) == vp);
             assert(call->regs == written(d, state, pr));
+            assert(written(d, state, Map::<RegId, int>::empty()) =~= taken::<V>(d, vp));
+            assert(lists::<V>(Seq::empty(), changed@));
         }
-        if !regs::pairs_ok(&self.vps, slot, index, pairs) || !regs::values_ok(
+        if !regs::pairs_ok(&self.vps, slot, index, pairs) || !regs::taken_ok(
             &self.vps,
             slot,
             index,
-            pairs,
             changed,
             state,
-        ) {
+        ) || !regs::values_ok(&self.vps, slot, index, pairs, changed, state) {
             if held {
                 self.vps.release();
                 proof {
