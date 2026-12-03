@@ -18,8 +18,8 @@ stateDiagram-v2
     [*] --> Running
     Running --> Fatal: exception, panic, watchdog, machine check
     Fatal --> Reported: the report goes to every console and both logs
-    Reported --> Shown: the panic screen
-    Shown --> [*]: a test run ends at once; otherwise the panic delay, then a platform reset
+    Reported --> Shown: the panic screen, with a GOP console
+    Shown --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
 ```
 
 ## The persistent log region
@@ -110,9 +110,10 @@ the screen is shown, for whoever watches it, such as a test that dumps the scree
 Then it waits the panic delay, so that a person can read the screen, and resets the platform explicitly (§4.3).
 The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. The TSC times it; before
 hv has calibrated the TSC, it assumes the fastest TSC, 10 GHz, so the delay may last longer. In test runs,
-which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits
-for the delay. Without a GOP console, there's no screen and no delay. There is no mode that halts with the
-screen until a power cycle: the persistent log serves post-mortems.
+which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so a test doesn't wait
+for the delay, unless it exercises the reset itself: the warm-reboot test has hv skip that write, wait, and reset, so
+that the next boot finds the persistent log. Without a GOP console, there's no screen and no delay. There is no mode
+that halts with the screen until a power cycle: the persistent log serves post-mortems.
 
 ## Streaming the log
 
