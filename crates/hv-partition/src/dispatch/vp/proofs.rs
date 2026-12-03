@@ -14,13 +14,13 @@ use hv_spec::abi::decode::policy::{cpuid_entries, cpuid_entry_wf, cpuid_key, msr
 use hv_spec::abi::decode::vp::{dirty_wf, names as decode_names};
 use hv_spec::abi::decode::{Inputs, invalid, le_u16, le_u32, value};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
-use hv_spec::abi::encode::register_values;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
+use hv_spec::abi::encode::{reg_bytes, register_values};
 use hv_spec::abi::explain::in_use;
-use hv_spec::abi::reg_value;
+use hv_spec::abi::{U64_RANGE, reg_value};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::hypercall::partition::in_setup;
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, tsc_register};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::prim::Regs;
 use hv_spec::prim::{Frame, VpRef};
@@ -357,12 +357,14 @@ pub(super) proof fn lemma_register_values_len(p: Seq<u8>, regs: Regs, n: nat)
 {
     if n > 0 {
         lemma_register_values_len(p, regs, (n - 1) as nat);
-        lemma_le_bytes_len(reg_value(regs, le_u32(p, 16 + 4 * (n - 1)) as nat) as nat, 16);
+        let v = reg_value(regs, le_u32(p, 16 + 4 * (n - 1)) as nat);
+        lemma_le_bytes_len(v as nat, 16);
+        lemma_le_bytes_len((v % (U64_RANGE as int)) as nat, 16);
     }
 }
 
-/// An output page that starts with the first `k` values, once value `v` of the next name is
-/// written after them, starts with the first `k + 1`.
+/// An output page that starts with the first `k` values, once value `v` of the next name, a
+/// 64-bit count for the TSC, is written after them, starts with the first `k + 1`.
 pub(super) proof fn lemma_register_values_step(
     p: Seq<u8>,
     regs: Regs,
@@ -377,10 +379,20 @@ pub(super) proof fn lemma_register_values_step(
         before.take(16 * k) == register_values(p, regs, k as nat),
         after == before.take(16 * k) + le_bytes(v as nat, 16) + before.skip(16 * k + 16),
         v as int == reg_value(regs, le_u32(p, 16 + 4 * k) as nat),
+        le_u32(p, 16 + 4 * k) as nat == tsc_register() ==> v < U64_RANGE,
     ensures
         after.take(16 * (k + 1)) == register_values(p, regs, (k + 1) as nat),
 {
     lemma_le_bytes_len(v as nat, 16);
+    // The TSC's value is a 64-bit count, which reg_bytes' modulo leaves as it is.
+    assert(reg_bytes(regs, le_u32(p, 16 + 4 * k) as nat) == le_bytes(v as nat, 16)) by {
+        if le_u32(p, 16 + 4 * k) as nat == tsc_register() {
+            assert((v as int) % (U64_RANGE as int) == v as int) by (nonlinear_arith)
+                requires
+                    0 <= v < U64_RANGE,
+            ;
+        }
+    }
     assert(after.take(16 * (k + 1)) =~= before.take(16 * k) + le_bytes(v as nat, 16));
 }
 

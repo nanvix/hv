@@ -293,6 +293,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                 r.3@,
                                 names@[k] as nat,
                             )
+                        &&& forall|k: int|
+                            #![trigger final(values)@[k]]
+                            0 <= k < names@.len() && names@[k] == TSC ==> final(values)@[k]
+                                < 0x1_0000_0000_0000_0000
                     },
                     Err(Error::Invalid(Reason::Parameter)) => {
                         &&& r.2@ == r.1@
