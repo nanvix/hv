@@ -97,9 +97,9 @@ pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
 
 /// A table whose root domain changed only in ways that hv-spec doesn't see, as when its IOMMUs'
 /// fault records were taken, is well formed, and represents the same states.
-pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
 )
     requires
         before.wf(),
@@ -114,6 +114,11 @@ pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt
         forall|s: State| #[trigger] before.represents(s) ==> after.represents(s),
 {
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
         assert(before.live(q));
     }
     assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
