@@ -16,6 +16,7 @@ hv-abi-verus = { path = "../hv-abi-verus" }
 hv-hwspec = { path = "../hv-hwspec" }
 hv-hypercall = { path = "../hv-hypercall" }
 hv-mm = { path = "../hv-mm" }
+hv-shootdown = { path = "../hv-shootdown" }
 hv-spec = { path = "../hv-spec" }
 vstd = { workspace = true, features = ["alloc"] }
 
