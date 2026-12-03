@@ -1,0 +1,228 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's identity EPT (docs/architecture/memory.md): each frame that the root may reach, at
+//! its own address, readable, writable, and executable, with the memory type that the host's
+//! physical-type map gives it, and IPAT clear, so that the root's PAT applies (PLAN §4.3).
+
+use vstd::prelude::*;
+
+use hv_paging::ept::{Attrs, Ept};
+use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::table::PageTable;
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The end of the guest-physical addresses that 4-level EPT translates: 256 TiB.
+pub const GPA_END: u64 = 0x1_0000_0000_0000;
+
+/// Frames that the root reaches at their own addresses, with the EPT memory type of their
+/// mappings: UC (0), WC (1), WT (4), WP (5), or WB (6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    /// The address of the first frame, 4 KiB aligned.
+    pub start: u64,
+    /// The number of 4 KiB frames, at least 1.
+    pub pages: u64,
+    pub memtype: u8,
+}
+
+/// What the processor supports: the large pages of IA32_VMX_EPT_VPID_CAP, and MAXPHYADDR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    /// Bit 16: an EPT PDE may map a 2 MiB page.
+    pub page_2m: bool,
+    /// Bit 17: an EPT PDPTE may map a 1 GiB page.
+    pub page_1g: bool,
+    /// MAXPHYADDR (CPUID.80000008H:EAX\[7:0\]).
+    pub maxphyaddr: u64,
+}
+
+/// The end of the frames that the root's EPT maps, and that hold its tables: 2^MAXPHYADDR, but
+/// no more than [`GPA_END`].
+fn max_phys(caps: Caps) -> (max: u64)
+    requires
+        spec::caps_ok(caps),
+    ensures
+        max == spec::max_phys(caps),
+        max <= GPA_END,
+{
+    if caps.maxphyaddr >= 48 {
+        GPA_END
+    } else {
+        let m = caps.maxphyaddr;
+        proof {
+            assert(1u64 << m <= 0x1_0000_0000_0000u64) by (bit_vector)
+                requires
+                    m < 48,
+            ;
+        }
+        1u64 << m
+    }
+}
+
+/// Whether the root's EPT can map `r`, below `max`.
+fn run_ok(r: &Run, max: u64) -> (ok: bool)
+    requires
+        max <= GPA_END,
+    ensures
+        ok == spec::run_ok(*r, max),
+{
+    proof {
+        spec::lemma_aligned(r.start);
+    }
+    if r.start & 0xfff != 0 || r.pages == 0 || r.pages > 0x10_0000_0000 {
+        return false;
+    }
+    let memtype = r.memtype == 0 || r.memtype == 1 || r.memtype == 4 || r.memtype == 5 || r.memtype
+        == 6;
+    let size = r.pages * 0x1000;
+    memtype && r.start < max && size <= max - r.start
+}
+
+/// Whether the root's EPT can map `runs` on a processor with `caps`: [`spec::valid`].
+pub fn check(runs: &[Run], caps: Caps) -> (ok: bool)
+    ensures
+        ok == spec::valid(runs@, caps),
+{
+    if caps.maxphyaddr < 13 || caps.maxphyaddr > 52 {
+        return false;
+    }
+    let max = max_phys(caps);
+    let mut k: usize = 0;
+    while k < runs.len()
+        invariant
+            spec::caps_ok(caps),
+            max == spec::max_phys(caps),
+            max <= GPA_END,
+            k <= runs@.len(),
+            forall|c: int| 0 <= c < k ==> spec::run_ok(#[trigger] runs@[c], max),
+            forall|c: int| 0 < c < k ==> spec::sorted(runs@[c - 1], #[trigger] runs@[c]),
+        decreases runs@.len() - k,
+    {
+        let r = &runs[k];
+        if !run_ok(r, max) {
+            return false;
+        }
+        if k > 0 {
+            let p = &runs[k - 1];
+            if p.start + p.pages * 0x1000 > r.start {
+                return false;
+            }
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Why `build` failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// `check` rejects the runs.
+    InvalidRuns,
+    /// The allocator ran out of frames for the tables.
+    OutOfMemory,
+}
+
+/// The attributes of the root's mappings with memory type `memtype`.
+fn attrs(memtype: u8) -> (a: Attrs)
+    ensures
+        a == spec::attrs(memtype),
+{
+    Attrs { read: true, write: true, execute: true, memtype, ipat: false }
+}
+
+/// Builds the root's identity EPT for `runs` in `mem`, which holds no table, with frames from
+/// `alloc`: 4-level tables that map each frame of the runs at its own address, readable,
+/// writable, and executable, with the run's memory type and IPAT clear, and nothing else
+/// ([`spec::identity`]). They use 1 GiB and 2 MiB pages wherever `caps` and the runs allow. Their
+/// frames come from `alloc`, which held none of them before. If `alloc` runs out of frames, the
+/// tables built so far stay allocated: hv builds the root's EPT once, at boot, where that failure
+/// stops hv.
+pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r:
+    Result<PageTable<Ept, M>, Error>)
+    requires
+        mem.inv(),
+        mem.contents().dom() =~= Set::<u64>::empty(),
+        old(alloc).inv(),
+    ensures
+        final(alloc).inv(),
+        match r {
+            Ok(t) => {
+                &&& spec::valid(runs@, caps)
+                &&& t.wf()
+                &&& t.spec_levels() == 4
+                &&& t.spec_max_leaf() == spec::max_leaf(caps)
+                &&& t.spec_max_phys() == spec::max_phys(caps)
+                &&& spec::identity(t@, runs@)
+                &&& t.frames() <= final(alloc).used()
+                &&& final(alloc).used().difference(t.frames()) == old(alloc).used()
+            },
+            Err(Error::InvalidRuns) => !spec::valid(runs@, caps),
+            Err(Error::OutOfMemory) => spec::valid(runs@, caps),
+        },
+{
+    if !check(runs, caps) {
+        return Err(Error::InvalidRuns);
+    }
+    let max = max_phys(caps);
+    let max_leaf: u64 = if caps.page_2m && caps.page_1g {
+        3
+    } else if caps.page_2m {
+        2
+    } else {
+        1
+    };
+    let mut t = match PageTable::new(mem, alloc, 4, max_leaf, max) {
+        Ok(t) => t,
+        Err(_) => return Err(Error::OutOfMemory),
+    };
+    proof {
+        assert(alloc.used().difference(t.frames()) =~= old(alloc).used());
+    }
+    let mut k: usize = 0;
+    while k < runs.len()
+        invariant
+            spec::valid(runs@, caps),
+            max == spec::max_phys(caps),
+            max_leaf == spec::max_leaf(caps),
+            t.wf(),
+            t.spec_levels() == 4,
+            t.spec_max_leaf() == max_leaf,
+            t.spec_max_phys() == max,
+            alloc.inv(),
+            t.frames() <= alloc.used(),
+            alloc.used().difference(t.frames()) == old(alloc).used(),
+            k <= runs@.len(),
+            spec::mapped(t@, runs@, k as int),
+        decreases runs@.len() - k,
+    {
+        let r = &runs[k];
+        let ghost pre = t;
+        proof {
+            proofs::lemma_run(*r, caps);
+            proofs::lemma_run_unmapped(t@, runs@, caps, k as int);
+        }
+        match t.map_range(alloc, r.start, r.start, r.pages, attrs(r.memtype)) {
+            Ok(()) => {},
+            Err(_) => return Err(Error::OutOfMemory),
+        }
+        proof {
+            proofs::lemma_map_run(pre@, t@, runs@, caps, k as int);
+        }
+        k += 1;
+    }
+    proof {
+        proofs::lemma_identity(t@, runs@, caps);
+    }
+    Ok(t)
+}
+
+} // verus!

@@ -102,7 +102,7 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 | `OBJECT_IN_USE` | `0019h` | A mapped guest page, a frame shared with a child, a run page, or an existing VP |
 | `NO_RESOURCES` | `001Dh` | No free pool frame to withdraw |
 | `FEATURE_UNAVAILABLE` | `001Eh` | The option needs a feature that discovery reports clear |
-| `INSUFFICIENT_BUFFER` | `0033h` | The output pages are too small |
+| `INSUFFICIENT_BUFFER` | `0033h` | The output pages are too small; `GetVpState` still reports the size it needs |
 | `CPUID_FEATURE_VALIDATION_ERROR` | `003Ch` | A CPUID entry sets a feature that hv doesn't support for children |
 | `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` | `003Dh` | The same for an XSAVE feature |
 | `INVALID_REGISTER_VALUE` | `0050h` | A register value is invalid for the VP |
@@ -199,7 +199,10 @@ sets all its values or none. The set calls check each value on its own (reserved
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
 `INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. State types: `XSAVE`
 (1), the compacted `XSAVES` format of the features that the VP's CPUID enables; `APIC` (2), stage B only
-(`FEATURE_UNAVAILABLE` in v0).
+(`FEATURE_UNAVAILABLE` in v0). `GetVpState` writes the state into the pages that it lists, and its size into the
+output page. If the pages are too small, it fails with `INSUFFICIENT_BUFFER` and still writes the size, so a VMM
+asks for the size with no pages, as with `WHvGetVirtualProcessorState`. The size follows only from the VP's CPUID
+table, which the VMM set.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
@@ -213,8 +216,9 @@ answers what hv can virtualize for a child, with the supported features set. `Se
 table, all or none, during setup. An entry has KVM's subleaf-significant flag: without it, the entry answers every
 subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
 leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
-follows CR4.OSXSAVE, and leaf 0Dh's XSAVE sizes for the enabled features (EBX of subleaves 0 and 1) follow XCR0 and
-IA32_XSS. Outside the hypervisor range, an entry that sets a feature that hv doesn't support fails.
+follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
+(EBX of subleaves 0 and 1) follow XCR0 and IA32_XSS. Outside the hypervisor range, an entry that sets a feature that
+hv doesn't support fails.
 The MSR policy is the partition's: hv handles the MSRs in it and forwards the others to the VMM. hv can handle the
 MSRs whose state it switches, and a new child's policy holds all of them; `SetMsrPolicy` replaces it with a subset.
 
@@ -342,9 +346,10 @@ no kick call.
 
 `hv-abi` also defines BootInfo, which hvloader hands to hv ([boot](architecture/boot.md)): a header with a magic
 number, a version, and a size; hv's console settings; the firmware's memory map at ExitBootServices; the firmware
-tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv, and hv's deposit-pool limit;
-the address space and stack at hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a
-record whose magic or version it doesn't know.
+tables (ACPI, SMBIOS); the GOP framebuffer; the memory that hvloader reserved for hv, hv's deposit-pool limit, and
+the most partitions that hv hosts, the root's included (from 1 to 16,384; 256 unless `hv.toml` sets it); the address
+space and stack at hv's entry; and the root's payloads (kernel, initramfs, command line). hv rejects a record whose
+magic or version it doesn't know.
 
 ## Versioning
 
