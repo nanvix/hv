@@ -191,6 +191,11 @@ pub struct Domain {
 impl Iommu for Domain {
     type Fault = u64;
 
+    /// None: the double's domain holds no tables in memory.
+    fn reserve_span(&self) -> (u64, u64) {
+        (0, 0)
+    }
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
     }

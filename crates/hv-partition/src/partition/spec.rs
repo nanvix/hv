@@ -337,6 +337,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|f: Frame| #[trigger]
             self.root.ept.reserve().contains(f) ==> self.frames@.contains_key(f)
                 && self.frames@[f] is Hv
+        &&& forall|f: Frame| #[trigger]
+            self.root.iommu.reserve().contains(f) ==> self.frames@.contains_key(f)
+                && self.frames@[f] is Hv
         &&& self.root.iommu.wf()
         &&& forall|f: Frame|
             #![trigger self.frames@[f]]

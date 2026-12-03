@@ -9,9 +9,13 @@
 //! state, as the partition table refines its own (docs/architecture/memory.md).
 
 #[cfg(verus_only)]
-use hv_hwspec::addr::frame_number;
+use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 #[cfg(verus_only)]
 use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
+#[cfg(verus_only)]
+use hv_hwspec::iotlb::{VtdCache, dma_may_access};
+#[cfg(verus_only)]
+use hv_hwspec::vtd::{DmaRequest, VtdCaps};
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
@@ -22,7 +26,7 @@ use hv_paging::ept::cache::translated;
 #[cfg(verus_only)]
 use hv_paging::format::MAX_PHYS;
 #[cfg(verus_only)]
-use hv_paging::table::spec::{disciplined, growing, shrinking, walk_wf};
+use hv_paging::table::spec::{agrees, disciplined, growing, shrinking, walk_wf};
 #[cfg(verus_only)]
 use hv_shootdown::protocol::Op;
 #[cfg(verus_only)]
@@ -970,7 +974,89 @@ pub trait Iommu: Sized {
     /// The hidden frames whose translations the IOTLBs may still cache.
     spec fn stale(&self) -> Set<Frame>;
 
+    /// The frames that hold the IOMMUs' root and context tables and the domain's tables.
+    spec fn tables(&self) -> Set<Frame>;
+
+    /// What those tables hold now, by address: what the IOMMUs read when they translate DMA.
+    spec fn memory(&self) -> Map<u64, Seq<u64>>;
+
+    /// The frames that the tables come from, in hv's own memory. They don't change, and
+    /// `Partitions::new` checks that the frame table marks them as hv's.
+    spec fn reserve(&self) -> Set<Frame>;
+
+    /// The number of IOMMUs.
+    spec fn units(&self) -> nat;
+
+    /// IOMMU `i`'s capabilities.
+    spec fn unit_caps(&self, i: nat) -> VtdCaps;
+
+    /// The address of IOMMU `i`'s root table.
+    spec fn unit_root(&self, i: nat) -> PhysAddr;
+
+    /// What IOMMU `i` caches, `cache`, lets DMA reach, with physical memory `pm`, only frames that
+    /// the domain translates or that are stale: hv-iommu's invariant for the unit's caches.
+    spec fn dma_ok(&self, pm: PhysMem, i: nat, cache: VtdCache) -> bool;
+
     spec fn wf(&self) -> bool;
+
+    /// The tables' memory holds exactly their frames, which are among the reserve's (T4's O1).
+    proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            forall|a: u64| #[trigger]
+                self.memory().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                    (a / 4096) as nat,
+                ),
+            self.tables() <= self.reserve(),
+    ;
+
+    /// DMA through IOMMU `i`, while physical memory `pm` holds the tables and the unit's caches
+    /// are within bounds, reaches only a frame that the domain translates to itself, or a stale
+    /// one (hv-iommu's `lemma_access`).
+    proof fn lemma_dma_reach(
+        &self,
+        pm: PhysMem,
+        i: nat,
+        cache: VtdCache,
+        req: DmaRequest,
+        did: u64,
+        pa: PhysAddr,
+    )
+        requires
+            self.wf(),
+            i < self.units(),
+            agrees(pm, self.memory()),
+            self.dma_ok(pm, i, cache),
+            dma_may_access(pm, self.unit_caps(i), self.unit_root(i), cache, req, did, pa),
+        ensures
+            ({
+                let f = frame_number(pa) as nat;
+                ||| self.view().contains_key(f) && self.view()[f].frame == f
+                ||| self.stale().contains(f)
+            }),
+    ;
+
+    /// A write that misses the tables keeps each IOMMU's caches within bounds: the invariant reads
+    /// physical memory only through the tables.
+    proof fn lemma_dma_framed(&self, pm: PhysMem, pn: PhysMem, i: nat, cache: VtdCache)
+        requires
+            self.wf(),
+            i < self.units(),
+            agrees(pm, self.memory()),
+            agrees(pn, self.memory()),
+            self.dma_ok(pm, i, cache),
+        ensures
+            self.dma_ok(pn, i, cache),
+    ;
+
+    /// The frames of the reserve: `r.0` up to `r.1`.
+    fn reserve_span(&self) -> (r: (u64, u64))
+        requires
+            self.wf(),
+        ensures
+            forall|f: Frame| #[trigger] self.reserve().contains(f) <==> r.0 <= f < r.1,
+    ;
 
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
     fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
@@ -978,6 +1064,7 @@ pub trait Iommu: Sized {
             old(self).wf(),
             old(self).view().contains_key(frame as nat),
         ensures
+            final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             match r {
                 Ok(()) => {
@@ -999,6 +1086,7 @@ pub trait Iommu: Sized {
             old(self).wf(),
             old(self).hidden().contains(frame as nat),
         ensures
+            final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             final(self).view() == old(self).view().insert(
                 frame as nat,
@@ -1017,6 +1105,7 @@ pub trait Iommu: Sized {
         requires
             old(self).wf(),
         ensures
+            final(self).reserve() == old(self).reserve(),
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
             r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
@@ -1028,6 +1117,7 @@ pub trait Iommu: Sized {
         requires
             old(self).wf(),
         ensures
+            final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),

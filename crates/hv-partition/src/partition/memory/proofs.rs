@@ -319,6 +319,7 @@ pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         after.pending is None,
         after.root.ept == before.root.ept,
         after.root.iommu.wf(),
+        after.root.iommu.reserve() == before.root.iommu.reserve(),
         after.root.iommu.view() == before.root.iommu.view(),
         after.root.iommu.hidden() == before.root.iommu.hidden(),
         after.root.iommu.stale().is_empty(),
