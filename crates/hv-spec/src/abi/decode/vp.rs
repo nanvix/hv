@@ -286,10 +286,16 @@ pub open spec fn fast_vp(i: Inputs) -> VpRef {
     VpRef { partition: i.rdx, index: i.r8 }
 }
 
+/// VP `v` has a run page: it exists, in a child. The root's VPs have none (`system`), so the
+/// calls on them read no run page, and fail as their validity says.
+pub open spec fn has_run_page(s: State, v: VpRef) -> bool {
+    s.is_child(v.partition) && s.has_vp(v)
+}
+
 /// The dirty registers of VP `v`'s register page, as the calls that read registers see them:
-/// none if `v` doesn't exist, and so has no run page.
+/// none if `v` has no run page.
 pub open spec fn vp_dirty(s: State, i: Inputs, v: VpRef) -> Regs {
-    if s.has_vp(v) {
+    if has_run_page(s, v) {
         dirty(i.registers)
     } else {
         Map::empty()
@@ -315,9 +321,9 @@ pub open spec fn taken(p: Seq<u8>, v: Vp) -> Regs {
     }
 }
 
-/// `taken` for VP `v`: none if `v` doesn't exist.
+/// `taken` for VP `v`: none if `v` has no run page.
 pub open spec fn vp_taken(s: State, i: Inputs, v: VpRef) -> Regs {
-    if s.has_vp(v) {
+    if has_run_page(s, v) {
         taken(i.registers, s.vp(v))
     } else {
         Map::empty()
@@ -374,10 +380,10 @@ pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
     }
 }
 
-/// `DISPATCH_VP`, with the run page's inputs if the VP exists.
+/// `DISPATCH_VP`, with the run page's inputs if the VP has a run page.
 pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     let v = fast_vp(i);
-    if !s.has_vp(v) {
+    if !has_run_page(s, v) {
         simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None })
     } else {
         match injection(i.control) {
@@ -397,7 +403,7 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
     let count = le_u32(p, 12) as nat;
-    let run_wf = !s.has_vp(v) || dirty_wf(i.registers);
+    let run_wf = !has_run_page(s, v) || dirty_wf(i.registers);
     if code(i.rcx) == value(GET_VP_REGISTERS) {
         if count > GET_REGISTERS_MAX {
             invalid(i)
@@ -447,7 +453,7 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
         malformed(i.rcx, status::ACCESS_DENIED)
     } else if idle_child_vp(s, v) && pages * 4096 < xsave_size(s.vp(v)) {
         malformed(i.rcx, status::INSUFFICIENT_BUFFER)
-    } else if s.has_vp(v) && !dirty_wf(i.registers) {
+    } else if has_run_page(s, v) && !dirty_wf(i.registers) {
         invalid(i)
     } else if code(i.rcx) == value(GET_VP_STATE) {
         simple(Call::GetVpState { vp: v, ids: xsave_ids(s.vp(v)), dirty: vp_dirty(s, i, v) })
