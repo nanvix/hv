@@ -111,13 +111,14 @@ pub trait Vps: Sized {
     spec fn handleable() -> Set<nat>;
 
     /// Whether hv accepts `result` for `key` in a child VP's CPUID table (hv-abi's
-    /// `cpuid_allowed`): any results in the hypervisor leaves, which the VMM emulates, and
-    /// elsewhere only features that hv can virtualize.
+    /// `cpuid_allowed`): any results in the hypervisor leaves, 4000_0000h to 4FFF_FFFFh (hv-spec's
+    /// `exit::hypervisor_leaf`), which the VMM emulates, and elsewhere only features that hv can
+    /// virtualize.
     spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool;
 
     /// What hv can virtualize for CPUID leaf and subleaf `query` (hv-abi's `supported_cpuid`): the
     /// CPU's results, but for the features whose state hv doesn't switch or that a child must not
-    /// see, and nothing in the hypervisor leaves, which are the VMM's.
+    /// see, and nothing in the hypervisor leaves, 4000_0000h to 4FFF_FFFFh, which are the VMM's.
     spec fn supported(query: (nat, nat)) -> (nat, nat, nat, nat);
 
     /// Register `name` is one of v0's (hv-abi's `known_register`).
