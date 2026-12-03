@@ -228,10 +228,10 @@ fn in_container(images: &Path, artifact: &Path) -> Result<String> {
     Ok(format!("/out/{}", parts.join("/")))
 }
 
-/// The inputs that libFuzzer left in `dir`: crashes, leaks, timeouts, and out-of-memory and slow
-/// inputs.
+/// The failing inputs that libFuzzer left in `dir`: crashes, leaks, timeouts, and out-of-memory
+/// inputs. Its slow units don't fail a run.
 fn artifacts(dir: &Path) -> Result<BTreeSet<PathBuf>> {
-    const KINDS: [&str; 5] = ["crash-", "leak-", "timeout-", "oom-", "slow-unit-"];
+    const KINDS: [&str; 4] = ["crash-", "leak-", "timeout-", "oom-"];
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(BTreeSet::new());
     };

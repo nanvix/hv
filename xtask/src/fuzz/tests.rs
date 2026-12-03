@@ -135,6 +135,7 @@ fn the_artifacts_are_the_inputs_that_libfuzzer_saved() {
         "crash-01",
         "leak-02",
         "timeout-03",
+        "slow-unit-04",
         "minimized-crash-01",
         "notes.txt",
     ] {
