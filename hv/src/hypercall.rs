@@ -14,6 +14,7 @@
 //! - hv's log ring, for LogRead, and the counters of the table and of the log, for Stats.
 
 use core::cell::OnceCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use hv_abi::diag::{HvStats, PartitionStats, VpStats};
 use hv_abi::hypercall::{PAGE_SIZE, Status};
@@ -24,7 +25,7 @@ use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::result;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
-use hv_intrinsics::cpu::read_tsc;
+use hv_intrinsics::cpu::{self, read_tsc};
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
 use hv_spec::state::State;
@@ -40,8 +41,23 @@ use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{log, memory, stop, tsc};
 
-/// How long one execution of a rep call may run before it continues, in microseconds.
+/// How long one execution of a rep call may run before it continues, in microseconds: about
+/// 50 µs after the exit (docs/PLAN.md §4.8).
 const REP_BOUND: u64 = 50;
+
+/// The same bound under another hypervisor, in microseconds. Each VM exit costs there many times
+/// what it costs on bare metal, and so may each rep that writes the root's EPT or hv's IOMMU
+/// tables, so 50 µs would leave little more than one rep to each execution: the continuations'
+/// exits would cost more than the reps, and a deposit's root invalidation round, which each
+/// execution ends with, would come for each frame instead of for each call.
+const NESTED_REP_BOUND: u64 = 1000;
+
+/// CPUID.01H:ECX\[31\]: another hypervisor runs hv.
+const HYPERVISOR: u32 = 1 << 31;
+
+/// The TSC ticks that one execution of a rep call may run for, which `start` sets once, before the
+/// root runs. A deadline of 0 ticks would still let each execution complete a rep.
+static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// What the dispatcher needs of the partition table besides its calls.
 pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
@@ -72,11 +88,24 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
     }
 }; MAX_CPUS];
 
-/// Hands the partition table behind `lock` over to the root's hypercalls.
+/// Hands the partition table behind `lock` over to the root's hypercalls, and sets their rep
+/// calls' time bound.
 pub fn start<T: Table>(lock: &TicketLock<Option<T>, Unconstrained>, table: T) {
+    bound_reps();
     let mut guard = lock.lock();
     *guard.get_mut() = Some(table);
     guard.unlock();
+}
+
+/// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
+/// hypervisor, else [`REP_BOUND`].
+fn bound_reps() {
+    let microseconds = if cpu::cpuid(1, 0).ecx & HYPERVISOR != 0 {
+        NESTED_REP_BOUND
+    } else {
+        REP_BOUND
+    };
+    REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
 }
 
 /// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block`, just exited with,
@@ -89,7 +118,7 @@ pub fn vmcall<T: Table>(
     block: &mut Block,
     len: u8,
 ) -> Option<Injection> {
-    let mut deadline = Deadline(read_tsc().saturating_add(tsc::hz() / 1_000_000 * REP_BOUND));
+    let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
     let regs = VmcallRegs {
         rcx: block.reg(Reg::Gpr(1)),
         rdx: block.reg(Reg::Gpr(2)),
