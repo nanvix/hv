@@ -100,6 +100,8 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
             vmx_smoke::run(cpu)
         };
         cpu.online.store(true, Ordering::Release);
+        #[cfg(feature = "test-hang")]
+        crate::hooks::hang(cpu);
         if cpu.role == Role::Root {
             root::run(cpu, None);
         }
