@@ -21,7 +21,7 @@ impl View for Rights {
 pub open spec fn running(cpu: Cpu) -> PartitionId {
     match cpu.mode {
         CpuMode::Root => ROOT,
-        CpuMode::Child { vp } => vp.partition,
+        CpuMode::Child { vp, .. } => vp.partition,
     }
 }
 
