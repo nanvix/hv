@@ -4,11 +4,21 @@
 //! The top-level theorems (§6.2), stated over the abstract model.
 //!
 //! T1–T5 and T10 are predicates over a state, and the invariant implies them; T4's reuse rule
-//! relates the states before and after a step.
+//! relates the states before and after a step. T6 relates two runs of the step relation. T7 and
+//! T8 are obligations of the implementation crates, stated against this model and hv-hwspec. T9,
+//! panic and UB freedom, is a property of hv's code rather than of any state, so it has no
+//! predicate here: Verus proves the absence of arithmetic overflow, out-of-bounds accesses, and
+//! failed assertions in every verified crate, and the absence of panics through `no_unwind`
+//! specs on all of hv's entry points; UB freedom follows from safe Rust everywhere except the
+//! trusted wrappers listed in docs/TRUSTED.md. `cargo verus verify` and the trust report check
+//! it in CI.
 use vstd::prelude::*;
 
+use crate::hypercall::*;
+use crate::invariant::*;
 use crate::prim::*;
 use crate::state::*;
+use crate::system::*;
 
 pub mod proofs;
 
@@ -104,6 +114,90 @@ pub open spec fn t5_interrupt_isolation(s: State) -> bool {
     &&& forall|r: IrqRoute| #[trigger]
         s.routes.contains(r) ==> s.devices.contains_key(r.device) && s.device_owner(r.device)
             == r.target.partition
+}
+
+/// Partition `part` with its VPs' registers erased.
+pub open spec fn erase_regs(part: Partition) -> Partition {
+    Partition {
+        vps: Map::new(part.vps.dom(), |i: VpIndex| Vp { regs: Map::empty(), ..part.vps[i] }),
+        ..part
+    }
+}
+
+/// `s` with the registers of every VP outside partition `p` erased.
+pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
+    State {
+        partitions: Map::new(
+            s.partitions.dom(),
+            |q: PartitionId|
+                if q == p {
+                    s.partitions[q]
+                } else {
+                    erase_regs(s.partitions[q])
+                },
+        ),
+        ..s
+    }
+}
+
+/// T6, CPU-state isolation: a child can't observe another partition's register state, across
+/// world switches or otherwise. Take two states that differ only in the registers of VPs outside
+/// child `p`: after the same step, they still differ only there, so no transition computes
+/// anything that `p` sees, its own registers included, from those registers. A step includes the
+/// choices that the hardware and hv make, such as the registers that a guest's execution leaves
+/// and the event that hv injects, so T6 compares runs that agree on them. That those choices
+/// don't depend on other partitions' registers is the implementation's part: world-switch proves
+/// it for guest execution against hv-hwspec's register file (VM transitions switch every
+/// register, so a guest runs on its own), and for hv's own choices (the event to inject, the
+/// frame or identifier to pick, when to stop a rep call) it's an obligation on the handlers that
+/// make them. (The root, as every child's VMM, reads child state by design, through GetVpState
+/// and exit messages.) The model covers architectural state; against microarchitectural
+/// channels, SMT stays off unless enabled explicitly (`Platform::smt`), so partitions never run
+/// at once on two threads of one core.
+pub open spec fn t6_cpu_state_isolation(
+    p: PartitionId,
+    s1: State,
+    s2: State,
+    step: Step,
+    t1: State,
+    t2: State,
+) -> bool {
+    p != ROOT && inv(s1) && inv(s2) && erase_foreign_regs(s1, p) == erase_foreign_regs(s2, p)
+        && next(s1, t1, step) && next(s2, t2, step) ==> erase_foreign_regs(t1, p)
+        == erase_foreign_regs(t2, p)
+}
+
+/// T7, hypercall functional correctness: hv's hypercall handlers implement `hypercall`, the
+/// semantics of the ABI (hv-abi-v0 adds its encoding as the `abi` module). hypercall-core
+/// proves it by refinement: with `abs` mapping hv's concrete state to this model, every VMCALL
+/// that hv handles (`handles`: on `cpu`, from concrete state `c1` to `c2`, with `outcome`) is a
+/// `hypercall` transition between the abstract states, one execution of a simple call or of a
+/// prefix of a rep call.
+pub open spec fn t7_hypercall_correctness<C>(
+    abs: spec_fn(C) -> State,
+    handles: spec_fn(C, CpuId, Hypercall, Outcome, C) -> bool,
+) -> bool {
+    forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, c2: C| #[trigger]
+        handles(c1, cpu, call, outcome, c2) && inv(abs(c1)) ==> hypercall(
+            abs(c1),
+            abs(c2),
+            cpu,
+            call,
+            outcome,
+        )
+}
+
+/// T8, VM-entry validity: hv enters guests only with VMCS states that pass the modeled VM-entry
+/// checks. It's a property of hv's VMCS handling rather than of this model: hv-vmx proves it for
+/// its typed VMCS shadow (vmx-enable and root-vmx for the root's VMCSs, world-switch for the
+/// children's), with hv-hwspec's VM-entry checks as `passes` and the VMCS states that hv executes
+/// VMLAUNCH or VMRESUME with as `entered`. This model's part is that DispatchVp enters a VP only
+/// when hv can enter its state (`hypercall::vp::state_valid`).
+pub open spec fn t8_vm_entry_validity<V>(
+    entered: spec_fn(V) -> bool,
+    passes: spec_fn(V) -> bool,
+) -> bool {
+    forall|v: V| #[trigger] entered(v) ==> passes(v)
 }
 
 /// T10, child confinement: a child reaches, from a CPU or by DMA, only frames it owns or that
