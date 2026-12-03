@@ -283,12 +283,13 @@ pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
 /// hv's, and that they depend only on `p`'s view and the step's inputs is the implementation's
 /// part: world-switch's register split for guest execution (a VP runs on its own registers),
 /// and, for hv's own choices (the event to inject, where a rep call stops, the identifier of a
-/// new partition), lemmas in the crates that make them. The pool, the identifier table, and the
-/// frame table are resource channels that the root's calls drive: through them, its calls on one
-/// partition's behalf can change the outcomes of its calls on another's. They carry only the
-/// root's decisions, never register state, and lie outside T6, like timing. The model covers
-/// architectural state; against microarchitectural channels, SMT stays off unless enabled
-/// explicitly (`Platform::smt`), so partitions never run at once on two threads of one core.
+/// new partition), lemmas in the crates that make them. The pool, the identifier table, the frame
+/// table, and the frames of VPs' run pages are resource channels that the root's calls drive:
+/// through them, its calls on one partition's behalf can change the outcomes of its calls on
+/// another's. They carry only the root's decisions, never register state, and lie outside T6,
+/// like timing. The model covers architectural state; against microarchitectural channels, SMT
+/// stays off unless enabled explicitly (`Platform::smt`), so partitions never run at once on two
+/// threads of one core.
 pub open spec fn t6_cpu_state_isolation(
     p: PartitionId,
     s1: State,
