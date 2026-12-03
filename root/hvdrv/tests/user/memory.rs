@@ -40,6 +40,8 @@ const PROT_WRITE: c_int = 2;
 const MAP_PRIVATE: c_int = 0x02;
 const MAP_ANONYMOUS: c_int = 0x20;
 const MAP_HUGETLB: c_int = 0x40000;
+/// 2 MiB huge pages, whatever the system's default size: log2 of the size, from `MAP_HUGE_SHIFT`.
+const MAP_HUGE_2MB: c_int = 21 << 26;
 const MADV_NOHUGEPAGE: c_int = 15;
 
 const MIB: u64 = 1 << 20;
@@ -81,7 +83,7 @@ impl Memory {
 
     /// Memory of 2 MiB huge pages, from the ones that `tests/check.sh` reserves.
     fn huge(size: u64) -> Result<Self, String> {
-        Self::new(size, MAP_HUGETLB)
+        Self::new(size, MAP_HUGETLB | MAP_HUGE_2MB)
     }
 
     fn address(&self) -> u64 {
