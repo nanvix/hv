@@ -169,26 +169,44 @@ pub fn xsetbv(ecx: u32, value: u64, enabled: u64, host: u64) -> (r: Option<u64>)
     }
 }
 
-/// Whether `v` is canonical for 48-bit linear addresses: its bits 63:47 are all equal.
-fn canonical(v: u64) -> (c: bool)
+/// Whether `v` is canonical for the CPU's linear addresses, as WRMSR checks the MSRs that hold
+/// them: for 57 bits if the CPU has 5-level paging (`la57`, whatever CR4.LA57 says), else for 48
+/// bits. Its bits 63 down to the width less one are all equal.
+fn canonical(v: u64, la57: bool) -> (c: bool)
     ensures
-        c == (v >> 47 == 0 || v >> 47 == 0x1_ffff),
+        c == if la57 {
+            v >> 56 == 0 || v >> 56 == 0xff
+        } else {
+            v >> 47 == 0 || v >> 47 == 0x1_ffff
+        },
 {
-    let top = v >> 47;
-    top == 0 || top == 0x1_ffff
+    if la57 {
+        let top = v >> 56;
+        top == 0 || top == 0xff
+    } else {
+        let top = v >> 47;
+        top == 0 || top == 0x1_ffff
+    }
 }
 
 /// Whether hv may load into the CPU the registers of a child's VP, from its record, that hv
 /// switches in software or that VM entry would check too late: an XCR0 that the VP's own XSETBV
 /// could load (`xsetbv`); values of `switch::SWITCHED_MSRS` that WRMSR takes, with bits 31:0 of
 /// IA32_STAR clear, which Intel 64 processors reserve (WRMSR raises #GP on them, as under WHPX),
-/// canonical addresses in IA32_LSTAR, IA32_CSTAR, and IA32_KERNEL_GS_BASE, bits 63:32 of
-/// IA32_FMASK and IA32_TSC_AUX clear, and no supervisor state in IA32_XSS, which the children's
-/// CPUID hides; and a CR0 and CR4 that the child runs with that set none of the bits that hv keeps
-/// clear for it (`CHILD_CR0`, `CHILD_CR4`, and SMXE). The VMM sets these registers; hv's own
-/// updates keep them so.
-pub fn loadable(xcr0: u64, msrs: &[u64; 7], cr0: u64, cr4: u64, enabled: u64, host: u64) -> (ok:
-    bool)
+/// addresses in IA32_LSTAR, IA32_CSTAR, and IA32_KERNEL_GS_BASE canonical for the CPU (`la57`:
+/// whether it has 5-level paging), bits 63:32 of IA32_FMASK and IA32_TSC_AUX clear, and no
+/// supervisor state in IA32_XSS, which the children's CPUID hides; and a CR0 and CR4 that the
+/// child runs with that set none of the bits that hv keeps clear for it (`CHILD_CR0`,
+/// `CHILD_CR4`, and SMXE). The VMM sets these registers; hv's own updates keep them so.
+pub fn loadable(
+    xcr0: u64,
+    msrs: &[u64; 7],
+    cr0: u64,
+    cr4: u64,
+    enabled: u64,
+    host: u64,
+    la57: bool,
+) -> (ok: bool)
     ensures
         ok ==> !xsetbv_faults(0, xcr0, enabled & host & CHILD_XSTATE),
         ok ==> xcr0 & !(enabled & host & CHILD_XSTATE) == 0,
@@ -196,9 +214,11 @@ pub fn loadable(xcr0: u64, msrs: &[u64; 7], cr0: u64, cr4: u64, enabled: u64, ho
         ok ==> msrs[6] == 0,
         ok ==> cr0 & CHILD_CR0 == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0,
 {
-    xsetbv(0, xcr0, enabled, host).is_some() && msrs[0] & 0xffff_ffff == 0 && canonical(msrs[1])
-        && canonical(msrs[2]) && msrs[3] >> 32 == 0 && canonical(msrs[4]) && msrs[5] >> 32 == 0
-        && msrs[6] == 0 && cr0 & CHILD_CR0 == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0
+    let star = msrs[0] & 0xffff_ffff == 0;
+    let canon = canonical(msrs[1], la57) && canonical(msrs[2], la57) && canonical(msrs[4], la57);
+    let low = msrs[3] >> 32 == 0 && msrs[5] >> 32 == 0;
+    let crs = cr0 & CHILD_CR0 == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0;
+    xsetbv(0, xcr0, enabled, host).is_some() && star && canon && low && msrs[6] == 0 && crs
 }
 
 /// Whether XRSTOR takes a child's XSAVE area in the compacted format, with header fields
