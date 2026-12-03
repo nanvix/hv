@@ -38,5 +38,5 @@ fn parse(bytes: &[u8]) {
 
 fuzz_target!(|data: &[u8]| {
     parse(data);
-    parse(&hv_acpi_fuzz::table(b"DMAR", data));
+    parse(&hv_fuzz::acpi::table(b"DMAR", data));
 });

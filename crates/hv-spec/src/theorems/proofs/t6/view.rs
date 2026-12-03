@@ -3,10 +3,13 @@
 
 //! T6 over child `p`'s view (`observe`). `keeps_view` relates two states that `p` can't tell
 //! apart, componentwise: exactly when they have the same view (`lemma_keeps_view`). The lemmas
-//! here say which changes keep a state's view.
+//! here say which changes keep a state's view. Every step that `p` doesn't take part in keeps its
+//! view (`unobserved`).
 use vstd::prelude::*;
 
 use super::*;
+
+pub mod unobserved;
 
 verus! {
 
