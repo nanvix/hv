@@ -605,19 +605,27 @@ impl ControlBlock for Block {
         view::activity(self.vmcs.checked.guest.activity)
     }
 
-    /// Wait-for-SIPI also clears the pending debug exceptions that `PendingDebug` doesn't hold,
-    /// which INIT discards. hv clears that register itself, with INIT's other registers.
+    /// Wait-for-SIPI also clears what INIT discards beyond the view: blocking by SMI and by enclave
+    /// interruption, and the pending debug exceptions that `PendingDebug` doesn't hold. hv clears
+    /// that register itself, with INIT's other registers.
     fn set_activity(&mut self, a: Activity) {
         self.vmcs.checked.guest.activity = view::activity_state(a);
         if let Activity::WaitForSipi = a {
-            // Only INIT leads to wait-for-SIPI, and INIT discards the pending debug exceptions
-            // (SDM Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H): the enabled-
+            // Only INIT leads to wait-for-SIPI. INIT acts outside SMM and enclave mode, so it
+            // leaves no blocking by SMI or by enclave interruption, and the interruptibility
+            // state's bits above those are reserved. It discards the pending debug exceptions
+            // (SDM Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H), and the enabled-
             // breakpoint (12) and RTM (16) bits go with them here.
+            let intr = self.vmcs.checked.guest.interruptibility;
             let pending = self.vmcs.checked.guest.pending_debug;
             proof {
+                assert((intr & 0xb) & 3 == intr & 3 && (intr & 0xb) & 8 == intr & 8 && (intr & 0xb)
+                    & !0xb == 0) by (bit_vector);
                 assert(((pending & 0x400f) & 0xf) | ((pending & 0x400f) >> 14 & 1) << 4 == (pending
-                    & 0xf) | (pending >> 14 & 1) << 4) by (bit_vector);
+                    & 0xf) | (pending >> 14 & 1) << 4 && (pending & 0x400f) & !0x400f == 0)
+                    by (bit_vector);
             }
+            self.vmcs.checked.guest.interruptibility = intr & 0xb;
             self.vmcs.checked.guest.pending_debug = pending & 0x400f;
         }
         proof {
