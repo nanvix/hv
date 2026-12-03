@@ -167,13 +167,14 @@ pub open spec fn caches_settle(pre: State, post: State) -> bool {
 /// decision). Meanwhile they dispatch idle child VPs, run them and their root VPs, take exits,
 /// inject events, and cache and flush translations, and devices and IPIs make interrupts
 /// pending. So only the VPs' run states, registers, activities, and pending events, the CPUs,
-/// and the IOTLBs change, and only for VPs that can run (`vps_run`). `cpu` keeps its mode. No
-/// other CPU runs its root VP, which is in the call, or the VP that `cpu` runs, if `cpu` is one of
-/// the state's CPUs (after DispatchVp, the child VP that it entered). So both keep their run
-/// states, registers, and activities, and their pending events, though IPIs and devices can add
-/// more: the child keeps the VMM's inputs, and the event that DispatchVp queued. The invariant
-/// holds of `actual`, as the implementation's protocols prove of the state at the call's
-/// linearization point. Settling caches is a special case (`proofs::lemma_caches_settle_runs`).
+/// and the IOTLBs change, and only for VPs that can run (`vps_run`). If `cpu` is one of the
+/// state's CPUs, as a hypercall's is (`hypercall::hypercall`), it keeps its mode, and no other CPU
+/// runs its root VP, which is in the call, or the VP that it runs (after DispatchVp, the child VP
+/// that it entered). So both keep their run states, registers, and activities, and their pending
+/// events, though IPIs and devices can add more: the child keeps the VMM's inputs, and the event
+/// that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
+/// prove of the state at the call's linearization point. Settling caches is a special case
+/// (`proofs::lemma_caches_settle_runs`).
 pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     let r = VpRef { partition: ROOT, index: cpu };
     &&& actual == State {
@@ -187,9 +188,11 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
         #![trigger actual.partitions[p]]
         actual.partitions.contains_key(p) ==> vps_run(view.partitions[p], actual.partitions[p])
     &&& actual.cpus.dom() == view.cpus.dom()
-    &&& actual.cpus[cpu].mode == view.cpus[cpu].mode
-    &&& vp_kept(view, actual, r)
-    &&& view.cpus.contains_key(cpu) ==> vp_kept(view, actual, view.running(cpu))
+    &&& view.cpus.contains_key(cpu) ==> {
+        &&& actual.cpus[cpu].mode == view.cpus[cpu].mode
+        &&& vp_kept(view, actual, r)
+        &&& vp_kept(view, actual, view.running(cpu))
+    }
     &&& inv(actual)
 }
 
