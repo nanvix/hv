@@ -42,6 +42,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.caches_safe(),
         s.platform.partition_cap == t.children@.len(),
         t.vps.wf(),
+        t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
         forall|p: nat| #[trigger] t.vps.vps(p).is_empty(),
         forall|p: nat| #[trigger] t.vps.metadata(p).is_empty(),
@@ -235,6 +236,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         retabled(before.frames@, after.frames@, id, Set::empty(), after.child(id).space.tables()),
         after.caches_safe(),
         rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
+        after.vps.tsc_offset(id) == 0,
     ensures
         output(pre, Call::CreatePartition, Output::Partition { id }),
         pool_moves(create(pre, id), State { frames: after.frames@, ..create(pre, id) }),
@@ -303,6 +305,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.caches_safe(),
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
+        after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
         after.refines(finalize(pre, p)),
@@ -356,7 +359,13 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == Some(value as u64),
-        after.vps == before.vps,
+        after.vps.wf(),
+        forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
+        forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
+        forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
+        after.vps.held() == before.vps.held(),
+        after.vps.tsc_offset(p) == value as u64,
+        forall|q: nat| q != p ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         0 <= value < 0x1_0000_0000_0000_0000,
         after.caches_safe(),
     ensures

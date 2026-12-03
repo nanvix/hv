@@ -185,6 +185,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] cpus.generation(p) is Some <==> p == ROOT,
             forall|p: nat| !#[trigger] cpus.pending(p),
             vps.wf(),
+            vps.held() is None,
             forall|p: nat| #[trigger] vps.phase(p) is None,
             forall|p: nat| #[trigger] vps.vps(p).is_empty(),
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
@@ -514,6 +515,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
         self.children[i] = Some(Child { tsc_offset: Some(value), ..child });
+        self.vps.set_tsc_offset(i as u16, value);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             proofs::lemma_caches_kept(before, *self);
