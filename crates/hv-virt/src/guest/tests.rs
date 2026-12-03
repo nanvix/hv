@@ -31,6 +31,8 @@ fn caps() -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: 46,
+        max_vp_tag: 0xffff,
     }
 }
 

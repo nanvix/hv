@@ -154,6 +154,12 @@ pub struct Caps {
     pub shadowing: bool,
     /// Logging of the guest frames that guests write (VMX: PML).
     pub dirty_logging: bool,
+    /// The physical-address width (VMX: MAXPHYADDR, less TME's key-ID bits): the physical
+    /// addresses in a block's controls lie below 2^`phys_width`.
+    pub phys_width: u64,
+    /// The largest VP tag (`Guest::vp_tag`): tags run from 1 (VMX: VPIDs to FFFFh; SVM: the
+    /// ASIDs but 0).
+    pub max_vp_tag: u64,
 }
 
 impl Caps {
