@@ -4,7 +4,10 @@
 //! `/dev/hv`: the misc device that hvdrv registers under hv, and the files that open it
 //! (docs/hvdrv.md, "The /dev/hv interface").
 
-use core::{mem::offset_of, sync::atomic::AtomicUsize};
+use core::{
+    mem::offset_of,
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+};
 
 use kernel::{
     bindings, c_str, container_of,
@@ -12,6 +15,7 @@ use kernel::{
     fs::File,
     ioctl::_IOC_SIZE,
     miscdevice::{MiscDevice, MiscDeviceOptions, MiscDeviceRegistration},
+    mm::virt::VmaNew,
     new_mutex,
     page::PAGE_SIZE,
     prelude::*,
@@ -28,11 +32,14 @@ use crate::{
         hypercall::{CallCode, Status},
         memory::Access,
         partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
+        vp::{StateType, VpIndex},
     },
     hypercall::{self, Pages},
     memory::GuestMemory,
     partition::Partition,
     passthrough::{self, Names},
+    run::Marks,
+    state::STATE_MAX,
     uapi,
 };
 
@@ -41,6 +48,7 @@ use crate::{
 pub(crate) struct Device {
     hv: Hv,
     deposits: Arc<Deposits>,
+    marks: Marks,
     /// The kernel crate's file operations for [`HvFile`], with this module as their owner, so that
     /// each open file holds a reference to the module. The kernel crate's own registration leaves
     /// the owner unset, and the module could then be unloaded while a file is open.
@@ -69,6 +77,7 @@ impl Device {
         try_pin_init!(&this in Self {
             hv,
             deposits: Deposits::new()?,
+            marks: Marks::new()?,
             fops: Opaque::new(fops),
             misc <- Opaque::try_ffi_init(move |misc: *mut bindings::miscdevice| {
                 // SAFETY: `fops` is initialized, and it's pinned until the device is dropped,
@@ -99,6 +108,8 @@ pub(crate) struct HvFile {
     device: &'static Device,
     #[pin]
     partitions: Mutex<KVec<Arc<Partition>>>,
+    /// The `mmap` offset, in pages, of the next VP's run page.
+    next_offset: AtomicU64,
 }
 
 #[vtable]
@@ -119,9 +130,21 @@ impl MiscDevice for HvFile {
             try_pin_init!(Self {
                 device,
                 partitions <- new_mutex!(KVec::new()),
+                next_offset: AtomicU64::new(0),
             }),
             GFP_KERNEL,
         )
+    }
+
+    fn mmap(me: Pin<&Self>, _file: &File, vma: &VmaNew) -> Result {
+        // SAFETY: The VMA is being set up, and nothing else accesses it meanwhile.
+        let offset = unsafe { (*vma.as_ptr()).vm_pgoff } as u64;
+        let partitions = me.partitions.lock();
+        let vp = partitions
+            .iter()
+            .find_map(|partition| partition.vp_at(offset));
+        drop(partitions);
+        vp.ok_or(EINVAL)?.map(vma)
     }
 
     fn ioctl(me: Pin<&Self>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
@@ -147,6 +170,12 @@ impl MiscDevice for HvFile {
             uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
             uapi::FINALIZE_PARTITION => status_only(me.finalize_partition(user.reader())),
             uapi::MAP_GPA => status_only(me.map_gpa(user.reader())),
+            uapi::UNMAP_GPA => status_only(me.unmap_gpa(user.reader())),
+            uapi::CREATE_VP => me.create_vp(user),
+            uapi::DELETE_VP => status_only(me.delete_vp(user.reader())),
+            uapi::RUN_VP => status_only(me.run_vp(user.reader())),
+            uapi::GET_VP_STATE => me.get_vp_state(user),
+            uapi::SET_VP_STATE => status_only(me.set_vp_state(user.reader())),
             uapi::HVCALL => status_only(me.hvcall(user.reader())),
             _ => Err(ENOTTY),
         }?;
@@ -178,6 +207,7 @@ impl HvFile {
         pages.write(0, &CreatePartitionInput { flags: 0 })?;
         // The partition's own allocations come first, so that once hv creates it, hvdrv tracks it.
         let memory = KBox::pin_init(new_mutex!(GuestMemory::new()?), GFP_KERNEL)?;
+        let vps = KBox::pin_init(new_mutex!(KVec::new()), GFP_KERNEL)?;
         let deposits = &self.device.deposits;
         let deposited = AtomicUsize::new(0);
         let status = deposits.call(&deposited, || pages.simple(CallCode::CREATE_PARTITION));
@@ -195,6 +225,7 @@ impl HvFile {
                 deposited,
                 deposits: deposits.clone(),
                 memory,
+                vps,
             },
             GFP_KERNEL,
         )?;
@@ -248,6 +279,93 @@ impl HvFile {
         }
         let partition = self.partition(arg.partition)?;
         partition.map(first, address, count, access)
+    }
+
+    fn unmap_gpa(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::UnmapGpa = reader.read()?;
+        let (first, count) = pages(arg.guest_address, arg.size)?;
+        if arg.reserved != [0; 3] {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        partition.unmap(first, count as u64)
+    }
+
+    fn create_vp(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::CreateVp = reader.read()?;
+        if arg.reserved != 0 {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        let pages = (uapi::RUN_PAGE_SIZE / PAGE_SIZE) as u64;
+        let offset = self.next_offset.fetch_add(pages, Ordering::Relaxed);
+        let (result, created) = match partition.create_vp(VpIndex(arg.vp), offset) {
+            Ok((status, created)) => (Ok(status), created),
+            Err(error) => (Err(error), None),
+        };
+        arg.status = result.as_ref().map_or(0, |status| status.0);
+        arg.run_page_offset = if created.is_some() {
+            offset * PAGE_SIZE as u64
+        } else {
+            0
+        };
+        let replied = reply(writer, &arg, result);
+        // A caller that can't learn the run page's offset can't use the VP, so it goes again. Until
+        // then, the creation keeps it claimed, so no other thread runs or deletes it meanwhile.
+        if let (Some(created), Err(_)) = (created, &replied) {
+            let _ = created.undo();
+        }
+        replied
+    }
+
+    fn delete_vp(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::Vp = reader.read()?;
+        if arg.reserved != 0 {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        partition.delete_vp(VpIndex(arg.vp))
+    }
+
+    fn run_vp(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::Vp = reader.read()?;
+        if arg.reserved != 0 {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        partition.run_vp(VpIndex(arg.vp), &self.device.marks)
+    }
+
+    /// `GET_VP_STATE`, whose argument's size is an output too.
+    fn get_vp_state(&self, user: UserSlice) -> Result {
+        let (mut reader, writer) = user.reader_writer();
+        let mut arg: uapi::VpState = reader.read()?;
+        let result = self.vp_state(&arg, false);
+        if let Ok((_, size)) = &result {
+            arg.size = *size;
+        }
+        let result = result.map(|(status, _)| status);
+        arg.status = result.as_ref().map_or(0, |status| status.0);
+        reply(writer, &arg, result)
+    }
+
+    fn set_vp_state(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::VpState = reader.read()?;
+        Ok(self.vp_state(&arg, true)?.0)
+    }
+
+    /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`: the call's status, and the size of the VP's
+    /// state for a get.
+    fn vp_state(&self, arg: &uapi::VpState, set: bool) -> Result<(Status, u64)> {
+        let size = usize::try_from(arg.size)?;
+        if arg.reserved != [0; 3] || size > STATE_MAX {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        let buffer = UserPtr::from_addr(usize::try_from(arg.buffer)?);
+        let (vp, state) = (VpIndex(arg.vp), StateType(arg.state));
+        partition.vp_state(vp, state, buffer, size, set)
     }
 
     fn hvcall(&self, mut reader: UserSliceReader) -> Result<Status> {
@@ -316,6 +434,10 @@ fn status_offset(cmd: u32) -> Option<usize> {
         uapi::CREATE_PARTITION => offset_of!(uapi::CreatePartition, status),
         uapi::FINALIZE_PARTITION => offset_of!(uapi::Partition, status),
         uapi::MAP_GPA => offset_of!(uapi::MapGpa, status),
+        uapi::UNMAP_GPA => offset_of!(uapi::UnmapGpa, status),
+        uapi::CREATE_VP => offset_of!(uapi::CreateVp, status),
+        uapi::DELETE_VP | uapi::RUN_VP => offset_of!(uapi::Vp, status),
+        uapi::GET_VP_STATE | uapi::SET_VP_STATE => offset_of!(uapi::VpState, status),
         uapi::HVCALL => offset_of!(uapi::Hvcall, status),
         _ => return None,
     })
