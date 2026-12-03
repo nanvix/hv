@@ -7,15 +7,19 @@
 # and initramfs, from it. The ESP's hv.toml is the one that `cargo xtask qemu` writes for root
 # disks, with QEMU's development-only settings, which the USB image's own hv.toml never has.
 #
-# Until hv boots its root (`root-linux-boot`), hv stops after its BootInfo summary.
-timeout-secs = 300
-debug-exit = 0x10
-smp = 2
-memory-mib = 2048
+# hv then boots the root, as in root-azurelinux: Linux finds its root filesystem by PARTUUID on the
+# USB stick, and systemd runs the command from the root's command line, which ends the run through
+# isa-debug-exit with 0x72 ("r").
+timeout-secs = 600
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
 
 [root]
 disk = "target/images/root.raw"
 boot = "target/images/root-boot"
+cmdline = "systemd.run=\"/usr/bin/sh -c 'sleep 2; printf r | dd of=/dev/port bs=1 seek=244 count=1 status=none'\""
 
 [usb]
 bus = "usb"
@@ -24,4 +28,11 @@ bus = "usb"
 com1 = [
     "hvloader: starting hv",
     'hv: cmdline "root=PARTUUID=',
+    "hv: starting the root",
+]
+# Kernel messages only: systemd's status lines highlight unit names with escape sequences.
+com2 = [
+    "smp: Brought up 1 node, 4 CPUs",
+    "/dev/disk/by-partuuid/",
+    "EXT4-fs (sd",
 ]
