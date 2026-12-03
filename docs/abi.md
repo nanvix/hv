@@ -290,7 +290,10 @@ address read as zero and take only zero too. Writing the activity state makes a 
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
 interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
 event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
-both registers are pending, and no exit leaves both. The run page's injection is separate: hv queues it as
+both registers are pending, and no exit leaves both. `DispatchVp` delivers pending event 0 at the VP's next entry,
+as an exception that hv reflects: with its error code, if it has one (none in real mode, where no exception pushes
+one), and with a #PF's parameter in CR2 or a #DB's conditions in DR6. The event then reads as not pending, and the
+pending interruption holds it until its delivery completes. The run page's injection is separate: hv queues it as
 `AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
 and the APIC registers stay the VMM's until stage B.
