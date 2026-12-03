@@ -19,5 +19,6 @@ pub mod checks;
 pub mod cpu;
 #[cfg(test)]
 mod fixtures;
+pub mod run;
 pub mod vmcs;
 pub mod vmxon;
