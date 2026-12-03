@@ -3,12 +3,28 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
+use hv_partition::ports::vps::TSC;
+use hv_spec::abi::decode::vp::known_register;
+use hv_spec::abi::decode::{le_u64, le_u128};
+use hv_spec::abi::reg_value;
+use hv_spec::abi::xsave::{XSAVE_REST, rest};
+use hv_spec::prim::{RegId, Regs};
+use hv_spec::state::{Event, Vp};
+use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
 use hv_virt::guest::{Reg, Segment};
 
 use super::Loc;
+use crate::record::Record;
 
 verus! {
+
+/// The bytes of record `rec`'s XSAVE area.
+pub open spec fn area<B>(rec: Record<B>) -> Seq<u8> {
+    rec.xsave_perm@.value()@
+}
 
 /// The segment register `k` places after ES in the TLFS order: ES, CS, SS, DS, FS, GS, LDTR, and
 /// TR.
@@ -141,6 +157,198 @@ pub open spec fn placed(l: Loc) -> bool {
         Loc::Xmm(k) => k < 16,
         _ => true,
     }
+}
+
+/// A segment register's TLFS value (hv-abi's `SegmentRegister`): `base` in bits 63:0, `limit` in
+/// bits 95:64, `selector` in bits 111:96, and `attributes` in bits 127:112.
+pub open spec fn segment_bits(base: u64, limit: u64, selector: u64, attributes: u64) -> u128 {
+    (base as u128) | ((limit as u128) << 64u128) | ((selector as u128) << 96u128) | ((
+    attributes as u128) << 112u128)
+}
+
+/// A table register's TLFS value (hv-abi's `TableRegister`): `limit` in bits 63:48, and `base` in
+/// bits 127:64.
+pub open spec fn table_bits(base: u64, limit: u64) -> u128 {
+    ((limit as u128) << 48u128) | ((base as u128) << 64u128)
+}
+
+/// The TLFS interrupt state for the interrupt shadow `shadow` and NMI blocking `nmi`.
+pub open spec fn interrupt_bits(shadow: bool, nmi: bool) -> u64 {
+    (if shadow {
+        interrupt_state::INTERRUPT_SHADOW
+    } else {
+        0u64
+    }) | (if nmi {
+        interrupt_state::NMI_MASKED
+    } else {
+        0u64
+    })
+}
+
+/// XMM register `k` in XSAVE area `area`: its bytes if XSTATE_BV has SSE's state, else zero, its
+/// initial configuration (hv-spec's `xsave::xmms`).
+pub open spec fn xmm_bits(area: Seq<u8>, k: int) -> u128 {
+    if le_u64(area, 512) & 2 != 0 {
+        le_u128(area, 160 + 16 * k)
+    } else {
+        0
+    }
+}
+
+/// The TLFS pending interruption of type `kind`, with `vector` and instruction length `insn_len`,
+/// and no error code.
+pub open spec fn event_bits(kind: u64, vector: u8, insn_len: u8) -> u64 {
+    1u64 | (kind << 1u64) | (((insn_len & 0xf) as u64) << 5u64) | ((vector as u64) << 16u64)
+}
+
+/// The TLFS pending interruption of type `kind`, with `vector`, error code `error_code`, and
+/// instruction length `insn_len`.
+pub open spec fn pending_bits(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8) -> u64 {
+    match error_code {
+        Some(code) => event_bits(kind, vector, insn_len) | 0x10u64 | ((code as u64) << 32u64),
+        None => event_bits(kind, vector, insn_len),
+    }
+}
+
+/// The TLFS pending-interruption value of delivery `redo`, which the VP's next entry makes first:
+/// a software exception is privileged (type 5) for vector 1, INT1, as VMX encodes it.
+pub open spec fn interruption(redo: Option<Injection>) -> u64 {
+    match redo {
+        None => 0,
+        Some(Injection::Interrupt { vector }) => pending_bits(0, vector, None, 0),
+        Some(Injection::Nmi) => pending_bits(2, 2, None, 0),
+        Some(Injection::Exception { vector, error_code }) => pending_bits(3, vector, error_code, 0),
+        Some(Injection::Software { vector, insn_len, exception }) => pending_bits(
+            if !exception {
+                4
+            } else if vector == 1 {
+                5
+            } else {
+                6
+            },
+            vector,
+            None,
+            insn_len,
+        ),
+    }
+}
+
+/// The value that place `l` of record `rec` holds, in the TLFS format. CR0 and CR4 read as the
+/// child reads them: the bits that hv owns from their shadows.
+pub open spec fn at<B: ControlBlock>(rec: Record<B>, l: Loc) -> int {
+    let g = rec.block.guest();
+    match l {
+        Loc::Cr0 => g.cr0_owned.visible(g.reg(Reg::Cr0)) as int,
+        Loc::Cr4 => g.cr4_owned.visible(g.reg(Reg::Cr4)) as int,
+        Loc::Block(r) => g.reg(r) as int,
+        Loc::Segment(s) => segment_bits(
+            g.reg(Reg::Base(s)),
+            g.reg(Reg::Limit(s)),
+            g.reg(Reg::Selector(s)),
+            g.reg(Reg::Attributes(s)),
+        ) as int,
+        Loc::Table(gdtr) => if gdtr {
+            table_bits(g.reg(Reg::GdtrBase), g.reg(Reg::GdtrLimit)) as int
+        } else {
+            table_bits(g.reg(Reg::IdtrBase), g.reg(Reg::IdtrLimit)) as int
+        },
+        Loc::Interrupt => interrupt_bits(g.shadow, g.nmi_blocked) as int,
+        Loc::Msr(k) => rec.msrs[k as int] as int,
+        Loc::Mtrr(k) => rec.mtrrs[k as int] as int,
+        Loc::Xmm(k) => xmm_bits(area(rec), k as int) as int,
+        Loc::Cr8 => rec.cr8 as int,
+        Loc::Xcr0 => rec.xcr0 as int,
+        Loc::Pending => interruption(rec.redo) as int,
+        Loc::Event => rec.event0 as int,
+        Loc::Zero => 0,
+    }
+}
+
+/// The value of register `n`, by its TLFS name, in record `rec`.
+pub open spec fn value<B: ControlBlock>(rec: Record<B>, n: nat) -> int {
+    at(rec, loc(n))
+}
+
+/// The names of the registers that a record holds: every register of v0's but the TSC, whose
+/// value is its partition's, and the XSAVE state but its XMM registers (`xsave::XSAVE_REST`).
+pub open spec fn names() -> Set<RegId> {
+    Set::<nat>::range(0, 0x9_0000).filter(|n: nat| known_register(n) && n != TSC).insert(XSAVE_REST)
+}
+
+/// The registers that record `rec`, whose XSAVE area holds components `features`, holds.
+pub open spec fn held<B: ControlBlock>(rec: Record<B>, features: u64) -> Regs {
+    Map::new(
+        names(),
+        |n: RegId|
+            if n == XSAVE_REST {
+                rest(features, area(rec)) as int
+            } else {
+                value(rec, n)
+            },
+    )
+}
+
+/// Record `rec`, whose XSAVE area holds components `features`, holds registers `regs`: each
+/// register of v0's but the TSC, and the rest of the XSAVE state, reads from it as `regs` has it,
+/// or as its reset value if `regs` doesn't hold it.
+pub open spec fn holds<B: ControlBlock>(rec: Record<B>, features: u64, regs: Regs) -> bool {
+    &&& forall|n: nat| #[trigger]
+        known_register(n) && n != TSC ==> value(rec, n) == reg_value(regs, n)
+    &&& rest(features, area(rec)) == reg_value(regs, XSAVE_REST)
+}
+
+/// VP `vp`'s registers and activity are those of record `rec`, whose XSAVE area holds components
+/// `features`: each register of v0 but the TSC reads from the record as the view has it (its
+/// value, or its reset value if the view doesn't hold it), and the record's activity is the
+/// view's.
+pub closed spec fn agrees<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>) -> bool {
+    holds(rec, features, vp.regs) && rec.block.guest().activity@ == vp.activity
+}
+
+/// View `vp` of a VP whose record is `rec`, refreshed from the record: its registers and activity
+/// are the record's.
+pub closed spec fn refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>) -> Vp {
+    Vp { regs: held(rec, features), activity: rec.block.guest().activity@, ..vp }
+}
+
+/// What `agrees` says.
+pub proof fn lemma_agrees<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>)
+    ensures
+        agrees(vp, features, rec) == (holds(rec, features, vp.regs) && rec.block.guest().activity@
+            == vp.activity),
+{
+}
+
+/// A refreshed view agrees with its record, and differs from the view only in its registers and
+/// activity.
+pub proof fn lemma_refreshed<B: ControlBlock>(vp: Vp, features: u64, rec: Record<B>)
+    ensures
+        agrees(refreshed(vp, features, rec), features, rec),
+        refreshed(vp, features, rec) == (Vp {
+            regs: refreshed(vp, features, rec).regs,
+            activity: refreshed(vp, features, rec).activity,
+            ..vp
+        }),
+{
+    let regs = held(rec, features);
+    assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(rec, n)
+        == reg_value(regs, n) by {
+        assert(names().contains(n));
+    }
+    assert(names().contains(XSAVE_REST));
+}
+
+/// Whether a view agrees with its record doesn't depend on its pending events, which the VP's
+/// slot holds.
+pub proof fn lemma_agrees_events<B: ControlBlock>(
+    vp: Vp,
+    events: Set<Event>,
+    features: u64,
+    rec: Record<B>,
+)
+    ensures
+        agrees(Vp { events, ..vp }, features, rec) == agrees(vp, features, rec),
+{
 }
 
 } // verus!

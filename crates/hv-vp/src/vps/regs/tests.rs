@@ -35,3 +35,36 @@ fn locate_puts_zero_only_registers_and_unknown_names_nowhere() {
     assert!(matches!(locate(name::S_CET.0), Loc::Zero));
     assert!(matches!(locate(0x9999), Loc::Zero));
 }
+
+#[test]
+fn pending_values_are_the_tlfs_encodings() {
+    let software = |vector, insn_len, exception| {
+        pending_value(Some(Injection::Software {
+            vector,
+            insn_len,
+            exception,
+        }))
+    };
+    assert_eq!(pending_value(None), 0);
+    assert_eq!(
+        pending_value(Some(Injection::Interrupt { vector: 0x30 })),
+        0x30_0001
+    );
+    assert_eq!(pending_value(Some(Injection::Nmi)), 0x2_0005);
+    let fault = Injection::Exception {
+        vector: 14,
+        error_code: Some(2),
+    };
+    assert_eq!(pending_value(Some(fault)), 0x2_000e_0017);
+    assert_eq!(software(3, 1, true), 0x3_002d);
+    assert_eq!(software(1, 1, true), 0x1_002b);
+    assert_eq!(software(0x80, 2, false), 0x80_0049);
+}
+
+#[test]
+fn interrupt_values_are_the_tlfs_encodings() {
+    assert_eq!(interrupt_value(false, false), 0);
+    assert_eq!(interrupt_value(true, false), 1);
+    assert_eq!(interrupt_value(false, true), 2);
+    assert_eq!(interrupt_value(true, true), 3);
+}
