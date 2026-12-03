@@ -165,68 +165,51 @@ fn read_entries(input: &Page, count: usize) -> (r: Option<[CpuidEntry; SET_CPUID
     let empty = CpuidEntry { leaf: 0, subleaf: 0, significant: false, result: [0;4] };
     let mut entries = [empty;SET_CPUID_MAX as usize];
     let mut k: usize = 0;
+    // The invariants keep the entries' keys apart through the input page's, whose terms stay the
+    // same from one iteration to the next, unlike the array's.
     while k < count
         invariant
             k <= count <= SET_CPUID_MAX,
             entries@.len() == SET_CPUID_MAX,
+            forall|j: int| 0 <= j < k ==> #[trigger] entries@[j]@ == entry_at(input@, j),
             forall|j: int|
                 #![trigger entries@[j]]
-                0 <= j < k ==> {
-                    &&& entries@[j]@ == entry_at(input@, j)
-                    &&& cpuid_entry_wf(input@, 16 + 32 * j)
-                    &&& entries@[j].significant || entries@[j].subleaf == 0
-                },
+                0 <= j < k ==> entries@[j].significant || entries@[j].subleaf == 0,
+            forall|j: int| 0 <= j < k ==> #[trigger] cpuid_entry_wf(input@, 16 + 32 * j),
             forall|a: int, b: int|
-                #![trigger entries@[a], entries@[b]]
-                0 <= a < b < k ==> entries@[a]@.0 != entries@[b]@.0,
+                0 <= a < b < k ==> #[trigger] cpuid_key(input@, 16 + 32 * a)
+                    != #[trigger] cpuid_key(input@, 16 + 32 * b),
         decreases count - k,
     {
-        let entry = read_entry(input, k)?;
+        let entry = match read_entry(input, k) {
+            Some(entry) => entry,
+            None => {
+                proof {
+                    assert(!cpuid_entry_wf(input@, 16 + 32 * k));
+                }
+                return None;
+            },
+        };
         if has_key(&entries, k, &entry) {
             proof {
                 let a = choose|a: int|
                     #![trigger entries@[a]]
                     0 <= a < k && entries@[a]@.0 == entry@.0;
                 assert(entries@[a]@ == entry_at(input@, a));
+                assert(cpuid_key(input@, 16 + 32 * a) == cpuid_key(input@, 16 + 32 * k));
             }
             return None;
         }
         let ghost before = entries@;
         entries[k] = entry;
         proof {
-            assert forall|j: int| #![trigger entries@[j]] 0 <= j < k + 1 implies {
-                &&& entries@[j]@ == entry_at(input@, j)
-                &&& cpuid_entry_wf(input@, 16 + 32 * j)
-                &&& entries@[j].significant || entries@[j].subleaf == 0
-            } by {
-                if j < k {
-                    assert(entries@[j] == before[j]);
-                }
+            assert forall|a: int| 0 <= a < k implies #[trigger] cpuid_key(input@, 16 + 32 * a)
+                != cpuid_key(input@, 16 + 32 * k) by {
+                assert(before[a]@ == entry_at(input@, a));
             }
-            assert forall|a: int, b: int|
-                #![trigger entries@[a], entries@[b]]
-                0 <= a < b < k + 1 implies entries@[a]@.0 != entries@[b]@.0 by {
-                assert(entries@[a] == before[a]);
-                if b < k {
-                    assert(entries@[b] == before[b]);
-                }
-            }
+            assert(entries@ == before.update(k as int, entry));
         }
         k += 1;
-    }
-    proof {
-        assert forall|j: int| 0 <= j < count implies #[trigger] cpuid_entry_wf(
-            input@,
-            16 + 32 * j,
-        ) by {
-            assert(entries@[j]@ == entry_at(input@, j));
-        }
-        assert forall|a: int, b: int| 0 <= a < b < count implies #[trigger] cpuid_key(
-            input@,
-            16 + 32 * a,
-        ) != #[trigger] cpuid_key(input@, 16 + 32 * b) by {
-            assert(entries@[a]@ == entry_at(input@, a) && entries@[b]@ == entry_at(input@, b));
-        }
     }
     Some(entries)
 }
