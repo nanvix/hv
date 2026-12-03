@@ -12,8 +12,8 @@
 //!   (EBX of subleaves 0 and 1) follow XCR0 and `IA32_XSS`. The hypervisor range, leaves
 //!   4000_0000h to 4FFF_FFFFh, is the VMM's, such as for the Hyper-V leaves of OpenVMM's emulator.
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
-//!   policy, and the others exit to the VMM. hv can handle the MSRs whose state it switches, and
-//!   a new child's policy holds all of them.
+//!   policy, natively or through an exit to hv, and the others exit to the VMM. hv can handle
+//!   [`HANDLEABLE_MSRS`], whose state it switches, and a new child's policy holds all of them.
 
 use super::hypercall::{CallCode, PAGE_SIZE};
 use super::partition::PartitionId;
@@ -37,8 +37,9 @@ impl CallCode {
     pub const SET_VP_CPUID: Self = Self(0x0402);
     /// [`MsrPolicyHeader`], then `count` [`MsrRange`]s. Replaces the MSR policy of a child in
     /// setup with the MSRs in the ranges. Fails with `INVALID_PARAMETER` (reserved bits, `count`
-    /// above [`MSR_POLICY_MAX`], a range that ends before it starts, or an MSR that hv can't
-    /// handle), `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE` (finalized).
+    /// above [`MSR_POLICY_MAX`], a range that ends before it starts, or an MSR outside
+    /// [`HANDLEABLE_MSRS`]), `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE`
+    /// (finalized).
     pub const SET_MSR_POLICY: Self = Self(0x0403);
 }
 
@@ -128,6 +129,28 @@ pub const SET_CPUID_MAX: u32 =
 /// The most ranges of `SET_MSR_POLICY`: they fill the input page.
 pub const MSR_POLICY_MAX: u32 =
     ((PAGE_SIZE - size_of::<MsrPolicyHeader>()) / size_of::<MsrRange>()) as u32;
+
+/// The MSRs that hv can handle for a child: those whose state VM transitions or hv switch at
+/// every world switch. A new child's MSR policy holds all of them, and `SET_MSR_POLICY` takes
+/// only these.
+pub const HANDLEABLE_MSRS: [u32; 16] = [
+    0x174,       // IA32_SYSENTER_CS
+    0x175,       // IA32_SYSENTER_ESP
+    0x176,       // IA32_SYSENTER_EIP
+    0x1d9,       // IA32_DEBUGCTL
+    0x277,       // IA32_PAT
+    0x48,        // IA32_SPEC_CTRL
+    0xda0,       // IA32_XSS
+    0xc000_0080, // IA32_EFER
+    0xc000_0081, // IA32_STAR
+    0xc000_0082, // IA32_LSTAR
+    0xc000_0083, // IA32_CSTAR
+    0xc000_0084, // IA32_FMASK
+    0xc000_0100, // IA32_FS_BASE
+    0xc000_0101, // IA32_GS_BASE
+    0xc000_0102, // IA32_KERNEL_GS_BASE
+    0xc000_0103, // IA32_TSC_AUX
+];
 
 const _: () = {
     assert!(size_of::<SupportedCpuidHeader>() == 8);

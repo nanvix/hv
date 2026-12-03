@@ -58,12 +58,16 @@ pub struct PerCpu {
     pub in_nmi: AtomicBool,
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
+    /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
+    /// once, before it comes online, and so before another CPU reads it.
+    vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
     /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
-// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, and through
-// its tables, which only that CPU uses.
+// SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
+// tables, which only that CPU uses, and through its VMX state, which it sets once before another
+// CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -77,19 +81,41 @@ impl PerCpu {
             kick: AtomicBool::new(false),
             in_nmi: AtomicBool::new(false),
             mailbox: Mailbox::new(),
+            vmx: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
         }
     }
 
+    /// The CPU in VMX root operation, if it entered it.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, or another CPU does, once it has seen the CPU
+    /// online: every CPU sets its VMX state before it comes online.
+    pub unsafe fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, the CPU has set its VMX state, if ever, before this,
+        // and never sets it again.
+        unsafe { (*self.vmx.get()).as_ref() }
+    }
+
+    /// Records that the CPU is in VMX root operation as `vmx`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, once, before it comes online, and so before
+    /// another CPU reads its VMX state.
+    pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
+        // SAFETY: no other CPU reads the state yet.
+        unsafe { *self.vmx.get() = Some(vmx) };
+    }
+
     /// The linear address of the CPU's GDT. Any CPU may ask, even while the CPU loads its tables:
     /// no reference to them is made.
-    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
     pub fn gdt_base(&self) -> u64 {
         CpuTables::gdt_base(self.tables.get())
     }
 
     /// The linear address of the CPU's TSS, as [`Self::gdt_base`].
-    #[allow(dead_code, reason = "the VMCS host state, from vmx-enable, needs it")]
     pub fn tss_base(&self) -> u64 {
         CpuTables::tss_base(self.tables.get())
     }
@@ -183,15 +209,14 @@ fn processors(madt: &Madt) -> impl Iterator<Item = u32> {
 }
 
 /// The role of the CPU whose x2APIC ID is `id`, where the bootstrap processor's is `bsp` and the
-/// low `bits` bits number a core's threads: `hv_smp::topology` proves that each core runs at most
-/// one root vCPU. Without `bits`, which threads share a core is unknown, so only the bootstrap
-/// processor runs one.
+/// low `bits` bits, if CPUID gives them, number a core's threads: `hv_smp::topology` decides, and
+/// proves that no two CPUs that may be threads of one core both run a root vCPU.
 fn role(id: u32, bsp: u32, bits: Option<u32>) -> Role {
-    let root = match bits {
-        Some(bits) => topology::runs_root(id, bsp, bits),
-        None => id == bsp,
-    };
-    if root { Role::Root } else { Role::Sibling }
+    if topology::runs_root_with(id, bsp, bits) {
+        Role::Root
+    } else {
+        Role::Sibling
+    }
 }
 
 /// Makes `cpu` the data of the CPU that runs this code: loads its descriptor tables, then points
@@ -229,13 +254,10 @@ fn apic_id() -> u32 {
     }
 }
 
-/// The low x2APIC ID bits that number a core's hardware threads: the shift of CPUID leaf 0x0B's
-/// first level, the SMT level (SDM Vol. 2A, CPUID). None where the leaf doesn't exist or doesn't
-/// start with that level, since the topology is then unknown, which isn't the same as no SMT.
+/// The low x2APIC ID bits that number a core's hardware threads, if CPUID leaf 0x0B gives them:
+/// `hv_smp::topology` decodes the leaf. A leaf above CPUID's maximum leaf returns another leaf's
+/// registers, which the decoding ignores.
 fn thread_bits() -> Option<u32> {
-    if cpu::cpuid(0, 0).eax < 0xb {
-        return None;
-    }
     let level = cpu::cpuid(0xb, 0);
-    (level.ebx & 0xffff != 0 && (level.ecx >> 8) & 0xff == 1).then_some(level.eax & 0x1f)
+    topology::thread_bits_from_cpuid(cpu::cpuid(0, 0).eax, level.eax, level.ebx, level.ecx)
 }

@@ -4,7 +4,9 @@
 manifest, a TOML file in `/etc/hv/partitions`, and a systemd service, `hv-partition@<name>.service`, which
 runs its VMM: OpenVMM with its hv backend, or `hv-testvmm` for flat test payloads. The VMM creates the
 partition through hvdrv's `/dev/hv`, and the partition lives as long as the VMM's process: when it exits,
-hvdrv tears the partition down. `hvctl` and the service ship in the `hv-tools` RPM.
+hvdrv tears the partition down. `hvctl`, `hv-testvmm`, and the service ship in the `hv-tools` RPM, and
+`hv-tools-tests` adds the `child-payload` scenario's payload, partition, and driver
+(`tests/scenarios/child-payload.toml`).
 
 ## Commands
 
@@ -19,6 +21,8 @@ All of them need root.
 | `hvctl pause <name>`, `hvctl resume <name>` | Freezes and thaws the service's processes (`systemctl freeze`, `thaw`): hvdrv returns from a frozen VP thread's run, and the VP stays out of the CPU until the thread thaws |
 | `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
 | `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
+| `hvctl log [--follow]` | Prints hv's log, from the oldest byte that hv keeps, and marks where hv overwrote what it couldn't keep; `--follow` keeps printing what hv logs next |
+| `hvctl stats` | Prints hv's counters: its children, the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
 | `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
 
 ## Manifests
