@@ -25,7 +25,7 @@ proof fn lemma_returned(s: State, cpu: CpuId, outcome: Outcome)
 }
 
 /// The effect of a valid simple call preserves the invariant.
-proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output)
+pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output)
     requires
         inv(s),
         s.cpus.contains_key(cpu),
