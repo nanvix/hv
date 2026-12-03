@@ -16,6 +16,7 @@
 
 mod device;
 mod error;
+mod partition;
 
 use std::sync::Arc;
 
@@ -25,6 +26,7 @@ pub use device::{Device, Ioctl, RunPage};
 pub use error::{Error, Result, status_name};
 pub use hv_abi;
 pub use hvdrv_uapi as uapi;
+pub use partition::{MapFlags, Partition};
 
 /// An open `/dev/hv`: the VMM's handle to hv.
 pub struct Hv {
@@ -66,6 +68,11 @@ impl Hv {
             gpa_width: info.gpa_width,
             tsc_frequency: info.tsc_frequency,
         })
+    }
+
+    /// Creates a child partition, in setup.
+    pub fn create_partition(&self) -> Result<Partition> {
+        Partition::create(&self.device)
     }
 }
 
