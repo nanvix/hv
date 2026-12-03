@@ -57,7 +57,7 @@ pub(super) proof fn lemma_ran(pre: State, post: State, call: Call, r: Result<(),
             Ok(()) => {
                 &&& valid(pre, call)
                 &&& output(pre, call, Output::None)
-                &&& pool_moves(effect(pre, 0, call, Output::None), post)
+                &&& pool_moves(effect(pre, 0, call, Output::None, 0), post)
             },
             Err(e) => post == pre && match e {
                 Error::Invalid(reason) => !valid(pre, call) && refused(pre, call, reason),
@@ -68,7 +68,7 @@ pub(super) proof fn lemma_ran(pre: State, post: State, call: Call, r: Result<(),
         simple_ran(pre, post, Hypercall::Simple { call }, result_status(r), Output::None),
 {
     match r {
-        Ok(()) => lemma_pool_moves(effect(pre, 0, call, Output::None), post),
+        Ok(()) => lemma_pool_moves(effect(pre, 0, call, Output::None, 0), post),
         Err(e) => {
             lemma_fails(pre, call, e);
             lemma_pool_moves_refl(pre);
