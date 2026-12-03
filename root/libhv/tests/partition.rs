@@ -166,3 +166,16 @@ fn reports_a_status_that_v0_does_not_define() {
         "CREATE_PARTITION failed: hv returned status 0x1234"
     );
 }
+
+#[test]
+fn reports_the_partition_limit() {
+    let fake = FakeHv::new();
+    let hv = Hv::with_device(fake.clone());
+    fake.fail_next(io::ErrorKind::StorageFull, Status::NO_RESOURCES);
+    let error = hv.create_partition().err().unwrap();
+    assert_eq!(error.status(), Some(Status::NO_RESOURCES));
+    assert_eq!(
+        error.to_string(),
+        "CREATE_PARTITION failed: partition limit reached (hv returned NO_RESOURCES, 0x001d)"
+    );
+}
