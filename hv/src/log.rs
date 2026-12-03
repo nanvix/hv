@@ -24,7 +24,7 @@
 
 use core::fmt::{self, Write};
 use core::str;
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use hv_abi::boot::{BootInfo, Framebuffer, LogLevel, PAGE_SIZE, PERSISTENT_LOG_PAGES, PixelFormat};
 use hv_boot::info::Frames;
@@ -49,30 +49,38 @@ static RECORD: TicketLock<(), Unconstrained> = TicketLock::new(());
 /// whole line. Records take turns through `RECORD`, so two want `BUSY` at once only when one that
 /// doesn't take turns (a fatal error's report, or a record from the NMI handler) interrupts another
 /// or runs beside it. The one that finds it taken skips the ring and the console rather than wait.
+/// `BUSY` holds [`FREE`], the holder's CPU index plus 1, or that value with [`FATAL`] once a fatal
+/// error's report has taken the consoles over for good.
 static mut RING: LogRing = LogRing::empty();
 static mut GOP: Option<Gop> = None;
-static BUSY: AtomicBool = AtomicBool::new(false);
+static BUSY: AtomicU32 = AtomicU32::new(FREE);
+
+/// `BUSY`'s value when no record holds it.
+const FREE: u32 = 0;
+/// The flag in `BUSY` of a fatal error's report, which holds the consoles for good.
+const FATAL: u32 = 1 << 31;
 
 /// The persistent log region's physical address once [`start_persistent`] has adopted it, else 0.
 /// Like the log ring, only the record that holds `BUSY` touches the region.
 static PERSISTENT: AtomicU64 = AtomicU64::new(0);
-/// The size of the cache lines that `clflush` writes back (CPUID.01H:EBX\[15:8\], in 8 bytes).
-static FLUSH_LINE: AtomicU64 = AtomicU64::new(64);
+/// The size of the cache lines that `clflush` writes back (CPUID.01H:EBX\[15:8\], in 8 bytes), or
+/// 0 if the processor has no `clflush`.
+static FLUSH_LINE: AtomicU64 = AtomicU64::new(0);
 
 /// How long hv shows the panic screen before it resets the platform, in seconds.
 static PANIC_SECONDS: AtomicU16 = AtomicU16::new(0);
 /// The panic screen's background, red in the framebuffer's pixel format.
 static PANIC_BACKGROUND: AtomicU32 = AtomicU32::new(0);
-/// The CPU that took the consoles over for good to report a fatal error, or `u32::MAX`.
-static FATAL_CPU: AtomicU32 = AtomicU32::new(u32::MAX);
 
+/// CPUID.01H:EDX\[19\]: the processor has `clflush`.
+const CPUID_CLFSH: u32 = 1 << 19;
 /// How much of the previous boot's log hv logs again: its last lines within this many bytes.
 const PREVIOUS_BYTES: usize = 4096;
 /// The mark of the records that log the previous boot's lines again.
 const PREVIOUS_MARK: &str = "previous boot";
 /// How long a fatal error's report waits for a record on another CPU to end its line, in
 /// microseconds, before it takes the consoles over anyway.
-const TAKE_OVER_MICROSECONDS: u64 = 100_000;
+const TAKE_OVER_MICROSECONDS: u64 = 1_000_000;
 /// How much of the end of the log the panic screen shows, at most, in bytes.
 const SCREEN_BYTES: u64 = 4096;
 
@@ -173,12 +181,30 @@ pub fn start_persistent(frames: Frames) -> Option<u64> {
             0
         }
     };
-    let line = ((u64::from(cpu::cpuid(1, 0).ebx) >> 8) & 0xff) * 8;
-    if line != 0 {
-        FLUSH_LINE.store(line, Ordering::Relaxed);
+    // `clflush` is optional. Without it, records still reach the region, but stay in the caches
+    // until the processor evicts them, so a reset that hv doesn't see may lose the last ones.
+    let leaf = cpu::cpuid(1, 0);
+    let reported = ((u64::from(leaf.ebx) >> 8) & 0xff) * 8;
+    let line = if leaf.edx & CPUID_CLFSH == 0 {
+        0
+    } else if reported == 0 {
+        64
+    } else {
+        reported
+    };
+    FLUSH_LINE.store(line, Ordering::Relaxed);
+    if line == 0 {
+        write(
+            LogLevel::WARN,
+            format_args!("persistent log: the processor has no clflush"),
+        );
     }
     let record = RECORD.lock();
-    if !BUSY.swap(true, Ordering::Acquire) {
+    let me = percpu::current().index + 1;
+    if BUSY
+        .compare_exchange(FREE, me, Ordering::Acquire, Ordering::Relaxed)
+        .is_ok()
+    {
         persistent.restart(boot);
         let ring = &raw const RING;
         let mut chunk = [0; 256];
@@ -193,13 +219,14 @@ pub fn start_persistent(frames: Frames) -> Option<u64> {
             position = next;
         }
         let base = mapped::<u8>(phys) as u64;
-        let line = FLUSH_LINE.load(Ordering::Relaxed);
-        for offset in (0..size_of::<Region>() as u64).step_by(line as usize) {
-            // SAFETY: the offset lies within the region, which `virt` maps.
-            unsafe { cpu::clflush(base + offset) };
+        if line != 0 {
+            for offset in (0..size_of::<Region>() as u64).step_by(line as usize) {
+                // SAFETY: the offset lies within the region, which `virt` maps.
+                unsafe { cpu::clflush(base + offset) };
+            }
         }
         PERSISTENT.store(phys, Ordering::Release);
-        BUSY.store(false, Ordering::Release);
+        release(me);
     }
     record.unlock();
     Some(boot)
@@ -210,17 +237,20 @@ pub fn start_persistent(frames: Frames) -> Option<u64> {
 /// for a record of this boot; lines that this mark already starts aren't logged again.
 fn replay(region: &Region) {
     let log = region.log();
-    let mut text = [0; PREVIOUS_BYTES];
+    let mut text = [0; PREVIOUS_BYTES + 1];
     let start = log.written().saturating_sub(PREVIOUS_BYTES as u64);
-    let (next, _, length) = log.read(start, &mut text, 0);
-    let text = &mut text[..length];
-    persist::make_printable(text);
-    let mut lines = text.split(|&byte| byte == b'\n');
-    // Unless the text starts the log, its first line is cut off.
-    if next > length as u64 {
-        lines.next();
+    // The byte before the text, if there's one, tells whether the text starts a line.
+    let (_, _, length) = log.read(start.saturating_sub(1), &mut text, 0);
+    let mut text = &mut text[..length];
+    if start > 0 {
+        // Unless that byte is a line break, the text's first line is cut off.
+        text = match text.iter().position(|&byte| byte == b'\n') {
+            Some(end) => &mut text[end + 1..],
+            None => &mut [],
+        };
     }
-    for line in lines {
+    persist::make_printable(text);
+    for line in text.split(|&byte| byte == b'\n') {
         let line = line.strip_prefix(b"hv: ").unwrap_or(line);
         if line.is_empty() || line.starts_with(PREVIOUS_MARK.as_bytes()) {
             continue;
@@ -239,10 +269,13 @@ fn mapped<T>(phys: u64) -> *mut T {
 /// Writes the cache lines of the persistent log region at `phys` that a record changed back to
 /// memory: those of its log's bytes from stream position `start` on, and that of its count.
 fn flush(phys: u64, start: u64) {
+    let line = FLUSH_LINE.load(Ordering::Relaxed);
+    if line == 0 {
+        return;
+    }
     // SAFETY: the caller holds `BUSY`, which makes this the only reference to the region.
     let end = unsafe { (*mapped::<Region>(phys)).log().written() };
     let base = mapped::<u8>(phys) as u64;
-    let line = FLUSH_LINE.load(Ordering::Relaxed);
     let capacity = CAPACITY as u64;
     let mut position = start.max(end.saturating_sub(capacity));
     while position < end {
@@ -258,14 +291,29 @@ fn flush(phys: u64, start: u64) {
 }
 
 /// Takes the log ring, the GOP console, and the persistent log region over for good, for the report
-/// of the fatal error that the calling CPU stops hv for. It waits a little for a record on another
-/// CPU to end its line, then takes them anyway. From then on, the calling CPU's records always
-/// reach them, and other CPUs' records only reach the serial console.
+/// of the fatal error that the calling CPU stops hv for. A record on this CPU that the error
+/// interrupted never goes on, so the take-over doesn't wait for it; one on another CPU gets up to
+/// a second to end its line, and then the take-over happens anyway: that record then doesn't
+/// release them. From then on, the calling CPU's records always reach them, and other CPUs'
+/// records only reach the serial console.
 pub fn take_over() {
-    let _ = tsc::wait(TAKE_OVER_MICROSECONDS, || {
-        !BUSY.swap(true, Ordering::Acquire)
+    let me = percpu::current().index + 1;
+    let taken = tsc::wait(TAKE_OVER_MICROSECONDS, || {
+        let owner = BUSY.load(Ordering::Relaxed);
+        (owner == FREE || owner == me)
+            && BUSY
+                .compare_exchange(owner, me | FATAL, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
     });
-    FATAL_CPU.store(percpu::current().index, Ordering::Relaxed);
+    if !taken {
+        BUSY.store(me | FATAL, Ordering::Release);
+    }
+}
+
+/// Releases `BUSY` from the record of the CPU whose index plus 1 is `me`, unless a fatal error's
+/// report has taken the consoles over meanwhile: they then stay its.
+fn release(me: u32) {
+    let _ = BUSY.compare_exchange(me, FREE, Ordering::Release, Ordering::Relaxed);
 }
 
 /// Shows the panic screen on the GOP console, if there's one: the end of the log, whose last
@@ -278,9 +326,11 @@ pub fn panic_screen() -> Option<u16> {
     let gop = unsafe { (*gop).as_mut()? };
     gop.restart(PANIC_BACKGROUND.load(Ordering::Relaxed));
     // SAFETY: the calling CPU took the ring over for good.
-    let mut position = unsafe { (*ring).written() }.saturating_sub(SCREEN_BYTES);
-    // Unless the text starts the log, its first line is cut off.
-    let mut cut = position > 0;
+    let start = unsafe { (*ring).written() }.saturating_sub(SCREEN_BYTES);
+    // The byte before the text, if there's one, tells whether the text starts a line: unless it's a
+    // line break, the text's first line is cut off.
+    let mut position = start.saturating_sub(1);
+    let mut cut = start > 0;
     let mut chunk = [0; 256];
     loop {
         // SAFETY: as above.
@@ -301,6 +351,16 @@ pub fn panic_screen() -> Option<u16> {
     let _ = writeln!(
         Screen(gop),
         "hv stopped after a fatal error; the platform resets in {seconds} seconds"
+    );
+    // Only the serial console says that the screen is whole, for whoever watches it, such as a
+    // test harness that then dumps the screen.
+    let mut serial = Consoles {
+        exclusive: false,
+        persistent: 0,
+    };
+    let _ = writeln!(
+        serial,
+        "hv: panic screen shown; the platform resets in {seconds} seconds"
     );
     Some(seconds)
 }
@@ -336,8 +396,12 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
     // The record holds the ring, the GOP console, and the region until its line ends, so that a
     // record that interrupts it can't land in the middle of its line there. The CPU that reports a
     // fatal error holds them for good.
-    let fatal = FATAL_CPU.load(Ordering::Relaxed) == percpu::current().index;
-    let exclusive = fatal || !BUSY.swap(true, Ordering::Acquire);
+    let me = percpu::current().index + 1;
+    let fatal = BUSY.load(Ordering::Acquire) == me | FATAL;
+    let exclusive = fatal
+        || BUSY
+            .compare_exchange(FREE, me, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok();
     let persistent = if exclusive {
         PERSISTENT.load(Ordering::Acquire)
     } else {
@@ -359,7 +423,7 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
         flush(persistent, start);
     }
     if exclusive && !fatal {
-        BUSY.store(false, Ordering::Release);
+        release(me);
     }
 }
 
