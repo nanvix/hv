@@ -28,6 +28,23 @@ pub unsafe fn read_u8(port: u16) -> u8
     value
 }
 
+/// Reads a doubleword from I/O port `port`.
+///
+/// # Safety
+///
+/// Reading the port has no side effect that can break memory safety.
+#[verifier::external_body]
+pub unsafe fn read_u32(port: u16) -> u32
+    opens_invariants none
+    no_unwind
+{
+    let value;
+    // SAFETY: the caller guarantees that the read is harmless.
+    unsafe { asm!("in eax, dx", out("eax") value, in("dx") port, options(nostack, preserves_flags))
+    };
+    value
+}
+
 /// Writes `value` to I/O port `port`.
 ///
 /// # Safety
