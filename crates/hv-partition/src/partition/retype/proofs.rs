@@ -13,9 +13,9 @@ verus! {
 /// A retype refines hv-spec's `retyped`, two invalidations of the root with the same address
 /// space. It changes the root's EPT, keeping its translations and the frames that it hid. The
 /// root then has two more generations, and every CPU that runs it has flushed the last one.
-pub(super) proof fn lemma_retyped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_retyped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
 )
     requires
