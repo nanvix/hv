@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! The delivery modes and the local-APIC state of hv-hwspec's IPI model that the send path's
-//! stand for.
+//! delivery modes and destinations stand for.
 
 use vstd::prelude::*;
 
