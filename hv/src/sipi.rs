@@ -116,7 +116,7 @@ struct Staged {
 }
 
 /// The registers that `Staged` holds, one slot each.
-const SLOTS: usize = 70;
+const SLOTS: usize = 71;
 
 /// RFLAGS.IF.
 const RFLAGS_IF: u64 = 1 << 9;
@@ -148,6 +148,7 @@ fn slot(r: Reg) -> usize {
         Reg::GdtrLimit => 67,
         Reg::IdtrBase => 68,
         Reg::IdtrLimit => 69,
+        Reg::PendingDebug => 70,
     }
 }
 
