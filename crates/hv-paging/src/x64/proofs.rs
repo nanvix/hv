@@ -221,7 +221,7 @@ proof fn lemma_no_reserved(addr: u64, flags: u64, m: u64, align: u64)
 }
 
 /// Hardware reads entry `i` of the table at `table` at `table + 8 * i`.
-proof fn lemma_entry_addr(table: u64, la: u64, level: nat)
+pub(crate) proof fn lemma_entry_addr(table: u64, la: u64, level: nat)
     requires
         table % 0x1000 == 0,
         table < 0x10_0000_0000_0000,
