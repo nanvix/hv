@@ -49,10 +49,6 @@ fn limits() -> (u64, u64) {
 }
 
 /// Marks this CPU as in hv for a partition, from now on: at a VM exit.
-#[allow(
-    dead_code,
-    reason = "the root's and the children's run loops call it, on the integration line"
-)]
 pub fn enter() {
     // 0 means the CPU isn't in hv for a partition.
     let now = cpu::read_tsc().max(1);
@@ -60,10 +56,6 @@ pub fn enter() {
 }
 
 /// Marks this CPU as back in its partition: right before a VM entry.
-#[allow(
-    dead_code,
-    reason = "the root's and the children's run loops call it, on the integration line"
-)]
 pub fn leave() {
     percpu::current().in_hv_since.store(0, Ordering::Release);
 }
@@ -72,10 +64,6 @@ pub fn leave() {
 /// stamp this CPU's checks have seen for longer than 2 s (10 s under a hypervisor) gets an NMI that
 /// asks it to report and stop hv; if it doesn't stop hv within 100 ms (500 ms), this CPU does.
 /// Before calibration, the TSC can't tell how long a CPU has been in hv, so nothing happens.
-#[allow(
-    dead_code,
-    reason = "the root's and the children's exit handlers call it, on the integration line"
-)]
 pub fn check() {
     let hz = tsc::hz();
     if hz == 0 || stop::stopping() {
