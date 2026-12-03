@@ -33,9 +33,9 @@ use decode::decode;
 verus! {
 
 /// What the dispatcher did in the state `pre` that the call found is hv-spec's hypercall step once
-/// hv returns to the root, from a CPU that runs its root VP at CPL 0, followed by the pool moves of
-/// the components: T7's step and pool moves (`hv_spec::theorems::t7_hypercall_correctness`), as
-/// `lemma_t7` puts them for `handle`.
+/// hv returns to the root past the VMCALL of `len` bytes, from a CPU that runs its root VP at CPL 0,
+/// followed by the pool moves of the components: T7's step and pool moves
+/// (`hv_spec::theorems::t7_hypercall_correctness`), as `lemma_t7` puts them for `handle`.
 pub proof fn lemma_hypercall(
     pre: State,
     mid: State,
@@ -43,6 +43,7 @@ pub proof fn lemma_hypercall(
     cpu: CpuId,
     hc: Hypercall,
     outcome: Outcome,
+    len: nat,
 )
     requires
         ran(pre, mid, hc, outcome),
@@ -51,22 +52,29 @@ pub proof fn lemma_hypercall(
         pre.cpus[cpu].mode is Root,
         cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0,
     ensures
-        hypercall(pre, returned(mid, cpu, outcome), cpu, hc, outcome),
-        pool_moves(returned(mid, cpu, outcome), returned(post, cpu, outcome)),
+        hypercall(pre, returned(mid, cpu, outcome, len), cpu, hc, outcome, len),
+        pool_moves(returned(mid, cpu, outcome, len), returned(post, cpu, outcome, len)),
 {
     if let Hypercall::Simple { call } = hc {
         if outcome.status == Some(Status::Success) {
-            assert(effect(pre, 0, call, outcome.out[0]) == effect(pre, cpu, call, outcome.out[0]));
+            assert(effect(pre, 0, call, outcome.out[0], 0) == effect(
+                pre,
+                cpu,
+                call,
+                outcome.out[0],
+                len,
+            ));
         }
     }
-    lemma_returned_pool_moves(mid, post, cpu, outcome);
+    lemma_returned_pool_moves(mid, post, cpu, outcome, len);
 }
 
 /// What `handle` did from `pre`, the state under hv's lock, is the start of T7's conclusion
-/// (`hv_spec::theorems::t7_hypercall_correctness`) once hv returns to the root, from a CPU that
-/// runs its root VP at CPL 0: in a state `lin` that other CPUs' runs reached from `pre`, hv-spec's
-/// hypercall step with an outcome that `ret` encodes, followed by the pool moves of the components
-/// to a state `after` as the root returns, which is `post` up to other CPUs' runs.
+/// (`hv_spec::theorems::t7_hypercall_correctness`) once hv returns to the root past the VMCALL of
+/// `len` bytes, from a CPU that runs its root VP at CPL 0: in a state `lin` that other CPUs' runs
+/// reached from `pre`, hv-spec's hypercall step with an outcome that `ret` encodes, followed by the
+/// pool moves of the components to a state `after` as the root returns, which is `post` up to other
+/// CPUs' runs.
 pub proof fn lemma_t7(
     pre: State,
     post: State,
@@ -75,6 +83,7 @@ pub proof fn lemma_t7(
     page: Seq<u8>,
     out_page: Seq<u8>,
     ret: Return,
+    len: nat,
 )
     requires
         handled(pre, post, cpu, regs, page, out_page, ret),
@@ -83,11 +92,11 @@ pub proof fn lemma_t7(
         cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0,
     ensures
         exists|lin: State, hc: Hypercall, outcome: Outcome, mid: State, after: State|
-            #![trigger hypercall(lin, returned(mid, cpu, outcome), cpu, hc, outcome), pool_moves(returned(mid, cpu, outcome), returned(after, cpu, outcome))]
+            #![trigger hypercall(lin, returned(mid, cpu, outcome, len), cpu, hc, outcome, len), pool_moves(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len))]
             {
                 &&& runs_settle(pre, lin, cpu)
-                &&& hypercall(lin, returned(mid, cpu, outcome), cpu, hc, outcome)
-                &&& pool_moves(returned(mid, cpu, outcome), returned(after, cpu, outcome))
+                &&& hypercall(lin, returned(mid, cpu, outcome, len), cpu, hc, outcome, len)
+                &&& pool_moves(returned(mid, cpu, outcome, len), returned(after, cpu, outcome, len))
                 &&& after == post || runs_settle(post, after, cpu)
                 &&& encodes(ret, regs.rcx, outcome)
             },
@@ -107,7 +116,7 @@ pub proof fn lemma_t7(
             &&& encodes(ret, regs.rcx, outcome)
         };
     assert(lin.cpus.contains_key(cpu));
-    lemma_hypercall(lin, mid, after, cpu, decode(lin, i), outcome);
+    lemma_hypercall(lin, mid, after, cpu, decode(lin, i), outcome, len);
 }
 
 /// The root's CPL, which hv-spec reads from SS's attributes in the TLFS segment format at bit 112
