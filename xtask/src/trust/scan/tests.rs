@@ -177,12 +177,20 @@ fn specified() {}
 fn verified() {}
 
 fn indexed() -> u8 { vec![1][0] }
+
+#[r#verifier::r#external_body]
+fn raw_path() {}
+
+#[r#verus_verify(r#external_body)]
+fn raw_verify() {}
 "#;
     let expected = [
         ("external", "hv_x"),
         ("external", "hv_x::inner"),
         ("external_body", "hv_x::outside_verus"),
         ("external_fn_specification", "hv_x::specified"),
+        ("external_body", "hv_x::raw_path"),
+        ("external_body", "hv_x::raw_verify"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }
@@ -224,6 +232,12 @@ macro_rules! whole {
 macro_rules! qualified {
     ($kind:ident) => { #[verus_builtin_macros::verus_verify($kind)] pub fn unchecked() {} };
 }
+macro_rules! token {
+    ($attr:tt) => { # $attr pub fn unchecked() {} };
+}
+macro_rules! raw {
+    ($kind:ident) => { #[verus_builtin_macros::r#verus_verify($kind)] pub fn unchecked() {} };
+}
 macro_rules! documented {
     ($doc:literal) => { #[doc = $doc] pub fn documented() {} };
 }
@@ -248,6 +262,8 @@ trusted!(first);
         ("generated attribute", "hv_x::kind!"),
         ("generated attribute", "hv_x::whole!"),
         ("generated attribute", "hv_x::qualified!"),
+        ("generated attribute", "hv_x::token!"),
+        ("generated attribute", "hv_x::raw!"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }

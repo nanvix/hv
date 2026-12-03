@@ -7,6 +7,8 @@ use std::str::FromStr;
 use anyhow::{Result, anyhow};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
+use super::outside::unraw;
+
 /// A trust annotation.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Finding {
@@ -80,6 +82,15 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                 path.truncate(depth);
             }
             TokenTree::Punct(punct) if punct.as_char() == ';' => scope = None,
+            // In a macro's body, an attribute that a metavariable or a repetition gives whole, as
+            // in `# $attr` with `$attr:tt`, may be any of them, like `#[$attr]`.
+            TokenTree::Punct(punct)
+                if punct.as_char() == '#'
+                    && path.iter().any(|scope| scope.ends_with('!'))
+                    && (text(i + 1) == "$" || (text(i + 1) == "!" && text(i + 2) == "$")) =>
+            {
+                found(GENERATED, item(path, None));
+            }
             TokenTree::Ident(ident) => match ident.to_string().as_str() {
                 "mod" | "fn" | "trait"
                     if matches!(tokens.get(i + 1), Some(TokenTree::Ident(_))) =>
@@ -256,20 +267,24 @@ fn render(tokens: TokenStream) -> String {
 /// The trusting `verifier` attribute in `attribute`, the tokens in `#[...]`'s brackets, if any:
 /// `verifier::<name>` or `verifier(<name>)`, at the top or nested, as in `cfg_attr`, or one of the
 /// names in `verus_verify(...)`, the attribute form for code outside `verus!`. Only paths count, so
-/// literals, such as the text of a doc comment, never match.
+/// literals, such as the text of a doc comment, never match. A raw name is its name:
+/// `r#verifier::r#external_body` is `verifier::external_body`.
 fn trusting(attribute: TokenStream) -> Option<&'static str> {
     let tokens: Vec<_> = attribute.into_iter().collect();
     let punct =
         |i: usize, c| matches!(tokens.get(i), Some(TokenTree::Punct(p)) if p.as_char() == c);
     let trusted = |name: &TokenTree| match name {
-        TokenTree::Ident(name) => ATTRIBUTES.into_iter().find(|&attribute| name == attribute),
+        TokenTree::Ident(name) => {
+            let name = unraw(&name.to_string());
+            ATTRIBUTES.into_iter().find(|&attribute| name == attribute)
+        }
         _ => None,
     };
     tokens
         .iter()
         .enumerate()
         .find_map(|(i, token)| match token {
-            TokenTree::Ident(ident) if ident == "verifier" => {
+            TokenTree::Ident(ident) if unraw(&ident.to_string()) == "verifier" => {
                 let name = match tokens.get(i + 1) {
                     Some(TokenTree::Group(group))
                         if group.delimiter() == Delimiter::Parenthesis =>
@@ -281,12 +296,16 @@ fn trusting(attribute: TokenStream) -> Option<&'static str> {
                 };
                 trusted(&name?)
             }
-            TokenTree::Ident(ident) if ident == "verus_verify" => match tokens.get(i + 1) {
-                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis => {
-                    group.stream().into_iter().find_map(|name| trusted(&name))
+            TokenTree::Ident(ident) if unraw(&ident.to_string()) == "verus_verify" => {
+                match tokens.get(i + 1) {
+                    Some(TokenTree::Group(group))
+                        if group.delimiter() == Delimiter::Parenthesis =>
+                    {
+                        group.stream().into_iter().find_map(|name| trusted(&name))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            },
+            }
             TokenTree::Group(group) => trusting(group.stream()),
             _ => None,
         })
@@ -294,9 +313,9 @@ fn trusting(attribute: TokenStream) -> Option<&'static str> {
 
 /// Whether `attribute`, the tokens in `#[...]`'s brackets, may be a trusting attribute that a
 /// macro builds from what it's given, which [`trusting`] can't name: its path holds a metavariable
-/// or a repetition (`#[$attr]`), or a segment of its path, bare or qualified, is `verifier`,
-/// `verus_verify`, or `cfg_attr`, and the attribute holds one, as `#[verifier::$kind]` and
-/// `#[verus_builtin_macros::verus_verify($kind)]` do.
+/// or a repetition (`#[$attr]`), or a segment of its path, bare or qualified, raw or not, is
+/// `verifier`, `verus_verify`, or `cfg_attr`, and the attribute holds one, as `#[verifier::$kind]`
+/// and `#[verus_builtin_macros::r#verus_verify($kind)]` do.
 fn generated(attribute: TokenStream) -> bool {
     fn metavariable(tokens: TokenStream) -> bool {
         tokens.into_iter().any(|token| match token {
@@ -316,7 +335,7 @@ fn generated(attribute: TokenStream) -> bool {
     let built = (path.iter())
         .any(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == '$'));
     let verus = (path.iter()).any(|token| {
-        matches!(token, TokenTree::Ident(name) if matches!(name.to_string().as_str(), "verifier" | "verus_verify" | "cfg_attr"))
+        matches!(token, TokenTree::Ident(name) if matches!(unraw(&name.to_string()).as_str(), "verifier" | "verus_verify" | "cfg_attr"))
     });
     built || (verus && metavariable(attribute))
 }

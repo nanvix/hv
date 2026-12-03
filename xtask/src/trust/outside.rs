@@ -132,7 +132,7 @@ fn standard(name: &str) -> bool {
 }
 
 /// `name` without the `r#` of a raw identifier: `mod r#type;` is in the file `type.rs`.
-fn unraw(name: &str) -> String {
+pub(super) fn unraw(name: &str) -> String {
     name.strip_prefix("r#").unwrap_or(name).to_owned()
 }
 
