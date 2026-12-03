@@ -205,6 +205,8 @@ impl ControlBlock for Staged {
     fn set_timer(&mut self, _: Option<u64>) {}
 
     fn set_translation(&mut self, _: u64, _: u64) {}
+
+    fn set_tsc_offset(&mut self, _: u64) {}
 }
 
 /// Where each CPU's root vCPU last started: `STARTED` with its CS selector, or 0 before its first

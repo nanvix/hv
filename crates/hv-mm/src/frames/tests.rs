@@ -126,3 +126,48 @@ fn the_pool_zeroes_what_it_frees_and_what_the_root_withdraws() {
     assert!(zeroed(ram, 0x11));
     assert!(!zeroed(ram, 0x10));
 }
+
+#[test]
+fn the_census_follows_each_change_and_adds_up() {
+    let mut frames = frames(2);
+    let start = Census {
+        frames: 1 << 24,
+        hv: 0x100,
+        root: 0x100,
+        shared: 0,
+        pool_free: 0,
+        pool_used: 0,
+        reserved: (1 << 24) - 0x200,
+    };
+    assert_eq!(frames.census(), start);
+    assert_eq!(frames.deposit(0x10), Ok(()));
+    assert_eq!(frames.deposit(0x11), Ok(()));
+    assert_eq!(frames.take(1), Ok(0x11));
+    assert_eq!(frames.share(0x20, 3), Ok(()));
+    assert_eq!(frames.share(0x100, 3), Err(Error::Invalid));
+    let census = frames.census();
+    assert_eq!(
+        census,
+        Census {
+            root: 0xfd,
+            shared: 1,
+            pool_free: 1,
+            pool_used: 1,
+            ..start
+        }
+    );
+    let classes = [
+        census.hv,
+        census.root,
+        census.shared,
+        census.pool_free,
+        census.pool_used,
+        census.reserved,
+    ];
+    assert_eq!(classes.iter().sum::<u64>(), census.frames);
+    assert_eq!(frames.unshare(0x20, 3), Ok(()));
+    assert_eq!(frames.release(0x11, 1), Ok(()));
+    assert_eq!(frames.withdraw(), Ok(0x11));
+    assert_eq!(frames.withdraw(), Ok(0x10));
+    assert_eq!(frames.census(), start);
+}
