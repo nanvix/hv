@@ -265,6 +265,7 @@ fn plans_and_intercepts_set_their_controls() {
         pause: false,
         wbinvd: false,
         rdpmc: false,
+        cr8: false,
         exceptions: 1 << 14,
     };
     block.set_intercepts(x);
@@ -294,6 +295,7 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
         pause: false,
         wbinvd: false,
         rdpmc: false,
+        cr8: false,
         exceptions: 0,
     };
     let x = asked.for_child();
