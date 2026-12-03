@@ -177,12 +177,20 @@ fn specified() {}
 fn verified() {}
 
 fn indexed() -> u8 { vec![1][0] }
+
+#[r#verifier::r#external_body]
+fn raw_path() {}
+
+#[r#verus_verify(r#external_body)]
+fn raw_verify() {}
 "#;
     let expected = [
         ("external", "hv_x"),
         ("external", "hv_x::inner"),
         ("external_body", "hv_x::outside_verus"),
         ("external_fn_specification", "hv_x::specified"),
+        ("external_body", "hv_x::raw_path"),
+        ("external_body", "hv_x::raw_verify"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }
@@ -195,7 +203,60 @@ macro_rules! trusted {
         #[verifier::external_body]
         fn $name() {}
         proof fn $name_lemma() { assume(false); }
+        pub assume_specification[ core::mem::swap::<u8> ](a: &mut u8, b: &mut u8);
     };
+}
+
+// What a macro passes on may hold a specification's generics and brackets.
+macro_rules! generic {
+    ($($generics:tt)*) => {
+        pub assume_specification $($generics)* [ core::mem::swap::<u8> ](a: &mut u8, b: &mut u8);
+    };
+}
+
+// Or close the generic arguments that the macro opens, and give the rest, even before a `>`.
+macro_rules! tail {
+    ($($tail:tt)*) => { pub assume_specification< $($tail)* };
+}
+macro_rules! compared {
+    ($($tail:tt)*) => { pub assume_specification< $($tail)* const FLAG: bool = 2 > 1; };
+}
+
+// An attribute that the macro builds from what it's given may be any trusting one.
+macro_rules! kind {
+    ($kind:ident) => { #[verifier::$kind] pub fn unchecked() {} };
+}
+macro_rules! whole {
+    ($attr:meta) => { #[$attr] pub fn unchecked() {} };
+}
+macro_rules! qualified {
+    ($kind:ident) => { #[verus_builtin_macros::verus_verify($kind)] pub fn unchecked() {} };
+}
+macro_rules! token {
+    ($attr:tt) => { # $attr pub fn unchecked() {} };
+}
+macro_rules! raw {
+    ($kind:ident) => { #[verus_builtin_macros::r#verus_verify($kind)] pub fn unchecked() {} };
+}
+macro_rules! introduced {
+    ($hash:tt) => { $hash[verifier::external_body] pub fn unchecked() {} };
+}
+macro_rules! introduced_kind {
+    ($hash:tt $kind:ident) => { $hash[verifier::$kind] pub fn unchecked() {} };
+}
+macro_rules! index {
+    ($a:expr, $i:expr) => { $a[$i] + $a[0] };
+}
+macro_rules! documented {
+    ($doc:literal) => { #[doc = $doc] pub fn documented() {} };
+}
+
+// A field of that name specifies nothing, accessed or declared.
+macro_rules! field {
+    ($x:expr) => { $x.assume_specification + $x.assume_specification[0] };
+}
+macro_rules! fields {
+    () => { struct S { assume_specification: [u8; 1] } };
 }
 
 trusted!(first);
@@ -203,6 +264,17 @@ trusted!(first);
     let expected = [
         ("external_body", "hv_x::trusted!"),
         ("assume", "hv_x::trusted!"),
+        ("assume_specification", "hv_x::trusted!"),
+        ("assume_specification", "hv_x::generic!"),
+        ("assume_specification", "hv_x::tail!"),
+        ("assume_specification", "hv_x::compared!"),
+        ("generated attribute", "hv_x::kind!"),
+        ("generated attribute", "hv_x::whole!"),
+        ("generated attribute", "hv_x::qualified!"),
+        ("generated attribute", "hv_x::token!"),
+        ("generated attribute", "hv_x::raw!"),
+        ("external_body", "hv_x::introduced!"),
+        ("generated attribute", "hv_x::introduced_kind!"),
     ];
     assert_eq!(kinds_and_items(source), pairs(&expected));
 }
