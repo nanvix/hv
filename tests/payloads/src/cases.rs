@@ -12,6 +12,7 @@ mod cpuid;
 mod dispatch;
 mod exceptions;
 mod ipi;
+mod isolation;
 mod memory;
 mod msr;
 mod mtrr;
@@ -51,6 +52,7 @@ pub const BSP: [&[Case]; 3] = [
         ("memory", memory::run),
         ("dispatch", dispatch::run),
         ("zeroing", zeroing::run),
+        ("isolation", isolation::run),
         ("sleep", sleep::run),
     ],
 ];
