@@ -50,13 +50,14 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 },
                 Exit::Init => {
                     let a = Activity::WaitForSipi;
+                    let signature = root_cpuid(cpu, 1, 0).0;
                     lemma_agree_with_vp(
                         s1,
                         s2,
                         p,
                         v,
-                        Vp { regs: init_state(u1.regs), activity: a, ..u1 },
-                        Vp { regs: init_state(u2.regs), activity: a, ..u2 },
+                        Vp { regs: init_state(u1.regs, signature), activity: a, ..u1 },
+                        Vp { regs: init_state(u2.regs, signature), activity: a, ..u2 },
                     );
                 },
                 Exit::Sipi { vector } => {
