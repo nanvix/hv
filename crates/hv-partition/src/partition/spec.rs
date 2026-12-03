@@ -117,6 +117,7 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.phase(q) == before.phase(q)
     &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
+    &&& after.held() == before.held()
 }
 
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
@@ -200,6 +201,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|p: PartitionId, i: nat|
             #![trigger self.vps.vps(p)[i]]
             self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle
+        &&& self.vps.held() is None
     }
 
     /// The phase of the child in slot `p`, if there's one.
