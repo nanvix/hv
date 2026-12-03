@@ -221,8 +221,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     from the same delivery to redo, blocking, and task priority (#1014).
 - **Open.**
   - The exits that hv handles itself, refined to the model's `exit::handled_effect` after DispatchVp's T7
-    (world-switch). Where a rep call stops, as a function of the clock's answers, which a ghost log in the rep loop
-    records once the VMCALL handler lands (#386); and the Stats counters, in progress (spec-model).
+    (world-switch). A known gap among them: a child's MOV to CR0 that changes PG together with CD, NW or NE ends
+    its run with UNRECOVERABLE_EXCEPTION until hv emulates it, as it does for the root (world-switch). Where a rep
+    call stops, as a function of the clock's answers, which a ghost log in the rep loop records once the VMCALL
+    handler lands (#386); and the Stats counters, in progress (spec-model).
   - Resource channels: the pool, the identifier table, the frame table, and the frames of VPs' run pages carry the
     root's decisions, never register state, and lie outside T6, like timing. Whether a call fails with
     InsufficientMemory depends on the pool and on the table frames that hv-ept needs for the child's address space;
@@ -269,6 +271,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, and, once its other
     checks pass, the refusal for the VP's state exactly when that state isn't one that the platform can enter
     (`vp::state_valid`), world-switch.
+  - A child's MOV to CR0 that changes PG together with CD, NW or NE ends its run with UNRECOVERABLE_EXCEPTION until
+    hv emulates it, as it does for the root (world-switch). Linux's AP trampoline sets NE and clears CD and NW
+    before its PG write, which then runs natively.
   - The VP port's own PRs, not yet open: the port verifies with no trusted items on its staging branch, which the
     hookup (#749) merges (hypercall-core).
   - TranslateGva's result is left open in the model, so only the walker's proofs back it.
