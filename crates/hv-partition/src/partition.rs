@@ -189,6 +189,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         Some(self.child_at(i).space.root())
     }
 
+    /// Takes one DMA fault that the root's IOMMUs recorded, if any, and clears its record, for
+    /// the diagnostic calls to log. Nothing that hv-spec sees changes, so the table still refines
+    /// the states that it refined, between calls or between the reps of a VMCALL execution.
+    pub fn next_fault(&mut self) -> (fault: Option<I::Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            forall|s: State|
+                #![trigger final(self).refines(s)]
+                old(self).refines(s) ==> final(self).refines(s),
+            forall|s: State|
+                #![trigger final(self).refines_reps(s)]
+                old(self).refines_reps(s) ==> final(self).refines_reps(s),
+    {
+        let ghost before = *self;
+        let fault = self.root.iommu.next_fault();
+        proof {
+            proofs::lemma_faults_taken(before, *self);
+        }
+        fault
+    }
+
     /// The slot of child `p`, if it's a child.
     fn slot(&self, p: u64) -> (slot: Option<usize>)
         requires

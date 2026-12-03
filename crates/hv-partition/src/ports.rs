@@ -469,8 +469,12 @@ pub trait RootEpt: Sized {
 /// The root's identity device domain, which every device uses: the identity map, with DMA rights,
 /// over the frames that the root may access (§4.2). As in the root's EPT, a deposit hides the
 /// frame, a withdrawal reveals it, and only hiding needs memory. The IOTLBs may keep caching a
-/// hidden frame's translation until a drain.
+/// hidden frame's translation until a drain. The IOMMUs record the DMA that the domain refuses,
+/// which hv collects as faults.
 pub trait Iommu: Sized {
+    /// A DMA that an IOMMU refused, as it recorded it.
+    type Fault;
+
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
@@ -528,6 +532,18 @@ pub trait Iommu: Sized {
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
             r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
+    ;
+
+    /// Takes one fault that an IOMMU recorded, if any, and clears its record. The domain doesn't
+    /// change.
+    fn next_fault(&mut self) -> (fault: Option<Self::Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
     ;
 }
 
