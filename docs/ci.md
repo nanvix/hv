@@ -9,7 +9,7 @@ checks run on a development machine.
 | Workflow | Runs on | Jobs |
 |---|---|---|
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
-| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `crates/hv-abi/`, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
+| `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
@@ -71,14 +71,21 @@ build when they publish updates. The images join the artifact later.
 as errors ([docs/r4l-notes.md](r4l-notes.md)), so the job builds and runs `hv-abi`'s tests the same way, and a change
 to `crates/hv-abi` runs the workflow. If the cache has no `kernel-hv`, such a pull request skips the RPMs unless it
 also changes another path that the workflow watches: `hv-abi` doesn't change `kernel-hv`, and rebuilding it would
-take an hour. Its artifact then holds only the package list.
+take an hour. Its artifact then holds only the package list. A change to the root's tools (`root/hvctl`,
+`root/hv-testvmm`, `root/libhv`, and the `child-payload` scenario's payload and driver) runs the workflow too, for
+the `hv-tools` RPM, and skips the RPMs the same way, since it doesn't change `kernel-hv` either. `rpms.sh` builds
+`hv-tools` after `kernel-hv`, so such a run doesn't build `hv-tools` either: the next run that builds the RPMs does,
+at the latest the nightly one, which always builds them. A change to the tools' packaging (`packaging/rpm/hv-tools`)
+always builds the RPMs.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
   `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
   `boot-smoke` job prints their versions.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
-  by digest. Pull requests start from `main`'s caches.
+  by digest. Pull requests start from `main`'s caches, and only runs on `main` save cargo caches: a pull request's
+  own entries, one per job, would fill the repository's 10 GB of caches, and GitHub would evict `main`'s, the
+  `kernel-hv` RPMs among them.
 - The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
 
 ## Reproducing CI locally
