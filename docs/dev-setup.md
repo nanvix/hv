@@ -50,6 +50,7 @@ The checks print one green or red row each, and the script exits non-zero if any
 | Rust toolchain | `rustup target list --installed --toolchain <[rust] toolchain>` lists `x86_64-unknown-none` and `x86_64-unknown-uefi` |
 | Verus | `verus --version` and the bundled `z3 --version` match the pins, and a hello-world proof verifies |
 | verusfmt | `verusfmt --version` matches the pin, and it accepts the hello-world proof |
+| actionlint | `actionlint --version` matches the pin |
 | QEMU | `qemu-system-x86_64 --version` reports the pinned build, and `-accel help` lists `whpx` and `tcg` |
 | OVMF boot (WHPX) | QEMU's bundled OVMF reaches its boot manager under `-accel whpx -cpu host,+vmx,enforce`, so the guest CPU has VMX |
 | Docker engine | Docker answers, on the Linux engine |
@@ -70,6 +71,7 @@ Every external tool is pinned in [tools/versions.toml](../tools/versions.toml) a
 ├── tools\
 │   ├── verus\<version>\verus-x86-win\   verus.exe, cargo-verus.exe, z3.exe, vstd
 │   ├── verusfmt\<version>\              verusfmt.exe
+│   ├── actionlint\<version>\            actionlint.exe
 │   ├── qemu\<version>\                  qemu-system-x86_64.exe, qemu-img.exe,
 │   │                                    share\edk2-x86_64-code.fd, share\edk2-i386-vars.fd
 │   └── 7zip\<version>\                  7z.exe (unpacks the QEMU installer)
@@ -85,14 +87,16 @@ Import-Module .\tools\HvTools.psm1
 Join-Path (Get-HvToolDir qemu) 'qemu-system-x86_64.exe'
 ```
 
-The installers also run on their own: `tools\install-verus.ps1` (Verus and verusfmt) and
-`tools\install-qemu.ps1` (7-Zip and QEMU). Both take `-ToolsRoot` and `-DownloadDir`, to install
-into another directory, and `-Force`, to replace an invalid install. A valid install is never touched.
+The installers also run on their own: `tools\install-verus.ps1` (Verus and verusfmt),
+`tools\install-actionlint.ps1`, and `tools\install-qemu.ps1` (7-Zip and QEMU). They take `-ToolsRoot` and
+`-DownloadDir`, to install into another directory, and `-Force`, to replace an invalid install. A valid install is
+never touched.
 
 Another tools root has to be named everywhere: `setup-windows.ps1 -ToolsRoot <root>`, and
 `Get-HvToolDir <tool> -ToolsRoot <root>`. `cargo xtask` doesn't take a root, but a directory per
 tool: `HV_VERUS_DIR` (`<root>\verus\<version>\verus-x86-win`), `HV_VERUSFMT_DIR`
-(`<root>\verusfmt\<version>`), and `HV_QEMU_DIR` (`<root>\qemu\<version>`).
+(`<root>\verusfmt\<version>`), `HV_ACTIONLINT_DIR` (`<root>\actionlint\<version>`), and `HV_QEMU_DIR`
+(`<root>\qemu\<version>`).
 
 QEMU is pinned to 11.2.0-rc0 (installer `20261201`, version 11.1.90), because 11.1.0 can't give a
 guest VMX under WHPX. That installer lacks a few files: `SDL2.dll` (its replacement needs a missing
@@ -107,7 +111,7 @@ installer ships, pinning it drops the fallback.
   file or a wrong version). Rerun the installer with `-Force`. A `<version>.staging` directory is an
   unfinished install, which the next run replaces.
 - **A download fails:** QEMU's installer comes from `qemu.weilnetz.de`, with the Wayback Machine's
-  copy as a fallback; Verus, verusfmt, and 7-Zip come from GitHub releases. Every file must match its
+  copy as a fallback; Verus, verusfmt, actionlint, and 7-Zip come from GitHub releases. Every file must match its
   pinned hash, whichever source it came from.
 - **The install's final rename is denied:** antivirus scans can hold the new files open; the
   installers retry for up to two minutes.

@@ -35,6 +35,10 @@ const DOMAIN_BITS: u64 = 48;
 /// the units reporting.
 const MAX_REPORTS: usize = 64;
 
+/// CPUID.01H:EDX\[19\]: the processor has CLFLUSH, which VT-d's table memory flushes its writes
+/// with.
+const CPUID_CLFLUSH: u32 = 1 << 19;
+
 /// hv's VT-d units, translating with the root identity domain.
 pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
 
@@ -174,6 +178,11 @@ pub fn start(
     if haw < 12 || pool.end > 1 << (haw.min(52) - 12) {
         stop::fatal(|| error!("hv refuses to start: the boot pool lies beyond VT-d's reach"));
     }
+    if hv_intrinsics::cpu::cpuid(1, 0).edx & CPUID_CLFLUSH == 0 {
+        stop::fatal(|| {
+            error!("hv refuses to start: the processor has no CLFLUSH for VT-d's tables")
+        });
+    }
     let Some(words) = memory::alloc_frames(1) else {
         stop::fatal(|| error!("the boot pool can't spare VT-d's status words"))
     };
@@ -189,7 +198,8 @@ pub fn start(
             // and only this unit's driver touches them.
             bus: unsafe { Mmio::new(unit.base as usize) },
             // SAFETY: the frames come from the boot pool, identity-mapped write-back for good, and
-            // only VT-d uses them. Flushing is right whether or not the units snoop.
+            // only VT-d uses them. Flushing is right whether or not the units snoop, and CPUID
+            // reports CLFLUSH (checked above).
             mem: unsafe { VtdMem::new(0, true) },
             frame,
             // SAFETY: the word lies in the boot pool, hv's memory for good, which no partition

@@ -1,0 +1,109 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The children's policies (§4.8): the MSRs that hv handles for a child, while its VPs' accesses to
+//! the others exit to the VMM. A child's VMM sets them while the child is in setup, and the VP
+//! directory holds them for the VPs' dispatches, which don't take the lock.
+
+use super::*;
+#[cfg(verus_only)]
+use crate::ports::spec::msr_set;
+#[cfg(verus_only)]
+use hv_spec::hypercall::partition::{handleable_msrs, set_msr_policy};
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// SetMsrPolicy: child `p`, which is in setup, handles the MSRs of `ranges`, each from its first
+    /// MSR to its last, which hv must be able to handle; its VPs' accesses to every other MSR exit
+    /// to the VMM. A new child handles hv-abi's default MSRs, every MSR that hv can handle, and its
+    /// VMM leaves out those that it wants to intercept. The decoding refuses a range whose last MSR
+    /// is below its first.
+    pub fn set_msr_policy(&mut self, p: u64, ranges: &[(u32, u32)], pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+            V::handleable() == handleable_msrs(),
+            forall|k: int| 0 <= k < ranges@.len() ==> #[trigger] ranges@[k].0 <= ranges@[k].1,
+        ensures
+            final(self).refines(r.1@),
+            ({
+                let msrs = msr_set(ranges@);
+                let call = Call::SetMsrPolicy { partition: p as nat, msrs };
+                match r.0 {
+                    Ok(()) => {
+                        &&& valid(pre@, call)
+                        &&& r.1@ == set_msr_policy(pre@, p as nat, msrs)
+                    },
+                    Err(e) => {
+                        &&& !valid(pre@, call)
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::State) => pre@.is_child(p as nat)
+                                && pre@.partitions[p as nat].phase is Finalized,
+                            Error::Invalid(Reason::Parameter) => in_setup(pre@, p as nat)
+                                && !msrs.subset_of(handleable_msrs()),
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        match self.child_at(i).phase {
+            Phase::Setup => {},
+            Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
+        }
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+            assert(ranges@.take(0) =~= Seq::<(u32, u32)>::empty());
+        }
+        let mut k: usize = 0;
+        while k < ranges.len()
+            invariant
+                k <= ranges@.len(),
+                self.refines(pre@),
+                in_setup(pre@, p as nat),
+                V::handleable() == handleable_msrs(),
+                forall|m: int| 0 <= m < ranges@.len() ==> #[trigger] ranges@[m].0 <= ranges@[m].1,
+                msr_set(ranges@.take(k as int)) <= V::handleable(),
+            decreases ranges@.len() - k,
+        {
+            let (first, last) = ranges[k];
+            proof {
+                proofs::lemma_msr_set_take(ranges@, k as int);
+            }
+            if !self.vps.handles(first, last) {
+                proof {
+                    let m = choose|m: nat| first <= m <= last && !V::handleable().contains(m);
+                    proofs::lemma_msr_set_holds(ranges@, k as int, m);
+                }
+                return (Err(Error::Invalid(Reason::Parameter)), pre);
+            }
+            k += 1;
+        }
+        proof {
+            assert(ranges@.take(ranges@.len() as int) =~= ranges@);
+        }
+        let ghost before = *self;
+        self.vps.set_msr_policy(i as u16, ranges);
+        proof {
+            proofs::lemma_msr_policy(before, *self, pre@, p as nat, msr_set(ranges@));
+        }
+        (Ok(()), Ghost(set_msr_policy(pre@, p as nat, msr_set(ranges@))))
+    }
+}
+
+} // verus!

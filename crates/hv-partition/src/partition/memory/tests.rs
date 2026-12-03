@@ -192,6 +192,33 @@ fn reps_that_take_pool_frames_carry_out_the_pending_invalidation_first() {
 }
 
 #[test]
+fn reps_take_no_pool_frame_while_a_drain_is_pending() {
+    let mut t = table();
+    assert_eq!(t.deposit_memory(0x10, Ghost::assume_new()).0, Ok(()));
+    // The maps carry out the root's invalidation, but an IOTLB may still cache the deposited frame.
+    assert_eq!(
+        map_rw(&mut t, 1, 0x1000, 0x20),
+        Err(Error::InsufficientMemory)
+    );
+    assert_eq!(
+        map_large(&mut t, 1, 0x200, 0x400),
+        Err(Error::InsufficientMemory)
+    );
+    assert_eq!(
+        t.cpus.flushes,
+        [Flush::Invalidate {
+            partition: 0,
+            generation: 3
+        }]
+    );
+    assert_eq!(t.root.iommu.drains, 0);
+    assert_eq!(t.child_at(1).space.lookup(0x1000), None);
+    assert_eq!(t.end_reps(), Ok(()));
+    assert_eq!(t.root.iommu.drains, 1);
+    map(&mut t, 1, 0x1000, 0x20);
+}
+
+#[test]
 fn unmapping_and_protecting_refuse_pages_inside_a_large_mapping() {
     let mut t = table();
     let space = &mut t.children[1].as_mut().unwrap().space;

@@ -374,6 +374,8 @@ pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
         interruption_valid(value)
     } else if id == reg(name::PENDING_EVENT0) {
         exception_valid(value)
+    } else if id == reg(name::PENDING_DEBUG_EXCEPTION) {
+        0 <= value < 0x20
     } else if id == reg(name::INTERNAL_ACTIVITY_STATE) || id == reg(name::PENDING_EVENT1) || id
         == reg(name::XSS) || id == reg(name::S_CET) || id == reg(name::SSP) || id == reg(
         name::INTERRUPT_SSP_TABLE_ADDR,
