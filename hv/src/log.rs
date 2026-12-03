@@ -347,6 +347,7 @@ pub fn panic_screen() -> Option<u16> {
     let mut position = start.saturating_sub(1);
     let mut cut = start > 0;
     let mut chunk = [0; 256];
+    let mut line_start = true;
     loop {
         // SAFETY: as above.
         let (next, _, length) = unsafe { (*ring).read(position, &mut chunk, 0) };
@@ -359,15 +360,19 @@ pub fn panic_screen() -> Option<u16> {
             cut = end.is_none();
             text = end.map_or(&[], |end| &text[end + 1..]);
         }
+        if let Some(&last) = text.last() {
+            line_start = last == b'\n';
+        }
         gop.write(text);
         position = next;
     }
+    if !line_start {
+        gop.write(b"\n");
+    }
     let seconds = PANIC_SECONDS.load(Ordering::Relaxed);
-    // Without a line break, the footer stays on the screen's last row, and scrolls nothing away.
-    let _ = write!(
-        Screen(gop),
-        "hv stopped after a fatal error; the platform resets in {seconds} seconds"
-    );
+    // The footer goes on the screen's last row, short enough for 40 columns (640 pixels), and
+    // clipped on a narrower screen rather than wrapped, so it scrolls nothing away.
+    let _ = write!(Screen(gop), "hv stopped; resetting in {seconds} s");
     // Only the serial console says that the screen is whole, for whoever watches it, such as a
     // test harness that then dumps the screen.
     let mut serial = Consoles {
@@ -381,12 +386,13 @@ pub fn panic_screen() -> Option<u16> {
     Some(seconds)
 }
 
-/// The GOP console, as the writer of the panic screen's last line.
+/// The GOP console, as the writer of the panic screen's last line, which it clips at the row's
+/// end.
 struct Screen<'a>(&'a mut Gop);
 
 impl Write for Screen<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.0.write(text.as_bytes());
+        self.0.write_clipped(text.as_bytes());
         Ok(())
     }
 }

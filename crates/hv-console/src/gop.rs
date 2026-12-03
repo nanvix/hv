@@ -115,6 +115,19 @@ impl Gop {
         }
     }
 
+    /// Writes `bytes` as text on the current row, as [`write`](Self::write) does, but drops what
+    /// doesn't fit on the row instead of wrapping it, so it scrolls nothing away. A line feed ends
+    /// the text.
+    pub fn write_clipped(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if byte == b'\n' || self.column == self.columns {
+                return;
+            }
+            self.draw(font::glyph(byte));
+            self.column += 1;
+        }
+    }
+
     fn new_line(&mut self) {
         self.column = 0;
         if self.row + 1 < self.rows {

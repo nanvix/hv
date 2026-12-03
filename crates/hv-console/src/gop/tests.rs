@@ -110,6 +110,20 @@ fn ends_a_full_line_at_a_line_feed_without_a_blank_line() {
 }
 
 #[test]
+fn clips_text_at_the_right_edge_without_wrapping_or_scrolling() {
+    let mut screen = Screen::new(2, 1);
+    screen.gop.write_clipped(b"ABC");
+    assert!(screen.shows(0, 0, b'A'));
+    assert!(screen.shows(1, 0, b'B'));
+    // A line feed ends the clipped text, and a full row takes nothing more.
+    screen.gop.write_clipped(b"\nD");
+    screen.gop.write_clipped(b"E");
+    assert!(screen.shows(0, 0, b'A'));
+    assert!(screen.shows(1, 0, b'B'));
+    assert!(screen.guard_intact());
+}
+
+#[test]
 fn shows_bytes_that_arent_printable_ascii_as_question_marks() {
     let mut screen = Screen::new(2, 1);
     screen.gop.write(&[0x80, b'\t']);
