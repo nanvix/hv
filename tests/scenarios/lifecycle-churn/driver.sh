@@ -109,8 +109,7 @@ say "the root booted ($state)"
 
 # What the root image must hold, before what hv and hvdrv must do.
 command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
-[[ -r /usr/lib/hv/tests/child-payload.bin ]] ||
-    fail "no child-payload.bin: the root image has no hv-tools-tests"
+[[ -r $esp/child-payload.bin ]] || fail "no child-payload.bin on hv's ESP"
 
 # hvdrv creates /dev/hv once it has found hv, whose calls it needs.
 for _ in {1..60}; do
