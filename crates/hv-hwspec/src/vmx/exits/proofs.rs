@@ -40,4 +40,30 @@ pub proof fn lemma_io_bit_in_bitmap(port: u16)
 {
 }
 
+/// A guest that writes CR4 without a VM exit reads back what it wrote: the masks and shadows
+/// hide the bits that the host owns. The same holds for CR0 with a source that MOV to CR0 writes
+/// unchanged; `cr::proofs::lemma_guest_cr0_reads_back` covers the other CR0 sources.
+pub proof fn lemma_write_reads_back(mask: u64, shadow: u64, cr: u64, value: u64)
+    requires
+        !mov_to_cr_exits(mask, shadow, value),
+    ensures
+        guest_cr_read(mask, shadow, guest_cr_write(mask, cr, value)) == value,
+{
+    assert((value ^ shadow) & mask == 0 ==> (shadow & mask) | (((cr & mask) | (value & !mask))
+        & !mask) == value) by (bit_vector);
+}
+
+/// A handler that completes an exiting write of `value` by setting the read shadow to `value`
+/// and the register's bits outside the mask to `value`'s, while the bits under the mask keep
+/// the host's values `owned`, makes the guest read back `value`. A handler that emulates MOV to
+/// CR0 passes what that instruction writes, `cr::cr0_after_mov` of the source.
+pub proof fn lemma_emulated_write_reads_back(mask: u64, owned: u64, value: u64)
+    ensures
+        guest_cr_read(mask, value, (owned & mask) | (value & !mask)) == value,
+        !mov_to_cr_exits(mask, value, value),
+{
+    assert((value & mask) | (((owned & mask) | (value & !mask)) & !mask) == value) by (bit_vector);
+    assert((value ^ value) & mask == 0) by (bit_vector);
+}
+
 } // verus!
