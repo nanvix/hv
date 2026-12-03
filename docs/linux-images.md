@@ -77,7 +77,13 @@ The root disk boots two ways, with the same kernel, initramfs, and command line:
 The root's console is COM2 (`console=ttyS1,115200`), because hv owns COM1; root is logged in
 automatically on it. SSH accepts the `ssh/` key for root: Azure Linux disables root logins over
 SSH, and the images re-enable them for keys only. The command line also carries
-`nmi_watchdog=0` and `mem_sleep_default=s2idle`. The Azure Linux child's console is its COM1.
+`nmi_watchdog=0` and `mem_sleep_default=s2idle`.
+
+The Azure Linux child boots through UEFI, as OpenVMM boots it with mu_msvm, `--hv`, its disk on
+VMBus SCSI (storvsc), and a VMBus NIC (netvsc). Its console is COM1 (`console=ttyS0`), where root
+is logged in automatically. Once the boot has finished, a unit of the image,
+`hv-child-ready.service`, prints `HV_CHILD_READY: <state>` there through the kernel log:
+`running`, or `degraded` after a `hv-child: failed unit: <unit>` line for each failed unit.
 
 The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
 `console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
