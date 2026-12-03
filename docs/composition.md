@@ -270,9 +270,10 @@ the integration branch).
   1. releases the table lock;
   2. checks the partition and the VP;
   3. runs `hv_vp::dispatch::dispatch`;
-  4. writes the exit message;
-  5. loads the root's block again;
-  6. completes the VMCALL.
+  4. parks a VP that the dispatch hands back shut down, under the table lock (`park_shut`);
+  5. writes the exit message;
+  6. loads the root's block again;
+  7. completes the VMCALL.
 - **Verified contracts.**
   - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
     CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
@@ -287,11 +288,12 @@ the integration branch).
 | Only the calling CPU uses its binding cell | Review |
 | The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
-| The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review |
+| The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
 | An NMI exit is reflected to the root before anything unblocks NMIs | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
+| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified, in review: hv-vp's `inputs::take` and `restore` put back what they took when the checks refuse (#943), the pending event is refused before anything is taken (#881), and a refused DispatchVp leaves the VP's view unchanged (#980) |
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
@@ -299,9 +301,10 @@ Nothing checks:
   must load, `loaded`, and proves that it is the model's VP for every register that a child reaches, so a
   postcondition of `enter` that it loads `loaded` would close that;
 - the capabilities assumption above;
-- that a dispatch refused at the entry checks leaves the dirty fields and the pending event alone (#774
-  follow-up);
-- the hooks for #MC and the watchdog, which aren't in the child loop yet;
+- the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `nmi` hooks, which wait for
+  main to reach the integration branch. The child loop's `Stop::MachineCheck` and its `entering` and `exited` hooks
+  are there (#1035, merged into the integration branch), and #774's glue sends #MC to the fatal path and counts
+  exits;
 - a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, for which #912's mapping is also a
   prerequisite.
 

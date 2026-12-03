@@ -275,7 +275,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Open.**
   - The other exits that hv handles itself, refined to the model's `exit::handled_effect` after DispatchVp's T7
     (world-switch). A known gap among them: a child's MOV to CR0 that changes PG together with CD, NW or NE ends
-    its run with UNRECOVERABLE_EXCEPTION until hv emulates it, as it does for the root (#1025, world-switch).
+    its run with UNRECOVERABLE_EXCEPTION until #1025 lands (in review; hv then owns PG and emulates every paging
+    switch, which the owner confirmed on 2026-12-03), world-switch.
   - Resource channels: the pool, the identifier table, the frame table, and the frames of VPs' run pages carry the
     root's decisions, never register state, and lie outside T6, like timing. Whether a call fails with
     InsufficientMemory depends on the pool and on the table frames that hv-ept needs for the child's address space;
@@ -328,11 +329,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (#774), with the ABI fixes stacked on it (#881, #929, #943, #959), world-switch. Its refinement's first
     stages, on the map from a parked VP's record to the model's VP (#912): a refused DispatchVp changes no VP state
     (#943, #980), and what a run starts from (#980), world-switch.
-  - hv's emulation of a child's MOV to CR0 that changes PG together with CD, NW or NE (#1025), world-switch.
+  - hv's emulation of a child's MOV to CR0 that changes PG together with CD, NW or NE, and hv's ownership of a
+    child's PG (#1025), world-switch.
   - The shut-down VPs' clause: hv-partition's port contract for them (#1028), which merges the model's clause (#883),
     hypercall-core and spec-model; both land together. hv-vp parks a shut-down VP behind a token that only its
-    holder redeems (#1031, merged into the integration branch), and the port's implementation on it is on the
-    port's staging branch, world-switch and hypercall-core.
+    holder redeems (#1031, merged into the integration branch), the DispatchVp glue (#774) redeems it, parking the
+    VP under the table's lock through the port's `park_shut`, and the port's implementation on it is on the port's
+    staging branch, world-switch and hypercall-core.
   - TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode, through the words
     that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it (#1111,
     vp-regs). It lands once the dispatcher's TranslateGva (#700) is on main, with the wiring that fills its inputs.
@@ -340,8 +343,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, and, once its other
     checks pass, the refusal for the VP's state exactly when that state isn't one that the platform can enter
     (`vp::state_valid`), world-switch. Until #1025 lands, a child's MOV to CR0 that changes PG together with CD, NW
-    or NE ends its run with UNRECOVERABLE_EXCEPTION; Linux's AP trampoline sets NE and clears CD and NW before its
-    PG write, which then runs natively.
+    or NE ends its run with UNRECOVERABLE_EXCEPTION, and one that changes only PG runs natively, so the processor
+    switches IA-32e mode without hv (child-linux-smp's AP faulted that way under nested VMX). #1025 emulates both:
+    hv owns a child's PG, and the owner confirmed the emulation on 2026-12-03.
   - The VP port's spec, proofs, and implementation, which follow its pieces' stack (#821 to #891), aren't open yet:
     the port verifies with no trusted items on its staging branch (`hypercall-core/vp-port-impl`), which the hookup
     (#749) merges (hypercall-core).
