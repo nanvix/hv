@@ -12,7 +12,7 @@
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, Linear};
 use hv_virt::nested::Rights;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 use vstd::prelude::*;
@@ -36,6 +36,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
         block.guest().allows_exit(info.exit),
+        !(info.exit is Gated),
         info.interrupted is Some ==> raw.idt_vectoring_info & 0x8000_0000 != 0,
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
@@ -98,6 +99,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
     // A failed VM entry (bit 31) runs no guest.
@@ -116,6 +118,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         11 => Exit::Getsec,
         12 => when(c.proc1 & 0x80 != 0, Exit::Hlt, unsupported),
         13 => Exit::Invd,
+        15 => when(c.proc1 & 0x800 != 0, Exit::Rdpmc, unsupported),
         18 => Exit::Hypercall,
         19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 50 | 53 => Exit::VirtInstruction,
         28 => cr_access(raw, block),
@@ -128,7 +131,14 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         48 => {
             let q = raw.qualification;
             let access = Rights { read: q & 1 != 0, write: q & 2 != 0, execute: q & 4 != 0 };
-            Exit::NestedFault { gpa: raw.guest_physical, access }
+            // Bit 7: the guest-linear address is valid. Bit 8, defined only with it: the access
+            // was to that address's translation, not to a paging-structure entry (Table 30-7).
+            let linear = if q & 0x80 != 0 {
+                Some(Linear { addr: raw.guest_linear, translated: q & 0x100 != 0 })
+            } else {
+                None
+            };
+            Exit::NestedFault { gpa: raw.guest_physical, access, linear }
         },
         49 => Exit::NestedMisconfig { gpa: raw.guest_physical },
         54 => when(c.proc2 & 0x40 != 0, Exit::Wbinvd, unsupported),
@@ -164,6 +174,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let info = raw.interruption_info;
     let unsupported = Exit::Unsupported { reason: raw.reason };
@@ -212,11 +223,12 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
 }
 
 /// An exit for a control-register access, by its exit qualification (Table 30-3), if hv owns
-/// bits of the register or it's CR8.
+/// bits of the register, or it's CR8 and both CR8 exits are on (`Intercepts::cr8`).
 fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let q = raw.qualification;
     let cr = (q & 0xf) as u8;
@@ -231,7 +243,8 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
         _ => CrOp::Lmsw { source: ((q >> 16) & 0xffff) as u16 },
     };
     let u = &block.vmcs.unchecked;
-    if cr == 8 || (cr == 0 && u.cr0_mask != 0) || (cr == 4 && u.cr4_mask != 0) {
+    let cr8_exits = block.vmcs.checked.controls.proc1 & 0x18_0000 == 0x18_0000;
+    if (cr == 8 && cr8_exits) || (cr == 0 && u.cr0_mask != 0) || (cr == 4 && u.cr4_mask != 0) {
         Exit::CrAccess { cr, op }
     } else {
         Exit::Unsupported { reason: raw.reason }
@@ -244,6 +257,7 @@ fn port_io(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let q = raw.qualification;
     let size: u8 = match q & 7 {
@@ -281,6 +295,7 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let msr = block.vmcs.gprs[1] as u32;
     if block.filter.msr_exits(msr, write) {

@@ -107,6 +107,9 @@ fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
             old(mem).history().len() <= k < final(mem).history().len() ==> old(
                 mem,
             ).contents().remove(frame).submap_of(#[trigger] final(mem).history()[k]),
+        forall|k: int|
+            old(mem).history().len() <= k < final(mem).history().len()
+                ==> #[trigger] final(mem).history()[k].dom() == old(mem).contents().dom(),
 {
     let ghost before = mem.contents();
     let ghost start = mem.history();
@@ -133,6 +136,9 @@ fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
                 start.len() <= k < mem.history().len() ==> before.remove(frame).submap_of(
                     #[trigger] mem.history()[k],
                 ),
+            forall|k: int|
+                start.len() <= k < mem.history().len() ==> #[trigger] mem.history()[k].dom()
+                    == before.dom(),
         decreases 512 - i,
     {
         mem.write(frame, i, absent);
@@ -175,6 +181,9 @@ fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, 
             old(mem).history().len() <= k < final(mem).history().len() ==> old(
                 mem,
             ).contents().remove(frame).submap_of(#[trigger] final(mem).history()[k]),
+        forall|k: int|
+            old(mem).history().len() <= k < final(mem).history().len()
+                ==> #[trigger] final(mem).history()[k].dom() == old(mem).contents().dom(),
 {
     let ghost before = mem.contents();
     let ghost start = mem.history();
@@ -213,6 +222,9 @@ fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, 
                 start.len() <= k < mem.history().len() ==> before.remove(frame).submap_of(
                     #[trigger] mem.history()[k],
                 ),
+            forall|k: int|
+                start.len() <= k < mem.history().len() ==> #[trigger] mem.history()[k].dom()
+                    == before.dom(),
         decreases 512 - j,
     {
         proof {
@@ -635,6 +647,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_max_leaf() as nat,
                 old(self).spec_max_phys(),
             ),
+            old(self).synced() ==> spec::growing(
+                final(self).history(),
+                old(self).history().len() - 1,
+            ),
     {
         let mut table = self.root;
         let mut l = self.levels;
@@ -711,6 +727,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_max_leaf() as nat,
                     old(self).spec_max_phys(),
                 ),
+                old(self).synced() ==> spec::growing(self.history(), old(self).history().len() - 1),
             decreases l,
         {
             let i = index(va, l);
@@ -956,6 +973,25 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                                 pre.spec_max_leaf() as nat,
                                 pre.spec_max_phys(),
                             );
+                            // Adopting `child` adds it, and clearing it and linking it keep
+                            // the frames.
+                            assert forall|j: int|
+                                n - 1 <= j < h.len() - 1 implies #[trigger] h[j].dom() <= h[j
+                                + 1].dom() by {
+                                if j == n - 1 {
+                                    assert(h[j] == pre.contents());
+                                    assert(h[j + 1] == allocated);
+                                } else if j < cleared.len() - 1 {
+                                    assert(h[j] == cleared[j] && h[j + 1] == cleared[j + 1]);
+                                } else {
+                                    assert(h[j] == cleared[j] && h[j + 1] == self.contents());
+                                }
+                            }
+                            proofs::lemma_growing_concat(
+                                pre.history(),
+                                old(self).history().len() - 1,
+                                h,
+                            );
                         }
                     }
                     table = child;
@@ -1061,6 +1097,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_max_leaf() as nat,
                 old(self).spec_max_phys(),
             ),
+            old(self).synced() ==> spec::growing(
+                final(self).history(),
+                old(self).history().len() - 1,
+            ),
     {
         proof {
             self.lemma_keeps(self.contents());
@@ -1158,6 +1198,13 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                             pre.spec_levels() as nat,
                             pre.spec_max_leaf() as nat,
                             pre.spec_max_phys(),
+                        );
+                        assert(self.contents().dom() =~= pre.contents().dom());
+                        assert(spec::growing(self.history(), pre.history().len() - 1));
+                        proofs::lemma_growing_concat(
+                            pre.history(),
+                            old(self).history().len() - 1,
+                            self.history(),
                         );
                     }
                 }
@@ -1257,6 +1304,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_levels() as nat,
                 old(self).spec_max_leaf() as nat,
                 old(self).spec_max_phys(),
+            ),
+            old(self).synced() ==> spec::growing(
+                final(self).history(),
+                old(self).history().len() - 1,
             ),
     {
         proof {
@@ -1477,6 +1528,23 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                             pre.spec_max_leaf() as nat,
                             pre.spec_max_phys(),
                         );
+                        // Adopting `child` adds it, and filling it and linking it keep the frames.
+                        assert forall|j: int| n - 1 <= j < h.len() - 1 implies #[trigger] h[j].dom()
+                            <= h[j + 1].dom() by {
+                            if j == n - 1 {
+                                assert(h[j] == pre.contents());
+                                assert(h[j + 1] == allocated);
+                            } else if j < filled.len() - 1 {
+                                assert(h[j] == filled[j] && h[j + 1] == filled[j + 1]);
+                            } else {
+                                assert(h[j] == filled[j] && h[j + 1] == self.contents());
+                            }
+                        }
+                        proofs::lemma_growing_concat(
+                            pre.history(),
+                            old(self).history().len() - 1,
+                            h,
+                        );
                     }
                 }
                 Ok(())
@@ -1540,6 +1608,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_max_leaf() as nat,
                 old(self).spec_max_phys(),
             ),
+            old(self).synced() ==> spec::growing(
+                final(self).history(),
+                old(self).history().len() - 1,
+            ),
     {
         let ghost s = choose|s: u64| self.slot_at(va, level as nat, s);
         let mut table = self.root;
@@ -1579,6 +1651,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         let page = F::encode(Entry::Page { addr, attrs }, level);
         self.mem.write(table, i, page);
         proof {
+            assert(self.contents().dom() =~= pre.contents().dom());
             pre.lemma_write_leaf(*self, table, i as int, page);
             pre.lemma_write_slots(*self, table, i as int, page);
             assert forall|v: u64, k: nat| #[trigger]
@@ -1708,6 +1781,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 final(self).history(),
                 old(self).history().len() - 1,
             ),
+            old(self).synced() ==> spec::growing(
+                final(self).history(),
+                old(self).history().len() - 1,
+            ),
     {
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -1803,6 +1880,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_max_phys(),
             ),
             old(self).synced() ==> spec::shrinking(
+                final(self).history(),
+                old(self).history().len() - 1,
+            ),
+            old(self).synced() ==> spec::growing(
                 final(self).history(),
                 old(self).history().len() - 1,
             ),
@@ -1916,6 +1997,10 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).spec_levels() as nat,
                 old(self).spec_max_leaf() as nat,
                 old(self).spec_max_phys(),
+            ),
+            old(self).synced() ==> spec::growing(
+                final(self).history(),
+                old(self).history().len() - 1,
             ),
     {
         proof {
@@ -2047,6 +2132,23 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         pre.spec_max_leaf() as nat,
                         pre.spec_max_phys(),
                     );
+                    // Adopting `child` adds it, and filling it and linking it keep the frames.
+                    assert forall|j: int| n - 1 <= j < h.len() - 1 implies #[trigger] h[j].dom()
+                        <= h[j + 1].dom() by {
+                        if j == n - 1 {
+                            assert(h[j] == pre.history()[j]);
+                            assert(h[j + 1] == allocated) by {
+                                assert(filled[j + 1] == adopted[j + 1]);
+                            }
+                        } else if j < filled.len() - 1 {
+                            assert(h[j] == filled[j] && h[j + 1] == filled[j + 1]);
+                            if j == n {
+                                assert(filled[j] == adopted[j]);
+                            }
+                        } else {
+                            assert(h[j] == filled[j] && h[j + 1] == self.contents());
+                        }
+                    }
                 }
             }
         }

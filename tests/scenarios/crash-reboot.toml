@@ -2,13 +2,14 @@
 # Licensed under the MIT License.
 
 # hv's crash diagnostics end to end (docs/architecture/crash-diagnostics.md). On the run's first
-# boot, the persistent log region's boot 0, hv panics on purpose (its test-crash hook): it reports
-# the panic, shows the panic screen for hv.toml's panic_seconds (3), and resets the platform through
-# 0xcf9. QEMU then reboots the machine with its RAM, OVMF and hvloader run again, hvloader claims
-# the same region, and hv logs the previous boot's report back from it, then ends the run through
-# isa-debug-exit.
+# boot, the persistent log region's boot 0, hv panics on purpose (its test-crash hook) once its
+# APs are online: it reports the panic, stops the other CPUs, which then answer no kick, shows the
+# panic screen for hv.toml's panic_seconds (3), and resets the platform through 0xcf9. QEMU then
+# reboots the machine with its RAM, OVMF and hvloader run again, hvloader claims the same region,
+# and hv logs the previous boot's report back from it, then ends the run through isa-debug-exit.
 timeout-secs = 180
 debug-exit = 0x10
+smp = 4
 hv-features = ["test-crash"]
 # xtask passes -no-reboot, which would end QEMU at the reset; this overrides it on purpose, so that
 # the reset reboots the machine instead.
@@ -23,7 +24,10 @@ qemu-args = ["-action", "reboot=reset"]
 com1 = [
     "hvloader: persistent log region at 0x",
     "hv: persistent log: boot 0, with no log from a previous boot",
+    "hv: 4 of 4 CPUs online",
     "hv: error: panic at ",
+    "hv: the other CPUs stopped: 3 of 3",
+    "hv: test-crash: none of the 3 stopped CPUs answers a kick",
     "hv: panic screen shown; the platform resets in 3 seconds",
     "hvloader: persistent log region at 0x",
     "hv: persistent log: boot 1; boot 0 ended with:",

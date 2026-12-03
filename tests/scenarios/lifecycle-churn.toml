@@ -1,0 +1,46 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Child partitions come and go without leaking hv's frames (docs/PLAN.md section 9.4,
+# `child-tests`). hv boots the Azure Linux root, and the root's command line starts
+# lifecycle-churn/driver.sh from hv's ESP once the root has booted. The driver takes a flat test
+# partition, hv-testvmm running child-payload, through 20 create, start, stop, and destroy cycles
+# with hvctl: half of them stop the payload once it ticks, and half let it run to its exit. After
+# each cycle, hv must hold as many children, and as many pool frames that hold metadata, as before
+# the first cycle (`hvctl stats`). The driver ends the run through isa-debug-exit with 0x30, or 0x31
+# after a line that says what failed.
+#
+# This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and hvdrv (`hypercall-core`,
+# `hvdrv-module`), and the root image's hv-tools and hv-tools-tests. Until the root boots, the run
+# ends without the driver's exit value.
+timeout-secs = 900
+debug-exit = 0x30
+vmx = true
+smp = 2
+memory-mib = 2048
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/lifecycle-churn/driver.sh"
+'hv-test/churn.toml' = "tests/scenarios/lifecycle-churn/churn.toml"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# systemd boots to multi-user.target, and its kernel-command-line unit starts the driver as a unit
+# of its own (child-linux.toml). printk.devkmsg=on lets the driver write every line to the kernel
+# log, which /dev/kmsg's rate limit would thin out.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh lifecycle-churn'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: lifecycle-churn: the root booted",
+    "hv-test: lifecycle-churn: /dev/hv is there",
+    "hv-test: lifecycle-churn: before: ",
+    "hv-test: lifecycle-churn: cycle 1 of 20: stopped, then destroyed",
+    "hv-test: lifecycle-churn: cycle 2 of 20: exited, then destroyed",
+    "hv-test: lifecycle-churn: cycle 20 of 20: exited, then destroyed",
+    "hv-test: lifecycle-churn: passed",
+]

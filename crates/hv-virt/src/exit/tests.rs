@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{CrOp, Disposition, Exit, route};
+use super::{CrOp, Disposition, Exit, Linear, route};
 use crate::nested::Rights;
 
 const READ: Rights = Rights {
@@ -21,6 +21,10 @@ const PORT: Exit = Exit::PortIo {
 const MMIO: Exit = Exit::NestedFault {
     gpa: 0xfee0_0000,
     access: READ,
+    linear: Some(Linear {
+        addr: 0xffff_8000_fee0_0000,
+        translated: true,
+    }),
 };
 
 fn child(exit: Exit) -> Disposition {
@@ -70,6 +74,9 @@ fn interrupts_end_a_child_run() {
     assert_eq!(child(Exit::ExternalInterrupt), Disposition::ToRoot);
     assert_eq!(child(Exit::Nmi), Disposition::ToRoot);
     assert_eq!(root(Exit::Nmi), Disposition::Nmi);
+    // An entry that the gate held back is a kick that came before the entry.
+    assert_eq!(child(Exit::Gated), Disposition::ToRoot);
+    assert_eq!(root(Exit::Gated), Disposition::Nmi);
 }
 
 #[test]
@@ -92,6 +99,7 @@ fn hv_handles_the_rest_itself() {
         Exit::Xsetbv,
         cr4,
         Exit::Mwait,
+        Exit::Rdpmc,
         Exit::VirtInstruction,
     ] {
         assert_eq!(child(exit), Disposition::Handle);

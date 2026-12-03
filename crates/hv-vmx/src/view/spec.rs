@@ -3,6 +3,7 @@
 
 //! How VMCS fields encode hv-virt's view of a control block (`hv_virt::guest::spec::Guest`).
 
+use hv_hwspec::vmx::controls::VmcsControls;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
 use hv_virt::guest::Activity;
@@ -82,6 +83,8 @@ pub open spec fn intercepts(pin: u32, proc1: u32, proc2: u32, exceptions: u32) -
         monitor: proc1 & 0x2000_0000 != 0,
         pause: proc1 & 0x4000_0000 != 0,
         wbinvd: proc2 & 0x40 != 0,
+        rdpmc: proc1 & 0x800 != 0,
+        cr8: proc1 & 0x18_0000 == 0x18_0000,
         exceptions,
     }
 }
@@ -123,6 +126,21 @@ pub open spec fn enabled_breakpoints(dr7: u64) -> u64 {
 /// NMI-window exiting (primary bit 22).
 pub open spec fn nmi_window(proc1: u32) -> bool {
     proc1 & 0x40_0000 != 0
+}
+
+/// Controls `c` with the "IA-32e mode guest" VM-entry control (bit 9) as the guest's EFER.LMA
+/// (bit 10 of `efer`) says: VM entry requires the two to agree for a guest that loads IA32_EFER,
+/// as hv's do (§29.3.1.1), and VM exits store LMA into the control (IA32_VMX_MISC[5]). So the
+/// guest's EFER decides the control, whether a setter wrote EFER or the guest changed modes.
+pub open spec fn in_mode(c: VmcsControls, efer: u64) -> VmcsControls {
+    VmcsControls {
+        entry: if efer & 0x400 != 0 {
+            c.entry | 0x200
+        } else {
+            c.entry & !0x200
+        },
+        ..c
+    }
 }
 
 } // verus!

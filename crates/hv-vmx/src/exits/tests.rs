@@ -40,6 +40,7 @@ fn raw(reason: u32, qualification: u64) -> run::Exit {
         idt_vectoring_info: 0,
         idt_vectoring_error_code: 0,
         guest_physical: 0,
+        guest_linear: 0,
     }
 }
 
@@ -61,6 +62,13 @@ fn exits_that_the_controls_dont_enable_are_unsupported() {
     block.vmcs.checked.controls.proc1 &= !0x80;
     let unsupported = Exit::Unsupported { reason: 12 };
     assert_eq!(decode(&raw(12, 0), &block).exit, unsupported);
+    // RDPMC exits only once RDPMC exiting (primary bit 11) is on.
+    assert_eq!(
+        decode(&raw(15, 0), &block).exit,
+        Exit::Unsupported { reason: 15 }
+    );
+    block.vmcs.checked.controls.proc1 |= 0x800;
+    assert_eq!(decode(&raw(15, 0), &block).exit, Exit::Rdpmc);
     // A failed entry is never an exit of the guest's.
     let failed = Exit::Unsupported {
         reason: 0x8000_0021,
@@ -167,6 +175,15 @@ fn cr_accesses_exit_where_hv_owns_bits() {
         op: CrOp::Write { gpr: 1 },
     };
     assert_eq!(decode(&mov, &block).exit, exit);
+    // MOV CR8, RCX exits only while both CR8 exits are on.
+    let mov_cr8 = raw(28, 0x108);
+    assert_eq!(decode(&mov_cr8, &block).exit, unsupported);
+    block.vmcs.checked.controls.proc1 |= 0x18_0000;
+    let exit = Exit::CrAccess {
+        cr: 8,
+        op: CrOp::Write { gpr: 1 },
+    };
+    assert_eq!(decode(&mov_cr8, &block).exit, exit);
 }
 
 #[test]
@@ -184,6 +201,7 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
     let exit = Exit::NestedFault {
         gpa: 0xfee0_0000,
         access,
+        linear: None,
     };
     assert_eq!(info.exit, exit);
     let page_fault = Injection::Exception {
@@ -191,6 +209,51 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
         error_code: Some(3),
     };
     assert_eq!(info.interrupted, Some(page_fault));
+}
+
+#[test]
+fn a_nested_fault_carries_its_linear_address_where_the_qualification_says_so() {
+    // A write to a linear address's translation (bits 1, 7, and 8), a read of a guest
+    // paging-structure entry while translating one (bits 0 and 7), and a read without a valid
+    // linear address (bit 0).
+    let cases = [
+        (0x182, Some((0x7fff_1234, true))),
+        (0x81, Some((0x7fff_1234, false))),
+        (0x1, None),
+    ];
+    for (qualification, linear) in cases {
+        let mut ept_violation = raw(48, qualification);
+        ept_violation.guest_physical = 0x1234_5000;
+        ept_violation.guest_linear = 0x7fff_1234;
+        let linear = linear.map(|(addr, translated)| Linear { addr, translated });
+        let Exit::NestedFault {
+            linear: decoded, ..
+        } = decode(&ept_violation, &block()).exit
+        else {
+            panic!("an EPT violation decodes to a nested fault");
+        };
+        assert_eq!(decoded, linear);
+    }
+}
+
+#[test]
+fn an_instruction_length_beyond_15_bytes_counts_as_none() {
+    // No x86 instruction is longer than 15 bytes, so the decoder doesn't pass on a longer one
+    // (`ExitInfo::wf`).
+    let mut cpuid = raw(10, 0);
+    cpuid.instruction_length = 16;
+    assert_eq!(decode(&cpuid, &block()).insn_len, 0);
+    // An INT3 (a software exception, type 6) whose delivery an EPT violation interrupted.
+    let mut ept_violation = raw(48, 0x2);
+    ept_violation.idt_vectoring_info = 0x8000_0603;
+    ept_violation.instruction_length = 0xffff_ffff;
+    let info = decode(&ept_violation, &block());
+    let int3 = Injection::Software {
+        vector: 3,
+        insn_len: 0,
+        exception: true,
+    };
+    assert_eq!((info.insn_len, info.interrupted), (0, Some(int3)));
 }
 
 #[test]
