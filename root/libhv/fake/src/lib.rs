@@ -111,9 +111,11 @@ impl FakeHv {
         self.state().log.extend_from_slice(text.as_bytes());
     }
 
-    /// Makes hv's ring overwrite the log's oldest `bytes`.
+    /// Makes hv's ring overwrite the log's oldest `bytes`, at most all that the log holds.
     pub fn overwrite_log(&self, bytes: u64) {
-        self.state().log_oldest += bytes;
+        let mut state = self.state();
+        let end = state.log.len() as u64;
+        state.log_oldest = state.log_oldest.saturating_add(bytes).min(end);
     }
 
     /// A register of the VP's, as libhv last set it, or zero.

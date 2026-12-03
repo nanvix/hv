@@ -28,6 +28,10 @@ fn reads_the_log_in_chunks() {
     fake.overwrite_log(100);
     let lost = hv.read_log(40).unwrap();
     assert_eq!((lost.lost, lost.bytes[0]), (60, text.as_bytes()[100]));
+    // The ring overwrites at most what the log holds.
+    fake.overwrite_log(u64::MAX);
+    let gone = hv.read_log(0).unwrap();
+    assert_eq!((gone.lost, gone.bytes.len(), gone.next), (5000, 0, 5000));
 }
 
 #[test]
