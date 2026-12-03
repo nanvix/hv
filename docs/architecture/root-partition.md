@@ -218,8 +218,11 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
-states what T3 needs of them, and hv-partition proves that the root's policies meet it and do what each answer below
-says. The ICR's emulation has a proof of its own in hv-vp: no physical INIT or SIPI, and IPIs only to root vCPUs.
+states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
+policies answer as hv-spec's handlings say. That proof covers the platforms whose only sleep registers are PM1
+control registers in I/O space and whose FADT names no SMI command port; the others wait for the sleep item in
+[open points](#open-points). What T3 needs of the ICR's emulation, no physical INIT or SIPI and IPIs only to root
+vCPUs, is hv-vp's to prove.
 
 | Intercept | Why | Effect |
 |---|---|---|
@@ -276,8 +279,10 @@ says. The ICR's emulation has a proof of its own in hv-vp: no physical INIT or S
 ## Open points
 
 - The `IA32_FEATURE_CONTROL` and TXT cases at boot, such as a CPU whose firmware locked VMX off (`vmx-enable`).
-- Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
-  registers in memory space: hv must police it too, or refuse to start (`root-vmx`).
+- Sleep control outside the PM1 control registers' I/O ports, such as a hardware-reduced FADT's sleep control
+  register, PM1 control registers in memory space, or firmware's S4BIOS request through the SMI command port: hv
+  must police it too, or refuse to start (`root-vmx`). Until it does, T3's intercept proof leaves those platforms
+  out.
 - hv-managed early microcode (not scheduled).
 
 Related: [boot](boot.md), [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md).
