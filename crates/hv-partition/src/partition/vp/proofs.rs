@@ -67,7 +67,8 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
 /// A call that refreshed VP `v` of a child takes effect where the VP ran meanwhile: from the view
 /// `pre`, only the VP's registers, activity, and pending events changed, which other CPUs'
 /// dispatches may do while the call runs on CPU `me`. A VP of a child in setup doesn't run, so
-/// its call doesn't refresh it.
+/// its call doesn't refresh it, and a VP that a triple fault shut down doesn't run either, so its
+/// refresh only adds pending events.
 pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
     requires
         inv(pre),
@@ -76,6 +77,10 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
         v.partition != ROOT,
         pre.vp(v).run is Idle,
         pre.partitions[v.partition].phase is Setup ==> lin.vp(v) == pre.vp(v),
+        pre.vp(v).activity is Shutdown ==> {
+            &&& lin.vp(v) == (Vp { events: lin.vp(v).events, ..pre.vp(v) })
+            &&& pre.vp(v).events.subset_of(lin.vp(v).events)
+        },
     ensures
         runs_settle(pre, lin, me),
 {
@@ -96,6 +101,16 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
         if a.phase is Setup {
             assert(b.vps =~= a.vps);
         }
+        assert forall|i: VpIndex|
+            #![trigger b.vps[i]]
+            b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown implies {
+            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
+            &&& a.vps[i].events.subset_of(b.vps[i].events)
+        } by {
+            if p != v.partition || i != v.index {
+                assert(b.vps[i] == a.vps[i]);
+            }
+        }
     }
     // The VP that `me` runs isn't `v`, which is idle.
     if pre.cpus.contains_key(me) && pre.cpus[me].mode is Child {
@@ -107,7 +122,8 @@ pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
 /// caller's, fails where that CPU's dispatch ran the VP: `pre` with `v` running on `c`. No child
 /// VP runs in the lock holder's view, so `c` is a root CPU there, as a dispatch needs. The lock
 /// holder doesn't see the length of the VMCALL that dispatched `v`, and `hold_failed` doesn't
-/// depend on it, so the state takes 0.
+/// depend on it, so the state takes 0. A VP that a triple fault shut down doesn't run, so `v` isn't
+/// one.
 pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
@@ -123,6 +139,7 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
         s.partitions[v.partition].phase is Finalized,
         c < t.vps.cpus(),
         c != me,
+        !(t.vps.vps(v.partition)[v.index].activity is Shutdown),
     ensures
         hold_failed(s, dispatch(s, c, v, 0), v, me),
 {
@@ -151,6 +168,16 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
             events: b.vps[i].events,
             ..a.vps[i]
         } by {}
+        assert forall|i: VpIndex|
+            #![trigger b.vps[i]]
+            b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown implies {
+            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
+            &&& a.vps[i].events.subset_of(b.vps[i].events)
+        } by {
+            if p != v.partition || i != v.index {
+                assert(b.vps[i] == a.vps[i]);
+            }
+        }
     }
     // The VP that `me` runs isn't `v`, which is idle.
     if s.cpus.contains_key(me) && s.cpus[me].mode is Child {
