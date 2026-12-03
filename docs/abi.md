@@ -223,14 +223,19 @@ interrupt pending for a VP in any state; pending events are a set, and hv inject
 the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
-answers what hv can virtualize for a child, with the supported features set. `SetVpCpuid` merges entries into a VP's
-table, all or none, during setup. An entry has KVM's subleaf-significant flag: without it, the entry answers every
-subleaf of its leaf that has no entry of its own. hv answers a child's CPUID with the subleaf's entry, else the
-leaf's, else zeros, and then sets the bits that follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE
-follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
-(EBX of subleaves 0 and 1) follow XCR0 and IA32_XSS. Outside the hypervisor range, an entry may set only the
-features that `GetSupportedCpuid` reports for the entry's subleaf, or for subleaf 0 if the entry answers every
-subleaf, and otherwise `SetVpCpuid` fails with `CPUID_FEATURE_VALIDATION_ERROR`:
+answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
+(hv-abi's `child_features`) that leaves out what hv doesn't virtualize yet; leaf 0Dh's XSAVE layout for the
+components that a child may enable, with the CPU's largest XSAVE area in subleaf 0's ECX, which covers them; and
+leaf 8000_0008h's address widths. Every other field reads zero, since the VMM sets it: the vendor, the signature, the
+topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, so a VMM builds its tables from
+`GetSupportedCpuid`. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An entry has KVM's
+subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its own. hv
+answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that follow
+the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
+CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features (EBX of subleaves 0 and 1) follow XCR0 and IA32_XSS.
+Outside the hypervisor range, an entry may set only the features that `GetSupportedCpuid` reports for the entry's
+subleaf, or for subleaf 0 if the entry answers every subleaf, and otherwise `SetVpCpuid` fails with
+`CPUID_FEATURE_VALIDATION_ERROR`:
 
 - the feature bits that hv-abi's `feature_bits` names: ECX and EDX of leaves 1 and 8000_0001h (but OSXSAVE, and the
   hypervisor bit, which the VMM sets), EBX, ECX, and EDX of leaf 7's subleaf 0 (but OSPKE), every bit of its other
@@ -244,7 +249,9 @@ Every other bit is the VMM's: the vendor, the signature, the topology and APIC I
 The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
 hv, and forwards the others to the VMM. hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`):
 the SYSENTER MSRs, IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR,
-CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. A new child's policy holds all of them, and
+CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command
+MSR with no state: a child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and
+every read, raise #GP, as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and
 `SetMsrPolicy` replaces it with a subset.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
