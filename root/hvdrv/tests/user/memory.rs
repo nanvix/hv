@@ -46,8 +46,6 @@ const MADV_NOHUGEPAGE: c_int = 15;
 
 const MIB: u64 = 1 << 20;
 const PAGE: u64 = 4096;
-/// hv's `INVALID_PARAMETER` status.
-const INVALID_PARAMETER: u16 = 0x0005;
 /// The pages that hvdrv deposits at a time, the pool frames that a partition's metadata takes in
 /// the fake hv, and those of the table of each 2 MiB guest chunk that holds 4 KiB mappings.
 const DEPOSIT_PAGES: u64 = 64;
@@ -276,6 +274,15 @@ pub(crate) fn unmapping(file: &File) -> Outcome {
         EINVAL,
         "unmapping a large page's end",
     )?;
+    // A range that holds the 4 KiB mapping whole but the large one only in part changes nothing:
+    // the 4 KiB mapping stays, so its guest pages can't map again.
+    fails(
+        unmap(file, id, 0, 6 * MIB).0,
+        EINVAL,
+        "unmapping a mapping and part of another",
+    )?;
+    let (result, _) = map(file, id, PAGE, small.address(), 2 * MIB);
+    fails(result, EEXIST, "4 KiB pages after a refused unmap")?;
     // Both mappings, and the holes around them.
     let (result, _) = unmap(file, id, 0, 16 * MIB);
     result.map_err(|e| format!("UNMAP_GPA: {e}"))?;
@@ -397,7 +404,7 @@ pub(crate) fn arguments(file: &File) -> Outcome {
     // after it mapped the first.
     let (result, status) = map(file, id, 16 * MIB - PAGE, memory.address(), 2 * MIB);
     fails(result, EINVAL, "guest pages that hv refuses")?;
-    if status != INVALID_PARAMETER {
+    if status != Status::INVALID_PARAMETER.0 {
         return Err(format!("guest pages that hv refuses: status {status:#x}"));
     }
     // Nothing of the range stays mapped or pinned, so the same memory maps elsewhere.
