@@ -6,6 +6,7 @@
 extern crate alloc;
 
 mod acpi;
+mod ap;
 mod apic;
 mod entry;
 mod exception;
@@ -20,6 +21,7 @@ mod paging;
 mod percpu;
 mod smp;
 mod stop;
+mod trampoline;
 mod tsc;
 mod validation;
 
@@ -34,6 +36,7 @@ use hv_intrinsics::cr;
 
 use crate::log::{error, info};
 use crate::percpu::Role;
+use crate::trampoline::Trampoline;
 
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
 const CR4_MCE: u64 = 1 << 6;
@@ -41,9 +44,9 @@ const CR4_MCE: u64 = 1 << 6;
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, moves to its own
-/// page tables, logs a summary of the BootInfo, checks that NMI kicks reach the online CPUs, and
-/// then stops.
+/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, starts the other
+/// CPUs, moves to its own page tables, logs a summary of the BootInfo, checks that NMI kicks reach
+/// every CPU, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -55,7 +58,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         idt::build();
         idt::load();
     }
-    // SAFETY: hv's IDT handles #MC.
+    // SAFETY: hv's IDT handles #MC. The APs take this CR4 over.
     unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
@@ -82,6 +85,13 @@ extern "C" fn main(boot_info: u64) -> ! {
         };
         survey(&tables, boot.entry.identity_end);
     }
+    if !apic::enable() {
+        stop::fatal(|| error!("the processor has no x2APIC"));
+    }
+    cpu.online.store(true, Ordering::Release);
+    // The trampoline runs on the entry page tables, which identity-map its page, and the APs stay
+    // on them: hv starts the APs before it moves onto its own page tables.
+    start_aps(&boot);
     paging::enter(paging::build(&boot, &layout, &regions));
     info!("running on hv's page tables");
     summarize(&boot, &layout);
@@ -91,10 +101,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
-    if !apic::enable() {
-        stop::fatal(|| error!("the processor has no x2APIC"));
-    }
-    cpu.online.store(true, Ordering::Release);
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
@@ -156,6 +162,32 @@ fn survey(tables: &acpi::Tables, identity_end: u64) {
         tsc_hz / 1_000_000,
         tsc_hz / 1_000 % 1_000
     );
+}
+
+/// Starts the APs through the trampoline, and logs which ones came online.
+fn start_aps(boot: &BootInfo) {
+    let page = boot.hv.ap_trampoline;
+    // SAFETY: only this code uses the trampoline's page, and the entry page tables stay in place.
+    let trampoline = match unsafe { Trampoline::install(page, boot.entry.identity_end) } {
+        Ok(trampoline) => trampoline,
+        Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
+    };
+    // SAFETY: the CPUs are listed, this processor is set up, and the entry page tables, which the
+    // APs keep, stay in place.
+    unsafe { ap::start(&trampoline) };
+    let cpus = percpu::cpus();
+    let mut online = 0;
+    for cpu in cpus {
+        if cpu.online.load(Ordering::Acquire) {
+            online += 1;
+        } else {
+            error!(
+                "CPU {} (x2APIC ID {}) didn't come online",
+                cpu.index, cpu.apic_id
+            );
+        }
+    }
+    info!("{online} of {} CPUs online", cpus.len());
 }
 
 /// Logs what `boot` describes, with the frames that validation found for its ranges in `layout`.
