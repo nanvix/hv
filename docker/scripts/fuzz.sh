@@ -15,15 +15,16 @@ toolchain=$(pin fuzz nightly)
 cargo_fuzz=$(pin fuzz cargo-fuzz)
 
 # /src is read-only, so the nightly, cargo-fuzz, Cargo's downloads, and the build live in the cache
-# volume. The tools install once for each pair of pins.
+# volume. The tools install when the pinned ones aren't there: cargo-fuzz has one path whatever its
+# version, so the check asks the installed one for its version.
 export RUSTUP_HOME=/cache/fuzz/rustup CARGO_HOME=/cache/fuzz/cargo
 export CARGO_TARGET_DIR=/cache/fuzz/target CARGO_BUILD_JOBS="${HV_JOBS:-8}"
 export PATH="$CARGO_HOME/bin:$PATH"
-installed="/cache/fuzz/installed-$toolchain-cargo-fuzz-$cargo_fuzz"
-if [[ ! -f $installed ]]; then
+if ! rustup run "$toolchain" cargo --version >/dev/null 2>&1; then
     rustup toolchain install "$toolchain" --profile minimal --no-self-update
-    cargo "+$toolchain" install cargo-fuzz --version "$cargo_fuzz" --locked
-    touch "$installed"
+fi
+if ! cargo "+$toolchain" fuzz --version 2>/dev/null | grep -qxF "cargo-fuzz $cargo_fuzz"; then
+    cargo "+$toolchain" install cargo-fuzz --version "$cargo_fuzz" --locked --force
 fi
 
 # Debug assertions, as in hv's dev builds, so that an arithmetic overflow fails too.
