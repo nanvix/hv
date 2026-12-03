@@ -26,10 +26,12 @@ use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Rep, StatsScope, valid};
 #[cfg(verus_only)]
-use hv_spec::invariant::inv;
+use hv_spec::invariant::{inv, inv_tlbs};
 #[cfg(verus_only)]
-use hv_spec::prim::VpRef;
+use hv_spec::prim::{CpuId, VpRef};
 use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::state::TlbEntry;
 
 use crate::page::Page;
 use crate::vmcall::VmcallRegs;
@@ -48,6 +50,23 @@ pub trait Model {
     /// The same while a rep call runs its reps, which may leave work for
     /// [`MemoryCalls::end_reps`], such as one TLB shootdown for every unmap rep.
     spec fn refines_reps(&self, s: State) -> bool;
+
+    /// The CPUs' real caches are `reads` while the components refine `st`: `reads(c)` holds the
+    /// translations that CPU `c` may use. The components define it from what they know of the
+    /// CPUs: hv-partition from their state in hv's shootdown protocol and the hardware's reads.
+    spec fn caches(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) -> bool;
+
+    /// T4 for the CPUs' real caches: while the components refine `st` with caches `reads`, `st`
+    /// keeps hv-spec's TLB invariant, and each CPU's real cache lies within the one that `st` has.
+    proof fn lemma_t4(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>)
+        requires
+            self.refines(st),
+            self.caches(st, reads),
+        ensures
+            inv_tlbs(st),
+            forall|c: CpuId| #[trigger]
+                st.cpus.contains_key(c) ==> reads(c).subset_of(st.cpus[c].tlb),
+    ;
 }
 
 /// The partition calls (class 0). Partitions are named by ID, as hv-abi's `PartitionId`.
