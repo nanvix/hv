@@ -954,9 +954,10 @@ pub trait Shootdown {
     /// table's lock holds: its `ops` field.
     spec fn ops(&self) -> Map<nat, Op>;
 
-    /// The generation of each partition identifier in hv-shootdown's protocol: its `gens` field,
-    /// and `last` is its `last` field. The lock doesn't hold them, since CPUs read the generation
-    /// words without it, but only the partition table's calls change them, under the lock.
+    /// The generation of each partition identifier in hv-shootdown's protocol: its `gens` field.
+    /// The lock doesn't hold it, since CPUs read the generation words without the lock, but only
+    /// the partition table's calls change it, under the lock. `last` is its `last` field, which
+    /// the lock holds.
     spec fn gens(&self) -> Map<nat, nat>;
 
     /// The protocol's fields that the table's calls keep, as the calls above see them: an
