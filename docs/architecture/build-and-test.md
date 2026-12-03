@@ -117,7 +117,7 @@ flowchart LR
     NIGHT["Nightly schedule"]
     subgraph HOSTED["GitHub-hosted Linux runners"]
         subgraph PRW["PR workflow: one cargo xtask command per check"]
-            subgraph CHK["checks: one job, every step runs"]
+            subgraph CHK["checks: one job, whose steps<br/>keep going after a failure"]
                 TR["trust-report"]
                 LINT["lint: rustfmt,<br/>clippy per target, verusfmt"]
                 B["build: hv and hvloader"]
@@ -143,7 +143,8 @@ flowchart LR
   Draft pull requests skip its jobs, and marking one ready for review runs them. It has two jobs: `checks`, whose
   steps are the trust report, lint, the build, the host tests, and `boot-smoke`, and `verify`, which runs Verus.
   Each check runs one `cargo xtask` command, so CI and the development host share their entry points. A step of
-  `checks` runs even after another fails, so every run shows each check's result.
+  `checks` runs even after another fails, so every run shows each check's result. A pull request that changes only
+  documentation skips the work of every check but the trust report, which reads TRUSTED.md.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
 - `main` is protected: it requires resolved review conversations, and both jobs of the PR workflow to pass.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
