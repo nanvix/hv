@@ -488,6 +488,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.root.ept.mtrrs()
     }
 
+    /// The root's identity device domain, which every device uses.
+    pub open(super) spec fn domain(&self) -> I {
+        self.root.iommu
+    }
+
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy. Its VPs
     /// are the VP directory's, as the lock holder sees them.
