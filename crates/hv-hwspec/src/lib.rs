@@ -21,6 +21,7 @@ pub mod ept;
 pub mod fetch;
 pub mod init;
 pub mod iotlb;
+pub mod lapic;
 pub mod linear;
 pub mod memtype;
 pub mod msr;
