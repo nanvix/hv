@@ -133,4 +133,18 @@ pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& g.reg(Reg::IdtrBase) == 0 && g.reg(Reg::IdtrLimit) == 0xffff
 }
 
+impl View for Activity {
+    type V = hv_spec::state::Activity;
+
+    /// hv-spec's activity: a halted VP is active there, since halting is the guest's own
+    /// business until an event wakes it.
+    open spec fn view(&self) -> hv_spec::state::Activity {
+        match self {
+            Activity::Active | Activity::Halted => hv_spec::state::Activity::Active,
+            Activity::WaitForSipi => hv_spec::state::Activity::WaitForSipi,
+            Activity::Shutdown => hv_spec::state::Activity::Shutdown,
+        }
+    }
+}
+
 } // verus!
