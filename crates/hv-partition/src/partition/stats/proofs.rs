@@ -31,6 +31,7 @@ pub(in crate::partition) proof fn lemma_counted<
         after.quarantine == before.quarantine,
         after.history == before.history,
         after.from == before.from,
+        after.root_flushed == before.root_flushed,
         after.children@.len() == before.children@.len(),
         forall|q: int|
             0 <= q < before.children@.len() ==> (#[trigger] after.children@[q] is Some
