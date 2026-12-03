@@ -388,19 +388,21 @@ impl Processor for Cpu {
             };
         }
         block.entered.push(block.activity);
-        let injected = block.injection.take();
-        block.injected.extend(injected);
+        block.injected.extend(block.injection.take());
         block.activity = Activity::Active;
+        let owned = [
+            (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
+            (Reg::Cr4, block.cr4_owned.mask, block.reg(Reg::Cr4)),
+        ];
         for (r, v) in run.writes {
             block.set_reg(r, v);
         }
-        // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
-        // blocking when an exit cut the delivery short.
-        if injected == Some(Injection::Nmi) {
-            block.nmi_blocked = true;
-        }
-        if run.exit.interrupted == Some(Injection::Nmi) {
-            block.nmi_blocked = false;
+        for (r, mask, v) in owned {
+            assert_eq!(
+                block.reg(r) & mask,
+                v & mask,
+                "a run that changes owned bits"
+            );
         }
         assert!(block.valid(), "a run that leaves the block invalid");
         assert!(well_formed(&run.exit), "a malformed exit");
