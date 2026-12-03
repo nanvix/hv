@@ -12,7 +12,7 @@
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, Linear};
 use hv_virt::nested::Rights;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 use vstd::prelude::*;
@@ -131,7 +131,14 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         48 => {
             let q = raw.qualification;
             let access = Rights { read: q & 1 != 0, write: q & 2 != 0, execute: q & 4 != 0 };
-            Exit::NestedFault { gpa: raw.guest_physical, access }
+            // Bit 7: the guest-linear address is valid. Bit 8, defined only with it: the access
+            // was to that address's translation, not to a paging-structure entry (Table 30-7).
+            let linear = if q & 0x80 != 0 {
+                Some(Linear { addr: raw.guest_linear, translated: q & 0x100 != 0 })
+            } else {
+                None
+            };
+            Exit::NestedFault { gpa: raw.guest_physical, access, linear }
         },
         49 => Exit::NestedMisconfig { gpa: raw.guest_physical },
         54 => when(c.proc2 & 0x40 != 0, Exit::Wbinvd, unsupported),
