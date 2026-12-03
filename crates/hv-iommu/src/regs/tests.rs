@@ -24,12 +24,14 @@ fn submits_to_the_invalidation_queue() {
         queue.write(frame, 2 * slot as u64, d.lo);
         queue.write(frame, 2 * slot as u64 + 1, d.hi);
     }
-    // SAFETY: only this unit's waits name the word, and nothing else writes it.
+    // SAFETY: only waits submitted through these registers name the word, and nothing else
+    // writes it.
     assert_eq!(unsafe { regs.wait_status(&status) }, 0);
     // SAFETY: the test turned queued invalidation on with these registers and this queue, the
-    // simulated unit reads the pages themselves, and the test changes no slot.
+    // simulated unit reads the pages themselves, and the test changes no slot. The wait writes
+    // `status`'s word, which `Word` keeps for these registers' waits alone.
     unsafe { regs.submit(&queue, 2) };
-    // SAFETY: as above.
+    // SAFETY: as for the first read.
     assert_eq!(unsafe { regs.wait_status(&status) }, 7);
     assert_eq!(*sim.completed.borrow(), descs);
     assert_eq!((sim.head.get(), sim.tail.get()), (2, 2));
