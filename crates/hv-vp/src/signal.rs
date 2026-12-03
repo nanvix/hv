@@ -4,7 +4,9 @@
 //! INIT and SIPI at the root's vCPUs, which are hv-level signals on every platform. hv's ICR
 //! emulation latches them for the target CPU, and that CPU applies them to its root vCPU's
 //! control block at its next safe point: after an NMI exit, before each entry of the root vCPU,
-//! and while it parks.
+//! and while it parks. `window` proves that the CPU never runs its root vCPU while it holds a
+//! signal whose kick it acked, with a gate that each sender sets and a restartable entry window
+//! that checks it.
 //!
 //! INIT resets an application processor's vCPU to the architectural INIT state, in which it
 //! waits for a SIPI: its CPU parks in hv and never enters it, so hv relies on no wait-for-SIPI
@@ -29,9 +31,15 @@ use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::signal::ApSignal;
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
+#[cfg(verus_keep_ghost)]
+pub mod window;
+
+pub mod latch;
 
 #[cfg(verus_only)]
 use spec::*;
@@ -164,7 +172,8 @@ pub fn apply<B: ControlBlock, L: Local>(
 }
 
 /// Resets the vCPU to the architectural INIT state (SDM Vol. 3A Table 12-1), in which it waits
-/// for a SIPI. INIT also discards an event in delivery and the blocking by STI, MOV SS, and NMI.
+/// for a SIPI. INIT also discards an event in delivery, the pending debug exceptions, and the
+/// blocking by STI, MOV SS, and NMI.
 fn reset<B: ControlBlock>(block: &mut B, signature: u32)
     ensures
         final(block).guest() == after_init(old(block).guest(), signature),
@@ -219,6 +228,7 @@ fn reset_control<B: ControlBlock>(block: &mut B)
     block.set_reg(Reg::Dr(3), 0);
     block.set_reg(Reg::Dr6, 0xffff_0ff0);
     block.set_reg(Reg::Dr7, 0x400);
+    block.set_reg(Reg::PendingDebug, 0);
     block.set_reg(Reg::Efer, 0);
 }
 

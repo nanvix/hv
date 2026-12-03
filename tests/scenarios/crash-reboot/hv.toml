@@ -1,0 +1,13 @@
+# hvloader's configuration for crash-reboot: boot-smoke's, with a short panic delay, which gives the
+# screen check a window before the reset; the format is documented in hvloader_core::config.
+[hv]
+image = '\EFI\hv\hv.elf'
+log = "info"
+serial = "com1"
+reserve_mib = 64
+panic_seconds = 3
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+initrd = '\EFI\hv\initramfs.img'
+cmdline = "console=ttyS1,115200 crash-reboot"
