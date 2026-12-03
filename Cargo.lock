@@ -219,6 +219,8 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-ept",
+ "hv-hwspec",
+ "hv-hypercall",
  "hv-intrinsics",
  "hv-iommu",
  "hv-mm",
