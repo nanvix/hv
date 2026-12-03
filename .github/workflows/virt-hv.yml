@@ -1,0 +1,99 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# On demand: checks OpenVMM's virt_hv backend at a nanvix/openvmm commit, for virt_hv's pull requests
+# to the fork's hv/main, on which GitHub doesn't run the fork's own workflows (docs/ci.md). One Linux
+# job runs OpenVMM's rustfmt and house rules, then clippy, rustdoc, and the tests of virt_hv alone:
+#   gh workflow run virt-hv.yml -R nanvix/hv -f ref=<nanvix/openvmm commit>
+name: virt_hv
+run-name: virt_hv at nanvix/openvmm@${{ inputs.ref }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The nanvix/openvmm commit to check, or a branch of the fork
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref }}
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  # The distribution's protoc, as OpenVMM's distribution build uses it, in place of the one that
+  # `cargo xflowey restore-packages` downloads: virt_hv's `virt` dependencies compile protobuf files.
+  PROTOC: /usr/bin/protoc
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  virt_hv:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: nanvix/openvmm
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # OpenVMM pins its toolchain in flowey rather than in a rust-toolchain.toml.
+      - name: Install OpenVMM's toolchain and protoc
+        run: |
+          git log -1 --format='Checking nanvix/openvmm at %H: %s'
+          toolchain=$(sed -n 's/^pub const RUSTUP_TOOLCHAIN: &str = "\(.*\)";$/\1/p' \
+            flowey/flowey_lib_hvlite/src/cfg_rustup_version.rs)
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal --component clippy,rustfmt \
+            --no-self-update
+          rustup default "$toolchain"
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends protobuf-compiler libprotobuf-dev
+          rustc --version
+          protoc --version
+
+      # Downloads only: OpenVMM's build directory would crowd out the repository's other caches.
+      - name: Restore and save the cargo downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: virt-hv-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: virt-hv-${{ runner.os }}-
+
+      # OpenVMM's house rules (rustfmt, and its lints: copyright headers, workspaced and unused
+      # dependencies, and more) on what the commit changes from the fork's hv/main. xtask's
+      # --only-diffed checks the files that git reports as staged, so the index keeps the commit's
+      # tree while HEAD moves to hv/main. xtask builds --locked, so a stale Cargo.lock fails here
+      # rather than being repaired before the locked steps.
+      - name: Format and house rules
+        run: |
+          head=$(git rev-parse HEAD)
+          git fetch --no-tags --depth=1 origin hv/main
+          git reset --soft FETCH_HEAD
+          git diff --cached --name-only
+          status=0
+          cargo run --locked -p xtask --profile light -- fmt --only-diffed --pass rustfmt \
+            --pass lints || status=$?
+          git reset --soft "$head"
+          exit "$status"
+
+      - name: Clippy
+        run: cargo clippy --locked -p virt_hv --all-targets -- -D warnings
+
+      - name: Docs
+        run: cargo doc --locked --no-deps -p virt_hv
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Test
+        run: cargo test --locked -p virt_hv
