@@ -107,6 +107,9 @@ flowchart LR
 | A child crashes or stalls hv | Panic freedom; a child's dispatch ends at any physical interrupt, and after 64 exits in a row that hv handled itself | T9; `child-tests` |
 | A child hangs a CPU in an exception loop, a delivery of #AC or #DB that raises the same exception again (CVE-2015-5307, CVE-2015-8104) | hv always intercepts #AC and #DB in children and reflects them, so every delivery exits to hv. After reflecting an exception whose exit interrupted another event's delivery, hv returns the CPU to the root instead of re-entering the child, so the loop can't keep the CPU in hv either | Verified exit handlers |
 | A child triple-faults | Reported to its VMM; only that child stops | `child-tests` |
+| hv's metadata outlives its use, such as a child's VP state or EPT tables in a page that hv reuses or the root withdraws | Every frame that returns to hv's pool is zeroed then, a withdrawal zeroes each page before the root gets it, deposited pages that hv never used included, and whatever takes a pool page initializes it (owner decision) | Tested: withdrawn pages read back as zero. The model leaves memory contents out |
+| A machine check hits a child, or a CPU while it runs hv | hv logs the machine-check registers and stops through its fatal path: the persistent log, the panic screen, and a reset. The root keeps handling its own machine checks, as on bare metal (option A, provisional) | Reviewed; scenario for the report. The child's and the root entry's paths are in review |
+| A CPU hangs inside hv | A software watchdog: another CPU in hv sees how long the hung one has been in hv, and an NMI makes it report where it is before hv stops through its fatal path | `watchdog-hang` scenario |
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions, such as branch target injection (Spectre v2) | IBPB in both directions of every dispatch, root to child and child to root, since enhanced IBRS doesn't separate guests and the root is a guest of hv too; VERW where needed, an RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
 | A child locks up a CPU with a machine check, by changing a code page's size so that an instruction fetch hits two instruction-TLB entries (iTLB multihit, CVE-2018-12207) | On CPUs that don't enumerate PSCHANGE_MC_NO (`IA32_ARCH_CAPABILITIES` bit 6, or no such MSR), hv backs each large mapping of a child with 512 4 KiB EPT entries, each with the mapping's rights, so no child translation is larger than 4 KiB | Not proven: the models don't cover the erratum |
@@ -133,3 +136,9 @@ flowchart LR
   documented dev-only override of the lock-bit check, if QEMU's q35 machine needs one, or with the dev-only override
   that lets hv start without a catch-all VT-d unit, which QEMU's DMAR lacks.
 - **Boot authenticity:** whoever controls the boot medium controls hv.
+- **Machine checks stop the machine:** under option A, a recoverable machine check that hits a child, or a CPU while
+  it runs hv, still takes the whole machine down. Forwarding recoverable errors to the root is to be revisited on
+  the bare-metal test machine.
+- **The watchdog's reach:** it needs another CPU that enters hv while the hang lasts, so a machine whose CPUs are
+  all stuck in hv, or that has one CPU, isn't covered. On bare metal, where the root's CPUs enter hv only for the
+  operations that hv intercepts, a hang may be caught late.
