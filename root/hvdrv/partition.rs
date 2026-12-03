@@ -18,7 +18,7 @@ use crate::{
         partition::PartitionId,
     },
     hypercall,
-    memory::Region,
+    memory::GuestMemory,
 };
 
 /// A child partition that an open file created. Dropping the last reference tears it down: a
@@ -28,8 +28,8 @@ pub(crate) struct Partition {
     /// The pages deposited for the partition's metadata, which its teardown withdraws.
     pub(crate) deposited: AtomicUsize,
     pub(crate) deposits: Arc<Deposits>,
-    /// The guest memory that `MAP_GPA` mapped, in no order.
-    pub(crate) regions: Pin<KBox<Mutex<KVec<Region>>>>,
+    /// The guest memory that `MAP_GPA` mapped.
+    pub(crate) memory: Pin<KBox<Mutex<GuestMemory>>>,
 }
 
 impl Drop for Partition {
