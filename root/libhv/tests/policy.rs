@@ -8,32 +8,79 @@ use std::sync::Arc;
 
 use libhv::hv_abi::event::{InterruptType, TranslateFlags, TranslateResult};
 use libhv::hv_abi::hypercall::Status;
-use libhv::hv_abi::policy::{CpuidEntry, CpuidQuery, CpuidResult, HANDLEABLE_MSRS, MsrRange};
+use libhv::hv_abi::policy::{
+    CpuidEntry, CpuidQuery, CpuidResult, HANDLEABLE_MSRS, MsrRange, child_features,
+};
 use libhv::{Hv, Interrupt, Translation};
 use libhv_fake::FakeHv;
 
 #[test]
 fn queries_the_supported_cpuid_in_pages() {
     let fake = FakeHv::new();
-    fake.set_supported_cpuid(7, 0, [1, 2, 3, 4]);
+    fake.set_supported_cpuid(1, 0, [u32::MAX; 4]);
     let queries: Vec<_> = (0..300)
         .map(|leaf| CpuidQuery { leaf, subleaf: 0 })
         .collect();
     let results = Hv::with_device(fake).supported_cpuid(&queries).unwrap();
     assert_eq!(results.len(), 300);
+    let [_, _, ecx, edx] = child_features(1, 0);
     let expected = CpuidResult {
-        eax: 1,
-        ebx: 2,
-        ecx: 3,
-        edx: 4,
+        ecx,
+        edx,
+        ..Default::default()
     };
-    assert_eq!(results[7], expected);
+    assert_eq!(results[1], expected);
     assert!(
         results
             .iter()
             .enumerate()
-            .all(|(i, r)| i == 7 || *r == CpuidResult::default())
+            .all(|(i, r)| i == 1 || *r == CpuidResult::default())
     );
+}
+
+#[test]
+fn answers_the_supported_cpuid_as_hv_does() {
+    let fake = FakeHv::new();
+    let ones = [u32::MAX; 4];
+    let offered = |leaf| child_features(leaf, 0);
+    // The leaf and subleaf, what the CPU reports there, and what hv answers.
+    let cases = [
+        // The vendor and the highest basic leaf.
+        (0, 0, [0xd, 0x756e_6547, 0x6c65_746e, 0x4965_6e69], [0; 4]),
+        // The offered features, without the signature and the topology.
+        (1, 0, ones, [0, 0, offered(1)[2], offered(1)[3]]),
+        // Without the highest subleaf.
+        (7, 0, ones, child_features(7, 0)),
+        // The components that a child may enable, and the CPU's largest XSAVE area.
+        (0xd, 0, [0x2ff, 0x340, 0x2988, 1], [0x2e7, 0, 0x2988, 0]),
+        // The XSAVE instructions, without XFD and the supervisor components.
+        (0xd, 1, [0x1f, 0x100, 0x1900, 0], [0xf, 0, 0, 0]),
+        // AVX's layout, and none for MPX, which a child can't enable.
+        (0xd, 2, [256, 576, 0, 0], [256, 576, 0, 0]),
+        (0xd, 3, [64, 960, 0, 0], [0; 4]),
+        // The highest extended leaf.
+        (0x8000_0000, 0, [0x8000_0008, 0, 0, 0], [0; 4]),
+        // The address widths and the offered features, without the topology.
+        (
+            0x8000_0008,
+            0,
+            [0x3027, u32::MAX, 0x1007, 0],
+            [0x3027, offered(0x8000_0008)[1], 0, 0],
+        ),
+        // The hypervisor range.
+        (0x4000_0000, 0, ones, [0; 4]),
+    ];
+    for &(leaf, subleaf, cpu, _) in &cases {
+        fake.set_supported_cpuid(leaf, subleaf, cpu);
+    }
+    let queries: Vec<_> = (cases.iter())
+        .map(|&(leaf, subleaf, ..)| CpuidQuery { leaf, subleaf })
+        .collect();
+    let results = Hv::with_device(fake).supported_cpuid(&queries).unwrap();
+    for (result, (leaf, subleaf, _, [eax, ebx, ecx, edx])) in results.into_iter().zip(cases) {
+        let expected = CpuidResult { eax, ebx, ecx, edx };
+        assert_eq!(result, expected, "leaf {leaf:#x}, subleaf {subleaf}");
+    }
 }
 
 #[test]
