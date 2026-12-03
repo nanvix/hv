@@ -31,9 +31,8 @@ pub struct Counts {
 }
 
 /// What GetStats reports of a child: its VPs, the guest pages that its memory maps (a large
-/// mapping maps 512), and the pool frames that hold its address space's tables. Its VPs' records
-/// are pool frames that hold its metadata too; they join `pool_frames` once the VP port counts
-/// them.
+/// mapping maps 512), and the pool frames that hold its metadata, its address space's tables and
+/// its VPs' records (hv-abi's `PartitionStats`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionCounts {
     pub vps: u32,
@@ -94,7 +93,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// Child `p`'s counts, or `None` if `p` isn't a child: its VPs, the guest frames that its
-    /// address space maps, which `p`'s view holds, and the pool frames that hold its tables.
+    /// address space maps, which `p`'s view holds, and the pool frames that hold its metadata: its
+    /// tables and its VPs' records, which the table keeps disjoint.
     pub fn partition_counts(&self, p: u64) -> (counts: Option<PartitionCounts>)
         requires
             self.wf(),
@@ -105,7 +105,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& counts is Some <==> s.is_child(p as nat)
                     &&& counts matches Some(c) ==> c.mapped_pages == s.aspace(p as nat).len()
                 },
-            counts matches Some(c) ==> c.pool_frames == self.table_frames(p as nat).len(),
+            counts matches Some(c) && self.table_frames(p as nat).len() + self.vps.metadata(
+                p as nat,
+            ).len() <= u64::MAX ==> c.pool_frames == self.table_frames(p as nat).len()
+                + self.vps.metadata(p as nat).len(),
     {
         let i = self.slot(p)?;
         let child = self.child_at(i);
@@ -113,8 +116,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_counted_slot(*self, p as nat);
             proofs::lemma_counts(self.child(p as nat));
         }
-        let vps = self.vps.vp_count(i as u16);
-        Some(PartitionCounts { vps, mapped_pages: child.mapped, pool_frames: child.tables })
+        let (vps, frames) = (self.vps.vp_count(i as u16), self.vps.vp_frames(i as u16));
+        let pool_frames = adjust(child.tables, frames, 0);
+        Some(PartitionCounts { vps, mapped_pages: child.mapped, pool_frames })
     }
 
     /// The counters of VP `vp` of child `p`, or why there are none: `p` isn't a child, or has no

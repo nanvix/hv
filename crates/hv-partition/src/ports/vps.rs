@@ -198,11 +198,13 @@ pub trait Vps: Sized {
             self.wf(),
     ;
 
-    /// The number of pool frames that child `p`'s VPs' records hold, for GetStats, which doesn't
-    /// specify it.
-    fn vp_frames(&self, p: u16) -> u64
+    /// The number of pool frames that child `p`'s VPs' records hold, its metadata in the VP
+    /// directory, which GetStats counts among the child's (hv-abi's `PartitionStats`).
+    fn vp_frames(&self, p: u16) -> (n: u64)
         requires
             self.wf(),
+        ensures
+            n as nat == self.metadata(p as nat).len(),
     ;
 
     /// VP `i` of child `p`'s counters, for GetStats, which doesn't specify them. A dispatch may
