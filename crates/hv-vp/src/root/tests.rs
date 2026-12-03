@@ -220,6 +220,7 @@ fn run(block: &mut Block, exit: Exit, len: u8, cpu: &mut Cpu) -> Next {
         exit,
         insn_len: len,
         interrupted: None,
+        reason: 0,
     };
     handle(block, info, &policy(), cpu).0
 }
@@ -407,6 +408,19 @@ fn gp_in_real_mode_has_no_error_code() {
     block.set_reg(Reg::Gpr(0), 0x1f);
     assert_eq!(run(&mut block, Exit::Xsetbv, 3, &mut cpu), gp);
     assert_eq!(block.reg(Reg::Rip), RIP);
+}
+
+#[test]
+fn faults_push_rf() {
+    let mut cpu = Cpu::default();
+    // #GP for an unlisted MSR, and #UD for a VMX instruction: RIP stays at the instruction, and
+    // RFLAGS.RF goes into the image that the fault pushes.
+    for (exit, fault) in [(msr_exit(0x480, false), GP), (Exit::VirtInstruction, UD)] {
+        let mut block = root();
+        assert_eq!(run(&mut block, exit, 3, &mut cpu), fault, "{exit:?}");
+        assert_eq!(block.reg(Reg::Rip), RIP);
+        assert_eq!(block.reg(Reg::Rflags), 0x1_0246);
+    }
 }
 
 #[test]

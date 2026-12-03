@@ -12,8 +12,10 @@
 //! its operands are sound never returns: the processor stops there. An entry that the
 //! processor's gate holds back (`Cpu::set_gate`) runs nothing and reports `Exit::Gated`: the block
 //! keeps its launch state, and the injection that the entry planned comes back as the interrupted
-//! event, which hv redelivers. Every other entry that doesn't run the guest reports an unsupported
-//! exit with reason `u32::MAX`.
+//! event, which hv redelivers. A machine check that fails the entry (basic reason 41, §29.9) runs
+//! nothing either: the block keeps the state it entered with, and `enter` reports
+//! `Exit::MachineCheck` with the planned injection as the interrupted event too. Every other entry
+//! that doesn't run the guest reports an unsupported exit with reason `u32::MAX`.
 //!
 //! `cached` is ghost state that tracks the EPT roots under which the processor may cache
 //! translations, exactly as hv-virt says: each entry adds the block's root, and each flush removes
@@ -25,6 +27,7 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps as Shared;
+use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
@@ -252,13 +255,22 @@ impl Processor for Cpu {
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
         }
+        // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
+        let mut reason: u32 = 0;
         let decoded = match ran {
             Ok(exit) => {
-                let info = exits::decode(&exit, block);
-                if self.passes(block) {
-                    Some(info)
-                } else {
+                reason = exit.reason;
+                // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't
+                // run, and what the exit saved is stale but for the exit reason (§29.8).
+                if exit.reason == 0x8000_0029 {
                     None
+                } else {
+                    let info = exits::decode(&exit, block);
+                    if self.passes(block) {
+                        Some(info)
+                    } else {
+                        None
+                    }
                 }
             },
             Err(_) => None,
@@ -282,12 +294,22 @@ impl Processor for Cpu {
             proof {
                 assert(block.guest().regs =~= old(block).guest().regs);
             }
-            ExitInfo { exit: Exit::Gated, insn_len: 0, interrupted: planned }
+            ExitInfo { exit: Exit::Gated, insn_len: 0, interrupted: planned, reason }
+        } else if reason == 0x8000_0029 {
+            // Nor did an entry that a machine check failed. The entry checked that an NMI that it
+            // injects finds no blocking by NMI (§29.3.1.5), and the state is the one that it
+            // checked.
+            if matches!(planned, Some(Injection::Nmi)) && block.vmcs.checked.guest.interruptibility
+                & 8 != 0 {
+                stall();
+            }
+            ExitInfo { exit: Exit::MachineCheck, insn_len: 0, interrupted: planned, reason }
         } else {
             ExitInfo {
                 exit: Exit::Unsupported { reason: u32::MAX },
                 insn_len: 0,
                 interrupted: None,
+                reason,
             }
         }
     }

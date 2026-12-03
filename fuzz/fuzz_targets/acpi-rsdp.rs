@@ -3,11 +3,11 @@
 
 #![no_main]
 
-use hv_acpi::hpet::Hpet;
+use hv_acpi::rsdp::Rsdp;
 use libfuzzer_sys::fuzz_target;
 use std::hint::black_box;
 
 fuzz_target!(|data: &[u8]| {
-    black_box(Hpet::parse(data)).ok();
-    black_box(Hpet::parse(&hv_acpi_fuzz::table(b"HPET", data))).ok();
+    black_box(Rsdp::parse(data)).ok();
+    black_box(Rsdp::parse(&hv_fuzz::acpi::rsdp(data))).ok();
 });
