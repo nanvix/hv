@@ -10,10 +10,13 @@
 
 use vstd::prelude::*;
 
+mod sealed;
 #[cfg(test)]
 pub mod sim;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -30,6 +33,10 @@ pub const GSTS: usize = 0x1c;
 
 pub const RTADDR: usize = 0x20;
 
+/// The bytes of a unit's register set that hv maps: its first 4-KByte page, which every unit has
+/// (§8.3).
+pub const WINDOW: u64 = 0x1000;
+
 /// GCMD_REG.TE and GSTS_REG.TES: translation enable.
 pub const TE: u32 = 1 << 31;
 
@@ -41,7 +48,10 @@ pub const SRTP: u32 = 1 << 30;
 pub const ENABLES: u32 = 0x96ff_ffff;
 
 /// Access to the 32- and 64-bit registers of a remapping unit, by byte offset.
-pub trait Bus {
+///
+/// The trait is sealed: only [`Mmio`] and the simulated unit of host tests implement it, since
+/// the trusted wrappers of [`Regs`] assume that a bus reaches a unit's registers.
+pub trait Bus: sealed::Sealed {
     fn read32(&self, offset: usize) -> u32;
 
     fn read64(&self, offset: usize) -> u64;
@@ -179,32 +189,48 @@ pub struct Mmio {
 impl Mmio {
     /// # Safety
     ///
-    /// `base` is the virtual address of a unit's register set, mapped uncached, and nothing else
-    /// accesses the unit's registers.
+    /// `base` is the virtual address of a unit's register set, mapped uncached at least for its
+    /// first [`WINDOW`] bytes, and nothing else accesses the unit's registers.
     pub const unsafe fn new(base: usize) -> Self {
         Mmio { base }
     }
+
+    /// The address of the register of `size` bytes at `offset`.
+    ///
+    /// # Panics
+    ///
+    /// Unless the register is aligned to its size and lies in the first [`WINDOW`] bytes, the
+    /// ones that `new`'s caller mapped.
+    fn register(&self, offset: usize, size: usize) -> usize {
+        assert!(
+            offset.is_multiple_of(size) && offset <= WINDOW as usize - size,
+            "no {size}-byte VT-d register at {offset:#x}"
+        );
+        self.base + offset
+    }
 }
+
+impl sealed::Sealed for Mmio {}
 
 impl Bus for Mmio {
     fn read32(&self, offset: usize) -> u32 {
-        // SAFETY: the unit's registers are mapped at `base` (see `new`), and hv's offsets name
-        // registers of that size.
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u32) }
+        // SAFETY: `register` checked that the register is aligned and lies in the bytes that
+        // `new`'s caller mapped uncached for the unit.
+        unsafe { core::ptr::read_volatile(self.register(offset, 4) as *const u32) }
     }
 
     fn read64(&self, offset: usize) -> u64 {
         // SAFETY: as for `read32`.
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u64) }
+        unsafe { core::ptr::read_volatile(self.register(offset, 8) as *const u64) }
     }
 
     fn write32(&self, offset: usize, value: u32) {
         // SAFETY: as for `read32`; register writes change only the unit's state.
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u32, value) }
+        unsafe { core::ptr::write_volatile(self.register(offset, 4) as *mut u32, value) }
     }
 
     fn write64(&self, offset: usize, value: u64) {
         // SAFETY: as for `write32`.
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u64, value) }
+        unsafe { core::ptr::write_volatile(self.register(offset, 8) as *mut u64, value) }
     }
 }
