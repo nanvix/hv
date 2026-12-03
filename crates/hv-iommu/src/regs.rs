@@ -290,6 +290,8 @@ impl<B: Bus> Regs<B> {
     /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows.
     #[verifier::external_body]
     pub fn disable_pmr(&mut self)
+        requires
+            old(self).hw().tes,
         ensures
             final(self).hw() == old(self).hw(),
     {
