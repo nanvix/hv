@@ -1929,6 +1929,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ) == old(self)@(v),
+            old(self).synced() ==> final(self).synced(),
     {
         loop
             invariant
@@ -1955,6 +1956,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         self.levels as nat,
                         v,
                     ) == old(self)@(v),
+                old(self).synced() ==> self.synced(),
             decreases self.nodes@.len(),
         {
             let (t, level, parent, at) = self.last(va);
