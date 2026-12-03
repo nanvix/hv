@@ -69,6 +69,7 @@ impl Memo {
     pub fn new() -> (m: Self)
         ensures
             m.wf(),
+            m.spec_len() == 0,
             forall|gpa: u64| #[trigger] m.entry(gpa) is None,
     {
         let m = Memo {
