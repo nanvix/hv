@@ -1,0 +1,26 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Its own workspace: the probe builds only for x86_64-unknown-none, so it stays out of the hv
+# workspace's host builds and checks.
+[workspace]
+
+[package]
+name = "svm-probe"
+description = "Nested SVM probe under QEMU TCG (throwaway; docs/nested-probe.md)"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "svm-probe"
+test = false
+bench = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
