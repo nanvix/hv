@@ -114,6 +114,11 @@ impl Bus for &Sim {
             FECTL => self.fectl.set(value & IM | self.fectl.get() & IP),
             PMEN => {
                 assert_eq!(value & !EPM, 0, "PMEN {value:#x}");
+                // hv turns the regions off only once translation is on (GSTS_REG.TES).
+                assert!(
+                    value & EPM != 0 || self.gsts.get() & TE != 0,
+                    "PMEN cleared before translation is on"
+                );
                 // PRS follows EPM, unless the unit is stuck.
                 if !self.stuck.get() {
                     self.pmen.set(value | (value >> 31));
