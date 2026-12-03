@@ -107,6 +107,7 @@ impl<M: TableMem> Tables<M> {
         let root = match take(&mut mem, alloc, limit) {
             Some(f) => f,
             None => {
+                mem.forget(context);
                 alloc.release(context);
                 proof {
                     assert(alloc.used() =~= old(alloc).used());
@@ -253,11 +254,21 @@ fn fill<M: TableMem>(mem: &mut M, frame: u64, e: Entry128)
         decreases 256 - i,
     {
         let ghost prev = mem.contents()[frame];
+        proof {
+            assert forall|j: int| 0 <= j < i implies #[trigger] prev[2 * j] == e.lo && prev[2 * j
+                + 1] == e.hi by {
+                assert(mem.contents()[frame][2 * j] == e.lo);
+            }
+        }
         mem.write(frame, 2 * i, e.lo);
+        let ghost mid = mem.contents()[frame];
+        proof {
+            assert(mid == prev.update(2 * i as int, e.lo));
+        }
         mem.write(frame, 2 * i + 1, e.hi);
         proof {
             let now = mem.contents()[frame];
-            assert(now == prev.update(2 * i as int, e.lo).update(2 * i as int + 1, e.hi));
+            assert(now == mid.update(2 * i as int + 1, e.hi));
             assert forall|j: int| 0 <= j < i + 1 implies #[trigger] now[2 * j] == e.lo && now[2 * j
                 + 1] == e.hi by {
                 if j < i {
