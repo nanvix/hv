@@ -65,7 +65,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step | AssertInterrupt; vLAPIC | Child-loop premises; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | The model; a child's view | T6 over the child's view; hv-vp's register split and its refinement to the model; hv's choices | Handled exits; rep stops |
 | [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher's core; the first VP calls | VMCALL handler, VP calls, hookup; DispatchVp's inputs | DispatchVp's run and exit |
-| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states | Backend; root and child VMCSs; reset states; DispatchVp's acceptance; completion's single-step trap | Review facts |
+| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states; only that path names the entry instructions | Backend; root and child VMCSs; reset states; DispatchVp's acceptance; completion's single-step trap | Field encodings by review |
 | [T9](#t9-panic-and-ub-freedom) | Verus on every verified crate; trust report | — | Trusted code by review only |
 
 ## T1 and T10: children and their memory
@@ -300,7 +300,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   state that they leave it in, and a CPU parked while its root vCPU waits for a SIPI (#293, #304, #310, #328, #951),
   root-vmx. hv-spec's platform holds the VP states that its CPUs can enter, which DispatchVp's validity reads
   (#973), and the ABI names the pending debug exceptions as a register, and refuses 32-bit PAE paging mode at
-  DispatchVp in v0 (#963).
+  DispatchVp in v0 (#963). The trust report checks that only hv-intrinsics' VMX wrappers and hv-vmx's `run` name
+  VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline, as identifiers or in assembly: TRUSTED.md's restricted
+  names (#NNNN).
 - **In review.**
   - hv-vmx's backend for hv-virt, in the stack from #342 to #816 (#802 and #816 at its top), with the per-CPU line
     (#508, #565, and root-vmx's #572 and #665), vmx-enable. The root's VMCSs and run loop, which checks every entry
@@ -320,8 +322,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The single-step trap after an instruction that hv completes: since no setter sets it (#969, #998), hv-vp's
     completion sets it when TF is set and BTF is clear, for the root and children alike (#1008, world-switch).
 - **Open.**
-  - Review facts that connect the proofs to the hardware: only the checked path executes VMWRITE, VMLAUNCH, and
-    VMRESUME, and the field encodings match the SDM's (vmx-enable).
+  - Review facts that connect the proofs to the hardware: the field encodings match the SDM's (vmx-enable), as a
+    cross-check against Linux's `enum vmcs_field` confirmed on 2026-12-03; and no raw instruction bytes encode
+    VMWRITE, VMLAUNCH, or VMRESUME outside the listed files, where the trust report can't see them.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions

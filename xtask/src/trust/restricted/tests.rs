@@ -1,0 +1,107 @@
+use super::{assembly, references, string};
+
+/// The uses that [`references`] finds in `source`: line, name, and whether it's assembly's.
+fn uses(source: &str) -> Vec<(usize, &'static str, bool)> {
+    let found = references(source).expect("the source tokenizes");
+    (found.into_iter())
+        .map(|reference| (reference.line, reference.name, reference.assembly))
+        .collect()
+}
+
+#[test]
+fn identifiers_and_the_words_of_assembly_are_uses() {
+    let source = r#"
+use hv_intrinsics::vmx::{vmlaunch, r#vmwrite};
+fn enter(gprs: &mut Gprs) {
+    unsafe { hv_intrinsics::vmx::vmresume(gprs) };
+}
+naked_asm!("push rbp", "VMLAUNCH");
+core::arch::asm!("nop\nvmresume", options(nostack));
+global_asm!(r"call vm_enter");
+"#;
+    assert_eq!(
+        uses(source),
+        [
+            (2, "vmlaunch", false),
+            (2, "vmwrite", false),
+            (4, "vmresume", false),
+            (6, "vmlaunch", true),
+            (7, "vmresume", true),
+            (8, "vm_enter", true),
+        ]
+    );
+}
+
+#[test]
+fn comments_other_literals_and_other_names_are_not_uses() {
+    let source = r#"
+//! hv enters guests with VMLAUNCH and VMRESUME.
+/// Writes the VMCS with `vmwrite`.
+fn log() {
+    // vmlaunch
+    /* vmresume */
+    println!("vmlaunch failed");
+    let names = ["VMWRITE", "vm_enter"];
+    let instruction = Instruction::Vmlaunch;
+    let vmwrite_count = 0;
+}
+"#;
+    assert_eq!(uses(source), []);
+}
+
+#[test]
+fn tests_are_not_uses() {
+    let source = r#"
+#[cfg(test)]
+mod tests {
+    fn enter() { vmlaunch(); }
+}
+#[cfg(test)]
+pub(crate) unsafe fn helper() { vmresume(); }
+#[cfg(test)]
+use hv_intrinsics::vmx::vmwrite;
+mod inline {
+    #![cfg(test)]
+    fn enter() { vm_enter(); }
+}
+fn production() { vmwrite(); }
+"#;
+    assert_eq!(uses(source), [(14, "vmwrite", false)]);
+    assert_eq!(uses("#![cfg(test)]\nfn enter() { vmlaunch(); }\n"), []);
+}
+
+#[test]
+fn a_test_only_statement_is_code() {
+    // Where a statement ends is harder to tell than where an item does, so it counts.
+    let source = "fn enter() {\n    #[cfg(test)]\n    vmlaunch();\n}\n";
+    assert_eq!(uses(source), [(3, "vmlaunch", false)]);
+}
+
+#[test]
+fn every_word_of_an_assembly_file_is_a_use() {
+    let source =
+        "entry:\n    VMLAUNCH\n    # vmresume, then vm_enter\n    .byte 0x0f, 0x01, 0xc2\n";
+    let found: Vec<_> = (assembly(source).into_iter())
+        .map(|reference| (reference.line, reference.name))
+        .collect();
+    assert_eq!(found, [(2, "vmlaunch"), (3, "vmresume"), (3, "vm_enter")]);
+}
+
+#[test]
+fn string_literals_resolve_their_escapes() {
+    assert_eq!(
+        string(r#""vmresume\nvmlaunch""#).as_deref(),
+        Some("vmresume\nvmlaunch")
+    );
+    assert_eq!(
+        string(r#""\x76mwrite \u{76}mlaunch""#).as_deref(),
+        Some("vmwrite vmlaunch")
+    );
+    assert_eq!(string("\"vm\\\n    write\"").as_deref(), Some("vmwrite"));
+    assert_eq!(
+        string(r###"br#"vmwrite "x""#"###).as_deref(),
+        Some(r#"vmwrite "x""#)
+    );
+    assert_eq!(string("'v'"), None);
+    assert_eq!(string("0x0f"), None);
+}

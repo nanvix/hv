@@ -56,6 +56,19 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   entry here, when an entry for a Rust item no longer matches the code, when an entry appears twice, or when two
   trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
   hardware-model entry, the check is that its module still exists.
+- Some names are restricted, because a review fact that a theorem rests on is about where they're used. T8's, that
+  only hv-vmx's checked path executes VMWRITE, VMLAUNCH, and VMRESUME, restricts those three mnemonics,
+  hv-intrinsics' wrappers of the same names (`vmwrite`, `vmlaunch`, `vmresume`), and the entry trampoline,
+  `vm_enter`. Only the files that the [restricted names](#restricted-names) table lists may use them. The trust
+  report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace packages
+  that they build on, with all their features, compile outside `#[cfg(test)]` modules and items, and the `.s` and
+  `.S` files in those packages. A use is an identifier, raw or not, or a word, in any case, of a string literal
+  that `asm!`, `global_asm!`, or `naked_asm!` is given, or of an assembly file; comments, doc comments among them,
+  and other literals hold none. CI fails on a use in a file that the table doesn't list for it, and on a listed
+  name that its file no longer uses. Listing a file is a trusted-base change, which needs the orchestrator's
+  approval. The report reads tokens, so an instruction that assembly encodes as raw bytes
+  (`.byte 0x0f, 0x01, 0xc2`), or a mnemonic that a macro assembles (`concat!`) or passes on to `asm!`, escapes
+  it: review still covers those.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
   approvals on 2026-12-02:
@@ -81,6 +94,16 @@ policy, and the [verification architecture](architecture/verification.md) shows 
     orchestrator (2026-12-02)".
   - **Digest:** the owner gets a daily digest of the rows added on `main`.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
+
+## Restricted names
+
+The files that may use a restricted name (see the policy), each with the names that it uses, separated by commas.
+The trust report fails if a file stops using a name that its row lists.
+
+| Location | Names | Why it may use them |
+|---|---|---|
+| `crates/hv-intrinsics/src/vmx.rs` | `vm_enter`, `vmlaunch`, `vmresume`, `vmwrite` | The wrappers themselves (T8): `vmwrite` executes VMWRITE, and `vmlaunch` and `vmresume` call the entry trampoline, `vm_enter`, which executes VMLAUNCH or VMRESUME. The trampoline also writes the host RSP field, which no VM-entry check reads |
+| `crates/hv-vmx/src/run.rs` | `vmlaunch`, `vmresume`, `vmwrite` | The checked path (T8): `run` writes the VMCS, through `put`, and enters the guest only after the shadow passes the VM-entry checks |
 
 ## Entry format
 

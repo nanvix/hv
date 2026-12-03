@@ -1,0 +1,226 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Finds the uses of restricted names: the names of instructions that a review fact confines to a
+//! few files, and of the wrappers that execute them. Only the files that docs/TRUSTED.md's
+//! "Restricted names" table lists may use one.
+
+use std::str::FromStr;
+
+use anyhow::{Result, anyhow};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
+use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
+
+/// The restricted names, each with the theorem whose review fact confines it. T8's is that only
+/// hv-vmx's checked path executes VMWRITE, VMLAUNCH, and VMRESUME: hv-intrinsics' wrappers of the
+/// same names execute them, VMLAUNCH and VMRESUME in the entry trampoline, `vm_enter`.
+const RESTRICTED: [(&str, &str); 4] = [
+    ("vm_enter", "T8"),
+    ("vmlaunch", "T8"),
+    ("vmresume", "T8"),
+    ("vmwrite", "T8"),
+];
+
+/// The macros whose string literals are assembly.
+const ASSEMBLY: [&str; 3] = ["asm", "global_asm", "naked_asm"];
+
+/// A use of a restricted name.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Reference {
+    pub line: usize,
+    pub name: &'static str,
+    /// Whether it's a word of assembly rather than an identifier.
+    pub assembly: bool,
+}
+
+/// The theorem whose review fact confines `name`, a restricted name.
+pub fn theorem(name: &str) -> &'static str {
+    (RESTRICTED.iter())
+        .find(|(restricted, _)| *restricted == name)
+        .map_or("", |(_, theorem)| theorem)
+}
+
+/// The uses of restricted names in `source`, a Rust file, outside tests: each identifier that is
+/// one, raw or not, and each word of the string literals that `asm!`, `global_asm!`, and
+/// `naked_asm!` are given that is one, in any case. Comments, doc comments among them, and other
+/// literals hold none. Tests are the modules and blocks whose inner attributes hold
+/// `#![cfg(test)]`, and the items under `#[cfg(test)]` ([`test_item`]).
+pub fn references(source: &str) -> Result<Vec<Reference>> {
+    let tokens = TokenStream::from_str(source)
+        .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
+    let mut found = Vec::new();
+    walk(tokens, false, &mut found);
+    Ok(found)
+}
+
+/// The uses of restricted names in `source`, an assembly file: each word that is one, in any case,
+/// comments included.
+pub fn assembly(source: &str) -> Vec<Reference> {
+    (source.lines().enumerate())
+        .flat_map(|(index, line)| {
+            words(line).map(move |name| Reference {
+                line: index + 1,
+                name,
+                assembly: true,
+            })
+        })
+        .collect()
+}
+
+/// Scans `tokens`, which are an assembly macro's arguments if `assembly` holds.
+fn walk(tokens: TokenStream, assembly: bool, found: &mut Vec<Reference>) {
+    let tokens: Vec<_> = tokens.into_iter().collect();
+    let mut i = 0;
+    while is_punct(&tokens, i, '#') && is_punct(&tokens, i + 1, '!') {
+        if matches!(tokens.get(i + 2), Some(TokenTree::Group(attribute)) if cfg_test(attribute)) {
+            return;
+        }
+        i += 3;
+    }
+    while i < tokens.len() {
+        if let Some(end) = test_item(&tokens, i) {
+            i = end;
+            continue;
+        }
+        let line = tokens[i].span().start().line;
+        match &tokens[i] {
+            TokenTree::Group(group) => {
+                // The arguments of `asm!`, or of `core::arch::asm!`.
+                let invoked = i >= 2
+                    && is_punct(&tokens, i - 1, '!')
+                    && matches!(&tokens[i - 2], TokenTree::Ident(name) if ASSEMBLY.contains(&unraw(&name.to_string()).as_str()));
+                walk(group.stream(), assembly || invoked, found);
+            }
+            TokenTree::Ident(ident) => {
+                if let Some(name) = restricted(&unraw(&ident.to_string())) {
+                    found.push(Reference {
+                        line,
+                        name,
+                        assembly: false,
+                    });
+                }
+            }
+            TokenTree::Literal(literal) if assembly => {
+                let text = string(&literal.to_string()).unwrap_or_default();
+                found.extend(words(&text).map(|name| Reference {
+                    line,
+                    name,
+                    assembly,
+                }));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// Where the item that starts at `i` in `tokens` ends, if it's a test's: an outer attribute of
+/// its holds `cfg(test)`, and past its qualifiers, it declares something, such as a function, a
+/// module, an impl, or an import, which ends where the trust report's reading of items says
+/// ([`end`]). A statement, a field, an arm, or a macro invocation under `#[cfg(test)]` counts as
+/// code, so that a misread end never hides what follows it.
+fn test_item(tokens: &[TokenTree], i: usize) -> Option<usize> {
+    let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
+    let (mut k, mut test) = (i, false);
+    while is_punct(tokens, k, '#') {
+        let Some(TokenTree::Group(attribute)) = tokens.get(k + 1) else {
+            return None;
+        };
+        test |= cfg_test(attribute);
+        k += 2;
+    }
+    if !test {
+        return None;
+    }
+    // Past `pub` and its scope, `unsafe`, `async`, `default`, and `extern` and its ABI.
+    let start = k;
+    while matches!(
+        text(k).as_str(),
+        "pub" | "unsafe" | "async" | "default" | "extern"
+    ) || (k > start
+        && text(k - 1) == "pub"
+        && matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis))
+        || (k > start
+            && text(k - 1) == "extern"
+            && matches!(tokens.get(k), Some(TokenTree::Literal(_))))
+    {
+        k += 1;
+    }
+    let keyword = text(k);
+    let const_fn =
+        keyword == "const" && matches!(text(k + 1).as_str(), "fn" | "unsafe" | "async" | "extern");
+    let inline_const = keyword == "const"
+        && matches!(tokens.get(k + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace);
+    let declares = const_fn
+        || (!inline_const && ITEMS.contains(&keyword.as_str()))
+        || (start..k).any(|q| text(q) == "extern");
+    declares.then(|| {
+        end(
+            tokens,
+            k,
+            !const_fn && matches!(keyword.as_str(), "const" | "static" | "type"),
+            const_fn
+                || matches!(
+                    keyword.as_str(),
+                    "fn" | "impl" | "trait" | "struct" | "enum" | "union"
+                ),
+        )
+    })
+}
+
+/// The restricted names among the words of `text`, its runs of letters, digits, and underscores,
+/// in any case.
+fn words(text: &str) -> impl Iterator<Item = &'static str> + '_ {
+    (text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
+        .filter_map(|word| restricted(&word.to_ascii_lowercase()))
+}
+
+/// The restricted name that `name` is, if any.
+fn restricted(name: &str) -> Option<&'static str> {
+    (RESTRICTED.iter())
+        .map(|&(restricted, _)| restricted)
+        .find(|&restricted| restricted == name)
+}
+
+/// The text of `literal`, a literal as written, if it's a string: plain, raw, byte, or C, with its
+/// escapes resolved, so that `"vmresume\nvmlaunch"` holds two words.
+fn string(literal: &str) -> Option<String> {
+    let literal = literal.strip_prefix(['b', 'c']).unwrap_or(literal);
+    if let Some(raw) = literal.strip_prefix('r') {
+        let hashes = &raw[..raw.len() - raw.trim_start_matches('#').len()];
+        let quoted = raw.strip_prefix(hashes)?.strip_suffix(hashes)?;
+        return (quoted.strip_prefix('"')?.strip_suffix('"')).map(str::to_owned);
+    }
+    let quoted = literal.strip_prefix('"')?.strip_suffix('"')?;
+    let mut text = String::new();
+    let mut chars = quoted.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => text.push('\n'),
+            Some('r') => text.push('\r'),
+            Some('t') => text.push('\t'),
+            Some('0') => text.push('\0'),
+            Some('x') => {
+                let code: String = chars.by_ref().take(2).collect();
+                text.extend(u8::from_str_radix(&code, 16).ok().map(char::from));
+            }
+            Some('u') => {
+                let code: String = chars.by_ref().skip(1).take_while(|&c| c != '}').collect();
+                text.extend(u32::from_str_radix(&code, 16).ok().and_then(char::from_u32));
+            }
+            // A line continuation: the line break and the next line's indentation drop out.
+            Some(c) if c.is_whitespace() => chars = chars.as_str().trim_start().chars(),
+            Some(c) => text.push(c),
+            None => {}
+        }
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+mod tests;
