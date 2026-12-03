@@ -3,7 +3,7 @@
 
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_spec::hypercall::Call;
-use hv_spec::hypercall::partition::in_setup;
+use hv_spec::hypercall::partition::{has_room, in_setup};
 use hv_spec::state::State;
 use vstd::prelude::*;
 
@@ -29,6 +29,7 @@ pub open spec fn status(e: Error) -> Status {
 /// What `reason` says about `s` when the table refuses partition call `call`.
 pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
     match call {
+        Call::CreatePartition => reason == Reason::NoResources && !has_room(s),
         Call::DeletePartition { partition } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::InUse => s.is_child(partition),
