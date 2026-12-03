@@ -11,6 +11,9 @@
 //!   with the root's, and the root gets its own back;
 //! - likewise for the MSRs that hv switches in software (STAR, LSTAR, CSTAR, FMASK,
 //!   KERNEL_GS_BASE, and TSC_AUX), XCR0, and an XSAVE component (XMM0);
+//! - DispatchVp refuses a dirty RFLAGS with a reserved bit set, and leaves it dirty;
+//! - the VP's read of a guest page that its partition doesn't map exits to the VMM with the
+//!   page's address, once hv's walk of the partition's EPT finds that the access is denied;
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself.
 
@@ -19,7 +22,7 @@ use core::cell::UnsafeCell;
 
 use hv_abi::hypercall::{CallCode, CallResult, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
-use hv_abi::message::{AccessType, IoPortIntercept, MessageType};
+use hv_abi::message::{AccessType, IoPortIntercept, MemoryIntercept, MessageType};
 use hv_abi::register::RegisterName;
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::DispatchOutcome;
@@ -101,6 +104,11 @@ const RDMSR_CODE: (usize, [u8; 14]) = (
 );
 /// The reset vector at F000:FFF0: `jmp near F000h`.
 const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
+/// The code at F000:F400: `mov al, cs:[2000h]; jmp $`, a read at CS's base plus
+/// [`UNMAPPED_OFFSET`], which no page of the child maps.
+const UNMAPPED_IP: u64 = 0xf400;
+const UNMAPPED_OFFSET: u64 = 0x2000;
+const UNMAPPED_CODE: (usize, [u8; 6]) = (0x400, [0x2e, 0xa0, 0x00, 0x20, 0xeb, 0xfe]);
 /// The stack pointer that the #DB loop starts with: the low page's top.
 const STACK: u64 = 0x1000;
 /// RFLAGS with TF, and its reserved bit 1.
@@ -257,6 +265,7 @@ pub fn run(h: &mut Harness) {
         msrs_and_xstate(h, child);
         reserved_star(h, child);
         reserved_flags(h, child);
+        unmapped(h, child);
         pred_cmd(h, child);
         db_loop(h, child);
     }
@@ -290,6 +299,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(RESET, SOFT_CODE);
     write(RESET, XSTATE_CODE);
     write(RESET, PRED_CMD_CODE);
+    write(RESET, UNMAPPED_CODE);
     write(RESET, RESET_VECTOR);
     let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
     // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
@@ -631,6 +641,42 @@ fn reserved_flags(h: &mut Harness, child: u64) {
     unsafe {
         (&raw mut (*registers).rflags).write_volatile(rflags);
         (&raw mut (*registers).dirty).write_volatile(dirty);
+    }
+}
+
+/// A VP's read of a guest page that its partition doesn't map exits to the VMM with a memory
+/// message for the page: hv's walk of the partition's EPT finds that the EPT violation isn't
+/// spurious.
+fn unmapped(h: &mut Harness, child: u64) {
+    set_rip(UNMAPPED_IP);
+    let outcome = dispatch(child);
+    let message = control().message;
+    // SAFETY: the payload holds at least a MemoryIntercept, which is plain data.
+    let memory = unsafe {
+        message
+            .payload
+            .as_ptr()
+            .cast::<MemoryIntercept>()
+            .read_unaligned()
+    };
+    let what = "a VP's read of an unmapped guest page exits to the VMM with the page's address";
+    let gpa = memory.header.cs.base + UNMAPPED_OFFSET;
+    if outcome == Ok(DispatchOutcome::EXIT)
+        && message.header.kind == MessageType::UNMAPPED_GPA
+        && memory.header.access_type == AccessType::READ
+        && memory.header.rip == UNMAPPED_IP
+        && memory.gpa == gpa
+    {
+        h.check(what, true);
+    } else {
+        let kind = message.header.kind.0;
+        h.check(
+            format_args!(
+                "{what} (got {outcome:?}, message {kind:#x}, GPA {:#x}, RIP {:#x})",
+                memory.gpa, memory.header.rip
+            ),
+            false,
+        );
     }
 }
 

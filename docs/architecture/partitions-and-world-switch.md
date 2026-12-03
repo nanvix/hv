@@ -111,7 +111,11 @@ dispatches the VP again once it has taken any pending interrupt and checked for 
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once. A native INIT doesn't end a dispatch either: hv drops
 it and re-enters the child, as it does for the root, since INIT and SIPI are hv-level signals and hv sends no
-physical INIT once its CPUs are up. The drop counts toward the 64 exits.
+physical INIT once its CPUs are up. The drop counts toward the 64 exits. Nor does an EPT violation that the
+partition's EPT no longer explains: a call that widens a table-backed large page's rights rewrites its entries one at
+a time, so a child can fault on an access that the EPT allows by the time hv looks. hv walks the current EPT without
+a lock ([memory](memory.md)) and re-enters the child if it now allows the access; the violation itself dropped the
+translations that the CPU had cached for the address. This also counts toward the 64 exits.
 
 An exception that the VMM asks for, the VP's pending event 0 (an emulator's #PF or #GP, say), starts the next
 dispatch as a reflected exception would: hv-vp's `take_event` makes it the delivery that the first entry makes, with
