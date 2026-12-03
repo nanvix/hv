@@ -69,10 +69,11 @@ fn child(id: u64) -> Block {
 enum Stop {
     /// An exit that hv doesn't handle itself, with the delivery left to redo, if any.
     Exit(ExitInfo),
-    /// The VP waits in hv: its activity isn't enterable.
-    Idle,
+    /// The VP waits in hv: its activity isn't enterable. Like `Invalid`, it carries the delivery
+    /// left to redo, if any, for the VP's next run.
+    Idle(Option<Injection>),
     /// The block fails the entry checks.
-    Invalid,
+    Invalid(Option<Injection>),
 }
 
 /// hv's loop on `cpu` for the VP of `block`, which is current there: it plans the VP's events,
@@ -97,10 +98,10 @@ fn run<P: Processor>(
         };
         block.set_plan(p);
         if !block.activity().enterable(cpu.capabilities()) {
-            return Stop::Idle;
+            return Stop::Idle(interrupted);
         }
         if !cpu.check(block) {
-            return Stop::Invalid;
+            return Stop::Invalid(interrupted);
         }
         let info = cpu.enter(block);
         if fresh {
@@ -159,7 +160,7 @@ fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
 /// completes a child's HLT so before the VMM gets it.
 fn skip<B: ControlBlock>(block: &mut B, insn_len: u8) {
     let rip = block.reg(Reg::Rip);
-    block.set_reg(Reg::Rip, rip + u64::from(insn_len));
+    block.set_reg(Reg::Rip, rip.wrapping_add(u64::from(insn_len)));
     let nmi_blocked = block.interruptibility().nmi_blocked;
     block.set_blocking(false, nmi_blocked);
 }
@@ -367,7 +368,7 @@ fn hv_enters_only_blocks_that_pass_the_check() {
     let mut interrupt = Some(0x30);
     assert_eq!(
         run(&mut cpu, &mut vp, &mut interrupt, None, false),
-        Stop::Invalid
+        Stop::Invalid(None)
     );
     assert_eq!((vp.launched, cpu.left()), (false, 1));
     assert_eq!(
@@ -405,6 +406,30 @@ fn a_halted_root_resumes_halted_where_the_backend_can() {
     let mut root = Block::new(0x1000, caps(false).forced);
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Hlt, 1)]);
-    assert_eq!(run(&mut cpu, &mut root, &mut None, None, true), Stop::Idle);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut None, None, true),
+        Stop::Idle(None)
+    );
     assert_eq!(root.activity(), Activity::Halted);
+}
+
+#[test]
+fn a_vp_that_waits_in_hv_keeps_its_delivery_to_redo() {
+    let mut cpu = Cpu::new(0, caps(false));
+    let mut root = Block::new(0x1000, caps(false).forced);
+    root.set_reg(Reg::Rflags, IF | 2);
+    cpu.load(&mut root);
+    let delivery = Injection::Interrupt { vector: 0x30 };
+    let mut hlt = Run {
+        writes: vec![(Reg::Rflags, 2)],
+        ..Run::exit(Exit::Hlt, 1)
+    };
+    hlt.exit.interrupted = Some(delivery);
+    cpu.script([hlt]);
+    let mut interrupt = Some(0x30);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut interrupt, None, true),
+        Stop::Idle(Some(delivery))
+    );
+    assert_eq!(interrupt, None);
 }

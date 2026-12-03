@@ -11,7 +11,12 @@ mod apic;
 mod entry;
 mod exception;
 mod gdt;
-#[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(
+    feature = "test-gp",
+    feature = "test-ud",
+    feature = "test-pf",
+    feature = "test-crash"
+))]
 mod hooks;
 mod idt;
 mod log;
@@ -47,10 +52,10 @@ const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
-/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, moves to its own
-/// page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach
-/// every CPU, and then stops.
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
+/// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
+/// from the ACPI tables, moves to its own page tables, logs a summary of the BootInfo, starts the
+/// other CPUs, checks that NMI kicks reach every CPU, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -77,6 +82,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     );
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
+    let _boot = log::start_persistent(layout.persistent_log);
+    #[cfg(feature = "test-crash")]
+    hooks::crash_on_first_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page

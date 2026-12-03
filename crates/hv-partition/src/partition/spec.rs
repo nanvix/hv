@@ -1,12 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, Partition, Policy, State};
+use hv_spec::state::{Domain, FrameState, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
+use crate::ports::MAX_GFN;
 use crate::ports::spec::pool_of;
 
 verus! {
@@ -58,6 +60,66 @@ pub open spec fn pends(pending: Option<u16>, p: PartitionId) -> bool {
     }
 }
 
+/// Frame `f` is RAM that the root reaches: its own, or shared with a child.
+pub open spec fn root_ram(s: State, f: Frame) -> bool {
+    s.frames.contains_key(f) && (s.frames[f] is Root || s.frames[f] is Shared)
+}
+
+/// What `reason` says about a map rep of guest frame `g` of child `p` to frame `f` with rights
+/// `perms`, a large page from there on if `large`, that isn't valid in `s`.
+pub open spec fn map_refused(
+    s: State,
+    p: PartitionId,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+    large: bool,
+    reason: Reason,
+) -> bool {
+    match reason {
+        Reason::Partition => !s.is_child(p),
+        Reason::Parameter => if large {
+            !perms.wf() || g % LARGE_PAGE_FRAMES != 0 || f % LARGE_PAGE_FRAMES != 0 || g
+                + LARGE_PAGE_FRAMES > MAX_GFN as nat
+        } else {
+            !perms.wf() || g >= MAX_GFN as nat
+        },
+        Reason::InUse => if large {
+            ||| s.is_child(p) && exists|x: Gfn|
+                in_page(g, x) && #[trigger] s.aspace(p).contains_key(x)
+            ||| exists|h: Frame|
+                in_page(f, h) && #[trigger] s.frames.contains_key(h) && s.frames[h] is Shared
+            ||| exists|h: Frame| in_page(f, h) && #[trigger] s.in_run_page(h)
+        } else {
+            ||| s.is_child(p) && s.aspace(p).contains_key(g)
+            ||| s.frames.contains_key(f) && s.frames[f] is Shared
+            ||| s.in_run_page(f)
+        },
+        Reason::Access => if large {
+            exists|h: Frame| in_page(f, h) && !#[trigger] root_ram(s, h)
+        } else {
+            !root_ram(s, f)
+        },
+        _ => false,
+    }
+}
+
+/// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
+/// changed.
+pub open spec fn rephased<V: Vps>(
+    before: V,
+    after: V,
+    p: PartitionId,
+    phase: Option<hv_spec::state::Phase>,
+) -> bool {
+    &&& after.wf()
+    &&& after.phase(p) == phase
+    &&& forall|q: PartitionId| q != p ==> #[trigger] after.phase(q) == before.phase(q)
+    &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
+    &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
+    &&& after.held() == before.held()
+}
+
 /// `post` is `pre` once hv moved pool frames between the free pool and the metadata of live
 /// partitions (hv-spec's `PoolTake` and `PoolRelease` steps).
 pub open spec fn pool_moves(pre: State, post: State) -> bool {
@@ -75,7 +137,50 @@ pub open spec fn pool_moves(pre: State, post: State) -> bool {
         }
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+/// `s` once the root wrote an MTRR: two invalidations of the root that keep its address space,
+/// one for the large pages that the new memory types split and one for the types, whatever the
+/// write's outcome, since hv-spec sees neither the MTRRs nor hv's memory.
+pub open spec fn retyped(s: State) -> State {
+    let a = s.aspace(ROOT);
+    s.shrunk(ROOT, a).shrunk(ROOT, a)
+}
+
+/// `quarantine` once the frames that leave child `p`'s tables, as they change from `from` to `to`,
+/// join it with `p`.
+pub open spec fn unlink(
+    quarantine: Map<Frame, PartitionId>,
+    p: PartitionId,
+    from: Set<Frame>,
+    to: Set<Frame>,
+) -> Map<Frame, PartitionId> {
+    quarantine.union_prefer_right(Map::new(from.difference(to), |f: Frame| p))
+}
+
+/// `quarantine` once partition `p`'s invalidation is done: `p`'s frames leave it.
+pub open spec fn released(quarantine: Map<Frame, PartitionId>, p: PartitionId) -> Map<
+    Frame,
+    PartitionId,
+> {
+    Map::new(quarantine.dom().filter(|f: Frame| quarantine[f] != p), |f: Frame| quarantine[f])
+}
+
+/// `quarantine` once partition `p`'s invalidation is pending, with `pending` the one that was:
+/// another partition's is done first.
+pub open spec fn pended(quarantine: Map<Frame, PartitionId>, pending: Option<u16>, p: u16) -> Map<
+    Frame,
+    PartitionId,
+> {
+    match pending {
+        Some(q) => if q != p {
+            released(quarantine, q as nat)
+        } else {
+            quarantine
+        },
+        None => quarantine,
+    }
+}
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
         0 < p < self.children@.len() && self.children@[p as int] is Some
@@ -85,20 +190,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         self.children@[p as int]->0
     }
 
-    /// The pool frames that hold partition `p`'s metadata: its address space's tables.
+    /// The pool frames that hold partition `p`'s metadata: its address space's tables, and its VPs'
+    /// records.
     pub open(super) spec fn metadata(&self, p: PartitionId) -> Set<Frame> {
         if self.live(p) {
-            self.child(p).space.tables()
+            self.child(p).space.tables() + self.vps.metadata(p)
         } else {
             Set::empty()
         }
     }
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
-    /// formed, the pool frames that hold metadata are exactly the children's tables, the root's
-    /// EPT and identity domain hid every pool frame, so that a withdrawal needs no memory, and the
-    /// IOTLBs cache no hidden frame unless a drain is pending. The root and the children are the
-    /// partitions with generations, and only the pending invalidation is pending in the protocol.
+    /// formed, the pool frames that hold metadata are exactly the children's tables and their VPs'
+    /// records, the root's EPT and identity domain hid every pool frame, so that a withdrawal needs
+    /// no memory, and the IOTLBs cache no hidden frame unless a drain is pending. The root and the
+    /// children are the partitions with generations, and only the pending invalidation is pending
+    /// in the protocol. The VP directory holds the children's phases, and only children have VPs,
+    /// whose records hold metadata. Every VP is idle in the lock holder's view: dispatches, which
+    /// don't take the lock, are invisible from inside it.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -114,6 +223,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         &&& forall|p: PartitionId| #[trigger]
             self.cpus.generation(p) is Some <==> (p == ROOT || self.live(p))
         &&& forall|p: PartitionId| #[trigger] self.cpus.pending(p) == pends(self.pending, p)
+        &&& self.vps.wf()
+        &&& forall|p: PartitionId| #[trigger] self.vps.phase(p) == self.phase(p)
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.vps(p)]
+            self.vps.vps(p).is_empty() ==> self.vps.metadata(p).is_empty()
+        &&& forall|p: PartitionId|
+            #![trigger self.vps.vps(p)]
+            !self.live(p) ==> self.vps.vps(p).is_empty()
+        &&& forall|p: PartitionId| #[trigger]
+            self.live(p) ==> self.child(p).space.tables().disjoint(self.vps.metadata(p))
+        &&& forall|p: PartitionId, i: nat|
+            #![trigger self.vps.vps(p)[i]]
+            self.vps.vps(p).contains_key(i) ==> self.vps.vps(p)[i].run is Idle
+        &&& self.vps.held() is None
+    }
+
+    /// The phase of the child in slot `p`, if there's one.
+    pub open(super) spec fn phase(&self, p: PartitionId) -> Option<hv_spec::state::Phase> {
+        if self.live(p) {
+            Some(self.child(p).phase@)
+        } else {
+            None
+        }
     }
 
     /// The root's EPT and identity domain hid frame `f`.
@@ -121,9 +253,32 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         self.root.ept.hidden().contains(f) && self.root.iommu.hidden().contains(f)
     }
 
+    /// The frames that left a child's tables since its pending invalidation began are free pool
+    /// frames, and that invalidation is the one pending: no call takes them before it's done.
+    pub open(super) spec fn quarantines(&self) -> bool {
+        forall|f: Frame| #[trigger]
+            self.quarantine@.contains_key(f) ==> {
+                &&& self.frames@.contains_key(f)
+                &&& self.frames@[f] == (FrameState::HvPool { user: None })
+                &&& pends(self.pending, self.quarantine@[f])
+            }
+    }
+
+    /// What the CPUs may still walk of the children's EPTs is safe to walk (T4): a table that an
+    /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
+    /// done.
+    pub open(super) spec fn caches_safe(&self) -> bool {
+        self.quarantines()
+    }
+
+    /// The root's MTRR values, which the memory types of its EPT follow.
+    pub open(super) spec fn mtrrs(&self) -> E::Mtrrs {
+        self.root.ept.mtrrs()
+    }
+
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
-    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy, and it
-    /// has no VPs until hv implements CreateVp.
+    /// VMM set, if any. Its MSR policy is the default until hv implements SetMsrPolicy. Its VPs
+    /// are the VP directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -132,19 +287,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             policy: Policy { msrs: default_msrs() },
             aspace: c.space.view(),
             large: c.space.large(),
-            vps: Map::empty(),
+            vps: self.vps.vps(p),
             ept_gen: self.cpus.generation(p)->0,
         }
     }
 
-    /// The table refines `s` between calls: it's well formed, its parts are `s`'s, and no
-    /// invalidation or drain is pending, so the IOTLBs cache no hidden frame. What the CPUs and
-    /// the IOTLBs cache is the shootdown protocol's and the identity domain's: hv-spec asks of
-    /// them only its invariant when each call returns (`caches_settle`).
+    /// The table refines `s` between calls: it's well formed, its parts are `s`'s, no
+    /// invalidation or drain is pending, so the IOTLBs cache no hidden frame, and what the CPUs
+    /// may still walk of the children's EPTs is safe. What the CPUs and the IOTLBs cache is the
+    /// shootdown protocol's and the identity domain's: hv-spec asks of them only its invariant
+    /// when each call returns (`caches_settle`).
     pub open spec fn refines(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
         &&& self.quiet()
+        &&& self.caches_safe()
     }
 
     /// The table refines `s` between two reps of a VMCALL execution. The invalidation and the
@@ -152,6 +309,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     pub open spec fn refines_reps(&self, s: State) -> bool {
         &&& self.wf()
         &&& self.represents(s)
+        &&& self.caches_safe()
     }
 
     /// No invalidation or drain is pending.
@@ -160,11 +318,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
     }
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
-    /// and identity domain; the root has the default properties, and `s` has v0's shape. The
-    /// root's VPs are other components'.
+    /// and identity domain, and its capacity is the platform's partition cap; the root has the
+    /// default properties, and `s` has v0's shape. The root's VPs are other components'.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
+        &&& s.platform.partition_cap == self.children@.len()
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
         &&& s.partitions[ROOT].aspace == self.root.ept.view()
