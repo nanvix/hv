@@ -15,7 +15,7 @@ use hv_hwspec::table::table_index;
 use hv_paging::ept::proofs::lemma_translation;
 use hv_paging::ept::spec::translation;
 use hv_paging::format::MAX_PHYS;
-use hv_paging::table::spec::{page_ok, same_page};
+use hv_paging::table::spec::{page_ok, same_page, walk};
 
 verus! {
 
@@ -148,7 +148,103 @@ proof fn lemma_low_page(va: u64)
     }
 }
 
+/// A change that writes the tables once takes each translation from its old value to its new
+/// one.
+pub(super) proof fn lemma_one_write<M: TableMem>(old: PageTable<Ept, M>, new: PageTable<Ept, M>)
+    requires
+        new.history() == old.history().push(new.contents()),
+        new.spec_root() == old.spec_root(),
+        new.spec_levels() == 4,
+    ensures
+        old_or_new(old.history(), new.history(), old.spec_root(), old@, new@),
+{
+    assert forall|k: int, x: u64|
+        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<
+        Ept,
+    >(new.history()[k], old.spec_root(), 4, x) == old@(x) || walk::<Ept>(
+        new.history()[k],
+        old.spec_root(),
+        4,
+        x,
+    ) == new@(x) by {
+        assert(new@(x) == walk::<Ept>(
+            new.contents(),
+            new.spec_root(),
+            new.spec_levels() as nat,
+            x,
+        ));
+    }
+}
+
+/// Pruning after a change keeps every translation, so the change still takes each one from its
+/// old value to its new one.
+pub(super) proof fn lemma_then_prune<M: TableMem>(
+    old: PageTable<Ept, M>,
+    mid: PageTable<Ept, M>,
+    new: PageTable<Ept, M>,
+)
+    requires
+        old_or_new(old.history(), mid.history(), old.spec_root(), old@, mid@),
+        mid.spec_root() == old.spec_root(),
+        mid.spec_levels() == 4,
+        mid.history().len() <= new.history().len(),
+        forall|k: int|
+            0 <= k < mid.history().len() ==> #[trigger] new.history()[k] == mid.history()[k],
+        forall|k: int, v: u64|
+            mid.history().len() <= k < new.history().len() ==> #[trigger] walk::<Ept>(
+                new.history()[k],
+                mid.spec_root(),
+                mid.spec_levels() as nat,
+                v,
+            ) == mid@(v),
+        forall|v: u64| #[trigger] new@(v) == mid@(v),
+    ensures
+        old_or_new(old.history(), new.history(), old.spec_root(), old@, new@),
+{
+    assert forall|k: int, x: u64|
+        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<
+        Ept,
+    >(new.history()[k], old.spec_root(), 4, x) == old@(x) || walk::<Ept>(
+        new.history()[k],
+        old.spec_root(),
+        4,
+        x,
+    ) == new@(x) by {
+        assert(new@(x) == mid@(x));
+        if k < mid.history().len() {
+            assert(new.history()[k] == mid.history()[k]);
+        }
+    }
+}
+
 impl<M: TableMem> ChildEpt<M> {
+    /// What the tables went through, translation by translation, the address space went through:
+    /// below `GPA_END`, its tables translate as its pages say.
+    pub(super) proof fn lemma_old_or_new(&self, old: &Self)
+        requires
+            old.wf(),
+            self.wf(),
+            self.spec_root() == old.spec_root(),
+            old_or_new(
+                old.table.history(),
+                self.table.history(),
+                old.table.spec_root(),
+                old.table@,
+                self.table@,
+            ),
+        ensures
+            old_or_new(old.history(), self.history(), old.spec_root(), old.leaves(), self.leaves()),
+    {
+        assert forall|k: int, x: u64|
+            old.history().len() <= k < self.history().len() && x
+                < GPA_END implies #[trigger] walk::<Ept>(self.history()[k], old.spec_root(), 4, x)
+            == old.leaves()(x) || walk::<Ept>(self.history()[k], old.spec_root(), 4, x)
+            == self.leaves()(x) by {
+            assert(old.table@(x) == old.leaves()(x));
+            assert(self.table@(x) == self.leaves()(x));
+        }
+    }
+
     /// The EPT maps nothing exactly when the address space translates no guest frame.
     pub(super) proof fn lemma_view_empty(&self)
         requires
