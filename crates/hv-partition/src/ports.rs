@@ -8,11 +8,25 @@
 //! Their views are hv-spec's: the components that implement them refine their part of hv-spec's
 //! state, as the partition table refines its own (docs/architecture/memory.md).
 
+#[cfg(verus_only)]
+use hv_hwspec::addr::frame_number;
+#[cfg(verus_only)]
+use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_shootdown::refinement::old_or_new;
+use hv_paging::ept::Ept;
+#[cfg(verus_only)]
+use hv_paging::ept::cache::translated;
+#[cfg(verus_only)]
+use hv_paging::format::MAX_PHYS;
+#[cfg(verus_only)]
+use hv_paging::table::spec::{disciplined, walk_wf};
+#[cfg(verus_only)]
+use hv_shootdown::protocol::Op;
+#[cfg(verus_only)]
+use hv_shootdown::refinement::{holds, old_or_new};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
@@ -90,6 +104,13 @@ pub trait AddressSpace: Sized {
     /// The pool frame that holds its root table, one of its tables.
     spec fn root_table(&self) -> Frame;
 
+    /// What the memory that holds the EPT's tables held after each change so far: hardware that
+    /// walks the tables while they change may read any of these memories (T4's O1).
+    spec fn history(&self) -> Seq<Map<u64, Seq<u64>>>;
+
+    /// The bound below which the EPT's tables and pages lie.
+    spec fn max_phys(&self) -> u64;
+
     spec fn wf(&self) -> bool;
 
     /// An empty address space for child `p`, with a root table from the pool. When it fails, the
@@ -148,13 +169,52 @@ pub trait AddressSpace: Sized {
     ;
 
     /// The EPT's last memory is the current one, which translates as the view does: a CPU that
-    /// walks the EPT now reads it.
+    /// walks the EPT now reads it. Each memory is what one memory of the history translates, so a
+    /// generation that begins at the last memory begins at the history's last.
     proof fn lemma_current(&self)
         requires
             self.wf(),
         ensures
             0 < self.memories().len(),
+            self.memories().len() == self.history().len(),
             self.memories().last() == self.view(),
+    ;
+
+    /// What hardware translates through memory `k` of the EPT is a translation that memory `k`
+    /// of `memories` holds: translation `t` of guest-physical address `gpa`, by a walk from the
+    /// root table that reads only well-formed entries, maps `gpa`'s guest frame to `t`'s frame,
+    /// with `t`'s rights (T4's O1).
+    proof fn lemma_translated(
+        &self,
+        k: int,
+        eptp: u64,
+        gpa: u64,
+        t: EptTranslation,
+        max_leaf: nat,
+        max_phys: u64,
+    )
+        requires
+            0 <= k < self.history().len(),
+            eptrta(eptp) as nat == self.root_table() * 4096,
+            translated(self.history()[k], eptp, gpa, t),
+            walk_wf::<Ept>(self.history()[k], eptrta(eptp), 4, gpa, max_leaf, max_phys),
+            max_leaf <= 3,
+            max_phys <= MAX_PHYS,
+            gpa < 0x10_0000_0000_0000,
+        ensures
+            self.memories().len() == self.history().len(),
+            holds(
+                self.memories()[k],
+                gpa as nat / 4096,
+                Mapping {
+                    frame: frame_number(ept_phys_addr(t, gpa)) as nat,
+                    perms: Perms {
+                        read: t.perms.read,
+                        write: t.perms.write,
+                        execute: t.perms.execute,
+                    },
+                },
+            ),
     ;
 
     /// The frame that guest frame `gfn` translates to, and its rights, if it's mapped.
@@ -188,6 +248,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -227,6 +301,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -266,6 +354,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -330,6 +432,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -371,6 +487,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -415,6 +545,20 @@ pub trait AddressSpace: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -471,6 +615,19 @@ pub trait RootEpt: Sized {
     /// the view, so every memory that they write translates as it.
     spec fn memories(&self) -> Seq<Map<Gfn, Mapping>>;
 
+    /// What the memory that holds the EPT's tables held after each change so far: hardware that
+    /// walks the tables while they change may read any of these memories (T4's O1).
+    spec fn history(&self) -> Seq<Map<u64, Seq<u64>>>;
+
+    /// The frame that holds the root table, which the EPT pointer names.
+    spec fn root_table(&self) -> Frame;
+
+    /// The largest page level that the EPT maps with one entry.
+    spec fn max_leaf(&self) -> nat;
+
+    /// The bound below which the EPT's tables and pages lie.
+    spec fn max_phys(&self) -> u64;
+
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
 
@@ -483,13 +640,52 @@ pub trait RootEpt: Sized {
 
     spec fn wf(&self) -> bool;
 
-    /// The EPT's last memory is the current one, which translates as the view does.
+    /// The EPT's last memory is the current one, which translates as the view does. Each memory is
+    /// what one memory of the history translates.
     proof fn lemma_current(&self)
         requires
             self.wf(),
         ensures
             0 < self.memories().len(),
+            self.memories().len() == self.history().len(),
             self.memories().last() == self.view(),
+    ;
+
+    /// What hardware translates through memory `k` of the EPT is a translation that memory `k`
+    /// of `memories` holds: translation `t` of guest-physical address `gpa`, by a walk from the
+    /// root table that reads only well-formed entries, maps `gpa`'s guest frame to `t`'s frame,
+    /// with `t`'s rights (T4's O1).
+    proof fn lemma_translated(
+        &self,
+        k: int,
+        eptp: u64,
+        gpa: u64,
+        t: EptTranslation,
+        max_leaf: nat,
+        max_phys: u64,
+    )
+        requires
+            0 <= k < self.history().len(),
+            eptrta(eptp) as nat == self.root_table() * 4096,
+            translated(self.history()[k], eptp, gpa, t),
+            walk_wf::<Ept>(self.history()[k], eptrta(eptp), 4, gpa, max_leaf, max_phys),
+            max_leaf <= 3,
+            max_phys <= MAX_PHYS,
+            gpa < 0x10_0000_0000_0000,
+        ensures
+            self.memories().len() == self.history().len(),
+            holds(
+                self.memories()[k],
+                gpa as nat / 4096,
+                Mapping {
+                    frame: frame_number(ept_phys_addr(t, gpa)) as nat,
+                    perms: Perms {
+                        read: t.perms.read,
+                        write: t.perms.write,
+                        execute: t.perms.execute,
+                    },
+                },
+            ),
     ;
 
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
@@ -499,6 +695,22 @@ pub trait RootEpt: Sized {
             old(self).view().contains_key(frame as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -524,6 +736,22 @@ pub trait RootEpt: Sized {
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             old_or_new(
                 old(self).memories(),
                 final(self).memories(),
@@ -557,6 +785,22 @@ pub trait RootEpt: Sized {
             old(self).wf(),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             final(self).view() == old(self).view(),
             old_or_new(
                 old(self).memories(),
@@ -580,6 +824,22 @@ pub trait RootEpt: Sized {
             old(self).fits(*new),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             final(self).view() == old(self).view(),
             old_or_new(
                 old(self).memories(),
@@ -691,6 +951,32 @@ pub trait Shootdown {
     /// A CPU that runs partition `p` may still use translations that `p`'s last generation
     /// removed or narrowed, until a wait.
     spec fn pending(&self, p: nat) -> bool;
+
+    /// What each partition identifier is doing in hv-shootdown's protocol, which the partition
+    /// table's lock holds: its `ops` field.
+    spec fn ops(&self) -> Map<nat, Op>;
+
+    /// The generation of each partition identifier in hv-shootdown's protocol, which the
+    /// partition table's lock holds: its `gens` field. `last` is its `last` field.
+    spec fn gens(&self) -> Map<nat, nat>;
+
+    /// The protocol's fields that the lock holds, as the calls above see them: an identifier has a
+    /// generation while it's live or in an unmap, its invalidation is pending while the unmap
+    /// waits, and no retirement is in progress, since `retire` returns once it's done.
+    proof fn lemma_view(&self)
+        ensures
+            self.ops().dom() == self.gens().dom(),
+            forall|p: nat| #[trigger]
+                self.generation(p) is Some <==> self.ops().contains_key(p) && (self.ops()[p] is Live
+                    || self.ops()[p] is Unmap),
+            forall|p: nat| #[trigger]
+                self.generation(p) is Some ==> self.generation(p)->0 == self.gens()[p],
+            forall|p: nat| #[trigger]
+                self.pending(p) <==> self.ops().contains_key(p) && self.ops()[p] is Unmap,
+            forall|p: nat| #[trigger]
+                self.ops().contains_key(p) ==> !(self.ops()[p] is Closing) && !(
+                self.ops()[p] is Purging),
+    ;
 
     /// Takes identifier `p`, which is free, for a new partition with the next generation.
     fn create(&mut self, p: u16) -> (generation: u64)

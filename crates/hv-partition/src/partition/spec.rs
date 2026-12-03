@@ -111,6 +111,95 @@ pub open spec fn map_refused(
     }
 }
 
+/// Which frames are in VPs' run pages in `s`, any partition's: the root picks them in CreateVp.
+pub open spec fn run_pages(s: State) -> spec_fn(Frame) -> bool {
+    |f: Frame| s.in_run_page(f)
+}
+
+/// The reason that hv gives for a map rep of guest frame `g` to frame `f` with rights `perms`, a
+/// large page from there on if `large`, that isn't valid: the first of its checks that fails, in
+/// their order. hv-spec lets hv name any precondition that fails. hv's pick depends only on what
+/// this reads (T6): whether the partition is a child, its address space `aspace`, the frame
+/// table `frames`, which frames are in VPs' run pages (`run_page`), and the rep's inputs.
+pub open spec fn map_reason(
+    child: bool,
+    aspace: Map<Gfn, Mapping>,
+    frames: Map<Frame, FrameState>,
+    run_page: spec_fn(Frame) -> bool,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+    large: bool,
+) -> Reason {
+    if !child {
+        Reason::Partition
+    } else if large {
+        large_map_reason(aspace, frames, run_page, g, f, perms)
+    } else if !perms.wf() || g >= MAX_GFN as nat {
+        Reason::Parameter
+    } else if aspace.contains_key(g) || (frames.contains_key(f) && (frames[f] is Shared || (
+    frames[f] is Root && run_page(f)))) {
+        Reason::InUse
+    } else {
+        Reason::Access
+    }
+}
+
+/// `map_reason` for a large map.
+#[verifier::opaque]
+pub open spec fn large_map_reason(
+    aspace: Map<Gfn, Mapping>,
+    frames: Map<Frame, FrameState>,
+    run_page: spec_fn(Frame) -> bool,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+) -> Reason {
+    if !perms.wf() || g % LARGE_PAGE_FRAMES != 0 || f % LARGE_PAGE_FRAMES != 0 || g
+        + LARGE_PAGE_FRAMES > MAX_GFN as nat {
+        Reason::Parameter
+    } else if exists|x: Gfn| in_page(g, x) && #[trigger] aspace.contains_key(x) {
+        Reason::InUse
+    } else if exists|h: Frame| in_page(f, h) && !#[trigger] frames.contains_key(h) {
+        Reason::Access
+    } else {
+        large_frames_reason(frames, run_page, f, 0)
+    }
+}
+
+/// The reason for the frames of a large map from frame `f` on, from the `k`-th one on, which
+/// `frames` holds: at the first one that isn't the root's alone and in no VP's run page, InUse if
+/// it's shared or in a run page, and Access otherwise.
+#[verifier::opaque]
+pub open spec fn large_frames_reason(
+    frames: Map<Frame, FrameState>,
+    run_page: spec_fn(Frame) -> bool,
+    f: Frame,
+    k: nat,
+) -> Reason
+    decreases LARGE_PAGE_FRAMES - k,
+{
+    if k < LARGE_PAGE_FRAMES {
+        if frames[f + k] is Root && !run_page(f + k) {
+            large_frames_reason(frames, run_page, f, k + 1)
+        } else if frames[f + k] is Shared || frames[f + k] is Root {
+            Reason::InUse
+        } else {
+            Reason::Access
+        }
+    } else {
+        Reason::Access
+    }
+}
+
+/// `id` is the lowest identifier that isn't the root's and isn't in `ids`, the identifiers in use:
+/// the one that CreatePartition gives a new child, which depends on `ids` alone (T6).
+pub open spec fn lowest_unused(ids: Set<PartitionId>, id: PartitionId) -> bool {
+    &&& id != ROOT
+    &&& !ids.contains(id)
+    &&& forall|q: PartitionId| 0 < q < id ==> #[trigger] ids.contains(q)
+}
+
 /// The TSC offset of a child whose VMM set `tsc_offset`, if it did: 0 until then.
 pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
     match tsc_offset {

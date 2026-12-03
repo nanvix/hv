@@ -21,7 +21,7 @@ use hv_virt::processor::Processor;
 
 use crate::child::{Host, Stop, run};
 use crate::directory::Records;
-use crate::directory::slot::{Observed, Slot};
+use crate::directory::slot::{Claim, Observed, Slot};
 use crate::record::Record;
 
 #[cfg(test)]
@@ -65,11 +65,19 @@ impl Binding {
     }
 }
 
+/// What a dispatch returns: its outcome, and the claim on a VP that shut down, which the caller
+/// parks shut (`Slot::park_shut`).
+pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>);
+
 /// Dispatches the VP in `slot`, of key `key`, on `cpu`, the CPU that `binding` describes, with its
 /// partition's TSC offset `offset`, and runs it until hv returns the CPU to the root. It holds the
 /// VP while it checks it: not shut down, and its control block passes the entry checks. It runs
 /// the VP only if the checks pass, and either way parks it again with its control block clear, so
-/// that any CPU may load it next. It counts the runs in the slot. The directory keeps every
+/// that any CPU may load it next, unless the VP shut down. A VP that a triple fault shut down, in
+/// the run or before it, comes back to the caller instead, claimed as running on `cpu`: the
+/// caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a partition call
+/// finds it running rather than waiting for it. A slot whose VP is parked shut refuses the
+/// dispatch with nothing to return. It counts the runs in the slot. The directory keeps every
 /// parked record idle for CPUs with capabilities `caps`, with the areas that it reaches.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
@@ -79,7 +87,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     offset: u64,
     host: &mut H,
     Ghost(caps): Ghost<Caps>,
-) -> (r: Result<Stop, Refusal>)
+) -> (r: Dispatched<P::Block, M>)
     requires
         old(binding).cpu < slot.cpus(),
         old(binding).cpu as nat == old(cpu).cpu(),
@@ -89,31 +97,42 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
         final(binding).cpu == old(binding).cpu,
-        r is Ok ==> final(cpu).current() is None && final(binding).last == Some(key),
-        r is Err ==> final(cpu).current() == old(cpu).current() && final(binding).last == old(
+        r.0 is Ok ==> final(cpu).current() is None && final(binding).last == Some(key),
+        r.0 is Err ==> final(cpu).current() == old(cpu).current() && final(binding).last == old(
             binding,
         ).last,
+        r.0 matches Ok(Stop::Shutdown) ==> r.1 is Some,
+        r.1 is Some ==> (r.0 matches Ok(Stop::Shutdown)) || (r.0 matches Err(Refusal::Shutdown)),
+        r.1 matches Some(c) ==> slot.owns(c) && c.status() is Running && M::parked(c.record()),
 {
     let mut claim = match slot.hold(binding.cpu) {
         Ok(c) => c,
+        Err(Observed::Shutdown) => {
+            return (Err(Refusal::Shutdown), None);
+        },
         Err(o) => {
-            return Err(Refusal::Slot(o));
+            return (Err(Refusal::Slot(o)), None);
         },
     };
     let refusal = {
         let rec = claim.get_mut();
-        rec.block.set_tsc_offset(offset);
         if let Activity::Shutdown = rec.block.activity() {
             Some(Refusal::Shutdown)
-        } else if !cpu.check(&rec.block) {
-            Some(Refusal::Invalid)
         } else {
-            None
+            rec.block.set_tsc_offset(offset);
+            if !cpu.check(&rec.block) {
+                Some(Refusal::Invalid)
+            } else {
+                None
+            }
         }
     };
     if let Some(refused) = refusal {
+        if let Refusal::Shutdown = refused {
+            return (Err(refused), Some(slot.run(claim, binding.cpu)));
+        }
         slot.park(claim);
-        return Err(refused);
+        return (Err(refused), None);
     }
     let mut claim = slot.run(claim, binding.cpu);
     let stop = {
@@ -130,8 +149,11 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         stop
     };
     binding.last = Some(key);
+    if let Stop::Shutdown = stop {
+        return (Ok(stop), Some(claim));
+    }
     slot.park(claim);
-    Ok(stop)
+    (Ok(stop), None)
 }
 
 } // verus!
