@@ -56,7 +56,8 @@ impl<M: TableMem> Queue<M> {
 ///
 /// # Safety
 ///
-/// No wait names `status`'s word but the queue's own. The unit reads what `mem` holds: it
+/// `Status::new` set `status` up for the waits that hv submits through `regs` alone, and hv uses
+/// its word for nothing else, even once it drops the queue. The unit reads what `mem` holds: it
 /// snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with `flush`.
 /// Dropping `mem` frees no frame that the unit may still fetch, as it may after a `Timeout`:
 /// `VtdMem` frees none.
@@ -114,7 +115,8 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
 ///
 /// # Safety
 ///
-/// `regs` are the registers of the unit that [`enable`] gave `queue` to.
+/// `regs` are the registers that [`enable`] turned `queue` on with, not another `Regs` for the
+/// same unit.
 pub unsafe fn invalidate<B: Bus, M: TableMem>(
     regs: &mut Regs<B>,
     queue: &mut Queue<M>,
@@ -181,7 +183,9 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
     // SAFETY: `enable` turned queued invalidation on with these registers and the queue's frame,
     // and its caller vouched that the unit reads what the queue's memory holds. The memory and
     // its frame are the queue's own, and the queue writes only slots whose descriptors have
-    // completed (`fits`), so the new ones stay as submitted until they complete.
+    // completed (`fits`), so the new ones stay as submitted until they complete. The only wait
+    // among them writes the queue's status word, which `enable`'s caller set up for these
+    // registers' waits alone and keeps for them.
     unsafe { regs.submit(&queue.mem, tail) };
     queue.tail = tail;
     queue.next = data + 1;
@@ -207,8 +211,8 @@ pub unsafe fn invalidate<B: Bus, M: TableMem>(
             forall|i: int| 0 <= i < descs.len() ==> spec::invalidation(#[trigger] descs[i]),
         decreases POLLS - polls,
     {
-        // SAFETY: no wait names the queue's status word but the queue's own (`enable`), and
-        // they all went to this unit (the caller's contract).
+        // SAFETY: `enable`'s caller set the queue's status word up for the waits submitted
+        // through these registers alone (the caller's contract), and nothing else writes it.
         let value = unsafe { regs.wait_status(&queue.status) };
         if value == data {
             proof {

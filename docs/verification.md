@@ -265,9 +265,10 @@ selects: erased for plain builds, and through the Verus driver for verification,
   verified, as a dependency included. `cargo xtask verify` gives each crate its budget; its
   `--rlimit <n>` replaces them all.
 - **No cheating:** a crate without trusted items also verifies with `--no-cheating`, which rejects
-  `assume`, `admit`, `external_body`, and `assume_specification`. A crate that uses VerusSync
-  (`verus_state_machines_macros`) can't: its state machines expand to `assume`s and `external_body`
-  items, which VerusSync's own soundness argument covers, as part of Verus.
+  `assume`, `admit`, `external_body`, and `assume_specification`. That counts the trusted items in the
+  `macro_rules!` of the workspace packages that it builds on, since those macros expand in it. A crate
+  that uses VerusSync (`verus_state_machines_macros`) can't: its state machines expand to `assume`s and
+  `external_body` items, which VerusSync's own soundness argument covers, as part of Verus.
 - **No `global` layout directives:** `--no-cheating` also rejects Verus's `global layout usize is size == 8;`
   and `global size_of usize == 8;`, as "`external_body`/`assume_specification` not allowed": the verifier
   takes the layout as an assumption, which only the static assertion checks. Keep widths explicit instead.
