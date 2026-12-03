@@ -2,13 +2,15 @@
 # Licensed under the MIT License.
 
 # Several minimal Linux children run at once under hv (docs/PLAN.md section 9.4, `linux-child`),
-# each from its own hvctl manifest, as in child-linux: three partitions, minimal-1 to minimal-3,
-# whose manifests are child-linux/minimal.toml under their names on hv's ESP. The root's command
-# line starts child-linux/driver.sh from hv's ESP, which creates and starts the three through
-# hvctl, each in its own OpenVMM, and relays each child's console to the root's (COM2) after its
-# partition's name. Each child prints its shell marker and powers off. The driver checks that each
-# marker reached the root's console after its own child's name, and ends the run through
-# isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
+# each from its own hvctl manifest: three partitions, minimal-1 to minimal-3, whose manifests the
+# driver writes from child-linux/concurrent.toml, each with its child's name, which also goes on
+# the child's command line. The root's command line starts child-linux/driver.sh from hv's ESP,
+# which creates and starts the three through hvctl, each in its own OpenVMM, and relays each
+# child's console to the root's (COM2) after its partition's name. Each child prints its shell
+# marker and stays up. The driver checks that each child's console reached the root's after its
+# own partition's name and names that child, and no other, on the kernel's command line; that all
+# three run at once; and that `hvctl stop` stops each one. It ends the run through isa-debug-exit
+# with 0x72 ("r"), or 0x66 ("f") after a line that says what failed.
 #
 # This needs what child-linux needs, and hv's room for three children.
 timeout-secs = 600
@@ -21,9 +23,7 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 
 [esp.files]
 'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
-'hv-test/minimal-1.toml' = "tests/scenarios/child-linux/minimal.toml"
-'hv-test/minimal-2.toml' = "tests/scenarios/child-linux/minimal.toml"
-'hv-test/minimal-3.toml' = "tests/scenarios/child-linux/minimal.toml"
+'hv-test/concurrent.toml' = "tests/scenarios/child-linux/concurrent.toml"
 'child/vmlinuz' = "target/images/minimal/vmlinuz"
 'child/initramfs.img' = "target/images/minimal/initramfs.img"
 
@@ -42,8 +42,12 @@ com2 = [
     "hv-test: child-linux-concurrent: started minimal-1",
     "hv-test: child-linux-concurrent: started minimal-2",
     "hv-test: child-linux-concurrent: started minimal-3",
-    "hv-test: child-linux-concurrent: minimal-1 is up, and powered off",
-    "hv-test: child-linux-concurrent: minimal-2 is up, and powered off",
-    "hv-test: child-linux-concurrent: minimal-3 is up, and powered off",
+    "hv-test: child-linux-concurrent: minimal-1 is up",
+    "hv-test: child-linux-concurrent: minimal-2 is up",
+    "hv-test: child-linux-concurrent: minimal-3 is up",
+    "hv-test: child-linux-concurrent: 3 children run at once",
+    "hv-test: child-linux-concurrent: stopped minimal-1",
+    "hv-test: child-linux-concurrent: stopped minimal-2",
+    "hv-test: child-linux-concurrent: stopped minimal-3",
     "hv-test: child-linux-concurrent: passed",
 ]

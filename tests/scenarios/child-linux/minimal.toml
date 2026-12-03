@@ -1,11 +1,11 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# The partition of child-linux, and of each child in child-linux-concurrent
-# (tests/scenarios/child-linux.toml, child-linux-concurrent.toml; docs/hvctl.md): the minimal child
-# (images/minimal, docs/linux-images.md), from hv's ESP, on one VP. It checks that its CPU is
-# online, prints its marker, and powers off, which ends OpenVMM. A panic resets it, which ends
-# OpenVMM too, with status 3. The partition's name is the manifest's file name on hv's ESP.
+# The child-linux scenario's partition (tests/scenarios/child-linux.toml; docs/hvctl.md): the
+# minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on one VP. It checks that
+# its CPU is online, prints its marker, and powers off, which ends OpenVMM. A panic resets it,
+# which ends OpenVMM too, with status 3.
+name = "minimal"
 vmm = "openvmm"
 vcpus = 1
 memory_mib = 256
