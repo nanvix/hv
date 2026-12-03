@@ -546,7 +546,7 @@ fn reads_the_log_and_the_counters() {
     hv.write(1, &[CHILD + 1, 1 << 32]);
     let r = vmcall(&mut hv, &mut never(), stats, P, 2 * P);
     assert_eq!(r, completes(Status::INVALID_PARTITION_ID, 0));
-    hv.write(1, &[0, 3 << 32]);
+    hv.write(1, &[0, 4 << 32]);
     let r = vmcall(&mut hv, &mut never(), stats, P, 2 * P);
     assert_eq!(r, completes(Status::INVALID_PARAMETER, 0));
 }
