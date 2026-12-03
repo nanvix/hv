@@ -2,16 +2,30 @@
 // Licensed under the MIT License.
 
 //! hvdrv: hv's driver in the root partition's kernel (docs/hvdrv.md). It finds hv through hv's
-//! CPUID discovery leaves; without hv, it says so and creates no `/dev/hv`.
+//! CPUID discovery leaves, and under hv it registers `/dev/hv`; without hv, it says so, and the
+//! module stays loaded without the device.
 
-use kernel::prelude::*;
+use kernel::{
+    ioctl::{_IOR, _IOW, _IOWR},
+    prelude::*,
+    transmute::AsBytes,
+};
 
 // hvdrv builds hv-abi with the kernel's rustc (docs/PLAN.md §4.8): its crate root becomes a module,
-// whose `#![no_std]` means nothing here, and hvdrv uses only some of its items.
+// whose `#![no_std]` means nothing here, and hvdrv uses only some of its items. The same goes for
+// the interface that it shares with libhv.
 #[allow(dead_code, unreachable_pub, unused_attributes)]
 #[path = "../../crates/hv-abi/src/lib.rs"]
 mod hv_abi;
+#[allow(dead_code, unreachable_pub, unused_attributes)]
+#[path = "uapi/src/lib.rs"]
+mod uapi;
 
+// hvdrv's test build replaces the instructions that reach hv with a fake hv (docs/hvdrv.md,
+// "Testing").
+#[cfg_attr(hvdrv_fake, path = "tests/fake_hv.rs")]
+mod cpu;
+mod device;
 mod discovery;
 
 module! {
@@ -22,14 +36,43 @@ module! {
     license: "Dual MIT/GPL",
 }
 
-struct HvDrv;
+struct HvDrv {
+    _device: Option<Pin<KBox<device::Device>>>,
+}
 
 impl kernel::Module for HvDrv {
     fn init(_module: &'static ThisModule) -> Result<Self> {
-        match discovery::probe() {
-            Ok(hv) => pr_info!("found hv: {hv}\n"),
-            Err(absent) => pr_info!("hv isn't running, so there's no /dev/hv: {absent}\n"),
-        }
-        Ok(Self)
+        let device = match discovery::probe() {
+            Ok(hv) => {
+                pr_info!("found hv: {hv}\n");
+                Some(KBox::pin_init(device::Device::register(hv), GFP_KERNEL)?)
+            }
+            Err(absent) => {
+                pr_info!("hv isn't running, so there's no /dev/hv: {absent}\n");
+                None
+            }
+        };
+        Ok(Self { _device: device })
     }
 }
+
+// The interface's plain-Rust ioctl numbers are the kernel's encodings.
+const _: () = {
+    let ty = uapi::IOCTL_TYPE;
+    assert!(uapi::GET_INFO == _IOR::<uapi::Info>(ty, 0x00));
+    assert!(uapi::CREATE_PARTITION == _IOWR::<uapi::CreatePartition>(ty, 0x01));
+    assert!(uapi::DELETE_PARTITION == _IOW::<u64>(ty, 0x02));
+    assert!(uapi::FINALIZE_PARTITION == _IOWR::<uapi::Partition>(ty, 0x03));
+    assert!(uapi::MAP_GPA == _IOWR::<uapi::MapGpa>(ty, 0x04));
+    assert!(uapi::UNMAP_GPA == _IOWR::<uapi::UnmapGpa>(ty, 0x05));
+    assert!(uapi::CREATE_VP == _IOWR::<uapi::CreateVp>(ty, 0x06));
+    assert!(uapi::DELETE_VP == _IOWR::<uapi::Vp>(ty, 0x07));
+    assert!(uapi::RUN_VP == _IOWR::<uapi::Vp>(ty, 0x08));
+    assert!(uapi::GET_VP_STATE == _IOWR::<uapi::VpState>(ty, 0x09));
+    assert!(uapi::SET_VP_STATE == _IOWR::<uapi::VpState>(ty, 0x0a));
+    assert!(uapi::HVCALL == _IOWR::<uapi::Hvcall>(ty, 0x0b));
+};
+
+// SAFETY: `Info` is `repr(C)`, with only integer fields and no padding (its size is checked), so
+// every byte of a value is initialized.
+unsafe impl AsBytes for uapi::Info {}
