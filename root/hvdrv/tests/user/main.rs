@@ -31,14 +31,14 @@ unsafe extern "C" {
 
 const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
-const ENOMEM: i32 = 12;
 const EBUSY: i32 = 16;
 const EINVAL: i32 = 22;
 const ENOTTY: i32 = 25;
+const ENOSPC: i32 = 28;
 
-/// hv's `INVALID_PARTITION_STATE` and `INSUFFICIENT_MEMORY` statuses.
+/// hv's `INVALID_PARTITION_STATE` and `NO_RESOURCES` statuses.
 const INVALID_PARTITION_STATE: u16 = 0x0007;
-const INSUFFICIENT_MEMORY: u16 = 0x000b;
+const NO_RESOURCES: u16 = 0x001d;
 
 /// What `GET_INFO` reports for the fake hv.
 const FAKE_INFO: uapi::Info = uapi::Info {
