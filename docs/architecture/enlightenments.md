@@ -161,34 +161,41 @@ sequenceDiagram
     participant H as hv
     participant C as Child VP
     V->>H: discovery: the fast paths that hv has
-    V->>H: SetMsrPolicy: the default MSRs, and the chosen fast paths' synthetic MSRs
+    V->>H: SetMsrPolicy: the default MSRs, the hypercall page's, and the chosen fast paths'
     V->>H: SetHypercallPolicy: the chosen fast paths' TLFS hypercalls
     V->>H: FinalizePartition: both policies fixed
     Note over V: its hypervisor leaves recommend the chosen hypercalls
-    C->>H: VMCALL at CPL 0, with a call code in the policy
+    C->>H: WRMSR to the hypercall MSR, which enables the page
+    H->>H: write the page's code in place
+    C->>H: VMCALL that the TLFS allows, with a call code in the policy
     H->>H: run the call, and complete it in the VP's registers
     H->>C: re-enter, with no exit to the VMM
-    C->>H: any other VMCALL
+    C->>H: any other VMCALL that the TLFS allows
     H-->>V: HYPERCALL_INTERCEPT, as in step 1
 ```
 
 - **Fast paths are units.** The ABI defines each fast path: the TLFS hypercalls and synthetic MSRs that it takes
-  over, and whether it needs the vLAPIC. Discovery reports the fast paths that hv has, so a VMM opts into those
-  alone, and a newer VMM still runs on an older hv. A policy holds all of a fast path's calls or MSRs, or none of
-  them, so hv and the emulator never share a fast path's state, and hv refuses a fast path that needs the vLAPIC for
-  a partition without it.
-- **What hv handles.** hv runs a child's VMCALL itself when its call code is in the partition's hypercall policy and
-  the caller is at CPL 0, as the forwarded path requires. It takes the call in either TLFS form, 64-bit or 32-bit,
-  checks its control word and inputs as the TLFS says, and completes it as the VMM would: the status and any outputs
-  in the VP's registers, and RIP past the VMCALL. Every other VMCALL still exits to the VMM, which raises #UD for a
-  caller above CPL 0, as in step 1. A processor set names VPs by their VP index in hv, which the VMM reports as their
-  TLFS VP index too.
+  over, and what it needs: another fast path, or the vLAPIC. Discovery reports the fast paths that hv has, so a VMM
+  opts into those alone, and a newer VMM still runs on an older hv. A policy holds all of a fast path's calls or
+  MSRs, or none of them, so hv and the emulator never share a fast path's state, and hv refuses a fast path whose
+  needs the partition doesn't meet.
+- **The hypercall page comes first.** With it, hv handles the guest OS ID and hypercall MSRs for the partition, and
+  writes the page's code in place when the guest enables it, as the emulator does in step 1. hv then applies the
+  TLFS's rules to every VMCALL of the child: outside protected mode, above CPL 0, or while the page is disabled, a
+  VMCALL raises #UD, and the VMM sees only the calls that the TLFS allows. Every fast path with hypercalls needs it,
+  since hv can't apply those rules without the page's state, and a guest gets the same #UD whoever would serve the
+  call.
+- **What hv handles.** hv runs a child's VMCALL itself when the TLFS allows it and its call code is in the
+  partition's hypercall policy. It takes the call in either TLFS form, 64-bit or 32-bit, checks its control word and
+  inputs as the TLFS says, and completes it as the VMM would: the status and any outputs in the VP's registers, and
+  RIP past the VMCALL. Every other allowed VMCALL still exits to the VMM, as in step 1. A processor set names VPs by
+  their VP index in hv, which the VMM reports as their TLFS VP index too.
 - **State, and saving it.** The state that a fast path moves into hv stays readable and writable while its VP is
   idle, so the VMM still saves and restores a child whole: new `GetVpState` and `SetVpState` types hold the state
   that isn't a register, such as the synthetic timers' state in the TLFS layout; the values that the TLFS names as
-  registers, such as the SINTs, take `GetVpRegisters` and `SetVpRegisters` under those names; and state that the
-  partition shares becomes new partition properties. That's how `virt_mshv` reaches the same state in the Microsoft
-  hypervisor. The flush and IPI fast paths keep no state.
+  registers, such as the SINTs or the hypercall MSR, take `GetVpRegisters` and `SetVpRegisters` under those names,
+  the partition-wide ones through any of the partition's VPs, as in the TLFS. That's how `virt_mshv` reaches the
+  same state in the Microsoft hypervisor. The flush and IPI fast paths keep no state.
 
 ### Remote TLB flushes
 
@@ -219,7 +226,7 @@ sequenceDiagram
   target's CPU, or the target sees the mark and invalidates before it enters.
 - The wait is bounded: a target leaves the child at the kick, and a CPU that waits keeps acknowledging other CPUs'
   kicks, as in an unmap. A kicked target's dispatch returns `interrupted`, and its VMM thread dispatches it again.
-- It needs no vLAPIC, so this fast path comes first.
+- It needs no vLAPIC, so this fast path comes first, with the hypercall page.
 
 ### IPIs
 
@@ -280,8 +287,11 @@ signals its events, through new root calls, as `virt_mshv` does with the Microso
 - **Fast paths as units, which discovery announces.** Splitting a fast path's calls or MSRs between hv and the VMM
   would split its state, and a VMM needs to know what hv can take before it opts in, as it does for CPUID with
   `GetSupportedCpuid`.
-- **hv completes every call that it takes.** A call in the policy from CPL 0 never reaches the VMM, so the VMM
-  needn't implement it too, and a guest gets one behavior for it.
+- **hv completes every call that it takes.** A call in the policy that the TLFS allows never reaches the VMM, so the
+  VMM needn't implement it too, and a guest gets one behavior for it.
+- **hv owns the hypercall page when it takes hypercalls.** The TLFS's #UD rules depend on whether the guest enabled
+  its page. hv applies them for the calls that it handles, so it keeps the page's MSRs itself rather than a copy that
+  the VMM would have to keep in step.
 - **The flush reuses the world switch's rule.** Making its targets' translations stale, with the unmap protocol's
   kicks for the running ones, needs no new invalidation path and no new state, and the TLFS allows a flush of more
   than the call asks.
