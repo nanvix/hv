@@ -41,8 +41,9 @@ impl CallCode {
     /// ([`DispatchOutcome::INTERRUPTED`]). Fails with
     /// `INVALID_PARTITION_ID` (not a child), `INVALID_PARTITION_STATE` (setup),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running, or shut down), `INVALID_PARAMETER` (an
-    /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register, or
-    /// registers that fail VM entry's checks together), without entering the VP.
+    /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register, registers
+    /// that fail VM entry's checks together, or both the `PENDING_INTERRUPTION` and
+    /// `PENDING_EVENT0` registers pending), without entering the VP.
     pub const DISPATCH_VP: Self = Self(0x0203);
     /// [`VpRegistersHeader`], then `count` register names (4 bytes each); the output holds their
     /// values (16 bytes each), in order. Fails with `INVALID_PARAMETER` (reserved bits, or

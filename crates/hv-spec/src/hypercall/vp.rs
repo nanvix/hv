@@ -52,6 +52,21 @@ pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> b
     arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
 }
 
+/// The registers that a SetVpCpuid from CPUID table `old` to table `new` resets: the VP state
+/// whose layout the table sets, which the old values don't fit once it changes, such as the XSAVE
+/// components that the table enables. hv-abi-v0 defines it.
+#[verifier::opaque]
+pub open spec fn cpuid_reset_regs(
+    old: Map<CpuidKey, (nat, nat, nat, nat)>,
+    new: Map<CpuidKey, (nat, nat, nat, nat)>,
+) -> Set<RegId> {
+    arbitrary::<
+        spec_fn(Map<CpuidKey, (nat, nat, nat, nat)>, Map<CpuidKey, (nat, nat, nat, nat)>) -> Set<
+            RegId,
+        >,
+    >()(old, new)
+}
+
 /// `v` is an idle VP of a child.
 pub open spec fn idle_child_vp(s: State, v: VpRef) -> bool {
     s.is_child(v.partition) && s.has_vp(v) && s.vp(v).run is Idle
@@ -92,10 +107,11 @@ pub open spec fn delete(s: State, v: VpRef) -> State {
 }
 
 /// DispatchVp (§4.4): the root VP on `cpu` hands the CPU to child VP `v`, which runs there
-/// until an exit returns the CPU to the root. Entering, the CPU flushes `v`'s partition if its
+/// until an exit returns the CPU to the root. The CPU keeps the length of the root VP's VMCALL,
+/// `len`, so that the root resumes past it then. Entering, the CPU flushes `v`'s partition if its
 /// flushed generation is behind (§4.5).
-pub open spec fn dispatch(s: State, cpu: CpuId, v: VpRef) -> State {
-    let entered = Cpu { mode: CpuMode::Child { vp: v }, ..s.cpus[cpu] };
+pub open spec fn dispatch(s: State, cpu: CpuId, v: VpRef, len: nat) -> State {
+    let entered = Cpu { mode: CpuMode::Child { vp: v, vmcall_len: len }, ..s.cpus[cpu] };
     State {
         cpus: s.cpus.insert(cpu, entered.catch_up(v.partition, s.partitions[v.partition].ept_gen)),
         ..s.with_vp(v, Vp { run: RunState::Running { cpu }, ..s.vp(v) })
@@ -148,13 +164,16 @@ pub open spec fn set_state(
     }
 }
 
-/// The VMM sets CPUID results of VP `v`, merged into its table.
+/// The VMM sets CPUID results of VP `v`, merged into its table. The registers that the change
+/// resets (`cpuid_reset_regs`) leave the VP's map, so they hold their reset values again.
 pub open spec fn set_cpuid(
     s: State,
     v: VpRef,
     entries: Map<CpuidKey, (nat, nat, nat, nat)>,
 ) -> State {
-    s.with_vp(v, Vp { cpuid: s.vp(v).cpuid.union_prefer_right(entries), ..s.vp(v) })
+    let cpuid = s.vp(v).cpuid.union_prefer_right(entries);
+    let regs = s.vp(v).regs.remove_keys(cpuid_reset_regs(s.vp(v).cpuid, cpuid));
+    s.with_vp(v, Vp { cpuid, regs, ..s.vp(v) })
 }
 
 /// The VMM asserts an interrupt for a child's VP, or injects an event such as an NMI (stage A,
