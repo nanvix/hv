@@ -18,6 +18,7 @@ hv-hwspec = { path = "../hv-hwspec" }
 hv-hypercall = { path = "../hv-hypercall" }
 hv-mm = { path = "../hv-mm" }
 hv-paging = { path = "../hv-paging" }
+hv-shootdown = { path = "../hv-shootdown" }
 hv-spec = { path = "../hv-spec" }
 vstd = { workspace = true, features = ["alloc"] }
 

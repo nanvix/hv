@@ -6,7 +6,6 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use hv_hwspec::addr::PhysMem;
 use vstd::prelude::*;
 
 use super::{Load, TableMem};
@@ -126,21 +125,14 @@ impl TableMem for DirectMem {
 
 /// RAM that hv reads at its physical address plus a fixed offset, the base of hv's direct map, one
 /// 8-byte word at a time: what hv's reads of a child's memory load. Trusted (docs/TRUSTED.md): it
-/// loads through raw pointers, and assumes that the loads of one value see one snapshot of RAM,
-/// `words()`, although the child and other processors may write it meanwhile. hv makes a fresh
-/// value for each call.
+/// loads through raw pointers. It says nothing about the values: the child and other processors
+/// may write a word between two loads of it, so a reader that needs one memory reads each word
+/// once (hv-guest's `memo`).
 pub struct DirectRam {
     offset: u64,
-    #[allow(dead_code)]
-    words: Ghost<PhysMem>,
 }
 
 impl DirectRam {
-    /// The 8-byte value at each 8-byte-aligned physical address, as the loads return it.
-    pub closed spec fn words(&self) -> PhysMem {
-        self.words@
-    }
-
     /// RAM that hv reads at its physical address plus `offset`.
     ///
     /// # Safety
@@ -152,17 +144,16 @@ impl DirectRam {
     /// back to the root.
     #[verifier::external_body]
     pub unsafe fn new(offset: u64) -> Self {
-        DirectRam { offset, words: Ghost::assume_new() }
+        DirectRam { offset }
     }
 
-    /// Loads the 8 bytes at `addr`, an 8-byte-aligned physical address.
+    /// Loads the 8 bytes at `addr`, an 8-byte-aligned physical address: whatever the word holds
+    /// at that moment.
     #[verifier::external_body]
-    pub fn load(&self, addr: u64) -> (value: u64)
+    pub fn load(&self, addr: u64) -> u64
         requires
             addr & 7 == 0,
             addr < 0x10_0000_0000_0000,
-        ensures
-            value == self.words()(addr),
     {
         let word = addr.wrapping_add(self.offset) as *mut u64;
         // SAFETY: the word is RAM mapped at its address plus the offset (`DirectRam::new`), and
