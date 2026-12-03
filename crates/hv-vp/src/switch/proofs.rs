@@ -6,6 +6,7 @@ use vstd::prelude::*;
 use hv_hwspec::regs::*;
 use hv_hwspec::vmx::controls::VmcsControls;
 
+use super::ChildFilter;
 use super::spec::*;
 
 verus! {
@@ -31,6 +32,18 @@ pub proof fn lemma_disjoint(c: VmcsControls, r: Reg)
         !entry_loads(c, r),
         !exit_saves(c, r),
 {
+}
+
+/// Every MSR that the children's filter lets a child access without an exit is switched on every
+/// world switch, under hv's child controls (T6).
+pub proof fn lemma_filter_switched(c: VmcsControls, msr: u32, write: bool)
+    requires
+        child_controls(c),
+        ChildFilter::native(msr, write),
+    ensures
+        switched(c, Reg::Msr(msr)),
+{
+    lemma_switched(c, Reg::Msr(msr));
 }
 
 } // verus!

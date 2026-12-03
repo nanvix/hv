@@ -14,6 +14,7 @@ hv-acpi = { path = "../crates/hv-acpi" }
 hv-boot = { path = "../crates/hv-boot" }
 hv-console = { path = "../crates/hv-console" }
 hv-ept = { path = "../crates/hv-ept" }
+hv-hwspec = { path = "../crates/hv-hwspec" }
 hv-hypercall = { path = "../crates/hv-hypercall" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
 hv-iommu = { path = "../crates/hv-iommu" }
