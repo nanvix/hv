@@ -3,7 +3,7 @@
 
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Cpu, Partition, Policy, State};
+use hv_spec::state::{Cpu, Domain, IotlbEntry, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
@@ -22,10 +22,10 @@ impl View for Phase {
     }
 }
 
-/// What v0 has of the components that no partition or memory call creates: device domains
-/// only of the root, no interrupt routes, and no run pages of the root's VPs.
+/// What v0 has of the components that no partition or memory call creates: one device domain,
+/// the root's identity domain, no interrupt routes, and no run pages of the root's VPs.
 pub open spec fn v0(s: State) -> bool {
-    &&& forall|d: DomainId| #[trigger] s.domains.contains_key(d) ==> s.domains[d].owner == ROOT
+    &&& s.domains.dom() == set![ROOT_DOMAIN]
     &&& s.routes.is_empty()
     &&& s.partitions.contains_key(ROOT) ==> forall|i: VpIndex| #[trigger]
         s.partitions[ROOT].vps.contains_key(i) ==> s.partitions[ROOT].vps[i].run_page.is_empty()
@@ -66,7 +66,7 @@ pub open spec fn pool_moves(pre: State, post: State) -> bool {
         }
 }
 
-impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
         0 < p < self.children@.len() && self.children@[p as int] is Some
@@ -86,13 +86,24 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
     }
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
-    /// formed, and the pool frames that hold metadata are exactly the children's tables.
+    /// formed, the pool frames that hold metadata are exactly the children's tables, and the
+    /// root's EPT and identity domain hid every pool frame, so that a withdrawal needs no memory.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
         &&& self.children@[0] is None
         &&& forall|p: PartitionId| #[trigger] self.live(p) ==> self.child(p).space.wf()
         &&& forall|p: PartitionId| #[trigger] pool_of(self.frames@, p) == self.metadata(p)
+        &&& self.root.ept.wf()
+        &&& self.root.iommu.wf()
+        &&& forall|f: Frame|
+            #![trigger self.frames@[f]]
+            self.frames@.contains_key(f) && self.frames@[f] is HvPool ==> self.hides(f)
+    }
+
+    /// The root's EPT and identity domain hid frame `f`.
+    pub open(super) spec fn hides(&self, f: Frame) -> bool {
+        self.root.ept.hidden().contains(f) && self.root.iommu.hidden().contains(f)
     }
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
@@ -117,6 +128,7 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         &&& self.wf()
         &&& self.represents(s)
         &&& s.cpus == self.cpus_now()
+        &&& s.iotlb == self.iotlb_now()
         &&& self.quiet()
     }
 
@@ -127,11 +139,17 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         &&& self.wf()
         &&& self.represents(s)
         &&& s.cpus == self.cpus_view()
+        &&& s.iotlb == self.iotlb_now()
     }
 
     /// The CPUs as they are.
     pub open(super) spec fn cpus_now(&self) -> Map<CpuId, Cpu> {
         self.cpus.cpus()
+    }
+
+    /// What the IOTLBs cache.
+    pub open(super) spec fn iotlb_now(&self) -> Set<IotlbEntry> {
+        self.root.iommu.iotlb()
     }
 
     /// The CPUs once the pending invalidation is done.
@@ -147,14 +165,17 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         self.pending is None
     }
 
-    /// The table's frames, children, and last generation are `s`'s, the root has the default
-    /// properties, and `s` has v0's shape. The root's address space and VPs are other
-    /// components'.
+    /// The table's frames, children, and last generation are `s`'s, as are the root's address
+    /// space, identity domain, and generation; the root has the default properties, and `s` has
+    /// v0's shape. The root's VPs are other components'.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.generation as nat
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
+        &&& s.partitions[ROOT].aspace == self.root.ept.view()
+        &&& s.partitions[ROOT].ept_gen == self.root.generation as nat
+        &&& s.domains[ROOT_DOMAIN] == (Domain { owner: ROOT, map: self.root.iommu.view() })
         &&& forall|p: PartitionId|
             p != ROOT ==> (#[trigger] s.partitions.contains_key(p) <==> self.live(p))
         &&& forall|p: PartitionId| #[trigger] self.live(p) ==> s.partitions[p] == self.child_view(p)
