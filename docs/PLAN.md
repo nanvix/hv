@@ -120,7 +120,7 @@ What the requirements mean here:
 | Branch protection | `main` requires the two checks of `ci.yml`: `checks` (trust-report, lint, build, test, and boot-smoke, as steps of one job) and `verify`; and resolved conversations. No required reviews; force pushes and deletion are blocked. Actions get a read-only default token, can't approve PRs, and must be pinned by SHA |
 | Code layout | Verus specs and proofs live in separate files from executable code, per module: `foo.rs` (code + the contracts Verus needs inline), `foo/spec.rs`, `foo/proofs.rs`. Unit tests in `foo/tests.rs`, integration tests in `<crate>/tests/` |
 | Architecture docs | `docs/architecture/`: a directory of pages with Mermaid diagrams, kept architectural and updated by the PRs that change the architecture |
-| OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. The spike's `virt_hv` skeleton stays on `hv/virt-hv-spike` as a reference, and `openvmm-virt-hv` (M5) lands it through reviewed PRs. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
+| OpenVMM fork | The existing public fork `nanvix/openvmm`, with hv's work on `hv/...` branches; it's the `third_party/openvmm` submodule. `virt_hv`'s PRs go to the long-lived `hv/main`, from upstream OpenVMM 0f1f0f08, under the `hv-main` ruleset (a PR, resolved threads, merge commits only, Copilot review on push, no deletion or force push), and the orchestrator merges them. GitHub keeps the fork's Actions disabled, so `virt_hv`'s CI runs from nanvix/hv (`virt-hv.yml`, 2026-12-03). The spike's `virt_hv` skeleton stays on `hv/virt-hv-spike` as a reference, and `openvmm-virt-hv` (M5) lands it through reviewed PRs. Upstreaming `virt_hv` and proposing `CONFIG_RUST=y` to Azure Linux are decided later |
 | Isolation theorems | **T1:** no frame is reachable by two children; child-to-child sharing is excluded, with no future support planned. **T10 (new):** a child reaches only frames it owns or `Shared(Root, itself)`. **T3** also allows the root-accessible firmware regions (ACPI tables, RMRRs), never `Hv` or `HvPool` frames. **T4:** after an unmap returns, no CPU or IOTLB can *use* a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them (§6.2) |
 | Device DMA (v0) | Child RAM stays in the root's VT-d identity domain, so root devices may DMA into child memory: children trust the root, and OpenVMM's backends can do zero-copy I/O. No device ever reaches `Hv` or `HvPool` frames |
 | Platform lock bits | hv refuses to start while a chipset or firmware lock bit is open (a boot precondition of the global invariant). Under QEMU, if q35 leaves them open, hv needs an explicit, documented dev-only override |
@@ -175,6 +175,8 @@ What the requirements mean here:
 | QEMU pin (2026-12-01) | 11.2.0-rc0 with files from 11.1.0, until a complete 11.2 installer ships | Waiting for a complete 11.2 installer, with 11.1.0 and `-cpu host,-vmx` meanwhile; an MSYS2 build of master | 11.1.0 can't boot OVMF while CPUID shows VMX (§7.4) |
 | Hypercall convention (2026-12-01) | TLFS style, with the TLFS exit-message and register layouts | An hv-specific convention and layouts | Still no Microsoft hypervisor ABI compatibility: call codes and semantics are hv's own |
 | `virt_hv` skeleton (2026-12-01) | Stays on `hv/virt-hv-spike` as a reference; `openvmm-virt-hv` lands it through reviewed PRs | Merging the spike into `hv/main` | |
+| `virt_hv` home and CI (2026-12-03) | `virt_hv`'s PRs go to nanvix/openvmm's long-lived `hv/main` (upstream OpenVMM 0f1f0f08) under the `hv-main` ruleset, and the orchestrator merges them. GitHub keeps the fork's Actions disabled, so `virt_hv`'s CI runs from nanvix/hv: `virt-hv.yml`, a `workflow_dispatch` workflow that takes a nanvix/openvmm ref and runs without caches, so the fork's commits can't write hv's cache. `virt_hv` takes `libhv` as a Cargo git dependency on nanvix/hv, pinned by `rev`, with no copies | Re-enabling the fork's Actions and turning off the heavy upstream workflows (option A, the owner's call) | The owner was unavailable. Copilot's review runs in the fork, and the orchestrator also reviews the larger `virt_hv` code PRs |
+| `virt_hv` guest memory in v0 (2026-12-03) | `hvdrv` pins a snapshot of the pages, so `virt_hv` refuses device memory regions (`supports_device_memory` is false), and every VA invalidation or remap of a mapped range comes after `UNMAP_GPA`. Until the owner rules on read-only pins in `hvdrv` (#934), a read-only guest range is served from a copy, writable anonymous memory that the child maps read-only: the source stays immutable while it's mapped, each copied range is logged, and a tracked item replaces the copy | Dynamic regions through `UNMAP_GPA` hooks, or an MMU notifier in `hvdrv`, which would be an `hvdrv` design change for the owner | Read-only pins (#934) are pending with the owner |
 | Verus pipeline (2026-12-01) | Plain cargo, with `cargo verus verify` as the gate; per-crate rlimit metadata (default 10) | `cargo verus build` for every build; one global `--rlimit 60` | Recommended by `verus-toolchain-spike`; reversible |
 | PR workflow (2026-12-01, evening) | Copilot reviews every ready PR; the author resolves every thread and labels it `ready-to-merge`; the merge captain merges with merge commits; PRs of about 400 lines (600 at most); stacked drafts marked ready by the merge captain at most 3 PRs above `main` (2026-12-02) | The owner reviewing every PR, after an automated pre-review comment; 200-line PRs | Supersedes the morning's PR workflow, stacked-PR, pre-review, and size-cap entries. The owner decides design questions only; `main` requires resolved conversations |
 | Merge throughput (2026-12-02, owner) | Stay on GitHub Free, whose 20 concurrent Actions jobs CI and the Copilot reviews share. The merge captain still marks stacked drafts ready at most 3 PRs above `main`, and at most 8 per pass | A GitHub Team plan; a merge queue | From the owner's merge-throughput study: those 20 jobs are the bottleneck, and a merge queue would slow the draining of stacks by about 41% |
@@ -202,6 +204,9 @@ What the requirements mean here:
 | Exception-delivery loops (2026-12-02, owner) | After hv reflects an exception whose exit interrupted another event delivery (IDT-vectoring information valid), it returns the CPU to the root instead of re-entering the child. As defense in depth, it also returns to the root after 64 consecutive exits that it handled itself (§4.4) | Re-entering the child after every exit that hv handles | The forced #AC and #DB intercepts turn the CVE-2015-5307 and CVE-2015-8104 loops into exits, but without these rules hv would re-enter the child forever. With them, a child can never pin a physical CPU in hv, and the normal path costs nothing |
 | ABI v0 (2026-12-02, owner) | Tagged `abi-v0`, with the remaining ABI choices accepted as implemented. Later changes are additive (calls, fields, and message types that feature bits announce) or go into a later version, and `docs/abi.md` says which (§4.8) | | |
 | ABI additions after `abi-v0` (2026-12-02) | All additive: `DispatchVp` reports hv's bounded-time returns as `interrupted` (#555); discovery leaf `0x4000_0004` gives the most VPs that a partition can have, 256 in v0, and the width of a child's guest-physical addresses, 48 bits in v0 (#563); a new VP starts in the architectural power-up state (Intel SDM Vol. 3A, Table 10-1), and a register keeps its reset value until the VMM sets it or the VP runs (#576); a withdrawal never needs memory, so it never fails with `INSUFFICIENT_MEMORY` (#634); `GetVpState` with too small a buffer fails with `INSUFFICIENT_BUFFER` but still writes the state's size, and a call with no buffer pages is valid, so a VMM can ask for the size first, as with `WHvGetVirtualProcessorState` (§4.8) | | Orchestrator, minor; `docs/abi.md` has the details. A pool frame stays out of the root's mappings through the tables that its deposit split, so returning it allocates nothing. The state's size follows only from what the VMM configured, the VP's CPUID table |
+| `DispatchVp` acceptance (2026-12-03, provisional) | hv-spec stays VMX-free: `DispatchVp` enters a VP only if its registers and activity state are in `Platform::enterable`, the states that the platform's CPUs can enter under hv's controls, fixed at boot, and otherwise fails with `INVALID_REGISTER_VALUE`. hv-virt's `check` is exact (`ok == valid`). So that acceptance depends on the registers alone, the interrupt shadow is kept canonical, pending debug exceptions become a VP register (additive), and v0 refuses 32-bit PAE paging mode (§4.8) | Defining acceptance in hv-spec against hv-hwspec's VM-entry checks, which would tie the model to VMX's hidden VMCS fields and hv's controls; refusing PAE by a VP's history, which needs a per-VP model flag | The owner reviews it with T1–T10 |
+| ABI v0 clarifications (2026-12-03) | A doc-only clarification that adds no status code and changes no layout or defined behavior stays v0 (#809, #813, #825, #837), and its PR says "ABI: v0, clarification only". A change to a layout, a status code, or a defined result goes to the orchestrator first (§4.8) | | v0 hasn't been released to any outside consumer, and this matches the rule for additive changes |
+| T8 reset states (2026-12-03) | hv-virt has a view-level `real_mode(g)` predicate: hv-vp proves it of `CreateVp`'s state and of INIT followed by SIPI, and hv-vmx's `lemma_real_mode_passes` turns it into `guest_state_ok`. `set_activity(WaitForSipi)` clears what INIT discards outside the view: the pending-debug bits that the new register doesn't hold (enabled breakpoint and RTM), and interruptibility bits 2 and 4. INIT resets the pending-debug-exceptions register itself, with its other registers. Composing these facts stays in hv's glue, under approved rows, and `docs/composition.md` lists it (§6.2) | A trait-level ghost `hidden()` now, which would verify the composition too | A later strengthening, offered to the owner only if T8 is wanted end to end |
 | Frame table span (2026-12-02) | The 2-byte codes span max(4 GiB, the end of the memory map's last RAM or hv region); every frame above is `Reserved`, and MMIO that hv keeps above the span makes it refuse to start (§4.5) | The end of the map's last region of any kind (2026-12-01) | A high reserved region, AMD's HyperTransport hole near 1 TiB under QEMU TCG, made hv allocate 512 MiB of codes and panic at boot (#546). The table's view doesn't change |
 | Pool capacity (2026-12-02) | 1/64 of the root's RAM frames by default, with an `hv.toml` key to override it (§4.5) | | As `frame-ownership` recommended; reversible |
 | Real-hardware memory maps (2026-12-02) | `frame-ownership`'s host tests over a real machine's memory map wait for the bare-metal test machine (§8.1) | A stand-in from the development laptop | Under Hyper-V, Windows doesn't see the firmware's memory map, and the repository is public. As `frame-ownership` recommended |
@@ -677,7 +682,9 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   the TSC frequency. Only the root sees these leaves: for a child, the hypervisor leaves `0x4000_0000`–`0x4FFF_FFFF`
   belong to its VMM, which puts the HV#1 leaves there.
 - **Versioning:** ABI v0 is tagged `abi-v0` (owner, 2026-12-02). Later changes are additive (calls, fields, and
-  message types that feature bits announce) or go into a later version, and `docs/abi.md` says which.
+  message types that feature bits announce) or go into a later version, and `docs/abi.md` says which. A doc-only
+  clarification that adds no status code and changes no layout or defined behavior stays v0; a change to a
+  layout, a status code, or a defined result goes to the orchestrator first (2026-12-03).
 - **Calling convention** (TLFS style, decided 2026-12-01): VMCALL.
   - `RCX` is the control word: the call code in bits 0–15, the fast flag in bit 16, the rep count in bits 32–43,
     and the rep start index in bits 48–59.
@@ -708,6 +715,15 @@ cmdline = "root=PARTUUID=<uuid> ro console=ttyS1,115200 console=tty0 nmi_watchdo
   - `TranslateGva` (read only: v0 rejects the "set accessed/dirty bits" option with `INVALID_PARAMETER`), assert
     interrupt / inject event, set the per-VP CPUID policy and the MSR policy;
   - `LogRead`, `Stats`.
+- **What `DispatchVp` enters** (provisional, 2026-12-03, for the owner's review of T1–T10): a VP whose registers
+  and activity state the platform can enter. hv-spec models that set as `Platform::enterable`, fixed at boot, so
+  the model stays VMX-free; for any other state, `DispatchVp` fails with `INVALID_REGISTER_VALUE` without entering
+  the VP. hv-virt's VM-entry `check` is exact, and acceptance depends on the registers alone: the interrupt shadow
+  is kept in a canonical form, and pending debug exceptions are a VP register (TLFS
+  `HvX64RegisterPendingDebugException`), an additive ABI change. In v0, `DispatchVp` also refuses 32-bit PAE paging
+  mode (CR0.PG and CR4.PAE set, EFER.LMA clear), whose VM entry needs the page-directory pointers. v0's children
+  are 64-bit and never stop in that mode, and a later change that loads the pointers through the verified walker
+  lifts the refusal.
 - **Children:** no native hv calls at first. Hyper-V-style calls are forwarded to the VMM.
 - **What OpenVMM needs** (`openvmm-backend-spike`, `docs/openvmm-integration.md`, 2026-12-01):
   - CPUID is set per VP, because several leaves carry the VP's APIC ID.
@@ -893,7 +909,10 @@ docs/                              # PLAN (this file), architecture/ (pages), th
 
 T1, T3, and T4 were sharpened, and T10 added, on 2026-12-01 (§2.2). T8 rests on one trusted assumption, which the
 owner approved with the hardware models on 2026-12-02: the model of the VM-entry checks is sound in one direction,
-so a state that passes the modeled checks passes the processor's.
+so a state that passes the modeled checks passes the processor's. A VP's reset states reach T8 through hv-virt's
+`real_mode` predicate: hv-vp proves it of `CreateVp`'s state and of INIT followed by SIPI, and hv-vmx turns it
+into the modeled checks. Composing those facts with the state outside hv-virt's view stays in hv's trusted glue,
+which `docs/composition.md` lists (2026-12-03).
 
 ### 6.3 Verified vs. trusted
 
@@ -1833,6 +1852,12 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     - THP through `madvise`, and hugetlb pages reserved through `vm.nr_hugepages`, give 2 MiB-contiguous frames.
       A memfd gets THP only when the root's `transparent_hugepage/shmem_enabled` is `advise` or higher, unless
       it's a hugetlb memfd (`MFD_HUGETLB`).
+    - In v0, `virt_hv` refuses device memory regions (`supports_device_memory` is false), and every VA
+      invalidation or remap of a mapped range comes after `UNMAP_GPA`, since `hvdrv` pins a snapshot of the pages
+      (2026-12-03).
+    - Until the owner rules on read-only pins in `hvdrv` (#934), a read-only guest range is served from a copy,
+      writable anonymous memory that the child maps read-only. The source stays immutable while it's mapped, and
+      each copied range is logged.
   - the run loop and exit translation;
   - port I/O and MMIO via `x86emu`, with register and GVA support;
   - pushing the CPUID/MSR policy;
@@ -1841,7 +1866,9 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - run cancellation and kicks;
   - VP state get/set.
 
-  It's built in the Azure Linux 4 container and packaged as the `openvmm-hv` RPM.
+  It's built in the Azure Linux 4 container and packaged as the `openvmm-hv` RPM. Its PRs go to nanvix/openvmm's
+  `hv/main`, its CI runs from nanvix/hv's `virt-hv.yml` on a fork ref, and it takes `libhv` as a Cargo git
+  dependency pinned by `rev` (2026-12-03).
 - **Notes** (`libhv-hvctl`'s findings, 2026-12-02):
   - OpenVMM has no default firmware, so its command line names the UEFI firmware, and a direct boot needs `--hv`
     for VMBus devices.

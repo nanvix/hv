@@ -200,6 +200,17 @@ and the memory at which each generation began, in ghost state, and its invariant
 memories are covered from there for every generation up to the partition's current one. For the root, a deposit
 hides a frame and takes a new generation once the EPT's writes are done, a withdrawal reveals one within the
 generation, and a retype keeps the translations through both of its generations.
+The table's invariant also keeps the pool frames that hold metadata out of reach of what the root's CPUs and devices
+may still cache (T4's pool side). It records the root's generation at its last invalidation, which every CPU that
+runs the root has flushed, and no memory of the root's EPT from where that generation or a later one began
+translates to such a frame; no IOTLB caches one either. So a call takes pool frames for metadata only once the
+root's invalidation is done and no drain is pending: a map rep carries out the pending invalidation first, and fails
+for lack of memory while a deposit's drain is pending, which hv's dispatcher never lets happen.
+The partition table assembles T4 between calls (`lemma_t4` in hv-partition): from any state of the shootdown
+protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the ones
+that the table's lock holds, with hv-spec's CPUs the protocol's and each CPU reading a partition's EPT only from
+the memories from the one at which a generation that it flushed began, hv-spec's invariant for the CPUs' caches
+holds, and what each CPU really caches is within what hv-spec's CPU caches.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
