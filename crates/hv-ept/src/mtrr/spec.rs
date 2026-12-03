@@ -1,15 +1,44 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The memory types that the MTRRs give: a quantifier-free form of hv-hwspec's
-//! `mtrr_memory_type`, in terms of one pass over the variable ranges.
+//! The memory types that the MTRRs give, and those of the root's mappings: a quantifier-free form
+//! of hv-hwspec's `mtrr_memory_type`, in terms of one pass over the variable ranges.
 
 use vstd::prelude::*;
 
+use super::*;
 use hv_hwspec::bits::{bit, bits};
 use hv_hwspec::memtype::{MemType, Mtrrs, fixed_range_type, mtrr_type, variable_range_maps};
 
 verus! {
+
+/// The EPT memory type of `t`, if it's one that EPT encodes: UC (0), WC (1), WT (4), WP (5), or
+/// WB (6).
+pub open spec fn encoded(t: Option<MemType>) -> Option<u8> {
+    match t {
+        Some(MemType::Uc) => Some(0),
+        Some(MemType::Wc) => Some(1),
+        Some(MemType::Wt) => Some(4),
+        Some(MemType::Wp) => Some(5),
+        Some(MemType::Wb) => Some(6),
+        _ => None,
+    }
+}
+
+/// The memory type of the root's mapping of a frame of `kind` whose MTRR type is `t`.
+pub open spec fn memtype(kind: Kind, t: Option<u8>) -> u8 {
+    match kind {
+        Kind::Mmio => if t == Some(1u8) {
+            1
+        } else {
+            0
+        },
+        _ => match t {
+            Some(v) => v,
+            None => 0,
+        },
+    }
+}
 
 /// Whether variable range `n` of `m` maps `pa`.
 pub open spec fn maps_at(m: Mtrrs, n: int, pa: u64) -> bool {
