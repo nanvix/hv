@@ -51,7 +51,9 @@ Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by
 ## The LAPIC contract
 
 The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAPIC to x2APIC before it starts the
-root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively.
+root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively. Under another
+hypervisor, whose nested VMX may hold such an interrupt until the vCPU next exits, the root also exits on PAUSE, so
+that the root's spin loops let it in ([nested-probe.md](../nested-probe.md), fallback 9).
 - The root stays in x2APIC mode. hv presents each x2APIC as locked, as firmware may on recent Intel CPUs
   (`IA32_ARCH_CAPABILITIES` bit 21 and `IA32_XAPIC_DISABLE_STATUS` bit 0), so an `IA32_APIC_BASE` write that would
   leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though it has no
@@ -242,6 +244,7 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT re-enters the root active, past the instruction, because WHPX fails every entry in the HLT activity state, so the root's idle loop spins through HLT exits there ([halted state](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)); MONITOR and MWAIT are hidden |
+| PAUSE, under another hypervisor | [The LAPIC contract](#the-lapic-contract): there, the root's interrupts may wait for its vCPU's next exit | hv re-enters the root past the PAUSE |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | EPT violations | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers | A root failure: hv panics and resets the platform explicitly |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |

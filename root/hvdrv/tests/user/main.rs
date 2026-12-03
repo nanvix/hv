@@ -47,7 +47,7 @@ const FAKE_INFO: uapi::Info = uapi::Info {
     features: 0,
     max_vps: 8,
     gpa_width: 40,
-    reserved: 0,
+    max_partitions: 9,
     tsc_frequency: 1_000_000_000,
 };
 
@@ -58,12 +58,13 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 10] = [
+const CASES: [Case; 11] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
     ("partition-arguments", partitions::arguments),
     ("partition-ownership", partitions::ownership),
+    ("deposits", partitions::deposits),
     ("partition-teardown", partitions::teardown),
     ("hvcall-counters", hvcall::counters),
     ("hvcall-properties", hvcall::properties),

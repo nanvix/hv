@@ -1280,7 +1280,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     fn allowed(&self, entry: CpuidEntry) -> (r: bool) {
-        policy::allowed(entry)
+        policy::allowed::<B, M>(entry)
     }
 
     fn supported_cpuid(&self, leaf: u32, subleaf: u32) -> (r: [u32; 4]) {
