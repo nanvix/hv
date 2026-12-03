@@ -233,6 +233,71 @@ pub open spec fn interruption(redo: Option<Injection>) -> u64 {
     }
 }
 
+/// The delivery that TLFS pending-interruption value `v` asks for (`regs::pending_of`).
+pub open spec fn delivery(v: u64) -> Option<Injection> {
+    let kind = (v >> 1u64) & 7;
+    let vector = (v >> 16u64) as u8;
+    if v & 1 == 0 {
+        None
+    } else if kind == 0 {
+        Some(Injection::Interrupt { vector })
+    } else if kind == 2 {
+        Some(Injection::Nmi)
+    } else if kind == 3 {
+        Some(
+            Injection::Exception {
+                vector,
+                error_code: if v & 0x10 != 0 {
+                    Some((v >> 32u64) as u32)
+                } else {
+                    None
+                },
+            },
+        )
+    } else {
+        Some(
+            Injection::Software {
+                vector,
+                insn_len: ((v >> 5u64) & 0xf) as u8,
+                exception: kind != 4,
+            },
+        )
+    }
+}
+
+/// TLFS pending-interruption value `v` is one that a delivery gives (`interruption`): zero, or
+/// pending with bits 15:9 clear, an 8-bit vector, a type but 1 and 7, vector 2 for an NMI, an
+/// error code only for an exception that delivers one, an instruction length only for the
+/// software types, and vector 1, and only it, for a privileged software exception.
+pub open spec fn pending_wf(v: u64) -> bool {
+    let kind = (v >> 1u64) & 7;
+    let vector = (v >> 16u64) & 0xff;
+    if v & 1 == 0 {
+        v == 0
+    } else {
+        &&& (v >> 9u64) & 0x7f == 0
+        &&& (v >> 24u64) & 0xff == 0
+        &&& kind != 1 && kind != 7
+        &&& kind == 2 ==> vector == 2
+        &&& v & 0x10 != 0 ==> kind == 3
+        &&& v & 0x10 == 0 ==> v >> 32u64 == 0
+        &&& kind < 4 ==> (v >> 5u64) & 0xf == 0
+        &&& kind == 5 ==> vector == 1
+        &&& kind == 6 ==> vector != 1
+    }
+}
+
+/// XSAVE area `after` is `before` with SSE's state in XSTATE_BV: unchanged if it was there, else
+/// with the XMM registers' bytes zeroed, their initial configuration, and SSE's bit set.
+pub open spec fn sse_held(before: Seq<u8>, after: Seq<u8>) -> bool {
+    &&& before.len() == 4096 ==> after.len() == 4096
+    &&& le_u64(after, 512) & 2 != 0
+    &&& le_u64(before, 512) & 2 != 0 ==> after == before
+    &&& le_u64(before, 512) & 2 == 0 ==> forall|i: int| 160 <= i < 416 ==> after[i] == 0
+    &&& forall|i: int| 0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> after[i] == before[i]
+    &&& after[512] & 0xfd == before[512] & 0xfd
+}
+
 /// The value that place `l` of record `rec` holds, in the TLFS format. CR0 and CR4 read as the
 /// child reads them: the bits that hv owns from their shadows.
 pub open spec fn at<B: ControlBlock>(rec: Record<B>, l: Loc) -> int {

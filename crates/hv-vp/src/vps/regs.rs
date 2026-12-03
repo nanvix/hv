@@ -31,6 +31,8 @@ use crate::record::{Record, XsaveArea};
 use spec::*;
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
