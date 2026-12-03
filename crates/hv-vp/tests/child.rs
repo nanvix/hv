@@ -460,14 +460,15 @@ fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
     dir
 }
 
-/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000.
+/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000, and parks shut a VP that comes back
+/// shut down.
 fn go(
     cpu: &mut Cpu,
     binding: &mut Binding,
     dir: &Directory<Record<Block>, Heap>,
 ) -> Result<Stop, Refusal> {
     let mut hv = Hv::default();
-    dispatch(
+    let (outcome, shut) = dispatch(
         cpu,
         binding,
         dir.slot(0, 0),
@@ -475,7 +476,11 @@ fn go(
         0x1000,
         &mut hv,
         Ghost::assume_new(),
-    )
+    );
+    if let Some(claim) = shut {
+        let _token = dir.slot(0, 0).park_shut(claim);
+    }
+    outcome
 }
 
 /// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.
@@ -544,4 +549,35 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     assert_eq!(binding.last, None);
     let refusals = [&dir, &shut, &invalid].map(|d| d.slot(0, 0).stats().dispatches);
     assert_eq!(refusals, [0; 3], "a refused dispatch doesn't count");
+}
+
+#[test]
+fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
+    let dir = idle(|_| {});
+    let slot = dir.slot(0, 0);
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.script([Run::exit(Exit::TripleFault, 0)]);
+    let (outcome, shut) = dispatch(
+        &mut cpu,
+        &mut binding,
+        slot,
+        0,
+        0x1000,
+        &mut Hv::default(),
+        Ghost::assume_new(),
+    );
+    assert_eq!(outcome, Ok(Stop::Shutdown));
+    let claim = shut.expect("the dispatch hands the shut-down VP back");
+    assert_eq!(
+        slot.hold(1).err(),
+        Some(Observed::Running { cpu: 0 }),
+        "until its caller parks it, the VP is the dispatching CPU's"
+    );
+    let token = slot.park_shut(claim);
+    assert_eq!(slot.hold(1).err(), Some(Observed::Shutdown));
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Shutdown));
+    let mut claim = slot.hold_shut(token);
+    assert_eq!(claim.get_mut().block.activity(), Activity::Shutdown);
+    let _token = slot.park_shut(claim);
 }
