@@ -116,10 +116,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 
 - **On main.** hv-shootdown's protocol (generations, lazy flushes, acknowledged NMI kicks, and retirement before an
   identifier's reuse) refines the model's CPU caches. A CPU's generation covers what it may read from an EPT's
-  memories, older generations included, and the assembly lemma (#862) gives the model's cache invariant from
-  coverage and reads. hv-paging's edits go through memories that translate each address as before or after them.
-  hv-smp's mailbox, whose acknowledgment proves only that the target took a request, and its NMI kicks bound how
-  long a shootdown waits; T4 doesn't rest on them. hv-virt: flushing a partition's tag is the model's flush.
+  memories, older generations included. The assembly lemma (#862) gives the model's cache invariant, and puts what
+  the CPUs really cache within it, when no unmap or retirement is in progress, the model's CPUs, generations, and
+  address spaces agree with the protocol's, every IOTLB entry is current, and coverage and reads hold. hv-paging's
+  edits go through memories that translate each address as before or after them. hv-smp proves the mailbox's
+  handoff (an acknowledgment shows only that the target took a request) and the ticket lock's mutual exclusion;
+  its NMI kicks are meant to bound how long a shootdown waits, which isn't proved. T4 doesn't rest on them. hv-virt:
+  flushing a partition's tag is the model's flush.
 - **In review.** Generations from the protocol (#496), tables that an unmap unlinks kept free until its
   invalidation (#846, O3), and coverage per generation (#856), hypercall-core. The port for an EPT's memories
   (#831) and the root EPT's history (#859), ept-manager. hv's root EPT adapter, which forwards that port to hv-ept's
@@ -127,9 +130,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   root-vmx); the root partition's half of T4 rests on it. hv-iommu's cache invariant after every table write, and
   the drain (#436, #437, #439, #443, #807), vtd-iommu. Exact tag tracking (#194), virt-arch-abstraction.
 - **Open.**
-  - Assembling T4 for hv's calls, which discharges the assembly lemma's two hypotheses: coverage, from the
-    per-generation coverage above, and reads, from O1 and O2. Its home is pending: hv-hypercall, or hv-partition,
-    which the line owners proposed since it already holds the coverage (hypercall-core).
+  - Assembling T4 for hv's calls, which discharges the assembly lemma's premises: agreement between the protocol's
+    state and the model's, from hv-partition's refinement; current IOTLB entries, from hv-iommu's cache invariant
+    and drain; coverage, from the per-generation coverage above; and reads, from O1 and O2. Its home is pending:
+    hv-hypercall, or hv-partition, which the line owners proposed since it already holds the coverage
+    (hypercall-core).
   - O1, hardware reads: a walk may read its levels at different times, or from paging-structure caches. hv-hwspec's
     TLB model already covers that, so only proofs are missing; they need O3's guarantee that an unlinked table
     stays unused while a CPU may still cache a link to it (ept-manager).
@@ -230,12 +235,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 ## T9: panic and UB freedom
 
 - **On main.** Verus proves, in every verified crate, that no arithmetic overflows, no access is out of bounds, no
-  assertion fails, and no panic is reachable. CI's `verify` job checks the verified crates that a pull request can
-  affect, and every verified crate on main, each within its budget, with `--no-cheating` where a crate trusts
-  nothing; crates with trusted items or VerusSync protocols have their trust inventoried instead. The trust report
-  requires one TRUSTED.md entry per trusted item, rejects `assume`, `admit`, and code outside Verus in verified
-  crates, and limits what verified crates build on to the workspace's crates and Verus's, which keeps external
-  macros out of its scan's reach. A nightly job re-verifies four times to catch unstable proofs.
+  assertion fails, and no panic is reachable. CI's `verify` job checks each verified crate within its budget: a
+  pull request's run checks the crates that its changes can affect, with their dependents, and runs on main, on
+  demand, and the nightly stability job check all of them. It adds `--no-cheating` where a crate trusts nothing;
+  crates with trusted items or VerusSync protocols have their trust inventoried instead. The trust report requires
+  one TRUSTED.md entry per trusted item and rejects `assume` and `admit`. It also rejects unverified code in
+  verified crates, apart from what its policy allows outside Verus: test-only code, declarations, constants, type
+  definitions, and a few listed macros. It limits what verified crates build on to the workspace's crates and
+  Verus's, which keeps external macros out of its scan's reach. The nightly job re-verifies four times to catch
+  unstable proofs.
 - **Open.** The trusted code (assembly entry and exit, instruction wrappers, hv's wiring, hvloader, and the console
   drivers) rests on review and the QEMU scenarios. Verus doesn't check allocation failure; hv allocates its
   long-lived structures from a heap at boot. Verus, Z3, and rustc are assumed sound.
