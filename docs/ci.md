@@ -21,7 +21,7 @@ The jobs of `ci.yml`:
 
 | Job | Command | Passes when |
 |---|---|---|
-| `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`, every trusted item has a `docs/TRUSTED.md` entry, and no entry is stale |
+| `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`; every trusted item has exactly one `docs/TRUSTED.md` entry, and no entry is stale; the verified crates keep their code inside `verus!`, and build only on workspace packages and Verus's crates ([docs/TRUSTED.md](TRUSTED.md), "Policy") |
 | `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target), and verusfmt (the verified crates) are clean |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
