@@ -24,6 +24,9 @@ mod stop;
 mod trampoline;
 mod tsc;
 mod validation;
+mod vmx;
+#[cfg(feature = "test-vmx")]
+mod vmx_smoke;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
@@ -88,6 +91,10 @@ extern "C" fn main(boot_info: u64) -> ! {
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
+    // Each AP enters VMX operation as it starts, which needs this.
+    vmx::locate(&boot);
+    #[cfg(feature = "test-vmx")]
+    vmx_smoke::build();
     cpu.online.store(true, Ordering::Release);
     // The trampoline runs on the entry page tables, which identity-map its page, and the APs stay
     // on them: hv starts the APs before it moves onto its own page tables.
@@ -101,6 +108,17 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
+    // The bootstrap processor enters VMX operation on the page tables that it keeps, as each AP
+    // did, so that its host state holds their CR3.
+    // SAFETY: this is the bootstrap processor's data, and no AP reads it.
+    unsafe { vmx::start(cpu) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data.
+    unsafe {
+        vmx_smoke::run(cpu)
+    };
+    // SAFETY: this is the bootstrap processor.
+    unsafe { vmx::summarize(percpu::cpus()) };
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
