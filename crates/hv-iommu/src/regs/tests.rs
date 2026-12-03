@@ -22,9 +22,10 @@ fn submits_to_the_invalidation_queue() {
         queue.write(frame, 2 * slot as u64, d.lo);
         queue.write(frame, 2 * slot as u64 + 1, d.hi);
     }
-    // SAFETY: only this unit's waits name the word.
+    // SAFETY: only this unit's waits name the word, and nothing else writes it.
     assert_eq!(unsafe { regs.wait_status(&status) }, 0);
-    regs.submit(&queue, 2);
+    // SAFETY: the simulated unit reads the pages themselves, and the test changes no slot.
+    unsafe { regs.submit(&queue, 2) };
     // SAFETY: as above.
     assert_eq!(unsafe { regs.wait_status(&status) }, 7);
     assert_eq!(*sim.completed.borrow(), descs);

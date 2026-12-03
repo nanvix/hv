@@ -255,7 +255,8 @@ impl Word {
     }
 
     pub fn status(&self) -> Status {
-        // SAFETY: the word is host memory that only the test writes.
+        // SAFETY: the word is host memory, which outlives the queue that names it, and only the
+        // simulated unit's waits write it from now on.
         unsafe { Status::new(self.0 as usize, self.addr()) }
     }
 
