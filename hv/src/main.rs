@@ -24,34 +24,39 @@ mod tsc;
 mod validation;
 
 use core::panic::PanicInfo;
+use core::sync::atomic::Ordering;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
+use hv_intrinsics::cr;
 
 use crate::log::{error, info};
-use crate::percpu::PerCpu;
+use crate::percpu::Role;
 
-/// The bootstrap processor's data.
-static mut BSP: PerCpu = PerCpu::new();
+/// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
+const CR4_MCE: u64 = 1 << 6;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, logs what it finds in the ACPI tables and calibrates the TSC, moves to its own
-/// page tables, logs a summary of the BootInfo, checks that NMI kicks reach it, and then stops.
+/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, moves to its own
+/// page tables, logs a summary of the BootInfo, checks that NMI kicks reach the online CPUs, and
+/// then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
-    // SAFETY: the bootstrap processor's data is static, and only this processor uses it.
-    unsafe { percpu::install(&raw mut BSP, 0) };
-    // SAFETY: no other processor runs yet, and only this code uses the IDT. `install` loaded the
-    // TSS with the IST stacks.
+    // SAFETY: only the bootstrap processor runs, and this comes first.
+    unsafe { percpu::install_bsp() };
+    // SAFETY: no other processor runs yet, and only this code uses the IDT. `install_bsp` loaded
+    // the TSS with the IST stacks.
     unsafe {
         idt::build();
         idt::load();
     }
+    // SAFETY: hv's IDT handles #MC.
+    unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -75,37 +80,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
-        // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
-        let processors = tables
-            .madt
-            .entries()
-            .filter(|entry| match entry {
-                MadtEntry::LocalApic { flags, .. } | MadtEntry::LocalX2Apic { flags, .. } => {
-                    flags & (madt::ENABLED | madt::ONLINE_CAPABLE) != 0
-                }
-                _ => false,
-            })
-            .count();
-        // 0 stands for a table that the firmware doesn't list.
-        let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
-        let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
-        let dmar = tables.dmar.map_or(0, <[u8]>::len);
-        info!(
-            "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
-             DMAR of {dmar} bytes"
-        );
-        let Some((tsc_hz, source)) = tsc::calibrate(
-            tables.fadt.as_ref(),
-            tables.hpet.as_ref(),
-            boot.entry.identity_end,
-        ) else {
-            stop::fatal(|| error!("no way to calibrate the TSC"));
-        };
-        info!(
-            "TSC: {}.{:03} MHz, from {source:?}",
-            tsc_hz / 1_000_000,
-            tsc_hz / 1_000 % 1_000
-        );
+        survey(&tables, boot.entry.identity_end);
     }
     paging::enter(paging::build(&boot, &layout, &regions));
     info!("running on hv's page tables");
@@ -119,9 +94,68 @@ extern "C" fn main(boot_info: u64) -> ! {
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
-    smp::send(cpu, smp::kind::PING);
-    info!("NMI kick round trip on CPU {}", cpu.index);
+    cpu.online.store(true, Ordering::Release);
+    for cpu in percpu::cpus()
+        .iter()
+        .filter(|cpu| cpu.online.load(Ordering::Acquire))
+    {
+        smp::send(cpu, smp::kind::PING);
+        info!(
+            "NMI kick round trip on CPU {}, x2APIC ID {}",
+            cpu.index, cpu.apic_id
+        );
+    }
     stop::done()
+}
+
+/// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
+/// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
+/// place.
+fn survey(tables: &acpi::Tables, identity_end: u64) {
+    // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
+    let processors = tables
+        .madt
+        .entries()
+        .filter(|entry| match entry {
+            MadtEntry::LocalApic { flags, .. } | MadtEntry::LocalX2Apic { flags, .. } => {
+                flags & (madt::ENABLED | madt::ONLINE_CAPABLE) != 0
+            }
+            _ => false,
+        })
+        .count();
+    // 0 stands for a table that the firmware doesn't list.
+    let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
+    let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
+    let dmar = tables.dmar.map_or(0, <[u8]>::len);
+    info!(
+        "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
+         DMAR of {dmar} bytes"
+    );
+    // SAFETY: no AP runs yet.
+    let more = unsafe { percpu::list(&tables.madt) };
+    if more != 0 {
+        error!(
+            "{more} more processors than the {} that hv runs on",
+            percpu::MAX_CPUS
+        );
+    }
+    let cpus = percpu::cpus();
+    let siblings = cpus.iter().filter(|cpu| cpu.role == Role::Sibling);
+    info!(
+        "{} CPUs, {} of them SMT siblings",
+        cpus.len(),
+        siblings.count()
+    );
+    let Some((tsc_hz, source)) =
+        tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
+    else {
+        stop::fatal(|| error!("no way to calibrate the TSC"));
+    };
+    info!(
+        "TSC: {}.{:03} MHz, from {source:?}",
+        tsc_hz / 1_000_000,
+        tsc_hz / 1_000 % 1_000
+    );
 }
 
 /// Logs what `boot` describes, with the frames that validation found for its ranges in `layout`.
