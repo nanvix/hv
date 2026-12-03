@@ -146,11 +146,11 @@ fn when(on: bool, e: Exit, otherwise: Exit) -> (r: Exit)
 
 /// An exit for an exception or an NMI (basic reason 0), by its interruption information
 /// (§30.2.2): an NMI if NMI exiting is on, and a hardware or software exception if the
-/// exception bitmap has its vector. The exit leaves out what delivering the exception records
-/// (§30.2.1, Table 30-1), which its qualification holds instead: a hardware #DB carries the debug
-/// conditions, which DR6 lacks, and a #PF the faulting address, which CR2 lacks. A software
-/// exception, INT1 (type 5) or INT3 and INTO (type 6), exits on the instruction itself, with
-/// neither an error code nor a payload.
+/// exception bitmap has its vector, a machine check (#MC, vector 18) as `Exit::MachineCheck`.
+/// The exit leaves out what delivering the exception records (§30.2.1, Table 30-1), which its
+/// qualification holds instead: a hardware #DB carries the debug conditions, which DR6 lacks, and
+/// a #PF the faulting address, which CR2 lacks. A software exception, INT1 (type 5) or INT3 and
+/// INTO (type 6), exits on the instruction itself, with neither an error code nor a payload.
 fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
@@ -176,6 +176,8 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     } else if vector >= 32 || block.vmcs.unchecked.exception_bitmap & (1u32 << (vector as u8))
         == 0 {
         unsupported
+    } else if kind == 3 && vector == 18 {
+        Exit::MachineCheck
     } else if kind == 3 {
         let q = raw.qualification;
         let payload = if vector == 1 {
