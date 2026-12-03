@@ -64,8 +64,9 @@ struct Runs {
     failures: AtomicU64,
 }
 
-/// Runs the stress test for `seconds`, against the fake hv if `fake`.
-pub(crate) fn stress(fake: bool, seconds: u64) -> Outcome {
+/// Runs the stress test for `seconds`, against the fake hv if `fake`, and with CPU hotplug unless
+/// `no_hotplug`.
+pub(crate) fn stress(fake: bool, no_hotplug: bool, seconds: u64) -> Outcome {
     let file = open().map_err(|e| format!("open: {e}"))?;
     let mut info = uapi::Info::default();
     call(&file, uapi::GET_INFO, &mut info).map_err(|e| format!("GET_INFO: {e}"))?;
@@ -96,13 +97,13 @@ pub(crate) fn stress(fake: bool, seconds: u64) -> Outcome {
         for _ in 0..cpus {
             scope.spawn(|| timers(&stop));
         }
-        let hotplug = scope.spawn(|| hotplug(&stop, cpus));
+        let hotplug = (!no_hotplug).then(|| scope.spawn(|| hotplug(&stop, cpus)));
         thread::sleep(Duration::from_secs(seconds));
         stop.store(true, Ordering::Release);
         for page in &pages {
             page.write(IMMEDIATE_EXIT, 1u8);
         }
-        hotplug.join().unwrap_or(1)
+        hotplug.map_or(0, |hotplug| hotplug.join().unwrap_or(1))
     });
     let mut failures = Vec::new();
     for (vp, runs) in (0..vps).zip(&runs) {
