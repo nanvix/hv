@@ -108,7 +108,7 @@ fn run<P: Processor>(
             *interrupt = None;
         }
         interrupted = info.interrupted.or(held);
-        match route(info.exit, root, false) {
+        match route(info.exit, root, false, false) {
             Disposition::Deliver | Disposition::Drop => {}
             Disposition::Handle => match info.exit {
                 // Combining an exception with the delivery that it cut short is beyond this loop,
