@@ -66,8 +66,12 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     // contents, and the container's clock may not match the host's.
     let dir = images.join("fuzz").join(target);
     let before = artifacts(&dir)?;
+    // fuzz.sh takes the target's flags, then, after a `--`, its seeds from elsewhere.
+    let seeds = seeds(&workspace.root, &manifest, target)?;
     let mut script = vec!["run", target, time.as_str()];
     script.extend(flags.iter().map(String::as_str));
+    script.push("--");
+    script.extend(seeds.iter().map(String::as_str));
     let result = docker::run(workspace, "fuzz", &script);
     if result.is_err() {
         for artifact in artifacts(&dir)?.difference(&before) {
@@ -178,22 +182,80 @@ fn flags(manifest: &toml::Table, target: &str) -> Result<Vec<String>> {
         "-merge",
         "-minimize_crash",
     ];
+    let flags = listed(manifest, "flags", target)?;
+    for flag in &flags {
+        ensure!(
+            !flag.starts_with("--"),
+            "fuzz/Cargo.toml's flags for {target} hold {flag}, which fuzz.sh would take for the end \
+             of the flags"
+        );
+        let name = flag.split('=').next().unwrap_or_default();
+        ensure!(
+            !RUNNERS.contains(&name),
+            "fuzz/Cargo.toml's flags for {target} hold {flag}, which fuzz.sh sets"
+        );
+        ensure!(
+            flag.starts_with('-'),
+            "fuzz/Cargo.toml's flags for {target} hold {flag}, which isn't a flag"
+        );
+    }
+    Ok(flags)
+}
+
+/// The seeds that `manifest` gives `target` from elsewhere in the repository at `root`:
+/// `[package.metadata.seeds]`, paths from the root in which a `*` component matches any name. The
+/// files that they match, as paths from the root with `/`s.
+fn seeds(root: &Path, manifest: &toml::Table, target: &str) -> Result<Vec<String>> {
+    let mut found = BTreeSet::new();
+    for pattern in listed(manifest, "seeds", target)? {
+        let mut paths = vec![String::new()];
+        for part in pattern.split('/') {
+            // A `\` or a `:` could make a Windows path that `Path::join` doesn't put under the root.
+            ensure!(
+                !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']),
+                "fuzz/Cargo.toml's seeds for {target} hold {pattern}, which isn't a path from the \
+                 repository's root"
+            );
+            let mut next = Vec::new();
+            for path in &paths {
+                let join = |name: &str| match path.as_str() {
+                    "" => name.to_owned(),
+                    path => format!("{path}/{name}"),
+                };
+                if part != "*" {
+                    next.push(join(part));
+                    continue;
+                }
+                let Ok(entries) = fs::read_dir(root.join(path)) else {
+                    continue;
+                };
+                for entry in entries {
+                    next.push(join(&entry?.file_name().to_string_lossy()));
+                }
+            }
+            paths = next;
+        }
+        found.extend(paths.into_iter().filter(|path| root.join(path).is_file()));
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// The strings that `manifest`'s `[package.metadata.<key>]` lists for `target`, if any.
+fn listed(manifest: &toml::Table, key: &str, target: &str) -> Result<Vec<String>> {
     let package = manifest.get("package");
     let metadata = package.and_then(|package| package.get("metadata"));
-    let flags = metadata.and_then(|metadata| metadata.get("flags"));
-    let Some(flags) = flags.and_then(|flags| flags.get(target)) else {
+    let lists = metadata.and_then(|metadata| metadata.get(key));
+    let Some(list) = lists.and_then(|lists| lists.get(target)) else {
         return Ok(Vec::new());
     };
-    let flags = (flags.as_array())
-        .with_context(|| format!("fuzz/Cargo.toml's flags for {target} aren't an array"))?;
-    flags
-        .iter()
-        .map(|flag| match flag.as_str() {
-            Some(flag) if RUNNERS.contains(&flag.split('=').next().unwrap_or_default()) => {
-                bail!("fuzz/Cargo.toml's flags for {target} hold {flag}, which fuzz.sh sets")
-            }
-            Some(flag) if flag.starts_with('-') => Ok(flag.to_owned()),
-            _ => bail!("fuzz/Cargo.toml's flags for {target} hold {flag}, which isn't a flag"),
+    let list = (list.as_array())
+        .with_context(|| format!("fuzz/Cargo.toml's {key} for {target} aren't an array"))?;
+    list.iter()
+        .map(|item| {
+            let item = item.as_str();
+            let item = item
+                .with_context(|| format!("fuzz/Cargo.toml's {key} for {target} hold a non-string"));
+            item.map(str::to_owned)
         })
         .collect()
 }
