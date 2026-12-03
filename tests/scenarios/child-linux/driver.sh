@@ -157,17 +157,13 @@ halted() {
         head -n 2 | paste -s -d '|'
 }
 
-# Waits for every child to be up, and, if it powers off, for its VMM to exit.
+# Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
+# child, also one that's up already, so that one that fails while the others come up shows at once.
 deadline=$((SECONDS + timeout))
-pending=("${children[@]}")
 while :; do
-    # Every child, also one that's up and must stay so while the others come up.
-    for name in "${children[@]}"; do
-        why=$(halted "$name")
-        [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($(status "$name")): $why"
-    done
+    # The children not up yet.
     left=()
-    for name in "${pending[@]}"; do
+    for name in "${children[@]}"; do
         # The state first: the output read after it holds whatever the VMM wrote before it ended.
         now=$(status "$name")
         out=$(output "$name")
@@ -179,10 +175,10 @@ while :; do
                 sleep 1
                 out=$(output "$name")
             done
-            why=$(halted "$name")
-            [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
             ;;
         esac
+        why=$(halted "$name")
+        [[ -z $why ]] || fail "$name: OpenVMM stopped the child ($now): $why"
         if [[ $out == *"$up"* ]]; then
             if [[ -n $powers_off ]]; then
                 [[ $now == stopped ]] && continue
@@ -205,14 +201,13 @@ while :; do
         left+=("$name")
     done
     ((${#left[@]})) || break
-    pending=("${left[@]}")
     # A VMM that the root's kernel oopsed under never ends by itself.
     oops=$(oops)
-    [[ -z $oops ]] || fail "the root's kernel oopsed while ${pending[*]} wasn't up: $oops"
+    [[ -z $oops ]] || fail "the root's kernel oopsed while ${left[*]} wasn't up: $oops"
     if ((SECONDS >= deadline)); then
         # Each child's state and its VMM's last lines.
         why=
-        for name in "${pending[@]}"; do
+        for name in "${left[@]}"; do
             out=$(output "$name")
             why+="${why:+; }$name ($(status "$name")): $(last "$name")"
         done
