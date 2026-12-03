@@ -21,11 +21,12 @@ use crate::exit::Exit;
 use crate::hypercall::vp::max_vps;
 use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
-use crate::state::{CpuidKey, Vp};
+use crate::state::{CpuidKey, Platform, Vp};
 
 pub mod decode;
 pub mod encode;
 pub mod explain;
+pub mod xsave;
 
 verus! {
 
@@ -90,6 +91,8 @@ pub open spec fn reset_value(id: RegId) -> int {
         segment(0, 0xFFFF, 0, 0x8B)
     } else if id == reg(register_name::GDTR) || id == reg(register_name::IDTR) {
         table(0, 0xFFFF)
+    } else if id == xsave::XSAVE_REST {
+        (0x1F80 * 0x1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000) as int
     } else {
         0
     }
@@ -233,7 +236,8 @@ pub proof fn lemma_max_gfn()
 
 /// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range: the
 /// CPU's results, limited to the features whose state hv switches (`hypercall::supported_cpuid`).
-/// hypercall-core defines it, against hv-hwspec.
+/// So leaf 0Dh's subleaves of the components that a child can't enable are zeros
+/// (`xsave::leaf_0d_supported`). hypercall-core defines it, against hv-hwspec.
 #[verifier::opaque]
 pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
@@ -242,9 +246,21 @@ pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// `result` for `key`, outside the hypervisor range, sets no feature that hv can't virtualize
 /// there (`hypercall::vp::cpuid_allowed`): every feature bit it sets is set in
 /// `hypercall::supported_cpuid`'s result, and its XSAVE components are ones that hv switches.
-/// hypercall-core defines it, since which bits are features depends on the leaf.
+/// Leaf 0Dh keeps the XSAVE area's layout the CPU's (`xsave::leaf_0d_supported`).
 #[verifier::opaque]
 pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    if key.leaf == 0xd {
+        xsave::leaf_0d_supported(key, result)
+    } else {
+        leaf_supported(key, result)
+    }
+}
+
+/// `features_supported` for a leaf other than 0Dh: the feature bits that `result` sets are among
+/// `hypercall::supported_cpuid`'s for `key`, and its other fields are free. hypercall-core defines
+/// it, since which bits are features depends on the leaf.
+#[verifier::opaque]
+pub open spec fn leaf_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
 }
 
@@ -280,9 +296,10 @@ pub open spec fn register_value_valid(
 }
 
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
-/// on a platform whose TSC counts at `tsc_frequency` Hz, as hv calibrated it at boot. v0 offers no
+/// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
+/// included, and the TSC frequency leaf the frequency that hv calibrated then. v0 offers no
 /// features, and the root may make every call.
-pub open spec fn discovery(tsc_frequency: nat, leaf: nat) -> (nat, nat, nat, nat) {
+pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
             discovery::LEAF_MAX as nat,
@@ -295,9 +312,9 @@ pub open spec fn discovery(tsc_frequency: nat, leaf: nat) -> (nat, nat, nat, nat
     } else if leaf == discovery::LEAF_PRIVILEGES as nat {
         (privileges::ROOT.0 as nat, 0, 0, 0)
     } else if leaf == discovery::LEAF_LIMITS as nat {
-        (max_vps(), guest_width(), 0, 0)
+        (max_vps(), guest_width(), platform.partition_cap, 0)
     } else if leaf == discovery::LEAF_TSC_FREQUENCY as nat {
-        (tsc_frequency % pow2(32), tsc_frequency / pow2(32), 0, 0)
+        (platform.tsc_frequency % pow2(32), platform.tsc_frequency / pow2(32), 0, 0)
     } else {
         (0, 0, 0, 0)
     }

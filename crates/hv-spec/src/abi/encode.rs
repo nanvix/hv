@@ -68,11 +68,11 @@ pub open spec fn cpuid_results(results: Seq<(nat, nat, nat, nat)>) -> Seq<u8>
 }
 
 /// The XSAVE state, in the compacted format, that holds the components `regs` of VP `v`: what
-/// `GET_VP_STATE` writes into the pages that its input lists. world-switch defines it, as the
-/// inverse of `decode::vp::xsave_regs`.
+/// `GET_VP_STATE` writes into the pages that its input lists, the inverse of
+/// `decode::vp::xsave_regs` (`abi::xsave`).
 #[verifier::opaque]
 pub open spec fn xsave_state(v: Vp, regs: Regs) -> Seq<u8> {
-    arbitrary::<spec_fn(Vp, Regs) -> Seq<u8>>()(v, regs)
+    super::xsave::area(super::xsave::features(v.cpuid), regs)
 }
 
 /// The bytes that the successful simple call `call`, decoded from inputs `i` in state `s`, writes

@@ -9,6 +9,7 @@ use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
 use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX};
 use hv_abi_verus::register::register_name;
 use hv_abi_verus::vp::call_code::{CREATE_VP, DELETE_VP, GET_VP_REGISTERS, SET_VP_REGISTERS};
+use hv_abi_verus::vp::state_type;
 use hv_hypercall::handler::VpCalls;
 use hv_hypercall::page::Page;
 use hv_hypercall::vmcall::VmcallRegs;
@@ -20,7 +21,7 @@ use super::*;
 use crate::partition::TSC_OFFSET;
 use crate::ports::mock::{Cpus, Domain, RootMap, Space};
 use crate::ports::vps::MAX_VPS;
-use crate::ports::vps::mock::{Directory, HIDDEN_LEAF, INVALID};
+use crate::ports::vps::mock::{Directory, HIDDEN_LEAF, INVALID, STATE_SIZE, reset_state};
 
 type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
@@ -587,7 +588,7 @@ fn refuses_partition_calls_with_the_status_of_their_reason() {
     assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
     assert_eq!(
         PartitionCalls::create_partition(&mut t, pre()).0,
-        Err(code::INSUFFICIENT_MEMORY)
+        Err(code::NO_RESOURCES)
     );
     assert_eq!(
         PartitionCalls::delete_partition(&mut t, pre(), 2).0,
@@ -707,4 +708,95 @@ fn reports_the_counters_or_why_there_are_none() {
     assert_eq!(t.partition_stats(pre(), 2), Err(code::INVALID_PARTITION_ID));
     assert_eq!(t.vp_stats(pre(), 2, 0), Err(code::INVALID_PARTITION_ID));
     assert_eq!(t.vp_stats(pre(), 1, 0), Err(code::INVALID_VP_INDEX));
+}
+
+/// GET_VP_STATE's and SET_VP_STATE's input for VP `index` of child `p`: the state type `kind`, the
+/// count `count`, the reserved field `reserved`, and the pages `pages`.
+fn state(p: u64, index: u32, kind: u32, count: u32, reserved: u32, pages: &[u64]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, kind.into(), 4);
+    put(&mut page, 16, count.into(), 4);
+    put(&mut page, 20, reserved.into(), 4);
+    for (k, &frame) in pages.iter().enumerate() {
+        put(&mut page, 24 + 8 * k, frame, 8);
+    }
+    page
+}
+
+#[test]
+fn get_vp_state_reports_the_size_even_when_the_pages_cannot_hold_the_state() {
+    let mut t = child_with_vp(true);
+    let (xsave, apic) = (state_type::XSAVE.0, state_type::APIC.0);
+    let size = (STATE_SIZE as u64).to_le_bytes();
+    let mut out = [0xff; PAGE_SIZE];
+    // A VMM asks for the size with no pages.
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INSUFFICIENT_BUFFER, 8));
+    assert_eq!(out[..8], size);
+    let mut out = [0xff; PAGE_SIZE];
+    let page = state(1, 0, xsave, 2, 0, &[0x40, 0x41]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 8));
+    assert_eq!(out[..8], size);
+    assert_eq!(out[8], 0xff);
+    let first = t.directory().root.borrow()[&0x40];
+    assert_eq!(first[..STATE_SIZE], reset_state()[..]);
+    let cases = [
+        (state(1, 0, xsave, 1, 1, &[0x40]), code::INVALID_PARAMETER),
+        (state(1, 0, 3, 1, 0, &[0x40]), code::INVALID_PARAMETER),
+        (state(1, 0, xsave, 510, 0, &[]), code::INVALID_PARAMETER),
+        (state(1, 0, apic, 1, 0, &[0x40]), code::FEATURE_UNAVAILABLE),
+        (
+            state(1, 0, xsave, 2, 0, &[0x40, 0x150]),
+            code::ACCESS_DENIED,
+        ),
+        (state(2, 0, xsave, 0, 0, &[]), code::INVALID_PARTITION_ID),
+        (state(1, 1, xsave, 0, 0, &[]), code::INVALID_VP_INDEX),
+    ];
+    for (page, status) in cases {
+        let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+        assert_eq!((st, length), (status, 0));
+    }
+    // A VP that runs fails as the call's validity says, whatever the pages.
+    t.directory().running.insert((1, 0), 3);
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INVALID_VP_STATE, 0));
+}
+
+#[test]
+fn set_vp_state_takes_an_area_that_the_vp_can_take_from_the_first_page() {
+    let mut t = child_with_vp(true);
+    let xsave = state_type::XSAVE.0;
+    let mut area = [0; PAGE_SIZE];
+    area[..STATE_SIZE].copy_from_slice(&reset_state());
+    area[160..176].copy_from_slice(&3u128.to_le_bytes());
+    t.directory().root.borrow_mut().insert(0x40, area);
+    let page = state(1, 0, xsave, 1, 0, &[0x40]);
+    assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);
+    assert_eq!(t.directory().regs[&(1, 0)][&register_name::XMM0.0], 3);
+    // A copy that the VP can't take, pages that can't hold the state, and the header's checks.
+    area[520] = 0;
+    t.directory().root.borrow_mut().insert(0x41, area);
+    let cases = [
+        (state(1, 0, xsave, 1, 0, &[0x41]), code::INVALID_PARAMETER),
+        (state(1, 0, xsave, 0, 0, &[]), code::INSUFFICIENT_BUFFER),
+        (state(1, 0, xsave, 1, 0, &[0x150]), code::ACCESS_DENIED),
+        (
+            state(2, 0, xsave, 1, 0, &[0x40]),
+            code::INVALID_PARTITION_ID,
+        ),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, status);
+    }
+    t.directory().running.insert((1, 0), 3);
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    assert_eq!(
+        t.set_vp_state_call(pre(), ME, &page).0,
+        code::INVALID_VP_STATE
+    );
 }

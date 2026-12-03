@@ -46,6 +46,61 @@ fn drains_every_unit_after_a_hide() {
 }
 
 #[test]
+fn reports_each_units_faults_in_turn() {
+    let sims = [Sim::default(), Sim::default()];
+    let words = [Word::alloc(), Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    let domain = Domain::new(host_mem(), HostFrames::new(1), 3, 1 << 48).unwrap();
+    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
+    for (sim, word) in sims.iter().zip(&words) {
+        let frame = queues.alloc().unwrap();
+        let mut queue = host_mem();
+        queue.adopt(frame);
+        let root = iommu.root();
+        // SAFETY: the test builds no waits of its own.
+        let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
+        iommu.add(unit.unwrap());
+    }
+    assert_eq!(iommu.next_fault(), None);
+    // Unit 0's one record holds a read from 00:03.0, so it drops the next fault; unit 1 records a
+    // write.
+    sims[0].record_fault(0x1000, 1 << 62 | 6 << 32 | 0x18);
+    sims[0].record_fault(0x2000, 6 << 32 | 0x18);
+    sims[1].record_fault(0x3000, 5 << 32 | 0x10);
+    let read = Fault {
+        source_id: 0x18,
+        page: 0x1000,
+        read: true,
+        reason: 6,
+    };
+    let write = Fault {
+        source_id: 0x10,
+        page: 0x3000,
+        read: false,
+        reason: 5,
+    };
+    assert_eq!(
+        iommu.next_fault(),
+        Some(DmaFault::Recorded {
+            unit: 0,
+            fault: read
+        })
+    );
+    assert_eq!(iommu.next_fault(), Some(DmaFault::Lost { unit: 0 }));
+    assert_eq!(
+        iommu.next_fault(),
+        Some(DmaFault::Recorded {
+            unit: 1,
+            fault: write
+        })
+    );
+    assert_eq!(iommu.next_fault(), None);
+    assert_eq!(sims[0].fsts.get(), 0);
+}
+
+#[test]
 fn reports_a_unit_that_doesnt_drain() {
     let sim = Sim::default();
     let word = Word::alloc();

@@ -21,7 +21,7 @@ use vstd::raw_ptr::{PointsTo, ptr_mut_write};
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::event::translate_result;
 use hv_abi_verus::register::register_name as name;
-use hv_hypercall::page::Page;
+use hv_hypercall::page::{Page, read_u32, read_u64};
 use hv_mm::frames::Frames;
 use hv_partition::ports::NoMemory;
 use hv_partition::ports::vps::{CpuidEntry, Running, Vps};
@@ -114,15 +114,29 @@ pub trait Blocks<B: ControlBlock> {
     /// any time, so the copy may hold any bytes.
     fn read_root(page: u64, out: &mut Page);
 
+    /// Copies `bytes`, at most a page of them, to the start of the root's page `page`, by page
+    /// number.
+    ///
+    /// # Safety
+    ///
+    /// `page` is the root's RAM, which the partition table checks against its frame table.
+    unsafe fn write_root(page: u64, bytes: &[u8]);
+
+    /// CPUID leaf `leaf`, subleaf `subleaf`, on this CPU: EAX, EBX, ECX, and EDX. hv's CPUs report
+    /// the same XSAVE layout.
+    fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4];
+
     /// The host's TSC, now.
     fn tsc() -> u64;
 }
 
 /// A VP that exists: the pool frames of its records, by page number (`VP_FRAMES`' order), its run
-/// page, and the claim on its record while the port owns it, as it does in setup.
+/// page, the XSAVE components that its CPUID table enables, and the claim on its record while the
+/// port owns it, as it does in setup.
 struct Entry<B, M: Records<Record<B>>> {
     frames: [u64; 4],
     run_page: [u64; 2],
+    features: u64,
     claim: Option<Claim<Record<B>, M>>,
 }
 
@@ -239,6 +253,30 @@ fn features(table: &CpuidTable, len: usize) -> u64 {
     (3 | eax) & crate::switch::CHILD_XSTATE
 }
 
+/// The size of a compacted XSAVE area with components `e` (hv-spec's `xsave::area_size`): the
+/// legacy area and the XSAVE header, and then each component from 2 on in `e`, in order, with the
+/// CPU's size for it, from an offset aligned to 64 bytes if the CPU says so (CPUID leaf 0Dh). A
+/// child's components fit a page.
+#[verifier::external_body]
+fn area_size<B: ControlBlock, M: Blocks<B>>(e: u64) -> u64 {
+    let mut end: u64 = 576;
+    let mut c: u32 = 2;
+    while c <= 9 {
+        if e & (1 << c) != 0 {
+            let r = M::cpuid(0xd, c);
+            if r[2] & 2 != 0 {
+                end = (end + 63) & !63;
+            }
+            end += r[0] as u64;
+        }
+        c += 1;
+    }
+    if end > 4096 {
+        stop();
+    }
+    end
+}
+
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
     /// The port over `directory`, whose partitions and VPs are none, for the partition slots below
     /// `capacity`.
@@ -286,6 +324,18 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             vps: Ghost(Map::empty()),
             metadata: Ghost(Map::empty()),
             msrs: Ghost(Map::empty()),
+        }
+    }
+
+    /// The XSAVE components that the CPUID table of VP `i` of partition `p`, which exists, enables.
+    #[verifier::external_body]
+    fn features(&self, p: u16, i: u32) -> u64 {
+        match &self.entries[key(p, i)] {
+            Some(entry) => entry.features,
+            None => {
+                stop();
+                unreached()
+            },
         }
     }
 
@@ -562,7 +612,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             Ok(claim) => {
                 self.entries.set(
                     key(p, i),
-                    Some(Entry { frames: taken, run_page, claim: Some(claim) }),
+                    Some(Entry { frames: taken, run_page, features: 3, claim: Some(claim) }),
                 );
                 let count = self.counts[p as usize];
                 self.counts.set(p as usize, count + 1);
@@ -661,12 +711,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     #[verifier::external_body]
     fn check(&self, p: u16, i: u32, n: u32, value: u128) -> (ok: bool) {
-        let _ = (p, i);
+        // The values that DispatchVp's `exits::loadable` refuses fail here first, so a dispatch
+        // never refuses what a call took.
+        let v = value as u64;
         if n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::TSC_DEADLINE.0 || n
-            == name::PENDING_EVENT1.0 {
+            == name::PENDING_EVENT1.0 || n == name::XSS.0 {
             value == 0
         } else if n == name::CR8.0 {
             value < 16
+        } else if n == name::CR0.0 || n == name::SFMASK.0 || n == name::TSC_AUX.0 {
+            value >> 32 == 0
+        } else if n == name::CR4.0 {
+            value >> 32 == 0 && !crate::exits::mov_to_cr4(v)
+        } else if n == name::XFEM.0 {
+            let host = M::cpuid(0xd, 0);
+            let supported = host[0] as u64 | (host[3] as u64) << 32;
+            value >> 64 == 0 && crate::exits::xsetbv(0, v, self.features(p, i), supported).is_some()
+        } else if n == name::LSTAR.0 || n == name::CSTAR.0 || n == name::KERNEL_GS_BASE.0 {
+            value >> 64 == 0 && (v >> 47 == 0 || v >> 47 == 0x1_ffff)
         } else {
             true
         }
@@ -798,7 +860,86 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             );
             *area = reset_area(after);
         }
+        if let Some(entry) = self.entries[key(p, i)].as_mut() {
+            entry.features = after;
+        }
         Ok(())
+    }
+
+    #[verifier::external_body]
+    fn state_size(&self, p: u16, i: u32) -> (n: u64) {
+        area_size::<B, M>(self.features(p, i))
+    }
+
+    #[verifier::external_body]
+    fn read_root(&self, frames: &Frames, page: u64, out: &mut Page) {
+        let _ = frames;
+        M::read_root(page, out);
+    }
+
+    #[verifier::external_body]
+    fn write_state(&self, frames: &Frames, p: u16, i: u32, dirty: &[(u32, u128)], page: u64) -> (r:
+        Ghost<Seq<u8>>) {
+        let _ = frames;
+        let rec = self.record(p, i);
+        let area: &XsaveArea = vstd::raw_ptr::ptr_ref(
+            M::exec_page::<XsaveArea>(rec.xsave),
+            Tracked(rec.xsave_perm.borrow()),
+        );
+        let mut out = *area;
+        // The XMM registers are in their initial configuration, zeros, if XSTATE_BV doesn't have
+        // SSE's state; the state that hv-spec's `xsave::area` describes always has it.
+        if out[512] & 2 == 0 {
+            out[160..416].fill(0);
+            out[512] |= 2;
+        }
+        let mut k: usize = 0;
+        while k < dirty.len() {
+            let (n, value) = dirty[k];
+            if (name::XMM0.0..name::XMM0.0 + 16).contains(&n) {
+                let off = 160 + 16 * (n - name::XMM0.0) as usize;
+                out[off..off + 16].copy_from_slice(&value.to_le_bytes());
+            }
+            k += 1;
+        }
+        let size = area_size::<B, M>(self.features(p, i)) as usize;
+        // SAFETY: the partition table checked that `page` is the root's RAM.
+        unsafe { M::write_root(page, &out[..size]) };
+        Ghost::assume_new()
+    }
+
+    #[verifier::external_body]
+    fn takes_state(&self, p: u16, i: u32, state: &Page) -> (ok: bool) {
+        let e = self.features(p, i);
+        let mut header: u64 = 0;
+        let mut k: usize = 528;
+        while k < 576 {
+            header |= state[k] as u64;
+            k += 1;
+        }
+        let (xcomp, xstate) = (read_u64(state, 520), read_u64(state, 512));
+        xcomp == e | 0x8000_0000_0000_0000 && xstate & !e == 0 && header == 0 && read_u32(state, 24)
+            & 0xffff_0000 == 0
+    }
+
+    #[verifier::external_body]
+    fn state_valid(&self, p: u16, i: u32, state: &Page) -> (ok: bool) {
+        // Every register value that an area that XRSTORS takes gives is valid (world-switch's
+        // `register_value_valid`).
+        let _ = (p, i, state);
+        true
+    }
+
+    #[verifier::external_body]
+    fn set_state(&mut self, p: u16, i: u32, state: &Page) {
+        let size = area_size::<B, M>(self.features(p, i)) as usize;
+        let rec = self.record_mut(p, i);
+        let area: &mut XsaveArea = vstd::raw_ptr::ptr_mut_ref(
+            M::exec_page::<XsaveArea>(rec.xsave),
+            Tracked(rec.xsave_perm.borrow_mut()),
+        );
+        area[..size].copy_from_slice(&state[..size]);
+        rec.last_cpu = None;
     }
 }
 
