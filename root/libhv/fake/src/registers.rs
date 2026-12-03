@@ -4,11 +4,14 @@
 //! The registers in a VP's register page, whose dirty fields hv's calls see and take
 //! (docs/abi.md, "The run page"), and the TSC.
 
+use std::io;
 use std::mem;
 
-use libhv::hv_abi::register::{RegisterName, SegmentRegister};
+use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::register::{InterruptState, RegisterName, SegmentRegister};
 use libhv::hv_abi::run_page::RegisterPage;
 
+use crate::fail;
 use crate::vp::Vp;
 
 /// The host's TSC, which stands still in the fake: a VP's TSC reads as it plus the partition's
@@ -43,6 +46,23 @@ fn fields() -> impl Iterator<Item = (u32, Field)> {
         .chain(pointer)
         .chain(numbered(xmm0, 6, Field::Xmm))
         .chain(numbered(es, 6, Field::Segment))
+}
+
+/// The register page's fields that the VMM only reads, with their registers.
+fn read_only(page: &mut RegisterPage) -> [(RegisterName, &mut u64); 8] {
+    [
+        (RegisterName::CR0, &mut page.cr0),
+        (RegisterName::CR3, &mut page.cr3),
+        (RegisterName::CR4, &mut page.cr4),
+        (RegisterName::CR8, &mut page.cr8),
+        (RegisterName::EFER, &mut page.efer),
+        (RegisterName::DR7, &mut page.dr7),
+        (
+            RegisterName::PENDING_INTERRUPTION,
+            &mut page.pending_interruption.0,
+        ),
+        (RegisterName::INTERRUPT_STATE, &mut page.interrupt_state.0),
+    ]
 }
 
 impl Field {
@@ -111,8 +131,23 @@ impl Vp {
         let page = unsafe { &(*self.run_page.0.as_ptr()).registers };
         match Field::of(name) {
             Some(field) if page.dirty & field.dirty_bit() != 0 => field.get(page),
-            _ => self.registers.get(&name).copied().unwrap_or(0),
+            _ => self.register(name),
         }
+    }
+
+    /// Fails a call that sees or takes the register page's dirty fields, or a run, with
+    /// `INVALID_PARAMETER` while the page has a reserved dirty bit, before it changes anything.
+    ///
+    /// # Safety
+    /// As for [`Vp::read`].
+    pub(crate) unsafe fn check_dirty(&self, status: &mut u16) -> io::Result<()> {
+        // SAFETY: As for `read`.
+        let page = unsafe { &(*self.run_page.0.as_ptr()).registers };
+        if page.dirty & RegisterPage::DIRTY_RESERVED != 0 {
+            let invalid = io::ErrorKind::InvalidInput;
+            return fail(status, invalid, Status::INVALID_PARAMETER);
+        }
+        Ok(())
     }
 
     /// Takes the register page's dirty fields into hv's copy, and clears their bits, as the calls
@@ -126,8 +161,15 @@ impl Vp {
         let dirty = mem::take(&mut page.dirty);
         for (name, field) in fields() {
             if dirty & field.dirty_bit() != 0 {
-                self.registers.insert(name, field.get(page));
+                self.set_register(name, field.get(page));
             }
+        }
+        // A dirty RIP completes the instruction that exited, which ends an STI or MOV SS shadow.
+        // A call that names the interrupt state sets it afterwards.
+        if dirty & RegisterPage::DIRTY_INSTRUCTION_POINTER != 0 {
+            let name = RegisterName::INTERRUPT_STATE.0;
+            let shadow = u128::from(InterruptState::INTERRUPT_SHADOW);
+            self.set_register(name, self.register(name) & !shadow);
         }
     }
 
@@ -140,7 +182,10 @@ impl Vp {
         // SAFETY: As for `read`.
         let page = unsafe { &mut (*self.run_page.0.as_ptr()).registers };
         for (name, field) in fields() {
-            field.set(page, self.registers.get(&name).copied().unwrap_or(0));
+            field.set(page, self.register(name));
+        }
+        for (name, field) in read_only(page) {
+            *field = self.register(name.0) as u64;
         }
     }
 
@@ -150,9 +195,12 @@ impl Vp {
     /// As for [`Vp::read`].
     pub(crate) unsafe fn read_page(&mut self) {
         // SAFETY: As for `read`.
-        let page = unsafe { &(*self.run_page.0.as_ptr()).registers };
+        let page = unsafe { &mut (*self.run_page.0.as_ptr()).registers };
         for (name, field) in fields() {
-            self.registers.insert(name, field.get(page));
+            self.set_register(name, field.get(page));
+        }
+        for (name, field) in read_only(page) {
+            self.set_register(name.0, (*field).into());
         }
     }
 }

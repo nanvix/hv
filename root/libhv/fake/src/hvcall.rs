@@ -98,6 +98,8 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             let count = input.u32()?;
             let tsc = HOST_TSC.wrapping_add(partition.tsc_offset);
             let vp = partition.vp(vp)?.idle()?;
+            // SAFETY: The request is on the VP, which is idle.
+            unsafe { vp.check_dirty(status) }?;
             for value in output
                 .as_chunks_mut::<16>()
                 .0
@@ -107,7 +109,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 let name = input.u32()?;
                 let register = match name {
                     _ if name == RegisterName::TSC.0 => tsc.into(),
-                    // SAFETY: The request is on the VP, which is idle.
+                    // SAFETY: As above.
                     _ => unsafe { vp.read(name) },
                 };
                 *value = register.to_le_bytes();
@@ -122,15 +124,17 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             }
             let missing = io::ErrorKind::NotFound;
             let vp = partition.vps.get_mut(&vp).ok_or(missing)?.idle()?;
-            // The call's values go over the dirty fields that it takes.
             // SAFETY: The request is on the VP, which is idle.
+            unsafe { vp.check_dirty(status) }?;
+            // The call's values go over the dirty fields that it takes.
+            // SAFETY: As above.
             unsafe { vp.take_dirty() };
             for (name, value) in registers {
                 if name == RegisterName::TSC.0 {
                     // A VP's TSC write sets the offset that the partition's VPs share.
                     partition.tsc_offset = (value as u64).wrapping_sub(HOST_TSC);
                 } else {
-                    vp.registers.insert(name, value);
+                    vp.set_register(name, value);
                 }
             }
             // SAFETY: As above.
@@ -266,7 +270,9 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
         }
         CallCode::TRANSLATE_GVA => {
             let (partition, vp) = input.target(state)?;
-            partition.vp(vp)?.idle()?;
+            let vp = partition.vp(vp)?.idle()?;
+            // SAFETY: The request is on the VP, which is idle.
+            unsafe { vp.check_dirty(status) }?;
             let (_, flags, page) = (input.u32()?, input.u64()?, input.u64()?);
             if flags & TranslateFlags::RESERVED != 0 {
                 return fail(

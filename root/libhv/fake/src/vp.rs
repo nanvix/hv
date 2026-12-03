@@ -21,6 +21,7 @@ use libhv::hv_abi::message::{
     IoPortIntercept, MemoryIntercept, Message, MessageHeader, MessageType, MsrIntercept,
     PAYLOAD_SIZE,
 };
+use libhv::hv_abi::register::RegisterName;
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::hv_abi::vp::StateType;
 use libhv::uapi;
@@ -45,8 +46,8 @@ pub(crate) struct Vp {
     pub(crate) dispatches: u64,
     /// The runs that ended with an exit for the VMM.
     pub(crate) vmm_exits: u64,
-    /// The registers that libhv set, by name.
-    pub(crate) registers: BTreeMap<u32, u128>,
+    /// hv's copy of the registers, by name, but for XMM0 to XMM15, which are in the XSAVE state.
+    registers: BTreeMap<u32, u128>,
     /// The CPUID table, by leaf, subleaf, and flags: EAX, EBX, ECX, and EDX.
     pub(crate) cpuid: BTreeMap<(u32, u32, u32), [u32; 4]>,
     /// The events asserted, in order.
@@ -60,6 +61,17 @@ pub(crate) struct Vp {
 /// The size of a VP's XSAVE state in the fake, which keeps it fixed: hv's follows the features
 /// that the VP's CPUID enables, and holds more than a page with AVX-512's.
 const XSAVE_SIZE: usize = 5096;
+/// Where the XSAVE state holds XMM0, in its legacy region as FXSAVE lays it out. XMM1 to XMM15
+/// follow it.
+const XSAVE_XMM0: usize = 160;
+
+/// Where the XSAVE state holds register `name`, if it's XMM0 to XMM15.
+fn xsave_offset(name: u32) -> Option<usize> {
+    let index = name
+        .checked_sub(RegisterName::XMM0.0)
+        .filter(|&index| index < 16)?;
+    Some(XSAVE_XMM0 + 16 * index as usize)
+}
 
 /// Fails a state request for a type other than XSAVE: v0's APIC state needs hv's APIC.
 fn xsave_only(status: &mut u16, state: u32) -> io::Result<()> {
@@ -93,7 +105,29 @@ impl Vp {
         }
     }
 
-    pub(crate) fn get_state(&self, arg: &mut uapi::VpState) -> io::Result<()> {
+    /// Register `name` in hv's copy, or zero.
+    pub(crate) fn register(&self, name: u32) -> u128 {
+        match xsave_offset(name) {
+            Some(offset) => u128::from_le_bytes(*self.xsave[offset..].first_chunk().unwrap()),
+            None => self.registers.get(&name).copied().unwrap_or(0),
+        }
+    }
+
+    /// Sets register `name` in hv's copy.
+    pub(crate) fn set_register(&mut self, name: u32, value: u128) {
+        match xsave_offset(name) {
+            Some(offset) => self.xsave[offset..][..16].copy_from_slice(&value.to_le_bytes()),
+            None => {
+                self.registers.insert(name, value);
+            }
+        }
+    }
+
+    /// Reads the XSAVE state, which sees the register page's dirty XMM0 to XMM5 in place of hv's.
+    ///
+    /// # Safety
+    /// As for [`Vp::read`].
+    pub(crate) unsafe fn get_state(&self, arg: &mut uapi::VpState) -> io::Result<()> {
         xsave_only(&mut arg.status, arg.state)?;
         // hvdrv reports the state's size even when the buffer is too small for it, to the byte,
         // and then copies nothing.
@@ -102,24 +136,39 @@ impl Vp {
             let full = io::ErrorKind::StorageFull;
             return fail(&mut arg.status, full, Status::INSUFFICIENT_BUFFER);
         }
+        let mut xsave = self.xsave.clone();
+        for name in (0..6).map(|index| RegisterName::XMM0.0 + index) {
+            let offset = xsave_offset(name).unwrap();
+            // SAFETY: As the caller vouches.
+            let value = unsafe { self.read(name) };
+            xsave[offset..][..16].copy_from_slice(&value.to_le_bytes());
+        }
         let buffer = ptr::with_exposed_provenance_mut(arg.buffer as usize);
         // SAFETY: libhv passes a buffer that's valid for writes of its size.
-        unsafe { slice::from_raw_parts_mut(buffer, XSAVE_SIZE) }.copy_from_slice(&self.xsave);
+        unsafe { slice::from_raw_parts_mut(buffer, XSAVE_SIZE) }.copy_from_slice(&xsave);
         Ok(())
     }
 
-    /// Restores the XSAVE state. Its size follows the VP's CPUID, which a restore doesn't change,
-    /// so hv refuses a state of another size as malformed.
-    pub(crate) fn set_state(&mut self, arg: &mut uapi::VpState) -> io::Result<()> {
+    /// Restores the XSAVE state, over the register page's dirty fields, which the restore takes.
+    /// The state's size follows the VP's CPUID, which a restore doesn't change, so hv refuses a
+    /// state of another size as malformed.
+    ///
+    /// # Safety
+    /// As for [`Vp::read`].
+    pub(crate) unsafe fn set_state(&mut self, arg: &mut uapi::VpState) -> io::Result<()> {
         xsave_only(&mut arg.status, arg.state)?;
         if arg.size != XSAVE_SIZE as u64 {
             let invalid = io::ErrorKind::InvalidInput;
             return fail(&mut arg.status, invalid, Status::INVALID_PARAMETER);
         }
+        // SAFETY: As the caller vouches.
+        unsafe { self.take_dirty() };
         let buffer = ptr::with_exposed_provenance(arg.buffer as usize);
         // SAFETY: libhv passes a buffer that's valid for reads of its size.
         self.xsave
             .copy_from_slice(unsafe { slice::from_raw_parts(buffer, XSAVE_SIZE) });
+        // SAFETY: As the caller vouches.
+        unsafe { self.write_page() };
         Ok(())
     }
 

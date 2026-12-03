@@ -162,7 +162,7 @@ impl FakeHv {
     pub fn register(&self, partition: u64, vp: u32, name: u32) -> u128 {
         let state = self.state();
         let vp = &state.partitions[&partition].vps[&vp];
-        vp.registers.get(&name).copied().unwrap_or(0)
+        vp.register(name)
     }
 
     /// Makes a run of the VP, after the ones scripted before, do `run`: change the run page as
@@ -260,14 +260,16 @@ fn run_vp(fake: &FakeHv, mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -
     if immediate_exit.load(Ordering::Relaxed) != 0 {
         return Err(io::ErrorKind::Interrupted.into());
     }
+    // SAFETY: The claim keeps other requests off the register page, and libhv references none of
+    // it during the request.
+    unsafe { vp.check_dirty(&mut arg.status) }?;
     let Some(run) = vp.runs.pop_front() else {
         return Err(io::ErrorKind::Interrupted.into());
     };
     vp.dispatches += 1;
     // The dispatch takes the dirty fields, and the register page holds the VP's registers when it
     // exits, as the run then changes them.
-    // SAFETY: The claim keeps other requests off the register page, and libhv references none of
-    // it during the request.
+    // SAFETY: As above.
     unsafe {
         vp.take_dirty();
         vp.write_page();
@@ -336,16 +338,20 @@ unsafe impl Device for FakeHv {
             }
             Ioctl::RunVp(arg) => return run_vp(self, state, arg),
             Ioctl::GetVpState(arg) => {
-                let vp = state.partition(arg.partition)?.vp(arg.vp)?;
-                vp.idle()?.get_state(arg)?;
+                let vp = state.partition(arg.partition)?.vp(arg.vp)?.idle()?;
+                // SAFETY: The request is on the VP, which is idle.
+                unsafe {
+                    vp.check_dirty(&mut arg.status)?;
+                    vp.get_state(arg)?;
+                }
             }
             Ioctl::SetVpState(arg) => {
                 let vp = state.partition(arg.partition)?.vp(arg.vp)?.idle()?;
-                vp.set_state(arg)?;
-                // A failed call leaves the dirty fields dirty. The state holds none of them, so
-                // taking them after it puts them below its values, as hv does.
-                // SAFETY: The request is on the VP, which is idle.
-                unsafe { vp.take_dirty() };
+                // SAFETY: As above.
+                unsafe {
+                    vp.check_dirty(&mut arg.status)?;
+                    vp.set_state(arg)?;
+                }
             }
             Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,
         }

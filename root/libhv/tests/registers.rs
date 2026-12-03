@@ -6,9 +6,10 @@
 use std::io;
 use std::sync::Arc;
 
+use libhv::hv_abi::event::TranslateFlags;
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::partition::Property;
-use libhv::hv_abi::register::RegisterName;
+use libhv::hv_abi::register::{InterruptState, RegisterName};
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::hv_abi::vp::{GET_REGISTERS_MAX, SET_REGISTERS_MAX, StateType};
 use libhv::{Hv, Vp};
@@ -104,6 +105,105 @@ fn sees_and_takes_the_register_pages_dirty_fields() {
     assert_eq!(fake.register(id, 0, RegisterName::RIP.0), 2);
     assert_eq!(vp.run_page().registers.dirty, 0);
     assert_eq!(vp.run_page().registers.gp[0], 3);
+}
+
+#[test]
+fn keeps_xmm0_to_xmm5_in_the_xsave_state_and_the_page() {
+    let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
+    let mut vp = partition.create_vp(0).unwrap();
+    let mut xsave = vec![0; vp.state_size(StateType::XSAVE).unwrap()];
+    // The XSAVE state's legacy region holds XMM0 from byte 160.
+    let xmm0 = |xsave: &[u8]| u128::from_le_bytes(xsave[160..176].try_into().unwrap());
+    vp.set_registers(&[RegisterName::XMM0], &[1]).unwrap();
+    vp.get_state(StateType::XSAVE, &mut xsave).unwrap();
+    assert_eq!(xmm0(&xsave), 1);
+    // A read of the state sees a dirty XMM0, and a restore goes over it.
+    let registers = &mut vp.run_page().registers;
+    registers.xmm[0] = 2;
+    registers.dirty |= RegisterPage::DIRTY_XMM;
+    vp.get_state(StateType::XSAVE, &mut xsave).unwrap();
+    assert_eq!(xmm0(&xsave), 2);
+    xsave[160..176].copy_from_slice(&3u128.to_le_bytes());
+    vp.set_state(StateType::XSAVE, &xsave).unwrap();
+    let mut value = [0];
+    vp.get_registers(&[RegisterName::XMM0], &mut value).unwrap();
+    assert_eq!(value, [3]);
+    let registers = &vp.run_page().registers;
+    assert_eq!((registers.xmm[0], registers.dirty), (3, 0));
+}
+
+#[test]
+fn refuses_a_reserved_dirty_bit_before_it_takes_anything() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    let mut vp = partition.create_vp(0).unwrap();
+    partition.finalize().unwrap();
+    let mut xsave = vec![0; vp.state_size(StateType::XSAVE).unwrap()];
+    let dirty = RegisterPage::DIRTY_INSTRUCTION_POINTER | 1 << 31;
+    let registers = &mut vp.run_page().registers;
+    registers.rip = 1;
+    registers.dirty = dirty;
+    let rax = [RegisterName::RAX];
+    let errors = [
+        vp.get_registers(&rax, &mut [0]).unwrap_err(),
+        vp.set_registers(&rax, &[1]).unwrap_err(),
+        vp.get_state(StateType::XSAVE, &mut xsave).unwrap_err(),
+        vp.set_state(StateType::XSAVE, &xsave).unwrap_err(),
+        vp.translate_gva(0, TranslateFlags::VALIDATE_READ)
+            .unwrap_err(),
+        vp.dispatch().unwrap_err(),
+    ];
+    for error in errors {
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    }
+    assert_eq!(vp.run_page().registers.dirty, dirty);
+    let register = |name: RegisterName| fake.register(id, 0, name.0);
+    assert_eq!(
+        (register(RegisterName::RIP), register(RegisterName::RAX)),
+        (0, 0)
+    );
+}
+
+#[test]
+fn ends_the_interrupt_shadow_when_it_takes_a_dirty_rip() {
+    let partition = Hv::with_device(FakeHv::new()).create_partition().unwrap();
+    let mut vp = partition.create_vp(0).unwrap();
+    let state = [RegisterName::INTERRUPT_STATE];
+    let masked = InterruptState::NMI_MASKED;
+    let both = u128::from(InterruptState::INTERRUPT_SHADOW | masked);
+    vp.set_registers(&state, &[both]).unwrap();
+    vp.run_page().registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
+    vp.set_registers(&[RegisterName::RAX], &[0]).unwrap();
+    let mut value = [0];
+    vp.get_registers(&state, &mut value).unwrap();
+    assert_eq!(value, [u128::from(masked)]);
+    assert_eq!(vp.run_page().registers.interrupt_state.0, masked);
+    // A call that names the interrupt state sets it over the dirty RIP's.
+    vp.run_page().registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
+    vp.set_registers(&state, &[both]).unwrap();
+    vp.get_registers(&state, &mut value).unwrap();
+    assert_eq!(value, [both]);
+}
+
+#[test]
+fn keeps_the_read_only_fields_of_the_page_with_hvs_copy() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    let mut vp = partition.create_vp(0).unwrap();
+    let names = [RegisterName::CR0, RegisterName::EFER];
+    vp.set_registers(&names, &[0x8000_0031, 0x500]).unwrap();
+    let registers = &vp.run_page().registers;
+    assert_eq!((registers.cr0, registers.efer), (0x8000_0031, 0x500));
+    partition.finalize().unwrap();
+    // An exit leaves the VP's registers in the page, the read-only ones included.
+    fake.on_run(id, 0, |run| run.registers.cr4 = 0x20);
+    vp.dispatch().unwrap();
+    let mut value = [0];
+    vp.get_registers(&[RegisterName::CR4], &mut value).unwrap();
+    assert_eq!(value, [0x20]);
+    assert_eq!(fake.register(id, 0, RegisterName::CR4.0), 0x20);
 }
 
 #[test]
