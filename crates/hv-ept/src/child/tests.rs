@@ -203,6 +203,43 @@ fn a_large_page_maps_512_frames_with_one_leaf() {
 }
 
 #[test]
+fn unmap_large_removes_the_whole_page_and_its_tables() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child(true).unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
+    assert_eq!(pool.used(), 4);
+    assert_eq!(
+        (ept.unmap_large(&mut pool, 0), ept.lookup(0)),
+        (None, Some((0x1234, RW)))
+    );
+    assert_eq!(ept.unmap_large(&mut pool, 513), None);
+    assert_eq!(ept.unmap_large(&mut pool, 512), Some(0x400));
+    assert_eq!(
+        (ept.lookup(600), ept.large_base(600), pool.used()),
+        (None, None, 4)
+    );
+    assert_eq!(ept.unmap_large(&mut pool, 512), None);
+    ept.unmap(&mut pool, 0).unwrap();
+    assert_eq!(pool.used(), 1);
+    ept.map_large(&mut pool, FAR, 0x800, R).unwrap();
+    assert_eq!(ept.unmap_large(&mut pool, FAR), Some(0x800));
+    assert!(ept.is_empty());
+    ept.destroy(&mut pool);
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn protect_large_changes_only_the_rights() {
+    let mut pool = Pool::new(3);
+    let mut ept = pool.child(true).unwrap();
+    ept.map_large(&mut pool, 0, 0x200, RWX).unwrap();
+    ept.protect_large(0, R);
+    assert_eq!(ept.lookup(3), Some((0x203, R)));
+    assert_eq!((ept.large_base(3), pool.used()), (Some(0), 3));
+}
+
+#[test]
 fn map_large_without_memory_changes_nothing() {
     let mut pool = Pool::new(2);
     let mut ept = pool.child(true).unwrap();
