@@ -1,7 +1,7 @@
 # Build and test
 
 Plan: §7 and §8, with details from the `xtask-build-test`, `nested-vmx-probe`, `ci-pipeline`, `azurelinux-images`,
-`linux-child`, and `baremetal-laptop` entries in §9.4.
+`linux-child`, `child-tests`, `perf-hardening` (fuzzing), and `baremetal-laptop` entries in §9.4.
 Setup steps are in `docs/dev-setup.md`, CI details in `docs/ci.md`, and the test inventory in [testing.md](../testing.md).
 
 hv is developed on Windows 11. Everything that targets Windows or bare metal builds natively there, and everything
@@ -155,14 +155,18 @@ flowchart LR
   Linux child is a disk that boots through UEFI and VMBus, with the UEFI firmware from the `openvmm-hv` package
   ([root-side software](root-software.md#deployment)). The `image-minimal` scenario boots the minimal child under
   plain QEMU, without hv.
-- **Child scenarios** (`linux-child`), which are being added: `child-linux`, `child-linux-smp`, and
-  `child-azurelinux` run under WHPX only, since a child needs hv and hv needs VT-x. The root's command line starts
-  the scenario's script as a service, which checks for `/dev/hv` and OpenVMM, then creates and starts the child
-  through `hvctl`, whose service for the partition runs OpenVMM
-  ([partitions as services](root-software.md#partitions-as-services)). The script relays the child's console to the
-  root's, and ends the run through the exit device: after the child's marker, or with a line that says what failed.
-  The minimal child comes from hv's ESP; the Azure Linux child's disk is attached as one more disk, which the root's
-  OpenVMM gives the child as a VMBus SCSI disk. The run's memory must hold the root and the child.
+- **Child scenarios** (`linux-child`): `child-linux`, `child-linux-smp`, `child-azurelinux`, and
+  `child-linux-concurrent`, which runs three minimal children at once, run under WHPX only, since a child needs hv and
+  hv needs VT-x. The root's command line starts the scenario's script as a service, which checks for `/dev/hv` and
+  OpenVMM, then creates and starts each child through `hvctl`, whose service for the partition runs OpenVMM
+  ([partitions as services](root-software.md#partitions-as-services)). The script relays each child's console to the
+  root's, after the partition's name, and ends the run through the exit device: after the children's markers, or with
+  a line that says what failed. The minimal child comes from hv's ESP; the Azure Linux child's disk is attached as one
+  more disk, which the root's OpenVMM gives the child as a VMBus SCSI disk. The run's memory must hold the root and
+  its children.
+- **Children's isolation scenarios** (`child-tests`) are starting, with those that need no Linux child: churning
+  through partitions' lifecycles without leaking a frame, and refusing cross-partition probes, malformed calls, and
+  invalid VP state while hv stays healthy.
 
 ## CI topology
 
@@ -175,7 +179,7 @@ flowchart LR
         subgraph PRW["PR workflow: one cargo xtask command per check"]
             subgraph CHK["checks: one job, whose steps<br/>keep going after a failure"]
                 TR["trust-report"]
-                LINT["lint: rustfmt,<br/>clippy per target, verusfmt"]
+                LINT["lint: rustfmt,<br/>clippy per target, verusfmt,<br/>actionlint"]
                 B["build: hv and hvloader"]
                 UT["test: host tests"]
                 BS["boot-smoke:<br/>QEMU under TCG"]
@@ -200,7 +204,9 @@ flowchart LR
   steps are the trust report, lint, the build, the host tests, and `boot-smoke`, and `verify`, which runs Verus.
   Each check runs one `cargo xtask` command, so CI and the development host share their entry points. A step of
   `checks` runs even after another fails, so every run shows each check's result. A pull request that changes only
-  documentation skips the work of every check but the trust report, which reads TRUSTED.md.
+  documentation skips the work of every check but the trust report, which reads TRUSTED.md. Lint also runs
+  actionlint on the workflows whenever `.github/` changes, so an invalid workflow fails its pull request rather than
+  every later push.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
 - `main` is protected: it requires resolved review conversations, and both jobs of the PR workflow to pass.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
@@ -235,6 +241,10 @@ no executable form, so a target checks the outcomes that the documentation state
   nightly runs on `main` keep growing it in their cache.
 - A target may also start from files elsewhere in the repository (`[package.metadata.seeds]` in `fuzz/Cargo.toml`):
   the ACPI parsers' targets start from the QEMU fixtures' tables, which hv-acpi's tests read where they are.
+- The targets on main fuzz each ACPI table parser and the guest page-table walker. The partition table's calls come
+  next: `fuzz/` already builds doubles of its ports, which fail on demand where the real ports can (a split that
+  finds no table, a drain that times out), and assert the preconditions that each port's specification gives the
+  verified code.
 
 ## Design rationale
 
