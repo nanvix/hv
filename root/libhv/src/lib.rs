@@ -1,0 +1,95 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A safe Rust API over hvdrv's `/dev/hv` (docs/hvdrv.md), for the root partition's VMMs and
+//! tools: OpenVMM's `virt_hv`, `hv-testvmm`, and `hvctl`.
+//!
+//! - [`Hv`] is an open `/dev/hv`. A VMM opens it once, and the partitions that it creates
+//!   through it are its own: hvdrv tears them down when the device closes.
+//! - Partitions, VPs, registers, and statuses are hv's, so libhv takes and returns `hv-abi`'s
+//!   types, which it re-exports.
+//! - A failed request returns an [`Error`] with hvdrv's errno and, when one of its hypercalls
+//!   failed, hv's exact status.
+//!
+//! libhv reaches hvdrv through a [`Device`]: `/dev/hv` itself, which exists only on Linux, or a
+//! test's fake. It builds with hv's toolchain and with OpenVMM's, because `virt_hv` links it.
+
+mod device;
+mod error;
+mod partition;
+
+use std::sync::Arc;
+
+use hv_abi::discovery::Features;
+
+pub use device::{Device, Ioctl, RunPage};
+pub use error::{Error, Result, status_name};
+pub use hv_abi;
+pub use hvdrv_uapi as uapi;
+pub use partition::{MapFlags, Partition};
+
+/// An open `/dev/hv`: the VMM's handle to hv.
+pub struct Hv {
+    device: Arc<dyn Device>,
+}
+
+impl Hv {
+    /// Opens `/dev/hv`, which exists only under hv, with hvdrv loaded, and which only root may
+    /// open.
+    pub fn open() -> Result<Self> {
+        let device = device::open().map_err(|error| Error::io("open /dev/hv", error))?;
+        Ok(Self { device })
+    }
+
+    /// Takes an open `/dev/hv`, such as one that a more privileged process passed on.
+    #[cfg(target_os = "linux")]
+    pub fn from_file(file: std::fs::File) -> Self {
+        Self::with_device(device::DevHv::from(file))
+    }
+
+    /// Uses `device` in place of `/dev/hv`, such as a test's fake.
+    pub fn with_device(device: impl Device + 'static) -> Self {
+        Self {
+            device: Arc::new(device),
+        }
+    }
+
+    /// What hvdrv and hv's discovery leaves report.
+    pub fn info(&self) -> Result<Info> {
+        let mut info = uapi::Info::default();
+        // SAFETY: GET_INFO's argument names no memory.
+        let result = unsafe { self.device.ioctl(Ioctl::GetInfo(&mut info)) };
+        result.map_err(|error| Error::io("GET_INFO", error))?;
+        Ok(Info {
+            version: info.version,
+            abi_version: info.abi_version,
+            features: Features(info.features),
+            max_vps: info.max_vps,
+            gpa_width: info.gpa_width,
+            tsc_frequency: info.tsc_frequency,
+        })
+    }
+
+    /// Creates a child partition, in setup.
+    pub fn create_partition(&self) -> Result<Partition> {
+        Partition::create(&self.device)
+    }
+}
+
+/// What `/dev/hv` reports: the version of hvdrv's interface, and hv's discovery leaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    /// The version of hvdrv's interface. Later versions add ioctls, and keep the ones that libhv
+    /// uses.
+    pub version: u32,
+    /// hv's ABI version. Later versions add to v0, whose encodings libhv uses.
+    pub abi_version: u32,
+    /// What hv offers beyond v0's calls.
+    pub features: Features,
+    /// The most VPs that a partition can have, above every VP index.
+    pub max_vps: u32,
+    /// The width of a child's guest-physical addresses, in bits.
+    pub gpa_width: u32,
+    /// The TSC's frequency, in Hz, at which a child's TSC counts too.
+    pub tsc_frequency: u64,
+}
