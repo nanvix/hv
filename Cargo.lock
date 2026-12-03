@@ -295,6 +295,7 @@ name = "hv-iommu"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-paging",
  "vstd",
 ]
 
@@ -319,7 +320,9 @@ dependencies = [
 name = "hv-partition"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
  "hv-mm",
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
