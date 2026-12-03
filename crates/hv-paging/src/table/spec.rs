@@ -34,6 +34,16 @@ pub open spec fn translates<A>(leaf: Option<Leaf<A>>, v: u64, pa: int, attrs: A)
     &&& leaf->0.addr + v as nat % page_size(leaf->0.level as nat) == pa
 }
 
+/// Whether `leaf` is a page that a table whose pages lie at levels up to `max_leaf` and below
+/// `max_phys` can hold: at such a level, aligned to its size, below `max_phys`, and with valid
+/// attributes.
+pub open spec fn page_ok<F: Format>(leaf: Leaf<F::Attrs>, max_leaf: nat, max_phys: u64) -> bool {
+    &&& 1 <= leaf.level <= max_leaf
+    &&& leaf.addr as nat % page_size(leaf.level as nat) == 0
+    &&& leaf.addr + page_size(leaf.level as nat) <= max_phys
+    &&& F::attrs_wf(leaf.attrs)
+}
+
 /// `entry` is well formed at `level`, and it means `Absent` there.
 pub open spec fn absent<F: Format>(entry: u64, level: nat) -> bool {
     F::interp(entry, level) is Absent && F::wf(entry, level)
@@ -110,6 +120,13 @@ pub open spec fn walk_wf<F: Format>(
 /// `levels`: whether a page that an entry at `level` maps contains both or neither.
 pub open spec fn same_page(v: u64, va: u64, level: nat, levels: nat) -> bool {
     forall|l: nat| level <= l <= levels ==> #[trigger] table_index(v, l) == table_index(va, l)
+}
+
+/// `va` with index `i` at `level`: the address that selects entry `i` in a table at `level`, and
+/// the same entries as `va` at the other levels.
+pub open spec fn with_index(va: u64, level: nat, i: u64) -> u64 {
+    let shift = hv_hwspec::table::level_shift(level);
+    (va & !(0x1ffu64 << shift)) | (i << shift)
 }
 
 /// Whether the walk of `va` that continues in the table at `table`, at `level`, reaches the table
@@ -230,6 +247,32 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// a page takes it.
     pub open(super) spec fn slot(&self, va: u64, level: nat) -> bool {
         exists|t: u64| #[trigger] self.slot_at(va, level, t)
+    }
+
+    /// Whether every entry of table `t` is absent.
+    pub open(super) spec fn empty(&self, t: u64) -> bool {
+        forall|i: int|
+            0 <= i < 512 ==> #[trigger] F::interp(
+                self.contents()[t][i],
+                self.nodes@[t].level,
+            ) is Absent
+    }
+
+    /// Whether no table but the root is empty: the tree holds only tables that map something.
+    pub open(super) spec fn pruned(&self) -> bool {
+        forall|t: u64| #[trigger] self.nodes@.contains_key(t) && t != self.root ==> !self.empty(t)
+    }
+
+    /// Whether every empty table but the root is on the walk of `va`, where `prune` removes them.
+    pub open(super) spec fn pruned_but(&self, va: u64) -> bool {
+        forall|t: u64| #[trigger]
+            self.nodes@.contains_key(t) && t != self.root && self.empty(t) ==> visits::<F>(
+                self.contents(),
+                self.root,
+                self.levels as nat,
+                va,
+                t,
+            )
     }
 
     /// `new` holds every table of the tree that has an entry that references a table, with that

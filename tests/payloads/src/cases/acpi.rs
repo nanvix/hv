@@ -3,11 +3,14 @@
 
 //! ACPI: the root's tables. hv gives the root copies of the firmware's tables without the DMAR, so
 //! that the root doesn't take over the IOMMU, with their checksums fixed, and its root loader
-//! passes their RSDP in the zero page (docs/PLAN.md section 4.2, `acpi-root-view`). The root owns
-//! the chipset, so the FADT's PM timer counts as it does natively. Its MADT lists only its own
-//! CPUs, without the SMT siblings that hv parks, and CPUID's topology leaves count the same CPUs.
+//! passes their RSDP in the zero page (docs/PLAN.md section 4.2, `acpi-root-view`). The root's
+//! memory map keeps every structure that the RSDP leads to, hv's copies and the firmware's tables,
+//! out of its RAM. The root owns the chipset, so the FADT's PM timer counts as it does natively.
+//! Its MADT lists only its own CPUs, without the SMT siblings that hv parks, and CPUID's topology
+//! leaves count the same CPUs.
 
 use crate::acpi::{self, Acpi, Cpus};
+use crate::boot::Region;
 use crate::cmdline::Env;
 use crate::harness::Harness;
 use crate::{time, x86};
@@ -35,6 +38,15 @@ pub fn run(h: &mut Harness) {
         "every table that the root table lists has a valid checksum",
         tables,
     );
+    h.check(
+        "the DSDT that the FADT points at has a valid checksum",
+        acpi.dsdt().is_some_and(acpi::sums_to_zero),
+    );
+    let memory = h.boot().memory.regions();
+    h.check(
+        "the memory map gives none of the ACPI structures' memory as RAM",
+        acpi.structures().all(|bytes| !in_ram(memory, bytes)),
+    );
     h.check("the FADT's PM timer counts", time::init(&acpi).is_ok());
     let id = initial_id();
     let cpus = acpi.find(b"APIC").map(Cpus::new);
@@ -50,6 +62,15 @@ pub fn run(h: &mut Harness) {
     h.check_under_hv("the root's tables have no DMAR", || {
         acpi.find(b"DMAR").is_none()
     });
+}
+
+/// Whether a RAM region of `memory` overlaps `bytes`, which the boot page tables identity-map.
+fn in_ram(memory: &[Region], bytes: &[u8]) -> bool {
+    let start = bytes.as_ptr() as u64;
+    let end = start + bytes.len() as u64;
+    memory
+        .iter()
+        .any(|region| region.is_ram() && region.base < end && start < region.end())
 }
 
 /// Checks that each level of leaf 0BH, and of leaf 1FH where it's valid, counts the CPUs in `ids`
