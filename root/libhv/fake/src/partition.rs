@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Partitions and their memory, as hvdrv and hv keep them.
+//! Partitions and their memory and VPs, as hvdrv and hv keep them.
 
+use std::collections::BTreeMap;
 use std::io;
 
 use libhv::hv_abi::hypercall::Status;
@@ -10,11 +11,13 @@ use libhv::hv_abi::memory::Access;
 use libhv::uapi;
 
 use crate::fail;
+use crate::vp::{RunPagePtr, Vp};
 
 #[derive(Default)]
 pub(crate) struct Partition {
     pub(crate) finalized: bool,
     pub(crate) mappings: Vec<Mapping>,
+    pub(crate) vps: BTreeMap<u32, Vp>,
 }
 
 /// A guest-physical range that maps the caller's memory.
@@ -98,6 +101,34 @@ impl Partition {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.mappings.retain(|m| !inside(m));
+        Ok(())
+    }
+
+    /// The VP, if the partition has it.
+    pub(crate) fn vp(&mut self, vp: u32) -> io::Result<&mut Vp> {
+        self.vps.get_mut(&vp).ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    pub(crate) fn create_vp(
+        &mut self,
+        arg: &mut uapi::CreateVp,
+        max_vps: u32,
+        run_page: RunPagePtr,
+    ) -> io::Result<()> {
+        let status = &mut arg.status;
+        if self.finalized {
+            let busy = io::ErrorKind::ResourceBusy;
+            return fail(status, busy, Status::INVALID_PARTITION_STATE);
+        }
+        if arg.vp >= max_vps {
+            let invalid = io::ErrorKind::InvalidInput;
+            return fail(status, invalid, Status::INVALID_VP_INDEX);
+        }
+        if self.vps.contains_key(&arg.vp) {
+            let exists = io::ErrorKind::AlreadyExists;
+            return fail(status, exists, Status::OBJECT_IN_USE);
+        }
+        self.vps.insert(arg.vp, Vp::new(run_page));
         Ok(())
     }
 }

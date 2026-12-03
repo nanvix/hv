@@ -7,6 +7,7 @@ use vstd::prelude::*;
 
 use super::*;
 use hv_paging::ept::{Attrs, Ept};
+use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
 use hv_paging::table::spec::{low, translates};
 use hv_paging::table::{Leaf, PageTable};
@@ -154,6 +155,30 @@ pub open spec fn reaches(
     } else {
         leaf is None
     }
+}
+
+/// `types` with the memory type of `run` for its frames below `upto`: what retyping `run` has
+/// done when it reaches `upto`.
+pub open spec fn retyped(types: IMap<u64, u8>, run: Run, upto: u64) -> IMap<u64, u8> {
+    IMap::new(
+        |f: u64| types.contains_key(f),
+        |f: u64|
+            if run.start <= f < upto {
+                run.memtype
+            } else {
+                types[f]
+            },
+    )
+}
+
+/// Whether no page of `view` contains both `b - 1` and `b`: a boundary that pages may end at
+/// but not cross.
+pub open spec fn clean(view: spec_fn(u64) -> Option<Leaf<Attrs>>, b: u64) -> bool {
+    forall|v: u64|
+        #![trigger view(v)]
+        v < GPA_END && view(v) is Some ==> !(view(v)->0.addr < b < view(v)->0.addr + page_size(
+            view(v)->0.level as nat,
+        ))
 }
 
 impl<M: TableMem> RootEpt<M> {

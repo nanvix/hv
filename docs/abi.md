@@ -44,7 +44,7 @@ zero.
 | `4000_0001h` | EAX: the ABI version, 0 |
 | `4000_0002h` | EAX: features. Bit 0: hv's own APIC for children (stage B), clear in v0 |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
-| `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0) |
+| `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
 
 ## Calling convention
@@ -100,7 +100,7 @@ hv returns the TLFS's `HV_STATUS` values, with these meanings:
 | `INVALID_VP_INDEX` | `000Eh` | No such VP, or an index at or above the partition's VP limit |
 | `INVALID_VP_STATE` | `0015h` | The VP is running, or shut down |
 | `OBJECT_IN_USE` | `0019h` | A mapped guest page, a frame shared with a child, a run page, or an existing VP |
-| `NO_RESOURCES` | `001Dh` | No free pool frame to withdraw |
+| `NO_RESOURCES` | `001Dh` | No free pool frame to withdraw, or no room for another partition |
 | `FEATURE_UNAVAILABLE` | `001Eh` | The option needs a feature that discovery reports clear |
 | `INSUFFICIENT_BUFFER` | `0033h` | The output pages are too small; `GetVpState` still reports the size it needs |
 | `CPUID_FEATURE_VALIDATION_ERROR` | `003Ch` | A CPUID entry sets a feature that hv doesn't support for children |
@@ -117,7 +117,9 @@ deposit that fails with `INSUFFICIENT_MEMORY` can't succeed by depositing more, 
 hvdrv fails the request (with `ENOMEM`) instead of retrying. Either hv's pool is at the capacity that hv fixed at
 boot, which deletions free again, or removing the page from the root's mappings needs a page-table split for which
 hv's boot-time memory has no table left. Nothing frees that, since split tables stay, so hv sizes its boot-time
-memory for the splits that it allows.
+memory for the splits that it allows. `NO_RESOURCES` never asks for a deposit either: a withdraw found no free pool
+frame, or `CreatePartition` found hv already hosting its most partitions (Partitions, below). hvdrv doesn't retry
+it, and fails a `CreatePartition` with `ENOSPC`.
 
 ## Calls
 
@@ -155,7 +157,9 @@ Rep limits in parentheses are what one page holds, or the control word's limit.
 
 **Partitions.** A child starts in setup, in which its VMM sets its properties, its CPUID and MSR policy, its memory,
 and its VPs; `FinalizePartition` ends setup, fixes the properties and the policy, stops VP creation, and lets the
-VPs run (teardown still deletes them).
+VPs run (teardown still deletes them). hv hosts at most the partitions that the limits leaf's ECX reports, the
+root's included: beyond that, `CreatePartition` fails with `NO_RESOURCES`, never with `INSUFFICIENT_MEMORY`, until a
+deletion frees a slot.
 `DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
 the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `OBJECT_IN_USE` if the child isn't
 empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
@@ -166,7 +170,9 @@ host's plus the offset; it defaults to 0, and the root's is always 0. Writing an
 the offset too, at any time, as in Hyper-V: all the child's VPs share it, and `GetPartitionProperty` reads it.
 
 **Memory.** Deposit moves root RAM that no child shares and no VP uses as its run page into hv's pool, out of the
-root's reach (and its devices'); withdraw returns free pool frames of hv's choosing. A root frame maps into at most
+root's reach (and its devices'); withdraw returns free pool frames of hv's choosing, and every page that it returns
+is zero: hv zeroes every frame that returns to its pool, a deleted VP's or partition's metadata among them, before
+it reuses it or the root withdraws it, so no withdrawn page holds a child's state. A root frame maps into at most
 one child, at one guest page, write-back with the child's PAT in effect. On a CPU without self-snoop
 (CPUID.01H:EDX.SS), a child's uncached or write-combining alias of the root's write-back mapping wouldn't stay
 coherent, so there hv ignores the child's PAT and every access is write-back. Rights are read, write, and execute,

@@ -9,7 +9,7 @@ use hv_abi::memory::Access;
 use hv_abi::partition::PartitionId;
 use hvdrv_uapi as uapi;
 
-use crate::{Device, Error, Ioctl, Result};
+use crate::{Device, Error, Ioctl, Result, Vp};
 
 /// A child partition of the device's. It starts in setup, in which the VMM sets its properties,
 /// CPUID and MSR policy, memory, and VPs, until [`Partition::finalize`]. hvdrv tears it down when
@@ -53,6 +53,12 @@ impl Partition {
         // SAFETY: FINALIZE_PARTITION's argument names no memory.
         let result = unsafe { self.device.ioctl(Ioctl::FinalizePartition(&mut arg)) };
         Error::check("FINALIZE_PARTITION", result, arg.status)
+    }
+
+    /// Creates VP `index` during setup, in the architectural power-up state, and maps its run
+    /// page. The VP keeps the device open; deleting the partition deletes it too.
+    pub fn create_vp(&self, index: u32) -> Result<Vp> {
+        Vp::create(&self.device, self.id, index)
     }
 
     /// Maps `size` bytes of the caller's memory at `user_address` to the guest-physical range at
