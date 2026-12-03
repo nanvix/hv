@@ -95,7 +95,11 @@ splits the large page around it down to 4 KiB, with tables from hv's own memory,
 unmaps its page, which leaves an absent entry, its slot, in the last table. A withdrawal reveals it: hv
 maps the page back into its slot, so it needs no memory and can't fail. Both keep the root EPT's invariant: a
 hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
-keeps its slot. Neither invalidates what processors cache; their callers do.
+keeps its slot. Neither invalidates what processors cache; their callers do. Every memory that hiding, revealing,
+splitting or retyping goes through translates each root frame as before or as after the call, memory types aside,
+as a child's calls do (below). Splits and retypes change no frame's translation. A hide that succeeds, and a reveal,
+change one frame's, in their last write; a hide that runs out of memory may have split pages already, but changes
+no frame's translation.
 
 The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
 variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
@@ -132,11 +136,18 @@ What's verified: the address space's view, guest frame to host frame and rights,
 says; no table but the root is ever empty between calls; a mapping that fails changes no table; and the pool's
 accounting changes only by the tables that come and go. Both forms of a large page translate every guest-physical
 address alike through hardware's walk, to the same host address with the same rights and memory type; only the
-size of what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). No call invalidates what
-processors cache: the partition's generation and the shootdown do (below).
+size of what a processor caches differs. Every call that changes a
+mapping, of a 4 KiB page or a large one, also goes through memories that each translate every guest-physical address
+as before or as after the call, so a processor that walks the EPT meanwhile finds only an address's old translation
+or its new one, even while a table-backed large page changes one entry at a time. The proofs consider each of those
+memories whole; a walk that reads its levels at different times finds the same, since a mapping only fills entries
+that were absent, and links each table that it adds once all of the table's entries are written, and the only
+links that the other calls change are those to tables that they emptied, which keep their frames untouched until
+the invalidation. No call invalidates what processors cache: the partition's generation and the shootdown do
+(below).
 
-A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
-`hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
+A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with a walk
+of the EPT that takes no lock and loads one entry per level. It answers as the EPT
 stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
 filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
 unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.

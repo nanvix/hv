@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read};
 
-use fatfs::{FileSystem, FsOptions};
+use fatfs::{FatType, FileSystem, FsOptions};
 
 use super::build;
 
@@ -24,6 +24,7 @@ fn files_read_back_from_the_image() {
         ("EFI/hv/big.bin".to_owned(), big),
     ];
     let fs = FileSystem::new(Cursor::new(build(&files).unwrap()), FsOptions::new()).unwrap();
+    assert_eq!(fs.fat_type(), FatType::Fat32);
     for (path, data) in &files {
         let mut contents = Vec::new();
         let mut file = fs.root_dir().open_file(path).unwrap();
