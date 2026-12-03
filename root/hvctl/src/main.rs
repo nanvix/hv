@@ -5,6 +5,7 @@
 //! `/etc/hv/partitions`, and the systemd service `hv-partition@<name>` supervises its VMM, which
 //! `hvctl exec` starts.
 
+mod diag;
 mod manifest;
 mod systemd;
 mod vmm;
@@ -18,6 +19,7 @@ use std::process::{self, Command, ExitCode};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use libhv::Hv;
 
 use crate::manifest::{Manifest, Vmm, check_name};
 use crate::systemd::{systemctl, unit};
@@ -53,6 +55,14 @@ enum Cmd {
     Destroy { name: String },
     /// Follow a partition's console, as its VMM's service logs it
     Console { name: String },
+    /// Print hv's log
+    Log {
+        /// Keep printing what hv logs next
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// Print hv's counters
+    Stats,
     /// Replace hvctl with the partition's VMM, as hv-partition@<NAME>.service does
     Exec { name: String },
 }
@@ -85,6 +95,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Resume { name } => service(&name, "thaw"),
         Cmd::Destroy { name } => destroy(dir, &name),
         Cmd::Console { name } => console(&name),
+        Cmd::Log { follow } => diag::log(&Hv::open()?, &mut io::stdout().lock(), follow),
+        Cmd::Stats => diag::stats(&Hv::open()?, &mut io::stdout().lock()),
         Cmd::Exec { name } => exec(dir, &name),
     }
 }
