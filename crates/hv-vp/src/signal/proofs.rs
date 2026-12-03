@@ -79,6 +79,8 @@ pub proof fn lemma_after_init_is_init(g: Guest, signature: u32, r: HwReg)
 {
     let cr0 = g.reg(Reg::Cr0);
     assert(CR0_NE == 0x20) by (compute);
+    assert(LDTR_ATTRIBUTES as u32 == 0x82u32 && TR_ATTRIBUTES as u32 == 0x8bu32);
+    assert(0x82u32 & 0x80 != 0 && 0x8bu32 & 0x80 != 0) by (bit_vector);
     assert(((0x10 | (cr0 & 0x6000_0000)) | 0x20) & !0x6000_0000u64 == 0x10 | 0x20) by (bit_vector);
     assert(((0x10 | (cr0 & 0x6000_0000)) | 0x20) & 0x6000_0000 == cr0 & 0x6000_0000)
         by (bit_vector);

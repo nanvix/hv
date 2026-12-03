@@ -21,6 +21,11 @@ pub trait TableMem {
     /// The frames that the memory holds, with their entries.
     spec fn contents(&self) -> Map<u64, Seq<u64>>;
 
+    /// What the memory held after each change so far, in order. Hardware that walks the tables
+    /// while they change may read any of these memories, so proofs about it follow every write,
+    /// not only the states between calls.
+    spec fn history(&self) -> Seq<Map<u64, Seq<u64>>>;
+
     /// The memory's invariant.
     spec fn inv(&self) -> bool;
 
@@ -46,6 +51,7 @@ pub trait TableMem {
                 frame,
                 old(self).contents()[frame].update(index as int, entry),
             ),
+            final(self).history() == old(self).history().push(final(self).contents()),
     ;
 
     /// Takes `frame`, which an allocator just handed out, to hold a table whose entries are
@@ -62,6 +68,7 @@ pub trait TableMem {
                 frame,
                 final(self).contents()[frame],
             ),
+            final(self).history() == old(self).history().push(final(self).contents()),
     ;
 
     /// Gives up `frame`, which holds no table anymore.
@@ -72,6 +79,7 @@ pub trait TableMem {
         ensures
             final(self).inv(),
             final(self).contents() == old(self).contents().remove(frame),
+            final(self).history() == old(self).history().push(final(self).contents()),
     ;
 }
 
