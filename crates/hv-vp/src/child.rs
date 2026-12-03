@@ -316,7 +316,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                         host.nmi();
                         return (Stop::Interrupted, handled);
                     },
-                    Exit::NestedFault { gpa, access } => {
+                    Exit::NestedFault { gpa, access, .. } => {
                         if !host.spurious(gpa, access) {
                             return (Stop::Exit(info), handled);
                         }

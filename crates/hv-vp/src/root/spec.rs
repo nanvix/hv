@@ -6,7 +6,7 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::cr::xsetbv_faults;
+use hv_hwspec::cr::{CrState, xsetbv_faults};
 use hv_partition::root::cpuid::spec::view;
 use hv_partition::root::io::spec as io;
 use hv_partition::root::msr::spec as msr;
@@ -188,6 +188,52 @@ pub open spec fn decided(g: Guest, len: u8, e: exits::Exit) -> (Guest, Next) {
     }
 }
 
+/// The state that the root's MOV to CR0 runs in: its CR0, CR3, CR4, IA32_EFER, CS.L, and whether
+/// TR holds a 16-bit TSS (type 1 or 3).
+pub open spec fn cr_state(g: Guest) -> CrState {
+    let tr = g.reg(Reg::Attributes(Segment::Tr)) & 0xf;
+    CrState {
+        cr0: g.reg(Reg::Cr0),
+        cr3: g.reg(Reg::Cr3),
+        cr4: g.reg(Reg::Cr4),
+        efer: g.reg(Reg::Efer),
+        cs_l: g.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
+        tr_16bit: tr == 1 || tr == 3,
+    }
+}
+
+/// The root's MOV to CR0 from general register `gpr`, of its low 32 bits outside 64-bit mode, as
+/// `hv_partition::root::cr` decides it: #GP, a platform reset, or the instruction completed with
+/// the new CR0 and IA32_EFER, and a flush of the VP's translations if PG changed.
+pub open spec fn mov_to_cr0(g: Guest, len: u8, gpr: u8) -> (Guest, Next) {
+    let source = g.reg(Reg::Gpr(gpr));
+    let value = if long_mode(g) {
+        source
+    } else {
+        source & 0xffff_ffff
+    };
+    match cr::spec::cr0_write(cr_state(g), value) {
+        Cr0Write::Gp => (g, gp()),
+        Cr0Write::Unsupported => (g, Next::Reset),
+        Cr0Write::Write { cr0, efer } => (
+            completed(g, len).with_reg(Reg::Cr0, cr0).with_reg(Reg::Efer, efer),
+            if (cr0 ^ g.reg(Reg::Cr0)) & CR0_PG != 0 {
+                Next::Flush
+            } else {
+                Next::Enter { raise: None }
+            },
+        ),
+    }
+}
+
+/// The root's LMSW of `source`, completed with CR0 as `hv_partition::root::cr` gives it.
+pub open spec fn lmsw(g: Guest, len: u8, source: u16) -> (Guest, Next) {
+    (
+        completed(g, len).with_reg(Reg::Cr0, cr::spec::cr0_lmsw(g.reg(Reg::Cr0), source)),
+        Next::Enter { raise: None },
+    )
+}
+
 /// What `handle` does with exit `info` of the root VP whose guest state is `g`, by the root's
 /// policies `p`, where the CPU answered `o`: the VP's new guest state, and what comes next.
 pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Guest, Next) {
@@ -210,10 +256,20 @@ pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Gues
         } else {
             done(g, len)
         },
-        Exit::CrAccess { cr, op } => if cr == 4 && op is Write {
-            (g, gp())
-        } else {
-            (g, Next::Reset)
+        Exit::CrAccess { cr, op } => match op {
+            CrOp::Write { gpr } => if cr == 0 && gpr < 16 {
+                mov_to_cr0(g, len, gpr)
+            } else if cr == 4 {
+                (g, gp())
+            } else {
+                (g, Next::Reset)
+            },
+            CrOp::Lmsw { source } => if cr == 0 {
+                lmsw(g, len, source)
+            } else {
+                (g, Next::Reset)
+            },
+            _ => (g, Next::Reset),
         },
         Exit::Invd => decided(g, len, exits::Exit::Invd),
         Exit::Getsec => decided(g, len, exits::Exit::Getsec),
