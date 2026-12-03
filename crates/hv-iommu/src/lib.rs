@@ -10,6 +10,8 @@
 //! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026).
 #![cfg_attr(not(test), no_std)]
 
+extern crate alloc;
+
 // Only ghost code uses hv-hwspec, and plain builds erase it.
 use hv_hwspec as _;
 
@@ -19,7 +21,9 @@ pub mod context;
 pub mod descriptor;
 pub mod dma;
 pub mod domain;
+pub mod drhd;
 pub mod fault;
+pub mod iommu;
 pub mod mem;
 pub mod qi;
 pub mod regs;

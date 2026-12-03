@@ -31,8 +31,9 @@ use super::NoMemory;
 #[cfg(verus_only)]
 use super::spec::{cpuid_of, msr_set, pool_of, retabled};
 
+// The double's old path, for tests that still name it.
 #[cfg(test)]
-pub mod mock;
+pub use crate::doubles::vps as mock;
 
 verus! {
 
