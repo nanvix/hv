@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use super::Vlapic;
+use crate::local::{Pin, Signal};
 use crate::registers::Effect;
 
 #[test]
@@ -71,4 +72,45 @@ fn tsc_deadline_timer() {
     assert!(v.expire(10));
     assert_eq!(v.xapic_read(0x22), Some(1));
     assert_eq!(v.armed_deadline(), None);
+}
+
+#[test]
+fn local_interrupts() {
+    let mut v = Vlapic::power_up(0, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    // LINT0 in ExtINT mode and LINT1 in NMI mode, and vector FEH for the error interrupt.
+    assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x36, 0x400), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x37, 0xfe), Some(Effect::None));
+    assert_eq!(v.lint(Pin::Lint0), Some(Signal::ExtInt));
+    assert_eq!(v.lint(Pin::Lint1), Some(Signal::Nmi));
+    // A fixed LINT0 entry with an illegal vector raises the error interrupt.
+    assert_eq!(v.xapic_write(0x35, 0x5), Some(Effect::None));
+    assert_eq!(v.lint(Pin::Lint0), None);
+    assert_eq!(v.xapic_read(0x27), Some(1 << 30));
+    // With the APIC globally disabled, LINT0 is the INTR input and LINT1 the NMI input.
+    assert!(v.set_apic_base(0xfee0_0100, 39));
+    assert_eq!(v.lint(Pin::Lint0), Some(Signal::ExtInt));
+    assert_eq!(v.lint(Pin::Lint1), Some(Signal::Nmi));
+}
+
+#[test]
+fn ipi_errors_raise_the_error_interrupt() {
+    let mut v = Vlapic::power_up(1, false);
+    assert!(v.set_apic_base(0xfee0_0c00, 39));
+    assert_eq!(v.wrmsr(0x80f, 0x1ff), Some(Effect::None));
+    assert_eq!(v.wrmsr(0x837, 0xfe), Some(Effect::None));
+    // Sending a fixed IPI with an illegal vector detects the first error, which raises the error
+    // interrupt with vector FEH.
+    v.send(0x5);
+    assert_eq!(v.rdmsr(0x827), Some(1 << 30));
+    // Receiving one detects another error, which raises none, whatever the vector now is.
+    assert_eq!(v.wrmsr(0x837, 0xfd), Some(Effect::None));
+    v.accept(0x5, true);
+    assert_eq!(v.rdmsr(0x827), Some(1 << 30));
+    // The ESR write rearms it, and a SELF IPI with an illegal vector raises it with vector FDH.
+    assert_eq!(v.wrmsr(0x828, 0), Some(Effect::None));
+    assert_eq!(v.rdmsr(0x828), Some(0x60));
+    assert_eq!(v.wrmsr(0x83f, 0x5), Some(Effect::None));
+    assert_eq!(v.rdmsr(0x827), Some(0b11 << 29));
 }
