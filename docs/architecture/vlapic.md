@@ -18,10 +18,11 @@ what is proven about it, and the choices it makes where the SDM leaves room.
 
 **Moving a child from stage A to stage B** is planned through OpenVMM's APIC offload, the mode in which a
 backend's hypervisor keeps the APIC, as OpenVMM's MSHV backend does. hv will announce the vLAPIC in its discovery
-leaves, clear in v0 ([ABI](../abi.md)), and `virt_hv` will pick the stage for each partition when it creates it,
-from what hv reports. A partition then keeps its stage for its lifetime. In stage B, `virt_hv` will route its
-device interrupts into hv with `AssertInterrupt` instead of its user-mode APIC, and save and restore each VP's
-APIC with the VP's state, and APIC accesses will no longer reach the VMM. Today `virt_hv` does stage A only.
+leaves, clear in v0 ([ABI](../abi.md)), and `virt_hv` ([OpenVMM on hv](openvmm.md)) will pick the stage for each
+partition when it creates it, from what hv reports. A partition then keeps its stage for its lifetime. In stage B,
+`virt_hv` will route its device interrupts into hv with `AssertInterrupt` instead of its user-mode APIC, and save
+and restore each VP's APIC with the VP's state, and APIC accesses will no longer reach the VMM. Today `virt_hv`
+does stage A only.
 
 ## State, inputs, and outputs
 
@@ -134,5 +135,6 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 - The one-shot and periodic timer modes (`vlapic-hv`).
 - The owner's approval of the local-APIC models (`vlapic-hv`).
 
-Related: [exits and interrupts](exits-and-interrupts.md), [verification](verification.md),
-[virtualization interface](virtualization-interface.md), [hypercall interface](hypercall-interface.md).
+Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md),
+[verification](verification.md), [virtualization interface](virtualization-interface.md),
+[hypercall interface](hypercall-interface.md).
