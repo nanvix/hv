@@ -27,16 +27,22 @@ use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_prop
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
+use hv_spec::prim::{Frame, Gfn, Mapping, PartitionId};
 #[cfg(verus_only)]
-use hv_spec::prim::{Frame, Perms, ROOT};
+use hv_spec::prim::{Perms, ROOT};
 use hv_spec::state::State;
 #[cfg(verus_only)]
 use hv_spec::state::root_identity;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
-use spec::{abi_properties, map_refused, pends, pool_moves, retyped, root_ram};
+use spec::{
+    abi_properties, map_refused, pended, pends, pool_moves, released, retyped, root_ram, started,
+    unlink,
+};
 
+#[cfg(verus_keep_ghost)]
+mod coverage;
 pub mod memory;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
@@ -135,6 +141,16 @@ pub struct Partitions<A, S, E, I, V> {
     /// The partition whose invalidation the reps of the current VMCALL execution leave for its
     /// end.
     pending: Option<u16>,
+    /// The pool frames that left a child's tables since its pending invalidation began, each
+    /// with that child. CPUs may still walk them through what they cache, so they stay free
+    /// until that invalidation is done (T4).
+    quarantine: Ghost<Map<Frame, PartitionId>>,
+    /// What each child's address space held at each of its generations: what a CPU that flushed
+    /// the child at a generation may have cached of it since (hv-shootdown's `History`).
+    history: Ghost<Map<(PartitionId, nat), Map<Gfn, Mapping>>>,
+    /// For each child and generation, the memory of the child's EPT that was current when the
+    /// generation came: a CPU that flushed the child at that generation reads it or later ones.
+    from: Ghost<spec_fn(PartitionId, nat) -> nat>,
     /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
     vps: V,
 }
@@ -162,6 +178,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] cpus.generation(p) is Some <==> p == ROOT,
             forall|p: nat| !#[trigger] cpus.pending(p),
             vps.wf(),
+            vps.held() is None,
             forall|p: nat| #[trigger] vps.phase(p) is None,
             forall|p: nat| #[trigger] vps.vps(p).is_empty(),
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
@@ -182,7 +199,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             children.push(None);
         }
         let root = Root { ept, iommu, drain: false };
-        let table = Partitions { frames, children, root, cpus, pending: None, vps };
+        let table = Partitions {
+            frames,
+            children,
+            root,
+            cpus,
+            pending: None,
+            quarantine: Ghost(Map::empty()),
+            history: Ghost(Map::empty()),
+            from: Ghost(|p: PartitionId, t: nat| 0nat),
+            vps,
+        };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
@@ -327,6 +354,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             Ok(space) => space,
             Err(_) => {
                 proof {
+                    proofs::lemma_caches_kept(before, *self);
                     proofs::lemma_frames_kept(before, *self, pre@);
                 }
                 return (Err(Error::InsufficientMemory), pre);
@@ -337,8 +365,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.children[id] = Some(
             Child { phase: Phase::Setup, space, tsc_offset: None, mapped: 0, tables: 1 },
         );
+        // The new generation's coverage starts at the address space's current memory.
+        self.history = Ghost(
+            self.history@.insert(
+                (id as nat, self.generation(id as nat)),
+                self.child(id as nat).space.view(),
+            ),
+        );
+        self.from = Ghost(
+            started(
+                self.from@,
+                id as nat,
+                0,
+                self.generation(id as nat),
+                (self.child(id as nat).space.memories().len() - 1) as nat,
+            ),
+        );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
+            proofs::lemma_none_quarantined(before);
+            proofs::lemma_quarantine_kept(before, *self);
+            coverage::lemma_covers_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
@@ -444,8 +491,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
         self.children[i] = Some(Child { tsc_offset: Some(value), ..child });
+        self.vps.set_tsc_offset(i as u16, value);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
         }
         (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
@@ -492,6 +541,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.finalize(i as u16);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
         }
         (Ok(()), Ghost(finalize(pre@, p as nat)))
@@ -545,6 +595,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.close(i as u16);
         child.space.destroy(&mut self.frames, i as u16);
         proof {
+            proofs::lemma_none_quarantined(before);
+            proofs::lemma_caches_kept(before, *self);
             proofs::lemma_delete(before, *self, child, pre@, p as nat);
         }
         (Ok(()), Ghost(delete(pre@, p as nat)))
