@@ -57,6 +57,9 @@ pub struct PerCpu {
     /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
     /// holder included. Only the CPU itself touches it.
     pub in_nmi: AtomicBool,
+    /// Whether the CPU has stopped for good, because another CPU reports a fatal error (`stop`).
+    /// Only the CPU itself sets it, right before it halts.
+    pub stopped: AtomicBool,
     /// The TSC when the CPU entered hv to handle a partition's exit, or 0 while it runs a
     /// partition or doesn't run one (`watchdog`).
     pub in_hv_since: AtomicU64,
@@ -95,6 +98,7 @@ impl PerCpu {
             online: AtomicBool::new(false),
             kick: AtomicBool::new(false),
             in_nmi: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
             in_hv_since: AtomicU64::new(0),
             report: AtomicBool::new(false),
             checked: AtomicU64::new(0),
