@@ -15,7 +15,7 @@ use hv_spec::state::{FrameState, State};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
-use super::super::spec::pool_moves;
+use super::super::spec::{large_frames_reason, pool_moves, run_pages};
 use super::*;
 use crate::ports::spec::{large_base, large_pages, large_range, pool_of, retabled};
 
@@ -76,6 +76,7 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
             FrameState::Shared { child: p },
             shared,
         ),
+        after.caches_safe(),
     ensures
         pool_moves(
             map(pre, p, g, f, perms),
@@ -122,26 +123,136 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     }
 }
 
-/// No frame is a VP's run page: the children have no VPs yet, and v0's root VPs have none.
-pub(super) proof fn lemma_no_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+/// The frames of a large map from frame `f` on give the reason of the first of them that isn't the
+/// root's alone and in no VP's run page, the `k`-th: InUse if it's shared or in a run page, and
+/// Access otherwise.
+pub(super) proof fn lemma_large_frames_reason(s: State, f: Frame, k: nat)
+    requires
+        k < LARGE_PAGE_FRAMES,
+        forall|h: nat|
+            f <= h < f + k ==> #[trigger] s.frames.contains_key(h) && s.frames[h] is Root
+                && !s.in_run_page(h),
+        !(s.frames[f + k] is Root && !s.in_run_page(f + k)),
+    ensures
+        large_frames_reason(s.frames, run_pages(s), f, 0) == if s.frames[f + k] is Shared
+            || s.frames[f + k] is Root {
+            Reason::InUse
+        } else {
+            Reason::Access
+        },
+{
+    lemma_large_frames_skip(s, f, k);
+    reveal_with_fuel(large_frames_reason, 1);
+    assert(run_pages(s)(f + k) == s.in_run_page(f + k));
+}
+
+/// After `k` frames of a large map from frame `f` on that are the root's alone and in no VP's run
+/// page, the reason for the map's frames is the one from the `k`-th frame on.
+proof fn lemma_large_frames_skip(s: State, f: Frame, k: nat)
+    requires
+        k <= LARGE_PAGE_FRAMES,
+        forall|h: nat|
+            f <= h < f + k ==> #[trigger] s.frames.contains_key(h) && s.frames[h] is Root
+                && !s.in_run_page(h),
+    ensures
+        large_frames_reason(s.frames, run_pages(s), f, 0) == large_frames_reason(
+            s.frames,
+            run_pages(s),
+            f,
+            k,
+        ),
+    decreases k,
+{
+    if k > 0 {
+        let h = (f + (k - 1)) as nat;
+        lemma_large_frames_skip(s, f, (k - 1) as nat);
+        assert(s.frames.contains_key(h));
+        assert(run_pages(s)(h) == s.in_run_page(h));
+        reveal_with_fuel(large_frames_reason, 1);
+    }
+}
+
+/// Child `p`'s generation is at most the last one issued (hv-spec's `inv_tlbs`), so the one that
+/// `pend` gives it is newer.
+pub(super) proof fn lemma_newer<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        t.refines_reps(pre),
+        inv(pre),
+        t.live(p),
+    ensures
+        t.generation(p) <= t.cpus.last(),
+{
+    assert(pre.partitions.contains_key(p));
+    assert(pre.partitions[p] == t.child_view(p));
+}
+
+/// Protecting child `p`'s large mapping from guest frame `g` on with rights `perms`, which leaves
+/// its translations `view`, maps the same guest frames: the large page's are mapped already.
+pub(super) proof fn lemma_large_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     t: Partitions<A, S, E, I, V>,
     s: State,
+    p: PartitionId,
+    g: Gfn,
+    perms: Perms,
+    view: Map<Gfn, Mapping>,
 )
     requires
         t.refines_reps(s),
+        inv(s),
+        t.live(p),
+        t.child(p).space.large().contains(g),
+        view == t.child(p).space.view().union_prefer_right(
+            large_pages(g, t.child(p).space.view()[g].frame, perms),
+        ),
     ensures
-        forall|h: Frame| !#[trigger] s.in_run_page(h),
+        view.dom() == t.child(p).space.view().dom(),
 {
-    assert forall|h: Frame| !#[trigger] s.in_run_page(h) by {
-        if s.in_run_page(h) {
-            let v = choose|v: VpRef|
-                #![trigger s.vp(v).run_page.contains(h)]
-                s.has_vp(v) && s.vp(v).run_page.contains(h);
-            if v.partition != ROOT {
-                assert(s.partitions[v.partition] == t.child_view(v.partition));
-            }
-        }
+    assert(s.partitions[p] == t.child_view(p));
+    assert(s.is_child(p) && s.partitions[p].large.contains(g));
+    lemma_large(s.aspace(p), g);
+    assert forall|x: Gfn| large_range(g).contains(x) implies #[trigger] t.child(
+        p,
+    ).space.view().contains_key(x) by {
+        assert(in_page(g, x));
+        assert(s.aspace(p).contains_key(x));
     }
+    assert(view.dom() =~= t.child(p).space.view().dom());
+}
+
+/// Unmapping child `p`'s large mapping from guest frame `g` on unmaps the large page's 512 guest
+/// frames, which are all mapped.
+pub(super) proof fn lemma_large_unmapped_len<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(t: Partitions<A, S, E, I, V>, s: State, p: PartitionId, g: Gfn)
+    requires
+        t.refines_reps(s),
+        inv(s),
+        t.live(p),
+        t.child(p).space.large().contains(g),
+    ensures
+        t.child(p).space.view().remove_keys(large_range(g)).len() + LARGE_PAGE_FRAMES == t.child(
+            p,
+        ).space.view().len(),
+{
+    let (view, range) = (t.child(p).space.view(), large_range(g));
+    assert(s.partitions[p] == t.child_view(p));
+    assert(s.is_child(p) && s.partitions[p].large.contains(g));
+    lemma_large(s.aspace(p), g);
+    assert forall|x: Gfn| range.contains(x) implies #[trigger] view.contains_key(x) by {
+        assert(in_page(g, x));
+        assert(s.aspace(p).contains_key(x));
+    }
+    assert(view.remove_keys(range).dom() =~= view.dom().difference(range));
+    assert(view.dom().intersect(range) =~= range);
+    vstd::set_lib::lemma_set_difference_len(view.dom(), range);
 }
 
 /// A map rep with the large-page flag, which maps the large page from guest frame `g` of child
@@ -197,6 +308,7 @@ pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt
             } else {
                 mid.frames@[h]
             },
+        after.caches_safe(),
     ensures
         pool_moves(
             map_large(pre, p, g, f, perms),
@@ -276,6 +388,7 @@ pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         after.root.iommu.hidden() == before.root.iommu.hidden(),
         after.root.iommu.stale().is_empty(),
         !after.root.drain,
+        after.caches_safe(),
     ensures
         after.refines(s),
 {
@@ -328,6 +441,7 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
             before.child(p).space.tables(),
             after.child(p).space.tables(),
         ),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: false }, Output::None),
         pool_moves(
@@ -371,6 +485,7 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
             before.child(p).space.tables(),
             after.child(p).space.tables(),
         ),
+        after.caches_safe(),
     ensures
         pool_moves(pre, State { frames: after.frames@, ..pre }),
         after.refines_reps(State { frames: after.frames@, ..pre }),
@@ -410,6 +525,7 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
+        after.child(p).tsc_offset == before.child(p).tsc_offset,
         after.child(p).space.wf(),
         retabled(
             before.frames@,
@@ -424,7 +540,8 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
 {
     let from = before.child(p).space.tables();
     let to = after.child(p).space.tables();
-    assert(pool_of(before.frames@, p) == from);
+    let records = before.vps.metadata(p);
+    assert(pool_of(before.frames@, p) == from + records);
     lemma_retabled_hides(before, after, p, from, to);
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
@@ -437,19 +554,34 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         assert(pool_of(before.frames@, q) == before.metadata(q));
         assert forall|f: Frame| #[trigger]
             pool_of(after.frames@, q).contains(f) == (if q == p {
-                to.contains(f)
+                to.contains(f) || records.contains(f)
             } else {
                 pool_of(before.frames@, q).contains(f)
             }) by {
-            if from.contains(f) {
+            if from.contains(f) || records.contains(f) {
                 assert(pool_of(before.frames@, p).contains(f));
+            }
+            if pool_of(after.frames@, q).contains(f) && !(to.contains(f) && !from.contains(f)) && !(
+            from.contains(f) && !to.contains(f)) {
+                assert(after.frames@[f] == before.frames@[f]);
+                assert(pool_of(before.frames@, q).contains(f));
             }
         }
         if q == p {
-            assert(pool_of(after.frames@, q) =~= to);
+            assert(pool_of(after.frames@, q) =~= to + records);
         } else {
             assert(pool_of(after.frames@, q) =~= pool_of(before.frames@, q));
         }
+    }
+    assert forall|f: Frame| to.contains(f) implies !records.contains(f) by {
+        if records.contains(f) {
+            assert(pool_of(before.frames@, p).contains(f));
+        }
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
     }
     assert forall|f: Frame| #[trigger]
         after.frames@.contains_key(f) && after.frames@[f] != pre.frames[f] implies {
@@ -520,6 +652,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
             FrameState::Root,
             unshared,
         ),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: false }, Output::None),
         pool_moves(unmap(pre, p, g), State { frames: after.frames@, ..unmap(pre, p, g) }),
@@ -611,6 +744,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
         forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::ProtectGpa { partition: p, gfn: g, perms, large: false }, Output::None),
         after.refines_reps(protect(pre, p, g, perms)),
@@ -686,6 +820,7 @@ pub(super) proof fn lemma_protected_large<
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
         forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::ProtectGpa { partition: p, gfn: g, perms, large: true }, Output::None),
         after.refines_reps(protect_large(pre, p, g, perms)),
@@ -929,6 +1064,7 @@ pub(super) proof fn lemma_unmapped_large<
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
         forall|q: nat| #[trigger] after.cpus.pending(q) == (q == p),
+        after.caches_safe(),
     ensures
         rep_ok(pre, Rep::UnmapGpa { partition: p, gfn: g, large: true }, Output::None),
         pool_moves(
@@ -939,10 +1075,11 @@ pub(super) proof fn lemma_unmapped_large<
 {
     let t0 = before.child(p).space.tables();
     let t1 = mid.child(p).space.tables();
+    let records = before.vps.metadata(p);
     let cleared = unmap_large(pre, p, g);
     let post = State { frames: after.frames@, ..cleared };
     assert(pre.partitions[p] == before.child_view(p));
-    assert(pool_of(before.frames@, p) == t0);
+    assert(pool_of(before.frames@, p) == t0 + records);
     assert(large_range(g) =~= large_page(g));
     assert(post.partitions[p] =~= after.child_view(p));
     // A freed frame was shared with `p`, so it held no metadata.
@@ -963,22 +1100,32 @@ pub(super) proof fn lemma_unmapped_large<
         assert(pool_of(before.frames@, q) == before.metadata(q));
         assert forall|h: Frame| #[trigger]
             pool_of(after.frames@, q).contains(h) == (if q == p {
-                t1.contains(h)
+                t1.contains(h) || records.contains(h)
             } else {
                 pool_of(before.frames@, q).contains(h)
             }) by {
-            if t0.contains(h) {
+            if t0.contains(h) || records.contains(h) {
                 assert(pool_of(before.frames@, p).contains(h));
             }
             if after.frames@.contains_key(h) {
                 assert(mid.frames@.contains_key(h));
             }
+            if pool_of(after.frames@, q).contains(h) && !freed.contains(h) && !(t0.contains(h)
+                && !t1.contains(h)) {
+                assert(mid.frames@[h] == before.frames@[h]);
+                assert(pool_of(before.frames@, q).contains(h));
+            }
         }
         if q == p {
-            assert(pool_of(after.frames@, q) =~= t1);
+            assert(pool_of(after.frames@, q) =~= t1 + records);
         } else {
             assert(pool_of(after.frames@, q) =~= pool_of(before.frames@, q));
         }
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
     }
     assert forall|h: Frame|
         #![trigger after.frames@[h]]
