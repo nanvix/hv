@@ -1,6 +1,8 @@
 use std::io::Cursor;
 
-use super::{BLOCK, ESP, Partition, Table, crc32, layout, read, read_at, tables};
+use super::{
+    BLOCK, ENTRIES, ENTRY_SIZE, ESP, Partition, Table, crc32, layout, read, read_at, tables,
+};
 
 fn partition(kind: [u8; 16], id: u8, (first_lba, last_lba): (u64, u64)) -> Partition {
     let mut name = [0; 72];
@@ -94,4 +96,49 @@ fn partitions_outside_the_usable_blocks_are_refused() {
         let partitions = [partition(ESP, 1, extent)];
         assert!(tables([7; 16], &partitions, blocks).is_err(), "{extent:?}");
     }
+}
+
+/// `disk` with its primary header and partition entries changed by `patch`, and their checksums
+/// made right again.
+fn patched(disk: &[u8], patch: impl FnOnce(&mut [u8], &mut [u8])) -> Vec<u8> {
+    let mut disk = disk.to_vec();
+    let (start, rest) = disk.split_at_mut(2 * BLOCK as usize);
+    let header = &mut start[BLOCK as usize..];
+    let entries = &mut rest[..ENTRIES * ENTRY_SIZE];
+    patch(header, entries);
+    let crc = crc32(entries);
+    header[88..92].copy_from_slice(&crc.to_le_bytes());
+    header[16..20].fill(0);
+    let crc = crc32(&header[..92]);
+    header[16..20].copy_from_slice(&crc.to_le_bytes());
+    disk
+}
+
+#[test]
+fn tables_with_valid_checksums_must_still_fit_the_disk() {
+    let (extents, blocks) = layout(&[1 << 20]);
+    let disk = disk([7; 16], &[partition(ESP, 1, extents[0])], blocks);
+    let error = |disk: &[u8]| read(&mut Cursor::new(disk)).unwrap_err().to_string();
+    // 2^31-byte entries would take terabytes.
+    let huge = patched(&disk, |header, _| {
+        header[84..88].copy_from_slice(&(1u32 << 31).to_le_bytes());
+    });
+    assert!(
+        error(&huge).contains("entries are invalid"),
+        "{}",
+        error(&huge)
+    );
+    // A partition over the protective MBR and the primary GPT.
+    let over = patched(&disk, |_, entries| entries[32..40].fill(0));
+    assert!(error(&over).contains("aren't among"), "{}", error(&over));
+    let beyond = patched(&disk, |header, _| {
+        header[48..56].copy_from_slice(&blocks.to_le_bytes());
+    });
+    assert!(error(&beyond).contains("don't fit"), "{}", error(&beyond));
+    let truncated = &disk[..disk.len() - (1 << 20)];
+    assert!(
+        error(truncated).contains("don't fit"),
+        "{}",
+        error(truncated)
+    );
 }

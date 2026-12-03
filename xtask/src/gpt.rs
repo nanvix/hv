@@ -27,8 +27,9 @@ const SIGNATURE: &[u8; 8] = b"EFI PART";
 const REVISION: u32 = 0x0001_0000;
 const HEADER_SIZE: usize = 92;
 
-/// The most partition entries that a disk image may have, against a corrupt header.
-const MAX_ENTRIES: usize = 4096;
+/// The most bytes that a disk image's partition entry array may take, against a corrupt header: 32
+/// times what a new disk's takes.
+const MAX_ENTRY_BYTES: usize = 32 * ENTRIES * ENTRY_SIZE;
 
 /// A partition table entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,8 +89,10 @@ pub fn read(disk: &mut (impl Read + Seek)) -> Result<Table> {
     read_at(disk, 1)
 }
 
-/// Reads the GPT whose header is at block `lba`.
+/// Reads the GPT whose header is at block `lba`. Every partition must lie within the usable blocks
+/// that the header gives, and those between the disk's GPT structures and within the disk.
 fn read_at(disk: &mut (impl Read + Seek), lba: u64) -> Result<Table> {
+    let blocks = disk.seek(SeekFrom::End(0))? / BLOCK;
     let mut header = [0; BLOCK as usize];
     disk.seek(SeekFrom::Start(lba * BLOCK))?;
     disk.read_exact(&mut header)
@@ -109,15 +112,30 @@ fn read_at(disk: &mut (impl Read + Seek), lba: u64) -> Result<Table> {
     let entries_lba = u64::from_le_bytes(array(&header, 72));
     let count = u32::from_le_bytes(array(&header, 80)) as usize;
     let entry_size = u32::from_le_bytes(array(&header, 84)) as usize;
+    let bytes = count.saturating_mul(entry_size);
     ensure!(
-        entry_size >= ENTRY_SIZE && entry_size.is_power_of_two() && count <= MAX_ENTRIES,
+        entry_size >= ENTRY_SIZE && entry_size.is_power_of_two() && bytes <= MAX_ENTRY_BYTES,
         "the GPT's partition entries are invalid: {count} of {entry_size} bytes"
     );
-    let mut entries = vec![0; count * entry_size];
-    let offset = entries_lba
-        .checked_mul(BLOCK)
-        .context("the GPT's partition entries are past any disk's end")?;
-    disk.seek(SeekFrom::Start(offset))?;
+    // The protective MBR, both headers, and both entry arrays lie outside the usable blocks.
+    let entry_blocks = (bytes as u64).div_ceil(BLOCK);
+    let first_usable = u64::from_le_bytes(array(&header, 40));
+    let last_usable = u64::from_le_bytes(array(&header, 48));
+    ensure!(
+        2 + entry_blocks <= first_usable
+            && first_usable <= last_usable
+            && last_usable
+                .checked_add(2 + entry_blocks)
+                .is_some_and(|end| end <= blocks),
+        "the GPT's usable blocks, {first_usable}..={last_usable}, don't fit a disk of {blocks} \
+         blocks"
+    );
+    let mut entries = vec![0; bytes];
+    ensure!(
+        entries_lba < blocks,
+        "the GPT's partition entries are past the disk's end"
+    );
+    disk.seek(SeekFrom::Start(entries_lba * BLOCK))?;
     disk.read_exact(&mut entries)
         .context("the disk is too small for its GPT's partition entries")?;
     ensure!(
@@ -132,8 +150,9 @@ fn read_at(disk: &mut (impl Read + Seek), lba: u64) -> Result<Table> {
     for partition in &partitions {
         let (first, last) = (partition.first_lba, partition.last_lba);
         ensure!(
-            first <= last && last < u64::MAX / BLOCK,
-            "a partition's blocks, {first}..={last}, are invalid"
+            first_usable <= first && first <= last && last <= last_usable,
+            "a partition's blocks, {first}..={last}, aren't among the disk's usable blocks, \
+             {first_usable}..={last_usable}"
         );
     }
     Ok(Table {
