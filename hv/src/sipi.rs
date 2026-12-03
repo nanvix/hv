@@ -40,8 +40,9 @@ pub fn latch(cpu: &PerCpu) -> &'static Latch {
 /// siblings, which run none, and for a root CPU that didn't come online, which runs none either.
 /// INIT and SIPI to such a CPU's ID start nothing, as for a sibling, and the root gives up on it as
 /// on a CPU that fails to start; hv never kicks a CPU that can't ack. hv calls this after it
-/// started the APs, so the online flags are final. `RootCpus` checks what the ICR emulation needs
-/// of the IDs, distinct IDs and no broadcast one, which hv's CPU list guarantees.
+/// started the APs; an AP that comes online only later, after `ap::start` gave up on it, stays out
+/// of the table. `RootCpus` checks what the ICR emulation needs of the IDs, distinct IDs and no
+/// broadcast one, which hv's CPU list guarantees.
 pub fn root_cpus(ids: &mut [Option<u32>; MAX_CPUS]) -> RootCpus<'_> {
     let cpus = percpu::cpus();
     for cpu in cpus {
@@ -259,9 +260,15 @@ pub fn smoke() {
             error!("ICR value {icr:#x} sets a reserved bit");
         }
     };
+    // The root APs whose vCPUs the ICR emulation addresses: those in the table that `root_cpus`
+    // captured. An AP that came online after it, late from `ap::start`, gets no signal.
     let aps = || {
         percpu::cpus().iter().filter(|cpu| {
-            cpu.index != 0 && cpu.role == Role::Root && cpu.online.load(Ordering::Acquire)
+            cpu.index != 0
+                && root
+                    .ids()
+                    .get(cpu.index as usize)
+                    .is_some_and(Option::is_some)
         })
     };
     for cpu in aps() {
