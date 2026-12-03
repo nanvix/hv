@@ -234,9 +234,9 @@ pub open spec fn unvisited<F: Format>(
 
 /// Whether every entry that the walk of `va` reads in `old`, from the table at `table` at
 /// `level`, and that references a table, is in `new` too, unless the table that it references
-/// is empty in `old` and no walk from `root` reaches it in `new`. A processor that cached such an
-/// entry from `old` finds the same tables through it in `new`, or a table that maps nothing and
-/// that nothing links anymore.
+/// is empty in `old`, stays in `new` as it was, and no walk from `root` reaches it in `new`. A
+/// processor that cached such an entry from `old` finds the same tables through it in `new`, or
+/// a table that maps nothing and that nothing links anymore.
 pub open spec fn keeps_or_drops<F: Format>(
     old: Map<u64, Seq<u64>>,
     new: Map<u64, Seq<u64>>,
@@ -261,6 +261,8 @@ pub open spec fn keeps_or_drops<F: Format>(
                 }
                 ||| {
                     &&& empty_table::<F>(old, addr, (level - 1) as nat)
+                    &&& new.contains_key(addr)
+                    &&& new[addr] == old[addr]
                     &&& unvisited::<F>(new, root, levels, addr)
                 }
             },
@@ -273,7 +275,7 @@ pub open spec fn keeps_or_drops<F: Format>(
 /// start at `root`, keeps what hardware that walks the tables relies on (O1):
 /// - the walks of the new memory read only well-formed entries of tables in it;
 /// - every entry that a walk of the old memory reads and that references a table stays, unless
-///   the change drops that table: it's empty, and no walk reaches it anymore;
+///   the change drops that table: it's empty, it stays as it was, and no walk reaches it anymore;
 /// - a dropped table leaves the memory with the next change, so nothing writes or links it again
 ///   until another frame-allocating change takes its frame.
 ///
