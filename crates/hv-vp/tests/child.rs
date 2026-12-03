@@ -332,17 +332,20 @@ fn a_triple_fault_shuts_the_vp_down() {
 }
 
 #[test]
-fn rdpmc_raises_gp_in_the_child() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        exit(Exit::Hlt, 1)
-    );
-    let gp = Injection::Exception {
-        vector: 13,
-        error_code: Some(0),
-    };
-    assert_eq!(rec.block.injected, [gp]);
+fn rdpmc_raises_gp_in_the_child_with_an_error_code_in_protected_mode_only() {
+    for (cr0, error_code) in [(0x11, Some(0)), (0x10, None)] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Cr0, cr0);
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut Hv::default()).0,
+            exit(Exit::Hlt, 1)
+        );
+        let gp = Injection::Exception {
+            vector: 13,
+            error_code,
+        };
+        assert_eq!(rec.block.injected, [gp], "CR0 {cr0:#x}");
+    }
 }
 
 #[test]

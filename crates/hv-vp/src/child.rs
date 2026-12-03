@@ -71,7 +71,8 @@ pub struct Windows {
 pub enum Handled {
     /// hv completed the exit: the VP continues.
     Done,
-    /// hv raises this exception at the instruction, as for a VMX instruction (#UD).
+    /// hv raises this exception at the instruction, as for a VMX instruction (#UD). Its error code
+    /// is the one that it pushes in protected mode; in real mode, the run drops it.
     Raise { vector: u8, error_code: Option<u32> },
     /// The exit needs the VMM after all.
     Vmm,
@@ -329,6 +330,13 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     Handled::Raise { vector, error_code } => {
                         reassert::<P::Block, H>(host, info.interrupted);
                         reassert::<P::Block, H>(host, held);
+                        // In real mode no exception pushes an error code, and VM entry refuses
+                        // to deliver one there (SDM Vol. 3C §27.2.1.3).
+                        let error_code = if rec.block.reg(Reg::Cr0) & 1 != 0 {
+                            error_code
+                        } else {
+                            None
+                        };
                         rec.redo = Some(Injection::Exception { vector, error_code });
                     },
                     Handled::Vmm => {
