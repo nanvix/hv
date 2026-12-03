@@ -22,6 +22,7 @@ pub mod init;
 pub mod iotlb;
 pub mod linear;
 pub mod memtype;
+pub mod msr;
 pub mod pae;
 pub mod paging;
 pub mod paging32;
