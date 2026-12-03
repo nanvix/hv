@@ -21,7 +21,6 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps as Shared;
-use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
@@ -230,13 +229,17 @@ impl Processor for Cpu {
         }
         let decoded = match ran {
             Ok(exit) => {
-                let info = exits::decode(&exit, block);
                 // An exit that interrupts an NMI's delivery leaves the blocking by NMI that the
                 // delivery set, though no handler runs: drop it, so that hv can inject the NMI
                 // again, which VM entry refuses under blocking by NMI (§29.3.1.5).
-                if let Some(Injection::Nmi) = info.interrupted {
-                    block.unblock_nmi();
+                if exits::cuts_nmi_short(&exit) {
+                    let intr = block.vmcs.checked.guest.interruptibility;
+                    block.vmcs.checked.guest.interruptibility = intr & !8;
+                    proof {
+                        assert(intr & !8u32 & 8 == 0) by (bit_vector);
+                    }
                 }
+                let info = exits::decode(&exit, block);
                 if self.passes(block) {
                     Some(info)
                 } else {
