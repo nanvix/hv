@@ -38,8 +38,10 @@ $qemuArgs = @(
     '-display', 'none', '-monitor', 'none', '-nic', 'none', '-no-reboot'
 )
 Set-Content -Encoding utf8 (Join-Path $run 'cmdline.txt') ("$qemu " + ($qemuArgs -join ' '))
+# Start-Process joins its arguments with spaces, so quote any that hold one, such as a path.
+$argLine = ($qemuArgs | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
 $started = Get-Date
-$proc = Start-Process -FilePath $qemu -ArgumentList $qemuArgs -PassThru -NoNewWindow `
+$proc = Start-Process -FilePath $qemu -ArgumentList $argLine -PassThru -NoNewWindow `
     -RedirectStandardError (Join-Path $run 'qemu-stderr.txt')
 if ($proc.WaitForExit($TimeoutSec * 1000)) { $code = $proc.ExitCode } else {
     Stop-Process -Id $proc.Id -Force
