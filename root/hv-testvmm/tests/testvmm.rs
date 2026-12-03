@@ -1,12 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-testvmm on libhv's fake device: the payload's machine, and the run loop's port I/O.
+//! hv-testvmm on libhv's fake device: the payload's machine, the run loop's port I/O, and the map
+//! stress.
 
-use hv_testvmm::{PAYLOAD, TestVm};
+use std::thread;
+
+use hv_testvmm::{PAYLOAD, STOP, TestVm, WINDOW, WINDOW_PAGES};
 use libhv::Hv;
 use libhv::hv_abi::message::{
-    AccessType, ExecutionState, InterceptHeader, IoPortIntercept, Message, MessageType,
+    AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MemoryIntercept, Message,
+    MessageType,
 };
 use libhv::hv_abi::register::{RegisterName, SegmentRegister};
 use libhv::hv_abi::vp::VpIndex;
@@ -151,4 +155,88 @@ fn refuses_an_hv_without_long_mode() {
         .to_string();
     assert!(error.contains("long mode"), "{error}");
     assert!(fake.partitions().is_empty());
+}
+
+/// A read of `gpa`, which the partition doesn't map, at `rip`.
+fn unmapped(gpa: u64, rip: u64) -> Message {
+    let memory = MemoryIntercept {
+        header: header(rip),
+        cache_type: 0,
+        instruction_byte_count: 0,
+        access_info: 0,
+        tpr_priority: 0,
+        reserved: 0,
+        gva: gpa,
+        gpa,
+        instruction_bytes: [0; 16],
+    };
+    message(MessageType::UNMAPPED_GPA, memory)
+}
+
+/// A VM of 16 MiB with the map stress's window, and its partition's ID.
+fn stress_vm(fake: &FakeHv) -> (TestVm, u64) {
+    let vm = TestVm::with_window(&Hv::with_device(fake.clone()), 16, &[0xf4; 100]).unwrap();
+    (vm, fake.partitions()[0])
+}
+
+#[test]
+fn maps_the_window_page_by_page() {
+    let fake = fake();
+    let (_vm, id) = stress_vm(&fake);
+    let mappings = fake.mappings(id);
+    assert_eq!(mappings.len(), 1 + WINDOW_PAGES);
+    for (page, mapping) in (0..).zip(&mappings[1..]) {
+        let expected = (WINDOW + page * 0x1000, 0x1000, 0b011);
+        assert_eq!((mapping.gpa, mapping.size, mapping.access), expected);
+    }
+    let error = TestVm::with_window(&Hv::with_device(fake.clone()), 64, &[0xf4; 100])
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("at most 32 MiB"), "{error}");
+}
+
+#[test]
+fn runs_the_map_stress_until_the_payload_stops() {
+    let fake = fake();
+    let (mut vm, id) = stress_vm(&fake);
+    // The first run reads a page of the window once the stress has unmapped one.
+    let watch = fake.clone();
+    fake.on_run(id, 0, move |run| {
+        let gpa = loop {
+            let mapped: Vec<_> = watch.mappings(id).iter().map(|m| m.gpa).collect();
+            let mut window = (0..WINDOW_PAGES as u64).map(|page| WINDOW + page * 0x1000);
+            if let Some(gpa) = window.find(|gpa| !mapped.contains(gpa)) {
+                break gpa;
+            }
+            thread::yield_now();
+        };
+        *run.message = unmapped(gpa + 8, PAYLOAD);
+    });
+    // The second runs until the stress sets the stop word, and exits with status 0.
+    let watch = fake.clone();
+    fake.on_run(id, 0, move |run| {
+        while read_u64(&watch, id, STOP) == 0 {
+            thread::yield_now();
+        }
+        *run.message = out(0xf4, 0, PAYLOAD + 1);
+    });
+    let mut console = Vec::new();
+    assert_eq!(vm.run_map_stress(64, &mut console).unwrap(), 0);
+    let console = String::from_utf8(console).unwrap();
+    let summary = "hv-testvmm: map stress: 64 rounds; exits for an unmapped page: 1";
+    assert!(console.contains(summary), "{console}");
+    // The stress mapped every page back.
+    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+}
+
+#[test]
+fn ends_the_map_stress_when_the_payload_exits() {
+    let fake = fake();
+    let (mut vm, id) = stress_vm(&fake);
+    // A payload that read a sentinel exits with status 2 at once: the stress stops early.
+    fake.on_run(id, 0, |run| *run.message = out(0xf4, 2, PAYLOAD));
+    let mut console = Vec::new();
+    assert_eq!(vm.run_map_stress(u32::MAX, &mut console).unwrap(), 2);
+    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
 }

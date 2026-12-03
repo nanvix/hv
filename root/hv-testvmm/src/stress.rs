@@ -1,0 +1,279 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The map stress (`--map-stress`; docs/PLAN.md section 9.4, `child-tests`): while the payload,
+//! map-payload (tests/map-payload), reads and writes the window's pages, another thread unmaps them
+//! one at a time and maps them back, round after round. hv must keep the promise of each unmap
+//! (T4): once UnmapGpaPages returns, no CPU uses the page's translation. While a page is unmapped,
+//! the VMM fills it with a sentinel and then checks that no write changed it; it puts the page's
+//! contents back before it maps the page again, so map-payload, which checks what it reads, would
+//! see the sentinel only through a read that used the translation after the unmap.
+
+use std::io::Write;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use libhv::hv_abi::message::MessageType;
+use libhv::{DispatchOutcome, Exit, MapFlags, Partition, Vp};
+
+use crate::{Memory, TestVm, complete, unexpected};
+
+/// The window's first guest-physical page, above the VM's memory, in the GiB that the payload's
+/// page tables map, as they map every GiB that the memory reaches.
+pub const WINDOW: u64 = 0x200_0000;
+/// The window's pages, each mapped on its own, so that each unmaps whole.
+pub const WINDOW_PAGES: usize = 16;
+/// The guest-physical address of the stop word, in the VM's memory, between its page tables and
+/// the payload: the VMM sets it to 1 once its rounds are done.
+pub const STOP: u64 = 0x8000;
+const PAGE_SIZE: usize = 0x1000;
+const WORDS: usize = PAGE_SIZE / size_of::<u64>();
+/// A sentinel's tag, in the bits that map-payload's counts never reach (map-payload's
+/// `SENTINEL_TAG`); its low bits are the round.
+const SENTINEL_TAG: u64 = 0x5e57_1e00_0000_0000;
+/// How long a page stays unmapped, with its sentinel, before the VMM checks it: the payload, which
+/// writes each page in turn, reaches it many times over.
+const SETTLE: Duration = Duration::from_millis(2);
+
+/// The window: its memory, which the VMM maps page by page, and which pages are mapped.
+pub(crate) struct Window {
+    memory: Memory,
+    state: Mutex<State>,
+    /// Signaled when a page is mapped again, or the stress ends.
+    changed: Condvar,
+}
+
+struct State {
+    mapped: [bool; WINDOW_PAGES],
+    /// The stress has ended: no page will be mapped again.
+    ended: bool,
+}
+
+impl Window {
+    /// Allocates the window, and maps each of its pages into `partition`, readable and writable.
+    pub(crate) fn map(partition: &Partition) -> Result<Self> {
+        let window = Self {
+            memory: Memory::new(WINDOW_PAGES * PAGE_SIZE, PAGE_SIZE)?,
+            state: Mutex::new(State {
+                mapped: [true; WINDOW_PAGES],
+                ended: false,
+            }),
+            changed: Condvar::new(),
+        };
+        for page in 0..WINDOW_PAGES {
+            window.map_page(partition, page)?;
+        }
+        Ok(window)
+    }
+
+    /// The first word of page `page`.
+    fn page(&self, page: usize) -> *mut u64 {
+        self.memory
+            .ptr
+            .as_ptr()
+            .wrapping_add(page * PAGE_SIZE)
+            .cast()
+    }
+
+    fn map_page(&self, partition: &Partition, page: usize) -> Result<()> {
+        let gpa = WINDOW + (page * PAGE_SIZE) as u64;
+        let flags = MapFlags {
+            writable: true,
+            executable: false,
+        };
+        // SAFETY: The window's memory outlives the partition (`TestVm`'s fields drop in order), and
+        // only raw pointers reach it.
+        unsafe { partition.map_gpa_range(self.page(page).cast(), PAGE_SIZE, gpa, flags) }?;
+        Ok(())
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Unmaps page `page`. It counts as unmapped before the call, so that the VP's thread waits
+    /// at any exit that the unmap causes.
+    fn unmap(&self, partition: &Partition, page: usize) -> Result<()> {
+        self.state().mapped[page] = false;
+        let gpa = WINDOW + (page * PAGE_SIZE) as u64;
+        partition.unmap_gpa_range(gpa, PAGE_SIZE as u64)?;
+        Ok(())
+    }
+
+    /// Maps page `page` again, and wakes the VP's thread if it waits for it.
+    fn remap(&self, partition: &Partition, page: usize) -> Result<()> {
+        self.map_page(partition, page)?;
+        self.state().mapped[page] = true;
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// Ends the stress: the VP's thread waits for no page from now on.
+    fn end(&self) {
+        self.state().ended = true;
+        self.changed.notify_all();
+    }
+
+    /// Waits until page `page` is mapped, and says whether it is: it isn't if the stress ended
+    /// first.
+    fn await_mapped(&self, page: usize) -> bool {
+        let mut state = self.state();
+        while !state.mapped[page] && !state.ended {
+            state = (self.changed.wait(state)).unwrap_or_else(PoisonError::into_inner);
+        }
+        state.mapped[page]
+    }
+
+    /// Saves unmapped page `page`'s words in `saved`, and fills it with `sentinel`.
+    fn fill(&self, page: usize, saved: &mut [u64; WORDS], sentinel: u64) {
+        for (i, word) in saved.iter_mut().enumerate() {
+            let at = self.page(page).wrapping_add(i);
+            // SAFETY: The word is in the window's memory, which only raw pointers reach; the guest
+            // may write it only through a translation that its unmap should have ended, which is
+            // what `changed` looks for.
+            unsafe {
+                *word = at.read_volatile();
+                at.write_volatile(sentinel);
+            }
+        }
+    }
+
+    /// The first word of unmapped page `page` that no longer holds `sentinel`, if any.
+    fn changed(&self, page: usize, sentinel: u64) -> Option<usize> {
+        // SAFETY: As in `fill`.
+        (0..WORDS).find(|&i| unsafe { self.page(page).wrapping_add(i).read_volatile() } != sentinel)
+    }
+
+    /// Puts unmapped page `page`'s saved words back.
+    fn restore(&self, page: usize, saved: &[u64; WORDS]) {
+        for (i, &word) in saved.iter().enumerate() {
+            // SAFETY: As in `fill`.
+            unsafe { self.page(page).wrapping_add(i).write_volatile(word) };
+        }
+    }
+}
+
+/// The VM's stop word, which the stress's thread sets.
+struct Stop(*mut u64);
+
+// SAFETY: The stop word is in the VM's memory, which outlives the stress's threads; only raw
+// pointers reach it, with volatile accesses.
+unsafe impl Send for Stop {}
+
+impl Stop {
+    fn set(self) {
+        // SAFETY: As for `Send`: the word is in the VM's memory, aligned.
+        unsafe { self.0.write_volatile(1) };
+    }
+}
+
+impl TestVm {
+    /// Runs map-payload under the map stress, with its console output to `console`, and returns
+    /// the payload's exit status: `rounds` times, another thread unmaps a page of the window,
+    /// checks that no write reaches it, and maps it back; then it sets the stop word, and the
+    /// payload exits, after which the console gets a summary line. Fails if a write reached an
+    /// unmapped page; the payload exits with status 2 if a read did. The VM needs its window
+    /// ([`TestVm::with_window`]).
+    pub fn run_map_stress(&mut self, rounds: u32, console: &mut impl Write) -> Result<u8> {
+        let Self {
+            vp,
+            partition,
+            window,
+            memory,
+        } = self;
+        let window = window
+            .as_ref()
+            .context("the VM has no window for the map stress")?;
+        let stop = Stop(memory.ptr.as_ptr().wrapping_add(STOP as usize).cast());
+        let partition = &*partition;
+        let (ran, churned) = thread::scope(|scope| {
+            let churn = scope.spawn(move || {
+                let churned = churn(partition, window, rounds);
+                stop.set();
+                window.end();
+                churned
+            });
+            let ran = run(vp, window, console);
+            // The payload has exited, or the run failed: the stress has nothing left to check.
+            window.end();
+            (ran, churn.join())
+        });
+        let rounds = churned.map_err(|_| anyhow!("the map stress's thread panicked"))??;
+        let (status, exits) = ran?;
+        writeln!(
+            console,
+            "hv-testvmm: map stress: {rounds} rounds; exits for an unmapped page: {exits}"
+        )
+        .context("failed to write the console")?;
+        Ok(status)
+    }
+}
+
+/// The stress's rounds, until `rounds` or the end of the stress: each unmaps a page of the window,
+/// fills it with a sentinel, checks after [`SETTLE`] that no write changed it, puts its contents
+/// back, and maps it again. Returns the rounds that it did.
+fn churn(partition: &Partition, window: &Window, rounds: u32) -> Result<u32> {
+    let mut saved = [0; WORDS];
+    for round in 0..rounds {
+        if window.state().ended {
+            return Ok(round);
+        }
+        let page = round as usize % WINDOW_PAGES;
+        window.unmap(partition, page)?;
+        let sentinel = SENTINEL_TAG | u64::from(round);
+        window.fill(page, &mut saved, sentinel);
+        thread::sleep(SETTLE);
+        if let Some(word) = window.changed(page, sentinel) {
+            bail!(
+                "round {round}: word {word} of the window's page {page} changed after its unmap \
+                 returned"
+            );
+        }
+        window.restore(page, &saved);
+        window.remap(partition, page)?;
+    }
+    Ok(rounds)
+}
+
+/// Runs the VP until the payload exits, and returns its exit status and the exits for an unmapped
+/// page of the window. Such an exit waits until the page is mapped again.
+fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u64)> {
+    let mut exits = 0;
+    loop {
+        // Once the stress has ended, every page is mapped: no exit may report one unmapped.
+        let ended = window.state().ended;
+        if vp.dispatch()? == DispatchOutcome::Cancelled {
+            continue;
+        }
+        let gpa = match vp.exit() {
+            Exit::IoPort(io) => Err(*io),
+            Exit::Memory(MessageType::UNMAPPED_GPA, memory) => Ok(memory.gpa),
+            exit => bail!(unexpected(exit)),
+        };
+        match gpa {
+            Err(io) => {
+                if let Some(status) = complete(vp, &io, console)? {
+                    return Ok((status, exits));
+                }
+            }
+            Ok(gpa) => {
+                let page = (gpa.wrapping_sub(WINDOW) / PAGE_SIZE as u64) as usize;
+                if page >= WINDOW_PAGES {
+                    bail!("the payload accessed GPA {gpa:#x}, which isn't mapped");
+                }
+                if ended {
+                    bail!("hv reported the window's page {page} unmapped after the stress ended");
+                }
+                if !window.await_mapped(page) {
+                    bail!("the map stress ended with the window's page {page} unmapped");
+                }
+                exits += 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
