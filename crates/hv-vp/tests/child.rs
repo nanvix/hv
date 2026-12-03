@@ -106,9 +106,27 @@ struct Hv {
     closing: bool,
     /// The nested tables now allow what faulted.
     widened: bool,
+    /// The VMM's inputs for the dispatch are invalid.
+    bad_inputs: bool,
+    /// The times that hv switched to the VP's software-switched state and back.
+    entered: u32,
+    left: u32,
 }
 
 impl Host<Block> for Hv {
+    fn prepare(&mut self, _: &mut Record<Block>) -> bool {
+        !self.bad_inputs
+    }
+
+    fn enter(&mut self, _: &Record<Block>) {
+        assert_eq!(self.entered, self.left, "a run switches in once");
+        self.entered += 1;
+    }
+
+    fn leave(&mut self, _: &mut Record<Block>) {
+        self.left += 1;
+    }
+
     fn events(&mut self) -> Events {
         Events {
             nmi: self.nmi,
@@ -314,17 +332,20 @@ fn a_triple_fault_shuts_the_vp_down() {
 }
 
 #[test]
-fn rdpmc_raises_gp_in_the_child() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        exit(Exit::Hlt, 1)
-    );
-    let gp = Injection::Exception {
-        vector: 13,
-        error_code: Some(0),
-    };
-    assert_eq!(rec.block.injected, [gp]);
+fn rdpmc_raises_gp_in_the_child_with_an_error_code_in_protected_mode_only() {
+    for (cr0, error_code) in [(0x11, Some(0)), (0x10, None)] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::Rdpmc, 2), Run::exit(Exit::Hlt, 1)]);
+        rec.block.set_reg(Reg::Cr0, cr0);
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut Hv::default()).0,
+            exit(Exit::Hlt, 1)
+        );
+        let gp = Injection::Exception {
+            vector: 13,
+            error_code,
+        };
+        assert_eq!(rec.block.injected, [gp], "CR0 {cr0:#x}");
+    }
 }
 
 #[test]
@@ -451,14 +472,23 @@ fn go(
     binding: &mut Binding,
     dir: &Directory<Record<Block>, Heap>,
 ) -> Result<Stop, Refusal> {
-    let mut hv = Hv::default();
+    go_with(cpu, binding, dir, &mut Hv::default())
+}
+
+/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000, with `hv` as hv's side.
+fn go_with(
+    cpu: &mut Cpu,
+    binding: &mut Binding,
+    dir: &Directory<Record<Block>, Heap>,
+    hv: &mut Hv,
+) -> Result<Stop, Refusal> {
     dispatch(
         cpu,
         binding,
         dir.slot(0, 0),
         0,
         0x1000,
-        &mut hv,
+        hv,
         Ghost::assume_new(),
     )
 }
@@ -529,4 +559,28 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     assert_eq!(binding.last, None);
     let refusals = [&dir, &shut, &invalid].map(|d| d.slot(0, 0).stats().dispatches);
     assert_eq!(refusals, [0; 3], "a refused dispatch doesn't count");
+}
+
+#[test]
+fn a_dispatch_takes_the_vmms_inputs_first_and_switches_state_around_the_run() {
+    let dir = idle(|_| {});
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let mut hv = Hv {
+        bad_inputs: true,
+        ..Hv::default()
+    };
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(refused, Err(Refusal::Inputs));
+    assert_eq!((hv.entered, hv.left), (0, 0), "nothing runs");
+    assert!(held(&dir, |rec| rec.block.cpu.is_none()), "still idle");
+    let mut hv = Hv::default();
+    cpu.script([Run::exit(Exit::Cpuid, 2), Run::exit(Exit::Hlt, 1)]);
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(exit(Exit::Hlt, 1)));
+    assert_eq!(
+        (hv.entered, hv.left),
+        (1, 1),
+        "once each, around the whole run"
+    );
 }

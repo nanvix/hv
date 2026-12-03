@@ -60,3 +60,51 @@ fn bhi_dis_s_is_preferred_to_clearing_the_history() {
     };
     assert_eq!(older.choose().bhi, Bhi::Clear);
 }
+
+#[test]
+fn hvs_spec_ctrl_sets_only_what_every_cpu_has() {
+    let p_core = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    let both = SpecCtrl::ANY.with(p_core).with(p_core);
+    assert_eq!(both.value(), Some(SPEC_CTRL_IBRS | SPEC_CTRL_BHI_DIS_S));
+    let older = Enumerated {
+        leaf7_2_edx: 0,
+        arch_capabilities: 0,
+        ..p_core
+    };
+    let mixed = SpecCtrl::ANY.with(p_core).with(older).value();
+    assert_eq!(mixed, Some(0));
+    assert!(
+        p_core.choose().clears_bhb(mixed),
+        "BHI_DIS_S, which the other CPU lacks, gives way to the clear"
+    );
+    assert!(!p_core.choose().clears_bhb(both.value()));
+    let no_msr = Enumerated {
+        leaf7_edx: LEAF7 & !IBRS_IBPB,
+        ..p_core
+    };
+    assert_eq!(SpecCtrl::ANY.with(p_core).with(no_msr).value(), None);
+}
+
+#[test]
+fn a_cpu_that_lacks_a_control_of_hvs_value_cannot_take_it() {
+    let p_core = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    let seen = SpecCtrl::ANY.with(p_core);
+    assert!(seen.covers(p_core));
+    let late = Enumerated {
+        leaf7_2_edx: 0,
+        ..p_core
+    };
+    assert!(
+        !seen.covers(late),
+        "it lacks BHI_CTRL, which the value sets"
+    );
+    assert!(seen.with(late).covers(late) && seen.with(late).covers(p_core));
+}

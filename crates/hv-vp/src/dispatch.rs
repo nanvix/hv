@@ -4,12 +4,13 @@
 //! DispatchVp's run of a child's VP on the calling CPU (docs/architecture/
 //! partitions-and-world-switch.md, "VP run ownership" and "VMCS migration").
 //!
-//! A dispatch holds the VP through its slot while it checks it, runs it only if the checks pass,
-//! and parks it again once its control block is clear. So a control block moves to another CPU
-//! only after its old CPU cleared it, and the next dispatch starts it with a launch. All of the
-//! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that
-//! it cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and
-//! the VP's translations there are still current.
+//! A dispatch holds the VP through its slot while it takes the VMM's inputs and checks the VP,
+//! runs it only if they're valid and the checks pass, with hv's software-switched state switched to
+//! the VP's around the run, and parks it again once its control block is clear. So a control
+//! block moves to another CPU only after its old CPU cleared it, and the next dispatch starts it
+//! with a launch. All of the children's VPs share one VP tag (VMX: their VPID), and a CPU uses
+//! only the translations that it cached itself: a dispatch flushes the tag on its CPU unless that
+//! CPU last ran this VP, and the VP's translations there are still current.
 
 use vstd::prelude::*;
 
@@ -44,6 +45,8 @@ pub struct Binding {
 pub enum Refusal {
     /// The slot has no idle VP: what it has instead.
     Slot(Observed),
+    /// The VMM's inputs for the dispatch are invalid (`Host::prepare`).
+    Inputs,
     /// The VP shut down, as on a triple fault, and its VMM hasn't made it active again.
     Shutdown,
     /// The VP's control block fails the entry checks.
@@ -67,10 +70,12 @@ impl Binding {
 
 /// Dispatches the VP in `slot`, of key `key`, on `cpu`, the CPU that `binding` describes, with its
 /// partition's TSC offset `offset`, and runs it until hv returns the CPU to the root. It holds the
-/// VP while it checks it: not shut down, and its control block passes the entry checks. It runs
-/// the VP only if the checks pass, and either way parks it again with its control block clear, so
-/// that any CPU may load it next. It counts the runs in the slot. The directory keeps every
-/// parked record idle for CPUs with capabilities `caps`, with the areas that it reaches.
+/// VP while it takes the VMM's inputs for the dispatch and checks the VP: not shut down, and its
+/// control block passes the entry checks. It runs the VP only if the inputs are valid and the
+/// checks pass, with the state that hv switches in software switched to the VP's for the run,
+/// and either way parks it again with its control block clear, so that any CPU may load it next.
+/// It counts the runs in the slot. The directory keeps every parked record idle for CPUs with
+/// capabilities `caps`, with the areas that it reaches.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -103,7 +108,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let refusal = {
         let rec = claim.get_mut();
         rec.block.set_tsc_offset(offset);
-        if let Activity::Shutdown = rec.block.activity() {
+        if !host.prepare(rec) {
+            Some(Refusal::Inputs)
+        } else if let Activity::Shutdown = rec.block.activity() {
             Some(Refusal::Shutdown)
         } else if !cpu.check(&rec.block) {
             Some(Refusal::Invalid)
@@ -122,7 +129,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if binding.stale(key, rec.last_cpu) {
             cpu.flush(Flush::Vp(CHILD_VPID));
         }
+        host.enter(rec);
         let (stop, handled) = run(cpu, rec, host);
+        host.leave(rec);
         cpu.clear(&mut rec.block);
         rec.last_cpu = Some(binding.cpu);
         let interrupted = matches!(stop, Stop::Interrupted);

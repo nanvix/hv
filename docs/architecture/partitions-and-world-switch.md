@@ -109,7 +109,9 @@ holds after an NMI or a held-back entry. `DispatchVp` reports all of these retur
 physical interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop
 dispatches the VP again once it has taken any pending interrupt and checked for signals and rescheduling. The
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
-debug trap, is reflected, and hv re-enters the child at once.
+debug trap, is reflected, and hv re-enters the child at once. A native INIT doesn't end a dispatch either: hv drops
+it and re-enters the child, as it does for the root, since INIT and SIPI are hv-level signals and hv sends no
+physical INIT once its CPUs are up. The drop counts toward the 64 exits.
 
 ## VP run ownership
 
@@ -169,10 +171,19 @@ and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUI
 CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
 switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
 switch: no child can turn them on. When a feature leaves the mask, its obligations join the list above: XFD and
-`XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers.
+`XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers. The root
+may use CET: hv doesn't switch the CET MSRs, since its VMCSs leave the CET load controls off, so the root's values
+stay in the CPU while a child runs. No child can use them: hv owns CR4.CET for children, the children's filter
+makes the CET MSRs exit, and a child's IA32_XSS, which hv switches, holds no CET bit.
 
 XSAVE areas are sized for the maximum over all supported features, never from the size for the current XCR0, which
 changes at run time (and which QEMU 11.1 under WHPX misreports).
+
+`DispatchVp` saves the root's XSAVE components with XSAVEC into such an area, one per CPU, and loads the child's
+from the child's own area, in the compacted format of the components that its CPUID enables. XRSTOR initializes
+every other component that hv switches, so none of the root's values reach the child. Before it loads anything, hv
+checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR takes, a CR0
+and CR4 without the bits that hv owns, and an area that XRSTOR takes.
 
 ## Speculation mitigations
 
@@ -187,7 +198,17 @@ CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate di
 | L1D flush | L1TF affects it, and VM entries don't skip the flush | Right before every entry into a child |
 | VERW | Its buffers or register files can leak (MDS, TAA, MMIO stale data, RFDS), and VERW clears them | As the last instruction before every entry into a child |
 | RSB fill | Always | After every exit from a child, before hv's first return |
-| BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where the CPU has it; else a branch-history clear after every exit from a child |
+| BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where every CPU has it; else a branch-history clear after every exit from a child |
+| IBRS | Every CPU has enhanced IBRS | Set in the speculation controls that hv runs with, so a guest's branch training can't steer hv's indirect branches |
+
+hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler restores wherever the NMI lands, so a
+control goes in it only where every CPU has it. hv leaves the register alone if some CPU lacks it. A CPU that comes
+online after hv chose the value, and lacks one of its controls, runs no guest.
+
+A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
+VMM can't: the MSR holds no state to switch. Other writes, reads, and any access on a CPU without IBPB raise #GP,
+as on the CPU (hv-vp's verified `exits::pred_cmd`). A child's `IA32_SPEC_CTRL` is its own, which every entry and
+exit switches.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
