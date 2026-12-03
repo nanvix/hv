@@ -7,7 +7,7 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::vec;
 use std::vec::Vec;
 
-use super::{BYTES, Header, MAGIC, PAGES, Region, WRITTEN};
+use super::{BYTES, Header, MAGIC, PAGES, Region, WRITTEN, make_printable};
 use crate::ring::CAPACITY;
 
 /// A region whose every byte is `fill`, as RAM holds after a cold boot or another program.
@@ -124,4 +124,11 @@ fn a_garbage_count_reads_only_the_rings_bytes() {
     assert_eq!(next, u64::MAX);
     assert_eq!(lost, u64::MAX - CAPACITY as u64);
     assert!(out[..CAPACITY].iter().all(|&b| b == 0xff));
+}
+
+#[test]
+fn printable_text_keeps_only_printable_ascii_and_line_breaks() {
+    let mut text = *b"hv: ok\r\n\x1b[2Jx\x00\x7f\x80\xff~ \n";
+    make_printable(&mut text);
+    assert_eq!(&text, b"hv: ok?\n?[2Jx????~ \n");
 }
