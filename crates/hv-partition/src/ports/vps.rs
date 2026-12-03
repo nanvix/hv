@@ -41,6 +41,10 @@ pub const MAX_VPS: u32 = 256;
 /// child's TSC offset, which writing it sets, for all the child's VPs.
 pub const TSC: u32 = 0x0008_0000;
 
+/// The interrupt state's register name (hv-abi's `RegisterName::INTERRUPT_STATE`). Its bit 0 is the
+/// STI or MOV SS interrupt shadow.
+pub const INTERRUPT_STATE: u32 = 0x0001_0003;
+
 /// A call found the VP that it needs idle running, on CPU `cpu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Running {
