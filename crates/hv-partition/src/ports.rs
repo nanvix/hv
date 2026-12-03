@@ -639,9 +639,11 @@ pub trait Iommu: Sized {
             final(self).stale() == old(self).stale().remove(frame as nat),
     ;
 
-    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and returns once each one has.
-    /// It fails if one doesn't in time, and the IOMMU is then left unusable: DMA to the hidden
-    /// frames may not have ended, so hv must never use them, and stops.
+    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and complete the DMA reads and
+    /// writes that it admitted through them, and returns once each one has: an IOTLB invalidation
+    /// with both drain hints, and a wait for it, on every unit. It fails if one doesn't in time,
+    /// and the IOMMU is then left unusable: DMA to the hidden frames may not have ended, so hv must
+    /// never use them, and stops.
     fn drain(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),

@@ -143,8 +143,8 @@ and links each table that it adds once all of the table's entries are written, a
 calls change are those to tables that they emptied, which keep their frames untouched until the invalidation. No call
 invalidates what processors cache: the partition's generation and the shootdown do (below).
 
-A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
-`hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
+A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with a walk
+of the EPT that takes no lock and loads one entry per level. It answers as the EPT
 stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
 filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
 unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.

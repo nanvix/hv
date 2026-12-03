@@ -3,7 +3,9 @@
 
 # On demand: checks OpenVMM's virt_hv backend at a nanvix/openvmm commit, for virt_hv's pull requests
 # to the fork's hv/main, on which GitHub doesn't run the fork's own workflows (docs/ci.md). One Linux
-# job runs OpenVMM's rustfmt and house rules, then clippy, rustdoc, and the tests of virt_hv alone:
+# job runs OpenVMM's rustfmt and house rules, then clippy, rustdoc, and the tests of virt_hv alone.
+# It runs the commit's build scripts and tests, so dispatch it only on commits that the fleet wrote
+# and that you've read:
 #   gh workflow run virt-hv.yml -R nanvix/hv -f ref=<nanvix/openvmm commit>
 name: virt_hv
 run-name: virt_hv at nanvix/openvmm@${{ inputs.ref }}
@@ -59,16 +61,8 @@ jobs:
           rustc --version
           protoc --version
 
-      # Downloads only: OpenVMM's build directory would crowd out the repository's other caches.
-      - name: Restore and save the cargo downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-          key: virt-hv-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: virt-hv-${{ runner.os }}-
+      # No cache: the fork commit's build scripts and tests run in main's cache scope, which hv's
+      # CI restores from, so this job must not be able to write cache entries there.
 
       # OpenVMM's house rules (rustfmt, and its lints: copyright headers, workspaced and unused
       # dependencies, and more) on what the commit changes from the fork's hv/main. xtask's
