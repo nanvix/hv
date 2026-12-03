@@ -107,9 +107,10 @@ pub(crate) fn errno(status: Status) -> Error {
         Status::INVALID_PARTITION_ID => ENOENT,
         Status::OBJECT_IN_USE => EEXIST,
         Status::INVALID_PARTITION_STATE | Status::INVALID_VP_STATE => EBUSY,
-        Status::INSUFFICIENT_MEMORY | Status::NO_RESOURCES => ENOMEM,
+        Status::INSUFFICIENT_MEMORY => ENOMEM,
         Status::ACCESS_DENIED => EACCES,
-        Status::INSUFFICIENT_BUFFER => ENOSPC,
+        // hv holds as many partitions as it can, or a state buffer is too small.
+        Status::NO_RESOURCES | Status::INSUFFICIENT_BUFFER => ENOSPC,
         Status::FEATURE_UNAVAILABLE | Status::INVALID_HYPERCALL_CODE => {
             Error::from_errno(-(bindings::EOPNOTSUPP as c_int))
         }

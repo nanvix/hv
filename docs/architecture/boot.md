@@ -75,8 +75,13 @@ explicitly instead, so a development-only `hv.toml` override, off by default and
 start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the root identity domain,
 which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
 and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
-writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: page
-tables, VMCSs.
+writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: the root's
+identity EPT, its own page tables, VMCSs. It writes the root's boot blocks after VT-d is up too, although they're in
+the root's RAM, which the root's devices can still reach: only the root relies on them, and the identity domain lets
+its devices reach all of its RAM anyway. What VT-d's bring-up needs comes before it: the frame table, the copy of
+the DMAR and the list of memory regions that it starts from, and hv's heap, which holds them. No later boot step
+turns root RAM into hv's frames, because the identity domain leaves out only the frames that are hv's when VT-d
+starts; at run time, a deposit hides each page from the domain itself.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -170,6 +175,34 @@ hv draw over its own memory.
 
 Until hv runs partitions, every exception is fatal. hv logs the exception, its error code, where it happened, and
 the registers, then stops as after a panic. A fault while it reports one stops it at once.
+
+## Starting hv's CPUs
+
+The bootstrap processor lists the CPUs from the MADT: itself first, then the other enabled processors that run root
+vCPUs, then the SMT siblings. The first hardware thread of each core, by the SMT field of the x2APIC ID (CPUID leaf
+0x0B), runs a root vCPU. The bootstrap processor takes its core's slot, so every other thread of that core is a
+sibling. If CPUID doesn't give that field, which threads share a core is unknown, so only the bootstrap processor
+runs a root vCPU. A CPU's index is its place in the list, so root vCPU *i* runs on CPU *i*. For now, hv runs on at
+most 64 CPUs. The bootstrap processor lists the CPUs, calibrates the TSC, and starts the APs before it moves onto its
+own page tables: until then, the entry page tables' identity map reaches the ACPI tables, the HPET's registers, and
+the trampoline's page.
+
+hv then starts each AP in turn, following the SDM's MP initialization sequence: INIT, 10 ms, a start-up IPI,
+200 µs, and a second start-up IPI. The start-up IPI points at the page below 1 MiB that hvloader reserved for the
+trampoline. hv copies the trampoline there, with the bootstrap processor's CR0, CR3, CR4, and EFER, and the AP's
+stack and entry point. The trampoline goes from real mode through protected mode into 64-bit mode, on the entry page
+tables, which identity-map the page. It loads CR3 in 32-bit mode, so those tables must lie below 4 GiB. The APs stay
+on them, so hv keeps them in place.
+
+The AP then:
+- loads its own GDT, TSS, and IDT, with CR4.MCE already set;
+- switches its local APIC to x2APIC mode;
+- marks itself online.
+
+An AP claims its start when it leaves the trampoline. One that doesn't claim it within a second gets INIT again,
+which stops it before the next AP reuses the page. One that claims it no longer needs the page, and gets another
+second to come online. hv logs every AP that isn't online by then, and goes on. Every AP, siblings included, then
+parks in hv, where NMI kicks reach it.
 
 ## Root construction
 

@@ -82,7 +82,7 @@ at a time.
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
 | `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report | None |
-| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup | `CreatePartition` |
+| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
 | `MAP_GPA` | `MapGpa` | Pins memory of the caller's, and maps it into the partition | `MapGpaPages` |
@@ -166,11 +166,11 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
 | `ENOENT` | A partition or VP that isn't the file's, or `INVALID_PARTITION_ID` |
 | `EEXIST` | A mapping that overlaps another, or `OBJECT_IN_USE` |
 | `EBUSY` | `INVALID_PARTITION_STATE` or `INVALID_VP_STATE`: the partition's phase, or a VP that's running or shut down |
-| `ENOMEM` | No kernel memory, a deposit that hv refused, or a call that deposits don't help (`INSUFFICIENT_MEMORY`), or `NO_RESOURCES` |
+| `ENOMEM` | No kernel memory, a deposit that hv refused, or a call that deposits don't help (`INSUFFICIENT_MEMORY`) |
 | `EFAULT` | A bad user pointer, or memory that Linux can't pin |
 | `EACCES` | `ACCESS_DENIED` |
 | `EINTR` | `RUN_VP` stopped by `immediate_exit` or a signal; a long `MAP_GPA` stopped by a fatal signal |
-| `ENOSPC` | A state buffer that's too small (`INSUFFICIENT_BUFFER`) |
+| `ENOSPC` | A state buffer that's too small (`INSUFFICIENT_BUFFER`), or a partition beyond hv's partition cap (`NO_RESOURCES`) |
 | `EOPNOTSUPP` | `FEATURE_UNAVAILABLE`, or a call code that hv doesn't know |
 | `EIO` | Any other status: a call that hv answered in a way that its ABI doesn't allow |
 
