@@ -13,7 +13,8 @@ verus! {
 /// Host RAM as hv's reads of a child's memory load it, during one call: `words()` is what its
 /// loads return. The child may write its memory between calls, and other CPUs may write it during
 /// one, so the glue makes a fresh value for each call, and assumes that the loads of one value see
-/// one snapshot of RAM, as a hardware walk would (docs/TRUSTED.md).
+/// one snapshot of RAM (docs/TRUSTED.md). A hardware walk promises no more, and hv-spec leaves
+/// `TranslateGva`'s output open, so nothing depends on that beyond the walk itself.
 pub trait HostRam {
     /// The 8-byte value at each 8-byte-aligned host-physical address, as the loads return it.
     spec fn words(&self) -> PhysMem;
