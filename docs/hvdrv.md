@@ -3,9 +3,9 @@
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
 through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO`, the partition
-ioctls, and `HVCALL`: the rest of its interface comes with the next steps of `hvdrv-module`. This page
-describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes, and
-[root-side software](architecture/root-software.md) its place in the root.
+ioctls, `MAP_GPA` with 4 KiB pages, and `HVCALL`: the rest of its interface comes with the next steps of
+`hvdrv-module`. This page describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls
+that it makes, and [root-side software](architecture/root-software.md) its place in the root.
 
 ## Building
 
@@ -82,7 +82,7 @@ at a time.
 
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
-| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report | None |
+| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version and features, the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
 | `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
@@ -144,7 +144,9 @@ call, and copies the start of its output page back. The calls that pass root fra
 zero otherwise, so the errno is only a summary. `DELETE_PARTITION` is the exception: once the partition is out of the
 file's reach, the teardown runs when the file's last call that uses the partition returns, so it can finish after
 the ioctl does. A teardown can fail only if hv breaks its ABI; hvdrv then logs the failure, and keeps whatever hv
-might still use (pinned memory, run pages, deposits) instead of freeing it. The errnos:
+might still use (pinned memory, run pages, deposits) instead of freeing it. hvdrv zeroes `status` first. For an
+argument with no other output, it writes back only a failed call's status: the status then reaches a caller whose
+argument is partly in read-only memory, and a call that took effect doesn't fail for it. The errnos:
 
 | errno | Cause |
 |---|---|

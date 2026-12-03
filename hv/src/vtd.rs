@@ -181,8 +181,9 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
             // only VT-d uses them. Flushing is right whether or not the units snoop.
             mem: unsafe { VtdMem::new(0, true) },
             frame,
-            // SAFETY: the word lies in the boot pool, hv's memory, which no partition reaches and
-            // which the identity domain leaves out, and only this unit's waits name it.
+            // SAFETY: the word lies in the boot pool, hv's memory for good, which no partition
+            // reaches and which the identity domain leaves out. Only this unit's queue names it,
+            // which `boot::start` turns on with registers of its own.
             status: unsafe { Status::new(word as usize, word) },
         });
     }
@@ -201,7 +202,8 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
     let Ok(domain) = Domain::new(mem, PoolFrames, max_leaf, bound * PAGE_SIZE) else {
         stop::fatal(|| error!("the boot pool can't spare the identity domain's root"))
     };
-    // SAFETY: as for the queues, and every unit's status word is its own.
+    // SAFETY: as for the queues. Every unit's status word is its own queue's, in the boot pool,
+    // which hv never takes back, so nothing else uses the word even if VT-d doesn't come up.
     let started = unsafe {
         boot::start(
             units,

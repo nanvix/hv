@@ -39,12 +39,14 @@ pub fn scan(source: &str, module: &[String]) -> Result<Vec<Finding>> {
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
     let mut findings = Vec::new();
-    walk(tokens, &mut module.to_vec(), &mut findings);
+    walk(tokens, &mut module.to_vec(), &mut findings, false);
     Ok(findings)
 }
 
-/// Scans `tokens`, which sit in `path`: modules, then impl types, functions, and macros.
-fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>) {
+/// Scans `tokens`, which sit in `path`: modules, then impl types, functions, and macros. `rules`
+/// says whether they're a `macro_rules!`'s rules, whose matchers, the groups before each `=>`, emit
+/// nothing, so their attributes, as in `(#[$attr:meta]) => { ... }`, annotate nothing.
+fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>, rules: bool) {
     let tokens: Vec<_> = tokens.into_iter().collect();
     let text = |i: usize| tokens.get(i).map(ToString::to_string).unwrap_or_default();
     // The name of the scope that the next braces open.
@@ -54,6 +56,7 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
         let line = token.span().start().line;
         let mut found = |kind, item| findings.push(Finding { kind, item, line });
         match token {
+            TokenTree::Group(_) if rules && text(i + 1) == "=" && text(i + 2) == ">" => {}
             TokenTree::Group(group) => {
                 let in_macro = path.iter().any(|scope| scope.ends_with('!'));
                 let introduced = group.delimiter() == Delimiter::Bracket
@@ -82,9 +85,11 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                 let opens_scope = group.delimiter() == Delimiter::Brace
                     || scope.as_ref().is_some_and(|name| name.ends_with('!'));
                 let name = if opens_scope { scope.take() } else { None };
+                // Only `macro_rules! name` names a scope with a `!`, so these are a definition's rules.
+                let body = name.as_ref().is_some_and(|name| name.ends_with('!'));
                 let depth = path.len();
                 path.extend(name);
-                walk(group.stream(), path, findings);
+                walk(group.stream(), path, findings, body);
                 path.truncate(depth);
             }
             TokenTree::Punct(punct) if punct.as_char() == ';' => scope = None,

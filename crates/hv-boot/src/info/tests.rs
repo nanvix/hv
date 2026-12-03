@@ -6,9 +6,9 @@ extern crate std;
 use std::vec::Vec;
 
 use hv_abi_verus::boot::{
-    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, DEFAULT_PARTITIONS, EntryState,
-    FirmwareTables, Framebuffer, HvMemory, LogLevel, MemoryMap, PhysRange, PixelFormat,
-    RootPayloads, UnsafeSettings,
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, DEFAULT_PANIC_SECONDS,
+    DEFAULT_PARTITIONS, EntryState, FirmwareTables, Framebuffer, HvMemory, LogLevel, MemoryMap,
+    PAGE_SIZE, PERSISTENT_LOG_PAGES, PhysRange, PixelFormat, RootPayloads, UnsafeSettings,
 };
 
 use super::{BOOT_INFO_SIZE, Error, Frames, Range, covering, validate};
@@ -36,7 +36,7 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
         size: BOOT_INFO_SIZE,
         console: Console {
             serial_port: 0x3f8,
-            reserved: 0,
+            panic_seconds: DEFAULT_PANIC_SECONDS,
             log_level: LogLevel::INFO,
         },
         memory_map: MemoryMap {
@@ -61,6 +61,7 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
             deposit_limit: 0,
             partitions: DEFAULT_PARTITIONS,
             reserved: 0,
+            persistent_log: range(0x170_0000, PERSISTENT_LOG_PAGES * PAGE_SIZE),
         },
         entry: EntryState {
             page_tables: range(0x60_0000, 0x4000),
@@ -217,6 +218,45 @@ fn rejects_a_command_line_without_its_nul() {
     let (boot, map, _) = platform();
     assert_eq!(check(&boot, &map, b"console=1x"), Err(Error::Cmdline));
     assert_eq!(check(&boot, &map, b"console=1"), Err(Error::Cmdline));
+}
+
+#[test]
+fn takes_the_persistent_log_region_or_none() {
+    let (mut boot, map, cmdline) = platform();
+    let layout = check(&boot, &map, &cmdline).expect("the record is valid");
+    assert_eq!(
+        layout.persistent_log,
+        Frames {
+            start: 0x1700,
+            end: 0x1711
+        }
+    );
+    boot.hv.persistent_log = PhysRange::default();
+    let layout = check(&boot, &map, &cmdline).expect("hv runs without the region");
+    assert!(layout.persistent_log.start == layout.persistent_log.end);
+}
+
+#[test]
+fn rejects_a_misplaced_or_missized_persistent_log_region() {
+    let (mut boot, map, cmdline) = platform();
+    boot.hv.persistent_log.size -= PAGE_SIZE;
+    let error = Err(Error::Range(Range::PersistentLog));
+    assert_eq!(check(&boot, &map, &cmdline), error);
+    let (mut boot, ..) = platform();
+    boot.hv.persistent_log.base += 0x800;
+    assert_eq!(check(&boot, &map, &cmdline), error);
+    let (mut boot, ..) = platform();
+    boot.hv.persistent_log.base = 0x110_0000;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::Overlap(Range::Pool, Range::PersistentLog))
+    );
+    let (mut boot, ..) = platform();
+    boot.hv.persistent_log.base = 0x800_0000;
+    assert_eq!(
+        check(&boot, &map, &cmdline),
+        Err(Error::NotRam(Range::PersistentLog))
+    );
 }
 
 #[test]

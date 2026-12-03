@@ -27,6 +27,7 @@ serial = "com2"          # "none" without a serial port
 reserve_mib = 1_024
 deposit_mib = 2048
 partitions = 1024
+panic_seconds = 0
 unsafe_vtd_without_catch_all = true
 
 [root]
@@ -42,6 +43,7 @@ cmdline = "root=PARTUUID=1234 ro console=ttyS1,115200"
             reserve_mib: 1024,
             deposit_mib: Some(2048),
             partitions: 1024,
+            panic_seconds: 0,
             unsafe_vtd_without_catch_all: true,
         },
         root: Root {
@@ -63,6 +65,7 @@ fn applies_defaults() {
     assert_eq!(config.hv.reserve_mib, 256);
     assert_eq!(config.hv.deposit_mib, None);
     assert_eq!(config.hv.partitions, 256);
+    assert_eq!(config.hv.panic_seconds, 30);
     assert!(!config.hv.unsafe_vtd_without_catch_all);
     assert_eq!(config.root.initrd, None);
     assert_eq!(config.root.cmdline, "");
@@ -168,6 +171,20 @@ fn bounds_the_partitions_and_reserves_for_them() {
 fn rejects_missing_keys() {
     rejects("[root]\nkernel = '\\vmlinuz'", 0, "missing key `hv.image`");
     rejects("[hv]\nimage = '\\hv.elf'", 0, "missing key `root.kernel`");
+}
+
+#[test]
+fn bounds_the_panic_delay() {
+    assert_eq!(with_hv("panic_seconds = 0").panic_seconds, 0);
+    assert_eq!(with_hv("panic_seconds = 65535").panic_seconds, 65535);
+    for value in ["65536", "1_000_000", "'30'"] {
+        let text = MINIMAL.replacen("[root]", &format!("panic_seconds = {value}\n[root]"), 1);
+        rejects(
+            &text,
+            3,
+            "`hv.panic_seconds` must be an integer from 0 to 65535",
+        );
+    }
 }
 
 #[test]
