@@ -236,41 +236,73 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             }
     }
 
-    /// What the CPUs may still walk of the children's EPTs is safe to walk (T4): a table that an
+    /// What the CPUs may still walk of the partitions' EPTs is safe to walk (T4): a table that an
     /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
-    /// done, and what a CPU may read of a child's EPT is within what the child's address space
-    /// held from the generation at which the CPU flushed it on.
+    /// done, and what a CPU may read of a partition's EPT is within what the partition's address
+    /// space held from the generation at which the CPU flushed it on.
     pub open(super) spec fn caches_safe(&self) -> bool {
         &&& self.quarantines()
         &&& self.covers()
     }
 
-    /// Child `p`'s generation, while it's live.
+    /// Partition `p`'s generation: the root's, or a live child's.
     pub open(super) spec fn generation(&self, p: PartitionId) -> nat {
         self.cpus.generation(p)->0
     }
 
-    /// The memory of child `p`'s EPT at which generation `t` began.
+    /// The memory of partition `p`'s EPT at which generation `t` began.
     pub open(super) spec fn start(&self, p: PartitionId, t: nat) -> int {
         (self.from@)(p, t) as int
     }
 
-    /// What each child's address space held at each of its generations (hv-shootdown's
+    /// What each partition's address space held at each of its generations (hv-shootdown's
     /// `History`).
     pub open(super) spec fn history(&self) -> Map<(PartitionId, nat), Map<Gfn, Mapping>> {
         self.history@
     }
 
-    /// The memories of child `p`'s EPT, in the order of hv's writes (hv-shootdown's `Memories`).
+    /// The memories of partition `p`'s EPT, the root's or a child's, in the order of hv's writes
+    /// (hv-shootdown's `Memories`).
     pub open(super) spec fn memories(&self, p: PartitionId) -> Seq<Map<Gfn, Mapping>> {
-        self.child(p).space.memories()
+        if p == ROOT {
+            self.root.ept.memories()
+        } else {
+            self.child(p).space.memories()
+        }
+    }
+
+    /// As for the children (`covers`), for the root: the history holds the root's address space
+    /// at its generation, and from the memory at which each generation up to the root's began,
+    /// one of the root EPT's memories, the memories hold only translations that the root's address
+    /// space held from that generation on. A deposit hides a frame, and the root takes a new
+    /// generation once the EPT's writes are done; a withdrawal reveals one within the generation;
+    /// a retype keeps the translations. The root's generation is one that the protocol issued.
+    pub open(super) spec fn root_covers(&self) -> bool {
+        let g = self.generation(ROOT);
+        &&& g <= self.cpus.last()
+        &&& self.history@[(ROOT, g)] == self.root.ept.view()
+        &&& forall|t: nat|
+            #![trigger self.start(ROOT, t)]
+            t <= g ==> {
+                &&& self.start(ROOT, t) < self.root.ept.memories().len()
+                &&& covered(
+                    self.root.ept.memories(),
+                    self.start(ROOT, t),
+                    self.history@,
+                    ROOT,
+                    t,
+                    g,
+                )
+            }
     }
 
     /// The history holds each child's address space at its generation, and from the memory at
     /// which each generation up to the child's began, the memories of its EPT hold only
     /// translations that the child's address space held from that generation on
-    /// (hv-shootdown's `covered`): what a CPU that flushed the child then may read.
+    /// (hv-shootdown's `covered`): what a CPU that flushed the child then may read. So do the
+    /// root's (`root_covers`).
     pub open(super) spec fn covers(&self) -> bool {
+        &&& self.root_covers()
         &&& forall|p: PartitionId| #[trigger]
             self.live(p) ==> self.history@[(p, self.generation(p))] == self.child(p).space.view()
         &&& forall|p: PartitionId, t: nat|
