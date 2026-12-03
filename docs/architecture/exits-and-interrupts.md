@@ -120,9 +120,9 @@ alike ([virtualization interface](virtualization-interface.md#events-and-windows
 
 ```mermaid
 flowchart TD
-    S["Entering a guest"] --> I{"Did the last exit cut<br/>an event's delivery short?"}
+    S["Entering a guest"] --> I{"Does an exception that hv reflects,<br/>or a delivery that the last exit cut short,<br/>wait? Combined as the CPU would"}
     I -- "yes" --> R{"Can the guest take it?"}
-    R -- "yes" --> IN1["inject it again"]
+    R -- "yes" --> IN1["inject that event"]
     R -- "no" --> W1["hold it back, and open<br/>only its window"]
     I -- "no" --> N{"Does an NMI wait that<br/>the guest can take?"}
     N -- "yes" --> IN2["inject the NMI"]
@@ -139,8 +139,10 @@ flowchart TD
   blocking and no shadow; an exception always goes. VM entry rejects an injection that the guest couldn't take, so
   hv never makes one (T8). An exit that cuts an NMI's delivery short leaves NMI blocking clear, since the handler
   hasn't started, so hv can deliver the NMI again.
-- **A delivery that an exit cut short goes first.** While hv holds one back, it opens only that event's window: no
-  other event can go first, so any other window would only bring the guest back to the same plan.
+- **An exception that hv reflects, or a delivery that an exit cut short, goes first,** combined into one event as the
+  CPU combines them, a double fault for example. An exception always goes; while hv holds back an interrupt or NMI
+  whose delivery an exit cut short, it opens only that event's window: no other event can go first, so any other
+  window would only bring the guest back to the same plan.
 - **Whose window:** a window that hv opened for an event of its own brings the guest back to hv, which injects the
   event and enters again. In stage A, a child's interrupts and NMIs belong to its VMM, and a window that the VMM
   asked for returns to the VMM with an interruption-deliverable message ([below](#child-interrupts-stage-a)).
