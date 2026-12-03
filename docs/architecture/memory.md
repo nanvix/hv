@@ -134,8 +134,10 @@ address alike through hardware's walk, to the same host address with the same ri
 size of what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). Unmapping and changing rights,
 of a 4 KiB page or a large one, also go through memories that each translate every guest-physical address as before
 or as after the call, so a processor that walks the EPT meanwhile finds only an address's old translation or its
-new one, even while a table-backed large page changes one entry at a time. No call invalidates what processors
-cache: the partition's generation and the shootdown do (below).
+new one, even while a table-backed large page changes one entry at a time. The proofs consider each of those
+memories whole; a walk that reads its levels at different times finds the same, since the only links that these
+calls change are those to tables that they emptied, which keep their frames untouched until the invalidation. No
+call invalidates what processors cache: the partition's generation and the shootdown do (below).
 
 A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
 `hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
