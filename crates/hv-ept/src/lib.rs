@@ -11,4 +11,5 @@
 // The specs and proofs use hv-hwspec, and plain builds erase them.
 use hv_hwspec as _;
 
+pub mod mtrr;
 pub mod root;
