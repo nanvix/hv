@@ -626,6 +626,15 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ) == old(self)@(v),
+            old(self).synced() ==> final(self).synced(),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         let mut table = self.root;
         let mut l = self.levels;
@@ -634,6 +643,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         proof {
             reserve.held().to_set_ensures();
             assert(reserve.held().to_set() =~= Set::<u64>::empty());
+            if self.synced() {
+                self.lemma_disciplined_start();
+            }
         }
         while l > level
             invariant
@@ -690,6 +702,15 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         self.levels as nat,
                         v,
                     ) == old(self)@(v),
+                old(self).synced() ==> self.synced(),
+                old(self).synced() ==> spec::disciplined::<F>(
+                    self.history(),
+                    old(self).history().len() - 1,
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    old(self).spec_max_leaf() as nat,
+                    old(self).spec_max_phys(),
+                ),
             decreases l,
         {
             let i = index(va, l);
@@ -884,6 +905,58 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                                 assert(self@(v) == old(self)@(v));
                             }
                         }
+                        // Until the link, each change adds or clears `child`, which nothing
+                        // links; the link keeps the tables.
+                        if old(self).synced() {
+                            let h = self.history();
+                            let n = pre.history().len();
+                            assert forall|j: int|
+                                n - 1 <= j < h.len() - 1 implies pre.contents().submap_of(
+                                #[trigger] h[j],
+                            ) by {
+                                if j < n {
+                                    assert(h[j] == pre.history()[j]);
+                                } else if j == n {
+                                    assert(h[j] == allocated);
+                                } else {
+                                    assert(h[j] == cleared[j]);
+                                }
+                            }
+                            assert forall|x: u64, j: int|
+                                pre.nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
+                                    #[trigger] pre.contents()[x][j],
+                                    pre.nodes@[x].level,
+                                ) is Table implies self.contents().contains_key(x)
+                                && self.contents()[x][j] == pre.contents()[x][j] by {
+                                if x == table && j == i as int {
+                                    assert(pre.nodes@[x].level == l as nat);
+                                }
+                            }
+                            assert forall|k: int|
+                                n - 1 <= k < h.len() - 1 implies #[trigger] spec::step_ok::<F>(
+                                h,
+                                k,
+                                pre.spec_root(),
+                                pre.spec_levels() as nat,
+                                pre.spec_max_leaf() as nat,
+                                pre.spec_max_phys(),
+                            ) by {
+                                if k < h.len() - 2 {
+                                    pre.lemma_step_supermap(h, k);
+                                } else {
+                                    pre.lemma_step_core(*self, h, k);
+                                }
+                            }
+                            proofs::lemma_disciplined_extend::<F>(
+                                pre.history(),
+                                old(self).history().len() - 1,
+                                h,
+                                pre.spec_root(),
+                                pre.spec_levels() as nat,
+                                pre.spec_max_leaf() as nat,
+                                pre.spec_max_phys(),
+                            );
+                        }
                     }
                     table = child;
                 },
@@ -980,6 +1053,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         proof {
             self.lemma_keeps(self.contents());
@@ -1065,6 +1146,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         v,
                     ) == old(self)@(v) by {
                         assert(self.history()[k] == pre.history()[k]);
+                    }
+                    if old(self).synced() {
+                        assert(pre.keeps_links(self.contents()));
+                        pre.lemma_disciplined_write(*self);
+                        proofs::lemma_disciplined_concat::<F>(
+                            pre.history(),
+                            old(self).history().len() - 1,
+                            self.history(),
+                            pre.spec_root(),
+                            pre.spec_levels() as nat,
+                            pre.spec_max_leaf() as nat,
+                            pre.spec_max_phys(),
+                        );
                     }
                 }
                 Ok(())
@@ -1156,9 +1250,20 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         proof {
             self.lemma_keeps(self.contents());
+            if self.synced() {
+                self.lemma_disciplined_start();
+            }
         }
         let child = match alloc.alloc() {
             Some(f) => f,
@@ -1321,6 +1426,58 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                             pre.lemma_walk_supermap(filled[k]);
                         }
                     }
+                    // Until the link, each change adds or fills `child`, which nothing links;
+                    // the link keeps the tables.
+                    if old(self).synced() {
+                        let h = self.history();
+                        let n = pre.history().len();
+                        assert forall|j: int|
+                            n - 1 <= j < h.len() - 1 implies pre.contents().submap_of(
+                            #[trigger] h[j],
+                        ) by {
+                            if j < n {
+                                assert(h[j] == pre.history()[j]);
+                            } else if j == n {
+                                assert(h[j] == allocated);
+                            } else {
+                                assert(h[j] == filled[j]);
+                            }
+                        }
+                        assert forall|x: u64, j: int|
+                            pre.nodes@.contains_key(x) && 0 <= j < 512 && F::interp(
+                                #[trigger] pre.contents()[x][j],
+                                pre.nodes@[x].level,
+                            ) is Table implies self.contents().contains_key(x)
+                            && self.contents()[x][j] == pre.contents()[x][j] by {
+                            if x == table && j == i as int {
+                                assert(pre.nodes@[x].level == level as nat);
+                            }
+                        }
+                        assert forall|k: int|
+                            n - 1 <= k < h.len() - 1 implies #[trigger] spec::step_ok::<F>(
+                            h,
+                            k,
+                            pre.spec_root(),
+                            pre.spec_levels() as nat,
+                            pre.spec_max_leaf() as nat,
+                            pre.spec_max_phys(),
+                        ) by {
+                            if k < h.len() - 2 {
+                                pre.lemma_step_supermap(h, k);
+                            } else {
+                                pre.lemma_step_core(*self, h, k);
+                            }
+                        }
+                        proofs::lemma_disciplined_extend::<F>(
+                            pre.history(),
+                            old(self).history().len() - 1,
+                            h,
+                            pre.spec_root(),
+                            pre.spec_levels() as nat,
+                            pre.spec_max_leaf() as nat,
+                            pre.spec_max_phys(),
+                        );
+                    }
                 }
                 Ok(())
             },
@@ -1375,6 +1532,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ),
             final(self).history() == old(self).history().push(final(self).contents()),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         let ghost s = choose|s: u64| self.slot_at(va, level as nat, s);
         let mut table = self.root;
@@ -1435,6 +1600,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             assert(pre.keeps_links(self.contents()));
             pre.lemma_keeps(self.contents());
+            if pre.synced() {
+                pre.lemma_disciplined_write(*self);
+            }
         }
     }
 
@@ -1528,6 +1696,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ),
             final(self).history() == old(self).history().push(final(self).contents()),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -1575,6 +1751,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             assert(pre.keeps_links(self.contents()));
             pre.lemma_keeps(self.contents());
+            if pre.synced() {
+                pre.lemma_disciplined_write(*self);
+            }
         }
     }
 
@@ -1610,6 +1789,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ),
             final(self).history() == old(self).history().push(final(self).contents()),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         proof {
             self.lemma_keeps(self.contents());
@@ -1647,6 +1834,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 }
                 assert(pre.keeps_links(self.contents()));
                 pre.lemma_keeps(self.contents());
+                if pre.synced() {
+                    pre.lemma_disciplined_write(*self);
+                }
             }
         }
     }
@@ -1709,9 +1899,20 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             ),
             r is Err ==> final(self).history() == old(self).history(),
             old(self).synced() ==> final(self).synced(),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
         proof {
             self.lemma_keeps(self.contents());
+            if self.synced() {
+                self.lemma_disciplined_start();
+            }
         }
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -1805,6 +2006,38 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     assert(filled[k] == adopted[k]);
                 }
                 assert(self.history().subrange(0, n as int) =~= pre.history());
+                // Each change but the link only adds or fills the new frame; the link keeps the
+                // tables.
+                if pre.synced() {
+                    let h = self.history();
+                    assert forall|k: int|
+                        n - 1 <= k < h.len() - 1 implies #[trigger] spec::step_ok::<F>(
+                        h,
+                        k,
+                        pre.spec_root(),
+                        pre.spec_levels() as nat,
+                        pre.spec_max_leaf() as nat,
+                        pre.spec_max_phys(),
+                    ) by {
+                        if k < h.len() - 2 {
+                            if k == n - 1 {
+                                assert(h[k] == pre.history()[k]);
+                            }
+                            pre.lemma_step_supermap(h, k);
+                        } else {
+                            pre.lemma_step_core(*self, h, k);
+                        }
+                    }
+                    proofs::lemma_disciplined_extend::<F>(
+                        pre.history(),
+                        n - 1,
+                        h,
+                        pre.spec_root(),
+                        pre.spec_levels() as nat,
+                        pre.spec_max_leaf() as nat,
+                        pre.spec_max_phys(),
+                    );
+                }
             }
         }
         Ok(())
@@ -1933,7 +2166,20 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     v,
                 ) == old(self)@(v),
             old(self).synced() ==> final(self).synced(),
+            old(self).synced() ==> spec::disciplined::<F>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                old(self).spec_root(),
+                old(self).spec_levels() as nat,
+                old(self).spec_max_leaf() as nat,
+                old(self).spec_max_phys(),
+            ),
     {
+        proof {
+            if self.synced() {
+                self.lemma_disciplined_start();
+            }
+        }
         loop
             invariant
                 self.wf(),
@@ -1960,6 +2206,14 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         v,
                     ) == old(self)@(v),
                 old(self).synced() ==> self.synced(),
+                old(self).synced() ==> spec::disciplined::<F>(
+                    self.history(),
+                    old(self).history().len() - 1,
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    old(self).spec_max_leaf() as nat,
+                    old(self).spec_max_phys(),
+                ),
             decreases self.nodes@.len(),
         {
             let (t, level, parent, at) = self.last(va);
@@ -1978,6 +2232,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             let absent = F::encode(Entry::Absent, level + 1);
             self.mem.write(parent, at, absent);
             let ghost unlinked = self.mem.contents();
+            let ghost unlinked_h = self.mem.history();
             self.mem.forget(t);
             alloc.release(t);
             self.nodes = Ghost(self.nodes@.remove(t));
@@ -2022,6 +2277,26 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 assert(alloc.used().difference(self.frames()) =~= pre_used.difference(
                     pre.frames(),
                 ));
+                // The unlink drops `t`, which the next change removes.
+                if old(self).synced() {
+                    let h = self.history();
+                    let k = pre.history().len() - 1;
+                    assert(h[k] == pre.history()[k]);
+                    pre.lemma_step_unlink(*self, h, k, t, absent);
+                    assert forall|j: int| 0 <= j < pre.history().len() implies #[trigger] h[j]
+                        == pre.history()[j] by {
+                        assert(h[j] == unlinked_h[j]);
+                    }
+                    proofs::lemma_disciplined_extend::<F>(
+                        pre.history(),
+                        old(self).history().len() - 1,
+                        h,
+                        pre.spec_root(),
+                        pre.spec_levels() as nat,
+                        pre.spec_max_leaf() as nat,
+                        pre.spec_max_phys(),
+                    );
+                }
             }
         }
     }

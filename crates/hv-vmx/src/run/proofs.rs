@@ -14,9 +14,14 @@ use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::entry::vm_entry_checks_pass;
 use hv_hwspec::vmx::guest::{Segment, guest_state_ok};
 use hv_hwspec::vmx::host::host_state_ok;
+use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
-use super::spec::{control_writes, entered, guest_writes, host_writes, segment_writes, writes};
+use super::spec::{
+    Entry, control_writes, entered, entry, guest_writes, host_writes, made, passes, ran,
+    segment_writes, writes,
+};
+use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
 
 verus! {
@@ -232,6 +237,40 @@ pub proof fn lemma_entered_passes(
         lemma_multiplier_unread(caps, v.checked, x, launched, resume);
     } else {
         assert(entered(prior, v) == v.checked);
+    }
+}
+
+/// T8, VM-entry validity, for hv (`hv_spec::theorems::t8_vm_entry_validity`): every VM entry
+/// that hv executes passes hv-hwspec's VM-entry checks, with those checks as `passes`
+/// (`spec::passes`) and `run`'s entries as `entered` (`spec::made`), as its postcondition
+/// describes them (`spec::ran`).
+///
+/// hv executes VMLAUNCH and VMRESUME only in `run`: hv-intrinsics' wrappers for them are unsafe,
+/// and `run` alone calls them, which review checks, as it checks that `put` makes `write_fields`'
+/// only VMWRITEs and that `field`'s encodings are SDM Vol. 3D Appendix B's. Every VMCS reaches the
+/// processor through `run`, so this covers the root's VMCSs, the children's, and the APs' after
+/// INIT and SIPI alike, whoever builds them. The rest of T8 rests on hv-hwspec's model of the
+/// checks being sound in one direction (owner-approved) and on the trusted wrappers and
+/// trampolines in docs/TRUSTED.md. hv-spec's own part of T8 is that DispatchVp enters a VP only
+/// when hv can enter its state (`hv_spec::hypercall::vp::state_valid`).
+pub proof fn lemma_t8()
+    ensures
+        t8_vm_entry_validity(|e: Entry| made(e), |e: Entry| passes(e)),
+{
+    assert forall|e: Entry| made(e) implies passes(e) by {
+        let (caps, v, r, prior) = choose|
+            caps: VmxCaps,
+            v: Vmcs,
+            r: Result<Exit, NotRun>,
+            prior: Map<u32, u64>,
+        |
+            #![trigger ran(caps, v, r), entry(caps, v, prior)]
+            {
+                &&& ran(caps, v, r)
+                &&& !(r matches Err(NotRun::Invalid))
+                &&& e == entry(caps, v, prior)
+            };
+        assert(passes(entry(caps, v, prior)));
     }
 }
 
