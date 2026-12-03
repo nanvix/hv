@@ -351,7 +351,12 @@ impl HvFile {
         }
         let result = result.map(|(status, _)| status);
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply(writer, &arg, result)
+        // Only GET_VP_STATE has an output besides the status: the size.
+        if set {
+            reply_status(writer, &arg, result)
+        } else {
+            reply(writer, &arg, result)
+        }
     }
 
     fn hvcall(&self, user: UserSlice) -> Result {
