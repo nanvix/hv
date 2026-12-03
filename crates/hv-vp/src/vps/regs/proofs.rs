@@ -15,14 +15,15 @@ use hv_spec::abi::registers::{
     EAX, EBX, ECX, Table, cr4_allowed, gate, interruption_valid, reports,
 };
 use hv_spec::abi::xsave::{XSAVE_REST, area_size};
-use hv_spec::abi::{reg_value, register_value_valid};
+use hv_spec::abi::{reg_value, register_value_valid, reset_value, segment, table};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Segment};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 
 use super::super::policy::value_valid;
-use super::super::xsave::proofs::lemma_rest_kept;
+use super::super::xsave::RESET_FEATURES;
+use super::super::xsave::proofs::{lemma_reset_rest, lemma_rest_kept};
 use super::Loc;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -646,6 +647,113 @@ pub proof fn lemma_segments_reset(g: Guest)
     assert forall|s: Segment| #[trigger] segment_reset(g, s) by {
         assert(segment_at(segment_index(s) as int) == s);
     }
+}
+
+/// `lemma_reset_record` for the names below the XMM registers': the activity state, the pending
+/// events, the interrupt state, and the general registers.
+proof fn lemma_reset_events<B: ControlBlock>(r: Record<B>, n: nat)
+    requires
+        reset_record(r),
+        known_register(n),
+        n < name::XMM0.0,
+    ensures
+        value(r, n) == reset_value(n),
+{
+    assert(0u64 | 0u64 == 0u64) by (bit_vector);
+    assert(resettable(Reg::Rip) && resettable(Reg::Rflags));
+    if name::RAX.0 <= n <= name::R15.0 {
+        assert(resettable(Reg::Gpr((n - name::RAX.0) as u8)));
+    }
+}
+
+/// `lemma_reset_record` for the XMM, control, and debug registers.
+proof fn lemma_reset_controls<B: ControlBlock>(r: Record<B>, n: nat)
+    requires
+        reset_record(r),
+        known_register(n),
+        name::XMM0.0 <= n < name::ES.0,
+    ensures
+        value(r, n) == reset_value(n),
+{
+    if n <= name::XMM0.0 + 15 {
+        lemma_zero_u128(area(r), 160 + 16 * (n - name::XMM0.0));
+    } else if name::DR0.0 <= n <= name::DR3.0 {
+        assert(resettable(Reg::Dr((n - name::DR0.0) as u8)));
+    } else {
+        assert(resettable(Reg::Cr2) && resettable(Reg::Cr3) && resettable(Reg::Dr6) && resettable(
+            Reg::Dr7,
+        ));
+    }
+}
+
+/// `lemma_reset_record` for the segment and table registers.
+proof fn lemma_reset_segments<B: ControlBlock>(r: Record<B>, n: nat)
+    requires
+        reset_record(r),
+        known_register(n),
+        name::ES.0 <= n < name::TSC.0,
+    ensures
+        value(r, n) == reset_value(n),
+{
+    if n <= name::TR.0 {
+        let s = segment_at(n - name::ES.0);
+        assert(resettable(Reg::Base(s)) && resettable(Reg::Limit(s)));
+        assert(resettable(Reg::Selector(s)) && resettable(Reg::Attributes(s)));
+        assert(segment_bits(0xffff_0000, 0xffff, 0xf000, 0x9b) as int == segment(
+            0xFFFF_0000,
+            0xFFFF,
+            0xF000,
+            0x9B,
+        )) by (compute_only);
+        assert(segment_bits(0, 0xffff, 0, 0x93) as int == segment(0, 0xFFFF, 0, 0x93))
+            by (compute_only);
+        assert(segment_bits(0, 0xffff, 0, 0x82) as int == segment(0, 0xFFFF, 0, 0x82))
+            by (compute_only);
+        assert(segment_bits(0, 0xffff, 0, 0x8b) as int == segment(0, 0xFFFF, 0, 0x8B))
+            by (compute_only);
+    } else {
+        assert(resettable(Reg::GdtrBase) && resettable(Reg::GdtrLimit));
+        assert(resettable(Reg::IdtrBase) && resettable(Reg::IdtrLimit));
+        assert(table_bits(0, 0xffff) as int == table(0, 0xFFFF)) by (compute_only);
+    }
+}
+
+/// `lemma_reset_record` for the MSRs and the MTRRs.
+proof fn lemma_reset_msrs<B: ControlBlock>(r: Record<B>, n: nat)
+    requires
+        reset_record(r),
+        known_register(n),
+        name::TSC.0 < n,
+    ensures
+        value(r, n) == reset_value(n),
+{
+    assert(resettable(Reg::Efer) && resettable(Reg::Pat) && resettable(Reg::SysenterCs));
+    assert(resettable(Reg::SysenterEip) && resettable(Reg::SysenterEsp));
+}
+
+/// A new VP's record holds the reset state: each register of v0's but the TSC, and the rest of the
+/// XSAVE state, reads as its reset value.
+pub proof fn lemma_reset_record<B: ControlBlock>(r: Record<B>)
+    requires
+        reset_record(r),
+    ensures
+        holds(r, RESET_FEATURES, Map::empty()),
+{
+    assert forall|n: nat| known_register(n) && n != TSC implies #[trigger] value(r, n) == reg_value(
+        Map::empty(),
+        n,
+    ) by {
+        if n < name::XMM0.0 {
+            lemma_reset_events(r, n);
+        } else if n < name::ES.0 {
+            lemma_reset_controls(r, n);
+        } else if n < name::TSC.0 {
+            lemma_reset_segments(r, n);
+        } else {
+            lemma_reset_msrs(r, n);
+        }
+    }
+    lemma_reset_rest(area(r));
 }
 
 } // verus!

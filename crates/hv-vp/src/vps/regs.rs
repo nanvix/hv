@@ -4,15 +4,17 @@
 //! Where a VP's record holds each register that v0 knows, by its TLFS name, and the TLFS format of
 //! its value (`spec::loc`, `spec::value`): the control block's registers, the record's own fields,
 //! and the XSAVE area's XMM registers. A VP's view agrees with its record when each register reads
-//! from the record as the view has it (`spec::agrees`).
+//! from the record as the view has it (`spec::agrees`). A new VP's record starts in the reset
+//! state (`build`).
 
 use vstd::prelude::*;
-use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
+use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_mut_write, ptr_ref};
 
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
 use hv_hypercall::page::{read_u64, write_u64};
 use hv_partition::partition::vp::page::read_u128;
+use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_partition::ports::vps::TSC;
 use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
@@ -27,14 +29,15 @@ use hv_virt::event::Injection;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
-use super::blocks::Blocks;
+use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
 use super::xsave::spec::{features_ok, lemma_features_ok};
+use super::xsave::{RESET_FEATURES, reset_area};
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
-use crate::record::{Record, XsaveArea};
+use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 #[cfg(verus_only)]
 use proofs::*;
 #[cfg(verus_only)]
@@ -743,6 +746,59 @@ pub fn reset<B: ControlBlock>(b: &mut B)
         assert(b.guest().reg(Reg::Cr0) == g3.reg(Reg::Cr0));
         assert(b.guest().reg(Reg::Cr4) == g3.reg(Reg::Cr4));
     }
+}
+
+/// The record of a new VP of the partition whose nested tables' root is at physical address
+/// `ept`: its control block in the frame at physical address `region`, from `child_block`, in
+/// the reset state; its run page `run_page`; and its XSAVE area and CPUID table at physical
+/// addresses `xsave` and `cpuid`, which `xsave_perm` and `cpuid_perm` reach: the area in its
+/// reset state for x87 and SSE, and the table empty.
+///
+/// # Safety
+///
+/// `region` is a frame that the caller just took from hv's pool for the block.
+pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    region: u64,
+    ept: u64,
+    run_page: [u64; 2],
+    xsave: u64,
+    xsave_perm: Tracked<PointsTo<XsaveArea>>,
+    cpuid: u64,
+    cpuid_perm: Tracked<PointsTo<CpuidTable>>,
+) -> (r: Record<B>)
+    requires
+        xsave_perm@.ptr() == M::page::<XsaveArea>(xsave as nat),
+        xsave_perm@.is_uninit(),
+        cpuid_perm@.ptr() == M::page::<CpuidTable>(cpuid as nat),
+        cpuid_perm@.is_uninit(),
+    ensures
+        r.idle(M::caps()),
+        r.areas::<M>(),
+        r.run_page == run_page,
+        agrees(reset_vp(run_page), RESET_FEATURES, r),
+{
+    let Tracked(mut xsave_perm) = xsave_perm;
+    ptr_mut_write(
+        M::exec_page::<XsaveArea>(xsave),
+        Tracked(&mut xsave_perm),
+        reset_area(RESET_FEATURES),
+    );
+    let Tracked(mut cpuid_perm) = cpuid_perm;
+    let none = CpuidEntry { leaf: 0, subleaf: 0, significant: false, result: [0;4] };
+    ptr_mut_write(
+        M::exec_page::<CpuidTable>(cpuid),
+        Tracked(&mut cpuid_perm),
+        [none;CPUID_ENTRIES],
+    );
+    // SAFETY: the caller took `region` from hv's pool for the block.
+    let mut block = unsafe { child_block::<B, M>(region, ept) };
+    reset(&mut block);
+    let r = Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm));
+    proof {
+        lemma_reset_record(r);
+        lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);
+    }
+    r
 }
 
 /// The value of register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec`

@@ -11,17 +11,33 @@ use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::reg_value;
 use hv_spec::abi::xsave::{XSAVE_REST, rest};
 use hv_spec::prim::{RegId, Regs};
-use hv_spec::state::{Event, Vp};
+use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 
+use super::super::blocks::RESET_CR0;
+use super::super::xsave::RESET_FEATURES;
+use super::super::xsave::spec::reset_bytes;
 use super::Loc;
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
 
 verus! {
+
+/// The view of a new VP with run page `run_page`, whose record `regs::build` made: idle and
+/// active, in its reset state, with nothing pending and an empty CPUID table.
+pub open spec fn reset_vp(run_page: [u64; 2]) -> Vp {
+    Vp {
+        run: RunState::Idle,
+        activity: Activity::Active,
+        regs: Map::empty(),
+        events: Set::empty(),
+        cpuid: Map::empty(),
+        run_page: set![run_page[0] as nat, run_page[1] as nat],
+    }
+}
 
 /// The bytes of record `rec`'s XSAVE area.
 pub open spec fn area<B>(rec: Record<B>) -> Seq<u8> {
@@ -234,6 +250,22 @@ pub open spec fn misc(r: Reg) -> bool {
         | Reg::IdtrLimit => true,
         _ => false,
     }
+}
+
+/// Record `r` is in the reset state, as `regs::build` makes a new VP's: its control block's
+/// registers at their reset values, CR0 and CR4 reading as theirs, no interrupt shadow or NMI
+/// blocking, nothing pending, CR8 0, XCR0 x87's alone, the MSRs and MTRRs that it keeps 0, and its
+/// XSAVE area in its reset state for x87 and SSE.
+pub open spec fn reset_record<B: ControlBlock>(r: Record<B>) -> bool {
+    let g = r.block.guest();
+    &&& forall|x: Reg| #[trigger] resettable(x) ==> g.reg(x) == reset_reg(x)
+    &&& g.cr0_owned.visible(g.reg(Reg::Cr0)) == RESET_CR0
+    &&& g.cr4_owned.visible(g.reg(Reg::Cr4)) == 0
+    &&& !g.shadow && !g.nmi_blocked
+    &&& r.redo is None && r.event0 == 0 && r.cr8 == 0 && r.xcr0 == 1
+    &&& forall|k: int| 0 <= k < 7 ==> #[trigger] r.msrs[k] == 0
+    &&& forall|k: int| 0 <= k < 28 ==> #[trigger] r.mtrrs[k] == 0
+    &&& reset_bytes(RESET_FEATURES, area(r))
 }
 
 /// The TLFS place of segment register `s` after ES (`segment_at`'s inverse).

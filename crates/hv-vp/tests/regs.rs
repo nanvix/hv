@@ -8,14 +8,18 @@
 #[allow(dead_code)]
 mod mock;
 
+use std::mem::MaybeUninit;
+
 use hv_abi_verus::register::register_name as name;
+use hv_hypercall::page::Page;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_vp::directory::Records;
-use hv_vp::record::Record;
-use hv_vp::vps::regs::{read, reset, write};
+use hv_vp::record::{CpuidTable, Record};
+use hv_vp::vps::blocks::Blocks;
+use hv_vp::vps::regs::{build, read, reset, write};
 use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
@@ -31,6 +35,44 @@ impl Records<Record<Block>> for Heap {
 
     unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
         Tracked::assume_new()
+    }
+}
+
+/// Test CPUs, which force no exit on.
+impl Blocks<Block> for Heap {
+    unsafe fn fresh(region: u64) -> Block {
+        Block::for_child(region, Self::forced())
+    }
+
+    fn forced() -> Intercepts {
+        Intercepts {
+            external_interrupt: false,
+            nmi: false,
+            hlt: false,
+            mwait: false,
+            monitor: false,
+            pause: false,
+            wbinvd: false,
+            rdpmc: false,
+            cr8: false,
+            exceptions: 0,
+        }
+    }
+
+    fn read_root(_: u64, _: &mut Page) {
+        unreachable!()
+    }
+
+    unsafe fn write_root(_: u64, _: &[u8]) {
+        unreachable!()
+    }
+
+    fn cpuid(_: u32, _: u32) -> [u32; 4] {
+        [0; 4]
+    }
+
+    fn tsc() -> u64 {
+        0
     }
 }
 
@@ -205,4 +247,36 @@ fn a_reset_block_holds_the_power_up_state() {
     for (n, value) in cases {
         assert_eq!(read::<Block, Heap>(&rec, n), value, "register {n:#x}");
     }
+}
+
+#[test]
+fn a_new_vp_reads_its_reset_state() {
+    let xsave = Box::leak(Box::new([0xff_u8; 4096])).as_mut_ptr() as u64;
+    let cpuid = Box::leak(Box::new(MaybeUninit::<CpuidTable>::uninit())).as_mut_ptr() as u64;
+    // SAFETY: the test owns the block's frame.
+    let rec = unsafe {
+        build::<Block, Heap>(
+            0x2000,
+            0x3000,
+            [7, 8],
+            xsave,
+            Tracked::assume_new(),
+            cpuid,
+            Tracked::assume_new(),
+        )
+    };
+    let cases: [(u32, u128); 7] = [
+        (name::RIP.0, 0xfff0),
+        (name::CR0.0, 0x6000_0010),
+        (name::CR4.0, 0),
+        (name::XFEM.0, 1),
+        (name::XMM0.0, 0),
+        (name::XMM0.0 + 15, 0),
+        (name::PENDING_EVENT0.0, 0),
+    ];
+    for (n, value) in cases {
+        assert_eq!(read::<Block, Heap>(&rec, n), value, "register {n:#x}");
+    }
+    assert_eq!(rec.run_page, [7, 8]);
+    assert_eq!(rec.redo, None);
 }
