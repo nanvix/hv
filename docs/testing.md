@@ -34,6 +34,12 @@ CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting
 OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
 because there's no self-hosted runner: a PR that affects one runs it and reports the result under "How verified".
 
+**SVM on TCG.** Unlike VT-x, TCG emulates AMD's SVM with nested paging (`-cpu max,+svm,+npt`), so hosted runners could
+run the SVM backend's scenarios (M8). Its probe passed on CI's QEMU ([nested-svm-probe.md](nested-svm-probe.md)), with
+caveats: TCG doesn't save the next RIP and has no decode assists, flush by ASID, vNMI, or TSC scaling, so the backend
+needs fallbacks for them to run there, and TCG flushes its TLB on every VMRUN, so a missing TLB invalidation shows
+only on AMD hardware.
+
 | Scenario | Introduced by | Passes when |
 |---|---|---|
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |

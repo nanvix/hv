@@ -7,10 +7,13 @@
 
 use core::arch::global_asm;
 
-use crate::svm::HOLE;
+use crate::svm::{HOLE, SMALL};
 
 /// The address that `guest_hole` reads, in the nested map's hole.
 pub const HOLE_READ: u64 = HOLE + 0x10_0000;
+
+/// Where a snippet leaves its result.
+pub static mut OUT: u64 = 0;
 
 #[repr(C, align(4096))]
 pub struct Stack([u8; 16384]);
@@ -40,6 +43,14 @@ unsafe extern "C" {
     pub fn guest_hole();
     /// MOV CR3, RAX, with the CR3 that it reads.
     pub fn guest_cr3();
+    /// A read of SMALL's first page into OUT.
+    pub fn guest_small();
+    /// RDTSC into OUT.
+    pub fn guest_tsc();
+    /// STI, then HLT after the interrupt shadow.
+    pub fn guest_sti();
+    /// The handler for L2's vector 30h, which records 30h in OUT.
+    pub fn guest_vector_30();
 }
 
 global_asm!(
@@ -76,6 +87,34 @@ guest_cr3:
     mov rax, cr3
     mov cr3, rax
     hlt
+
+    .global guest_small
+guest_small:
+    mov rax, qword ptr [{small}]
+    mov qword ptr [rip + {out}], rax
+    hlt
+
+    .global guest_tsc
+guest_tsc:
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    mov qword ptr [rip + {out}], rax
+    hlt
+
+    .global guest_sti
+guest_sti:
+    sti
+    nop
+    nop
+    hlt
+
+    .global guest_vector_30
+guest_vector_30:
+    mov qword ptr [rip + {out}], 0x30
+    hlt
 "#,
     hole = const HOLE_READ,
+    small = const SMALL,
+    out = sym OUT,
 );
