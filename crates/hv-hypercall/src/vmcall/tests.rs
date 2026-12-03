@@ -204,14 +204,20 @@ impl VpCalls for Hv {
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
-        rcx: u64,
-        _rdx: u64,
-        _r8: u64,
+        _cpu: u32,
+        regs: VmcallRegs,
         _input: &Page,
         _output: &mut Page,
-    ) -> (Status, usize, Ghost<State>, Ghost<Output>) {
-        self.call(C(rcx as u16));
-        (Status::SUCCESS, 0, pre, Ghost::assume_new())
+    ) -> (
+        Status,
+        usize,
+        Ghost<State>,
+        Ghost<Output>,
+        Ghost<State>,
+        Ghost<State>,
+    ) {
+        self.call(C(regs.rcx as u16));
+        (Status::SUCCESS, 0, pre, Ghost::assume_new(), pre, pre)
     }
 }
 
@@ -316,6 +322,7 @@ fn vmcall(hv: &mut Hv, clock: &mut Deadline, rcx: u64, rdx: u64, r8: u64) -> Ret
         hv,
         clock,
         Ghost::assume_new(),
+        0,
         regs,
         &mut input,
         &mut output,
@@ -345,6 +352,7 @@ fn raises_ud_outside_ring_0() {
             &mut hv,
             &mut never(),
             Ghost::assume_new(),
+            0,
             regs,
             &mut input,
             &mut output,
