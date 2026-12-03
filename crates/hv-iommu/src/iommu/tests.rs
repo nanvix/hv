@@ -59,15 +59,15 @@ fn reports_each_units_faults_in_turn() {
         let mut queue = host_mem();
         queue.adopt(frame);
         let root = iommu.root();
-        // SAFETY: the test builds no waits of its own.
+        // SAFETY: the test builds no waits of its own, and its memories flush every write.
         let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
         iommu.add(unit.unwrap());
     }
     assert_eq!(iommu.next_fault(), None);
-    // Unit 0's one record holds a read from 00:03.0, so it drops the next fault; unit 1 records a
-    // write.
+    // Unit 0's one record holds a read from 00:03.0, so it drops the next fault, from 00:02.0;
+    // unit 1 records a write.
     sims[0].record_fault(0x1000, 1 << 62 | 6 << 32 | 0x18);
-    sims[0].record_fault(0x2000, 6 << 32 | 0x18);
+    sims[0].record_fault(0x2000, 6 << 32 | 0x10);
     sims[1].record_fault(0x3000, 5 << 32 | 0x10);
     let read = Fault {
         source_id: 0x18,
