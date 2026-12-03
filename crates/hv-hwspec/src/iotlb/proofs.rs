@@ -225,17 +225,19 @@ pub proof fn lemma_iotlb_invalidation_leaves_memory(
 }
 
 /// Once a global IOTLB invalidation, or a domain-selective one for domain-id `d`, completes,
-/// with draining, no untranslated request that the hardware allowed with the tags of `d` is
-/// still pending.
+/// with drain hints that drain every kind of request, no untranslated request that the hardware
+/// allowed with the tags of `d` is still pending.
 pub proof fn lemma_drain_leaves_no_pending(
     caps: VtdCaps,
     pre: Set<PendingDma>,
     post: Set<PendingDma>,
     inv: IotlbInvalidation,
+    h: DrainHints,
     d: u64,
 )
     requires
-        iotlb_drain(caps, pre, post, inv),
+        iotlb_drain(caps, pre, post, inv, h),
+        drains_all(caps, h),
         inv is Global || inv == (IotlbInvalidation::Domain { did: d }),
     ensures
         forall|p: PendingDma| #[trigger] post.contains(p) ==> p.req.translated || p.did != d,
