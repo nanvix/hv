@@ -825,6 +825,14 @@ impl ControlBlock for Block {
         }
     }
 
+    /// The offset goes in the VMCS's TSC-offset field, which `run` writes at each entry.
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.vmcs.unchecked.tsc_offset = offset;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
     /// The EPT pointer is a write-back 4-level walk from `nested_root`, and the VPID is `vp_tag`.
     /// A root that isn't page-aligned, or a tag beyond 16 bits, gives 0 instead, which fails the
     /// entry checks rather than tagging the VP's translations as another's.

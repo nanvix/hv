@@ -217,12 +217,14 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   events, CPUID tables, and run pages, and its address space, phase, properties, and MSR policy; the CPUs that run
   its VPs; its device domains and their devices; the interrupt routes to its VPs; and the platform. The proofs over
   that view (#983, #985, #988, #993): every step that the child doesn't take part in keeps its view, and every step
-  acts alike on states that it can't tell apart. hv's own choices as functions of the child's view and the step's
-  inputs, spec-model: a new partition's identifier and a refused map's reason (#979), the Stats counts, the mapped
-  pages being the child's address space and the pool frames those that hold its tables (#1019, #1020, #1021), and
-  where a rep call stops, a function of the clock's answers alone (#1024). The values that each VP register takes
-  (#801, world-switch), and the CPU-support model behind the CPUID policy (#812, #823, hv-abi-v0 and
-  hypercall-core).
+  acts alike on states that it can't tell apart. hv's own choices as functions of the child's view, the step's
+  inputs, and the resource channels below, spec-model: a new partition's identifier, from the identifiers in use,
+  and a refused map's reason, which also reads the frame table and the VPs' run pages (#979); the Stats counts, the
+  mapped pages being the child's address space and the pool frames those that hold its tables (#1019, #1020,
+  #1021); and where a rep call stops to continue later, which the clock's answers decide, besides the reps' own
+  results, which the call's inputs, the child's view, and the resource channels decide (#1024). The values that
+  each VP register takes (#801, world-switch), and the CPU-support model behind the CPUID policy (#812, #823,
+  hv-abi-v0 and hypercall-core).
 - **In review.**
   - T6's statement over the child's view (#994, spec-model), held for the owner's review of T1–T10, as three facts:
     every step acts alike on states that the child can't tell apart; every step that it doesn't take part in keeps
