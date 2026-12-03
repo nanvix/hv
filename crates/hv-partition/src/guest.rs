@@ -2,11 +2,11 @@
 // Licensed under the MIT License.
 
 //! A child's memory as hv's guest page-table walker (hv-guest) reads it: through the child's
-//! address space, so that hv reads only what the child can read itself, from host RAM.
+//! address space, so that hv reads only what the child can read itself, from host RAM. The reads
+//! promise nothing about values; hv-guest's `Memo` reads each word through them at most once per
+//! call, and the walker walks the memo.
 
-use hv_guest::memory::GpaReader;
-#[cfg(verus_only)]
-use hv_hwspec::addr::PhysMem;
+use hv_guest::memo::RawReader;
 use vstd::prelude::*;
 
 use crate::ports::{AddressSpace, HostRam};
@@ -18,9 +18,9 @@ mod tests;
 
 verus! {
 
-/// The memory of a child whose address space is `space`, read from host RAM `ram` during one call.
-/// A word can be read where the space maps its guest frame with the read right, to a frame below
-/// 2^40, as every frame below 2^MAXPHYADDR is.
+/// The memory of a child whose address space is `space`, read from host RAM `ram`. A word can be
+/// read where the space maps its guest frame with the read right, to a frame below 2^40, as every
+/// frame below 2^MAXPHYADDR is.
 pub struct SpaceMemory<'a, A: AddressSpace, R: HostRam> {
     space: &'a A,
     ram: R,
@@ -37,18 +37,12 @@ impl<'a, A: AddressSpace, R: HostRam> SpaceMemory<'a, A, R> {
         self.space
     }
 
-    /// The host RAM that the memory is read from.
-    pub closed spec fn ram(self) -> R {
-        self.ram
-    }
-
     /// The memory of the child whose address space is `space`, in `ram`.
     pub fn new(space: &'a A, ram: R) -> (m: Self)
         requires
             space.wf(),
         ensures
             m.space() == space,
-            m.ram() == ram,
     {
         SpaceMemory { space, ram }
     }
@@ -67,27 +61,15 @@ impl<'a, A: AddressSpace, R: HostRam> SpaceMemory<'a, A, R> {
     }
 }
 
-impl<'a, A: AddressSpace, R: HostRam> GpaReader for SpaceMemory<'a, A, R> {
-    /// The word at the host address that the space translates `gpa` to, where it can be read,
-    /// and 0 elsewhere.
-    open spec fn mem(&self) -> PhysMem {
-        |gpa: u64|
-            if self.readable(gpa) {
-                self.ram().words()(
-                    ((self.space().view()[gpa as nat / 4096].frame as u64) << 12) | (gpa & 0xfff),
-                )
-            } else {
-                0
-            }
-    }
-
+impl<'a, A: AddressSpace, R: HostRam> RawReader for SpaceMemory<'a, A, R> {
     open spec fn readable(&self, gpa: u64) -> bool {
         &&& self.space().view().contains_key(gpa as nat / 4096)
         &&& self.space().view()[gpa as nat / 4096].perms.read
         &&& self.space().view()[gpa as nat / 4096].frame < 0x100_0000_0000
     }
 
-    fn read_u64(&self, gpa: u64) -> (value: Option<u64>) {
+    /// The word at the host address that the space translates `gpa` to, where it can be read.
+    fn read(&self, gpa: u64) -> (value: Option<u64>) {
         proof {
             use_type_invariant(self);
         }

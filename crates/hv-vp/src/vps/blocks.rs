@@ -90,9 +90,9 @@ pub trait Blocks<B: ControlBlock> {
     /// Host RAM as hv's direct map shows it.
     type Ram: HostRam;
 
-    /// A view of host RAM through hv's direct map, for one call: TranslateGva's walk reads a
-    /// child's page tables through it (hv-partition's `SpaceMemory`). Each call takes a fresh view,
-    /// since the child may write its RAM between calls.
+    /// Host RAM through hv's direct map: TranslateGva's walk reads a child's page tables through it
+    /// (hv-partition's `SpaceMemory`), each word at most once per call (hv-guest's `Memo`), since
+    /// the child may write its RAM meanwhile.
     fn ram() -> Self::Ram;
 }
 
