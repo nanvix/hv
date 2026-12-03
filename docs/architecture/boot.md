@@ -35,7 +35,7 @@ sequenceDiagram
     participant A as hv on each AP
     participant R as Root Linux
     FW->>L: start from the ESP
-    Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
+    Note over L: claim the persistent log region, at the address that a UEFI variable keeps<br/>load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
@@ -133,8 +133,9 @@ ABI crate, and carries:
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
   which Linux reads when it looks for an MP table, and which the root couldn't read in hv's pages;
-- the persistent log region, 17 pages that keep hv's log across a warm reset, or none if the loader couldn't claim
-  it ([crash diagnostics](crash-diagnostics.md));
+- the persistent log region, 17 pages that keep hv's log across a warm reset, which the loader claims before anything
+  else, at the address that its UEFI variable keeps, or none if it couldn't claim them
+  ([crash diagnostics](crash-diagnostics.md));
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
