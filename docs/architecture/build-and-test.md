@@ -116,13 +116,15 @@ flowchart LR
     CHG["Changes to the container, packaging,<br/>image definitions, or version pins"]
     NIGHT["Nightly schedule"]
     subgraph HOSTED["GitHub-hosted Linux runners"]
-        subgraph PRW["PR workflow: one cargo xtask command per job"]
-            TR["trust-report"]
-            LINT["lint: rustfmt,<br/>clippy per target, verusfmt"]
-            B["build: hv and hvloader"]
-            BS["boot-smoke:<br/>QEMU under TCG"]
-            UT["test: host tests"]
-            VER["verify: Verus"]
+        subgraph PRW["PR workflow: one cargo xtask command per check"]
+            subgraph CHK["checks: one job, whose steps<br/>keep going after a failure"]
+                TR["trust-report"]
+                LINT["lint: rustfmt,<br/>clippy per target, verusfmt"]
+                B["build: hv and hvloader"]
+                UT["test: host tests"]
+                BS["boot-smoke:<br/>QEMU under TCG"]
+            end
+            VER["verify: Verus,<br/>a job of its own"]
         end
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
         STAB["Verification stability:<br/>Verus with other Z3 seeds"]
@@ -138,10 +140,13 @@ flowchart LR
 ```
 
 - The PR workflow runs on every pull request, whatever its base branch, on every push to `main`, and on demand.
-  Draft pull requests skip its jobs, and marking one ready for review runs them. Its jobs are independent, and each
-  runs one `cargo xtask` command, so CI and the development host share their entry points.
+  Draft pull requests skip its jobs, and marking one ready for review runs them. It has two jobs: `checks`, whose
+  steps are the trust report, lint, the build, the host tests, and `boot-smoke`, and `verify`, which runs Verus.
+  Each check runs one `cargo xtask` command, so CI and the development host share their entry points. A step of
+  `checks` runs even after another fails, so every run shows each check's result. A pull request that changes only
+  documentation skips the work of every check but the trust report, which reads TRUSTED.md.
 - The trust-report gate fails if the trusted base changes without a matching TRUSTED.md entry.
-- `main` is protected: it requires resolved review conversations and every check of the PR workflow.
+- `main` is protected: it requires resolved review conversations, and both jobs of the PR workflow to pass.
 - Linux-side artifacts have their own workflow. They build in the pinned container when their inputs change, and
   nightly.
 - Nightly, the verification-stability workflow verifies every crate again, with other Z3 seeds and with one solver
@@ -162,6 +167,9 @@ flowchart LR
 - **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x. KVM on hosted
   runners proved unreliable for OVMF, and most of them are AMD, so CI runs QEMU under TCG, and the scenarios that
   need VT-x run on the development host.
+- **The Rust checks in one job:** CI and the Copilot reviews share GitHub Free's 20 concurrent hosted jobs, so a job
+  waits for a runner far longer than it runs. The checks that build Rust queue once, in one job, and share one setup
+  and one compile cache. Verus, the slowest check, keeps a job of its own.
 
 ## Open points
 
