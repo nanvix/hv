@@ -5,10 +5,8 @@
 //! fuzz_targets/ runs one of these modules on libFuzzer's inputs.
 
 pub mod acpi;
+/// hv-partition's doubles of its ports (crates/hv-partition/doubles), which its host tests use too.
+#[path = "../../crates/hv-partition/doubles/mod.rs"]
+pub mod doubles;
 pub mod ports;
 pub mod walker;
-
-/// What hv-partition's VP-directory double (`ports::vps_mock`) names as `crate::partition`.
-pub mod partition {
-    pub use hv_partition::partition::Phase;
-}
