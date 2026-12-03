@@ -5,23 +5,37 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
-use crate::ports::mock::{Space, ram};
+use crate::ports::Rights;
+use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space, ram};
 
-type Table = Partitions<Space>;
+pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain>;
 
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and hv's memory at 0x100..0x200,
-/// whose pool holds the root's deposits of frames 0x80.. up to `pool` of them.
-fn table(capacity: usize, pool: u64) -> Table {
+/// whose pool holds the root's deposits of frames 0x80.. up to `pool` of them, which the root's
+/// identity maps hid.
+pub(super) fn table(capacity: usize, pool: u64) -> Table {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
         region(0, 0x100, RegionKind::Ram),
         region(0x100, 0x100, RegionKind::Hv),
     ];
     let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16, ram());
-    for frame in 0x80..0x80 + pool {
+    let deposits = 0x80..0x80 + pool;
+    for frame in deposits.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
-    Partitions::new(frames, capacity)
+    let ept = RootMap {
+        hidden: deposits.clone().collect(),
+        ..RootMap::default()
+    };
+    let iommu = Domain {
+        map: RootMap {
+            hidden: deposits.collect(),
+            ..RootMap::default()
+        },
+        ..Domain::default()
+    };
+    Partitions::new(frames, capacity, Cpus::default(), ept, iommu)
 }
 
 fn create(t: &mut Table) -> Result<u64, Error> {
@@ -30,6 +44,14 @@ fn create(t: &mut Table) -> Result<u64, Error> {
 
 fn finalize(t: &mut Table, p: u64) -> Result<(), Error> {
     t.finalize_partition(p, Ghost::assume_new()).0
+}
+
+fn set(t: &mut Table, p: u64, prop: u32, value: u64) -> Result<(), Error> {
+    t.set_property(p, prop, value, Ghost::assume_new()).0
+}
+
+fn delete(t: &mut Table, p: u64) -> Result<(), Error> {
+    t.delete_partition(p, Ghost::assume_new()).0
 }
 
 #[test]
@@ -66,11 +88,98 @@ fn finalize_ends_setup_once() {
 }
 
 #[test]
+fn a_child_tsc_offset_is_0_until_set_and_fixed_once_finalized() {
+    let mut t = table(4, 1);
+    assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(t.get_property(0, TSC_OFFSET), Ok(0));
+    assert_eq!(t.get_property(1, TSC_OFFSET), Ok(0));
+    assert_eq!(set(&mut t, 1, TSC_OFFSET, u64::MAX), Ok(()));
+    assert_eq!(t.get_property(1, TSC_OFFSET), Ok(u64::MAX));
+    assert_eq!(set(&mut t, 1, TSC_OFFSET, 5), Ok(()));
+    assert_eq!(finalize(&mut t, 1), Ok(()));
+    assert_eq!(
+        set(&mut t, 1, TSC_OFFSET, 6),
+        Err(Error::Invalid(Reason::State))
+    );
+    assert_eq!(t.get_property(1, TSC_OFFSET), Ok(5));
+    assert_eq!(t.get_property(0, TSC_OFFSET), Ok(0));
+}
+
+#[test]
+fn partitions_have_no_other_property() {
+    let mut t = table(4, 1);
+    assert_eq!(create(&mut t), Ok(1));
+    for p in [0, 1] {
+        for prop in [0, 2, u32::MAX] {
+            assert_eq!(
+                t.get_property(p, prop),
+                Err(Error::Invalid(Reason::Property))
+            );
+        }
+    }
+    assert_eq!(set(&mut t, 1, 2, 0), Err(Error::Invalid(Reason::Property)));
+    assert_eq!(t.get_property(1, TSC_OFFSET), Ok(0));
+}
+
+#[test]
 fn calls_on_the_root_or_on_missing_children_fail() {
     let mut t = table(4, 1);
     assert_eq!(create(&mut t), Ok(1));
     for p in [0, 2, 4, u64::MAX] {
         assert_eq!(t.ept(p), None);
+        assert_eq!(
+            set(&mut t, p, TSC_OFFSET, 1),
+            Err(Error::Invalid(Reason::Partition))
+        );
         assert_eq!(finalize(&mut t, p), Err(Error::Invalid(Reason::Partition)));
+        assert_eq!(delete(&mut t, p), Err(Error::Invalid(Reason::Partition)));
     }
+    for p in [2, 4, u64::MAX] {
+        assert_eq!(
+            t.get_property(p, TSC_OFFSET),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+}
+
+#[test]
+fn delete_retires_the_child_on_every_cpu_and_returns_its_tables_to_the_pool() {
+    let mut t = table(4, 2);
+    assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(create(&mut t), Ok(2));
+    let root = t.child_at(1).space.root;
+    assert_eq!(delete(&mut t, 1), Ok(()));
+    assert_eq!(
+        t.cpus.flushes,
+        [Flush::Retire {
+            partition: 1,
+            generation: 2
+        }]
+    );
+    assert_eq!(t.frames.table().owner(root), Owner::Pool { user: None });
+    assert_eq!(t.ept(1), None);
+    assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::Partition)));
+    assert_eq!(create(&mut t), Ok(1));
+}
+
+#[test]
+fn delete_refuses_a_child_that_still_maps_memory() {
+    let mut t = table(4, 2);
+    assert_eq!(create(&mut t), Ok(1));
+    let rights = Rights {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    // A mapping straight into the address space, as MapGpaPages makes one.
+    let Some(child) = t.children[1].as_mut() else {
+        unreachable!()
+    };
+    assert_eq!(
+        child.space.map(&mut t.frames, 1, 0x10, 0x20, rights),
+        Ok(())
+    );
+    assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::InUse)));
+    assert!(t.cpus.flushes.is_empty());
+    assert!(t.ept(1).is_some());
 }

@@ -1,16 +1,18 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! A double of the ports for host tests: an address space whose translations are a map, with a
-//! pool frame for its root and one for each run of 512 guest frames that it maps; and memory for
-//! the pool to zero frames in.
+//! Doubles of the ports for host tests: an address space whose translations are a map, with a
+//! pool frame for its root and one for each run of 512 guest frames that it maps, the root's
+//! identity maps as the frames that they hid, and CPUs and IOMMUs that record the invalidations
+//! they're asked for; and memory for the pool to zero frames in.
 
 extern crate std;
 
 use hv_paging::mem::DirectMem;
 use std::alloc::{Layout, alloc_zeroed};
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
+use std::vec::Vec;
 
 use super::*;
 
@@ -93,5 +95,91 @@ impl AddressSpace for Space {
             frames.release(table, p).unwrap();
         }
         frames.release(self.root, p).unwrap();
+    }
+}
+
+/// The root's identity map, in its EPT or its device domain: the frames that it hid. While `full`
+/// is set, hides fail, as when a split finds no table.
+#[derive(Default)]
+pub struct RootMap {
+    pub hidden: BTreeSet<u64>,
+    pub full: bool,
+}
+
+impl RootMap {
+    fn hide_frame(&mut self, frame: u64) -> Result<(), NoMemory> {
+        if self.full {
+            return Err(NoMemory);
+        }
+        assert!(self.hidden.insert(frame));
+        Ok(())
+    }
+
+    fn reveal_frame(&mut self, frame: u64) {
+        assert!(self.hidden.remove(&frame));
+    }
+}
+
+impl RootEpt for RootMap {
+    fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
+        self.hide_frame(frame)
+    }
+
+    fn reveal(&mut self, frame: u64) {
+        self.reveal_frame(frame)
+    }
+}
+
+/// The root's identity domain, which counts its drains. While `stuck` is set, drains time out.
+#[derive(Default)]
+pub struct Domain {
+    pub map: RootMap,
+    pub drains: usize,
+    pub stuck: bool,
+}
+
+impl Iommu for Domain {
+    fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
+        self.map.hide_frame(frame)
+    }
+
+    fn reveal(&mut self, frame: u64) {
+        self.map.reveal_frame(frame)
+    }
+
+    fn drain(&mut self, _frames: Ghost<Set<Frame>>) -> Result<(), Timeout> {
+        if self.stuck {
+            return Err(Timeout);
+        }
+        self.drains += 1;
+        Ok(())
+    }
+}
+
+/// An invalidation that the CPUs were asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flush {
+    Invalidate { partition: u16, generation: u64 },
+    Retire { partition: u16, generation: u64 },
+}
+
+#[derive(Default)]
+pub struct Cpus {
+    pub flushes: Vec<Flush>,
+}
+
+impl Shootdown for Cpus {
+    fn invalidate(&mut self, partition: u16, generation: u64) {
+        self.flushes.push(Flush::Invalidate {
+            partition,
+            generation,
+        });
+    }
+
+    fn retire(&mut self, partition: u16, generation: u64) {
+        self.flushes.push(Flush::Retire {
+            partition,
+            generation,
+        });
     }
 }

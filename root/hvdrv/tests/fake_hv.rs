@@ -22,7 +22,11 @@ use crate::hv_abi::{
         LEAF_LIMITS, LEAF_MAX, LEAF_PRIVILEGES, LEAF_TSC_FREQUENCY, LEAF_VENDOR, Privileges,
         SIGNATURE,
     },
-    hypercall::{CallCode, Control, Status},
+    hypercall::{CallCode, CallResult, Control, Status},
+    memory::{
+        Access, DEPOSIT_MAX_REPS, DepositHeader, GpaPagesHeader, LARGE_PAGE_PAGES,
+        MAP_GPA_MAX_REPS, WITHDRAW_MAX_REPS, WithdrawHeader,
+    },
     partition::{
         CreatePartitionInput, CreatePartitionOutput, GetPropertyInput, PartitionId, Property,
         PropertyOutput, SetPropertyInput,
@@ -35,8 +39,23 @@ const MAX_VPS: u32 = 8;
 const GPA_WIDTH: u32 = 40;
 /// The TSC's frequency, in Hz: 1 GHz.
 const TSC_FREQUENCY: u32 = 1_000_000_000;
-/// The most partitions that the fake hv holds at once: one more fails with `NO_RESOURCES`.
-const PARTITIONS: usize = 8;
+/// The most partitions that the fake hv holds at once, the root's included.
+const MAX_PARTITIONS: u32 = PARTITIONS as u32 + 1;
+/// The most children that the fake hv holds at once, whose metadata fills its pool. Beyond them,
+/// `CreatePartition` fails with `NO_RESOURCES`.
+const PARTITIONS: usize = POOL_FRAMES / PARTITION_FRAMES;
+/// The most frames that the fake hv's pool holds: a deposit beyond them fails with
+/// `INSUFFICIENT_MEMORY`.
+const POOL_FRAMES: usize = 128;
+/// The pool frames that a partition's metadata takes.
+const PARTITION_FRAMES: usize = 16;
+/// The guest pages that the fake hv can map for a partition: 16 MiB, in 2 MiB chunks. Mapping a
+/// guest page beyond them fails with `INVALID_PARAMETER`.
+const GUEST_PAGES: usize = 4096;
+const CHUNK_PAGES: usize = LARGE_PAGE_PAGES as usize;
+const CHUNKS: usize = GUEST_PAGES / CHUNK_PAGES;
+/// The pool frames of the table that a chunk needs while it holds 4 KiB mappings.
+const TABLE_FRAMES: usize = 16;
 /// The fake hv's log.
 const LOG: &[u8] = b"fake hv\n";
 
@@ -46,7 +65,7 @@ pub(crate) fn cpuid(leaf: u32) -> CpuidResult {
     let (eax, ebx, ecx, edx) = match leaf {
         LEAF_VENDOR => (LEAF_MAX, ebx, ecx, edx),
         LEAF_PRIVILEGES => (Privileges::ROOT.0, 0, 0, 0),
-        LEAF_LIMITS => (MAX_VPS, GPA_WIDTH, 0, 0),
+        LEAF_LIMITS => (MAX_VPS, GPA_WIDTH, MAX_PARTITIONS, 0),
         LEAF_TSC_FREQUENCY => (TSC_FREQUENCY, 0, 0, 0),
         _ => (0, 0, 0, 0),
     };
@@ -60,18 +79,20 @@ pub(crate) fn cpuid(leaf: u32) -> CpuidResult {
 /// As for `cpu::hypercall`.
 pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u64, u64) {
     let control = Control(control);
+    let mut reps = 0;
     let status = HV.with(|hv| match control.code() {
         CallCode::CREATE_PARTITION => {
             // SAFETY: The caller vouches for the input page.
             let request: CreatePartitionInput = unsafe { read(input) };
             let free = hv.partitions.iter_mut().find(|slot| slot.id == 0);
             match (request.flags, free) {
-                (0, Some(slot)) => {
+                (0, Some(slot)) if hv.pool.free() >= PARTITION_FRAMES => {
                     *slot = Partition {
                         id: hv.next_id,
                         ..Partition::FREE
                     };
                     hv.next_id += 1;
+                    hv.pool.used += PARTITION_FRAMES;
                     let reply = CreatePartitionOutput {
                         partition: PartitionId(slot.id),
                     };
@@ -79,13 +100,17 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
                     unsafe { write(output, reply) };
                     Status::SUCCESS
                 }
+                (0, Some(_)) => Status::INSUFFICIENT_MEMORY,
+                // No deposit frees a slot.
                 (0, None) => Status::NO_RESOURCES,
                 _ => Status::INVALID_PARAMETER,
             }
         }
         CallCode::DELETE_PARTITION => match hv.partition(input) {
+            Some(slot) if slot.mapped() > 0 => Status::OBJECT_IN_USE,
             Some(slot) => {
                 *slot = Partition::FREE;
+                hv.pool.used -= PARTITION_FRAMES;
                 Status::SUCCESS
             }
             None => Status::INVALID_PARTITION_ID,
@@ -156,8 +181,9 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
                     let partitions = hv.partitions.iter().filter(|slot| slot.id != 0).count();
                     let stats = HvStats {
                         partitions: partitions as u64,
+                        pool_frames: hv.pool.len as u64,
+                        pool_free: hv.pool.free() as u64,
                         log_bytes: LOG.len() as u64,
-                        ..HvStats::default()
                     };
                     // SAFETY: The caller vouches for the output page.
                     unsafe { write(output, stats) };
@@ -166,9 +192,106 @@ pub(crate) unsafe fn hypercall(control: u64, input: u64, output: u64) -> (u64, u
                 _ => Status::INVALID_PARAMETER,
             }
         }
+        CallCode::DEPOSIT_MEMORY => {
+            // SAFETY: The caller vouches for the input page.
+            let (status, done) = unsafe { hv.pool.deposit(control, input) };
+            reps = done;
+            status
+        }
+        CallCode::WITHDRAW_MEMORY => {
+            // SAFETY: The caller vouches for the input and output pages.
+            let (status, done) = unsafe { hv.pool.withdraw(control, input, output) };
+            reps = done;
+            status
+        }
+        code @ (CallCode::MAP_GPA_PAGES | CallCode::UNMAP_GPA_PAGES) => {
+            // SAFETY: The caller vouches for the input page.
+            let (status, done) = unsafe { hv.gpa_pages(code, control, input) };
+            reps = done;
+            status
+        }
         _ => Status::INVALID_HYPERCALL_CODE,
     });
-    (status.0.into(), input, output)
+    let result = CallResult::new(status, reps).unwrap_or(CallResult(status.0.into()));
+    (result.0, input, output)
+}
+
+/// The fake hv's pool: the frames that the root deposited, which partitions' metadata takes.
+struct Pool {
+    /// The frames, in `frames[..len]`.
+    frames: [u64; POOL_FRAMES],
+    len: usize,
+    /// How many of them partitions' metadata takes.
+    used: usize,
+}
+
+impl Pool {
+    fn free(&self) -> usize {
+        self.len - self.used
+    }
+
+    /// `DEPOSIT_MEMORY`.
+    ///
+    /// # Safety
+    ///
+    /// `input` must be root RAM that holds the call's input.
+    unsafe fn deposit(&mut self, control: Control, input: u64) -> (Status, u16) {
+        // SAFETY: The caller vouches for the input page.
+        let header: DepositHeader = unsafe { read(input) };
+        if !valid_rep(control, DEPOSIT_MAX_REPS) {
+            return (Status::INVALID_HYPERCALL_INPUT, 0);
+        }
+        if header.flags != 0 {
+            return (Status::INVALID_PARAMETER, 0);
+        }
+        for rep in control.rep_start()..control.rep_count() {
+            let offset = size_of::<DepositHeader>() + usize::from(rep) * size_of::<u64>();
+            // SAFETY: The caller vouches for the input page, which holds a frame for each rep.
+            let frame: u64 = unsafe { read(input + offset as u64) };
+            if self.len == POOL_FRAMES {
+                return (Status::INSUFFICIENT_MEMORY, rep);
+            }
+            if self.frames[..self.len].contains(&frame) {
+                return (Status::OBJECT_IN_USE, rep);
+            }
+            self.frames[self.len] = frame;
+            self.len += 1;
+        }
+        (Status::SUCCESS, control.rep_count())
+    }
+
+    /// `WITHDRAW_MEMORY`: returns the frames that metadata doesn't take, last deposited first.
+    ///
+    /// # Safety
+    ///
+    /// `input` must be root RAM that holds the call's input, and `output` root RAM with room for
+    /// its output, which nothing else uses.
+    unsafe fn withdraw(&mut self, control: Control, input: u64, output: u64) -> (Status, u16) {
+        // SAFETY: The caller vouches for the input page.
+        let header: WithdrawHeader = unsafe { read(input) };
+        if !valid_rep(control, WITHDRAW_MAX_REPS) {
+            return (Status::INVALID_HYPERCALL_INPUT, 0);
+        }
+        if header.flags != 0 {
+            return (Status::INVALID_PARAMETER, 0);
+        }
+        for rep in control.rep_start()..control.rep_count() {
+            if self.free() == 0 {
+                return (Status::NO_RESOURCES, rep);
+            }
+            self.len -= 1;
+            let offset = usize::from(rep) * size_of::<u64>();
+            // SAFETY: The caller vouches for the output page, which has room for every rep.
+            unsafe { write(output + offset as u64, self.frames[self.len]) };
+        }
+        (Status::SUCCESS, control.rep_count())
+    }
+}
+
+/// `control` is a well-formed rep call of at most `max` reps.
+fn valid_rep(control: Control, max: u16) -> bool {
+    let count = control.rep_count();
+    !control.is_fast() && count <= max && control.rep_start() < count
 }
 
 /// A child partition of the fake hv's.
@@ -178,6 +301,12 @@ struct Partition {
     id: u64,
     finalized: bool,
     tsc_offset: u64,
+    /// The frame that each guest page maps, or zero.
+    frames: [u64; GUEST_PAGES],
+    /// Each chunk is one large mapping.
+    large: [bool; CHUNKS],
+    /// How many 4 KiB mappings each chunk holds: a chunk with any has a table.
+    small: [u16; CHUNKS],
 }
 
 impl Partition {
@@ -185,12 +314,103 @@ impl Partition {
         id: 0,
         finalized: false,
         tsc_offset: 0,
+        frames: [0; GUEST_PAGES],
+        large: [false; CHUNKS],
+        small: [0; CHUNKS],
     };
+
+    fn mapped(&self) -> usize {
+        self.frames.iter().filter(|&&frame| frame != 0).count()
+    }
+
+    /// A guest page of the partition maps one of the `count` root frames from `frame`.
+    fn maps(&self, frame: u64, count: u64) -> bool {
+        let frames = frame..frame + count;
+        self.frames
+            .iter()
+            .any(|&mapped| mapped != 0 && frames.contains(&mapped))
+    }
+
+    /// Maps guest page `page` to `frame`, or with `large` the chunk from it to the frames from
+    /// `frame`, taking a table from `pool` for a chunk's first 4 KiB mapping.
+    fn map(&mut self, pool: &mut Pool, page: u64, frame: u64, large: bool) -> Status {
+        let Some((page, chunk)) = locate(page) else {
+            return Status::INVALID_PARAMETER;
+        };
+        if large {
+            if !page.is_multiple_of(CHUNK_PAGES) || !frame.is_multiple_of(LARGE_PAGE_PAGES) {
+                return Status::INVALID_PARAMETER;
+            }
+            let pages = &mut self.frames[page..page + CHUNK_PAGES];
+            if pages.iter().any(|&mapped| mapped != 0) {
+                return Status::OBJECT_IN_USE;
+            }
+            (0..)
+                .zip(pages.iter_mut())
+                .for_each(|(k, mapped)| *mapped = frame + k);
+            self.large[chunk] = true;
+            return Status::SUCCESS;
+        }
+        if self.frames[page] != 0 {
+            return Status::OBJECT_IN_USE;
+        }
+        if self.small[chunk] == 0 {
+            if pool.free() < TABLE_FRAMES {
+                return Status::INSUFFICIENT_MEMORY;
+            }
+            pool.used += TABLE_FRAMES;
+        }
+        self.small[chunk] += 1;
+        self.frames[page] = frame;
+        Status::SUCCESS
+    }
+
+    /// Unmaps guest page `page` if it's mapped, or with `large` the chunk from it however it's
+    /// mapped, returning a chunk's table to `pool` with its last 4 KiB mapping.
+    fn unmap(&mut self, pool: &mut Pool, page: u64, large: bool) -> Status {
+        if large && !page.is_multiple_of(LARGE_PAGE_PAGES) {
+            return Status::INVALID_PARAMETER;
+        }
+        // Nothing is mapped beyond the fake hv's guest pages.
+        let Some((page, chunk)) = locate(page) else {
+            return Status::SUCCESS;
+        };
+        if large {
+            self.frames[page..page + CHUNK_PAGES].fill(0);
+            self.large[chunk] = false;
+            if self.small[chunk] > 0 {
+                self.small[chunk] = 0;
+                pool.used -= TABLE_FRAMES;
+            }
+            return Status::SUCCESS;
+        }
+        // A 4 KiB unmap would split a large mapping.
+        if self.large[chunk] {
+            return Status::INVALID_PARAMETER;
+        }
+        if self.frames[page] != 0 {
+            self.frames[page] = 0;
+            self.small[chunk] -= 1;
+            if self.small[chunk] == 0 {
+                pool.used -= TABLE_FRAMES;
+            }
+        }
+        Status::SUCCESS
+    }
+}
+
+/// The index of guest page `page`, and of its chunk, if the fake hv can map it.
+fn locate(page: u64) -> Option<(usize, usize)> {
+    let page = usize::try_from(page)
+        .ok()
+        .filter(|&page| page < GUEST_PAGES)?;
+    Some((page, page / CHUNK_PAGES))
 }
 
 struct State {
     partitions: [Partition; PARTITIONS],
     next_id: u64,
+    pool: Pool,
 }
 
 impl State {
@@ -198,6 +418,58 @@ impl State {
         self.partitions
             .iter_mut()
             .find(|slot| id != 0 && slot.id == id)
+    }
+
+    /// `MAP_GPA_PAGES` and `UNMAP_GPA_PAGES`.
+    ///
+    /// # Safety
+    ///
+    /// `input` must be root RAM that holds the call's input.
+    unsafe fn gpa_pages(&mut self, code: CallCode, control: Control, input: u64) -> (Status, u16) {
+        // SAFETY: The caller vouches for the input page.
+        let header: GpaPagesHeader = unsafe { read(input) };
+        let map = code == CallCode::MAP_GPA_PAGES;
+        let max = if map {
+            MAP_GPA_MAX_REPS
+        } else {
+            Control::MAX_REPS
+        };
+        if !valid_rep(control, max) {
+            return (Status::INVALID_HYPERCALL_INPUT, 0);
+        }
+        let large = header.flags & GpaPagesHeader::LARGE_PAGE != 0;
+        let access = Access(header.flags & !GpaPagesHeader::LARGE_PAGE);
+        if (map && !access.is_valid()) || (!map && access.0 != 0) {
+            return (Status::INVALID_PARAMETER, 0);
+        }
+        let Some(index) = self
+            .partitions
+            .iter()
+            .position(|slot| header.partition.0 != 0 && slot.id == header.partition.0)
+        else {
+            return (Status::INVALID_PARTITION_ID, 0);
+        };
+        let step = if large { LARGE_PAGE_PAGES } else { 1 };
+        for rep in control.rep_start()..control.rep_count() {
+            let page = header.first.saturating_add(u64::from(rep) * step);
+            let status = if map {
+                let offset = size_of::<GpaPagesHeader>() + usize::from(rep) * size_of::<u64>();
+                // SAFETY: The caller vouches for the input page, which holds a frame per rep.
+                let frame: u64 = unsafe { read(input + offset as u64) };
+                // hv maps a root frame at most once, into one child: a large page's frames too.
+                if self.partitions.iter().any(|slot| slot.maps(frame, step)) {
+                    Status::OBJECT_IN_USE
+                } else {
+                    self.partitions[index].map(&mut self.pool, page, frame, large)
+                }
+            } else {
+                self.partitions[index].unmap(&mut self.pool, page, large)
+            };
+            if status != Status::SUCCESS {
+                return (status, rep);
+            }
+        }
+        (Status::SUCCESS, control.rep_count())
     }
 }
 
@@ -230,6 +502,11 @@ static HV: Hv = Hv {
     state: UnsafeCell::new(State {
         partitions: [Partition::FREE; PARTITIONS],
         next_id: 1,
+        pool: Pool {
+            frames: [0; POOL_FRAMES],
+            len: 0,
+            used: 0,
+        },
     }),
 };
 
