@@ -5,8 +5,12 @@ Plan: §4.3 and §4.7, with details from the `crash-diagnostics` entry in §9.4.
 When hv fails, it leaves evidence behind for whoever looks next: a log that survives a warm reboot, a panic
 screen on the framebuffer, and its in-memory log, which `hvctl log` streams while the machine is up. A
 software watchdog turns a hang inside hv into the same fail-stop, and machine checks outside the root end
-there too. Every fatal path ends the same way: hv reports the error, the persistent log holds the report, the
-panic screen shows it, and hv resets the platform.
+there too. Once BootInfo is valid, every fatal path ends the same way: hv reports the error, the persistent log
+holds the report, the panic screen shows it, and hv resets the platform. Each step needs what it writes to.
+Before BootInfo is valid, hv trusts neither the region nor the framebuffer, so a failure there reaches only the
+serial console and the log ring before the reset ([boot](boot.md#hvs-first-steps)). Without a usable
+framebuffer, there's no panic screen, and without the region, which hvloader may fail to claim, the report
+doesn't outlive the reset.
 
 ```mermaid
 stateDiagram-v2
@@ -25,9 +29,11 @@ warm reboot.
 
 - **A stable address.** hvloader allocates the region at the same physical address on every boot. It remembers
   the address in a non-volatile UEFI variable that only boot services can reach, so the root can't move it. It
-  claims the region right after reading `hv.toml`, before any other allocation, and never clears it. If the
-  address isn't free, because the firmware's own allocations moved, hvloader takes a new region and records it,
-  and the previous boot's log is lost.
+  claims the region first, before it reads `hv.toml` or allocates anything else: hvloader zeroes the pages that
+  it allocates, even those it frees at once, such as the buffer that it reads `hv.toml` into, so an earlier
+  allocation could clear the previous log. It never clears the region itself. If the address isn't free,
+  because the firmware's own allocations moved, hvloader takes a new region and records it, and the previous
+  boot's log is lost.
 - **hv's memory.** BootInfo hands the region to hv as one of hv's ranges, so validation and the frame table make
   it hv's ([memory](memory.md)): the root's memory map, its EPT, and its VT-d domain leave it out, and it never
   joins the deposit pool, so nothing ever zeroes it.
@@ -114,8 +120,12 @@ sequenceDiagram
 ```
 
 **Limit.** The watchdog needs another CPU that enters hv while the hang lasts. A machine whose CPUs are all stuck
-in hv, or that has one CPU, isn't covered. Exits are frequent in practice: under nested VMX, an idle root vCPU
-exits on every HLT, and on bare metal the root's interrupts, MSR writes, and IPIs keep CPUs coming back into hv.
+in hv, or that has one CPU, isn't covered. How soon a hang is caught depends on how often the other CPUs exit,
+and the root's interrupts don't enter hv: external-interrupt exiting is off while the root runs
+([the LAPIC contract](root-partition.md#the-lapic-contract)). Under nested VMX, an idle root vCPU exits on every
+HLT, so checks are frequent. On bare metal, where the root halts natively, its CPUs enter hv only for intercepted
+operations, such as CPUID, the ICR writes that send its IPIs, intercepted MSRs and ports, and hypercalls, so a
+quiet machine may check rarely.
 
 ## Machine checks
 
@@ -142,8 +152,8 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 
 ## Design rationale
 
-- **hvloader keeps the address stable,** because it's the only one of hv's components that runs before the
-  firmware hands out memory. A variable rather than a fixed address works whatever memory the firmware uses.
+- **hvloader keeps the address stable,** because it's the only one of hv's components that can claim memory from
+  the firmware. A variable rather than a fixed address works whatever memory the firmware uses.
 - **Every record is written back at once,** not only at a panic, so a reset that bypasses hv keeps the log.
 - **A software watchdog** works under nested VMX, and it leaves the performance counters to the root.
 - **Machine checks stop hv outside the root:** the least trusted code, while the root keeps Linux's own handling
@@ -152,6 +162,8 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 ## Open points
 
 - The layout of the exit counters in `Stats` (`crash-diagnostics`, `hypercall-core`).
+- Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
+  root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.
 
 Related: [consoles and logging](consoles-and-logging.md), [boot](boot.md), [memory](memory.md),
