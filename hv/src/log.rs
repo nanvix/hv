@@ -301,6 +301,16 @@ pub fn panic_screen() -> Option<u16> {
         Screen(gop),
         "hv stopped after a fatal error; the platform resets in {seconds} seconds"
     );
+    // Only the serial console says that the screen is whole, for whoever watches it, such as a
+    // test harness that then dumps the screen.
+    let mut serial = Consoles {
+        exclusive: false,
+        persistent: 0,
+    };
+    let _ = writeln!(
+        serial,
+        "hv: panic screen shown; the platform resets in {seconds} seconds"
+    );
     Some(seconds)
 }
 
