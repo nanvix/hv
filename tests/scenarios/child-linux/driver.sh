@@ -2,17 +2,17 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# The child scenarios' driver (tests/scenarios/child-linux.toml; docs/PLAN.md section 9.4,
-# `linux-child`). The root's command line starts it from hv's ESP, which it mounts at /run/hv-esp,
-# as a unit of its own. Once the root has booted, the driver checks that the root has hvctl and
-# OpenVMM and that hvdrv found hv (/dev/hv), then creates and starts the scenario's child through
-# hvctl, whose service runs OpenVMM with hv's backend. It relays the child's console, as `hvctl
-# console` follows it, to the root's console through the kernel log, a line at a time, after the
-# partition's name, as "<name>: <line>". It ends the run through isa-debug-exit: "r" (0x72) once
-# the child has printed its marker and powered off, which ends OpenVMM; "f" (0x66) after a line
-# that says what failed.
+# The child scenarios' driver (tests/scenarios/child-linux.toml, child-linux-smp.toml, and
+# child-azurelinux.toml; docs/PLAN.md section 9.4, `linux-child`). The root's command line starts it
+# from hv's ESP, which it mounts at /run/hv-esp, as a unit of its own. Once the root has booted, the
+# driver checks that the root has hvctl and OpenVMM and that hvdrv found hv (/dev/hv), then creates
+# and starts the scenario's child through hvctl, whose service runs OpenVMM with hv's backend. It
+# relays the child's console, as `hvctl console` follows it, to the root's console through the
+# kernel log, a line at a time, after the partition's name, as "<name>: <line>". It ends the run
+# through isa-debug-exit: "r" (0x72) once the child is up and, if it powers off, OpenVMM has
+# exited, or else `hvctl stop` has stopped it; "f" (0x66) after a line that says what failed.
 #
-# Usage: driver.sh child-linux
+# Usage: driver.sh child-linux|child-linux-smp|child-azurelinux
 set -uo pipefail
 
 scenario=${1-}
@@ -38,11 +38,21 @@ fail() {
 }
 
 # The scenario's partition, from its manifest on hv's ESP; the line that its child prints once it's
-# up, and the start of the line that it prints instead when something failed; and how long it may
-# take to be up, in seconds. The child then powers off, which ends OpenVMM.
+# up, and the start of the line that it prints instead when something failed; whether the child
+# then powers off, which ends OpenVMM, or runs until `hvctl stop`; and how long it may take to be
+# up, in seconds. The Azure Linux child reports its boot as "HV_CHILD_READY: <state>"
+# (images/azurelinux/child.yaml), after a "failed unit" line for each unit that failed.
 case $scenario in
-child-linux) name=minimal up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL timeout=300 ;;
-*) fail "usage: driver.sh child-linux" ;;
+child-linux)
+    name=minimal up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
+child-linux-smp)
+    name=minimal-smp up=HV_MINIMAL_SHELL_READY failed=HV_MINIMAL_FAIL powers_off=1 timeout=300
+    ;;
+child-azurelinux)
+    name=azurelinux up="HV_CHILD_READY: running" failed="HV_CHILD_READY: " powers_off= timeout=600
+    ;;
+*) fail "usage: driver.sh child-linux|child-linux-smp|child-azurelinux" ;;
 esac
 
 state=$(systemctl is-system-running --wait)
@@ -99,10 +109,10 @@ while :; do
     now=$(status)
     out=$(output)
     if [[ $out == *"$up"* ]]; then
-        [[ $now == stopped ]] && break
+        [[ -z $powers_off || $now == stopped ]] && break
         [[ $now == failed* ]] && fail "OpenVMM failed after the child was up ($now): $(last)"
     elif [[ $out == *"$failed"* ]]; then
-        fail "the child failed: $(grep -m 1 -o "$failed.*" <<<"$out")"
+        fail "the child failed: $(grep -o -e "$failed.*" -e 'failed unit: .*' <<<"$out" | paste -s -d '|')"
     else
         case $now in
         failed* | stopped) fail "OpenVMM ended before the child was up ($now): $(last)" ;;
@@ -111,8 +121,14 @@ while :; do
     ((SECONDS < deadline)) || fail "the child wasn't up after $timeout s ($now)"
     sleep 1
 done
-say "the child is up, and powered off"
+say "the child is up${powers_off:+, and powered off}"
 
+if [[ -z $powers_off ]]; then
+    hvctl stop "$name" || fail "hvctl stop $name failed"
+    now=$(status)
+    [[ $now == stopped ]] || fail "hvctl stop left $name $now"
+    say "stopped $name"
+fi
 hvctl destroy "$name" || fail "hvctl destroy $name failed"
 say passed
 finish r
