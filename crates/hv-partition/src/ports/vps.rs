@@ -45,6 +45,8 @@ use vstd::prelude::*;
 use super::spec::{cpuid_of, msr_set, pool_of, retabled, root_page};
 use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
+use crate::partition::vp::page::{reads, shows};
+#[cfg(verus_only)]
 use crate::partition::vp::spec::regs_of;
 
 #[cfg(test)]
@@ -470,6 +472,22 @@ pub trait Vps: Sized {
             self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
+    ;
+
+    /// Rewrites the register page of VP `i` of child `p`, which is still, from the VP's state, with
+    /// no field dirty (docs/abi.md, "Page 1, registers"), and returns the bytes that it wrote
+    /// there: each register as `get` reads it. A call that changes the VP's state does it when it
+    /// succeeds, so that the VMM's copy of the registers is current and the dirty bits that the
+    /// call took are clear. The page is the root's, which the view doesn't hold.
+    fn rewrite_page(&self, p: u16, i: u32) -> (r: Ghost<Seq<u8>>)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+        ensures
+            shows(r@, reads(self.vps(p as nat)[i as nat].regs)),
     ;
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
