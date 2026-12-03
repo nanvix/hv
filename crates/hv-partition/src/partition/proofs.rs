@@ -109,6 +109,11 @@ pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
+    }
     assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
         assert(pool_of(before.frames@, q) == before.metadata(q));
     }
