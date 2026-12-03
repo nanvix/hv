@@ -167,6 +167,7 @@ impl Block {
             Reg::Dr(n) => self.dr[n as usize],
             Reg::Dr6 => self.dr6,
             Reg::Dr7 => g.dr7,
+            Reg::PendingDebug => view::pending_debug(g.pending_debug),
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
             Reg::DebugCtl => g.debugctl,
@@ -185,8 +186,10 @@ impl Block {
     }
 
     /// Sets guest register `r` to `v`, which fits it (`spec::assigned`). A segment that isn't
-    /// present becomes unusable, and a change to RFLAGS.TF or IA32_DEBUGCTL.BTF updates a pending
-    /// single-step trap that blocking holds back.
+    /// present becomes unusable, and the pending debug exceptions and DR7 together decide whether
+    /// a pending breakpoint is enabled. No write changes another register, so a single-step trap
+    /// that blocking holds back is SingleStep in `PendingDebug`, which hv sets where the processor
+    /// would raise it.
     pub fn write(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
@@ -205,6 +208,7 @@ impl Block {
             Reg::Cr3 => self.set_cr3(v),
             Reg::Cr4 => self.set_cr4(v),
             Reg::Dr7 => self.set_dr7(v),
+            Reg::PendingDebug => self.set_pending_debug(v),
             Reg::Efer => self.set_efer(v),
             Reg::Pat => self.set_pat(v),
             Reg::DebugCtl => self.set_debugctl(v),
@@ -309,7 +313,6 @@ impl Block {
             spec::assigned(*old(self), *final(self), Reg::Rflags, v),
     {
         self.vmcs.checked.guest.rflags = v;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             reveal(spec::assigned);
         }
@@ -345,11 +348,29 @@ impl Block {
         }
     }
 
+    /// DR7. A pending breakpoint's enabled-breakpoint bit follows it (`view::breakpoints_under`).
     fn set_dr7(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Dr7, v),
     {
         self.vmcs.checked.guest.dr7 = v;
+        let pending = self.vmcs.checked.guest.pending_debug;
+        self.vmcs.checked.guest.pending_debug = view::breakpoints_under(pending, v);
+        proof {
+            reveal(spec::assigned);
+        }
+    }
+
+    /// The pending debug exceptions in the ABI's layout (`view::pending_field`), under the
+    /// block's DR7.
+    fn set_pending_debug(&mut self, v: u64)
+        requires
+            v < 0x20,
+        ensures
+            spec::assigned(*old(self), *final(self), Reg::PendingDebug, v),
+    {
+        let dr7 = self.vmcs.checked.guest.dr7;
+        self.vmcs.checked.guest.pending_debug = view::pending_field(v, dr7);
         proof {
             reveal(spec::assigned);
         }
@@ -380,7 +401,6 @@ impl Block {
             spec::assigned(*old(self), *final(self), Reg::DebugCtl, v),
     {
         self.vmcs.checked.guest.debugctl = v;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             reveal(spec::assigned);
         }
@@ -517,13 +537,16 @@ fn set_part(d: &mut Descriptor, p: Part, v: u64)
 }
 
 /// Sets part `p` of segment register `s` of `g` to `v`, which fits it, and changes nothing else
-/// that hv-virt sees.
+/// that hv-virt sees. The frame names the other segment registers and the rest of `g` directly,
+/// so `assigned`'s callers needn't unfold a replacement of `s` for every register they frame.
 fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
     requires
         p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
         p == Part::Limit ==> v <= 0xffff_ffff,
     ensures
-        spec::with_descriptor(*final(g), s, spec::descriptor(*old(g), s)) == *old(g),
+        spec::without_segments(*final(g)) == spec::without_segments(*old(g)),
+        forall|t: Segment|
+            t != s ==> #[trigger] spec::descriptor(*final(g), t) == spec::descriptor(*old(g), t),
         spec::part(spec::descriptor(*final(g), s), p) == v,
         forall|q: Part|
             q != p ==> spec::part(spec::descriptor(*final(g), s), q) == spec::part(
@@ -540,21 +563,6 @@ fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
         Segment::Gs => set_part(&mut g.gs, p, v),
         Segment::Ldtr => set_part(&mut g.ldtr, p, v),
         Segment::Tr => set_part(&mut g.tr, p, v),
-    }
-}
-
-/// The pending debug exceptions `pending`, kept consistent while blocking by STI or MOV SS, or
-/// the HLT state, holds a single-step trap back (§29.3.1.5): BS (bit 14) is set iff RFLAGS.TF
-/// is and IA32_DEBUGCTL.BTF isn't.
-fn single_step(g: &VmcsGuest) -> u64 {
-    if g.interruptibility & 3 != 0 || g.activity == 1 {
-        if g.rflags & 0x100 != 0 && g.debugctl & 2 == 0 {
-            g.pending_debug | 0x4000
-        } else {
-            g.pending_debug & !0x4000
-        }
-    } else {
-        g.pending_debug
     }
 }
 
@@ -597,15 +605,21 @@ impl ControlBlock for Block {
         view::activity(self.vmcs.checked.guest.activity)
     }
 
+    /// Wait-for-SIPI also clears the pending debug exceptions that `PendingDebug` doesn't hold,
+    /// which INIT discards. hv clears that register itself, with INIT's other registers.
     fn set_activity(&mut self, a: Activity) {
         self.vmcs.checked.guest.activity = view::activity_state(a);
-        self.vmcs.checked.guest.pending_debug = match a {
-            // Only INIT leads to wait-for-SIPI, and INIT discards pending debug exceptions (SDM
-            // Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H), so none reach the
-            // entry after the SIPI.
-            Activity::WaitForSipi => 0,
-            _ => single_step(&self.vmcs.checked.guest),
-        };
+        if let Activity::WaitForSipi = a {
+            // Only INIT leads to wait-for-SIPI, and INIT discards the pending debug exceptions
+            // (SDM Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H): the enabled-
+            // breakpoint (12) and RTM (16) bits go with them here.
+            let pending = self.vmcs.checked.guest.pending_debug;
+            proof {
+                assert(((pending & 0x400f) & 0xf) | ((pending & 0x400f) >> 14 & 1) << 4 == (pending
+                    & 0xf) | (pending >> 14 & 1) << 4) by (bit_vector);
+            }
+            self.vmcs.checked.guest.pending_debug = pending & 0x400f;
+        }
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
@@ -627,7 +641,6 @@ impl ControlBlock for Block {
         let g = &self.vmcs.checked.guest;
         let intr = view::blocking(g.interruptibility, g.rflags & 0x200 != 0, shadow, nmi_blocked);
         self.vmcs.checked.guest.interruptibility = intr;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }

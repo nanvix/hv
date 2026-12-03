@@ -1,8 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Processor identification, timing, spin-waiting, and halting: `cpuid`, `rdtsc`, `pause`, and
-//! `hlt` (SDM Vol. 2).
+//! Processor identification, timing, spin-waiting, halting, and writing cache lines back to memory:
+//! `cpuid`, `rdtsc`, `pause`, `hlt`, and `clflush` (SDM Vol. 2).
 
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
@@ -90,6 +90,25 @@ pub fn halt()
 {
     // SAFETY: `hlt` only waits; execution continues after the event that ends the halt.
     unsafe { asm!("hlt", options(nostack, preserves_flags)) };
+}
+
+/// Writes the cache line that holds the linear address `address` back to memory, if it holds
+/// changes, and invalidates it in every cache of the coherence domain (SDM Vol. 2A, CLFLUSH).
+/// `clflush` is ordered with respect to writes, so the memory gets every earlier write to the
+/// line. It isn't `nomem`, so the compiler doesn't move memory accesses across it either.
+///
+/// # Safety
+///
+/// `address` must be mapped, so that the access doesn't fault, and CPUID must report `clflush`
+/// (CPUID.01H:EDX\[19\]), without which the instruction raises #UD.
+#[verifier::external_body]
+pub unsafe fn clflush(address: u64)
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that `address` is mapped and that the processor has
+    // `clflush`. `clflush` changes no data, only where it's cached.
+    unsafe { asm!("clflush [{}]", in(reg) address, options(nostack, preserves_flags)) };
 }
 
 } // verus!
