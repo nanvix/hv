@@ -212,6 +212,7 @@ fn policy() -> Policy {
         io,
         xcr0: 0x2e7,
         discovery,
+        halt_state: true,
     }
 }
 
@@ -615,4 +616,25 @@ fn lmsw_sets_pe_but_never_clears_it() {
     assert_eq!(block.reg(Reg::Cr0), 0x6000_003b);
     assert_eq!(run(&mut block, lmsw(0x4), 3, &mut cpu), ENTER);
     assert_eq!(block.reg(Reg::Cr0), 0x6000_0035);
+}
+
+#[test]
+fn hlt_leaves_the_vp_active_without_the_halt_state() {
+    // Where the backend doesn't enter a vCPU in the HLT activity state, as under nested VMX on
+    // WHPX, the root's HLT completes, and its vCPU stays active, past it, for the next entry.
+    let mut block = root();
+    let mut cpu = Cpu::default();
+    let policy = Policy {
+        halt_state: false,
+        ..policy()
+    };
+    let info = ExitInfo {
+        exit: Exit::Hlt,
+        insn_len: 1,
+        interrupted: None,
+        reason: 0,
+    };
+    assert_eq!(handle(&mut block, info, &policy, &mut cpu).0, ENTER);
+    assert_eq!(block.activity, Activity::Active);
+    assert_eq!(block.reg(Reg::Rip), RIP + 1);
 }

@@ -69,6 +69,10 @@ pub struct Policy {
     pub xcr0: u64,
     /// hv's discovery leaves, 4000_0000H to 4000_0005H (hv-abi's `discovery`).
     pub discovery: [Regs; 6],
+    /// Whether the backend enters a vCPU in the HLT activity state (hv-virt's `Caps::halt_state`).
+    /// Without it, the root's HLT leaves its vCPU active, past the HLT, and the root's idle loop
+    /// halts again: nested VMX under WHPX fails entries in that state.
+    pub halt_state: bool,
 }
 
 /// What the CPU answered while hv handled an exit: CPUID's results, whether it took a WRMSR, and
@@ -331,13 +335,19 @@ pub fn handle<B: ControlBlock, P: Platform>(
             },
             _ => (Next::Reset, none),
         },
-        Exit::Invd => decided(block, len, exits::Exit::Invd, platform),
-        Exit::Getsec => decided(block, len, exits::Exit::Getsec, platform),
-        Exit::VirtInstruction => decided(block, len, exits::Exit::Vmx, platform),
-        Exit::Hlt => decided(block, len, exits::Exit::Hlt, platform),
-        Exit::Monitor => decided(block, len, exits::Exit::Monitor, platform),
-        Exit::Mwait => decided(block, len, exits::Exit::Mwait, platform),
-        Exit::TripleFault => decided(block, len, exits::Exit::TripleFault, platform),
+        Exit::Invd => decided(block, len, exits::Exit::Invd, policy.halt_state, platform),
+        Exit::Getsec => decided(block, len, exits::Exit::Getsec, policy.halt_state, platform),
+        Exit::VirtInstruction => decided(block, len, exits::Exit::Vmx, policy.halt_state, platform),
+        Exit::Hlt => decided(block, len, exits::Exit::Hlt, policy.halt_state, platform),
+        Exit::Monitor => decided(block, len, exits::Exit::Monitor, policy.halt_state, platform),
+        Exit::Mwait => decided(block, len, exits::Exit::Mwait, policy.halt_state, platform),
+        Exit::TripleFault => decided(
+            block,
+            len,
+            exits::Exit::TripleFault,
+            policy.halt_state,
+            platform,
+        ),
         Exit::Wbinvd => {
             platform.wbinvd();
             complete(block, len);
@@ -412,15 +422,19 @@ fn lmsw<B: ControlBlock>(block: &mut B, len: u8, source: u16) -> (n: Next)
     Next::Enter { raise: None }
 }
 
-/// Applies what `hv_partition::root::exits::decide` says about exit `e`.
+/// Applies what `hv_partition::root::exits::decide` says about exit `e`, where the backend enters
+/// a vCPU in the HLT activity state if `halt_state`: the root's HLT halts its vCPU there, and
+/// otherwise leaves it active, past the HLT, so that every state that this returns with
+/// `Next::Enter` is one that the backend enters.
 fn decided<B: ControlBlock, P: Platform>(
     block: &mut B,
     len: u8,
     e: exits::Exit,
+    halt_state: bool,
     platform: &mut P,
 ) -> (r: (Next, Ghost<Observed>))
     ensures
-        (final(block).guest(), r.0) == spec::decided(old(block).guest(), len, e),
+        (final(block).guest(), r.0) == spec::decided(old(block).guest(), len, e, halt_state),
         final(block).placement() == old(block).placement(),
 {
     let none = Ghost(
@@ -435,7 +449,13 @@ fn decided<B: ControlBlock, P: Platform>(
         },
         Effect::Halt => {
             complete(block, len);
-            block.set_activity(Activity::Halted);
+            block.set_activity(
+                if halt_state {
+                    Activity::Halted
+                } else {
+                    Activity::Active
+                },
+            );
             (Next::Enter { raise: None }, none)
         },
         Effect::Reset => (Next::Reset, none),
