@@ -155,7 +155,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
-| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, or hv's exits) → its counters |
+| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, hv's exits, or the frame census) → its counters |
 
 Rep limits in parentheses are what one page holds, or the control word's limit.
 
@@ -280,7 +280,12 @@ a child's (VPs, mapped guest pages, pool frames that hold its metadata), a VP's 
 interrupted dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason
 below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the
 children's. A VM-entry failure counts under its basic reason. hv adds up each CPU's counts without stopping the
-CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these.
+CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these. The frame census
+counts the frames below the platform's physical-address limit by owner, each in one class, under the frame table's
+lock: hv's (its memory, and the MMIO that it keeps from the root), the root's (RAM that only the root maps), shared
+(root RAM that a child also maps, zero once no child maps any frame, so a frame that a deleted child left mapped
+shows there), free and used pool frames, and reserved (firmware memory, MMIO that the root may access, and the
+frames above the RAM).
 
 ## Registers
 
