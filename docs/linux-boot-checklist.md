@@ -11,8 +11,9 @@ item. [boot.md](architecture/boot.md#the-linux-boot-protocol-contract) gives the
 > ([boot.md](architecture/boot.md#booting-the-root-kernel)), and the `root-azurelinux` scenario boots the Azure
 > Linux root disk under hv this way.
 
-The values are those of `kernel-hv-core-6.18.64-1.1.hv.azl4`. When `kernel-hv` moves to a new kernel, check the new
-setup header against the first table, and add it to `crates/hv-boot/tests/fixtures/linux/`.
+The values are those of `kernel-hv-core-6.18.64-1.1.hv1.azl4`, the same as the unpatched `.hv` build's. When
+`kernel-hv` moves to a new kernel or its patches change, check the new setup header against the first table, and add
+a new kernel's header to `crates/hv-boot/tests/fixtures/linux/`.
 
 ## The kernel
 

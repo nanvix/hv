@@ -26,10 +26,48 @@ impl Caps {
         requirements_met(self.vmx)
     }
 
+    /// Whether the processor enumerates PSCHANGE_MC_NO (`pschange_mc_no`).
+    pub open(crate) spec fn spec_pschange_mc_no(&self) -> bool {
+        self.pschange_mc_no
+    }
+
+    /// Whether a child's large page may be a single 2 MiB EPT leaf on the processor: EPT supports
+    /// 2-MByte pages there (IA32_VMX_EPT_VPID_CAP[16], A.10), without which such a leaf is an EPT
+    /// misconfiguration, and the processor enumerates PSCHANGE_MC_NO (iTLB multihit).
+    pub open(crate) spec fn spec_large_leaf(&self) -> bool {
+        bit(self.vmx.ept_vpid_cap, 16) && self.pschange_mc_no
+    }
+
     /// Another hypervisor runs hv (`hypervisor`).
     pub open(crate) spec fn spec_hypervisor(&self) -> bool {
         self.hypervisor
     }
+}
+
+impl LargeLeaves {
+    /// What `Caps::large_leaf` said for each CPU that `add` added, in order.
+    pub open(crate) spec fn seen(&self) -> Seq<bool> {
+        self.seen@
+    }
+
+    /// `allowed` tells whether every CPU added allows 2 MiB leaves for children.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        self.all == every(self.seen@)
+    }
+}
+
+/// Whether every element of `s` holds.
+pub open spec fn every(s: Seq<bool>) -> bool {
+    forall|i: int| 0 <= i < s.len() ==> s[i]
+}
+
+/// Whether the processor that `raw` was read on enumerates PSCHANGE_MC_NO, bit 6 of
+/// IA32_ARCH_CAPABILITIES: changing a page's size in the paging structures can't lead to a machine
+/// check (iTLB multihit). A processor whose CPUID doesn't enumerate the MSR (bit 29 of
+/// CPUID.(EAX=07H,ECX=0):EDX) doesn't.
+pub open spec fn pschange_mc_no(raw: Raw) -> bool {
+    bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6)
 }
 
 /// Whether the processor that `raw` was read on reports that a hypervisor runs the software on
