@@ -38,9 +38,27 @@ pub const HANDLEABLE_MSRS: [u32; 16] = [
     0xc000_0103,
 ];
 
+pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];
+
+pub const LEAF_7_0_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0xffff_ffef, 0xffff_ffff];
+
+pub const LEAF_7_N_FEATURES: [u32; 4] = [0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_ffff];
+
+pub const LEAF_8000_0001_FEATURES: [u32; 4] = [0, 0, 0xffff_ffff, 0xffff_ffff];
+
+pub const LEAF_8000_0007_FEATURES: [u32; 4] = [0, 0, 0, 0xffff_ffff];
+
+pub const LEAF_8000_0008_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0, 0];
+
+pub const XSAVE_COMPONENTS: u64 = 0x2e7;
+
 } // verus!
 
 const _: () = {
+    const fn same(a: [u32; 4], b: [u32; 4]) -> bool {
+        a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+    }
+
     assert!(SUPPORTED_CPUID_MAX == hv_abi::policy::SUPPORTED_CPUID_MAX);
     assert!(SET_CPUID_MAX == hv_abi::policy::SET_CPUID_MAX);
     assert!(MSR_POLICY_MAX == hv_abi::policy::MSR_POLICY_MAX);
@@ -50,4 +68,20 @@ const _: () = {
         assert!(HANDLEABLE_MSRS[i] == hv_abi::policy::HANDLEABLE_MSRS[i]);
         i += 1;
     }
+    assert!(same(LEAF_1_FEATURES, hv_abi::policy::LEAF_1_FEATURES));
+    assert!(same(LEAF_7_0_FEATURES, hv_abi::policy::LEAF_7_0_FEATURES));
+    assert!(same(LEAF_7_N_FEATURES, hv_abi::policy::LEAF_7_N_FEATURES));
+    assert!(same(
+        LEAF_8000_0001_FEATURES,
+        hv_abi::policy::LEAF_8000_0001_FEATURES
+    ));
+    assert!(same(
+        LEAF_8000_0007_FEATURES,
+        hv_abi::policy::LEAF_8000_0007_FEATURES
+    ));
+    assert!(same(
+        LEAF_8000_0008_FEATURES,
+        hv_abi::policy::LEAF_8000_0008_FEATURES
+    ));
+    assert!(XSAVE_COMPONENTS == hv_abi::policy::XSAVE_COMPONENTS);
 };

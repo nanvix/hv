@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use libhv::hv_abi::event::{InterruptType, TranslateFlags, TranslateResult};
 use libhv::hv_abi::hypercall::Status;
-use libhv::hv_abi::policy::{CpuidEntry, CpuidQuery, CpuidResult, MsrRange};
+use libhv::hv_abi::policy::{CpuidEntry, CpuidQuery, CpuidResult, HANDLEABLE_MSRS, MsrRange};
 use libhv::{Hv, Interrupt, Translation};
 use libhv_fake::FakeHv;
 
@@ -102,10 +102,14 @@ fn refuses_a_cpuid_batch_with_a_malformed_entry() {
 fn replaces_the_msr_policy() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    // A new child's policy holds every MSR that hv can handle.
+    let policy = fake.msr_policy(id).into_iter().map(|range| range.first);
+    assert!(policy.eq(HANDLEABLE_MSRS));
     let ranges = [
         MsrRange {
-            first: 0x10,
-            last: 0x10,
+            first: 0x174,
+            last: 0x176,
         },
         MsrRange {
             first: 0xc000_0080,
@@ -113,11 +117,16 @@ fn replaces_the_msr_policy() {
         },
     ];
     partition.set_msr_policy(&ranges).unwrap();
-    assert_eq!(fake.msr_policy(partition.id().0), ranges);
-    let reversed = MsrRange { first: 2, last: 1 };
-    let error = partition.set_msr_policy(&[reversed]).unwrap_err();
-    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
-    assert_eq!(fake.msr_policy(partition.id().0), ranges);
+    assert_eq!(fake.msr_policy(id), ranges);
+    // A reversed range, the TSC, and a range one MSR past the SYSENTER MSRs.
+    let refused = [(2, 1), (0x10, 0x10), (0x174, 0x177)];
+    for (first, last) in refused {
+        let error = partition
+            .set_msr_policy(&[MsrRange { first, last }])
+            .unwrap_err();
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    }
+    assert_eq!(fake.msr_policy(id), ranges);
     let error = partition.set_msr_policy(&[ranges[0]; 511]).unwrap_err();
     assert_eq!(
         (error.kind(), error.status()),
