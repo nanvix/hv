@@ -114,8 +114,9 @@ impl Reg {
 }
 
 /// The bits of CR0 or CR4 that hv owns (`mask`), and what the guest reads for them (`shadow`).
-/// The guest's writes that would change owned bits exit (VMX: the guest/host mask and the read
-/// shadow; SVM: the register's read and write intercepts, with hv emulating the reads).
+/// The guest can't change owned bits: its writes that would change what it reads for them exit,
+/// and its other writes leave them (VMX: the guest/host mask and the read shadow; SVM: the
+/// register's read and write intercepts, with hv emulating the reads).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Owned {
     pub mask: u64,
@@ -157,6 +158,17 @@ impl Activity {
             _ => false,
         }
     }
+}
+
+/// The bits that a backend keeps set in a guest's actual CR0, CR4, and IA32_EFER, whatever the
+/// guest writes: CR0.NE and CR4.VMXE under VMX, which VMX operation fixes to 1 even with
+/// unrestricted guest, and IA32_EFER.SVME under SVM, which VMRUN needs. A guest's reset state
+/// holds them beside the architectural values (`spec::real_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fixed {
+    pub cr0: u64,
+    pub cr4: u64,
+    pub efer: u64,
 }
 
 } // verus!

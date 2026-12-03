@@ -1,0 +1,66 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use hv_spec::prim::*;
+use hv_spec::state::*;
+use vstd::prelude::*;
+
+use super::*;
+
+verus! {
+
+impl View for Rights {
+    type V = Perms;
+
+    open spec fn view(&self) -> Perms {
+        Perms { read: self.read, write: self.write, execute: self.execute }
+    }
+}
+
+/// The pool frames of `m` that hold metadata of partition `p`.
+pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame> {
+    m.dom().filter(|f: Frame| m[f] == (FrameState::HvPool { user: Some(p) }))
+}
+
+/// The first guest frame of the large page that holds guest frame `g`.
+pub open spec fn large_base(g: Gfn) -> Gfn {
+    (g - g % (LARGE_PAGE as nat)) as nat
+}
+
+/// The guest frames of the large page that starts at guest frame `base`.
+pub open spec fn large_range(base: Gfn) -> Set<Gfn> {
+    Set::range(base, base + LARGE_PAGE as nat)
+}
+
+/// The translations of a large page that maps guest frames from `base` on to frames from `frame`
+/// on, with rights `perms`.
+pub open spec fn large_pages(base: Gfn, frame: Frame, perms: Perms) -> Map<Gfn, Mapping> {
+    Map::new(large_range(base), |g: Gfn| Mapping { frame: (frame + g - base) as nat, perms })
+}
+
+/// `after` is `before` once partition `p`'s tables change from `from` to `to`: the frames that
+/// join them come from the free pool, the frames that leave them return to it, and no other frame
+/// changes.
+pub open spec fn retabled(
+    before: Map<Frame, FrameState>,
+    after: Map<Frame, FrameState>,
+    p: PartitionId,
+    from: Set<Frame>,
+    to: Set<Frame>,
+) -> bool {
+    &&& after.dom() == before.dom()
+    &&& forall|f: Frame|
+        #![trigger after[f]]
+        after.contains_key(f) ==> after[f] == if to.contains(f) && !from.contains(f) {
+            FrameState::HvPool { user: Some(p) }
+        } else if from.contains(f) && !to.contains(f) {
+            FrameState::HvPool { user: None }
+        } else {
+            before[f]
+        }
+    &&& forall|f: Frame| #[trigger]
+        to.contains(f) && !from.contains(f) ==> before.contains_key(f) && before[f] == (
+        FrameState::HvPool { user: None })
+}
+
+} // verus!
