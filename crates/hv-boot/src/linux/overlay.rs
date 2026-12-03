@@ -11,7 +11,7 @@ use vstd::prelude::*;
 use super::e820::Region;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -111,6 +111,43 @@ pub fn overlay(map: &[Region], r: Region) -> (out: Vec<Region>)
     proof {
         proofs::lemma_overlay(map@, r, out@, p as int, q as int);
     }
+    out
+}
+
+/// The map `map` with each region of `rs` overlaid on it in turn, as [`overlay`] does: where two
+/// regions of `rs` overlap, the later one's kind wins. `proofs::lemma_kept` gives what that
+/// means for a kind that no region of `rs` has, such as RAM.
+pub fn overlay_all(map: &[Region], rs: &[Region]) -> (out: Vec<Region>)
+    requires
+        sorted(map@),
+        forall|i: int| 0 <= i < rs@.len() ==> #[trigger] rs@[i].start < rs@[i].end,
+    ensures
+        sorted(out@),
+        forall|a: int, k: Kind|
+            #![trigger has(out@, a, k)]
+            has(out@, a, k) == spec::overlaid(map@, rs@, a, k),
+{
+    let mut out = vstd::slice::slice_to_vec(map);
+    assert(rs@.subrange(0, 0).len() == 0);
+    let mut i = 0;
+    while i < rs.len()
+        invariant
+            i <= rs.len(),
+            forall|t: int| 0 <= t < rs@.len() ==> #[trigger] rs@[t].start < rs@[t].end,
+            sorted(out@),
+            forall|a: int, k: Kind|
+                #![trigger has(out@, a, k)]
+                has(out@, a, k) == spec::overlaid(map@, rs@.subrange(0, i as int), a, k),
+        decreases rs.len() - i,
+    {
+        let next = overlay(out.as_slice(), rs[i]);
+        proof {
+            proofs::lemma_overlaid_step(map@, rs@, i as int);
+        }
+        out = next;
+        i += 1;
+    }
+    assert(rs@.subrange(0, rs@.len() as int) =~= rs@);
     out
 }
 

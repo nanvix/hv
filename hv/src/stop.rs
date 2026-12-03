@@ -1,0 +1,62 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! Stopping hv: after a fatal error, or once there's nothing left to run.
+//!
+//! Under a hypervisor, hv runs in a test, so it ends the run through QEMU's isa-debug-exit device:
+//! QEMU exits with `(code << 1) | 1`. On bare metal, a fatal error resets the platform. A triple
+//! fault isn't a way out: under QEMU with WHPX, it hangs the VM instead of resetting it.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use hv_intrinsics::{cpu, port};
+
+const DEBUG_EXIT_PORT: u16 = 0xf4;
+const DEBUG_EXIT_SUCCESS: u8 = 0x10;
+const DEBUG_EXIT_FAILURE: u8 = 0x11;
+
+/// The reset control register, and its system-reset and CPU-reset bits.
+const RESET_CONTROL_PORT: u16 = 0xcf9;
+const RESET_SYSTEM: u8 = 1 << 1;
+const RESET_CPU: u8 = 1 << 2;
+
+/// CPUID.01H:ECX\[31\]: a hypervisor is present.
+const CPUID_HYPERVISOR: u32 = 1 << 31;
+
+/// Whether a fatal error is being reported.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+/// Stops hv after a fatal error, which `report` logs. If another fatal error arrives while one is
+/// being reported, as when reporting faults, hv stops without reporting it.
+pub fn fatal(report: impl FnOnce()) -> ! {
+    if !STOPPING.swap(true, Ordering::Relaxed) {
+        report();
+    }
+    debug_exit(DEBUG_EXIT_FAILURE);
+    // SAFETY: setting the reset bits resets the platform, which ends hv on purpose.
+    unsafe {
+        port::write_u8(RESET_CONTROL_PORT, RESET_SYSTEM);
+        port::write_u8(RESET_CONTROL_PORT, RESET_SYSTEM | RESET_CPU);
+    }
+    halt()
+}
+
+/// Stops hv once it has nothing left to run.
+pub fn done() -> ! {
+    debug_exit(DEBUG_EXIT_SUCCESS);
+    halt()
+}
+
+/// Ends a test run with `code`, if hv runs under a hypervisor.
+fn debug_exit(code: u8) {
+    if cpu::cpuid(1, 0).ecx & CPUID_HYPERVISOR != 0 {
+        // SAFETY: under QEMU, the port ends the run; elsewhere, nothing decodes it.
+        unsafe { port::write_u8(DEBUG_EXIT_PORT, code) };
+    }
+}
+
+fn halt() -> ! {
+    loop {
+        cpu::halt();
+    }
+}
