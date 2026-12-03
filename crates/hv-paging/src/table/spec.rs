@@ -317,6 +317,24 @@ pub open spec fn disciplined<F: Format>(
         s <= k < h.len() - 1 ==> #[trigger] step_ok::<F>(h, k, root, levels, max_leaf, max_phys)
 }
 
+/// Whether the memories of history `h` from `s` on only lose frames: each holds only frames that
+/// the one before it holds. Changes that take no frame for a table, such as unmaps and changes of
+/// rights, go through such memories. So once one of them gives up a table that it dropped, no
+/// later one holds it, links it or writes it, until a change that takes frames does.
+pub open spec fn shrinking(h: Seq<Map<u64, Seq<u64>>>, s: int) -> bool {
+    &&& 0 <= s < h.len()
+    &&& forall|k: int| s <= k < h.len() - 1 ==> h[k + 1].dom() <= #[trigger] h[k].dom()
+}
+
+/// Whether the memories of history `h` from `s` on only gain frames: each holds every frame that
+/// the one before it holds. Changes that give no table up, such as maps, splits and changes of one
+/// entry, go through such memories. A change that drops a table gives it up next (`step_ok`), so
+/// they drop none.
+pub open spec fn growing(h: Seq<Map<u64, Seq<u64>>>, s: int) -> bool {
+    &&& 0 <= s < h.len()
+    &&& forall|k: int| s <= k < h.len() - 1 ==> #[trigger] h[k].dom() <= h[k + 1].dom()
+}
+
 impl<F: Format, M: TableMem> View for PageTable<F, M> {
     type V = spec_fn(u64) -> Option<Leaf<F::Attrs>>;
 

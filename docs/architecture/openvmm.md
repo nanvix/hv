@@ -60,8 +60,8 @@ flowchart LR
   its pinned commit, with OpenVMM's default features plus `virt_hv`. It builds in the pinned Azure Linux 4 container
   with its own toolchain, the distribution's `protoc`, and the system OpenSSL, and like `kernel-hv`, it's cached by
   its pins. It ships as the `openvmm-hv` package: the VMM that `hvctl` runs, and the UEFI firmware that it gives
-  children (`mu_msvm`), pinned by digest. Its run-time libraries, OpenSSL 3, zlib, and `libgcc_s`, come from the root
-  image as the package's dependencies.
+  children (`mu_msvm`), pinned by digest. Its run-time libraries beyond glibc, OpenSSL 3 and `libgcc_s`, come from the
+  root image as the package's dependencies.
 
 ## Setting up a child
 

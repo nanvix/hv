@@ -8,6 +8,10 @@ hvdrv tears the partition down. `hvctl`, `hv-testvmm`, and the service ship in t
 `hv-tools-tests` adds the `child-payload` scenario's payload, partition, and driver
 (`tests/scenarios/child-payload.toml`).
 
+`hv-tools` also sets the root's `transparent_hugepage/shmem_enabled` to `advise`, through a tmpfiles.d file. OpenVMM's
+guest RAM is a memfd that it advises for huge pages (`MADV_HUGEPAGE`), and the kernel gives a memfd 2 MiB folios only
+from `advise` on. hvdrv sends hv each of those folios as one large page, rather than 512 pages of 4 KiB.
+
 ## Commands
 
 All of them need root.
@@ -15,14 +19,15 @@ All of them need root.
 | Command | Effect |
 |---|---|
 | `hvctl list` | Lists the partitions whose manifests are installed: their names, VMMs, and states (`running`, `paused`, `starting`, `stopping`, `stopped`, or `failed`), with the VMM's process, and for a failed one, the VMM's exit status or the signal that killed it |
-| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start` |
-| `hvctl start <name>` | Checks the manifest, and starts the service |
+| `hvctl create <file> [--start]` | Checks the manifest, installs it as `/etc/hv/partitions/<name>.toml` unless that partition exists, enables its service if the manifest says `autostart`, and starts it with `--start`, as `hvctl start` does |
+| `hvctl start <name>` | Checks the manifest, and starts the service. Unless the service runs already, its VMM will create a partition, so hvctl first refuses when hv holds as many children as it can (`partitions_max` in `hvctl stats`), which needs `/dev/hv`. The check is a courtesy, not a reservation: two starts can both pass it, and then hv refuses the later VMM's partition, and that service fails, as `hvctl list` shows |
 | `hvctl stop <name>` | Stops the service: systemd sends the VMM `SIGTERM`, and the partition goes with it |
 | `hvctl pause <name>`, `hvctl resume <name>` | Freezes and thaws the service's processes (`systemctl freeze`, `thaw`): hvdrv returns from a frozen VP thread's run, and the VP stays out of the CPU until the thread thaws |
 | `hvctl destroy <name>` | Stops and disables the service, and removes the manifest |
 | `hvctl console <name>` | Follows the console output of the partition's last run, from the journal |
 | `hvctl log [--follow]` | Prints hv's log, from the oldest byte that hv keeps, and marks where hv overwrote what it couldn't keep; `--follow` keeps printing what hv logs next |
 | `hvctl stats` | Prints hv's counters: its children, and the most it can hold (`partitions_max`, one fewer than hv's partition limit, which counts the root; when hv reports the limit), the frames that the root deposited and how many hold no metadata, and the bytes that hv has logged. A partition's and a VP's counters go only to the VMM that created them, which owns its `/dev/hv` file |
+| `hvctl stats --exits` | Prints the VM exits that hv has taken since it started, by VMX basic exit reason (SDM Vol. 3D, Appendix C): a line for each reason that the root's or the children's VPs exited for, with its number, its name (Linux's, where Linux names it), and the root's and the children's counts. While VPs run, the counts aren't a snapshot |
 | `hvctl exec <name>` | What the service runs: checks the manifest, pins itself to `vp_cpus`, and replaces itself with the VMM |
 
 ## Manifests
@@ -41,7 +46,7 @@ paths inside its option strings, so they can't hold `,`, `;`, `[`, or `]`.
 | `args` | None | More arguments for the VMM |
 | `[boot] mode` | Required | `"direct"` or `"uefi"` with OpenVMM, `"flat"` with `hv-testvmm` |
 | `[boot] kernel`, `initrd`, `cmdline` | | `direct`: the Linux kernel (required), its initramfs, and its command line |
-| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build |
+| `[boot] firmware` | Required | `uefi`: the UEFI firmware, such as OpenVMM's `mu_msvm` build, which `openvmm-hv` installs as `/usr/share/openvmm/MSVM.fd` |
 | `[boot] image` | Required | `flat`: the payload |
 | `[[disk]] path`, `read_only` | | OpenVMM: a disk image, read-write unless `read_only` |
 | `[[nic]] backend` | | OpenVMM: a NIC's backend, such as `"consomme"` (user-mode NAT) |
