@@ -208,4 +208,32 @@ pub open spec fn agrees(
     }
 }
 
+/// The state once hv has handled exit `x` of the VP that `cpu` runs, which keeps running:
+/// hv-spec's step for `x` (`served`), or none for a window of hv's own, as `agrees` has it for
+/// `Handle` and `Deliver`.
+pub open spec fn after_handled(
+    s: State,
+    cpu: CpuId,
+    x: Option<model::Exit>,
+    info: model::ExitInfo,
+) -> State {
+    match x {
+        Some(step) => served(s, cpu, step, info),
+        None => s,
+    }
+}
+
+/// The state once hv has handled exit `x` of the child that `cpu` runs and then returned the CPU
+/// to the root on its own: hv-spec's `Exit::Yield`, with the same `info`. hv does so after it
+/// reflects an exception whose exit interrupted a delivery (`reflect::reflection`'s `to_root`),
+/// and after `HANDLED_LIMIT` exits in a row that it handled itself.
+pub open spec fn yielded(
+    s: State,
+    cpu: CpuId,
+    x: Option<model::Exit>,
+    info: model::ExitInfo,
+) -> State {
+    model::to_root(after_handled(s, cpu, x, info), cpu, model::Exit::Yield, info)
+}
+
 } // verus!
