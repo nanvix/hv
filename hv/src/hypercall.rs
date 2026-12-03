@@ -186,6 +186,13 @@ pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) {
 
 /// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
 /// hypervisor, else [`REP_BOUND`].
+#[cfg_attr(
+    feature = "test-shootdown",
+    allow(
+        dead_code,
+        reason = "only `start` sets the bound, and the shootdown test starts no table"
+    )
+)]
 fn bound_reps() {
     let microseconds = if cpu::cpuid(1, 0).ecx & HYPERVISOR != 0 {
         NESTED_REP_BOUND
