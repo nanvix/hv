@@ -2,12 +2,17 @@
 // Licensed under the MIT License.
 
 //! The glue around BootInfo validation: it hands hv-boot's verified checks the bytes that BootInfo
-//! locates, and stops hv if the record is invalid.
+//! locates, stops hv if the record is invalid, and sorts the memory map of a valid one into
+//! regions.
 
+use alloc::vec;
+use alloc::vec::Vec;
 use core::slice;
 
 use hv_abi::boot::BootInfo;
 use hv_boot::info::{self, Layout};
+use hv_boot::map::Kind;
+use hv_boot::regions::{self, Region};
 use hv_intrinsics::cpu;
 
 use crate::log::error;
@@ -46,6 +51,27 @@ pub fn validate(boot: &BootInfo, boot_info: u64) -> Layout {
     ) {
         Ok(layout) => layout,
         Err(reason) => stop::fatal(|| error!("BootInfo is invalid: {reason:?}")),
+    }
+}
+
+/// The regions of the memory map of `boot`, which [`validate`] accepted, sorted by address.
+pub fn regions(boot: &BootInfo) -> Vec<Region> {
+    let map = boot.memory_map;
+    // SAFETY: as in `validate`: the memory map is still there, and nothing changes it.
+    let bytes = unsafe { bytes(map.base, map.size, readable(boot)) };
+    let n = (map.size / u64::from(map.descriptor_size)) as usize;
+    let empty = Region {
+        start: 0,
+        pages: 0,
+        kind: Kind::Ram,
+    };
+    let mut sorted = vec![empty; n];
+    match regions::sort(bytes, map.descriptor_size, n, &mut sorted) {
+        Some(count) => {
+            sorted.truncate(count);
+            sorted
+        }
+        None => stop::fatal(|| error!("the memory map has more regions than descriptors")),
     }
 }
 
