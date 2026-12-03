@@ -7,12 +7,18 @@
 
 #[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
 use core::arch::asm;
+#[cfg(feature = "test-crash")]
+use core::sync::atomic::Ordering;
 
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
 
-#[cfg(feature = "test-gp")]
+#[cfg(feature = "test-crash")]
+use crate::log::error;
+#[cfg(any(feature = "test-gp", feature = "test-crash"))]
 use crate::log::info;
+#[cfg(feature = "test-crash")]
+use crate::{percpu, smp, tsc};
 
 /// IA32_X2APIC_APICID, which is read-only in x2APIC mode, so that a WRMSR to it raises #GP (SDM
 /// Vol. 3A §13.12.1.2), also under QEMU, which drops writes to MSRs that it doesn't know.
@@ -61,12 +67,42 @@ pub fn raise_page_fault(address: u64) {
 
 /// Panics on the first boot of a run, the persistent log region's boot 0, after making the fatal
 /// path reset the platform instead of ending the run, so that the next boot logs the report again.
-/// Later boots go on.
+/// The bootstrap processor calls it once the APs are online, which the panic must stop. Later boots
+/// go on.
 #[cfg(feature = "test-crash")]
 pub fn crash_on_first_boot(boot: Option<u64>) {
     if boot == Some(0) {
         crate::stop::reset_in_tests();
         panic!("test-crash: the first boot of the run panics on purpose");
+    }
+}
+
+/// How long a stopped CPU gets to answer a kick, in microseconds: longer than any round trip of a
+/// CPU that runs, even as a vCPU under a hypervisor.
+#[cfg(feature = "test-crash")]
+const ANSWER_US: u64 = 50_000;
+
+/// Checks, after the fatal path waited for the other CPUs to stop, that they really did: each gets
+/// a ping, which a CPU that runs serves from the kick's NMI, and none may ack it.
+#[cfg(feature = "test-crash")]
+pub fn check_stopped() {
+    let me = percpu::current().index;
+    let (mut count, mut silent) = (0, 0);
+    for cpu in percpu::cpus()
+        .iter()
+        .filter(|cpu| cpu.index != me && cpu.online.load(Ordering::Acquire))
+    {
+        count += 1;
+        let request = cpu.mailbox.post(smp::kind::PING);
+        smp::kick(cpu);
+        if tsc::wait(ANSWER_US, || request.is_acked()) {
+            error!("test-crash: CPU {} still answers a kick", cpu.index);
+        } else {
+            silent += 1;
+        }
+    }
+    if silent == count {
+        info!("test-crash: none of the {count} stopped CPUs answers a kick");
     }
 }
 

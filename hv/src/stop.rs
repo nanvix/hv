@@ -3,6 +3,12 @@
 
 //! Stopping hv: after a fatal error, or once there's nothing left to run.
 //!
+//! A fatal error fails stop. hv's invariants may no longer hold, so no CPU may run a partition
+//! again: the CPU that reports the error first kicks every other CPU that runs hv, and each of them
+//! stops for good, from that NMI or before it would enter a partition again ([`park_if_stopping`]).
+//! The report, the panic screen, and the reset then depend on no other CPU: the reporting CPU takes
+//! no lock, and takes the log over from a record that a stopped CPU left unfinished.
+//!
 //! Under a hypervisor, hv runs in a test, so it ends the run through QEMU's isa-debug-exit device:
 //! QEMU exits with `(code << 1) | 1`. On bare metal, a fatal error resets the platform, after the
 //! panic screen has shown for BootInfo's `panic_seconds`. A triple fault isn't a way out: under
@@ -14,7 +20,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use hv_intrinsics::{cpu, port};
 
-use crate::{log, percpu, tsc};
+use crate::log::{error, info};
+use crate::percpu::{self, PerCpu};
+use crate::{log, smp, tsc};
 
 const DEBUG_EXIT_PORT: u16 = 0xf4;
 const DEBUG_EXIT_SUCCESS: u8 = 0x10;
@@ -27,6 +35,13 @@ const RESET_CPU: u8 = 1 << 2;
 
 /// CPUID.01H:ECX\[31\]: a hypervisor is present.
 const CPUID_HYPERVISOR: u32 = 1 << 31;
+
+/// How long the reporting CPU waits for the others to stop, in microseconds, on bare metal: an NMI
+/// takes microseconds to arrive, and a partition's NMI exit as long to reach a check.
+const STOP_US: u64 = 100_000;
+/// How many times longer it waits under a hypervisor, whose host may not run a vCPU meanwhile, as
+/// the watchdog's limits are.
+const NESTED_SCALE: u64 = 5;
 
 /// The index plus 1 of the CPU that reports a fatal error, or 0 while none does.
 static STOPPING: AtomicU32 = AtomicU32::new(0);
@@ -41,22 +56,30 @@ pub fn reset_in_tests() {
     RESET_IN_TESTS.store(true, Ordering::Relaxed);
 }
 
-/// Stops hv after a fatal error, which `report` logs. The reporting CPU takes the consoles over, so
-/// that the report reaches the log ring, the GOP console, and the persistent log region, and then
-/// shows the panic screen. The first CPU to call this reports: if another fatal error arrives on
-/// that CPU while it reports, as when reporting faults, hv stops without reporting it, and a fatal
-/// error on another CPU meanwhile only halts that CPU, so that the report and its reset go on. The
+/// Stops hv after a fatal error, which `report` logs. The first CPU to call this reports: it kicks
+/// every other CPU that runs hv, which then stops for good, takes the consoles over, so that the
+/// report reaches the log ring, the GOP console, and the persistent log region, logs whether the
+/// others stopped, and shows the panic screen. If another fatal error arrives on the reporting CPU
+/// while it reports, as when reporting faults, hv stops without reporting it, and a fatal error on
+/// another CPU meanwhile stops that CPU for good, so that the report and its reset go on. The
 /// calling CPU's per-CPU data must be installed, as it is once hv runs on its IDT.
 pub fn fatal(report: impl FnOnce()) -> ! {
-    let me = percpu::current().index + 1;
+    let cpu = percpu::current();
+    let me = cpu.index + 1;
     let mut screen = None;
     match STOPPING.compare_exchange(0, me, Ordering::Relaxed, Ordering::Relaxed) {
         Ok(_) => {
+            let kicked = stop_others(cpu);
             log::take_over();
             report();
+            if kicked {
+                await_others(cpu);
+                #[cfg(feature = "test-crash")]
+                crate::hooks::check_stopped();
+            }
             screen = log::panic_screen();
         }
-        Err(reporter) if reporter != me => halt(),
+        Err(reporter) if reporter != me => park(),
         Err(_) => {}
     }
     #[cfg(feature = "test-crash")]
@@ -86,6 +109,78 @@ pub fn done() -> ! {
 /// Whether hv is stopping after a fatal error, whose report has started.
 pub fn stopping() -> bool {
     STOPPING.load(Ordering::Relaxed) != 0
+}
+
+/// Stops this CPU for good if another CPU reports a fatal error: hv's invariants may no longer
+/// hold, so no CPU may enter a partition again. hv's NMI handler calls this right after it consumes
+/// the kick flag, so the reporting CPU's kick stops a CPU wherever it is in hv. A partition's run
+/// loop must call it right before each VM entry, and on each NMI exit right after
+/// `smp::take_kick`: a CPU that the kick finds in a partition then stops at its NMI exit, and one
+/// that checked just before the report began takes the kick's NMI as soon as it enters. The
+/// reporting CPU itself goes on.
+pub fn park_if_stopping() {
+    let reporter = STOPPING.load(Ordering::Relaxed);
+    if reporter != 0 && reporter != percpu::current().index + 1 {
+        park();
+    }
+}
+
+/// Kicks every other CPU that runs hv, so that it stops for good ([`park_if_stopping`]). Returns
+/// whether it could: a CPU that isn't online yet may not have its x2APIC on, and the others then
+/// stop only before they enter a partition.
+fn stop_others(me: &PerCpu) -> bool {
+    if !me.online.load(Ordering::Acquire) {
+        return false;
+    }
+    for cpu in others(me) {
+        smp::kick(cpu);
+    }
+    true
+}
+
+/// Waits for the other CPUs that run hv to stop, for at most 100 ms (500 ms under a hypervisor),
+/// and logs whether they did: a CPU that blocks NMIs, as one stuck in its NMI handler does, can't.
+fn await_others(me: &PerCpu) {
+    let scale = if cpu::cpuid(1, 0).ecx & CPUID_HYPERVISOR != 0 {
+        NESTED_SCALE
+    } else {
+        1
+    };
+    let _ = tsc::wait(STOP_US * scale, || {
+        others(me).all(|cpu| cpu.stopped.load(Ordering::Acquire))
+    });
+    let (mut count, mut stopped) = (0, 0);
+    for cpu in others(me) {
+        count += 1;
+        if cpu.stopped.load(Ordering::Acquire) {
+            stopped += 1;
+        } else {
+            error!("CPU {} didn't stop", cpu.index);
+        }
+    }
+    if count == 0 {
+        return;
+    }
+    if stopped == count {
+        info!("the other CPUs stopped: {stopped} of {count}");
+    } else {
+        error!("the other CPUs stopped: {stopped} of {count}");
+    }
+}
+
+/// The other CPUs that run hv.
+fn others(me: &PerCpu) -> impl Iterator<Item = &'static PerCpu> {
+    percpu::cpus()
+        .iter()
+        .filter(move |cpu| cpu.index != me.index && cpu.online.load(Ordering::Acquire))
+}
+
+/// Stops this CPU for good, once another CPU reports a fatal error: it says so to the reporting
+/// CPU, which may take the log over from a record that it left unfinished, and halts. hv runs with
+/// interrupts off, and in the NMI handler, which this never returns from, NMIs stay blocked too.
+fn park() -> ! {
+    percpu::current().stopped.store(true, Ordering::Release);
+    halt()
 }
 
 /// Ends a test run with `code`, if hv runs under a hypervisor.

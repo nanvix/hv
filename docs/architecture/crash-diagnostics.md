@@ -5,8 +5,9 @@ Plan: §4.3 and §4.7, with details from the `crash-diagnostics` entry in §9.4.
 When hv fails, it leaves evidence behind for whoever looks next: a log that survives a warm reboot, a panic
 screen on the framebuffer, and its in-memory log, which `hvctl log` streams while the machine is up. A
 software watchdog turns a hang inside hv into the same fail-stop, and machine checks outside the root end
-there too. Once BootInfo is valid, every fatal path ends the same way: hv reports the error, the persistent log
-holds the report, the panic screen shows it, and hv resets the platform. Each step needs what it writes to.
+there too. Once BootInfo is valid, every fatal path ends the same way: hv stops its other CPUs, reports the
+error, the persistent log holds the report, the panic screen shows it, and hv resets the platform. Each step
+needs what it writes to.
 Before BootInfo is valid, hv trusts neither the region nor the framebuffer, so a failure there reaches only the
 serial console and the log ring before the reset ([boot](boot.md#hvs-first-steps)). Without a usable
 framebuffer, there's no panic screen, and without the region, which hvloader may fail to claim, the report
@@ -17,10 +18,35 @@ stateDiagram-v2
     direction LR
     [*] --> Running
     Running --> Fatal: exception, panic, watchdog, machine check
-    Fatal --> Reported: the report goes to every console and both logs
+    Fatal --> Reported: the other CPUs stop; the report goes to every console and both logs
     Reported --> Shown: the panic screen, with a GOP console
     Shown --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
 ```
+
+## Stopping the other CPUs
+
+A fatal error may leave hv's invariants broken, so hv fails stop on every CPU, not only on the one that reports
+it:
+
+- **The kick.** The reporting CPU first kicks every other CPU that runs hv with an NMI, as the cross-CPU requests
+  do. Each one's NMI handler, before anything else, sees that another CPU stops hv, and stops for good: it marks
+  itself stopped and halts inside the handler, where NMIs stay blocked, so only the reset ends it. A fatal error
+  on another CPU while one reports stops that CPU the same way.
+- **No partition runs again.** A CPU that the kick finds in a partition takes an NMI exit, whose handling stops
+  it the same way. Each run loop also checks right before every VM entry, so a CPU that checked just before the
+  report began takes the kick's NMI as soon as it enters. The root's and the children's run loops are to make
+  both checks ([open points](#open-points)).
+- **The report needs no other CPU.** The reporting CPU takes no lock: its records bypass the log's lock, and it
+  takes the log over at once from a record that a stopped CPU left unfinished, since that record never goes
+  on. Writing the persistent log back and resetting the platform are its own instructions.
+- **Did they stop?** After its report, the reporting CPU waits up to 100 ms (500 ms under a hypervisor) for the
+  others to stop, and logs how many did, naming any that didn't: a CPU that blocks NMIs, as one stuck in its NMI
+  handler does, can't.
+- **Before the x2APIC.** A CPU that fails before it comes online may not have its x2APIC on, so it sends no
+  kicks; the others then stop before they would enter a partition.
+
+crash-reboot checks it on main: its panic comes once the APs are online, and after the report every other CPU
+has stopped, and answers no kick.
 
 ## The persistent log region
 
@@ -147,8 +173,9 @@ Instead, the watchdog counts on the CPUs themselves:
   and one that the host doesn't run for longer than the threshold looks stuck. No threshold rules that out, so
   when CPUID reports a hypervisor, the threshold and the wait for the report are five times longer: 10 s and
   500 ms. A false stop then takes a host stall of 10 s within the short time that a CPU spends in hv for an exit.
-- **One report.** The first CPU that stops hv reports; a fatal error on another CPU meanwhile only halts that
-  CPU, so a checking CPU whose wait ran out can't reset the machine under the hung CPU's report.
+- **One report.** The first CPU that stops hv reports; a fatal error on another CPU meanwhile stops that CPU for
+  good, so a checking CPU whose wait ran out can't reset the machine under the hung CPU's report. The report's
+  kick stops the checking CPU anyway, wherever it waits.
 - **Before calibration,** the TSC can't tell how long a CPU has been in hv, so checks do nothing.
 
 A scenario checks it on main: with a test hook, CPU 1 hangs in hv, with NMIs still enabled, once it's online, and
@@ -218,13 +245,15 @@ call is to add the CPUs' counts up without stopping them.
 
 The region's header checks and the log ring are verified. The rest is hv wiring in the
 [trusted base](../TRUSTED.md): writing cache lines back to memory, taking the framebuffer back, sending the
-watchdog's NMI, and hvloader's use of its UEFI variable.
+watchdog's and the fatal path's NMIs, stopping a CPU for good, and hvloader's use of its UEFI variable.
 
 ## Design rationale
 
 - **hvloader keeps the address stable,** because it's the only one of hv's components that can claim memory from
   the firmware. A variable rather than a fixed address works whatever memory the firmware uses.
 - **Every record is written back at once,** not only at a panic, so a reset that bypasses hv keeps the log.
+- **Every CPU fails stop,** not only the one that reports: once hv's invariants may be broken, a partition that
+  went on running on another CPU, or entered again, could act on them until the reset.
 - **A software watchdog** works under nested VMX, and it leaves the performance counters to the root.
 - **Machine checks stop hv outside the root:** the least trusted code, while the root keeps Linux's own handling
   of corrected and recoverable errors.
@@ -233,6 +262,8 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 
 - Stamping and checking the watchdog, and counting exits, from the root's and the children's run loops
   (`root-vmx`, `world-switch`), and serving the `Stats` call's exits scope (`hypercall-core`), once those reach main.
+- Stopping for good, once hv is stopping, right before each VM entry and on each NMI exit, in the root's and the
+  children's run loops (`root-vmx`, `world-switch`).
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.
