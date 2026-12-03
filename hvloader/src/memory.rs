@@ -10,7 +10,7 @@ use uefi::boot::{self, AllocateType, MemoryType};
 
 use crate::error::{Context, Result};
 
-/// Zeroed pages, freed on drop.
+/// Pages, freed on drop: zeroed, unless [`Pages::keep`] leaves what they hold.
 pub struct Pages {
     base: NonNull<u8>,
     count: usize,
@@ -34,6 +34,14 @@ impl Pages {
         Ok(Self { base, count })
     }
 
+    /// Allocates `count` pages at `base`, or anywhere without one, and leaves what they hold.
+    pub fn keep(base: Option<u64>, count: usize) -> Result<Self> {
+        let kind = base.map_or(AllocateType::AnyPages, AllocateType::Address);
+        let base = boot::allocate_pages(kind, MemoryType::LOADER_DATA, count)
+            .context(format_args!("allocating {count} pages"))?;
+        Ok(Self { base, count })
+    }
+
     pub fn base(&self) -> u64 {
         self.base.as_ptr() as u64
     }
@@ -47,7 +55,8 @@ impl Pages {
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: the pages are allocated, initialized, and referenced only through `self`.
+        // SAFETY: the pages are allocated, and referenced only through `self`. They hold zeros, or
+        // whatever bytes RAM held, which any `u8` accepts.
         unsafe { slice::from_raw_parts_mut(self.base.as_ptr(), self.count * PAGE_SIZE as usize) }
     }
 }
