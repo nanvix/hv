@@ -198,9 +198,17 @@ impl ControlBlock for Staged {
 
     fn set_filter(&mut self, _: &()) {}
 
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        (Owned { mask: 0, shadow: 0 }, Owned { mask: 0, shadow: 0 })
+    }
+
     fn set_cr_ownership(&mut self, _: Owned, _: Owned) {}
 
     fn set_timer(&mut self, _: Option<u64>) {}
+
+    fn nested_root(&self) -> u64 {
+        0
+    }
 
     fn set_translation(&mut self, _: u64, _: u64) {}
 
