@@ -516,6 +516,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).leaves(),
                 final(self).leaves(),
             ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
     {
         if frame >= self.table.max_phys() / 0x1000 {
             return Err(NoMemory);
@@ -580,6 +586,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).leaves(),
                 final(self).leaves(),
             ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
     {
         proof {
             assert(!self.pages@.contains_key(gfn as nat) ==> self.pages@.remove(gfn as nat)
@@ -638,6 +650,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         let gpa = gfn * 0x1000;
@@ -714,6 +732,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         let frames = self.table.max_phys() / 0x1000;
@@ -829,6 +853,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).leaves(),
                 final(self).leaves(),
             ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
     {
         proof {
             assert(gfn & 0x1ff == 0 <==> gfn % 512 == 0) by (bit_vector);
@@ -919,6 +949,12 @@ impl<M: TableMem> ChildEpt<M> {
                 old(self).spec_root(),
                 old(self).leaves(),
                 final(self).leaves(),
+            ),
+            spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
             ),
     {
         let gpa = gfn * 0x1000;
