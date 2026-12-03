@@ -85,6 +85,9 @@ impl Guest {
             Exit::Monitor => self.intercepts.monitor,
             Exit::Pause => self.intercepts.pause,
             Exit::Wbinvd => self.intercepts.wbinvd,
+            Exit::Rdpmc => self.intercepts.rdpmc,
+            Exit::Exception { vector, .. } => vector < 32 && self.intercepts.exceptions & (1u32
+                << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer is Some,
@@ -127,7 +130,7 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 
 /// Guest `g` is in real mode as RESET, INIT and a SIPI, and `CreateVp` leave a processor (SDM Vol.
 /// 3A Table 12-1, §11.4), on a backend that keeps the bits of `fixed` set:
-/// - active, with no shadow, NMI blocking, or injection;
+/// - active, with no shadow, NMI blocking, injection, or pending debug exception;
 /// - CR0 with ET and `fixed.cr0` set, CD and NW as they may be, and no other bit; CR4 and IA32_EFER
 ///   with `fixed`'s bits alone; CR3 0, RFLAGS 2, DR7 400H, and RIP below 4 GBytes;
 /// - CS with limit FFFFH, a base below 4 GBytes, and attributes 93H, as INIT leaves them, or 9BH,
@@ -139,6 +142,7 @@ pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attrib
 /// predicate leaves them to the callers.
 pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& g.activity == Activity::Active && !g.shadow && !g.nmi_blocked && g.injection is None
+    &&& g.reg(Reg::PendingDebug) == 0
     &&& g.reg(Reg::Cr0) & !0x6000_0000 == 0x10 | fixed.cr0
     &&& g.reg(Reg::Cr4) == fixed.cr4 && g.reg(Reg::Efer) == fixed.efer
     &&& g.reg(Reg::Cr3) == 0 && g.reg(Reg::Rflags) == 2 && g.reg(Reg::Dr7) == 0x400
