@@ -6,6 +6,7 @@
 
 use hv_mm::frames::Frames;
 use hv_mm::region::{self, Region, RegionKind};
+use hv_mm::table::build::{LOW_FRAMES, Range, Refusal};
 use hv_mm::table::{Error, FrameTable, Owner};
 
 /// The fixtures, and whether QEMU had an IOMMU.
@@ -36,8 +37,11 @@ const LIMIT: u64 = 1 << 28;
 /// The frames that hv's memory takes in these tests: 16 MiB.
 const HV_PAGES: u64 = 0x1000;
 
-/// The first frame of the registers of QEMU's `intel-iommu`, which its DMAR describes.
-const IOMMU: u64 = 0xf_ed90;
+/// The registers of QEMU's `intel-iommu`, which its DMAR describes.
+const IOMMU: Range = Range {
+    start: 0xf_ed90,
+    pages: 1,
+};
 
 /// A descriptor of a memory map: its UEFI memory type, first frame, and number of frames.
 struct Descriptor<'a> {
@@ -148,28 +152,63 @@ fn the_table_gives_every_frame_its_regions_owner() {
 }
 
 #[test]
-fn boot_reserves_firmware_ranges_and_claims_the_iommu() {
+fn boot_reserves_firmware_ranges_and_keeps_the_iommu() {
     for (name, map, iommu) in FIXTURES {
         let regions = regions(map);
-        let mut table = FrameTable::new(&regions, LIMIT);
-        for d in descriptors(map)
+        let acpi: Vec<_> = descriptors(map)
             .iter()
             .filter(|d| d.kind.starts_with("ACPI"))
-        {
-            assert_eq!(table.reserve(d.start, d.pages), Ok(()), "{name}");
-        }
+            .map(|d| Range {
+                start: d.start,
+                pages: d.pages,
+            })
+            .collect();
+        let kept: &[Range] = if iommu { &[IOMMU] } else { &[] };
         let hv = regions.iter().find(|r| r.kind == RegionKind::Hv).unwrap();
-        assert_eq!(table.reserve(hv.start, 1), Err(Error::Invalid), "{name}");
+        // The RAM right after hv's memory, which hv can also keep for itself.
+        let ram = Range {
+            start: hv.start + hv.pages,
+            pages: 1,
+        };
+        let table = FrameTable::boot(&regions, LIMIT, &[ram], &acpi, kept).unwrap();
+        for range in &acpi {
+            assert_eq!(table.owner(range.start), Owner::Reserved, "{name}");
+        }
+        assert_eq!(table.owner(ram.start), Owner::Hv, "{name}");
+        assert_eq!(table.owner(ram.start + 1), Owner::Root, "{name}");
+        let expected = if iommu { Owner::Hv } else { Owner::Reserved };
+        assert_eq!(table.owner(IOMMU.start), expected, "{name}");
+        let first = Range {
+            start: hv.start,
+            pages: 1,
+        };
         assert_eq!(
-            table.claim(hv.start + hv.pages, 1),
-            Err(Error::Invalid),
+            FrameTable::boot(&regions, LIMIT, &[first], &[], &[]).err(),
+            Some(Refusal::Hv(first)),
             "{name}"
         );
-        if iommu {
-            assert_eq!(table.owner(IOMMU), Owner::Reserved, "{name}");
-            assert_eq!(table.claim(IOMMU, 1), Ok(()), "{name}");
-            assert_eq!(table.owner(IOMMU), Owner::Hv, "{name}");
-        }
+        assert_eq!(
+            FrameTable::boot(&regions, LIMIT, &[], &[first], &[]).err(),
+            Some(Refusal::Firmware(first)),
+            "{name}"
+        );
+        assert_eq!(
+            FrameTable::boot(&regions, LIMIT, &[], &[], &[ram]).err(),
+            Some(Refusal::KeptRam(ram)),
+            "{name}"
+        );
+        // The table's codes end at 4 GiB or at the end of the map, whichever is higher.
+        let last = regions.last().unwrap();
+        let span = (last.start + last.pages).max(LOW_FRAMES);
+        let high = Range {
+            start: span,
+            pages: 1,
+        };
+        assert_eq!(
+            FrameTable::boot(&regions, LIMIT, &[], &[], &[high]).err(),
+            Some(Refusal::KeptAboveSpan { range: high, span }),
+            "{name}"
+        );
     }
 }
 
