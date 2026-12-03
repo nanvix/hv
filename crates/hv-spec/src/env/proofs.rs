@@ -187,8 +187,25 @@ pub proof fn lemma_invalidate(pre: State, post: State, p: PartitionId)
 {
     assert(post.partitions.dom() =~= pre.partitions.dom());
     assert(post.cpus.dom() =~= pre.cpus.dom());
+    assert(post.frames == pre.frames && post.domains == pre.domains && post.devices == pre.devices);
     lemma_shared_kept(pre, post);
     crate::hypercall::memory::proofs::lemma_children_kept(pre, post);
+    // The VPs are unchanged, and so are their run pages and pending events.
+    assert forall|v: VpRef, f: Frame|
+        post.has_vp(v) && #[trigger] post.vp(v).run_page.contains(
+            f,
+        ) implies post.frames.contains_key(f) && post.frames[f] is Root by {
+        assert(post.vp(v) == pre.vp(v));
+        assert(pre.has_vp(v) && pre.vp(v).run_page.contains(f));
+    }
+    assert forall|v: VpRef, e: Event|
+        post.has_vp(v) && #[trigger] post.vp(v).events.contains(e) implies post.permitted_source(
+        v,
+        e.source,
+    ) by {
+        assert(post.vp(v) == pre.vp(v));
+        assert(pre.has_vp(v) && pre.vp(v).events.contains(e));
+    }
     assert forall|c: CpuId, q: PartitionId|
         post.cpus.contains_key(c) implies #[trigger] post.cpus[c].flushed_gen(q)
         <= post.last_gen by {
