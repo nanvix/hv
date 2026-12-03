@@ -2,7 +2,8 @@
 
 hv's Linux-side artifacts (`kernel-hv` and the other RPMs, OpenVMM, and the Linux images) build
 only inside this image, so every developer and CI job uses the same toolchains. `cargo xtask rpms`,
-`cargo xtask images`, and `cargo xtask openvmm` drive it; the commands below are what xtask runs.
+`cargo xtask images`, and `cargo xtask openvmm` drive it, as do `cargo xtask image usb`'s test-lab
+options; the commands below are what xtask runs.
 
 ## The image
 
@@ -132,6 +133,20 @@ inside the build container. `cargo xtask images` therefore runs three steps, aft
 
 The root's serial console is COM2 (`ttyS1`, with root logged in automatically), because COM1
 belongs to hv. The children's console is their COM1.
+
+### `image usb`'s test-lab options
+
+`cargo xtask image usb` lays the USB image out on the host, from `root.raw` and `root-boot\`
+(docs/linux-images.md). Only its test-lab options need the build container, where `usb.sh` edits
+the root partition of the image before xtask publishes it as `usb.raw` (docs/bare-metal.md):
+
+| Option | `usb.sh` | Effect in the root |
+|---|---|---|
+| `--autologin-tty1` | `--autologin-tty1` | A `getty@tty1` drop-in logs root in on the display's console, as on COM2 |
+| `--ssh-key <file>` | `--ssh-key <copy in /out>` | The file's OpenSSH public keys join root's `authorized_keys`, after the build's own key |
+
+`usb.sh` writes with `debugfs`, opening the partition at its offset in the disk, reads every change
+back, and checks the partition with `e2fsck -n`. It stages its files in `/cache/usb`.
 
 ### `openvmm`
 
