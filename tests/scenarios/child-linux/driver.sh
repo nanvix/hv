@@ -142,12 +142,13 @@ relayed() {
     dmesg | grep -F "] $1: "
 }
 
-# Waits for every child to be up, and, if it powers off, for its VMM to exit.
+# Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
+# child, also one that's up already, so that one that fails while the others come up shows at once.
 deadline=$((SECONDS + timeout))
-pending=("${children[@]}")
 while :; do
+    # The children not up yet.
     left=()
-    for name in "${pending[@]}"; do
+    for name in "${children[@]}"; do
         # The state first: the output read after it holds whatever the VMM wrote before it ended.
         now=$(status "$name")
         out=$(output "$name")
@@ -183,8 +184,7 @@ while :; do
         left+=("$name")
     done
     ((${#left[@]})) || break
-    pending=("${left[@]}")
-    ((SECONDS < deadline)) || fail "not up after $timeout s: ${pending[*]}"
+    ((SECONDS < deadline)) || fail "not up after $timeout s: ${left[*]}"
     sleep 1
 done
 
