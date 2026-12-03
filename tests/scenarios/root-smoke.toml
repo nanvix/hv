@@ -10,7 +10,9 @@
 # SLP_EN clear. Then it starts the root APs' vCPUs as Linux does, through the x2APIC ICR,
 # which hv emulates. Each AP's vCPU switches from real mode to long mode as Linux's trampoline does,
 # with the CR0 writes that hv emulates, then counts itself in and halts with interrupts off, as
-# Linux leaves a CPU that it took offline. Then the bootstrap processor's vCPU brings each AP back as
+# Linux leaves a CPU that it took offline. With the APs' vCPUs running, the bootstrap processor's
+# vCPU sets a variable-range MTRR that the root doesn't use, reads it back, and clears it, and it
+# writes IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as
 # Linux's CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to its x2APIC ID, at a second
 # page: hv takes each running vCPU out, resets it, and parks it until the SIPI. Each AP's vCPU
 # checks that INIT reset its registers and counts itself in again, and once all have, the guest
@@ -32,6 +34,7 @@ com1 = [
     "hv: 4 of 4 CPUs online",
     "hv: root-smoke: the program at ",
     "hv: root-smoke: the restart page at ",
+    "hv: root-smoke: MTRR ",
     "hv: starting the root",
     "hv: root vCPU 1: SIPI to ",
     "hv: root vCPU 1: INIT",
