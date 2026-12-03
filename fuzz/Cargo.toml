@@ -16,6 +16,26 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+# The libFuzzer flags that `cargo xtask fuzz` adds to a target's runs.
+[package.metadata.flags]
+# An input is 64 words of memory and about 50 values for the scenario: at most 1 KiB, from the start.
+walker = ["-max_len=1024", "-len_control=0"]
+
+# Seeds that live elsewhere in the repository, which `cargo xtask fuzz` adds to those in
+# corpus/<target>/: paths from the repository's root, where a `*` component matches any name.
+[package.metadata.seeds]
+# hv-acpi's QEMU fixtures (crates/hv-acpi/tests/fixtures/README.md): each target's table from every
+# configuration.
+acpi-dmar = ["crates/hv-acpi/tests/fixtures/*/DMAR.dat"]
+acpi-fadt = ["crates/hv-acpi/tests/fixtures/*/FACP.dat"]
+acpi-hpet = ["crates/hv-acpi/tests/fixtures/*/HPET.dat"]
+acpi-madt = ["crates/hv-acpi/tests/fixtures/*/APIC.dat"]
+acpi-mcfg = ["crates/hv-acpi/tests/fixtures/*/MCFG.dat"]
+acpi-rsdp = ["crates/hv-acpi/tests/fixtures/*/RSDP.dat"]
+acpi-rsdt = ["crates/hv-acpi/tests/fixtures/*/RSDT.dat"]
+acpi-srat = ["crates/hv-acpi/tests/fixtures/*/SRAT.dat"]
+acpi-xsdt = ["crates/hv-acpi/tests/fixtures/*/XSDT.dat"]
+
 [features]
 default = ["libfuzzer"]
 # Links libFuzzer, which a target needs to run. `cargo xtask lint` checks the targets without it,
@@ -23,11 +43,82 @@ default = ["libfuzzer"]
 libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
 
 [dependencies]
-hv-abi-verus = { path = "../crates/hv-abi-verus" }
+hv-acpi = { path = "../crates/hv-acpi" }
+hv-guest = { path = "../crates/hv-guest" }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
+
+[[bin]]
+name = "acpi-dmar"
+path = "fuzz_targets/acpi-dmar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-fadt"
+path = "fuzz_targets/acpi-fadt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-hpet"
+path = "fuzz_targets/acpi-hpet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-madt"
+path = "fuzz_targets/acpi-madt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-mcfg"
+path = "fuzz_targets/acpi-mcfg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-rsdp"
+path = "fuzz_targets/acpi-rsdp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-rsdt"
+path = "fuzz_targets/acpi-rsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-srat"
+path = "fuzz_targets/acpi-srat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acpi-xsdt"
+path = "fuzz_targets/acpi-xsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "walker"
+path = "fuzz_targets/walker.rs"
+test = false
+doc = false
+bench = false
 
 [workspace]
 
