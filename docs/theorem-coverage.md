@@ -334,10 +334,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - hv's emulation of a child's MOV to CR0 that changes PG together with CD, NW or NE, and hv's ownership of a
     child's PG (#1025), world-switch.
   - The shut-down VPs' clause: hv-partition's port contract for them (#1028), which merges the model's clause (#883),
-    hypercall-core and spec-model; both land together. hv-vp parks a shut-down VP behind a token that only its
-    holder redeems (#1031, merged into the integration branch), the DispatchVp glue (#774) redeems it, parking the
-    VP under the table's lock through the port's `park_shut`, and the port's implementation on it is on the port's
-    staging branch, world-switch and hypercall-core.
+    hypercall-core and spec-model; both land together. On hv-vp's side, a dispatch whose run ends in a triple fault
+    keeps its claim, and the DispatchVp glue (#774) hands that claim to the port's `park_shut` under the table's
+    lock. Parking creates a token that only its holder redeems (#1031, merged into the integration branch); the port
+    keeps it and redeems it with `hold_shut` when a call holds the VP. The port's implementation is on its staging
+    branch, world-switch and hypercall-core.
   - TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode, through the words
     that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it (#1111,
     vp-regs). It lands once the dispatcher's TranslateGva (#700) is on main, with the wiring that fills its inputs.
@@ -405,15 +406,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The single-step trap after an instruction that hv completes: since no setter sets it (#969, #998), hv-vp's
     completion sets it when TF is set and BTF is clear, for the root and children alike (#1008, world-switch).
   - The review facts below as checks, xtask-build-test: the trust report fails when the code of hv's binaries names
-    VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline outside the files that TRUSTED.md lists, or comes from a
-    source that the report doesn't read (#1102), and a test checks each VMCS field encoding against a second
-    transcription of the SDM's (#1110).
+    VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline outside the files that TRUSTED.md lists (#1102), and a
+    test checks each VMCS field encoding against a second transcription of the SDM's (#1110).
 - **Open.**
   - Review facts that connect the proofs to the hardware: only the checked path executes VMWRITE, VMLAUNCH, and
     VMRESUME, and the field encodings match the SDM's (vmx-enable). Once #1102 and #1110 land, review still covers
-    what the trust report can't see (instruction bytes that assembly encodes as raw bytes, and assembly given to an
-    assembly macro under another name), and the table row that each encoding later added to `vmcs::field` needs in
-    #1110's test, which has no coverage check.
+    what the trust report can't see: instruction bytes that assembly encodes as raw bytes, assembly that a macro
+    builds or passes on, and any source that the report's scan doesn't read, such as Rust that hv's glue includes.
+    It also covers the table row that each encoding later added to `vmcs::field` needs in #1110's test, which has no
+    coverage check.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions
