@@ -427,4 +427,45 @@ proof fn lemma_vps_run_refl(a: Partition)
     } by {}
 }
 
+/// Two stretches of the other CPUs running make one.
+pub proof fn lemma_runs_settle_trans(a: State, b: State, c: State, cpu: CpuId)
+    requires
+        runs_settle(a, b, cpu),
+        runs_settle(b, c, cpu),
+    ensures
+        runs_settle(a, c, cpu),
+{
+    assert forall|p: PartitionId|
+        #![trigger c.partitions[p]]
+        c.partitions.contains_key(p) implies vps_run(a.partitions[p], c.partitions[p]) by {
+        assert(b.partitions.contains_key(p));
+        lemma_vps_run_trans(a.partitions[p], b.partitions[p], c.partitions[p]);
+    }
+}
+
+proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
+    requires
+        vps_run(a, b),
+        vps_run(b, c),
+    ensures
+        vps_run(a, c),
+{
+    assert forall|i: VpIndex| #![trigger c.vps[i]] c.vps.contains_key(i) implies c.vps[i] == Vp {
+        run: c.vps[i].run,
+        regs: c.vps[i].regs,
+        activity: c.vps[i].activity,
+        events: c.vps[i].events,
+        ..a.vps[i]
+    } by {
+        assert(b.vps.contains_key(i));
+        assert(b.vps[i] == Vp {
+            run: b.vps[i].run,
+            regs: b.vps[i].regs,
+            activity: b.vps[i].activity,
+            events: b.vps[i].events,
+            ..a.vps[i]
+        });
+    }
+}
+
 } // verus!
