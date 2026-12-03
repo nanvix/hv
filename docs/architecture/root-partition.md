@@ -216,6 +216,11 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
   itself, though, so where firmware enabled SGX, a root that ignores its CPUID could still execute it. Trapping
   it, so that it raises #UD, is later hardening (`perf-hardening`), once hv's hardware model covers ENCLS exiting.
 
+These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
+memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
+states what T3 needs of them, and hv-partition proves that the root's policies meet it and do what each answer below
+says. The ICR's emulation has a proof of its own in hv-vp: no physical INIT or SIPI, and IPIs only to root vCPUs.
+
 | Intercept | Why | Effect |
 |---|---|---|
 | VMX instructions | No nested virtualization in partitions | Inject #UD |
