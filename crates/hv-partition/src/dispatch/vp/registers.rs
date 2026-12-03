@@ -80,19 +80,17 @@ fn known(n: u32) -> (r: bool)
     ensures
         r == known_register(n as nat),
 {
-    n == name::INTERNAL_ACTIVITY_STATE.0 || in_names(n, name::PENDING_INTERRUPTION, 3) || in_names(
+    n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::PENDING_DEBUG_EXCEPTION.0 || in_names(
         n,
-        name::RAX,
-        0x11,
-    ) || in_names(n, name::XMM0, 15) || in_names(n, name::CR0, 5) || in_names(n, name::DR0, 5)
-        || in_names(n, name::ES, 7) || in_names(n, name::IDTR, 1) || in_names(n, name::TSC, 2)
-        || in_names(n, name::PAT, 7) || n == name::MTRR_DEF_TYPE.0 || in_names(
-        n,
-        name::MTRR_PHYS_BASE0,
-        7,
-    ) || in_names(n, name::MTRR_PHYS_MASK0, 7) || in_names(n, name::MTRR_FIX64K_00000, 10) || n
-        == name::TSC_AUX.0 || n == name::XSS.0 || in_names(n, name::S_CET, 1) || n
-        == name::INTERRUPT_SSP_TABLE_ADDR.0 || n == name::TSC_DEADLINE.0
+        name::PENDING_INTERRUPTION,
+        3,
+    ) || in_names(n, name::RAX, 0x11) || in_names(n, name::XMM0, 15) || in_names(n, name::CR0, 5)
+        || in_names(n, name::DR0, 5) || in_names(n, name::ES, 7) || in_names(n, name::IDTR, 1)
+        || in_names(n, name::TSC, 2) || in_names(n, name::PAT, 7) || n == name::MTRR_DEF_TYPE.0
+        || in_names(n, name::MTRR_PHYS_BASE0, 7) || in_names(n, name::MTRR_PHYS_MASK0, 7)
+        || in_names(n, name::MTRR_FIX64K_00000, 10) || n == name::TSC_AUX.0 || n == name::XSS.0
+        || in_names(n, name::S_CET, 1) || n == name::INTERRUPT_SSP_TABLE_ADDR.0 || n
+        == name::TSC_DEADLINE.0
 }
 
 /// Writes `v`, little-endian, to `page[off..off + 16]`.
