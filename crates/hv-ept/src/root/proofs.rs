@@ -17,7 +17,7 @@ use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
 use hv_paging::table::Leaf;
-use hv_paging::table::spec::{disciplined, low, same_page, steps, translates, walk};
+use hv_paging::table::spec::{disciplined, growing, low, same_page, steps, translates, walk};
 
 verus! {
 
@@ -1088,6 +1088,7 @@ pub proof fn lemma_steps_from<M: TableMem>(orig: RootEpt<M>, pre: RootEpt<M>, po
             orig.table().spec_max_leaf() as nat,
             orig.table().spec_max_phys(),
         ),
+        growing(post.history(), pre.history().len() - 1),
         pre.table().same_shape(&orig.table()),
         post.table().same_shape(&orig.table()),
     ensures
@@ -1101,6 +1102,11 @@ pub proof fn lemma_steps_from<M: TableMem>(orig: RootEpt<M>, pre: RootEpt<M>, po
         4,
         orig.table().spec_max_leaf() as nat,
         orig.table().spec_max_phys(),
+    );
+    hv_paging::table::proofs::lemma_growing_concat(
+        pre.history(),
+        orig.history().len() - 1,
+        post.history(),
     );
 }
 
