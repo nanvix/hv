@@ -50,7 +50,7 @@ use hv_vp::vps::policy;
 use hv_vp::vps::regs;
 use vstd::prelude::Ghost;
 
-use super::{Frames, Xsave, capacity, directory, la57, xsave};
+use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop};
@@ -104,6 +104,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     let index = cpu.index as usize;
     let slot = vps.slot(partition, vp);
     let mut host = Child {
+        vps,
         slot,
         partition: partition as u16,
         vp: vp as u32,
@@ -129,16 +130,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
     binding.cpu = u64::from(cpu.index);
     let key = partition * MAX_VPS + vp;
-    let offset = vps.tsc_offset(partition);
-    let (outcome, shut) = dispatch(
-        vmx,
-        binding,
-        slot,
-        key,
-        offset,
-        &mut host,
-        Ghost::assume_new(),
-    );
+    let (outcome, shut) = dispatch(vmx, binding, slot, key, &mut host, Ghost::assume_new());
     if let Some(claim) = shut {
         park_shut(partition, vp, claim);
     }
@@ -250,6 +242,7 @@ impl Snapshot {
 
 /// The host of one dispatch of a child's VP.
 struct Child<'a> {
+    vps: &'a Vps,
     slot: &'a Slot<Record<Block>, Frames>,
     partition: u16,
     vp: u32,
@@ -669,6 +662,10 @@ impl Host<Block> for Child<'_> {
 
     fn refresh(&mut self) -> bool {
         shootdown::enter(self.partition)
+    }
+
+    fn tsc_offset(&self) -> u64 {
+        self.vps.tsc_offset(u64::from(self.partition))
     }
 
     fn entering(&mut self) {}
