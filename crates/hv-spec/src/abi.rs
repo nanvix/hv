@@ -26,6 +26,7 @@ use crate::state::{CpuidKey, Vp};
 pub mod decode;
 pub mod encode;
 pub mod explain;
+pub mod xsave;
 
 verus! {
 
@@ -90,6 +91,8 @@ pub open spec fn reset_value(id: RegId) -> int {
         segment(0, 0xFFFF, 0, 0x8B)
     } else if id == reg(register_name::GDTR) || id == reg(register_name::IDTR) {
         table(0, 0xFFFF)
+    } else if id == xsave::XSAVE_REST {
+        (0x1F80 * 0x1_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000_0000) as int
     } else {
         0
     }
@@ -233,7 +236,8 @@ pub proof fn lemma_max_gfn()
 
 /// What hv can virtualize for CPUID leaf and subleaf `query` outside the hypervisor range: the
 /// CPU's results, limited to the features whose state hv switches (`hypercall::supported_cpuid`).
-/// hypercall-core defines it, against hv-hwspec.
+/// So leaf 0Dh's subleaves of the components that a child can't enable are zeros
+/// (`xsave::leaf_0d_supported`). hypercall-core defines it, against hv-hwspec.
 #[verifier::opaque]
 pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
@@ -242,9 +246,21 @@ pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// `result` for `key`, outside the hypervisor range, sets no feature that hv can't virtualize
 /// there (`hypercall::vp::cpuid_allowed`): every feature bit it sets is set in
 /// `hypercall::supported_cpuid`'s result, and its XSAVE components are ones that hv switches.
-/// hypercall-core defines it, since which bits are features depends on the leaf.
+/// Leaf 0Dh keeps the XSAVE area's layout the CPU's (`xsave::leaf_0d_supported`).
 #[verifier::opaque]
 pub open spec fn features_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+    if key.leaf == 0xd {
+        xsave::leaf_0d_supported(key, result)
+    } else {
+        leaf_supported(key, result)
+    }
+}
+
+/// `features_supported` for a leaf other than 0Dh: the feature bits that `result` sets are among
+/// `hypercall::supported_cpuid`'s for `key`, and its other fields are free. hypercall-core defines
+/// it, since which bits are features depends on the leaf.
+#[verifier::opaque]
+pub open spec fn leaf_supported(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     arbitrary::<spec_fn(CpuidKey, (nat, nat, nat, nat)) -> bool>()(key, result)
 }
 
