@@ -1,0 +1,173 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use vstd::prelude::*;
+
+use hv_spec::prim::Frame;
+use hv_spec::state::{Event, FrameState};
+
+use super::regs::spec::agrees;
+use super::xsave::spec::features_ok;
+use super::*;
+use crate::directory::protocol::Status;
+use crate::directory::slot::MAX_CPUS;
+use crate::directory::spec::key;
+
+verus! {
+
+/// Frame `f` is one of `frames`, by page number.
+pub open spec fn has_frame(frames: [u64; 4], f: Frame) -> bool {
+    f == frames[0] as nat || f == frames[1] as nat || f == frames[2] as nat || f == frames[3] as nat
+}
+
+/// The frames of `frames`, by page number.
+pub open spec fn frame_set(frames: [u64; 4]) -> Set<Frame> {
+    set![frames[0] as nat, frames[1] as nat, frames[2] as nat, frames[3] as nat]
+}
+
+/// The frames of `f` are distinct.
+pub open spec fn distinct(f: [u64; 4]) -> bool {
+    &&& f[0] != f[1]
+    &&& f[0] != f[2]
+    &&& f[0] != f[3]
+    &&& f[1] != f[2]
+    &&& f[1] != f[3]
+    &&& f[2] != f[3]
+}
+
+/// `m` with frames `f` in state `s`.
+pub open spec fn with_frames(m: Map<Frame, FrameState>, f: [u64; 4], s: FrameState) -> Map<
+    Frame,
+    FrameState,
+> {
+    m.insert(f[0] as nat, s).insert(f[1] as nat, s).insert(f[2] as nat, s).insert(f[3] as nat, s)
+}
+
+/// Entry `o` without its claim.
+pub(super) open spec fn unclaimed<B: 'static, M: Records<Record<B>> + 'static>(
+    o: Option<Entry<B, M>>,
+) -> Option<Entry<B, M>> {
+    match o {
+        Some(e) => Some(Entry { claim: None, ..e }),
+        None => None,
+    }
+}
+
+impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
+    /// VP `i` of partition `p` exists: its slot has an entry.
+    pub(super) open spec fn present(&self, p: nat, i: nat) -> bool {
+        &&& p < self.phases@.len()
+        &&& i < MAX_VPS
+        &&& self.entries@[key(p, i) as int] is Some
+    }
+
+    /// The entry of VP `i` of partition `p`, which exists.
+    pub(super) open spec fn entry(&self, p: nat, i: nat) -> Entry<B, M> {
+        self.entries@[key(p, i) as int]->Some_0
+    }
+
+    /// The VPs of partition `p`, by index.
+    pub(super) open spec fn vps_of(&self, p: nat) -> Map<nat, Vp> {
+        if self.vps@.contains_key(p) {
+            self.vps@[p]
+        } else {
+            Map::empty()
+        }
+    }
+
+    /// The pool frames of partition `p`'s VPs' records, and the VP that each belongs to.
+    pub(super) open spec fn owners_of(&self, p: nat) -> Map<Frame, nat> {
+        if self.owners@.contains_key(p) {
+            self.owners@[p]
+        } else {
+            Map::empty()
+        }
+    }
+
+    /// The lock holder holds VP `i` of partition `p`.
+    pub(super) open spec fn holds_vp(&self, p: nat, i: nat) -> bool {
+        self.held matches Some((q, j)) && q as nat == p && j as nat == i
+    }
+
+    /// The port owns the record of VP `i` of partition `p`: the partition is in setup, or the
+    /// lock holder holds the VP.
+    pub(super) open spec fn owned(&self, p: nat, i: nat) -> bool {
+        self.phases@[p as int] == directory::Phase::Setup || self.holds_vp(p, i)
+    }
+
+    /// Frame `f`, by page number, belongs to VP `i` of partition `p`.
+    pub(super) open spec fn owns_frame(&self, p: nat, f: u64, i: nat) -> bool {
+        self.owners_of(p).contains_key(f as nat) && self.owners_of(p)[f as nat] == i
+    }
+
+    /// The entry of VP `i` of partition `p`, which exists, agrees with its view: its slot is the
+    /// VP's, its run page and frames are the view's, and it holds a claim on its record while
+    /// the port owns the record, which can then be parked and agrees with the view.
+    pub(super) open spec fn entry_wf(&self, p: nat, i: nat) -> bool {
+        let e = self.entry(p, i);
+        let vp = self.vps_of(p)[i];
+        let phase = self.phases@[p as int];
+        &&& e.slot.key() == key(p, i)
+        &&& e.slot.cpus() == self.directory.cpus()
+        &&& vp.run_page == set![e.run_page[0] as nat, e.run_page[1] as nat]
+        &&& phase != directory::Phase::None
+        &&& (e.claim is Some) == self.owned(p, i)
+        &&& (e.claim matches Some(c) ==> {
+            &&& e.slot.owns(c)
+            &&& c.status() == if phase == directory::Phase::Setup {
+                Status::Setup
+            } else {
+                Status::Held
+            }
+            &&& M::parked(c.record())
+            &&& agrees(vp, e.features, c.record())
+        })
+        &&& features_ok(vp.cpuid, e.features)
+        &&& distinct(e.frames)
+        &&& self.owns_frame(p, e.frames[0], i)
+        &&& self.owns_frame(p, e.frames[1], i)
+        &&& self.owns_frame(p, e.frames[2], i)
+        &&& self.owns_frame(p, e.frames[3], i)
+        &&& forall|ev: Event| #[trigger] vp.events.contains(ev) ==> ev.source is Vmm
+    }
+
+    /// Frame `f` of partition `p`'s metadata is one of its VP's frames.
+    pub(super) open spec fn owned_frame(&self, p: nat, f: Frame) -> bool {
+        let i = self.owners_of(p)[f];
+        &&& self.present(p, i)
+        &&& has_frame(self.entry(p, i).frames, f)
+    }
+
+    /// Partition `p`'s view, entries, and metadata agree.
+    pub(super) open spec fn part_wf(&self, p: nat) -> bool {
+        &&& forall|i: nat|
+            #![trigger self.vps_of(p).contains_key(i)]
+            #![trigger self.present(p, i)]
+            self.vps_of(p).contains_key(i) == self.present(p, i)
+        &&& forall|i: nat| #[trigger] self.present(p, i) ==> self.entry_wf(p, i)
+        &&& forall|f: Frame| #[trigger] self.owners_of(p).contains_key(f) ==> self.owned_frame(p, f)
+    }
+
+    /// The VP that the lock holder holds exists in a finalized partition.
+    pub(super) open spec fn held_wf(&self) -> bool {
+        self.held matches Some((p, i)) ==> {
+            &&& self.present(p as nat, i as nat)
+            &&& self.phases@[p as int] == directory::Phase::Finalized
+        }
+    }
+
+    /// The port's invariant.
+    pub(super) open spec fn inv(&self) -> bool {
+        &&& self.directory.wf()
+        &&& self.directory.cpus() <= MAX_CPUS
+        &&& self.phases@.len() <= self.directory.len()
+        &&& self.phases@.len() < 0x1_0000
+        &&& self.offsets@.len() == self.phases@.len()
+        &&& self.entries@.len() == self.phases@.len() * MAX_VPS
+        &&& forall|r: Record<B>| #[trigger] M::parked(r) == (r.idle(M::caps()) && r.areas::<M>())
+        &&& forall|p: nat| #[trigger] self.part_wf(p)
+        &&& self.held_wf()
+    }
+}
+
+} // verus!
