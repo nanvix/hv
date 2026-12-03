@@ -58,7 +58,11 @@ impl Hv {
 impl Vp {
     /// Merges `entries` into the VP's CPUID table during setup: each replaces the table's entry
     /// with its leaf, subleaf, and flags. hv takes up to [`SET_CPUID_MAX`] entries a call, all or
-    /// none.
+    /// none. Outside the hypervisor range, an entry may set only the features that
+    /// [`Hv::supported_cpuid`] reports, as hv-abi's
+    /// [`feature_bits`](hv_abi::policy::feature_bits) and
+    /// [`XSAVE_COMPONENTS`](hv_abi::policy::XSAVE_COMPONENTS) name them, and an entry for leaf 7 or
+    /// 0Dh names its subleaf.
     pub fn set_cpuid(&self, entries: &[CpuidEntry]) -> Result<()> {
         const MAX: usize = SET_CPUID_MAX as usize;
         #[repr(C)]
@@ -98,7 +102,8 @@ impl Vp {
 
 impl Partition {
     /// Replaces the partition's MSR policy during setup: hv handles the MSRs in `ranges`, up to
-    /// [`MSR_POLICY_MAX`] of them, and forwards the others to the VMM.
+    /// [`MSR_POLICY_MAX`] of them, and forwards the others to the VMM. The ranges may hold only
+    /// [`HANDLEABLE_MSRS`](hv_abi::policy::HANDLEABLE_MSRS), which a new child's policy holds.
     pub fn set_msr_policy(&self, ranges: &[MsrRange]) -> Result<()> {
         const NAME: &str = "SET_MSR_POLICY";
         const MAX: usize = MSR_POLICY_MAX as usize;
