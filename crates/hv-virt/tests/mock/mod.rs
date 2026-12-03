@@ -12,7 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 
@@ -165,7 +165,7 @@ impl Block {
             Exit::Msr { msr, write } => self.filter.msr(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io(port, size),
             Exit::CrAccess { cr, .. } => {
-                cr == 8
+                (cr == 8 && x.cr8)
                     || (cr == 0 && self.cr0_owned.mask != 0)
                     || (cr == 4 && self.cr4_owned.mask != 0)
             }
@@ -223,6 +223,10 @@ impl ControlBlock for Block {
         self.filter = filter.clone();
     }
 
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        (self.cr0_owned, self.cr4_owned)
+    }
+
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
         (self.cr0_owned, self.cr4_owned) = (cr0, cr4);
     }
@@ -233,6 +237,10 @@ impl ControlBlock for Block {
 
     fn set_tsc_offset(&mut self, offset: u64) {
         self.tsc_offset = offset;
+    }
+
+    fn nested_root(&self) -> u64 {
+        self.nested_root
     }
 
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
@@ -361,6 +369,10 @@ impl Processor for Cpu {
         assert!(
             !block.child || block.intercepts.child_safe(),
             "enter a child's block without the child's intercepts"
+        );
+        assert!(
+            !block.child || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4)),
+            "enter a child's block without hv owning the child's CR0 and CR4 bits"
         );
         let run = self.script.pop_front().expect("a scripted run");
         assert!(
