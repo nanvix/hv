@@ -259,6 +259,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table);
+                o1::table::lemma_discs_new(table);
                 proofs::lemma_new(table, s);
             }
         }
@@ -443,6 +444,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_quarantine_kept(before, *self);
             coverage::lemma_covers_create(before, *self, id as nat);
             pool_side::lemma_taken(before, *self, pre@);
+            o1::table::lemma_discs_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
