@@ -70,6 +70,9 @@ fn interrupts_end_a_child_run() {
     assert_eq!(child(Exit::ExternalInterrupt), Disposition::ToRoot);
     assert_eq!(child(Exit::Nmi), Disposition::ToRoot);
     assert_eq!(root(Exit::Nmi), Disposition::Nmi);
+    // An entry that the gate held back is a kick that came before the entry.
+    assert_eq!(child(Exit::Gated), Disposition::ToRoot);
+    assert_eq!(root(Exit::Gated), Disposition::Nmi);
 }
 
 #[test]
@@ -92,6 +95,7 @@ fn hv_handles_the_rest_itself() {
         Exit::Xsetbv,
         cr4,
         Exit::Mwait,
+        Exit::Rdpmc,
         Exit::VirtInstruction,
     ] {
         assert_eq!(child(exit), Disposition::Handle);

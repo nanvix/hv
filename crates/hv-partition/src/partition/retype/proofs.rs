@@ -23,6 +23,9 @@ pub(super) proof fn lemma_retyped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after == (Partitions {
             root: Root { ept: after.root.ept, ..before.root },
             cpus: after.cpus,
+            history: after.history,
+            from: after.from,
+            root_flushed: after.root_flushed,
             ..before
         }),
         after.root.ept.wf(),

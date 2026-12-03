@@ -12,8 +12,9 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_virt::processor::Processor;
+use hv_virt::reflect::DEBUG_CONDITIONS;
 
 /// RFLAGS.IF.
 pub const IF: u64 = 1 << 9;
@@ -87,6 +88,8 @@ pub struct Block {
     cr0_owned: Owned,
     cr4_owned: Owned,
     timer: Option<u64>,
+    /// The guest's TSC offset, which every new block starts at 0.
+    pub tsc_offset: u64,
     nested_root: u64,
     vp_tag: u64,
     /// The activity in which each entry found the block.
@@ -117,6 +120,7 @@ impl Block {
             cr0_owned: unowned,
             cr4_owned: unowned,
             timer: None,
+            tsc_offset: 0,
             nested_root: 0,
             vp_tag: 1,
             entered: Vec::new(),
@@ -153,6 +157,7 @@ impl Block {
             Exit::Monitor => x.monitor,
             Exit::Pause => x.pause,
             Exit::Wbinvd => x.wbinvd,
+            Exit::Rdpmc => x.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
@@ -160,7 +165,7 @@ impl Block {
             Exit::Msr { msr, write } => self.filter.msr(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io(port, size),
             Exit::CrAccess { cr, .. } => {
-                cr == 8
+                (cr == 8 && x.cr8)
                     || (cr == 0 && self.cr0_owned.mask != 0)
                     || (cr == 4 && self.cr4_owned.mask != 0)
             }
@@ -226,6 +231,10 @@ impl ControlBlock for Block {
         self.timer = deadline;
     }
 
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.tsc_offset = offset;
+    }
+
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
         (self.nested_root, self.vp_tag) = (nested_root, vp_tag);
     }
@@ -238,7 +247,8 @@ pub struct Run {
 }
 
 /// An exit as `Processor::enter` promises it (`ExitInfo::wf`): general registers 0 to 15, port
-/// I/O of 1, 2, or 4 bytes, and an instruction of at most 15 bytes.
+/// I/O of 1, 2, or 4 bytes, exceptions as `Exit::wf` bounds their vectors and payloads, and an
+/// instruction of at most 15 bytes.
 fn well_formed(info: &ExitInfo) -> bool {
     let exit = match info.exit {
         Exit::CrAccess {
@@ -246,6 +256,18 @@ fn well_formed(info: &ExitInfo) -> bool {
             ..
         } => gpr < 16,
         Exit::PortIo { size, .. } => matches!(size, 1 | 2 | 4),
+        Exit::Exception {
+            vector,
+            error_code,
+            payload,
+            software,
+        } => {
+            vector < 32
+                && (vector != 1 || payload & !DEBUG_CONDITIONS == 0)
+                && (matches!(vector, 1 | 14) || payload == 0)
+                && (!software
+                    || (matches!(vector, 1 | 3 | 4) && error_code.is_none() && payload == 0))
+        }
         _ => true,
     };
     exit && info.insn_len <= 15
@@ -298,6 +320,7 @@ impl Cpu {
 
 impl Processor for Cpu {
     type Block = Block;
+    type EntryCaps = ();
 
     fn capabilities(&self) -> Caps {
         self.caps
@@ -334,15 +357,30 @@ impl Processor for Cpu {
         assert!(block.valid(), "enter an invalid block");
         assert!(block.activity.enterable(self.caps));
         assert!(self.caps.allows(block.intercepts));
+        assert!(block.intercepts.nmi, "enter a block without NMI exits");
         assert!(
             !block.child || block.intercepts.child_safe(),
             "enter a child's block without the child's intercepts"
+        );
+        assert!(
+            !block.child || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4)),
+            "enter a child's block without hv owning the child's CR0 and CR4 bits"
         );
         let run = self.script.pop_front().expect("a scripted run");
         assert!(
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        assert!(well_formed(&run.exit), "a malformed exit");
+        if !self.cached.contains(&block.nested_root) {
+            self.cached.push(block.nested_root);
+        }
+        if run.exit.exit == Exit::Gated {
+            return ExitInfo {
+                interrupted: block.injection.take(),
+                ..run.exit
+            };
+        }
         block.entered.push(block.activity);
         block.injected.extend(block.injection.take());
         block.activity = Activity::Active;
@@ -361,10 +399,6 @@ impl Processor for Cpu {
             );
         }
         assert!(block.valid(), "a run that leaves the block invalid");
-        assert!(well_formed(&run.exit), "a malformed exit");
-        if !self.cached.contains(&block.nested_root) {
-            self.cached.push(block.nested_root);
-        }
         block.launched = true;
         run.exit
     }

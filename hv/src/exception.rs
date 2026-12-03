@@ -18,12 +18,13 @@ use core::slice;
 use hv_intrinsics::cr;
 
 use crate::log::error;
-use crate::{gdt, stop};
+use crate::{gdt, mce, stop};
 
 /// The exception vectors.
 pub const VECTORS: usize = 32;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
+const MACHINE_CHECK: u64 = 18;
 
 /// The vectors' mnemonics (SDM Vol. 3A §7.15; #HV, #VC, and #SX are AMD's).
 const NAMES: [&str; VECTORS] = [
@@ -182,4 +183,8 @@ fn report(f: &Frame) {
         "r13 {:#018x} r14 {:#018x} r15 {:#018x}",
         f.r13, f.r14, f.r15
     );
+    // Last, since a fault while it reads them would end the report.
+    if f.vector == MACHINE_CHECK {
+        mce::report();
+    }
 }
