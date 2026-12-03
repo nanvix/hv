@@ -213,7 +213,10 @@ table, which the VMM set. A new VP's CPUID table is empty and reports no feature
 its registers: until then, a value that needs a feature, such as CR4.OSXSAVE, EFER.LME, or an XCR0 component beyond
 x87 and SSE, fails with `INVALID_REGISTER_VALUE`. A `SetVpCpuid` that changes the XSAVE components that the table
 enables resets the VP's XCR0 and XSAVE state, but XMM0 to XMM15, to their reset values. XCR0's is 1, x87 alone,
-which every table allows, so the VP's XCR0 never enables a component that its table doesn't.
+which every table allows, so the VP's XCR0 never enables a component that its table doesn't. An `XSAVE` state that
+`SetVpState` takes is one that `XRSTORS` takes, with no reserved bit set in MXCSR even where its header leaves SSE's
+state out. `GetVpState` writes SSE's state present, as `XRSTORS` loads it: XMM0 to XMM15 zero and MXCSR 1F80h where
+the VP's state left it out.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
