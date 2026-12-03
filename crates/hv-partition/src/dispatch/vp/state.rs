@@ -257,7 +257,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost call = Call::GetVpState {
             vp: v,
             ids: xsave_ids(lin@.vp(v)),
-            dirty: if lin@.has_vp(v) {
+            dirty: if decode::vp::has_run_page(lin@, v) {
                 decode::vp::dirty(page@)
             } else {
                 Map::empty()
@@ -402,7 +402,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
         }
         let ghost xregs = xsave_regs(lin@.vp(v), copy)->Some_0;
-        let ghost low = if lin@.has_vp(v) {
+        let ghost low = if decode::vp::has_run_page(lin@, v) {
             decode::vp::taken(page@, lin@.vp(v))
         } else {
             Map::empty()

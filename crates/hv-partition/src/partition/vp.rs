@@ -299,6 +299,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& r.2@ == r.1@
                         &&& !dirty_wf(final(page)@)
                         &&& refreshed(pre@, r.1@, v)
+                        &&& r.1@.is_child(p as nat)
                         &&& inv(r.1@)
                     },
                     Err(e) => {
@@ -530,6 +531,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Err(Error::Invalid(Reason::Parameter)) => {
                         &&& !dirty_wf(final(page)@)
                         &&& refreshed(pre@, lin, v)
+                        &&& lin.is_child(p as nat)
                         &&& inv(lin)
                         &&& post == lin
                     },

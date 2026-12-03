@@ -230,7 +230,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost call = Call::GetVpState {
             vp: v,
             ids: decode::vp::names(input@, count as nat),
-            dirty: if lin@.has_vp(v) {
+            dirty: if decode::vp::has_run_page(lin@, v) {
                 decode::vp::dirty(page@)
             } else {
                 Map::empty()
@@ -321,6 +321,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// `SET_REGISTERS_MAX`, each with zero reserved fields, a name that v0 knows, and a value that
     /// the VP may hold, where a later one for a name replaces an earlier one. It returns what
     /// GET_VP_REGISTERS does, with no output.
+    // Its contract over hv-spec's decoding, with the merged and written registers, needs more than
+    // the crate's budget.
+    #[verifier::rlimit(20)]
     pub fn set_vp_registers_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: Ran)
         requires
             old(self).refines(pre@),
@@ -438,7 +441,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let (r, post, lin, out) = self.set_vp_registers(p, index, pairs, &mut page, me, pre);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
         let ghost regs = decode::vp::written(lin@.vp(v), input@, count as nat);
-        let ghost low = if lin@.has_vp(v) {
+        let ghost low = if decode::vp::has_run_page(lin@, v) {
             decode::vp::taken(page@, lin@.vp(v))
         } else {
             Map::empty()
