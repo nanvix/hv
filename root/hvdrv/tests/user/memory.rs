@@ -113,9 +113,16 @@ fn map(file: &File, partition: u64, guest: u64, address: u64, size: u64) -> (io:
 }
 
 /// Maps as [`map`] does, from an argument that starts in a read-only page, as a VMM's may: only its
-/// fields from `access` on, `status` among them, are in the writable page after it. hvdrv doesn't
-/// write the argument of a call that succeeds back, so the call succeeds.
-fn map_read_only(file: &File, partition: u64, guest: u64, address: u64, size: u64) -> Outcome {
+/// fields from `access` on, `status` among them, are in the writable page after it. hvdrv writes
+/// nothing of it back but a failed call's status, so the call ends as it would with a writable
+/// argument.
+fn map_read_only(
+    file: &File,
+    partition: u64,
+    guest: u64,
+    address: u64,
+    size: u64,
+) -> Result<(io::Result<()>, u16), String> {
     let memory = Memory::small(2 * PAGE)?;
     let offset = PAGE as usize - offset_of!(uapi::MapGpa, access);
     let arg: *mut uapi::MapGpa = memory.address.wrapping_byte_add(offset).cast();
@@ -135,11 +142,12 @@ fn map_read_only(file: &File, partition: u64, guest: u64, address: u64, size: u6
         return Err(format!("mprotect: {}", io::Error::last_os_error()));
     }
     // SAFETY: `arg` is valid for reads of a `MapGpa`, as large as `MAP_GPA` says.
-    if unsafe { ioctl(file.as_raw_fd(), uapi::MAP_GPA.into(), arg) } < 0 {
-        let error = io::Error::last_os_error();
-        return Err(format!("MAP_GPA from a read-only page: {error}"));
-    }
-    Ok(())
+    let result = match unsafe { ioctl(file.as_raw_fd(), uapi::MAP_GPA.into(), arg) } {
+        0.. => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    };
+    // SAFETY: The argument is readable, and the ioctl is over.
+    Ok((result, unsafe { arg.read() }.status))
 }
 
 /// Unmaps the mappings in the `size` bytes of guest memory from `guest`; returns the result and
@@ -169,7 +177,8 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
     let (low, high) = (Memory::small(2 * MIB)?, Memory::small(2 * MIB)?);
     // The partition's creation deposited 64 pages.
     let free = DEPOSIT_PAGES - PARTITION_FRAMES;
-    map_read_only(file, id, PAGE, low.address(), 2 * MIB)?;
+    let (result, _) = map_read_only(file, id, PAGE, low.address(), 2 * MIB)?;
+    result.map_err(|e| format!("MAP_GPA from a read-only page: {e}"))?;
     let mapped = (DEPOSIT_PAGES, free - 2 * TABLE_FRAMES);
     if pool(file)? != mapped {
         return Err(format!("mapped: {:?}", pool(file)?));
@@ -180,7 +189,8 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
         return Err(format!("an overlapping mapping: status {status:#x}"));
     }
     // hv maps a root frame only once: the same memory at other guest pages fails at its first rep.
-    let (result, status) = map(file, id, 8 * MIB, low.address(), 2 * MIB);
+    // The failed call's status reaches an argument that's partly read-only too.
+    let (result, status) = map_read_only(file, id, 8 * MIB, low.address(), 2 * MIB)?;
     fails(result, EEXIST, "a second mapping of the same memory")?;
     if status != Status::OBJECT_IN_USE.0 {
         return Err(format!("a second mapping: status {status:#x}"));
