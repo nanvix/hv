@@ -53,18 +53,23 @@ pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> b
 }
 
 /// The registers that a SetVpCpuid from CPUID table `old` to table `new` resets: the VP state
-/// whose layout the table sets, which the old values don't fit once it changes, such as the XSAVE
-/// components that the table enables. hv-abi-v0 defines it.
+/// whose layout or validity the table sets, which the old values don't fit once it changes. That's
+/// the XSAVE area but its XMM registers, whose layout the XSAVE components that the table enables
+/// fix (`abi::xsave`), and XCR0 (XFEM), which may enable only those components: its reset value,
+/// x87 alone, is valid under every table.
 #[verifier::opaque]
 pub open spec fn cpuid_reset_regs(
     old: Map<CpuidKey, (nat, nat, nat, nat)>,
     new: Map<CpuidKey, (nat, nat, nat, nat)>,
 ) -> Set<RegId> {
-    arbitrary::<
-        spec_fn(Map<CpuidKey, (nat, nat, nat, nat)>, Map<CpuidKey, (nat, nat, nat, nat)>) -> Set<
-            RegId,
-        >,
-    >()(old, new)
+    if crate::abi::xsave::features(old) == crate::abi::xsave::features(new) {
+        Set::empty()
+    } else {
+        set![
+            crate::abi::xsave::XSAVE_REST,
+            crate::abi::reg(hv_abi_verus::register::register_name::XFEM)
+        ]
+    }
 }
 
 /// `v` is an idle VP of a child.

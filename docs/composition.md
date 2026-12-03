@@ -22,28 +22,58 @@ updates this page, as it updates TRUSTED.md's rows.
 - every transition of hv, from a state whose abstraction keeps hv-spec's invariant, is a run of the model's steps,
   possibly none, followed by `env::caches_settle`.
 
-`lemma_end_to_end` then gives T1 to T5 and T10 in every reachable state. The paths below divide hv's execution
-into transitions as follows. That each one meets `refines` is the composition that stays unproven; see each path's
-"Nothing checks".
-- **Boot** is the start. The state in which the bootstrap processor first enters the root (in review: #607 to
-  #610) abstracts to `init`, and nothing before it is a transition.
-- **A root exit that hv handles itself** (an ICR or MTRR write, INIT, SIPI) is one transition, on the CPU that
-  took it, from the exit to the next entry: hv-spec's exit and inject steps.
-- **A hypercall** is one transition, from its VMCALL exit to the return to the root. It's coarse on purpose:
-  - hv holds PARTITIONS from the dispatcher's first table call until the call ends, so other CPUs' table calls
-    don't interleave with it;
-  - the guests that other CPUs run meanwhile make model runs, which T7 folds into `runs_settle`;
-  - the call linearizes at its table update under the lock. Its shootdown then invalidates the other CPUs' caches,
-    and the call returns only once the shootdown has finished;
-  - between the two, other CPUs' TLBs may hold translations that the model has dropped. So the abstraction is
-    taken at the call's return, after the caches settle, never inside the call.
-- **DispatchVp** is a sequence: each child exit that hv handles inside the dispatch, then the return to the root
-  with the exit message (#774, and the T7 refinement on #912).
-- **NMIs and kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's
-  flush, belong to the transition of the call that posted them.
+`lemma_end_to_end` then gives T1 to T5 and T10 in every reachable state. The abstraction is of the whole machine's
+state. It's taken at boundaries where no CPU is between a hypercall's linearization point and the end of its
+shootdown. hv's execution divides into transitions as follows. That each one meets `refines` is the composition
+that stays unproven; see each path's "Nothing checks".
+- **The start** is the state in which boot has handed every CPU to its root VP (in review: #607 to #610):
+  - the bootstrap processor is about to enter the root;
+  - each AP runs its root VP, parked in wait-for-SIPI;
+  - nothing is cached yet: no TLB or IOTLB entries, and no flushed generations.
 
-So the abstraction is taken on a CPU only when it's about to enter a guest, and, on a CPU that made a hypercall,
-only after the call's shootdown has finished.
+  That state abstracts to `init`: one running root VP per CPU, with no events and no run pages. `init` leaves the
+  activity open, so parked APs count.
+- **The hardware's own transitions**, each one model step:
+  - a guest's execution between an entry and its exit (`Run`);
+  - TLB fills and evictions, and IOTLB fills and evictions;
+  - device interrupts and IPIs;
+  - an NMI that no kick explains (`PlatformNmi`), which becomes pending at the CPU's root VP.
+- **A root exit that hv handles itself** is one transition, from the exit to the next entry: a run of model steps,
+  followed by `caches_settle`. The run is the exit step (`RootIntercept` for an ICR or MTRR write), then the steps
+  for the exit's effects, such as the root's next EPT generation after an MTRR write (`Invalidate`) or an IPI that an
+  ICR write sends (`Ipi`), then the injection at the next entry (`Inject`). An INIT or SIPI that an ICR write sends
+  is the target's own `Init` or `Sipi` exit step, when the target's run loop takes its latch.
+- **An NMI that no kick explains** has no exit step at the root: the root gets it with the injection (`Inject`) at
+  its next entry. While a child runs, the NMI is first the child's `Nmi` exit, which returns the CPU to the root.
+- **A hypercall** other than DispatchVp is one transition, from its VMCALL exit to the return to the root: its
+  hypercall step and its pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by
+  `caches_settle`. It's coarse on purpose:
+  - hv holds PARTITIONS, the lock that the architecture pages call hv's lock, from the dispatcher's first table
+    call until the call ends, and the call linearizes at its table update under the lock;
+  - its shootdown then invalidates the other CPUs' caches, and the call returns only once the shootdown has
+    finished;
+  - outside the lock, before the first table call and after the release, the call touches only its own CPU's
+    state: the exit, the root vCPU's registers, and the CPU's own input and output pages.
+- **DispatchVp** is a sequence (#774):
+  1. its own transition, the DispatchVp hypercall step, from the VMCALL exit to the child's first entry, with any
+     injection at that entry;
+  2. the child's execution up to each exit (`Run`);
+  3. each child exit that hv handles, with its injection, up to the next entry;
+  4. the exit that returns the CPU to the root, with the exit message.
+
+  No T7 refinement of this sequence exists yet. #912, which maps a parked VP's record to hv-spec's model of the VP,
+  is a prerequisite for it.
+- **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
+  belong to the transition of the call that posted them.
+
+Transitions on different CPUs overlap in time, and the lock doesn't cover a call from its exit to its return. The
+composition orders the transitions at their linearization points: the other CPUs' activity during a call is their
+own transitions, ordered before or after the call's. That reduction is what the lock, the call's CPU-local parts and
+T7's `runs_settle` justify. Like the rest of the composition, nothing proves it: this page names the boundaries,
+and doesn't prove that every interleaving reduces to them. Since the abstraction is never taken between a call's
+linearization point and the end of its shootdown, a CPU that made a hypercall other than DispatchVp reaches a
+boundary only once the call's shootdown has finished. DispatchVp's VMCALL is still in progress at the child's
+entries and at the child exits that hv handles, and those are boundaries of their own.
 
 ## Boot
 
@@ -81,7 +111,7 @@ sequenceDiagram
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
 | ACPI | `hv_acpi`'s RSDP, MADT, FADT, HPET and DMAR parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
 | CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
-| hv's address space | `hv_paging::hv`'s builder | Describes the image's parts, the boot pool, the persistent log and the framebuffer at their identity addresses, and RAM and the ACPI tables in the direct map; maps the CPUs' stacks above guard pages; then loads CR3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario |
+| hv's address space | `hv_paging::hv`'s builder | Describes hv's image by parts at its link addresses, each with its own rights and the page below the boot stack left out; the boot pool, the persistent log and the framebuffer at their identity addresses; and RAM and the ACPI tables in the direct map, which leaves out the image, so nothing maps hv's code writable. Maps the CPUs' stacks above guard pages, then loads CR3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario |
 | x2APIC | `hv_smp::x2apic`'s ICR encodings | x2APIC mode before the first IPI | TRUSTED: x2APIC driver; boot-smoke |
 | VMX bring-up | `hv_vmx::cpu::enter`: discovery against hv-hwspec's capabilities, IA32_FEATURE_CONTROL, the CR0 and CR4 fixed bits, VMXON | On hv's page tables, which each CPU keeps, so its host state holds their CR3; the bootstrap processor before the APs; each CPU's own VMXON region, set before the CPU comes online | TRUSTED: VMX bring-up; vmx-smoke |
 | APs | `hv_smp::x2apic` | INIT and two SIPIs at the SDM's delays; one AP at a time on the trampoline; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke |
@@ -105,10 +135,10 @@ Nothing checks:
 
 On `main`, hv stops after the kick round trips. In review:
 - #508 publishes the capabilities that all CPUs share (`hv_vmx::offer::meet`) once the APs are online;
-- #607 builds the root's EPT and the frame table at boot;
-- #742 loads the root's kernel;
 - #549 builds the frame table, starts VT-d and the run-time frames between the DMAR parse and `paging::build`, and
   maps the VT-d register windows;
+- #607 builds the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it;
+- #742 loads the root's kernel;
 - #866 and #906 make `stop::fatal` report and reset once, with the first caller winning.
 
 ## NMIs and VM exits
@@ -146,10 +176,11 @@ which reads the exit and the guest state back.
 `hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608 and #610, with INIT and SIPI from
 the #398 line and #684/#685, and the MTRR arm in #758.
 
-- **Boot, on the bootstrap processor.** `root::build` builds the frame table, the root's identity EPT and the MTRR
-  shadow (#607). Once the APs are online and their capabilities shared, `root::share` publishes one record: the EPT
-  root, the shared capabilities, the intercept filter, and the platform facts. It's claimed with AcqRel and
-  published with Release.
+- **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT and the MTRR shadow over the
+  frame table (#607). It takes the table as `frames::table` built it, after `vtd::start`, so VT-d keeps devices out
+  of hv's memory before the EPT exists. Once the APs are online and their capabilities shared, `root::share`
+  publishes one record: the EPT root, the shared capabilities, the intercept filter, and the platform facts. It's
+  claimed with AcqRel and published with Release.
 - **On every CPU.** `root::run(cpu, start)` waits for the record (Acquire), adopts the shared capabilities, and
   builds its block on its own VMCS region: intercepts, CR ownership, the EPT, and VPID 1. It applies the INIT state
   and loads the block; the bootstrap processor also takes the loader's entry (#742).
@@ -162,7 +193,8 @@ the #398 line and #684/#685, and the MTRR arm in #758.
 - **Verified contracts.**
   - hv-vmx: `Block::new` and the setters, `Processor::check`, `enter`, `load`, and `flush`.
   - hv-virt: `event::plan`.
-  - hv-vp: `signal::apply`, `latch::park`, `root::handle` and `complete`, and `icr::write`.
+  - hv-vp: `signal::apply`, `latch::park`, `root::handle` and `complete`, and `icr::write`; and `signal::window`,
+    the model of the gated entry window, with its proof (#575).
   - hv-partition: the root's policies and `Mtrrs`.
   - hv-ept: `root`.
   - What the wiring meets: a VMCS region of the CPU's own, with the revision identifier; the block loaded before
@@ -172,11 +204,11 @@ the #398 line and #684/#685, and the MTRR arm in #758.
 |---|---|
 | Only this CPU touches its VMCS region and block | Review; TRUSTED: hv's root partition |
 | The record is written once, before it's published, and never changes after | Review; smp-smoke, root-smoke |
-| The gate is cleared before the latch and the owed NMI are taken, so a later recall gates the next entry | root-smoke's INIT/SIPI rounds and NMIs |
+| The gate is cleared (SeqCst) before the latch and the owed NMI are taken, and the entry checks it last, inside the entry window (#572). An NMI in the window is rewound to the window's start (#615), so the work that its kick brought gates the entry; the rewind requires that nothing the NMI handler serves loads, clears or writes a VMCS, or touches `vm_enter`'s frame. Until #615 merges, that work waits for the vCPU's next exit | The protocol: `hv_vp::signal::window`'s proof (#575). The rewind's requirement: review. root-smoke's INIT/SIPI rounds and NMIs run the paths, but don't establish the ordering |
 | An NMI exit reaches hv's NMI handler with NMIs still blocked; its `iretq` unblocks them | Review; root-smoke |
 | The intercepts pass the entry checks: PAUSE exiting only where forced, or nested and available | root-smoke |
 | A halted vCPU enters active where the processor can't enter the HLT state | root-smoke under WHPX |
-| CR0's PE/PG read shadow is synced before each entry; VPID 1 is flushed after INIT and on a change of PG | root-smoke's mode switches |
+| CR0's PE/PG read shadow is synced before each entry; VPID 1 is flushed after INIT and on a change of PG | root-smoke's long-mode round (#685): each AP turns on PE, then PG, and is INITed again from 64-bit mode. vmx-root-payloads' APs do the same (#742). #613's rounds stay in real mode |
 | PARTITIONS is locked before `retype_root`'s locks, as in the hypercall glue (#758) | Review; vmx-root-payloads |
 | INIT at the bootstrap processor, a triple fault, an EPT violation, or an unsupported exit resets the platform | Review; TRUSTED: root platform |
 
@@ -218,7 +250,7 @@ with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
 | No table lock is held across the run; the slot's claim is the record's only owner | The slot protocol is verified; review of #749's release order |
 | Only the calling CPU uses its binding cell | Review |
 | The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
-| The root's block is loaded again after a run, which leaves no block current | Review; root-smoke, vmx-root-payloads' `world` case |
+| The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
 | The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
@@ -227,12 +259,14 @@ with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
-  The T6 refinement on #912 is meant to close that;
+  A T6 refinement would close that. #912, which maps a parked VP's record to hv-spec's model of the VP, is a
+  prerequisite for it;
 - the capabilities assumption above;
 - that a dispatch refused at the entry checks leaves the dirty fields and the pending event alone (#774
   follow-up);
 - the hooks for #MC and the watchdog, which aren't in the child loop yet;
-- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step (#912).
+- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, for which #912's mapping is also a
+  prerequisite.
 
 ## Hypercall entry (in review)
 
@@ -242,16 +276,17 @@ Nothing checks:
 - the ports: #678, #680, #691/#701, #727/#729, and #810;
 - DispatchVp (#774) and the MTRR arm (#758).
 
-- **Boot, on the bootstrap processor.** After the APs are online and before `root::share`, the order is:
-  1. `vtd::bound`;
-  2. `frames::start`, which returns the run-time frames;
-  3. `vtd::log_faults`;
-  4. `hypercall::start`, which checks that the boot pool covers the partition cap, starts the shootdown
-     generations, the children's world switch and the VP directory, and builds `Partitions` under the PARTITIONS
-     ticket lock.
+- **Boot, on the bootstrap processor**, in two phases (#749's `main`):
+  1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
+     `vtd::bound` reads the root's identity-domain bound from the frame table, then `frames::start` takes the table
+     and returns the run-time frames.
+  2. After the APs are online and `vmx::share`, before `root::share`: `vtd::log_faults`, then `hypercall::start`.
+     That checks that the boot pool covers the partition cap, starts the shootdown generations, the children's
+     world switch and the VP directory, and builds `Partitions` under the PARTITIONS ticket lock.
 - **At run time, on any CPU.** The root loop's VMCALL arm calls `hypercall::vmcall`. That calls
   `hv_hypercall::vmcall::handle` with the CPU's own input and output pages, drains the DMA fault log after a
-  completed LogRead or Stats, releases the lock, and applies the result. DispatchVp goes to the child run loop.
+  LogRead or Stats that completed, even with an error, releases the lock, and applies the result. DispatchVp goes
+  to the child run loop.
 - **Verified contracts.**
   - `hv_hypercall::vmcall::handle`, which requires that the table refines a state that keeps hv-spec's invariant,
     and ensures `handled`, which `lemma_t7` makes a step of hv-spec's system (T7).
@@ -260,7 +295,7 @@ Nothing checks:
 
 | Obligation | Checked by |
 |---|---|
-| PARTITIONS is held from the dispatcher's first table call until the VMCALL ends, shootdowns and drains included; DispatchVp and refused calls take no lock | Review; vmx-root-payloads' `memory` and `dispatch` cases |
+| PARTITIONS is held from the dispatcher's first table call until the VMCALL ends, shootdowns and drains included. DispatchVp, and a call that the dispatcher refuses from its registers alone, take none, but for LogRead and Stats: hv takes the lock for their DMA-fault drain after any completion, a refusal included. A call refused at its input frame has taken the lock for the `root_page` check | Review; vmx-root-payloads' `memory` and `dispatch` cases |
 | Root pages are copied through the direct map only after the verified `root_page` check, under the same hold, into per-CPU pages, with each word read once | Review; the `memory` case |
 | The result goes back as `lemma_return` says: RAX (and RDX/R8 for a fast call), RIP past the VMCALL, RCX for a rep call that continues, #UD from the root's user mode | Review; the `dispatch` case |
 | The table starts once, on the bootstrap processor, before any VMCALL, in `Partitions::new`'s required state, with the directory's CPU numbering | Review; vmx-smoke's partition-table line |
