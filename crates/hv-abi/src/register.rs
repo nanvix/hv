@@ -36,9 +36,13 @@ impl RegisterName {
     /// register reads as zero and takes only zero.
     pub const PENDING_EVENT1: Self = Self(0x0001_0005);
     /// The [`PendingDebugException`]s that the VP's next entry delivers: those that an interrupt
-    /// shadow or a halt held back when it exited, such as a single step over `MOV SS`. A VMM that
-    /// saves and restores a VP's registers saves and restores this one too. It resets to zero, and
-    /// INIT clears it.
+    /// shadow or a halt held back when it exited, such as a single step over `MOV SS`. hv sets the
+    /// single-step bit itself when it completes an instruction for a VP whose RFLAGS.TF is set, as
+    /// the processor would, and no other write changes the register implicitly. With an interrupt
+    /// shadow, VM entry needs the single-step bit set exactly when RFLAGS.TF is (and the guest's
+    /// IA32_DEBUGCTL.BTF clear), so `DISPATCH_VP` fails with `INVALID_REGISTER_VALUE` otherwise. A
+    /// VMM that saves and restores a VP's registers saves and restores this one too. It resets to
+    /// zero, and INIT clears it.
     pub const PENDING_DEBUG_EXCEPTION: Self = Self(0x0001_0007);
 
     pub const RAX: Self = Self(0x0002_0000);

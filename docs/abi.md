@@ -205,10 +205,10 @@ finalization and for a running or shut-down VP. The register and state calls nee
 sets all its values or none. The set calls check each value on its own (reserved bits, the VP's CPUID features);
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
 `INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. In v0, `DispatchVp` also
-fails that way for a VP in 32-bit PAE paging mode (CR0.PG and CR4.PAE set, EFER.LMA clear) whose CR0, CR3, or CR4 a
-`SetVpRegisters` has set since the VP last ran: hv would have to load the page-directory pointers from guest
-memory, as MOV to CR3 does, which v0 doesn't. A VP that the guest itself put in that mode runs, since the CPU loaded
-the pointers, and a 64-bit guest is never in it at an exit. State types: `XSAVE`
+fails that way for a VP in 32-bit PAE paging mode (CR0.PG and CR4.PAE set, EFER.LMA clear): entering it would need
+its page-directory pointers, which hv would have to load from guest memory, as MOV to CR3 does. So a 32-bit PAE
+guest can't run in v0. A 64-bit guest passes from protected mode without paging straight into IA-32e mode, so it
+never stops in that mode. State types: `XSAVE`
 (1), the compacted `XSAVES` format of the features that the VP's CPUID enables; `APIC` (2), stage B only
 (`FEATURE_UNAVAILABLE` in v0). `GetVpState` writes the state into the pages that it lists, and its size into the
 output page. If the pages are too small, it fails with `INSUFFICIENT_BUFFER` and still writes the size, so a VMM
@@ -302,9 +302,12 @@ event 0) together, since it checks each value on its own, but `DispatchVp` fails
 both registers are pending, and no exit leaves both. The pending debug exceptions (TLFS
 `HvX64RegisterPendingDebugException`, 0001_0007h, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
 breakpoints met; bit 4, a single step) are the debug exceptions that an interrupt shadow or a halt held back at an
-exit, such as a single step over MOV SS, which the VP's next entry delivers. A VMM that saves and restores a VP's
-registers saves and restores them too; they reset to zero, and INIT clears them. The run page's injection is
-separate: hv queues it as `AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
+exit, such as a single step over MOV SS, which the VP's next entry delivers. hv sets the single-step bit itself when it
+completes an instruction for a VP whose RFLAGS.TF is set, where the processor would raise the trap; no other write
+changes the register implicitly. With an interrupt shadow, VM entry needs the bit set exactly when RFLAGS.TF is (and
+the guest's IA32_DEBUGCTL.BTF clear), so `DispatchVp` fails with `INVALID_REGISTER_VALUE` otherwise. A VMM that
+saves and restores a VP's registers saves and restores this register too; it resets to zero, and INIT clears it. The
+run page's injection is separate: hv queues it as `AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
 and the APIC registers stay the VMM's until stage B.
 
