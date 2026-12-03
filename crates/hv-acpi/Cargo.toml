@@ -1,0 +1,24 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hv-acpi"
+description = "Verified parsers for the ACPI tables hv reads at boot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+vstd = { workspace = true }
+
+[package.metadata.verus]
+verify = true
+
+[package.metadata.hv]
+rlimit = 10
+
+[lints]
+workspace = true
