@@ -43,15 +43,19 @@ pub unsafe fn read(msr: u32) -> u64
 ///
 /// # Safety
 ///
-/// The MSR must exist and accept `value`, and the new configuration must keep the code that runs
-/// afterwards sound.
+/// The MSR must exist and accept `value`. Afterwards, hv's running state is what the code that runs
+/// next expects: its page tables and their protections (CR0.WP, CR4.SMEP and CR4.SMAP, EFER.NXE),
+/// the memory types that its mappings assume (IA32_PAT and the MTRRs), its descriptor tables and
+/// task-state segment, its stacks, and the GS base, which locates its per-CPU data. hv has no user
+/// mode and runs neither SYSCALL nor SYSENTER, so their MSRs aren't part of that state.
 #[verifier::external_body]
 pub unsafe fn write(msr: u32, value: u64)
     opens_invariants none
     no_unwind
 {
     let (low, high) = (value as u32, (value >> 32) as u32);
-    // SAFETY: the caller guarantees that the write is sound.
+    // SAFETY: the caller guarantees that the MSR takes the value, and that hv's running state stays
+    // what the code that runs next expects.
     unsafe {
         asm!(
             "wrmsr",
@@ -82,8 +86,9 @@ pub fn fence()
 ///
 /// # Safety
 ///
-/// If the processor takes the write, the new configuration must keep the code that runs
-/// afterwards sound. The processor must run on hv's IDT, whose #GP handler resumes at the fixups.
+/// If the processor takes the write, hv's running state is afterwards what the code that runs next
+/// expects, as for [`write`]. The processor must run on hv's IDT, whose #GP handler resumes at the
+/// fixups.
 #[verifier::external_body]
 pub unsafe fn try_write(msr: u32, value: u64) -> bool
     opens_invariants none
@@ -91,8 +96,9 @@ pub unsafe fn try_write(msr: u32, value: u64) -> bool
 {
     let (low, high) = (value as u32, (value >> 32) as u32);
     let ok: u32;
-    // SAFETY: the caller guarantees that the write is sound if the processor takes it, and that
-    // a #GP at the `wrmsr` resumes at the label after it, with `ok` still 0.
+    // SAFETY: the caller guarantees that hv's running state stays what the code that runs next
+    // expects if the processor takes the write, and that a #GP at the `wrmsr` resumes at the label
+    // after it, with `ok` still 0.
     unsafe {
         asm!(
             "xor {ok:e}, {ok:e}",
