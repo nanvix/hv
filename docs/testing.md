@@ -80,8 +80,8 @@ run.
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
   change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally. CI checks
   `fuzz/` with `--locked`: until the update is committed, `lint` and `test` there leave `fuzz/` out, run the rest,
-  and fail with the fix, `cargo update --workspace --manifest-path fuzz/Cargo.toml`. `cargo xtask fuzz` asks for it
-  too, since the container reads the checkout without writing to it.
+  and fail with the fix, `cargo update --workspace --manifest-path fuzz/Cargo.toml`. Since the container reads the
+  checkout without writing to it, `cargo xtask fuzz` runs that update first, or in CI asks for it.
 - hv-partition's port doubles (`src/ports/mock.rs` and `src/ports/vps/mock.rs`) are the targets' too: `fuzz/` compiles
   them, so a port change that updates them keeps it building. Only the root's identity maps, whose failures a run turns
   on and off, have doubles of their own, in `fuzz/src/ports.rs`.

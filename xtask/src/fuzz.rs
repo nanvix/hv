@@ -16,16 +16,21 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Args as ClapArgs;
 
-use crate::docker;
 use crate::workspace::Workspace;
+use crate::{docker, process};
 
 /// The name that `--affected` gives fuzz/ when a file in it changes: it's no workspace package.
 pub const PACKAGE: &str = "fuzz";
 
-/// What brings fuzz/Cargo.lock up to date after a crate that fuzz/ builds changed its
-/// dependencies: it refreshes the entries of the repository's crates, and keeps every other
-/// version.
-const UPDATE_LOCK: &str = "cargo update --workspace --manifest-path fuzz/Cargo.toml";
+/// The cargo command that brings fuzz/Cargo.lock up to date after a crate that fuzz/ builds
+/// changed its dependencies: it refreshes the entries of the repository's crates, and keeps every
+/// other version.
+const UPDATE_LOCK: [&str; 4] = [
+    "update",
+    "--workspace",
+    "--manifest-path",
+    "fuzz/Cargo.toml",
+];
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -61,10 +66,14 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let images = workspace.root.join("target").join("images");
     let time = args.time.to_string();
     let flags = flags(&manifest, target)?;
+    // The container builds fuzz/ from a checkout that it can't write to. Outside CI, the lock is
+    // brought up to date here, as cargo does in `cargo xtask lint` and `test`.
     if stale(workspace)? {
-        bail!(stale_message(
-            "the container builds fuzz/ from a read-only checkout"
-        ));
+        let why = "the container builds fuzz/ from a read-only checkout";
+        ensure!(!ci(), stale_message(why));
+        let mut update = workspace.cargo();
+        update.args(UPDATE_LOCK);
+        process::run(&mut update)?;
     }
     if let Some(artifact) = &args.tmin {
         let artifact = in_container(&images, artifact)?;
@@ -167,7 +176,8 @@ fn refuses_update(stderr: &str) -> bool {
 fn stale_message(why: &str) -> String {
     format!(
         "fuzz/Cargo.lock is out of date with the crates that fuzz/ builds (a dependency changed), \
-         and {why}: run `{UPDATE_LOCK}`, and commit fuzz/Cargo.lock"
+         and {why}: run `cargo {}`, and commit fuzz/Cargo.lock",
+        UPDATE_LOCK.join(" ")
     )
 }
 
