@@ -59,13 +59,16 @@ fn sets_and_gets_state() {
     let mut buffer = vec![0; 2 * 4096];
     let size = vp.get_state(StateType::XSAVE, &mut buffer).unwrap();
     assert_eq!(buffer[..size], xsave);
-    // A buffer a page short, and one a byte short, which whole pages would hold.
+    // A buffer a page short, and one a byte short, which whole pages would hold: neither gets
+    // any of the state.
+    buffer.fill(0xa5);
     for short in [4096, 4999] {
         let error = vp
             .get_state(StateType::XSAVE, &mut buffer[..short])
             .unwrap_err();
         assert_eq!(error.request(), "GET_VP_STATE");
         assert_eq!(error.status(), Some(Status::INSUFFICIENT_BUFFER));
+        assert!(buffer.iter().all(|&byte| byte == 0xa5));
     }
 }
 
