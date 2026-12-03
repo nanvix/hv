@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Throwaway nested-SVM probe (docs/nested-probe.md, PLAN.md section 7.6): does QEMU TCG with
+//! Throwaway nested-SVM probe (docs/nested-svm-probe.md, PLAN.md section 7.6): does QEMU TCG with
 //! `+svm,+npt` give a hypervisor (L1) what an SVM backend needs to run a guest (L2)?
 //!
 //! It reuses the Verus spike probe's PVH entry, which QEMU's `-kernel` enters, and its COM1 and

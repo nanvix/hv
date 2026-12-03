@@ -7,7 +7,7 @@
 
 [package]
 name = "svm-probe"
-description = "Nested SVM probe under QEMU TCG (throwaway; docs/nested-probe.md)"
+description = "Nested SVM probe under QEMU TCG (throwaway; docs/nested-svm-probe.md)"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.0"
