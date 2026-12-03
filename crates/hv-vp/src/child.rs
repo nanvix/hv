@@ -20,11 +20,13 @@ use vstd::prelude::*;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Plan, plan};
 use hv_virt::exit::{Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
+use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{Recorded, Reflection, reflect, reflection};
 
+use crate::dispatch::{CHILD_VPID, pae_paging};
 use crate::inputs::Inputs;
 use crate::record::Record;
 use crate::root::complete;
@@ -40,7 +42,8 @@ pub enum Stop {
     Interrupted,
     /// The VP shut down, as on a triple fault.
     Shutdown,
-    /// The VP's control block fails the entry checks.
+    /// The VP's control block fails the entry checks, or its guest is in 32-bit PAE paging mode,
+    /// which v0 doesn't run (`dispatch::pae_paging`).
     Invalid,
     /// hv can't enter the VP in its activity: it halted, and the backend has no halted state.
     Idle,
@@ -72,6 +75,10 @@ pub struct Windows {
 pub enum Handled {
     /// hv completed the exit: the VP continues.
     Done,
+    /// hv completed a write that turned paging on or off (`exits::mov_to_cr0`): the run drops the
+    /// VP's guest-linear translations before its next entry, as the processor does, and the VP
+    /// continues.
+    Paging,
     /// hv raises this exception at the instruction, as for a VMX instruction (#UD). Its error code
     /// is the one that it pushes in protected mode; in real mode, the run drops it.
     Raise { vector: u8, error_code: Option<u32> },
@@ -274,7 +281,7 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, and how many exits hv handled itself meanwhile. It
 /// enters the VP at most `HANDLED_LIMIT` times, each time after the block passes the entry checks
-/// (T8).
+/// (T8) and only outside 32-bit PAE paging mode, whose page-directory pointers v0 doesn't load.
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
@@ -342,7 +349,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 nmi_window: mine.nmi_window || windows.nmi,
             },
         );
-        if !cpu.check(&rec.block) {
+        if pae_paging(&rec.block) || !cpu.check(&rec.block) {
             rec.redo = match mine.inject {
                 Some(e) => Some(e),
                 None => held,
@@ -386,6 +393,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             } else {
                 match host.handle(rec, info) {
                     Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
+                    Handled::Paging => {
+                        cpu.flush(Flush::Vp(CHILD_VPID));
+                        rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+                    },
                     Handled::Raise { vector, error_code } => {
                         reassert::<P::Block, H>(host, info.interrupted);
                         reassert::<P::Block, H>(host, held);

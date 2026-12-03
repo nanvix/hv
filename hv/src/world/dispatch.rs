@@ -757,7 +757,12 @@ impl Host<Block> for Child<'_> {
                         };
                         match exits::mov_to_cr0(&s, source(rec, gpr)) {
                             Cr0Write::Gp => gp,
-                            Cr0Write::Set { shadow, actual } => {
+                            Cr0Write::Set {
+                                shadow,
+                                actual,
+                                efer,
+                                paging,
+                            } => {
                                 let cr0 = Owned {
                                     mask: OWNED_CR0,
                                     shadow,
@@ -768,9 +773,14 @@ impl Host<Block> for Child<'_> {
                                 };
                                 rec.block.set_cr_ownership(cr0, cr4);
                                 rec.block.set_reg(Reg::Cr0, actual);
-                                done(rec)
+                                rec.block.set_reg(Reg::Efer, efer);
+                                complete(&mut rec.block, len);
+                                if paging {
+                                    Handled::Paging
+                                } else {
+                                    Handled::Done
+                                }
                             }
-                            Cr0Write::Unsupported => Handled::Vmm,
                         }
                     }
                     (4, CrOp::Write { gpr }) if exits::mov_to_cr4(source(rec, gpr)) => gp,

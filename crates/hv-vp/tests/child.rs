@@ -12,14 +12,14 @@ use std::alloc::{Layout, alloc};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
-use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, HANDLED_LIMIT};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run, take_event};
 use hv_vp::directory::slot::{Observed, Stats};
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, Refusal, dispatch};
+use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
@@ -116,6 +116,8 @@ struct Hv {
     /// The times that hv switched to the VP's software-switched state and back.
     entered: u32,
     left: u32,
+    /// The CR0 that the VP's MOV to CR0 sets, a write that turns paging on or off.
+    cr0: Option<u64>,
 }
 
 impl Host<Block> for Hv {
@@ -204,6 +206,14 @@ impl Host<Block> for Hv {
             Exit::Rdpmc => Handled::Raise {
                 vector: 13,
                 error_code: Some(0),
+            },
+            Exit::CrAccess { cr: 0, .. } => match self.cr0 {
+                Some(cr0) => {
+                    rec.block.set_reg(Reg::Cr0, cr0);
+                    complete(&mut rec.block, info.insn_len);
+                    Handled::Paging
+                }
+                None => Handled::Vmm,
             },
             _ => Handled::Vmm,
         }
@@ -336,6 +346,39 @@ fn hv_completes_hlt_before_the_vmm_sees_it() {
         exit(Exit::Hlt, 1)
     );
     assert_eq!(rec.block.reg(Reg::Rip), 0x101);
+}
+
+/// The exit of a MOV to CR0 from RAX, which hv handles.
+fn mov_to_cr0() -> Run {
+    let write = Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Write { gpr: 0 },
+    };
+    Run::exit(write, 3)
+}
+
+#[test]
+fn a_cr0_write_that_switches_paging_drops_the_vps_translations() {
+    let (mut cpu, mut rec) = child([mov_to_cr0(), Run::exit(Exit::Hlt, 1)]);
+    let mut hv = Hv {
+        cr0: Some(0x8000_0011),
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert_eq!(cpu.vp_flushes, [CHILD_VPID]);
+}
+
+#[test]
+fn a_run_never_enters_a_vp_in_32_bit_pae_paging_mode() {
+    // The VP turns paging on with CR4.PAE set and IA32_EFER.LME clear.
+    let (mut cpu, mut rec) = child([mov_to_cr0(), Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Cr4, 0x20);
+    let mut hv = Hv {
+        cr0: Some(0x8000_0011),
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Invalid);
+    assert_eq!(cpu.left(), 1, "hv didn't enter the VP again");
 }
 
 #[test]

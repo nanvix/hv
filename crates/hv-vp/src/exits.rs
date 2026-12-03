@@ -19,7 +19,7 @@ use vstd::prelude::*;
 use hv_hwspec::bits::bit;
 use hv_hwspec::cr::CrState;
 #[cfg(verus_keep_ghost)]
-use hv_hwspec::cr::{cr0_after_mov, mov_to_cr0_faults, xsetbv_faults};
+use hv_hwspec::cr::{cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults, xsetbv_faults};
 use hv_partition::root::cr::{CR0_NE, CR4_SMXE, CR4_VMXE};
 use hv_partition::root::exits::{self, Effect};
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
@@ -44,11 +44,11 @@ pub const OWNED_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
 pub enum Cr0Write {
     /// The instruction raises #GP, and nothing changes.
     Gp,
-    /// The child runs with CR0 `actual`, and reads its owned bits from `shadow`.
-    Set { shadow: u64, actual: u64 },
-    /// The write changes PG, which hv doesn't emulate yet (IA32_EFER.LMA, the PDPTEs, and the
-    /// TLB): the exit goes to the VMM.
-    Unsupported,
+    /// The child runs with CR0 `actual`, reads its owned bits from `shadow`, and has IA32_EFER
+    /// `efer`, whose LMA follows the new PG, which activates or deactivates IA-32e mode. If the
+    /// write turned paging on or off (`paging`), the processor drops the VP's guest-linear
+    /// translations, as hv's run then does.
+    Set { shadow: u64, actual: u64, efer: u64, paging: bool },
 }
 
 /// Whether MOV to CR0 with source `value` faults in state `s` (hv-hwspec's `mov_to_cr0_faults`).
@@ -72,38 +72,39 @@ fn cr0_faults(s: &CrState, value: u64) -> (f: bool)
 }
 
 /// What hv does with a child's MOV to CR0 of `value` from state `s`, which exited because it
-/// changes a bit that hv owns: #GP where hv-hwspec's model says that the processor faults; else,
-/// unless it changes PG, the new CR0 (`cr0_after_mov`), with its owned bits in the shadow, and with
-/// CD and NW clear and NE set in the CR0 that the child runs with. Only PG of `s.cr0` matters,
-/// which hv doesn't own, so `s.cr0` may be the CR0 that the child runs with.
+/// changes a bit that hv owns: #GP where hv-hwspec's model says that the processor faults; else
+/// the new CR0 (`cr0_after_mov`), with its owned bits in the shadow, and with CD and NW clear and NE
+/// set in the CR0 that the child runs with, and IA32_EFER with LMA set to LME ANDed with the new PG
+/// (`efer_after_mov_to_cr0`), as the processor applies it. A write that turns on 32-bit PAE paging
+/// takes effect too, and the run's next entry refuses the VP, as DispatchVp does
+/// (`dispatch::pae_paging`). Only PG of `s.cr0` matters, which hv doesn't own, so `s.cr0` may be
+/// the CR0 that the child runs with.
 pub fn mov_to_cr0(s: &CrState, value: u64) -> (r: Cr0Write)
     ensures
         mov_to_cr0_faults(*s, value) ==> r is Gp,
-        !mov_to_cr0_faults(*s, value) && bit(value, 31) == bit(s.cr0, 31) ==> r == (Cr0Write::Set {
+        !mov_to_cr0_faults(*s, value) ==> r == (Cr0Write::Set {
             shadow: cr0_after_mov(value) & OWNED_CR0,
             actual: (cr0_after_mov(value) & !CHILD_CR0) | CR0_NE,
+            efer: efer_after_mov_to_cr0(*s, value),
+            paging: bit(value, 31) != bit(s.cr0, 31),
         }),
-        !mov_to_cr0_faults(*s, value) && bit(value, 31) != bit(s.cr0, 31) ==> r is Unsupported,
         r matches Cr0Write::Set { actual, .. } ==> actual & CHILD_CR0 == 0 && actual & CR0_NE != 0,
 {
     if cr0_faults(s, value) {
         return Cr0Write::Gp;
     }
-    let cr0 = s.cr0;
+    let (cr0, efer) = (s.cr0, s.efer);
     proof {
-        assert(1u64 << 31u64 == 0x8000_0000) by (bit_vector);
-    }
-    if (value ^ cr0) & 0x8000_0000 != 0 {
-        proof {
-            assert((value ^ cr0) & 0x8000_0000 != 0 <==> ((value & 0x8000_0000 != 0) != (cr0
-                & 0x8000_0000 != 0))) by (bit_vector);
-        }
-        return Cr0Write::Unsupported;
-    }
-    proof {
-        assert((value ^ cr0) & 0x8000_0000 == 0 <==> ((value & 0x8000_0000 != 0) == (cr0
+        assert(1u64 << 31u64 == 0x8000_0000 && 1u64 << 8u64 == 0x100) by (bit_vector);
+        assert((value ^ cr0) & 0x8000_0000 != 0 <==> ((value & 0x8000_0000 != 0) != (cr0
             & 0x8000_0000 != 0))) by (bit_vector);
     }
+    let paging = (value ^ cr0) & 0x8000_0000 != 0;
+    let efer = if efer & 0x100 != 0 && value & 0x8000_0000 != 0 {
+        efer | 0x400
+    } else {
+        efer & !0x400u64
+    };
     let after = (value & 0xe005_003f) | 0x10;
     let actual = (after & !CHILD_CR0) | CR0_NE;
     proof {
@@ -112,7 +113,7 @@ pub fn mov_to_cr0(s: &CrState, value: u64) -> (r: Cr0Write)
         assert(((after & !((1u64 << 29u64) | (1u64 << 30u64))) | (1u64 << 5u64)) & (1u64 << 5u64)
             != 0) by (bit_vector);
     }
-    Cr0Write::Set { shadow: after & OWNED_CR0, actual }
+    Cr0Write::Set { shadow: after & OWNED_CR0, actual, efer, paging }
 }
 
 /// What hv does with a child's MOV to CR4 of `value` that exits: whether it raises #GP. It exits

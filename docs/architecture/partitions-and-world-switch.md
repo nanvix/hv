@@ -191,7 +191,13 @@ migration rule for it is implemented and tested. In v0, children don't see AMX a
 and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
 CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
 switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
-switch: no child can turn them on. When a feature leaves the mask, its obligations join the list above: XFD and
+switch: no child can turn them on. A child's MOV to CR0 that changes CD, NW, or NE exits, and hv applies it as the
+processor would (hv-vp's `exits::mov_to_cr0`): the child reads back what it wrote, while it runs with CD and NW
+clear, and a write that turns paging on or off also sets IA32_EFER.LMA to LME ANDed with the new PG and drops the
+VP's guest-linear translations, as the processor does. A write that turns on 32-bit PAE paging takes effect too,
+but hv doesn't load that mode's page-directory pointers in v0, so the run ends there with
+`INVALID_VP_REGISTER_VALUE`, as `DispatchVp` would refuse it. When a feature leaves the mask, its obligations join
+the list above: XFD and
 `XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers. The root
 may use CET: hv doesn't switch the CET MSRs, since its VMCSs leave the CET load controls off, so the root's values
 stay in the CPU while a child runs. No child can use them: hv owns CR4.CET for children, the children's filter
