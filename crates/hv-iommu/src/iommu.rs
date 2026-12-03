@@ -63,6 +63,16 @@ pub fn check_fits(caps: &Caps, limit: u64, max_leaf: u64) -> (ok: bool)
         || caps.page_1g)
 }
 
+/// What a unit reports through its fault registers (§7.1.3): a DMA fault that it recorded, or
+/// that it dropped faults because its fault-recording registers were full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaFault {
+    /// Unit `unit` recorded `fault`.
+    Recorded { unit: usize, fault: Fault },
+    /// Unit `unit` dropped faults: its fault-recording registers were full (FSTS_REG.PFO).
+    Lost { unit: usize },
+}
+
 /// hv's units, its tables below `limit`, the identity domain that they reference, and the
 /// hidden frames whose translations the units may still cache.
 pub struct Iommu<B: Bus, M: TableMem, A: FrameAlloc> {
@@ -356,6 +366,84 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             assert(self.units@ =~= prev.update(i as int, unit));
         }
         fault
+    }
+
+    /// Takes the first report that the units have, in unit order: a fault that a unit recorded,
+    /// whose record it clears, or, once the unit's records are empty, that it dropped faults,
+    /// which it clears so that the unit records faults again. One call goes through the units
+    /// once, but a device that keeps faulting refills their records: callers bound how many
+    /// reports they take at a time.
+    pub fn next_fault(&mut self) -> (r: Option<DmaFault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).units().len() == old(self).units().len(),
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
+            final(self).spec_root() == old(self).spec_root(),
+    {
+        proof {
+            assert forall|j: int| 0 <= j < self.units@.len() implies {
+                &&& #[trigger] self.units@[j].wf()
+                &&& self.units@[j].hw().rta == self.tables.spec_root()
+                &&& fits(self.units@[j].spec_caps(), self.limit@, self.domain.spec_max_leaf())
+            } by {
+                assert(old(self).units@[j].wf());
+            }
+        }
+        let mut i: usize = 0;
+        while i < self.units.len()
+            invariant
+                self.tables == old(self).tables,
+                self.domain == old(self).domain,
+                self.limit == old(self).limit,
+                self.stale == old(self).stale,
+                self.units@.len() == old(self).units@.len(),
+                i <= self.units@.len(),
+                old(self).wf(),
+                forall|j: int|
+                    0 <= j < self.units@.len() ==> {
+                        &&& #[trigger] self.units@[j].wf()
+                        &&& self.units@[j].hw().rta == self.tables.spec_root()
+                        &&& fits(
+                            self.units@[j].spec_caps(),
+                            self.limit@,
+                            self.domain.spec_max_leaf(),
+                        )
+                    },
+            decreases self.units@.len() - i,
+        {
+            let ghost prev = self.units@;
+            let mut unit = self.units.remove(i);
+            let ghost before = unit;
+            proof {
+                assert(before == prev[i as int]);
+                assert(prev[i as int].wf());
+            }
+            let fault = unit.take_fault();
+            let lost = if fault.is_none() {
+                unit.take_overflow()
+            } else {
+                false
+            };
+            proof {
+                assert(unit.hw() == before.hw() && unit.spec_caps() == before.spec_caps());
+            }
+            self.units.insert(i, unit);
+            proof {
+                assert(self.units@ =~= prev.update(i as int, unit));
+            }
+            if let Some(fault) = fault {
+                return Some(DmaFault::Recorded { unit: i, fault });
+            }
+            if lost {
+                return Some(DmaFault::Lost { unit: i });
+            }
+            i += 1;
+        }
+        None
     }
 
     /// The number of units.
