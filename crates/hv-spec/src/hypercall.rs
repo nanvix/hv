@@ -279,7 +279,11 @@ pub open spec fn valid(s: State, call: Call) -> bool {
                 Some(vector) => vector == 2 || 16 <= vector <= 255,
                 None => true,
             }
-            &&& vp::state_valid(s.vp(vp).regs.union_prefer_right(dirty), s.vp(vp).activity)
+            &&& vp::state_valid(
+                s.platform,
+                s.vp(vp).regs.union_prefer_right(dirty),
+                s.vp(vp).activity,
+            )
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {
