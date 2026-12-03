@@ -92,13 +92,14 @@ pub fn check_openvmm(workspace: &Workspace, strict: bool) -> Result<()> {
     let head = submodule_head(&status).with_context(|| {
         "third_party/openvmm isn't checked out: run git submodule update --init third_party/openvmm"
     })?;
-    // Changes to tracked files; untracked ones build only if a tracked file names them.
+    // Changes to tracked files, and untracked files, which can steer a build too, as a
+    // .cargo/config does. The fork's .gitignore covers only build outputs and local artifacts.
     let changes = git(&[
         "-C",
         "third_party/openvmm",
         "status",
         "--porcelain",
-        "--untracked-files=no",
+        "--untracked-files=all",
     ])?;
     let (off_pin, changed) = (head != pinned, !changes.trim().is_empty());
     if strict {
@@ -109,13 +110,18 @@ pub fn check_openvmm(workspace: &Workspace, strict: bool) -> Result<()> {
         );
         ensure!(
             !changed,
-            "third_party/openvmm has local changes, which the openvmm-hv RPM mustn't build under the \
-             pinned commit's name: commit them to the fork and bump the pin, or stash them"
+            "third_party/openvmm has local changes or untracked files, which the openvmm-hv RPM \
+             mustn't build under the pinned commit's name: commit them to the fork and bump the pin, \
+             or stash or remove them (git -C third_party/openvmm status)"
         );
     } else if off_pin || changed {
         eprintln!(
             "note: building third_party/openvmm at {head}{}, not the pinned {pinned}",
-            if changed { " with local changes" } else { "" }
+            if changed {
+                " with local changes or untracked files"
+            } else {
+                ""
+            }
         );
     }
     Ok(())

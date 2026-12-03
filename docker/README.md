@@ -86,7 +86,8 @@ publishes all the RPMs as a local repository in `/out/rpms` (`<repo>\target\imag
 `kernel-hv` is rebuilt only when its directory, its pinned source, or any package installed in the
 image changes; delete `/cache/rpms/kernel-hv` to force a rebuild. So is `openvmm-hv`, whose pins are
 OpenVMM's commit and toolchain, mu_msvm's release, and `rpm-release`: `cargo xtask rpms` first checks
-that the `third_party/openvmm` submodule is at the pinned commit, without local changes. Its Cargo downloads and build directory
+that the `third_party/openvmm` submodule is at the pinned commit, without local changes or untracked
+files. Its Cargo downloads and build directory
 stay in `/cache/openvmm`, which `cargo xtask openvmm` shares, and mu_msvm's release asset in
 `/cache/openvmm/mu_msvm`. `hvdrv-kmod` takes seconds, so
 it's rebuilt every time, for that `kernel-hv`. So is `hv-tools`, because that check doesn't cover
