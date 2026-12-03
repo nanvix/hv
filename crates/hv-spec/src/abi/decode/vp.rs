@@ -83,6 +83,90 @@ pub open spec fn assocs(p: Seq<u8>, n: nat) -> Regs
     }
 }
 
+/// The `RegisterAssoc` at index `k` after a 16-byte header holds a value that VP `v` may hold
+/// (`abi::value_valid`).
+pub open spec fn entry_valid(v: Vp, p: Seq<u8>, k: int) -> bool {
+    let off = 16 + 32 * k;
+    crate::abi::value_valid(v, le_u32(p, off) as nat, le_u128(p, off + 16) as int)
+}
+
+/// The registers that the first `n` `RegisterAssoc`s after a 16-byte header write to VP `v`, as
+/// `SET_VP_REGISTERS` takes them: in order, a later entry for a name replacing an earlier one, but
+/// a name keeps the first value written to it that `v` can't hold. hv checks every value before
+/// it writes any, so an invalid entry fails the call even if a later entry for its name is valid:
+/// the map's values are all valid exactly when every entry's is, and then the map is `assocs`'s
+/// (`lemma_written`).
+pub open spec fn written(v: Vp, p: Seq<u8>, n: nat) -> Regs
+    decreases n,
+{
+    if n == 0 {
+        Map::empty()
+    } else {
+        let regs = written(v, p, (n - 1) as nat);
+        let off = 16 + 32 * (n - 1);
+        let id = le_u32(p, off) as nat;
+        if regs.contains_key(id) && !crate::abi::value_valid(v, id, regs[id]) {
+            regs
+        } else {
+            regs.insert(id, le_u128(p, off + 16) as int)
+        }
+    }
+}
+
+/// The registers that `SET_VP_REGISTERS` writes hold valid values exactly when every entry does,
+/// and then they're the entries with later ones replacing earlier ones.
+pub proof fn lemma_written(v: Vp, p: Seq<u8>, n: nat)
+    ensures
+        crate::hypercall::vp::values_valid(v, written(v, p, n)) <==> forall|k: int|
+            0 <= k < n ==> #[trigger] entry_valid(v, p, k),
+        (forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k)) ==> written(v, p, n)
+            == assocs(p, n),
+    decreases n,
+{
+    reveal(crate::hypercall::vp::values_valid);
+    if n > 0 {
+        let m = (n - 1) as nat;
+        lemma_written(v, p, m);
+        let prev = written(v, p, m);
+        let off = 16 + 32 * (n - 1);
+        let id = le_u32(p, off) as nat;
+        let value = le_u128(p, off + 16) as int;
+        if prev.contains_key(id) && !crate::abi::value_valid(v, id, prev[id]) {
+            assert(!crate::hypercall::vp::values_valid(v, prev));
+            assert(!forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k));
+        } else {
+            let next = prev.insert(id, value);
+            assert(written(v, p, n) == next);
+            assert(entry_valid(v, p, m as int) == crate::abi::value_valid(v, id, value));
+            if crate::hypercall::vp::values_valid(v, next) {
+                assert forall|r: RegId| #[trigger]
+                    prev.contains_key(r) implies crate::abi::value_valid(v, r, prev[r]) by {
+                    if r != id {
+                        assert(next.contains_key(r) && next[r] == prev[r]);
+                    }
+                }
+                assert(next.contains_key(id) && next[id] == value);
+                assert(crate::abi::value_valid(v, id, value));
+            }
+            if crate::hypercall::vp::values_valid(v, prev) && crate::abi::value_valid(
+                v,
+                id,
+                value,
+            ) {
+                assert forall|r: RegId| #[trigger]
+                    next.contains_key(r) implies crate::abi::value_valid(v, r, next[r]) by {
+                    if r != id {
+                        assert(prev.contains_key(r) && next[r] == prev[r]);
+                    }
+                }
+            }
+            assert((forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k)) <==> (
+            entry_valid(v, p, m as int) && forall|k: int|
+                0 <= k < m ==> #[trigger] entry_valid(v, p, k)));
+        }
+    }
+}
+
 /// The `RegisterAssoc` at `off` has zero reserved fields.
 pub open spec fn assoc_reserved_zero(p: Seq<u8>, off: int) -> bool {
     le_u32(p, off + 4) == 0 && le_u32(p, off + 8) == 0 && le_u32(p, off + 12) == 0
@@ -277,7 +361,7 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     } else if !run_wf {
         invalid(i)
     } else {
-        let regs = assocs(p, count);
+        let regs = written(s.vp(v), p, count);
         let activity = if regs.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) {
             Activity::Active
         } else {
