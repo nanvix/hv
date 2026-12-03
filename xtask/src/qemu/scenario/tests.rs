@@ -1,4 +1,45 @@
-use super::Scenario;
+use super::{Bus, Exit, Scenario};
+
+#[test]
+fn a_scenario_passes_through_debug_exit_or_shutdown() {
+    let parse = |exit: &str, serial: &str| {
+        Scenario::parse(&format!("timeout-secs = 1\n{exit}{serial}"))
+            .map(|scenario| scenario.exit())
+    };
+    let markers = "[serial]\ncom2 = [\"reboot: Power down\"]\n";
+    assert_eq!(
+        parse("debug-exit = 0x72\n", "").unwrap(),
+        Exit::DebugExit(0x72)
+    );
+    assert_eq!(parse("shutdown = true\n", markers).unwrap(), Exit::Shutdown);
+    let error = |exit: &str, serial: &str| parse(exit, serial).unwrap_err().to_string();
+    assert!(error("debug-exit = 0x72\nshutdown = true\n", markers).contains("not both"));
+    assert!(error("", markers).contains("needs debug-exit"));
+    assert!(error("shutdown = false\n", markers).contains("needs debug-exit"));
+    assert!(error("shutdown = true\n", "").contains("needs serial markers"));
+    assert!(error("shutdown = true\n", "[serial]\ncom1 = []\n").contains("needs serial markers"));
+    let empty = "[serial]\ncom1 = [\"\"]\ncom2 = [\"\"]\n";
+    assert!(error("shutdown = true\n", empty).contains("needs serial markers"));
+    let one = "[serial]\ncom1 = [\"\"]\ncom2 = [\"reboot: Power down\"]\n";
+    assert_eq!(parse("shutdown = true\n", one).unwrap(), Exit::Shutdown);
+    assert!(error("debug-exit = 0\n", "").contains("0x01..=0x7f"));
+}
+
+#[test]
+fn usb_scenarios_lay_their_root_disk_out_as_the_usb_image() {
+    let root = "timeout-secs = 1\ndebug-exit = 0x10\n[root]\ndisk = \"target/images/root.raw\"\n\
+        boot = \"target/images/root-boot\"\n";
+    let usb = |text: &str| Scenario::parse(&format!("{root}{text}")).map(|scenario| scenario.usb);
+    assert_eq!(usb("[usb]\n").unwrap().unwrap().bus, Bus::Usb);
+    assert_eq!(
+        usb("[usb]\nbus = \"nvme\"\n").unwrap().unwrap().bus,
+        Bus::Nvme
+    );
+    assert!(usb("[usb]\nbus = \"sata\"\n").is_err());
+    let error = Scenario::parse("timeout-secs = 1\ndebug-exit = 0x10\n[usb]\n").err();
+    let error = error.map(|error| error.to_string()).unwrap_or_default();
+    assert!(error.contains("needs a [root] disk"), "{error:?}");
+}
 
 #[test]
 fn root_scenarios_boot_a_disk_through_the_esp() {

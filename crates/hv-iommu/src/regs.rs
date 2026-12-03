@@ -383,15 +383,20 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
-    /// tail up to `tail`. They must fit in the queue beside those it hasn't completed, and their
-    /// waits must write status words below 2^HAW. A fence first orders hv's earlier writes to
-    /// memory, queue and tables alike, and their flushes, before the write to IQT_REG.
+    /// tail up to `tail`, each one that the model decodes. They must fit in the queue beside
+    /// those it hasn't completed, and their waits must write status words below 2^HAW. A fence
+    /// first orders hv's earlier writes to memory, queue and tables alike, and their flushes,
+    /// before the write to IQT_REG.
     ///
     /// # Safety
     ///
-    /// The unit reads what `queue` holds: it snoops, or `queue` flushed its writes from the CPU
-    /// caches, as `VtdMem` does with `flush`. Until the unit has completed the descriptors,
-    /// nothing changes their slots, and the frame stays the queue's.
+    /// These registers turned queued invalidation on themselves (`set_qie`), with the queue that
+    /// `set_iqa` gave the unit: a queue that firmware left on may hold descriptors that the model
+    /// doesn't track. The unit reads what `queue` holds: it snoops, or `queue` flushed its writes
+    /// from the CPU caches, as `VtdMem` does with `flush`. Until the unit has completed the
+    /// descriptors, nothing changes their slots, and the frame stays the queue's. Every wait
+    /// among them writes a status word that `Status::new` set up for the waits submitted through
+    /// these registers alone, and hv uses the word for nothing else until the wait completes.
     #[verifier::external_body]
     pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
         requires
@@ -404,6 +409,14 @@ impl<B: Bus> Regs<B> {
                 old(self).hw(),
                 spec::queued(queue.contents()[old(self).hw().iqa], old(self).hw().tail, tail),
             ),
+            forall|i: int|
+                0 <= i < spec::slots(old(self).hw().tail, tail) ==> crate::descriptor::spec::decode(
+                    #[trigger] spec::queued(
+                        queue.contents()[old(self).hw().iqa],
+                        old(self).hw().tail,
+                        tail,
+                    )[i],
+                ) is Some,
         ensures
             final(self).hw() == (Hw {
                 tail,
@@ -426,8 +439,8 @@ impl<B: Bus> Regs<B> {
     ///
     /// # Safety
     ///
-    /// No wait names the word but those that hv submitted to this unit, and nothing else writes
-    /// it (`Status::new`).
+    /// No wait names the word but those that hv submitted through these registers since
+    /// `Status::new` zeroed it, and nothing else writes it.
     #[verifier::external_body]
     pub unsafe fn wait_status(&mut self, status: &Status) -> (value: u32)
         ensures
@@ -455,8 +468,8 @@ impl Status {
     /// # Safety
     ///
     /// `va` maps the word for as long as the status is used. The word lies in an hv frame that
-    /// no device and no partition can write, and from now on only the completions of the waits
-    /// that hv submits to one unit write it.
+    /// no device and no partition can write, and only the completions of the waits that hv
+    /// submits from now on, all through one `Regs`, write it.
     #[verifier::external_body]
     pub unsafe fn new(va: usize, addr: u64) -> (status: Status)
         requires
