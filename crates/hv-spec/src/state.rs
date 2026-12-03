@@ -186,6 +186,9 @@ pub struct Platform {
     pub smt: bool,
     /// The physical core of each CPU.
     pub cores: Map<CpuId, nat>,
+    /// The TSC's frequency, in Hz, which hv calibrates at boot (from CPUID leaves 15h and 16h, or
+    /// by counting TSC ticks against the PM timer or the HPET) and reports in its discovery leaves.
+    pub tsc_frequency: nat,
 }
 
 /// The abstract state of the system.
