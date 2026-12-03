@@ -85,6 +85,7 @@ fn walk(tokens: TokenStream, path: &mut Vec<String>, findings: &mut Vec<Finding>
                 let opens_scope = group.delimiter() == Delimiter::Brace
                     || scope.as_ref().is_some_and(|name| name.ends_with('!'));
                 let name = if opens_scope { scope.take() } else { None };
+                // Only `macro_rules! name` names a scope with a `!`, so these are a definition's rules.
                 let body = name.as_ref().is_some_and(|name| name.ends_with('!'));
                 let depth = path.len();
                 path.extend(name);

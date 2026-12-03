@@ -36,8 +36,9 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   crates, no `macro_rules!` or
   `use ... as` may take a name that the report trusts, or a name that a macro generates (`macro_rules! $name`), and
   no `use` may rename `verus_verify`, whose trusting arguments would hide behind the new name. The
-  identifier `include` may not appear, so no code comes from `include!` under any name, and nor may `assume` or `admit`
-  other than in a call, which the inventory reports, so that no macro can be given one to call. Nor may `macro_rules`
+  identifier `include` may not appear, so no code comes from `include!` under any name. The identifiers `assume` and
+  `admit` may appear only in a call, which the inventory reports, so that no macro can be given one to call. Nor may
+  `macro_rules` appear
   other than in a definition, a definition in a macro's arguments, which the macro could pass on under any name (an
   outermost `verus!`'s arguments are items), or a definition whose `macro_rules` a macro passes on
   (`$kw! name { ... }`). The keyword `mod` appears only
