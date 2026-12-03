@@ -1218,7 +1218,7 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of 2026-12-03 11:18 UTC, checked against `main` at caaa221a: **done** (merged, and every "Done when" item
+Status as of 2026-12-03 15:20 UTC, checked against `main` at fcf13743: **done** (merged, and every "Done when" item
 met), **in review** (the work is in open PRs), **in progress** (being worked on), or **pending** (not started).
 
 | # | ID | Title | M | Depends on | Status |
@@ -1254,16 +1254,16 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | in progress |
 | 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | in review |
 | 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | in progress: `child-payload` waits for hv's hypercalls and `DispatchVp` (`hypercall-core`, `world-switch`) |
-| 32 | `openvmm-virt-hv` | Adding the OpenVMM virt_hv backend | M5 | `libhv-hvctl`, `openvmm-backend-spike` | in progress, in nanvix/openvmm's `hv/main` |
-| 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | in progress |
-| 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | pending |
+| 32 | `openvmm-virt-hv` | Adding the OpenVMM virt_hv backend | M5 | `libhv-hvctl`, `openvmm-backend-spike` | in progress, in nanvix/openvmm's `hv/main`: a child's VP runs under hv, and `virt_hv`'s emulator and APIC are in review |
+| 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | in progress: a child's VP runs under hv, and `virt_hv`'s emulator and APIC are in review |
+| 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | in progress: first the scenarios that need no Linux child, `lifecycle-churn`, `isolation-negative`, and a triple fault |
 | 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | in progress: an early start on the verified core; its hardware models await the owner |
-| 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | in progress: fuzzing has started |
-| 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in review |
-| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in review: the USB image and the bring-up steps are merged; the bring-up waits for the test machine |
+| 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | in progress: fuzzing, and part 1 of the performance work, the exit-latency microbenchmarks and the `docs/perf.md` baseline |
+| 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in review: merged; `hvctl log` is tested against `libhv`'s fake hv, and reads hv's log ring once hv serves the root's hypercalls (#749) |
+| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in progress: the preparation is done (the USB image and `docs/bare-metal.md`); the bring-up waits for `child-tests` and the owner's go-ahead on the test machine |
 | 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | pending |
 | 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
-| 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `child-tests`, `virt-arch-abstraction` | pending |
+| 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `child-tests`, `virt-arch-abstraction` | in progress: part 0 only, the probe of nested SVM with NPT on QEMU TCG |
 
 ### 9.2 Milestone goals and exit criteria
 Every component lands with its proofs ("verified by default"). There is no separate verification phase.
