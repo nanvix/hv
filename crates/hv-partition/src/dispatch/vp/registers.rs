@@ -230,7 +230,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost call = Call::GetVpState {
             vp: v,
             ids: decode::vp::names(input@, count as nat),
-            dirty: if lin@.has_vp(v) {
+            dirty: if decode::vp::has_run_page(lin@, v) {
                 decode::vp::dirty(page@)
             } else {
                 Map::empty()
