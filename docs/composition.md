@@ -84,7 +84,7 @@ entries and at the child exits that hv handles, and those are boundaries of thei
 
 A CPU's TLB fills and evictions are model steps only if what the CPU really caches lies within the model's TLBs
 (T4's O1 and O2, [verification](architecture/verification.md)). hv-partition proves that against hv-hwspec's TLB
-model (#971, #986, and for the partition table #1010, #1016 and #1023; in review: #1030). The proof takes two facts
+model (#971, #986, and for the partition table #1010, #1016, #1023 and #1030). The proof takes two facts
 about physical memory as hypotheses:
 - an EPT's tables in memory hold its current memory, as hv-paging's ghost history records it, at every fill and
   after each of hv's stores to them;
@@ -364,7 +364,7 @@ All of these are in TRUSTED.md's "hv's hypercall glue" row (in review). Nothing 
 
 hv-spec states T4 over modeled caches. What the CPUs really cache is hv-hwspec's `TlbState`, which hv-paging
 models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it within hv-spec's TLB (#962, #971,
-#986, and the O1 table line: #1010, #1016 and #1023 on main, #1030 in review):
+#986, and the O1 table line: #1010, #1016, #1023 and #1030):
 - `cpus_ok`: what each CPU caches is what hv-paging's model allows for its live pairs, with the quarantine as the
   tables that hv dropped and hasn't released (`dead`). `partition::o1::cpu`'s lemmas keep it through every step:
   - the CPU's fills, evictions and INVEPT;

@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-03, main at `8eddea08`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-03, main at `d46bd9fa`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -61,7 +61,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps | — | T4's gaps |
 | [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records | The root EPT's runs at boot; the boot table from the platform's description | Boot inputs are trusted |
 | [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, and the root policies' proof | Root VMCS and filter; the ICR's confinement; VT-d | The SMI command port |
-| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU; O2 | O1's quarantine premise and guests' writes; devices' writes; IOTLBs | The run loop's induction; VPIDs |
+| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU; O2 | Guests' writes and the root EPT's tables; devices' writes; IOTLBs | The run loop's induction; a call's dropped tables in the quarantine; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; the vLAPIC's models M1 to M3, its vector sets, and its register accesses | What blocks a child's events; the rest of the vLAPIC | The slot's snapshot; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices; what a child's block gives hv | hv-vp's register split and its refinement to the model; VP-call reasons; a child's CPUID in verified code | The other handled exits |
 | [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher; the first VP calls, the CPUID calls, and TranslateGva; the memory calls' adapter; Stats' scopes | Hookup; the other VP calls; DispatchVp's run and inputs; shut-down VPs; TranslateGva's result; the enlightenments' fast paths | DispatchVp's run and exit; TranslateGva's walk against that result |
@@ -185,15 +185,16 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     say which of the fill hypotheses are proved (#1002, #1048). O2, a flush follows its generation's publication, on
     the protocol's side: every pair in a CPU's TLB is at its last flush of the pair's partition (#984).
   - O1 applied to the partition table, CPU by CPU: what each CPU really caches stays within hv-paging's model
-    through every step (#986, ept-manager), with three of #986's hypotheses taken from the table's invariant: each
-    EPT's history disciplined from every generation's start (#1010), what each CPU may use within the reads premise
-    (#1016), and distinct partitions' EPT roots distinct, which `Partitions::new` checks for the root's (#1023),
-    hypercall-core.
+    through every step (#986, ept-manager), with #986's hypotheses taken from the table's invariant: each EPT's
+    history disciplined from every generation's start (#1010), what each CPU may use within the reads premise
+    (#1016), distinct partitions' EPT roots distinct, which `Partitions::new` checks for the root's (#1023), and
+    quarantined tables kept out of their EPT until released (#1030), hypercall-core. That the tables that a call
+    drops join the quarantine is still open
+    ([composition](composition.md#t4-for-the-caches-that-the-cpus-really-hold-in-review)).
 - **In review.**
-  - The fourth of #986's hypotheses: quarantined tables kept out of their EPT until released (#1030),
-    hypercall-core. Guests' writes between calls miss the tables, so they keep the fill facts (#1047), and the root
-    EPT's tables are in hv's own memory: its port names them and their reserve, which `Partitions::new` checks are
-    hv's (#1079), ept-manager.
+  - Guests' writes between calls miss the tables, so they keep the fill facts (#1047), and the root EPT's tables are
+    in hv's own memory: its port names them and their reserve, which `Partitions::new` checks are hv's (#1079),
+    ept-manager.
   - Devices' writes: the IOMMUs' tables are in hv's own memory (#1086), devices' writes between calls miss every
     table (#1087), and guests' and devices' writes together keep every table and each IOMMU's caches within bounds
     (`memory_ok`, #1089), ept-manager. hv-iommu's cache invariant after every table write, and the drain (#436,
@@ -499,7 +500,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   Children share one VPID (T4). ACPI is strict (T3). T6 compares what a child observes, and the resource channels
   and timing lie outside it (approved on 2026-12-03, #994). Hardware page walks may read their levels at different
   times; the existing TLB model covers that, O1's lift to the EPTs is on main, and so is its application to the
-  partition table, CPU by CPU, except for one premise that is in review (O1 under T4). Every frame that
+  partition table, CPU by CPU, except for one premise that is open (O1 under T4). Every frame that
   returns to hv's pool is zeroed, and so is every page that the root withdraws, including a deposited page that hv
   never used. The model leaves memory contents out, so the zeroing is tested rather than proved, and it assumes
   that the EPTs' accessed and dirty flags stay off.
