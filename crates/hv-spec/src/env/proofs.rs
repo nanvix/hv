@@ -176,6 +176,43 @@ pub proof fn lemma_pool_release(pre: State, post: State, f: Frame)
     lemma_pool_update(pre, post.frames);
 }
 
+/// Invalidating a partition preserves the invariant: its translations stay, the CPUs that run it
+/// flush to its new generation, and the others are behind it.
+pub proof fn lemma_invalidate(pre: State, post: State, p: PartitionId)
+    requires
+        inv(pre),
+        invalidate(pre, post, p),
+    ensures
+        inv(post),
+{
+    assert(post.partitions.dom() =~= pre.partitions.dom());
+    assert(post.cpus.dom() =~= pre.cpus.dom());
+    assert(post.frames == pre.frames && post.domains == pre.domains && post.devices == pre.devices);
+    lemma_shared_kept(pre, post);
+    crate::hypercall::memory::proofs::lemma_children_kept(pre, post);
+    // The VPs are unchanged, and so are their run pages and pending events.
+    assert forall|v: VpRef, f: Frame|
+        post.has_vp(v) && #[trigger] post.vp(v).run_page.contains(
+            f,
+        ) implies post.frames.contains_key(f) && post.frames[f] is Root by {
+        assert(post.vp(v) == pre.vp(v));
+        assert(pre.has_vp(v) && pre.vp(v).run_page.contains(f));
+    }
+    assert forall|v: VpRef, e: Event|
+        post.has_vp(v) && #[trigger] post.vp(v).events.contains(e) implies post.permitted_source(
+        v,
+        e.source,
+    ) by {
+        assert(post.vp(v) == pre.vp(v));
+        assert(pre.has_vp(v) && pre.vp(v).events.contains(e));
+    }
+    assert forall|c: CpuId, q: PartitionId|
+        post.cpus.contains_key(c) implies #[trigger] post.cpus[c].flushed_gen(q)
+        <= post.last_gen by {
+        assert(pre.cpus[c].flushed_gen(q) <= pre.last_gen);
+    }
+}
+
 /// Pool moves preserve the invariant.
 pub proof fn lemma_pool_moves_inv(pre: State, post: State)
     requires

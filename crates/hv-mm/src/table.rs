@@ -40,6 +40,9 @@ pub enum Owner {
 pub enum Error {
     /// A frame is outside the table, or in a state that the operation doesn't accept.
     Invalid,
+    /// hv's pool has no free frame for the metadata that a call needs, or no room for another
+    /// deposit: hv-spec's `InsufficientMemory`.
+    InsufficientMemory,
 }
 
 /// The owner of each frame below the limit. A frame below `codes.len()` has a 2-byte code; the
