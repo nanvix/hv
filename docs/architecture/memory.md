@@ -111,11 +111,12 @@ type when they come back.
 Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, with the
 rights that the mapping call gives (always including read). A mapping is either one 4 KiB page or, with the
 large-page flag, a large page: 512 guest frames from a multiple of 512 to as many contiguous host frames from a
-multiple of 512, as one 2 MiB leaf. On processors that iTLB multihit affects (CVE-2018-12207), a large page is
-instead one table of 512 4 KiB leaves, each with the mapping's rights, which the page's map adds and its unmap
-gives back. Either way, the large page's leaves carry the EPT's software mark (bit 11, which the processor
-ignores), which tells them from 4 KiB pages. A large page is one whole mapping. It's protected and unmapped
-whole, never split, so unmapping it needs no memory, and a 4 KiB unmap or protect can't touch a frame inside it.
+multiple of 512, as one 2 MiB leaf. On processors that iTLB multihit affects (CVE-2018-12207), or whose EPT lacks
+2 MiB pages, a large page is instead one table of 512 4 KiB leaves, each with the mapping's rights, which the
+page's map adds and its unmap gives back. Either way, the large page's leaves carry the EPT's software mark (bit
+11, which the processor ignores), which tells them from 4 KiB pages. A large page is one whole mapping. It's
+protected and unmapped whole, never split, so unmapping it needs no memory, and a 4 KiB unmap or protect can't
+touch a frame inside it.
 Every page is write-back. The child's PAT combines with that type only on processors that self-snoop; elsewhere
 IPAT is set and every access is write-back, because a child's uncached alias of the root's write-back mapping
 wouldn't stay coherent ([ABI](../abi.md), "Memory").

@@ -248,8 +248,10 @@ impl<M: TableMem> ChildEpt<M> {
     /// An empty address space in `mem`, which holds no table, with its root table from `alloc`.
     /// Its tables and the frames that it maps lie below 2^`maxphyaddr`. `guest_pat` says whether
     /// the child's PAT applies: whether the processor self-snoops. `large_leaves` says whether a
-    /// large page may be one 2 MiB leaf: whether every processor that runs the child enumerates
-    /// PSCHANGE_MC_NO, so that none machine-checks when a translation's page size changes.
+    /// large page may be one 2 MiB leaf: whether every processor that runs the child supports 2 MiB
+    /// EPT pages (bit 16 of IA32_VMX_EPT_VPID_CAP), without which it would find an EPT
+    /// misconfiguration, and enumerates PSCHANGE_MC_NO, so that none machine-checks when a
+    /// translation's page size changes. Otherwise a large page is a table of 512 4 KiB leaves.
     pub fn new<A: FrameAlloc>(
         mem: M,
         alloc: &mut A,
