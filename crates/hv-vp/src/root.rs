@@ -366,6 +366,7 @@ pub fn handle<B: ControlBlock, P: Platform>(
     }
 }
 
+<<<<<<< HEAD
 /// The root's MOV to CR0 from general register `gpr`, which exits when it toggles PE or PG
 /// (`hv_partition::root::cr`). Outside 64-bit mode the instruction writes the register's low 32
 /// bits. hv applies the write as the processor would, and asks for a flush if PG changed.
@@ -422,6 +423,10 @@ fn lmsw<B: ControlBlock>(block: &mut B, len: u8, source: u16) -> (n: Next)
     Next::Enter { raise: None }
 }
 
+||||||| merged common ancestors
+/// Applies what `hv_partition::root::exits::decide` says about exit `e`.
+=======
+>>>>>>> origin/main
 /// Applies what `hv_partition::root::exits::decide` says about exit `e`, where the backend enters
 /// a vCPU in the HLT activity state if `halt_state`: the root's HLT halts its vCPU there, and
 /// otherwise leaves it active, past the HLT, so that every state that this returns with

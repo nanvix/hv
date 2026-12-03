@@ -451,6 +451,7 @@ fn instructions() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn a_completed_instruction_raises_the_single_step_trap_unless_btf_is_set() {
     let mut cpu = Cpu::default();
     // RFLAGS.TF, with B1 still pending from a MOV SS before the CPUID.
@@ -633,6 +634,22 @@ fn hlt_leaves_the_vp_active_without_the_halt_state() {
         insn_len: 1,
         interrupted: None,
         reason: 0,
+||||||| merged common ancestors
+=======
+fn hlt_leaves_the_vp_active_without_the_halt_state() {
+    // Where the backend doesn't enter a vCPU in the HLT activity state, as under nested VMX on
+    // WHPX, the root's HLT completes, and its vCPU stays active, past it, for the next entry.
+    let mut block = root();
+    let mut cpu = Cpu::default();
+    let policy = Policy {
+        halt_state: false,
+        ..policy()
+    };
+    let info = ExitInfo {
+        exit: Exit::Hlt,
+        insn_len: 1,
+        interrupted: None,
+>>>>>>> origin/main
     };
     assert_eq!(handle(&mut block, info, &policy, &mut cpu).0, ENTER);
     assert_eq!(block.activity, Activity::Active);

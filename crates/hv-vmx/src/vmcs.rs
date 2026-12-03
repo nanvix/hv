@@ -177,12 +177,25 @@ const ENTRY_ALWAYS: u64 = 0xc004;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
 /// 0-settings) and that hv always sets, the native-instruction controls that the processor
+<<<<<<< HEAD
 /// allows (`caps::PROC2_NATIVE`), plus `choice`. Unrestricted guest is among them, with the
 /// secondary controls that it needs.
 pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
     ensures
         !choice.user_wait ==> c.proc2 & 0x0400_0000 == 0,
         c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
+||||||| merged common ancestors
+/// allows (`caps::PROC2_NATIVE`), plus `choice`.
+pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls) {
+=======
+/// allows (`caps::PROC2_NATIVE`), plus `choice`.
+pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
+    ensures
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
+        c.pin & 0x28 == 0x28 && c.entry & 0xc004 == 0xc004 && c.event == 0,
+        c.io_bitmap_a == choice.io_bitmap_a && c.io_bitmap_b == choice.io_bitmap_b,
+        c.msr_bitmap == choice.msr_bitmap,
+>>>>>>> origin/main
 {
     let vmx = caps.vmx();
     let native = if choice.user_wait {
@@ -221,6 +234,7 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
         0
     };
     proof {
+<<<<<<< HEAD
         let (forced1, forced2, always) = (vmx.procbased, vmx.procbased2, PROC2_ALWAYS);
         assert(always == 0xa2);
         assert(((forced1 & 0xffff_ffff) | proc1) as u32 & 0x8000_0000 != 0 && ((forced2
@@ -228,6 +242,25 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
             by (bit_vector)
             requires
                 proc1 == 0x9200_0008u64 | idle,
+||||||| merged common ancestors
+=======
+        let (forced_pin, forced1, forced2, forced_entry) = (
+            vmx.pinbased,
+            vmx.procbased,
+            vmx.procbased2,
+            vmx.entry,
+        );
+        let (always, native) = (PROC2_ALWAYS, PROC2_NATIVE);
+        assert(always == 0xa2);
+        assert(((forced_pin & 0xffff_ffff) | pin) as u32 & 0x28 == 0x28 && ((forced1 & 0xffff_ffff)
+            | proc1) as u32 & 0x8000_0000 != 0 && ((forced2 & 0xffff_ffff) | always | (native & (
+        forced2 >> 32))) as u32 & 0x80 != 0 && ((forced_entry & 0xffff_ffff) | entry) as u32
+            & 0xc004 == 0xc004) by (bit_vector)
+            requires
+                pin == (0x28u64 | 1u64) || pin == (0x28u64 | 0u64),
+                proc1 == (0x9200_0000u64 | 0x2000_0480u64) || proc1 == (0x9200_0000u64 | 0u64),
+                entry == (0xc004u64 | 0x200u64) || entry == (0xc004u64 | 0u64),
+>>>>>>> origin/main
                 always == 0xa2u64,
         ;
     }
@@ -314,11 +347,22 @@ fn segment(selector: u16, base: u64, limit: u32, access_rights: u32) -> (s: Segm
 /// disabled, as unrestricted guest allows (§27.4, Table 12-1 for the segments). CR0.NE and
 /// CR4.VMXE are 1, as VMX operation fixes them; the CR masks can hide them from the guest. Below 4
 /// GBytes, it's a guest in real mode that VM entry accepts (`spec::real_mode`). Its state beyond
+<<<<<<< HEAD
 /// hv-virt's view is clear (`block::spec::hidden_clear`).
+||||||| merged common ancestors
+/// GBytes, it's a guest in real mode that VM entry accepts (`spec::real_mode`).
+=======
+/// hv-virt's view is canonical (`block::spec::canonical_guest`).
+>>>>>>> origin/main
 pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest)
     ensures
         cs_base >> 32 == 0 && rip >> 32 == 0 ==> spec::real_mode(caps@, g),
+<<<<<<< HEAD
         crate::block::spec::hidden_clear(g),
+||||||| merged common ancestors
+=======
+        crate::block::spec::canonical_guest(g),
+>>>>>>> origin/main
 {
     let vmx = caps.vmx();
     proof {
@@ -368,9 +412,38 @@ pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest)
         pdpte3: 0,
     };
     proof {
+<<<<<<< HEAD
         reveal(crate::block::spec::hidden_clear);
         assert(forall|x: u32| x == 0 ==> x & !0xb == 0) by (bit_vector);
         assert(forall|x: u64| x == 0 ==> x & !0x400f == 0) by (bit_vector);
+||||||| merged common ancestors
+=======
+        reveal(crate::block::spec::canonical_guest);
+        let (intr, pending) = (g.interruptibility, g.pending_debug);
+        assert(intr & !0xb == 0 && intr & 3 != 3 && intr & 1 == 0) by (bit_vector)
+            requires
+                intr == 0,
+        ;
+        assert(pending & !0x500f == 0) by (bit_vector)
+            requires
+                pending == 0,
+        ;
+        let (data, code, ldt, task) = (
+            g.es.access_rights,
+            g.cs.access_rights,
+            g.ldtr.access_rights,
+            g.tr.access_rights,
+        );
+        assert({
+            &&& data < 0x2_0000 && (data & 0x1_0000 != 0) == (data & 0x80 == 0)
+            &&& code < 0x2_0000 && (code & 0x1_0000 != 0) == (code & 0x80 == 0)
+            &&& ldt < 0x2_0000 && (ldt & 0x1_0000 != 0) == (ldt & 0x80 == 0)
+            &&& task < 0x2_0000 && (task & 0x1_0000 != 0) == (task & 0x80 == 0)
+        }) by (bit_vector)
+            requires
+                data == 0x93 && code == 0x9b && ldt == 0x82 && task == 0x8b,
+        ;
+>>>>>>> origin/main
     }
     g
 }

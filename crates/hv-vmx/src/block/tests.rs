@@ -58,6 +58,15 @@ fn an_unusable_segment_reads_as_not_present() {
     assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), 0x02);
 }
 
+#[test]
+fn pending_debug_exceptions_read_in_the_abi_layout() {
+    let (_, mut block) = block();
+    // B0, B1, an enabled breakpoint (bit 12), BS, and RTM (bit 16): the ABI holds B0 to B3 and
+    // SingleStep (bit 4) only.
+    block.vmcs.checked.guest.pending_debug = 0x1_5003;
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
+}
+
 /// `block()`, with the root's translation: an EPT at 2 MiB and VPID 1.
 fn translated() -> (Caps, Block) {
     let (caps, mut block) = block();
@@ -228,6 +237,7 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn the_hlt_state_needs_the_single_step_trap_that_tf_raises() {
     // A HLT that hv completed with RFLAGS.TF set (`hv_vp::root::complete`).
     let (caps, mut block) = translated();
@@ -245,6 +255,10 @@ fn the_hlt_state_needs_the_single_step_trap_that_tf_raises() {
 }
 
 #[test]
+||||||| merged common ancestors
+    assert_eq!((g.interruptibility, g.pending_debug), (1, 0x4000));
+=======
+>>>>>>> origin/main
 fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x202);

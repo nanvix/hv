@@ -212,12 +212,16 @@ pub struct Exit {
     pub guest_physical: u64,
     /// The guest-linear address, where the exit qualification says that it's valid (§30.2.1).
     pub guest_linear: u64,
+<<<<<<< HEAD
 }
 
 /// Whether IDT-vectoring information `info` reports that the exit interrupted an NMI's delivery:
 /// it's valid (bit 31), with interruption type NMI (2, bits 10:8) (§30.2.4).
 pub open spec fn nmi_cut_short(info: u32) -> bool {
     info & 0x8000_0000 != 0 && (info >> 8) & 7 == 2
+||||||| merged common ancestors
+=======
+>>>>>>> origin/main
 }
 
 /// Makes `vmcs` this processor's current VMCS, clear: VMCLEAR, then VMPTRLD (§27.11.3).

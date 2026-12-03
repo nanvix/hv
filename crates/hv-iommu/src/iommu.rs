@@ -172,6 +172,12 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             iommu.spec_root() == tables.spec_root(),
             iommu.limit() == limit@,
             iommu.max_leaf() == domain.spec_max_leaf(),
+<<<<<<< HEAD
+||||||| merged common ancestors
+=======
+            iommu.tables_contents() == tables.contents(),
+            iommu.domain_contents() == domain.contents(),
+>>>>>>> origin/main
     {
         Iommu { tables, domain, units: Vec::new(), limit, stale: Ghost(Set::empty()) }
     }
@@ -190,10 +196,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.tables.root()
     }
 
-    /// Adds `unit`, which `Unit::start` pointed at the root table.
+    /// Adds `unit`, which `Unit::start` pointed at the root table, while no frame is hidden. The
+    /// unit's takeover emptied its caches, and since then the domain has mapped what it maps now,
+    /// so the unit caches only translations of mapped frames. A unit that joined after a hide
+    /// could still cache a hidden frame's translation, which no drain before it joined reached.
     pub fn add(&mut self, unit: Unit<B, M>)
         requires
             old(self).wf(),
+            old(self).hidden() == Set::<nat>::empty(),
             unit.wf(),
             unit.hw().rta == old(self).spec_root(),
             fits(unit.spec_caps(), old(self).limit(), old(self).max_leaf()),
@@ -206,6 +216,12 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).spec_root() == old(self).spec_root(),
             final(self).limit() == old(self).limit(),
             final(self).max_leaf() == old(self).max_leaf(),
+<<<<<<< HEAD
+||||||| merged common ancestors
+=======
+            final(self).tables_contents() == old(self).tables_contents(),
+            final(self).domain_contents() == old(self).domain_contents(),
+>>>>>>> origin/main
     {
         self.units.push(unit);
     }
@@ -219,9 +235,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             old(self).mapped().contains(frame as nat),
         ensures
             final(self).wf(),
+<<<<<<< HEAD
             old(self).kept_by(final(self)),
             final(self).units() == old(self).units(),
             final(self).spec_root() == old(self).spec_root(),
+||||||| merged common ancestors
+            final(self).units().len() == old(self).units().len(),
+=======
+            final(self).units().len() == old(self).units().len(),
+            final(self).tables_contents() == old(self).tables_contents(),
+>>>>>>> origin/main
             r is Ok ==> {
                 &&& final(self).mapped() == old(self).mapped().remove(frame as nat)
                 &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
@@ -249,9 +272,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
+<<<<<<< HEAD
             old(self).kept_by(final(self)),
             final(self).units() == old(self).units(),
             final(self).spec_root() == old(self).spec_root(),
+||||||| merged common ancestors
+            final(self).units().len() == old(self).units().len(),
+=======
+            final(self).units().len() == old(self).units().len(),
+            final(self).tables_contents() == old(self).tables_contents(),
+>>>>>>> origin/main
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
             final(self).stale() == old(self).stale().remove(frame as nat),
@@ -269,6 +299,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         ensures
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
+            final(self).tables_contents() == old(self).tables_contents(),
+            final(self).domain_contents() == old(self).domain_contents(),
             r is Ok ==> {
                 &&& final(self).wf()
                 &&& final(self).stale() == Set::<nat>::empty()
@@ -340,7 +372,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         Ok(())
     }
 
-    /// Takes a fault that unit `i` recorded, if any, and clears its record.
+    /// Takes a fault that unit `i` recorded, if any, and clears its record. The tables and the
+    /// domain don't change.
     pub fn take_fault(&mut self, i: usize) -> (fault: Option<Fault>)
         requires
             old(self).wf(),
@@ -351,6 +384,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).tables_contents() == old(self).tables_contents(),
+            final(self).domain_contents() == old(self).domain_contents(),
     {
         let ghost prev = self.units@;
         let mut unit = self.units.remove(i);
@@ -495,6 +531,7 @@ pub open spec fn drained<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>)
     &&& decode(post.hw().submitted[n]) == Some(
         Desc::Iotlb(IotlbInvalidation::Domain { did: ROOT_DID }, drain_all()),
     )
+    &&& decode(post.hw().submitted[n + 1]) matches Some(Desc::Wait { .. })
 }
 
 } // verus!

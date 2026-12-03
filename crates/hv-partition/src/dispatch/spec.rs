@@ -4,8 +4,14 @@
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_spec::abi::explain::in_use;
 use hv_spec::hypercall::memory::in_large;
+<<<<<<< HEAD
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
 use hv_spec::hypercall::vp::max_vps;
+||||||| merged common ancestors
+use hv_spec::hypercall::partition::in_setup;
+=======
+use hv_spec::hypercall::partition::{has_room, in_setup};
+>>>>>>> origin/main
 use hv_spec::hypercall::{Call, Rep};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES};
 use hv_spec::state::State;
