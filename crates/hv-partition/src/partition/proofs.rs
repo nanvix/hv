@@ -95,6 +95,52 @@ pub(super) proof fn lemma_frames_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
     }
 }
 
+/// A table whose root domain changed only in ways that hv-spec doesn't see, as when its IOMMUs'
+/// fault records were taken, is well formed, and represents the same states.
+pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+)
+    requires
+        before.wf(),
+        after.root.iommu.wf(),
+        after.root.iommu.view() == before.root.iommu.view(),
+        after.root.iommu.hidden() == before.root.iommu.hidden(),
+        after.root.iommu.stale() == before.root.iommu.stale(),
+        after.root == (Root { iommu: after.root.iommu, ..before.root }),
+        after == (Partitions { root: after.root, ..before }),
+    ensures
+        after.wf(),
+        forall|s: State| #[trigger] before.represents(s) ==> after.represents(s),
+{
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|f: Frame|
+        #![trigger after.frames@[f]]
+        after.frames@.contains_key(f) && after.frames@[f] is HvPool implies after.hides(f) by {
+        assert(before.frames@[f] == after.frames@[f]);
+    }
+    assert forall|s: State| #[trigger] before.represents(s) implies after.represents(s) by {
+        assert forall|q: PartitionId| #[trigger] after.live(q) implies s.partitions[q]
+            == after.child_view(q) by {
+            assert(before.live(q));
+        }
+        assert forall|q: PartitionId| q != ROOT implies (#[trigger] s.partitions.contains_key(q)
+            <==> after.live(q)) by {
+            assert(after.live(q) == before.live(q));
+        }
+    }
+}
+
 /// A new child in a free slot makes the table refine the state after CreatePartition, once the
 /// pool frame of its root table is counted, and its identifier is unused.
 pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(

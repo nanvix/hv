@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{CrOp, Disposition, Exit, route};
+use super::{CrOp, Disposition, Exit, Linear, route};
 use crate::nested::Rights;
 
 const READ: Rights = Rights {
@@ -21,6 +21,10 @@ const PORT: Exit = Exit::PortIo {
 const MMIO: Exit = Exit::NestedFault {
     gpa: 0xfee0_0000,
     access: READ,
+    linear: Some(Linear {
+        addr: 0xffff_8000_fee0_0000,
+        translated: true,
+    }),
 };
 
 fn child(exit: Exit) -> Disposition {
