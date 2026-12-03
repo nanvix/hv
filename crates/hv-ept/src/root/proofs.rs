@@ -761,4 +761,115 @@ pub proof fn lemma_protect_clean<M: TableMem>(
     }
 }
 
+/// The frames of the page at `gpa`, which starts there and lies in `run` from `gpa` on, take the
+/// run's memory type when the page does.
+pub proof fn lemma_retype_page<M: TableMem>(
+    pre: RootEpt<M>,
+    post: RootEpt<M>,
+    gpa: u64,
+    run: Run,
+    types: IMap<u64, u8>,
+)
+    requires
+        pre.wf(),
+        memtype_ok(run.memtype),
+        run.start <= gpa < GPA_END,
+        pre.types() == retyped(types, run, gpa),
+        pre.table()@(gpa) matches Some(leaf) && leaf.addr == gpa,
+        post.types() == retyped(
+            types,
+            run,
+            (gpa + page_size(pre.table()@(gpa)->0.level as nat)) as u64,
+        ),
+        post.hidden() == pre.hidden(),
+        post.table().wf(),
+        post.table().same_shape(&pre.table()),
+        forall|v: u64| #[trigger]
+            post.table()@(v) == if same_page(v, gpa, pre.table()@(gpa)->0.level as nat, 4) {
+                Some(
+                    Leaf {
+                        addr: gpa,
+                        level: pre.table()@(gpa)->0.level,
+                        attrs: attrs(run.memtype),
+                    },
+                )
+            } else {
+                pre.table()@(v)
+            },
+        forall|v: u64, l: nat| #[trigger] pre.table().slot(v, l) ==> post.table().slot(v, l),
+    ensures
+        post.wf(),
+{
+    let (t, u) = (pre.table(), post.table());
+    let level = t@(gpa)->0.level as nat;
+    let s = page_size(level);
+    t.lemma_leaf(gpa);
+    assert(gpa as nat % s == 0);
+    assert forall|x: u64| x < GPA_END implies reaches(
+        #[trigger] u@(x),
+        post.types(),
+        post.hidden(),
+        x,
+    ) by {
+        assert(reaches(t@(x), pre.types(), pre.hidden(), x));
+        lemma_page_of(x, gpa, level);
+        if level == 1 {
+            assert((x as nat / 0x1000 == gpa as nat / 0x1000) == (gpa <= x < gpa + 0x1000));
+        } else if level == 2 {
+            assert((x as nat / 0x20_0000 == gpa as nat / 0x20_0000) == (gpa <= x < gpa
+                + 0x20_0000));
+        } else {
+            assert((x as nat / 0x4000_0000 == gpa as nat / 0x4000_0000) == (gpa <= x < gpa
+                + 0x4000_0000));
+        }
+        if same_page(x, gpa, level, 4) {
+            t.lemma_same_leaf(gpa, x);
+        }
+    }
+    assert forall|f: u64| #[trigger] post.types().contains_key(f) implies memtype_ok(
+        post.types()[f],
+    ) by {
+        assert(pre.types().contains_key(f));
+    }
+}
+
+/// A hidden frame of `run`, at `gpa`, takes the run's memory type with no change to the tables.
+pub proof fn lemma_retype_hidden<M: TableMem>(
+    pre: RootEpt<M>,
+    post: RootEpt<M>,
+    gpa: u64,
+    run: Run,
+    types: IMap<u64, u8>,
+)
+    requires
+        pre.wf(),
+        memtype_ok(run.memtype),
+        run.start <= gpa < GPA_END,
+        gpa % 0x1000 == 0,
+        pre.types() == retyped(types, run, gpa),
+        pre.types().contains_key(gpa),
+        pre.table()@(gpa) is None,
+        post.table() == pre.table(),
+        post.hidden() == pre.hidden(),
+        post.types() == retyped(types, run, (gpa + 0x1000) as u64),
+    ensures
+        post.wf(),
+{
+    let t = pre.table();
+    assert(reaches(t@(gpa), pre.types(), pre.hidden(), gpa));
+    assert forall|x: u64| x < GPA_END implies reaches(
+        #[trigger] t@(x),
+        post.types(),
+        post.hidden(),
+        x,
+    ) by {
+        assert(reaches(t@(x), pre.types(), pre.hidden(), x));
+    }
+    assert forall|f: u64| #[trigger] post.types().contains_key(f) implies memtype_ok(
+        post.types()[f],
+    ) by {
+        assert(pre.types().contains_key(f));
+    }
+}
+
 } // verus!

@@ -157,6 +157,20 @@ pub open spec fn reaches(
     }
 }
 
+/// `types` with the memory type of `run` for its frames below `upto`: what retyping `run` has
+/// done when it reaches `upto`.
+pub open spec fn retyped(types: IMap<u64, u8>, run: Run, upto: u64) -> IMap<u64, u8> {
+    IMap::new(
+        |f: u64| types.contains_key(f),
+        |f: u64|
+            if run.start <= f < upto {
+                run.memtype
+            } else {
+                types[f]
+            },
+    )
+}
+
 /// Whether no page of `view` contains both `b - 1` and `b`: a boundary that pages may end at
 /// but not cross.
 pub open spec fn clean(view: spec_fn(u64) -> Option<Leaf<Attrs>>, b: u64) -> bool {
