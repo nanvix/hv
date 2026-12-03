@@ -12,7 +12,8 @@ use crate::regs::{IM, SRTP, TE};
 /// table at 0x7000.
 fn start<'a>(sim: &'a Sim, word: &Word) -> Result<Unit<&'a Sim, Pages>, Error> {
     let (pages, frame) = Pages::one();
-    // SAFETY: the test builds no waits of its own.
+    // SAFETY: the test builds no waits of its own, and the simulated unit reads the pages
+    // themselves.
     unsafe { Unit::start(sim, QEMU_HAW_FIELD, pages, frame, word.status(), 0x7000) }
 }
 
@@ -69,7 +70,7 @@ fn waits_for_firmwares_queue() {
 fn drops_faults_recorded_before_the_takeover() {
     let sim = Sim::default();
     sim.record_fault(0x1000, 5 << 32);
-    sim.record_fault(0x2000, 5 << 32);
+    sim.record_fault(0x2000, 5 << 32 | 0x18);
     let word = Word::alloc();
     let mut unit = start(&sim, &word).unwrap();
     assert_eq!(sim.fsts.get(), 0);
