@@ -218,9 +218,12 @@ which every table allows, so the VP's XCR0 never enables a component that its ta
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
 page; a failed walk is a successful call. The walk only reads: v0 doesn't take the TLFS flag that sets the accessed
-and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a fixed
-interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first, then
-the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
+and dirty bits, which fails with `INVALID_PARAMETER`. It uses the paging features of hv's CPUs, as the processor
+does, and in PAE paging it reads the PDPTEs from the table that CR3 locates, as a MOV to CR3 would load them. A
+non-canonical address, or a page beyond 52 bits, isn't present, and a register page with a reserved dirty bit
+counts as clean. `AssertInterrupt` makes an NMI or a fixed interrupt pending for a VP in any state; pending events
+are a set, and hv injects one per entry, NMIs first, then the highest vector, once the VP can take it, opening the
+interrupt or NMI window when it can't yet.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
 answers what hv can virtualize for a child, with the supported features set. `SetVpCpuid` merges entries into a VP's

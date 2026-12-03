@@ -19,6 +19,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_hypercall::page::Page;
 use hv_intrinsics::cpu::{cpuid, read_tsc};
+use hv_paging::hv::DIRECT_BASE;
+use hv_paging::mem::DirectRam;
 use hv_virt::caps::Intercepts;
 use hv_vmx::block::Block;
 use hv_vmx::caps::{Caps, discover};
@@ -114,6 +116,15 @@ impl Blocks<Block> for Frames {
 
     fn tsc() -> u64 {
         read_tsc()
+    }
+
+    type Ram = DirectRam;
+
+    fn ram() -> DirectRam {
+        // SAFETY: hv's direct map, whose base is page-aligned, maps all RAM. A walk reads a child's
+        // memory only where the child's address space maps it, under the partition table's lock,
+        // which keeps those frames the child's until the call ends.
+        unsafe { DirectRam::new(DIRECT_BASE) }
     }
 }
 
