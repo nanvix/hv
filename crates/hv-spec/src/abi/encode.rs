@@ -3,10 +3,10 @@
 
 //! Encoding (docs/abi.md): the bytes that hv writes for a successful call's outputs, in the layouts
 //! of hv-abi's output types. A simple call writes its output page, and `GET_VP_STATE` the pages
-//! that its input lists too. A rep writes its 8-byte element of its call's output page. Of the
-//! failed calls, only a `GET_VP_STATE` whose pages are too small writes an output: the state's
-//! size. The outputs that the model leaves open (`TranslateGva`'s, `LogRead`'s, and `Stats`') are
-//! as their handlers produce them.
+//! that its input lists too. A withdrawing or querying rep writes its 8-byte element of its call's
+//! output page. Of the failed calls, only a `GET_VP_STATE` whose pages are too small writes an
+//! output: the state's size. The outputs that the model leaves open (`TranslateGva`'s, `LogRead`'s,
+//! and `Stats`') are as their handlers produce them.
 use vstd::prelude::*;
 
 use hv_abi_verus::memory::access;
@@ -77,11 +77,16 @@ pub open spec fn xsave_state(v: Vp, regs: Regs) -> Seq<u8> {
 
 /// The bytes that the successful simple call `call`, decoded from inputs `i` in state `s`, writes
 /// at the start of its output page for output `out`. Calls without an output page write none:
-/// `SET_VP_STATE`'s output, the TSC offset that it sets, stays in hv.
+/// `SET_VP_STATE`'s output, the TSC offset that it sets, stays in hv. A property's value is
+/// written modulo 2^64, as two's complement: a TSC write can leave the TSC offset negative
+/// (`hypercall::vp::set_state`).
 pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
     match (call, out) {
         (Call::CreatePartition, Output::Partition { id }) => le_bytes(id, 8),
-        (Call::GetProperty { .. }, Output::Value { value }) => le_bytes(value as nat, 8),
+        (Call::GetProperty { .. }, Output::Value { value }) => le_bytes(
+            (value % (U64_RANGE as int)) as nat,
+            8,
+        ),
         (Call::GetVpState { vp, .. }, Output::State { regs }) => if code(i.rcx) == value(
             GET_VP_STATE,
         ) {
@@ -107,12 +112,17 @@ pub open spec fn failure_output_page(s: State, i: Inputs, failure: nat) -> Seq<u
     }
 }
 
-/// The bytes that `GET_VP_STATE` writes into the pages that its input lists, from the start of
-/// the first, for output `out`.
-pub open spec fn state_pages(s: State, call: Call, out: Output) -> Seq<u8> {
+/// The bytes that `GET_VP_STATE`, decoded from inputs `i`, writes into the pages that its input
+/// lists, from the start of the first, for output `out`. `GET_VP_REGISTERS` decodes to the same
+/// call, but it lists no pages and writes none.
+pub open spec fn state_pages(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
     match call {
         Call::GetVpState { vp, ids: _, dirty: _ } => match out {
-            Output::State { regs } => xsave_state(s.vp(vp), regs),
+            Output::State { regs } => if code(i.rcx) == value(GET_VP_STATE) {
+                xsave_state(s.vp(vp), regs)
+            } else {
+                Seq::empty()
+            },
             _ => Seq::empty(),
         },
         _ => Seq::empty(),
@@ -136,19 +146,22 @@ pub open spec fn access_bits(perms: Perms) -> nat {
     })
 }
 
-/// The 8-byte element that a rep with output `out` writes into its call's output page, at 8 times
-/// its index: a withdrawn frame's page number, or a query's `GpaMapping`, which is zero for an
-/// unmapped page, else the frame's address and the rights.
+/// The bytes that a rep with output `out` writes into its call's output page, at 8 times its
+/// index: a withdrawn frame's page number, or a query's `GpaMapping`, which is zero for an unmapped
+/// page, else the frame's address and the rights, both in 8 bytes. The other reps (deposit, map,
+/// unmap, and protect) have no output page, and write nothing.
 pub open spec fn rep_element(out: Output) -> Seq<u8> {
-    let element = match out {
-        Output::Frame { frame } => frame,
-        Output::Mapping { mapping } => match mapping {
-            Some(m) => m.frame * 4096 + access_bits(m.perms),
-            None => 0,
-        },
-        _ => 0,
-    };
-    le_bytes(element, 8)
+    match out {
+        Output::Frame { frame } => le_bytes(frame, 8),
+        Output::Mapping { mapping } => le_bytes(
+            match mapping {
+                Some(m) => m.frame * 4096 + access_bits(m.perms),
+                None => 0,
+            },
+            8,
+        ),
+        _ => Seq::empty(),
+    }
 }
 
 } // verus!
