@@ -189,7 +189,7 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 - ENCLS, in v0 (owner decision, 2026-12-02). SGX is hidden: the root's CPUID doesn't report it, and its
   `IA32_FEATURE_CONTROL` reads clear the SGX enables, so a root kernel never uses it. CPUID doesn't control ENCLS
   itself, though, so where firmware enabled SGX, a root that ignores its CPUID could still execute it. Trapping
-  it, so that it raises #UD, is later hardening, which hv's hardware model already describes.
+  it, so that it raises #UD, is later hardening (`perf-hardening`), once hv's hardware model covers ENCLS exiting.
 
 | Intercept | Why | Effect |
 |---|---|---|

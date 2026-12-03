@@ -122,7 +122,7 @@ flowchart LR
 - **iTLB multihit in the root:** on CPUs affected by it, the root's identity EPT keeps its large pages, so the root
   could lock up a CPU the way a child no longer can. That's denial of service by the root, which is out of scope.
 - **SGX in the root:** hv hides SGX from the root but doesn't trap ENCLS in v0, so where firmware enabled SGX, a root
-  that ignores its CPUID could still use it. Trapping ENCLS is later hardening.
+  that ignores its CPUID could still use it. Trapping ENCLS is later hardening (`perf-hardening`).
 - **SMT and caches:** with SMT enabled, isolation between siblings depends on the root's core scheduling, and cache
   timing across cores isn't mitigated.
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
