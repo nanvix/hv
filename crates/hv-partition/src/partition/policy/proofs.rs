@@ -100,6 +100,7 @@ pub(super) proof fn lemma_msr_policy<A: AddressSpace, S: Shootdown, E: RootEpt, 
             assert(post.partitions[q].policy == Policy { msrs });
         }
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
 }
 
 } // verus!
