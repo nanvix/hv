@@ -268,8 +268,8 @@ pub unsafe fn install(cpu: &'static PerCpu, ist: [u64; 3]) {
     unsafe { msr::write(GS_BASE_MSR, cpu as *const PerCpu as u64) };
 }
 
-/// The data of the CPU that runs this code. That CPU must have run [`install`] first, as hv's
-/// entry paths do (`main`, and the APs' entry) before anything that calls this.
+/// The data of the CPU that runs this code. hv's entry paths (`main`, and the APs' entry) run
+/// [`install`] on each CPU before anything on it calls this.
 pub fn current() -> &'static PerCpu {
     // SAFETY: reading IA32_GS_BASE has no side effect.
     let base = unsafe { msr::read(GS_BASE_MSR) };
