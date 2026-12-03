@@ -1,22 +1,31 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a child's VPs may hold: so far, the MSRs that hv can handle for a child, the policy words
-//! that the directory keeps of them, and checks of single register values (`values`).
+//! What a child's VPs may hold: the register values that hv takes, within the limits that each
+//! VP's CPUID table sets, and the MSRs that hv can handle for a child.
 
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::HANDLEABLE_MSRS;
+use hv_abi_verus::register::register_name as name;
 #[cfg(verus_only)]
 use hv_partition::ports::spec::msr_set;
+#[cfg(verus_only)]
+use hv_spec::abi;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::known_register;
+#[cfg(verus_only)]
+use hv_spec::abi::registers;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::proofs::lemma_handleable_msrs;
+use hv_spec::state::CpuidKey;
 #[cfg(verus_only)]
 use proofs::*;
 #[cfg(verus_only)]
 use spec::*;
+use values::*;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -31,6 +40,271 @@ verus! {
 /// The policy word of a new child, which holds every MSR that hv can handle (hv-abi's default
 /// policy, `spec::lemma_all`).
 pub const ALL: u64 = 0xffff;
+
+/// Whether register `n` of a VP with CPUID table `cpuid` may hold `value` (hv-abi's
+/// `value_valid`): the internal activity state, the TSC deadline, and pending event 1 hold only
+/// zero, and the other registers the values that `register_value_valid` allows for the table.
+pub open spec fn value_valid(
+    cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
+    n: nat,
+    value: int,
+) -> bool {
+    if n == abi::reg(name::INTERNAL_ACTIVITY_STATE) || n == abi::reg(name::TSC_DEADLINE) || n
+        == abi::reg(name::PENDING_EVENT1) {
+        value == 0
+    } else {
+        abi::register_value_valid(cpuid, n, value)
+    }
+}
+
+/// What a VP's CPUID table lets its registers hold (`spec::limits_ok`). The port keeps them
+/// beside the table, so that checking a register's value reads no table.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// The XSAVE components that the table enables (hv-spec's `xsave::features`).
+    pub features: u64,
+    /// The CR4 bits that the table allows.
+    pub cr4: u64,
+    /// The EFER bits that the table allows.
+    pub efer: u64,
+    /// The linear-address width.
+    pub linear: u8,
+    /// The physical-address width, MAXPHYADDR.
+    pub physical: u8,
+    /// The table reports LAM, whose bits CR3 may then set.
+    pub lam: bool,
+    /// The table reports MTRRs.
+    pub mtrr: bool,
+    /// The table reports RDTSCP or RDPID, which read IA32_TSC_AUX.
+    pub tsc_aux: bool,
+}
+
+/// The limits of a new VP's empty CPUID table (`spec::lemma_limits_reset`): x87 and SSE, CR4's
+/// bits 10:0, no EFER bit, 48-bit linear and 36-bit physical addresses, and none of LAM, the
+/// MTRRs, RDTSCP, and RDPID.
+pub const RESET_LIMITS: Limits = Limits {
+    features: 3,
+    cr4: 0x7ff,
+    efer: 0,
+    linear: 48,
+    physical: 36,
+    lam: false,
+    mtrr: false,
+    tsc_aux: false,
+};
+
+/// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`.
+pub fn check(
+    limits: &Limits,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        limits_ok(cpuid, *limits),
+        known_register(n as nat),
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        lemma_limits_ok(cpuid, *limits);
+    }
+    if n < name::XMM0.0 {
+        check_events(n, value, Ghost(cpuid))
+    } else if n < name::ES.0 {
+        check_controls(limits, n, value, Ghost(cpuid))
+    } else if n < name::TSC.0 {
+        check_segments(limits.linear, n, value, Ghost(cpuid))
+    } else {
+        check_msrs(limits, n, value, Ghost(cpuid))
+    }
+}
+
+/// `check` for the activity state, the pending events, the interrupt state, and the general
+/// registers.
+fn check_events(
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        known_register(n as nat),
+        n < name::XMM0.0,
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        reveal(abi::register_value_valid);
+    }
+    if n == name::PENDING_INTERRUPTION.0 {
+        pending_interruption(value)
+    } else if n == name::PENDING_EVENT0.0 {
+        pending_exception(value)
+    } else if n == name::INTERRUPT_STATE.0 {
+        value < 4
+    } else if n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::PENDING_EVENT1.0 {
+        value == 0
+    } else if n == name::RFLAGS.0 {
+        value < BOUND64 && value as u64 & 0xffff_ffff_ffc0_8028 == 0 && value as u64 & 2 != 0
+    } else {
+        value < BOUND64
+    }
+}
+
+/// `check` for the XMM, control, and debug registers.
+fn check_controls(
+    limits: &Limits,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        limits_ok(cpuid, *limits),
+        known_register(n as nat),
+        name::XMM0.0 <= n < name::ES.0,
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        reveal(abi::register_value_valid);
+        lemma_limits_ok(cpuid, *limits);
+    }
+    if n < name::CR0.0 {
+        return true;
+    } else if value >= BOUND64 {
+        return false;
+    }
+    let v = value as u64;
+    if n == name::CR0.0 {
+        let pe_ok = v & 0x8000_0000 == 0 || v & 1 != 0;
+        let cd_ok = v & 0x2000_0000 == 0 || v & 0x4000_0000 != 0;
+        v & !0xe005_003f == 0 && pe_ok && cd_ok
+    } else if n == name::CR3.0 {
+        let lam: u64 = if limits.lam {
+            0x6000_0000_0000_0000
+        } else {
+            0
+        };
+        below(v & !lam, limits.physical)
+    } else if n == name::CR4.0 {
+        v & !limits.cr4 == 0
+    } else if n == name::CR8.0 {
+        v < 0x10
+    } else if n == name::XFEM.0 {
+        let sse_ok = v & 4 == 0 || v & 2 != 0;
+        let avx512_ok = v & 0xe0 == 0 || v & 0xe0 == 0xe0 && v & 4 != 0;
+        v & !limits.features == 0 && v & 1 != 0 && sse_ok && avx512_ok
+    } else if n == name::DR6.0 || n == name::DR7.0 {
+        v < 0x1_0000_0000
+    } else {
+        true
+    }
+}
+
+/// `check` for the segment and table registers, whose bases are canonical for linear-address
+/// width `linear`.
+fn check_segments(
+    linear: u8,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        linear as nat == registers::linear_width(cpuid),
+        known_register(n as nat),
+        name::ES.0 <= n < name::TSC.0,
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        reveal(abi::register_value_valid);
+    }
+    if n <= name::DS.0 {
+        segment_register(value, false, linear, Ghost(cpuid))
+    } else if n <= name::TR.0 {
+        segment_register(value, true, linear, Ghost(cpuid))
+    } else {
+        table_register(value, linear, Ghost(cpuid))
+    }
+}
+
+/// `check` for the MSRs.
+fn check_msrs(
+    limits: &Limits,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        limits_ok(cpuid, *limits),
+        known_register(n as nat),
+        name::TSC.0 <= n,
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        reveal(abi::register_value_valid);
+        lemma_limits_ok(cpuid, *limits);
+    }
+    if n == name::TSC_AUX.0 {
+        return value < 0x1_0000_0000 && (value == 0 || limits.tsc_aux);
+    } else if n >= name::XSS.0 {
+        return value == 0;
+    } else if n >= name::MTRR_DEF_TYPE.0 {
+        return mtrr(limits, n, value, Ghost(cpuid));
+    } else if value >= BOUND64 {
+        return false;
+    }
+    let v = value as u64;
+    if n == name::EFER.0 {
+        v & !limits.efer == 0
+    } else if n == name::PAT.0 {
+        memory_types(v, 8, true)
+    } else if n == name::SYSENTER_CS.0 || n == name::SFMASK.0 {
+        v < 0x1_0000_0000
+    } else if n == name::STAR.0 {
+        v & 0xffff_ffff == 0
+    } else if n == name::TSC.0 {
+        true
+    } else {
+        canonical(v, limits.linear)
+    }
+}
+
+/// Whether MTRR `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`
+/// (`registers::mtrr_valid`).
+fn mtrr(
+    limits: &Limits,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        limits_ok(cpuid, *limits),
+        known_register(n as nat),
+        name::MTRR_DEF_TYPE.0 <= n < name::TSC_AUX.0,
+    ensures
+        ok == registers::mtrr_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        lemma_limits_ok(cpuid, *limits);
+    }
+    if !limits.mtrr {
+        return value == 0;
+    } else if value >= BOUND64 {
+        return false;
+    }
+    let v = value as u64;
+    if n == name::MTRR_DEF_TYPE.0 {
+        v & !0xcff == 0 && memory_types(v, 1, false)
+    } else if n < name::MTRR_PHYS_MASK0.0 {
+        v & 0xf00 == 0 && memory_types(v, 1, false) && below(v, limits.physical)
+    } else if n < name::MTRR_FIX64K_00000.0 {
+        v & 0x7ff == 0 && below(v, limits.physical)
+    } else {
+        memory_types(v, 8, false)
+    }
+}
 
 /// Whether hv can handle every MSR from `first` to `last`.
 pub fn handles(first: u32, last: u32) -> (r: bool)
