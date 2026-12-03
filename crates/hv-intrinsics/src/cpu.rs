@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! Processor identification, timing, spin-waiting, halting, and cache and XSAVE control: `cpuid`,
-//! `rdtsc`, `pause`, `hlt`, `wbinvd`, and `xsetbv` (SDM Vol. 2).
+//! `rdtsc`, `pause`, `hlt`, `wbinvd`, `clflush`, and `xsetbv` (SDM Vol. 2).
 
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
@@ -127,6 +127,24 @@ pub unsafe fn xsetbv(value: u64)
             options(nostack, preserves_flags),
         );
     }
+}
+
+/// Writes the cache line that holds the linear address `address` back to memory, if it holds
+/// changes, and invalidates it in every cache of the coherence domain (SDM Vol. 2A, CLFLUSH).
+/// `clflush` is ordered with respect to writes, so the memory gets every earlier write to the
+/// line. It isn't `nomem`, so the compiler doesn't move memory accesses across it either.
+///
+/// # Safety
+///
+/// `address` must be mapped, so that the access doesn't fault.
+#[verifier::external_body]
+pub unsafe fn clflush(address: u64)
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that `address` is mapped. `clflush` changes no data, only
+    // where it's cached.
+    unsafe { asm!("clflush [{}]", in(reg) address, options(nostack, preserves_flags)) };
 }
 
 } // verus!
