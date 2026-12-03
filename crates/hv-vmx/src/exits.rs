@@ -32,6 +32,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
         block.guest().allows_exit(info.exit),
+        !(info.exit is Gated),
 {
     let length = raw.instruction_length;
     ExitInfo {
@@ -81,6 +82,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
     // A failed VM entry (bit 31) runs no guest.
@@ -155,6 +157,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let info = raw.interruption_info;
     let unsupported = Exit::Unsupported { reason: raw.reason };
@@ -208,6 +211,7 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let q = raw.qualification;
     let cr = (q & 0xf) as u8;
@@ -236,6 +240,7 @@ fn port_io(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let q = raw.qualification;
     let size: u8 = match q & 7 {
@@ -273,6 +278,7 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
+        !(e is Gated),
 {
     let msr = block.vmcs.gprs[1] as u32;
     if block.filter.msr_exits(msr, write) {
