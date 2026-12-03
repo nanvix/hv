@@ -5,7 +5,8 @@ Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-har
 A child partition is an address space (its EPT), a set of VPs, its policies (a CPUID policy for each VP and an MSR
 policy for the partition), and one TSC offset, which all its VPs share. The root sets it as a partition property,
 or by writing any VP's TSC register: hv then moves the offset so that this VP's TSC reads as the value written, and
-every other VP's TSC moves with it, as in Hyper-V.
+every other VP's TSC moves with it, as in Hyper-V. A VP that runs meanwhile reads the new offset from its next entry,
+since hv loads the partition's offset before each one.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model
@@ -13,8 +14,8 @@ One VMM process in the root drives it. Its VPs run only when the root dispatches
 Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `DispatchVp` hypercall, through
 `hvdrv`, on its current CPU. hv runs the VP on that CPU until an exit needs the root.
 - Linux schedules the VP threads. Dedicated cores come from `isolcpus` and affinity, and overcommit comes from the
-  Linux scheduler. SMT is off by default; with the explicit SMT opt-in, isolation between siblings comes from core
-  scheduling.
+  Linux scheduler. SMT is off; an explicit opt-in to it comes later (`perf-hardening`), and then isolation between
+  siblings comes from core scheduling.
 - hv has no scheduler and no run queues.
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
@@ -36,11 +37,11 @@ root is trusted by its children anyway.
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> Configuring: create
-    Configuring --> Configuring: properties, memory, VPs, policies
-    Configuring --> Finalized: finalize
+    [*] --> Setup: create
+    Setup --> Setup: properties, memory, VPs, policies
+    Setup --> Finalized: finalize
     Finalized --> Finalized: dispatch VPs, change mappings, delete VPs
-    Configuring --> [*]: delete, once it has no mappings and no VPs
+    Setup --> [*]: delete, once it has no mappings and no VPs
     Finalized --> [*]: delete, once it has no mappings and no VPs
 ```
 
@@ -48,7 +49,8 @@ A partition is deleted only once it's empty: `DeletePartition` fails with `OBJEC
 has a GPA mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and
 deletes its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back
 to hv's pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step
-is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
+is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state, and a call
+that the partition's state doesn't allow fails with `INVALID_PARTITION_STATE` ([ABI](../abi.md#calls)).
 
 ## The run loop
 
@@ -110,12 +112,31 @@ dispatches the VP again once it has taken any pending interrupt and checked for 
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once.
 
+## What a dispatch accepts
+
+`DispatchVp` enters a VP only in a state that it accepts, and fails without entering it otherwise
+([ABI](../abi.md#calls)):
+- **The VP:** its partition is finalized, and the VP is idle and not shut down (`INVALID_VP_STATE`). A VP that a
+  triple fault shut down stays that way until its VMM writes its activity state, as a reset does.
+- **Each value:** the calls that set registers or state check each value on its own, against reserved bits and the
+  VP's CPUID features. The checks that tie registers together, as VM entry's do, wait for the dispatch, so a VMM can
+  restore a VP's state in any order.
+- **The state as a whole:** the registers, with the VMM's dirty values, and the activity must be a state that the
+  platform's CPUs can enter with hv's controls, which hv fixes at boot (`INVALID_REGISTER_VALUE`). The abstract
+  model holds that as one set of enterable states, so it stays free of VMX, and the backend's checks refine it
+  (provisional, for the owner's review). The backend keeps every other input of the entry checks in a canonical
+  form, so acceptance depends only on the registers and the activity (T8).
+- **No 32-bit PAE in v0:** a VP with paging and PAE on but IA-32e mode off isn't accepted: entering it would need its
+  page-directory pointers, which hv would have to load from guest memory, as MOV to CR3 does. A 64-bit guest
+  passes from protected mode without paging straight into IA-32e mode, so it never stops there.
+
 ## VP run ownership
 
 `DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),
 which an unmap holds while it waits for other CPUs, so a verified, atomic state machine decides who owns a VP's
 state. Each VP has a word in a directory that hv allocates at boot and never frees, with an entry per partition
-identifier, and `DispatchVp` reads it without the lock:
+identifier, and `DispatchVp` reads it without the lock. The partition calls keep each entry's phase in step with
+the partition table, under the lock, and a VP of a child in setup never runs:
 
 ```mermaid
 stateDiagram-v2
@@ -232,7 +253,6 @@ The root's VMCS on each CPU never moves.
 
 ## Open points
 
-- Which partition calls are valid in which lifecycle state (`hv-abi-v0`).
 - The order in which features leave the mask, as their switch obligations land (`world-switch` and later).
 
 Related: [memory](memory.md), [exits and interrupts](exits-and-interrupts.md), [verification](verification.md).

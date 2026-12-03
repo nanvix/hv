@@ -19,6 +19,30 @@ It also sends INIT-SIPI-SIPI to x2APIC IDs that the MADT doesn't list, hv's park
 among them, which must start nothing.
 Last, the `ipi` case sends fixed IPIs between every CPU, with each destination mode and shorthand.
 
+The BSP then makes the root's hypercalls (docs/abi.md), under hv only, and only once hv takes
+them: until then VMCALL raises #UD, and the cases report a skip. `src/hypercall.rs` makes the
+calls with hv-abi's encodings, through one input and one output page. The `partitions` case
+creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
+finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
+Then it fills hv's partition table up to the cap that discovery leaf 4000_0004h reports: one more
+child fails with NO_RESOURCES, even with a page in the pool, until a deletion frees a slot.
+The `memory` case deposits pages and maps them into a child, 4 KiB and 2 MiB at a time, then
+queries, protects, and unmaps them, with the frames and guest pages that hv refuses, and rep calls
+that run from a rep start index, as after hv returns early from a long one. Its pages lie in
+`.bss`, which it never touches: deposited pages leave the root's reach until it withdraws them.
+The `dispatch` case checks what hv refuses before it reads a call's input (control words that name
+no call or don't have its form, and pages that are misaligned, the same, or not the root's RAM),
+reads hv's log with LogRead to its end, and follows hv's counters and a child's with Stats.
+The `zeroing` case fills pages with a pattern, deposits them into an empty pool, has a child take
+some of them for its tables and give them back, and checks that every page it withdraws reads
+back as zeros, whether it held a table or hv never used it.
+The `isolation` case checks what keeps the partitions apart (`child-tests`): the VP calls refuse
+the root, children and VPs that don't exist, and a VP that exists; CreateVp refuses run pages that
+aren't root RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, or one
+page twice), and a run page can't be mapped or deposited; a page that one child maps stays out of
+another; and after that a new child still gets a VP and a mapping, and hv's pool gives back exactly
+the deposited pages.
+
 ## Command line
 
 | Word | Meaning |
