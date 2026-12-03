@@ -54,7 +54,7 @@ pub const XSAVE_COMPONENTS: u64 = 0x2e7;
 
 pub const LEAF_1_OFFERED: [u32; 4] = [0, 0, 0x76fa_3203, 0x1f8b_fbff];
 
-pub const LEAF_7_0_OFFERED: [u32; 4] = [0, 0xfdbf_2ff9, 0x1a41_5f4f, 0x8c81_4d1c];
+pub const LEAF_7_0_OFFERED: [u32; 4] = [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c];
 
 pub const LEAF_7_1_OFFERED: [u32; 4] = [0x0480_1cf0, 0, 0, 0x4430];
 
