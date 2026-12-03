@@ -21,6 +21,7 @@ mod nmi;
 mod paging;
 mod percpu;
 mod smp;
+mod stacks;
 mod stop;
 mod trampoline;
 mod tsc;
@@ -97,12 +98,14 @@ extern "C" fn main(boot_info: u64) -> ! {
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, layout.pool);
-    paging::enter(paging::build(
-        &boot,
-        &layout,
-        &regions,
-        &vtd::segments(&dmar),
-    ));
+    let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
+        stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
+    };
+    let mut extra = vtd::segments(&dmar);
+    extra.extend_from_slice(&stacks);
+    paging::enter(paging::build(&boot, &layout, &regions, &extra));
+    // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
+    unsafe { percpu::adopt_stacks() };
     info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
