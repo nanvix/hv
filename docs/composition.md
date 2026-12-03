@@ -1,0 +1,274 @@
+# Composition: how hv's wiring composes the verified components
+
+hv's verified crates each prove their own contracts, against hv-spec's abstract model or hv-hwspec's hardware
+models. The hv binary composes them in Rust that isn't verified: the "hv wiring" rows of
+[TRUSTED.md](TRUSTED.md#hv-wiring). For each wiring path, this page lists:
+
+- the verified contracts or lemmas that the path composes;
+- what the wiring must do between them, its obligations;
+- how each obligation is checked today: review, a QEMU scenario (`tests/scenarios/`), or a TRUSTED.md row.
+
+It describes `main`, and marks the pieces that are still in review with their PR numbers. It proves nothing new:
+proving the composition is beyond v0, and hv's wiring stays trusted ([PLAN.md](PLAN.md) §6.3). The end-to-end
+obligation that these paths discharge is hv-spec's `theorems::refines` (#919).
+
+**Keep it current.** A PR that changes hv's wiring, in `hv/src` or in a verified crate's entry point that hv calls,
+updates this page, as it updates TRUSTED.md's rows.
+
+## Transitions and the abstraction
+
+#919 states the obligation as `hv_spec::theorems::refines(start, step, abs)`:
+- every start state abstracts to hv-spec's `init`;
+- every transition of hv, from a state whose abstraction keeps hv-spec's invariant, is a run of the model's steps,
+  possibly none, followed by `env::caches_settle`.
+
+`lemma_end_to_end` then gives T1 to T5 and T10 in every reachable state. The paths below divide hv's execution
+into transitions as follows. That each one meets `refines` is the composition that stays unproven; see each path's
+"Nothing checks".
+- **Boot** is the start. The state in which the bootstrap processor first enters the root (in review: #607 to
+  #610) abstracts to `init`, and nothing before it is a transition.
+- **A root exit that hv handles itself** (an ICR or MTRR write, INIT, SIPI) is one transition, on the CPU that
+  took it, from the exit to the next entry: hv-spec's exit and inject steps.
+- **A hypercall** is one transition, from its VMCALL exit to the return to the root. It's coarse on purpose:
+  - hv holds PARTITIONS from the dispatcher's first table call until the call ends, so other CPUs' table calls
+    don't interleave with it;
+  - the guests that other CPUs run meanwhile make model runs, which T7 folds into `runs_settle`;
+  - the call linearizes at its table update under the lock. Its shootdown then invalidates the other CPUs' caches,
+    and the call returns only once the shootdown has finished;
+  - between the two, other CPUs' TLBs may hold translations that the model has dropped. So the abstraction is
+    taken at the call's return, after the caches settle, never inside the call.
+- **DispatchVp** is a sequence: each child exit that hv handles inside the dispatch, then the return to the root
+  with the exit message (#774, and the T7 refinement on #912).
+- **NMIs and kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's
+  flush, belong to the transition of the call that posted them.
+
+So the abstraction is taken on a CPU only when it's about to enter a guest, and, on a CPU that made a hypercall,
+only after the call's shootdown has finished.
+
+## Boot
+
+The bootstrap processor runs `hv/src/main.rs`'s `main`, on the entry page tables that hvloader built
+([boot](architecture/boot.md)). Each AP runs `hv/src/ap.rs` after the trampoline.
+
+```mermaid
+sequenceDiagram
+    participant L as hvloader
+    participant B as Bootstrap processor
+    participant V as Verified crates
+    participant A as Each AP
+    L->>B: main(BootInfo), on the entry page tables
+    B->>B: copy BootInfo, GDT and TSS, IDT, CR4.MCE
+    B->>V: hv-boot: validate BootInfo, the memory map, and the command line
+    B->>V: hv-boot's bump allocator under hv-smp's ticket lock: the boot pool
+    B->>V: hv-acpi: RSDP, MADT, FADT, HPET, DMAR, on the entry identity map
+    B->>V: hv-smp: CPU roles (topology), TSC calibration
+    B->>V: hv-paging: build hv's page tables
+    B->>B: load CR3, move to its own stacks, x2APIC on
+    B->>V: hv-vmx: discover the capabilities, VMXON (cpu::enter)
+    B->>A: INIT, SIPI, SIPI, through the trampoline
+    A->>A: hv's page tables, own stacks, IDT, GS base
+    A->>V: hv-vmx: VMXON (cpu::enter)
+    A-->>B: online
+    B->>V: hv-smp's mailbox: an NMI kick round trip with each CPU
+    B->>B: stop (main), or the root run loop (in review)
+```
+
+| Step | Verified contracts | Obligations of the wiring | Checked by |
+|---|---|---|---|
+| Entry | none | hvloader passes the address of a BootInfo in identity-mapped memory; `main` copies it out and checks its magic and version before it trusts any field | TRUSTED: hv's boot sequence, hvloader; every scenario |
+| Descriptor tables | none | The GDT, TSS and GS base, then the IDT, before anything can fault; CR4.MCE only once the IDT handles #MC | TRUSTED: GDT and TSS, IDT, per-CPU data; the exception scenarios |
+| BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
+| Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
+| ACPI | `hv_acpi`'s RSDP, MADT, FADT, HPET and DMAR parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
+| CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
+| hv's address space | `hv_paging::hv`'s builder | Describes the image's parts, the boot pool, the persistent log and the framebuffer at their identity addresses, and RAM and the ACPI tables in the direct map; maps the CPUs' stacks above guard pages; then loads CR3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario |
+| x2APIC | `hv_smp::x2apic`'s ICR encodings | x2APIC mode before the first IPI | TRUSTED: x2APIC driver; boot-smoke |
+| VMX bring-up | `hv_vmx::cpu::enter`: discovery against hv-hwspec's capabilities, IA32_FEATURE_CONTROL, the CR0 and CR4 fixed bits, VMXON | On hv's page tables, which each CPU keeps, so its host state holds their CR3; the bootstrap processor before the APs; each CPU's own VMXON region, set before the CPU comes online | TRUSTED: VMX bring-up; vmx-smoke |
+| APs | `hv_smp::x2apic` | INIT and two SIPIs at the SDM's delays; one AP at a time on the trampoline; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke |
+| Cross-CPU check | `hv_smp::mailbox` | At most one kick in flight per CPU (its kick flag); the NMI handler never waits | TRUSTED: cross-CPU requests, NMI handler; smp-smoke |
+
+Why the order:
+- `stop::fatal` and the log need the per-CPU data, and the IDT's NMI, #DF and #MC gates need the TSS's IST stacks;
+  a machine check before the IDT handles #MC would shut the CPU down.
+- The console settings are BootInfo fields, so the magic and version come first.
+- The framebuffer, the persistent log and the pool are trusted only once hv-boot has validated them.
+- The ACPI tables, the HPET and the PM timer are reachable only on the entry identity map, so the TSC is calibrated
+  and the MADT copied before hv's page tables replace it. The BSP's IST stacks are mapped only by hv's tables.
+- INIT, SIPI and the kicks go through the x2APIC. VMXON on hv's tables keeps their CR3 as the host's, and a kick
+  targets only online CPUs.
+
+Nothing checks:
+- that no identity-address pointer other than hv's identity segments survives the switch to hv's page tables
+  (hv-paging proves that the tables map exactly the layout);
+- that nothing allocates before `memory::init`;
+- the order itself, beyond boot-smoke and smp-smoke running it end to end.
+
+On `main`, hv stops after the kick round trips. In review:
+- #508 publishes the capabilities that all CPUs share (`hv_vmx::offer::meet`) once the APs are online;
+- #607 builds the root's EPT and the frame table at boot;
+- #742 loads the root's kernel;
+- #549 builds the frame table, starts VT-d and the run-time frames between the DMAR parse and `paging::build`, and
+  maps the VT-d register windows;
+- #866 and #906 make `stop::fatal` report and reset once, with the first caller winning.
+
+## NMIs and VM exits
+
+**NMIs** (`hv/src/nmi.rs`, `hv/src/smp.rs`). An NMI arrives on its own stack (IST2). The handler consumes the CPU's
+kick flag and serves its mailbox (`hv_smp::mailbox`), then returns. It drops an NMI that no kick explains; the root
+run loop (in review) hands those to the root instead. Its obligations: it never faults, since a fault's `iretq`
+would unblock NMIs; it never waits for a lock or another CPU; and what it logs skips the log's lock. Checked by:
+TRUSTED: NMI handler, cross-CPU requests, IDT, log; smp-smoke's kick round trips.
+
+**VM entries and exits** (`hv_vmx::run`, `hv_vmx::cpu`; [exits and interrupts](architecture/exits-and-interrupts.md)).
+`run` checks the VMCS shadow, writes it, and enters; the exit comes back through the trusted trampolines to `run`,
+which reads the exit and the guest state back.
+
+- Verified: `run` enters only with a shadow that passes hv-hwspec's VM-entry checks, and the VMCS that the entry
+  finds passes them too (T8; `hv_vmx::run::proofs::lemma_t8`, #894, #899).
+- In review, hv-vmx's hv-virt backend (#332 to #816) adds more:
+  - `Processor::enter` rechecks the state that an exit saved;
+  - it switches CR2, DR0 to DR3 and DR6 (#816), keeps the CR bits that hv owns, and drops the NMI blocking of an
+    interrupted NMI delivery (#802);
+  - the run loops' entry gate (#572) and the speculative-execution mitigations (#665) come with it.
+- Obligations of the wiring:
+  - the VMCS is current on this CPU (`load`), and only this CPU uses it;
+  - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
+  - its EPT and bitmaps give the guest only what it may use;
+  - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked.
+- Checked by:
+  - review: only `run` executes VMWRITE, VMLAUNCH and VMRESUME, and the field encodings are SDM Vol. 3D
+    Appendix B's;
+  - TRUSTED: the VM entry and exit trampolines and the VMX instruction wrappers;
+  - vmx-smoke: CPUID and VMCALL exits on every CPU.
+
+## The root run loop (in review)
+
+`hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608 and #610, with INIT and SIPI from
+the #398 line and #684/#685, and the MTRR arm in #758.
+
+- **Boot, on the bootstrap processor.** `root::build` builds the frame table, the root's identity EPT and the MTRR
+  shadow (#607). Once the APs are online and their capabilities shared, `root::share` publishes one record: the EPT
+  root, the shared capabilities, the intercept filter, and the platform facts. It's claimed with AcqRel and
+  published with Release.
+- **On every CPU.** `root::run(cpu, start)` waits for the record (Acquire), adopts the shared capabilities, and
+  builds its block on its own VMCS region: intercepts, CR ownership, the EPT, and VPID 1. It applies the INIT state
+  and loads the block; the bootstrap processor also takes the loader's entry (#742).
+- **The loop.** Each turn:
+  1. clears the entry gate (SeqCst), then takes the INIT/SIPI latch and any NMI owed to the root;
+  2. plans the event to inject;
+  3. checks the block, then enters it, and starts the turn again after a gated entry;
+  4. handles the exit: ICR writes, MTRR writes, VMCALLs (below), resets, and NMI exits, which go to hv's NMI
+     handler through `int 2`.
+- **Verified contracts.**
+  - hv-vmx: `Block::new` and the setters, `Processor::check`, `enter`, `load`, and `flush`.
+  - hv-virt: `event::plan`.
+  - hv-vp: `signal::apply`, `latch::park`, `root::handle` and `complete`, and `icr::write`.
+  - hv-partition: the root's policies and `Mtrrs`.
+  - hv-ept: `root`.
+  - What the wiring meets: a VMCS region of the CPU's own, with the revision identifier; the block loaded before
+    the first entry; an entry only after `check` returned true (T8).
+
+| Obligation | Checked by |
+|---|---|
+| Only this CPU touches its VMCS region and block | Review; TRUSTED: hv's root partition |
+| The record is written once, before it's published, and never changes after | Review; smp-smoke, root-smoke |
+| The gate is cleared before the latch and the owed NMI are taken, so a later recall gates the next entry | root-smoke's INIT/SIPI rounds and NMIs |
+| An NMI exit reaches hv's NMI handler with NMIs still blocked; its `iretq` unblocks them | Review; root-smoke |
+| The intercepts pass the entry checks: PAUSE exiting only where forced, or nested and available | root-smoke |
+| A halted vCPU enters active where the processor can't enter the HLT state | root-smoke under WHPX |
+| CR0's PE/PG read shadow is synced before each entry; VPID 1 is flushed after INIT and on a change of PG | root-smoke's mode switches |
+| PARTITIONS is locked before `retype_root`'s locks, as in the hypercall glue (#758) | Review; vmx-root-payloads |
+| INIT at the bootstrap processor, a triple fault, an EPT violation, or an unsupported exit resets the platform | Review; TRUSTED: root platform |
+
+Nothing checks:
+- that nothing else in hv enters the root's block, beyond the review fact behind T8;
+- that the glue picks the right platform facts (FADT PM1 ports, `\_S5`), though they're parsed by verified code;
+- liveness: parked vCPUs and gate spins.
+
+## The child run loop: DispatchVp (in review)
+
+`hv/src/world.rs` ([partitions and the world switch](architecture/partitions-and-world-switch.md)): #729 and #774,
+with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
+
+- **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
+  1. the shootdown generations (#701);
+  2. `world::start`, after the capabilities are shared. It records the host's CPUID table, checks that the
+     processor allows the children's shared block parts, allocates each CPU's root XSAVE area, and builds the VP
+     directory;
+  3. the partition table.
+- **On each CPU, before its first root entry.** The shootdown admission, then the speculation mitigations (#610,
+  #728).
+- **Per call.** The VMCALL's dispatcher returns DispatchVp. The glue then:
+  1. releases the table lock;
+  2. checks the partition and the VP;
+  3. runs `hv_vp::dispatch::dispatch`;
+  4. writes the exit message;
+  5. loads the root's block again;
+  6. completes the VMCALL.
+- **Verified contracts.**
+  - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
+    CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
+    was.
+  - Inside it: the slot protocol (hold, run, park), `hv_vp::child::run` (the entry checks before every entry, T8),
+    the exit loaders, the VP policy and register calls, the shootdown, and the mitigation choice.
+  - The glue's `child::Host` keeps what the dispatcher's contract names across `prepare`, `handle` and `leave`.
+
+| Obligation | Checked by |
+|---|---|
+| No table lock is held across the run; the slot's claim is the record's only owner | The slot protocol is verified; review of #749's release order |
+| Only the calling CPU uses its binding cell | Review |
+| The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
+| The root's block is loaded again after a run, which leaves no block current | Review; root-smoke, vmx-root-payloads' `world` case |
+| The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review |
+| The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
+| The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
+| An NMI exit is reflected to the root before anything unblocks NMIs | Review |
+| The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
+
+Nothing checks:
+- that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
+  The T6 refinement on #912 is meant to close that;
+- the capabilities assumption above;
+- that a dispatch refused at the entry checks leaves the dirty fields and the pending event alone (#774
+  follow-up);
+- the hooks for #MC and the watchdog, which aren't in the child loop yet;
+- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step (#912).
+
+## Hypercall entry (in review)
+
+`hv/src/hypercall.rs`: the glue is #679, hooked up in #749. The pieces it composes are in review too:
+- the dispatcher: #375 to #589, and #755;
+- the forwarders: #609 and #611, and vp-calls' #789 to #793;
+- the ports: #678, #680, #691/#701, #727/#729, and #810;
+- DispatchVp (#774) and the MTRR arm (#758).
+
+- **Boot, on the bootstrap processor.** After the APs are online and before `root::share`, the order is:
+  1. `vtd::bound`;
+  2. `frames::start`, which returns the run-time frames;
+  3. `vtd::log_faults`;
+  4. `hypercall::start`, which checks that the boot pool covers the partition cap, starts the shootdown
+     generations, the children's world switch and the VP directory, and builds `Partitions` under the PARTITIONS
+     ticket lock.
+- **At run time, on any CPU.** The root loop's VMCALL arm calls `hypercall::vmcall`. That calls
+  `hv_hypercall::vmcall::handle` with the CPU's own input and output pages, drains the DMA fault log after a
+  completed LogRead or Stats, releases the lock, and applies the result. DispatchVp goes to the child run loop.
+- **Verified contracts.**
+  - `hv_hypercall::vmcall::handle`, which requires that the table refines a state that keeps hv-spec's invariant,
+    and ensures `handled`, which `lemma_t7` makes a step of hv-spec's system (T7).
+  - `lemma_return`.
+  - `hv_partition::Partitions::new`, and hv-partition's calls, its `root_page` check, and `next_fault`.
+
+| Obligation | Checked by |
+|---|---|
+| PARTITIONS is held from the dispatcher's first table call until the VMCALL ends, shootdowns and drains included; DispatchVp and refused calls take no lock | Review; vmx-root-payloads' `memory` and `dispatch` cases |
+| Root pages are copied through the direct map only after the verified `root_page` check, under the same hold, into per-CPU pages, with each word read once | Review; the `memory` case |
+| The result goes back as `lemma_return` says: RAX (and RDX/R8 for a fast call), RIP past the VMCALL, RCX for a rep call that continues, #UD from the root's user mode | Review; the `dispatch` case |
+| The table starts once, on the bootstrap processor, before any VMCALL, in `Partitions::new`'s required state, with the directory's CPU numbering | Review; vmx-smoke's partition-table line |
+| The DMA drain after LogRead or Stats runs under the same hold, through `next_fault` | Review; vtd-dma, vtd-takeover |
+
+All of these are in TRUSTED.md's "hv's hypercall glue" row (in review). Nothing checks:
+- that the glue's ghost `pre` is the state that the table refines with the invariant, an induction from
+  `Partitions::new` through the verified calls that holds only if nothing else touches the table. It's review only,
+  and no proof composes T7 over the run loop yet;
+- that the exit's instruction length is the VMCALL's;
+- the rep deadline (liveness).

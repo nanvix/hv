@@ -117,6 +117,8 @@ drivers.
 
 Rust in the hv binary that isn't verified and that no hardware model covers: descriptor tables, the IDT and
 exception dispatch, and the boot sequence that composes the verified components. Entries name modules, not items.
+[composition.md](composition.md) lists, for each wiring path, the verified contracts that it composes, its
+obligations between them, and how each obligation is checked.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
