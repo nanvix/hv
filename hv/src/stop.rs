@@ -19,10 +19,11 @@ use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use hv_intrinsics::{cpu, port};
+use hv_smp::x2apic::Icr;
 
 use crate::log::{error, info};
 use crate::percpu::{self, PerCpu};
-use crate::{log, smp, tsc};
+use crate::{apic, log, tsc};
 
 const DEBUG_EXIT_PORT: u16 = 0xf4;
 const DEBUG_EXIT_SUCCESS: u8 = 0x10;
@@ -128,12 +129,20 @@ pub fn park_if_stopping() {
 /// Kicks every other CPU that runs hv, so that it stops for good ([`park_if_stopping`]). Returns
 /// whether it could: a CPU that isn't online yet may not have its x2APIC on, and the others then
 /// stop only before they enter a partition.
+///
+/// Unlike `smp::kick`, it sends the NMI even if the CPU's kick flag is set already: the CPU that
+/// set it may have stopped before it sent its own NMI. An NMI more than the flag counts does no
+/// harm here, since the CPU stops at the first NMI that it takes, before it would pass one on to
+/// the root.
 fn stop_others(me: &PerCpu) -> bool {
     if !me.online.load(Ordering::Acquire) {
         return false;
     }
     for cpu in others(me) {
-        smp::kick(cpu);
+        // The flag's release makes `STOPPING` visible to the handler's `smp::take_kick`, as a
+        // kick's post is.
+        cpu.kick.store(true, Ordering::Release);
+        apic::send(Icr::nmi(cpu.apic_id));
     }
     true
 }
