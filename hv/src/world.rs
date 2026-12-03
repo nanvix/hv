@@ -15,10 +15,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_hypercall::page::Page;
-use hv_intrinsics::cpu::read_tsc;
+use hv_intrinsics::cpu::{cpuid, read_tsc};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectRam;
-use hv_virt::caps::Intercepts;
+use hv_virt::caps::{Intercepts, Native};
 use hv_vmx::block::Block;
 use hv_vmx::caps::{Caps, discover};
 use hv_vmx::cpu::{Region, copy_host, read_raw};
@@ -106,8 +106,16 @@ impl Blocks<Block> for Frames {
     }
 
     fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
-        let r = hv_intrinsics::cpu::cpuid(leaf, subleaf);
-        [r.eax, r.ebx, r.ecx, r.edx]
+        if !GLOBAL.recorded.load(Ordering::Acquire) {
+            stop::fatal(|| error!("world: CPUID {leaf:#x}.{subleaf} before the directory starts"));
+        }
+        // SAFETY: the results never change once recorded.
+        let results = unsafe { &*GLOBAL.cpuid.get() };
+        let subleaf = if leaf == 7 || leaf == 0xd { subleaf } else { 0 };
+        HOST_LEAVES
+            .iter()
+            .position(|&query| query == (leaf, subleaf))
+            .map_or([0; 4], |k| results[k])
     }
 
     fn tsc() -> u64 {
@@ -143,22 +151,28 @@ static mut BITMAPS: Bitmaps = Bitmaps {
     msr: [0; 512],
 };
 
-/// The directory and the children's shared parts: built once (`claimed`), then `published`.
+/// The directory, the children's shared parts, and the host's CPUID results for the children's
+/// CPUID support: built once (`claimed`), the results `recorded` first, then `published`.
 struct Global {
     claimed: AtomicBool,
+    recorded: AtomicBool,
     published: AtomicBool,
+    cpuid: UnsafeCell<[[u32; 4]; HOST_LEAVES.len()]>,
     directory: UnsafeCell<Option<Vps>>,
     children: UnsafeCell<Option<Children>>,
 }
 
-// SAFETY: only the call to `start` that claims the directory writes it and the children's parts,
-// before it publishes them, and `directory` and `children` read them only once they're published,
-// after which they never change. The directory's slots are atomics.
+// SAFETY: only the call to `start` that claims the directory writes it, the children's parts, and
+// the CPUID results, before it records and publishes them, and `directory`, `children`, and
+// `Blocks::cpuid` read them only once they're recorded or published, after which they never
+// change. The directory's slots are atomics.
 unsafe impl Sync for Global {}
 
 static GLOBAL: Global = Global {
     claimed: AtomicBool::new(false),
+    recorded: AtomicBool::new(false),
     published: AtomicBool::new(false),
+    cpuid: UnsafeCell::new([[0; 4]; HOST_LEAVES.len()]),
     directory: UnsafeCell::new(None),
     children: UnsafeCell::new(None),
 };
@@ -176,6 +190,11 @@ pub fn start(n: u64) -> &'static Vps {
     if GLOBAL.claimed.swap(true, Ordering::AcqRel) {
         stop::fatal(|| error!("world: the VP directory starts twice"));
     }
+    let native = vmx::shared().map_or(NO_NATIVE, |caps| caps.native);
+    // SAFETY: only the call that claimed the directory writes the CPUID results, before it records
+    // them, and nothing writes them afterwards.
+    unsafe { *GLOBAL.cpuid.get() = host_cpuid(native) };
+    GLOBAL.recorded.store(true, Ordering::Release);
     // SAFETY: only the call that claimed the directory writes it and the children's parts, before
     // it publishes them, and nothing writes them afterwards.
     let vps: &'static Vps = unsafe {
@@ -184,6 +203,84 @@ pub fn start(n: u64) -> &'static Vps {
     };
     GLOBAL.published.store(true, Ordering::Release);
     vps
+}
+
+/// The CPUID leaves and subleaves whose results the children's CPUID support starts from
+/// (hv-spec's `host_cpuid`): leaf 1, leaf 7's subleaves 0 to 2, leaf 0Dh's subleaves 0 to 9, and
+/// leaves 8000_0001h, 8000_0007h, and 8000_0008h. Leaves 1 and 8000_000xh take no subleaf.
+const HOST_LEAVES: [(u32, u32); 17] = [
+    (1, 0),
+    (7, 0),
+    (7, 1),
+    (7, 2),
+    (0xd, 0),
+    (0xd, 1),
+    (0xd, 2),
+    (0xd, 3),
+    (0xd, 4),
+    (0xd, 5),
+    (0xd, 6),
+    (0xd, 7),
+    (0xd, 8),
+    (0xd, 9),
+    (0x8000_0001, 0),
+    (0x8000_0007, 0),
+    (0x8000_0008, 0),
+];
+
+/// No instruction that a guest executes natively: where no CPU runs guests.
+const NO_NATIVE: Native = Native {
+    rdtscp: false,
+    invpcid: false,
+    xsaves: false,
+    user_wait: false,
+};
+
+/// The bootstrap processor's CPUID results for `HOST_LEAVES`, where hv's CPUs run a child's
+/// instructions natively as `native` says: what the CPUs agree on, their features and XSAVE layout
+/// (hv-spec's `host_cpuid`). The fields that identify a CPU or its topology, leaf 1's EAX and EBX
+/// and 8000_0008h's ECX, are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
+/// IA32_XSS. RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS are clear where a child can't run
+/// them natively. A leaf beyond the CPU's last is zeros, since CPUID would answer it with the last
+/// one's results.
+fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
+    const INVPCID: u32 = 1 << 10;
+    const RDPID: u32 = 1 << 22;
+    const XSAVES: u32 = 1 << 3;
+    const RDTSCP: u32 = 1 << 27;
+    let last = cpuid(0, 0).eax;
+    let last_extended = cpuid(0x8000_0000, 0).eax;
+    let mut results = HOST_LEAVES.map(|(leaf, subleaf)| {
+        let beyond = if leaf >= 0x8000_0000 {
+            leaf > last_extended
+        } else {
+            leaf > last
+        };
+        if beyond {
+            [0; 4]
+        } else {
+            let r = cpuid(leaf, subleaf);
+            [r.eax, r.ebx, r.ecx, r.edx]
+        }
+    });
+    // Leaves 1, 7.0, 0Dh.0, 0Dh.1, 8000_0001h, and 8000_0008h.
+    let [one, seven, _, _, d0, d1, .., ext1, _, ext8] = &mut results;
+    one[0] = 0;
+    one[1] = 0;
+    d0[1] = 0;
+    d1[1] = 0;
+    ext8[2] = 0;
+    if !native.rdtscp {
+        seven[2] &= !RDPID;
+        ext1[3] &= !RDTSCP;
+    }
+    if !native.invpcid {
+        seven[1] &= !INVPCID;
+    }
+    if !native.xsaves {
+        d1[0] &= !XSAVES;
+    }
+    results
 }
 
 /// What the children's control blocks share, from the bootstrap processor, which runs this, if it
