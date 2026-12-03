@@ -114,4 +114,132 @@ pub proof fn lemma_domain_invalidation_leaves_memory(
     lemma_access_from_memory(mem, caps, rta, post, req, d, pa);
 }
 
+/// With no cached entries, a request accesses what `dma_outcome` says, with the tags of its
+/// context entry in memory.
+pub proof fn lemma_no_cache_access(
+    mem: PhysMem,
+    caps: VtdCaps,
+    rta: PhysAddr,
+    req: DmaRequest,
+    did: u64,
+    pa: PhysAddr,
+)
+    requires
+        dma_may_access(mem, caps, rta, no_cache(), req, did, pa),
+    ensures
+        context_entry(mem, caps, rta, req.source_id) is Some,
+        context_did(context_entry(mem, caps, rta, req.source_id)->0) == did,
+        accesses_frame(dma_outcome(mem, caps, rta, req), pa),
+{
+    let (ctx, t) = choose|ctx: ContextEntry, t: Option<SsTranslation>| #[trigger]
+        ss_may_translate(mem, caps, no_cache().ss, ctx, req.addr, t) && {
+            &&& context_may_use(mem, caps, rta, no_cache().context, req.source_id, ctx)
+            &&& did == context_did(ctx)
+            &&& accesses_frame(dma_outcome_with(caps, ctx, req, t), pa)
+        };
+    assert(!no_cache().context.contains(ContextCached { source_id: req.source_id, ctx }));
+    if t != ss_translate(mem, caps, ctx, req.addr) {
+        let c = choose|c: SsCached| #[trigger]
+            no_cache().ss.contains(c) && ss_usable_for(c, context_did(ctx), req.addr) && t
+                == ss_walk_from(
+                mem,
+                caps,
+                req.addr,
+                (c.level - 1) as nat,
+                c.entry & mask(51, 12),
+                c.perms,
+            );
+        assert(no_cache().ss.contains(c));
+    }
+}
+
+/// After a global IOTLB invalidation, or a domain-selective one for domain-id `d`, completes, a
+/// request from a source-id whose cached context entries all match memory, and whose cached
+/// IOTLB entries all had domain-id `d`, may access with the tags of `d` only the frames that it
+/// may access with no cached entries. hv's deposits rely on it: they change only second-stage
+/// tables, so the context-cache needs no invalidation (docs/PLAN.md §4.5).
+pub proof fn lemma_iotlb_invalidation_leaves_memory(
+    mem: PhysMem,
+    caps: VtdCaps,
+    rta: PhysAddr,
+    pre: VtdCache,
+    post: VtdCache,
+    inv: IotlbInvalidation,
+    d: u64,
+    req: DmaRequest,
+    pa: PhysAddr,
+)
+    requires
+        iotlb_invalidate(caps, pre, post, inv),
+        inv is Global || inv == (IotlbInvalidation::Domain { did: d }),
+        forall|c: ContextCached| #[trigger]
+            pre.context.contains(c) && c.source_id == req.source_id ==> context_entry(
+                mem,
+                caps,
+                rta,
+                req.source_id,
+            ) == Some(c.ctx),
+        forall|e: IotlbCached| #[trigger]
+            pre.iotlb.contains(e) && e.source_id == req.source_id ==> e.did == d,
+        dma_may_access(mem, caps, rta, post, req, d, pa),
+    ensures
+        dma_may_access(mem, caps, rta, no_cache(), req, d, pa),
+{
+    if exists|e: IotlbCached| #[trigger]
+        post.iotlb.contains(e) && {
+            &&& !req.translated && iotlb_usable_for(e, req.source_id, req.addr)
+            &&& d == e.did && accesses_frame(outcome_through(req, e.t), pa)
+        } {
+        let e = choose|e: IotlbCached| #[trigger]
+            post.iotlb.contains(e) && {
+                &&& !req.translated && iotlb_usable_for(e, req.source_id, req.addr)
+                &&& d == e.did && accesses_frame(outcome_through(req, e.t), pa)
+            };
+        assert(pre.iotlb.contains(e));
+    } else {
+        let (ctx, t) = choose|ctx: ContextEntry, t: Option<SsTranslation>| #[trigger]
+            ss_may_translate(mem, caps, post.ss, ctx, req.addr, t) && {
+                &&& context_may_use(mem, caps, rta, post.context, req.source_id, ctx)
+                &&& d == context_did(ctx)
+                &&& accesses_frame(dma_outcome_with(caps, ctx, req, t), pa)
+            };
+        if post.context.contains(ContextCached { source_id: req.source_id, ctx }) {
+            assert(pre.context.contains(ContextCached { source_id: req.source_id, ctx }));
+        }
+        if t != ss_translate(mem, caps, ctx, req.addr) {
+            let c = choose|c: SsCached| #[trigger]
+                post.ss.contains(c) && ss_usable_for(c, context_did(ctx), req.addr) && t
+                    == ss_walk_from(
+                    mem,
+                    caps,
+                    req.addr,
+                    (c.level - 1) as nat,
+                    c.entry & mask(51, 12),
+                    c.perms,
+                );
+            assert(post.ss.contains(c));
+        }
+        assert(ss_may_translate(mem, caps, no_cache().ss, ctx, req.addr, t));
+        assert(context_may_use(mem, caps, rta, no_cache().context, req.source_id, ctx));
+    }
+}
+
+/// Once a global IOTLB invalidation, or a domain-selective one for domain-id `d`, completes,
+/// with draining, no untranslated request that the hardware allowed with the tags of `d` is
+/// still pending.
+pub proof fn lemma_drain_leaves_no_pending(
+    caps: VtdCaps,
+    pre: Set<PendingDma>,
+    post: Set<PendingDma>,
+    inv: IotlbInvalidation,
+    d: u64,
+)
+    requires
+        iotlb_drain(caps, pre, post, inv),
+        inv is Global || inv == (IotlbInvalidation::Domain { did: d }),
+    ensures
+        forall|p: PendingDma| #[trigger] post.contains(p) ==> p.req.translated || p.did != d,
+{
+}
+
 } // verus!
