@@ -245,8 +245,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     rests on its trusted entry trampolines, and no real-CPU probe tests the assumption yet. Under WHPX, an entry in
     the HLT activity state fails although the model accepts it, so hv avoids that state under any hypervisor
     (#614).
-  - That the INIT and SIPI states, and the states after the root's CR0 mode switches, pass the checks isn't proved.
-    The check gate keeps T8 regardless, and root-smoke tests them (root-vmx).
+  - That the INIT and SIPI states, and the states after the root's CR0 mode switches, pass the checks isn't proved
+    on main. In review: real-mode states, such as RESET's, INIT and SIPI's, and CreateVp's, pass them at the shadow
+    (#922); the bridge from a block's view and the producers of those states follow (vmx-enable, hypercall-core,
+    root-vmx). The check gate keeps T8 regardless, and root-smoke tests them (root-vmx).
   - VP-state validity, which DispatchVp requires, is still a placeholder in the model (world-switch).
   - hv-vmx's path reaches the hardware through trusted wrappers and stubs, each with an approved TRUSTED.md row:
     VMWRITE stores the field, VMLAUNCH and VMRESUME enter with the current VMCS, the entry and exit trampolines,
@@ -313,7 +315,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   may DMA anywhere, so the DMA sides of T2 and T3 don't hold for it; QEMU's IOMMU lists its devices explicitly, so
   the QEMU scenarios set it. A catch-all covers only its own PCI segment, so that every device sits behind some
   unit remains an assumption about the platform.
-- **Before VT-d is on.** The theorems hold from the moment hv enables VT-d, which it does first at boot. The
-  threat model assumes that no malicious DMA happens between the loader's start and that moment, unless the
-  firmware's pre-boot DMA protection covers the window and hv takes it over
-  ([threat model](threat-model.md)).
+- **Before VT-d is on.** The theorems' DMA sides hold from the moment hv enables VT-d, which hv's design does first
+  at boot. Main's hv doesn't enable VT-d yet: the glue that does is in review (vtd-iommu), so on main nothing keeps
+  the root's devices within the DMA sides of T2 and T3. The threat model assumes that no malicious DMA happens
+  between the loader's start and that moment, unless the firmware's pre-boot DMA protection covers the window and
+  hv takes it over ([threat model](threat-model.md)).
