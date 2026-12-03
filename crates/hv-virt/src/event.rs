@@ -37,7 +37,10 @@ pub struct Interruptibility {
     /// The guest just executed STI, MOV SS, or POP SS, so interrupts and NMIs wait for one more
     /// instruction.
     pub shadow: bool,
-    /// An NMI handler runs and hasn't returned yet (IRET).
+    /// An NMI handler runs and hasn't returned yet (IRET). An exit that interrupts an NMI's
+    /// delivery leaves it clear, since the handler hasn't started: a backend drops the blocking
+    /// that the processor set for that delivery (VMX, as KVM does), so that hv can deliver the
+    /// NMI again.
     pub nmi_blocked: bool,
 }
 
@@ -76,7 +79,10 @@ pub struct Plan {
 
 /// Plans an entry with the delivery that the last exit interrupted, a pending NMI, and the
 /// pending external interrupt: hv injects what `spec::chosen` says, only ever an event that the
-/// guest can take (T8), and requests windows for the events left waiting.
+/// guest can take (T8), and requests windows for the events left waiting. While it holds an
+/// interrupted delivery back, it requests only that event's window: no other event can go first,
+/// so any other window would only bring the guest back to the same plan, again and again if that
+/// window is already open.
 pub fn plan(
     interrupted: Option<Injection>,
     nmi: bool,
@@ -86,11 +92,18 @@ pub fn plan(
     ensures
         p.inject == spec::chosen(interrupted, nmi, interrupt, state),
         p.inject matches Some(e) ==> state.can_take(e),
-        p.nmi_window == (nmi && !(interrupted is None && p.inject == Some(Injection::Nmi))
-            || interrupted == Some(Injection::Nmi) && p.inject is None),
-        p.interrupt_window == (interrupt is Some && !(interrupted is None && p.inject matches Some(
-            Injection::Interrupt { .. },
-        )) || (interrupted matches Some(Injection::Interrupt { .. }) && p.inject is None)),
+        p.nmi_window == if interrupted is Some && p.inject is None {
+            interrupted == Some(Injection::Nmi)
+        } else {
+            nmi && !(interrupted is None && p.inject == Some(Injection::Nmi))
+        },
+        p.interrupt_window == if interrupted is Some && p.inject is None {
+            interrupted matches Some(Injection::Interrupt { .. })
+        } else {
+            interrupt is Some && !(interrupted is None && p.inject matches Some(
+                Injection::Interrupt { .. },
+            ))
+        },
 {
     let candidate = match (interrupted, interrupt) {
         (Some(e), _) => Some(e),
@@ -103,15 +116,20 @@ pub fn plan(
         _ => None,
     };
     let fresh = interrupted.is_none() && inject.is_some();
-    let held = interrupted.is_some() && inject.is_none();
     let fresh_nmi = fresh && matches!(inject, Some(Injection::Nmi));
     let fresh_interrupt = fresh && matches!(inject, Some(Injection::Interrupt { .. }));
-    let held_nmi = held && matches!(interrupted, Some(Injection::Nmi));
-    let held_interrupt = held && matches!(interrupted, Some(Injection::Interrupt { .. }));
-    Plan {
-        inject,
-        interrupt_window: interrupt.is_some() && !fresh_interrupt || held_interrupt,
-        nmi_window: nmi && !fresh_nmi || held_nmi,
+    if interrupted.is_some() && inject.is_none() {
+        Plan {
+            inject,
+            interrupt_window: matches!(interrupted, Some(Injection::Interrupt { .. })),
+            nmi_window: matches!(interrupted, Some(Injection::Nmi)),
+        }
+    } else {
+        Plan {
+            inject,
+            interrupt_window: interrupt.is_some() && !fresh_interrupt,
+            nmi_window: nmi && !fresh_nmi,
+        }
     }
 }
 
