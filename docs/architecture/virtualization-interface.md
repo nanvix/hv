@@ -138,7 +138,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
 | HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
-| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes) |
+| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes, and the guest-linear address where the backend reports it) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
 | NMIs | hv's mailbox work, or re-injection into the root | return to the root |
 | Gated entries | hv's mailbox work | return to the root |
