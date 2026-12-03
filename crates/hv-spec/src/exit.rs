@@ -104,6 +104,14 @@ pub enum Exit {
     /// root, with an interruption-deliverable message (§4.6, stage A). Windows that hv opens for
     /// the events it injects itself are part of `inject`.
     Deliverable,
+    /// hv returns a child's CPU to the root on its own, right after an exit that it handled (owner
+    /// decision). It does so after it reflects an exception whose exit interrupted another event
+    /// delivery, and after 64 consecutive exits that it handled itself, so a child can never pin
+    /// a CPU in hv. `info` is the VMCS's report of that exit. The child's state stays as hv left
+    /// it: the reflected exception, and any event whose delivery it cut short, wait in the VP's
+    /// registers (the ABI's pending-interruption state, which that exit's `handled_effect` set)
+    /// until the VMM dispatches the VP again.
+    Yield,
 }
 
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
@@ -299,6 +307,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         },
         Exit::Hlt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
+        Exit::Yield => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         _ => post == handled(pre, v, exit, info),
     }
 }
@@ -327,9 +336,10 @@ pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
 }
 
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
-/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), and a triple
-/// fault shuts the VP down. Entering the root, the CPU flushes the root's translations if its
-/// flushed generation is behind, since a deposit may have run meanwhile.
+/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), except after
+/// a yield, which keeps the state that the handled exit left, and a triple fault shuts the VP
+/// down. Entering the root, the CPU flushes the root's translations if its flushed generation is
+/// behind, since a deposit may have run meanwhile.
 pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> State {
     let v = s.running(cpu);
     let r = VpRef { partition: ROOT, index: cpu };
@@ -338,7 +348,11 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     } else {
         s.vp(v).activity
     };
-    let regs = saved(exit, s.vp(v).regs, info);
+    let regs = if exit is Yield {
+        s.vp(v).regs
+    } else {
+        saved(exit, s.vp(v).regs, info)
+    };
     let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
     let resumed = stopped.with_vp(
         r,
