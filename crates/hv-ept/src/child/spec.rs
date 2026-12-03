@@ -113,6 +113,49 @@ pub open spec fn old_or_new(
             == before(gpa) || walk::<Ept>(new[k], root, 4, gpa) == after(gpa)
 }
 
+/// The page that `leaf`, which the walk of guest frame `g`'s address finds, maps `g` to: the host
+/// frame of `g` in the leaf's page, with the leaf's rights.
+pub open spec fn page_of(leaf: Leaf<Attrs>, g: nat) -> Page {
+    Page {
+        frame: (leaf.addr / 0x1000) as nat + (if leaf.level == 2 {
+            g % 512
+        } else {
+            0
+        }),
+        rights: Rights {
+            read: leaf.attrs.read,
+            write: leaf.attrs.write,
+            execute: leaf.attrs.execute,
+        },
+    }
+}
+
+/// What memory `m` of a child's EPT translates each guest frame below `MAX_GFN` to, by a walk from
+/// `root`: what a processor that walks that memory may cache.
+pub open spec fn translations(m: Map<u64, Seq<u64>>, root: u64) -> Map<nat, Page> {
+    Map::new(
+        Set::<nat>::range(0, MAX_GFN as nat).filter(
+            |g: nat| walk::<Ept>(m, root, 4, (g * 0x1000) as u64) is Some,
+        ),
+        |g: nat| page_of(walk::<Ept>(m, root, 4, (g * 0x1000) as u64)->0, g),
+    )
+}
+
+/// Whether memories `new` extend memories `old` with ones whose every translation is one that
+/// `before` or `after` holds, guest frame by guest frame.
+pub open spec fn old_or_new_pages(
+    old: Seq<Map<nat, Page>>,
+    new: Seq<Map<nat, Page>>,
+    before: Map<nat, Page>,
+    after: Map<nat, Page>,
+) -> bool {
+    &&& old.len() <= new.len()
+    &&& forall|k: int| 0 <= k < old.len() ==> #[trigger] new[k] == old[k]
+    &&& forall|k: int, g: nat|
+        old.len() <= k < new.len() && #[trigger] new[k].contains_key(g) ==> (before.contains_key(g)
+            && new[k][g] == before[g]) || (after.contains_key(g) && new[k][g] == after[g])
+}
+
 impl<M: TableMem> ChildEpt<M> {
     /// The translations, by guest frame, those of the large pages included.
     pub open(super) spec fn view(&self) -> Map<nat, Page> {
@@ -128,6 +171,11 @@ impl<M: TableMem> ChildEpt<M> {
     /// What the memory that holds the tables held after each change so far.
     pub open(super) spec fn history(&self) -> Seq<Map<u64, Seq<u64>>> {
         self.table.history()
+    }
+
+    /// What each memory in the history translates each guest frame to.
+    pub open spec fn memories(&self) -> Seq<Map<nat, Page>> {
+        self.history().map_values(|m: Map<u64, Seq<u64>>| translations(m, self.spec_root()))
     }
 
     /// The first guest frames of the large pages.
@@ -177,6 +225,7 @@ impl<M: TableMem> ChildEpt<M> {
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.table.wf()
         &&& self.table.pruned()
+        &&& self.table.synced()
         &&& self.table.spec_levels() == 4
         &&& self.table.spec_max_leaf() == 2
         &&& self.table.spec_max_phys() <= MAX_PHYS

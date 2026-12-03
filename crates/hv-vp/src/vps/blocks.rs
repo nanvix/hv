@@ -82,8 +82,9 @@ pub trait Blocks<B: ControlBlock> {
     /// `page` is the root's RAM, which the partition table checks against its frame table.
     unsafe fn write_root(page: u64, bytes: &[u8]);
 
-    /// CPUID leaf `leaf`, subleaf `subleaf`, on this CPU: EAX, EBX, ECX, and EDX. hv's CPUs report
-    /// the same XSAVE layout.
+    /// CPUID leaf `leaf`, subleaf `subleaf`, as hv's CPUs give it to a child before hv's own
+    /// choices (hv-spec's `abi::host_cpuid`): EAX, EBX, ECX, and EDX. hv's CPUs report the same
+    /// features and XSAVE layout.
     fn cpuid(leaf: u32, subleaf: u32) -> (r: [u32; 4])
         ensures
             abi::host_cpuid((leaf as nat, subleaf as nat)) == (
@@ -100,9 +101,9 @@ pub trait Blocks<B: ControlBlock> {
     /// Host RAM as hv's direct map shows it.
     type Ram: HostRam;
 
-    /// A view of host RAM through hv's direct map, for one call: TranslateGva's walk reads a
-    /// child's page tables through it (hv-partition's `SpaceMemory`). Each call takes a fresh view,
-    /// since the child may write its RAM between calls.
+    /// Host RAM through hv's direct map: TranslateGva's walk reads a child's page tables through it
+    /// (hv-partition's `SpaceMemory`), each word at most once per call (hv-guest's `Memo`), since
+    /// the child may write its RAM meanwhile.
     fn ram() -> Self::Ram;
 }
 
