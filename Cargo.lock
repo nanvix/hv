@@ -291,6 +291,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-iommu"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
