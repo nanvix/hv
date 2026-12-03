@@ -16,6 +16,7 @@ use hv_virt::caps as virt;
 use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
+use crate::run::SoftSwitch;
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
 verus! {
@@ -224,6 +225,8 @@ pub struct Cpu {
     pub(crate) tags: Ghost<Set<u64>>,
     /// The processor's gate (`set_gate`), if it has one.
     pub(crate) gate: Option<&'static AtomicU32>,
+    /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
+    pub(crate) soft: SoftSwitch,
 }
 
 impl Cpu {
@@ -341,6 +344,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             current: None,
             tags: Ghost(Set::empty()),
             gate: None,
+            soft: SoftSwitch::new(),
         },
     )
 }

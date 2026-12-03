@@ -108,9 +108,9 @@ impl PerCpu {
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, and holds no other reference to its VMX
-    /// state; an AP does so before it comes online, or once the bootstrap processor has published
-    /// the shared capabilities (`vmx::shared`). No AP reads the bootstrap processor's state.
+    /// The CPU that this data belongs to runs this, before it comes online or once the bootstrap
+    /// processor has published the shared capabilities (`vmx::shared`), and holds no other
+    /// reference to its VMX state.
     #[allow(
         clippy::mut_from_ref,
         reason = "the state is in an UnsafeCell, which no other CPU reads then"

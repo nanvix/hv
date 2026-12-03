@@ -10,6 +10,7 @@
 //! operands that it rejects outright, raises #UD or #GP instead, which hv treats as fatal.
 
 use core::arch::{asm, naked_asm};
+use core::mem::offset_of;
 use core::ptr;
 use core::sync::atomic::AtomicU32;
 use vstd::prelude::*;
@@ -37,7 +38,9 @@ verus! {
 /// NMI that interrupts the window back to its start, so the gate's check repeats after the NMI,
 /// and a gate that the NMI's handling set keeps hv from entering. A VMLAUNCH that failed leaves its
 /// `jmp` in the window, and the repeat fails the same way.
-#[unsafe(naked)]
+#[verifier::external]
+// `#[unsafe(naked)]`, spelled so that verusfmt 0.7.4 can parse it.
+#[cfg_attr(all(), unsafe(naked))]
 unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64, gate: *const AtomicU32) -> u64 {
     naked_asm!(
         "push rbp",
