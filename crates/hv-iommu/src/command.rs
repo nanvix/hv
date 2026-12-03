@@ -30,6 +30,7 @@ pub fn set_root_table<B: Bus>(regs: &mut Regs<B>, rta: u64) -> (r: Result<(), Ti
         idle(old(regs).hw()),
     ensures
         final(regs).hw().te == old(regs).hw().te,
+        kept(old(regs).hw(), final(regs).hw()),
         r is Ok ==> idle(final(regs).hw()) && final(regs).hw().rta == rta,
 {
     regs.set_rtaddr(rta);
@@ -41,6 +42,8 @@ pub fn set_root_table<B: Bus>(regs: &mut Regs<B>, rta: u64) -> (r: Result<(), Ti
             regs.hw().te == old(regs).hw().te,
             regs.hw().te == regs.hw().tes,
             regs.hw().qie == regs.hw().qies,
+            regs.hw().ire == regs.hw().ires,
+            kept(old(regs).hw(), regs.hw()),
             regs.hw().srtp == !regs.hw().rtps,
             !regs.hw().srtp ==> regs.hw().rta == rta,
         decreases POLLS - polls,
@@ -60,6 +63,7 @@ pub fn enable_translation<B: Bus>(regs: &mut Regs<B>) -> (r: Result<(), Timeout>
     ensures
         final(regs).hw().rta == old(regs).hw().rta,
         !final(regs).hw().srtp,
+        kept(old(regs).hw(), final(regs).hw()),
         r is Ok ==> idle(final(regs).hw()) && final(regs).hw().tes,
 {
     if regs.status() & TE != 0 {
@@ -72,6 +76,8 @@ pub fn enable_translation<B: Bus>(regs: &mut Regs<B>) -> (r: Result<(), Timeout>
             regs.hw().te,
             !regs.hw().srtp,
             regs.hw().qie == regs.hw().qies,
+            regs.hw().ire == regs.hw().ires,
+            kept(old(regs).hw(), regs.hw()),
             regs.hw().rta == old(regs).hw().rta,
         decreases POLLS - polls,
     {
