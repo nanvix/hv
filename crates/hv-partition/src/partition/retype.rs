@@ -30,9 +30,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// The root's MTRRs take values `new`, and the root's frames, the hidden ones included, their
     /// memory types; returns whether a type changed. Every call invalidates the root twice, as
     /// hv-spec's `retyped` does, whatever its outcome:
-    /// - First, the large pages that the new types cut are split, keeping their types. If any
-    ///   was, every CPU that runs the root drops the large translations before a type changes;
-    ///   no CPU may hold a large translation and a smaller one of another type for one frame.
+    /// - First, the large pages that the new types cut are split, keeping their types, and every
+    ///   CPU that runs the root drops its large translations before a type changes; no CPU may
+    ///   hold a large translation and a smaller one of another type for one frame. It does so
+    ///   even when this call split nothing: a deposit that failed may have split pages without an
+    ///   invalidation, so CPUs may still cache large translations that the new types cut.
     /// - Then the types change, and every CPU that runs the root flushes them before this
     ///   returns. The other CPUs flush them when they next enter the root.
     ///
@@ -55,7 +57,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost before = *self;
         let split = self.root.ept.split_mtrrs(new);
         self.cpus.bump(0);
-        if let Ok(true) = split {
+        if split.is_ok() {
             self.cpus.wait(0);
         }
         let r = match split {
