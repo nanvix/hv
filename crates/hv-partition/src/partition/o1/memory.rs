@@ -10,10 +10,23 @@
 //! that aren't hv's keep what physical memory holds of every table (`lemma_unowned_writes`):
 //! guests' writes (`lemma_guest_write`) and devices' writes (`lemma_device_write`) are such
 //! writes.
+//!
+//! Together (`lemma_writes`), hardware's writes between calls keep `memory_ok`: physical memory
+//! holds every table, and each IOMMU's caches stay within bounds, since hv-iommu's invariant for
+//! them reads memory only through the tables (the port's `lemma_dma_framed`). The CPUs' caches
+//! (`cpus_ok`) don't depend on memory, so they stay too. Both kinds of write rest on the other
+//! kind's tables: a guest's write misses the IOMMUs' tables, and a device's write misses the EPTs'.
 
-use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
+use hv_hwspec::addr::{AccessKind, PhysAddr, PhysMem, frame_number};
+use hv_hwspec::ept::EptCaps;
+use hv_hwspec::iotlb::{VtdCache, dma_may_access};
+use hv_hwspec::tlb::{TlbContext, TlbState, may_access};
+use hv_hwspec::vtd::DmaRequest;
 use hv_paging::ept::cache::{dead_ok, lemma_mem_kept, written_within};
 use hv_paging::table::spec::agrees;
+use hv_shootdown::protocol::{Phase, ShootdownProtocol};
+use hv_shootdown::refinement::{abs_cpu, protocol_ok};
+use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::State;
 use vstd::prelude::*;
@@ -23,7 +36,141 @@ use super::*;
 
 verus! {
 
+/// Whether physical memory `pm2` differs from `pm` only where hardware may write:
+/// - the guests that the CPUs of `st` run, by what each CPU `c` walks in `pm` and caches,
+///   `tlbs(c)`, in the context that it runs its guest in, `ctxs(c)`;
+/// - devices, through the IOMMUs of `iommu`, by what each IOMMU `i` walks in `pm` and caches,
+///   `caches(i)`.
+pub open spec fn hardware_wrote<I: Iommu>(
+    st: State,
+    iommu: I,
+    pm: PhysMem,
+    pm2: PhysMem,
+    caps: EptCaps,
+    tlbs: spec_fn(CpuId) -> TlbState,
+    ctxs: spec_fn(CpuId) -> TlbContext,
+    caches: spec_fn(nat) -> VtdCache,
+) -> bool {
+    forall|a: PhysAddr| #[trigger]
+        pm2(a) != pm(a) ==> {
+            ||| exists|c: CpuId|
+                st.cpus.contains_key(c) && #[trigger] may_access(
+                    pm,
+                    caps,
+                    tlbs(c),
+                    ctxs(c),
+                    a,
+                    AccessKind::Write,
+                )
+            ||| exists|i: nat, req: DmaRequest, did: u64|
+                i < iommu.units() && #[trigger] dma_may_access(
+                    pm,
+                    iommu.unit_caps(i),
+                    iommu.unit_root(i),
+                    caches(i),
+                    req,
+                    did,
+                    a,
+                )
+        }
+}
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// Physical memory `pm` holds every table that hardware walks, each EPT's current memory, with
+    /// the dropped tables reading as not present, and the IOMMUs' tables; and what each IOMMU `i`
+    /// caches, `caches(i)`, is within bounds.
+    pub open(super) spec fn memory_ok(
+        &self,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+    ) -> bool {
+        &&& self.mem_ok(pm)
+        &&& agrees(pm, self.domain().memory())
+        &&& forall|i: nat|
+            i < self.domain().units() ==> #[trigger] self.domain().dma_ok(pm, i, caches(i))
+    }
+
+    /// Between calls, hardware's writes, guests' and devices', keep `memory_ok`. Each reaches a
+    /// frame that isn't one of hv's (`lemma_guest_write`, `lemma_device_write`), so it misses every
+    /// table (`lemma_unowned_writes`). Each IOMMU's invariant reads memory only through the
+    /// tables (`lemma_dma_framed`).
+    pub proof fn lemma_writes(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        pm: PhysMem,
+        pm2: PhysMem,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        caches: spec_fn(nat) -> VtdCache,
+    )
+        requires
+            self.refines(st),
+            inv(st),
+            protocol_ok(s),
+            self.agrees(s),
+            forall|c: CpuId| #[trigger]
+                st.cpus.contains_key(c) ==> {
+                    &&& s.local.contains_key(c)
+                    &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
+                    &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
+                    &&& ctxs(c).eptp == eptp(st.running(c).partition)
+                },
+            self.eptps_ok(eptp, caps),
+            self.cpus_ok(s, tlbs, caps, eptp),
+            self.memory_ok(pm, caches),
+            hardware_wrote(st, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
+        ensures
+            self.memory_ok(pm2, caches),
+    {
+        assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !st.hv_owned(
+            frame_number(a) as nat,
+        ) by {
+            if exists|c: CpuId|
+                st.cpus.contains_key(c) && #[trigger] may_access(
+                    pm,
+                    caps,
+                    tlbs(c),
+                    ctxs(c),
+                    a,
+                    AccessKind::Write,
+                ) {
+                let c = choose|c: CpuId|
+                    st.cpus.contains_key(c) && #[trigger] may_access(
+                        pm,
+                        caps,
+                        tlbs(c),
+                        ctxs(c),
+                        a,
+                        AccessKind::Write,
+                    );
+                self.lemma_guest_write(st, s, tlbs, pm, caps, eptp, c, ctxs(c), a);
+            } else {
+                let (i, req, did) = choose|i: nat, req: DmaRequest, did: u64|
+                    i < self.domain().units() && #[trigger] dma_may_access(
+                        pm,
+                        self.domain().unit_caps(i),
+                        self.domain().unit_root(i),
+                        caches(i),
+                        req,
+                        did,
+                        a,
+                    );
+                self.lemma_device_write(st, pm, i, caches(i), req, did, a);
+            }
+        }
+        self.lemma_unowned_writes(st, pm, pm2);
+        assert forall|i: nat| i < self.domain().units() implies #[trigger] self.domain().dma_ok(
+            pm2,
+            i,
+            caches(i),
+        ) by {
+            self.domain().lemma_dma_framed(pm, pm2, i, caches(i));
+        }
+    }
+
     /// Between calls, writes to frames that aren't hv's keep what physical memory holds of every
     /// table: each EPT's current memory, with no table dropped and unreleased, and the IOMMUs'
     /// tables.
