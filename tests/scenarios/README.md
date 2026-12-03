@@ -2,7 +2,9 @@
 
 `cargo xtask qemu <name> [--release] [--accel whpx|tcg]` boots the scenario `<name>.toml` in QEMU and
 checks its outcome (docs/PLAN.md sections 7.4 and 8.2). A scenario passes when the guest writes its
-success value to isa-debug-exit (port 0xf4) before the timeout; anything else exits non-zero.
+success value to isa-debug-exit (port 0xf4) before the timeout, or, for a `shutdown` scenario, when the
+guest ends QEMU itself, and when the serial logs hold the scenario's markers; anything else exits
+non-zero.
 
 Each run writes its files to `target/qemu/<name>/`: the ESP image (or, with `[usb]`, the USB disk)
 and a fresh copy of the OVMF variables (unless the scenario boots a kernel directly), and the serial
@@ -11,7 +13,8 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | Key | Meaning |
 |---|---|
 | `timeout-secs` | Required. Runs that take longer are killed and fail |
-| `debug-exit` | Required. The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1`. QEMU ends the VM asynchronously, so the guest should halt after the write |
+| `debug-exit` | The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1`. QEMU ends the VM asynchronously, so the guest should halt after the write. A scenario has either `debug-exit` or `shutdown = true` |
+| `shutdown` | Whether the guest passes by ending QEMU itself, with status 0, instead of writing isa-debug-exit (default `false`): it powers off, or it resets, which ends QEMU because xtask passes `-no-reboot`. Such a scenario needs serial markers, one of them not empty: they tell the power-off from the reset (Linux logs `reboot: Power down` or `reboot: Restarting system`), and either from a guest that died early |
 | `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX with QEMU 11.2 or later. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max` |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
 | `hv-features` | Cargo features to build hv with (default none), such as a test hook: `["test-ud"]` |

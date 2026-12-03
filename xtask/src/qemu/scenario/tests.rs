@@ -1,4 +1,29 @@
-use super::{Bus, Scenario};
+use super::{Bus, Exit, Scenario};
+
+#[test]
+fn a_scenario_passes_through_debug_exit_or_shutdown() {
+    let parse = |exit: &str, serial: &str| {
+        Scenario::parse(&format!("timeout-secs = 1\n{exit}{serial}"))
+            .map(|scenario| scenario.exit())
+    };
+    let markers = "[serial]\ncom2 = [\"reboot: Power down\"]\n";
+    assert_eq!(
+        parse("debug-exit = 0x72\n", "").unwrap(),
+        Exit::DebugExit(0x72)
+    );
+    assert_eq!(parse("shutdown = true\n", markers).unwrap(), Exit::Shutdown);
+    let error = |exit: &str, serial: &str| parse(exit, serial).unwrap_err().to_string();
+    assert!(error("debug-exit = 0x72\nshutdown = true\n", markers).contains("not both"));
+    assert!(error("", markers).contains("needs debug-exit"));
+    assert!(error("shutdown = false\n", markers).contains("needs debug-exit"));
+    assert!(error("shutdown = true\n", "").contains("needs serial markers"));
+    assert!(error("shutdown = true\n", "[serial]\ncom1 = []\n").contains("needs serial markers"));
+    let empty = "[serial]\ncom1 = [\"\"]\ncom2 = [\"\"]\n";
+    assert!(error("shutdown = true\n", empty).contains("needs serial markers"));
+    let one = "[serial]\ncom1 = [\"\"]\ncom2 = [\"reboot: Power down\"]\n";
+    assert_eq!(parse("shutdown = true\n", one).unwrap(), Exit::Shutdown);
+    assert!(error("debug-exit = 0\n", "").contains("0x01..=0x7f"));
+}
 
 #[test]
 fn usb_scenarios_lay_their_root_disk_out_as_the_usb_image() {

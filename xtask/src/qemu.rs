@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
-use self::scenario::{Bus, Kernel, Root, Scenario, Serial};
+use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
 use crate::workspace::Workspace;
 use crate::{build, elf, esp, image, process, tools};
@@ -100,10 +100,8 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     }
     let child = command.spawn().context("failed to start QEMU")?;
     let timeout = scenario.timeout_secs;
-    let outcome = match wait(child, Duration::from_secs(timeout))? {
-        Some(status) => check_exit(status.code(), scenario.debug_exit),
-        None => Err(anyhow!("timed out after {timeout}s")),
-    };
+    let exited = wait(child, Duration::from_secs(timeout))?.map(|status| status.code());
+    let outcome = check_outcome(exited, timeout, scenario.exit());
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
@@ -362,20 +360,36 @@ fn wait(mut child: Child, timeout: Duration) -> Result<Option<ExitStatus>> {
     Ok(None)
 }
 
+/// Checks how QEMU ended, against `expected`: `exited` is its exit code, or `None` if it ran past
+/// `timeout` seconds.
+fn check_outcome(exited: Option<Option<i32>>, timeout: u64, expected: Exit) -> Result<()> {
+    match exited {
+        Some(code) => check_exit(code, expected),
+        None => Err(anyhow!("timed out after {timeout}s")),
+    }
+}
+
 /// Checks QEMU's exit code: a guest that writes `value` to isa-debug-exit makes QEMU exit with
-/// `(value << 1) | 1`. Codes from 0xC0000000 up are Windows NTSTATUS errors: QEMU itself failed.
-fn check_exit(code: Option<i32>, expected: u8) -> Result<()> {
+/// `(value << 1) | 1`, and one that powers off, or resets under `-no-reboot`, with 0. Codes from
+/// 0xC0000000 up are Windows NTSTATUS errors: QEMU itself failed.
+fn check_exit(code: Option<i32>, expected: Exit) -> Result<()> {
     const NTSTATUS_ERROR: u32 = 0xc000_0000;
-    let expected = u32::from(expected);
-    match code.map(i32::cast_unsigned) {
-        Some(code) if code == (expected << 1) | 1 => Ok(()),
-        Some(0) => bail!("the guest reset or powered off without writing isa-debug-exit"),
-        Some(code) if code >= NTSTATUS_ERROR => bail!("QEMU failed (exit code {code:#x})"),
-        Some(code) if code & 1 == 1 && code != 1 => bail!(
-            "the guest wrote {:#x} to isa-debug-exit, expected {expected:#x}",
+    let wanted = match expected {
+        Exit::DebugExit(value) => format!("{value:#x}"),
+        Exit::Shutdown => "a power-off or a reset".to_owned(),
+    };
+    match (code.map(i32::cast_unsigned), expected) {
+        (Some(0), Exit::Shutdown) => Ok(()),
+        (Some(code), Exit::DebugExit(value)) if code == (u32::from(value) << 1) | 1 => Ok(()),
+        (Some(0), Exit::DebugExit(_)) => {
+            bail!("the guest reset or powered off without writing isa-debug-exit")
+        }
+        (Some(code), _) if code >= NTSTATUS_ERROR => bail!("QEMU failed (exit code {code:#x})"),
+        (Some(code), _) if code & 1 == 1 && code != 1 => bail!(
+            "the guest wrote {:#x} to isa-debug-exit, expected {wanted}",
             code >> 1
         ),
-        code => bail!("QEMU failed (exit code {code:?})"),
+        (code, _) => bail!("QEMU failed (exit code {code:?})"),
     }
 }
 

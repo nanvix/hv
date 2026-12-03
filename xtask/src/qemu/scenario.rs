@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 /// How to boot a scenario, and what passing means.
@@ -15,8 +15,13 @@ pub struct Scenario {
     #[serde(default)]
     pub vmx: bool,
     pub timeout_secs: u64,
-    /// The value that the guest writes to isa-debug-exit when it passes.
-    pub debug_exit: u8,
+    /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
+    /// shutting down (`shutdown`).
+    debug_exit: Option<u8>,
+    /// Whether the guest passes by ending QEMU itself, with a power-off or, under `-no-reboot`, a
+    /// reset, instead of writing isa-debug-exit. The serial markers tell the two apart.
+    #[serde(default)]
+    shutdown: bool,
     pub smp: Option<u32>,
     pub memory_mib: Option<u32>,
     /// Cargo features to build hv with, such as a test hook.
@@ -108,6 +113,15 @@ pub enum Bus {
     Nvme,
 }
 
+/// How a run that passes ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    /// The guest writes this value to isa-debug-exit.
+    DebugExit(u8),
+    /// QEMU exits by itself with status 0: the guest powered off, or reset under `-no-reboot`.
+    Shutdown,
+}
+
 impl Scenario {
     pub fn load(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
@@ -115,15 +129,40 @@ impl Scenario {
         Self::parse(&text).with_context(|| format!("failed to parse {}", path.display()))
     }
 
+    /// How a run of the scenario that passes ends.
+    pub fn exit(&self) -> Exit {
+        match self.debug_exit {
+            Some(value) => Exit::DebugExit(value),
+            None => Exit::Shutdown,
+        }
+    }
+
     /// Parses and checks a scenario, with its hv features sorted and deduplicated, so that equal
     /// sets build hv the same way.
     fn parse(text: &str) -> Result<Self> {
         let mut scenario: Self = toml::from_str(text)?;
-        // QEMU's own errors exit with 1, as debug-exit 0 would, and POSIX keeps 8 bits of status.
-        ensure!(
-            (1..0x80).contains(&scenario.debug_exit),
-            "debug-exit must be in 0x01..=0x7f"
-        );
+        match (scenario.debug_exit, scenario.shutdown) {
+            // QEMU's own errors exit with 1, as debug-exit 0 would, and POSIX keeps 8 bits of
+            // status.
+            (Some(value), false) => ensure!(
+                (1..0x80).contains(&value),
+                "debug-exit must be in 0x01..=0x7f"
+            ),
+            // A guest that dies early ends QEMU with status 0 too: only its markers show that the
+            // run got where it should. An empty marker is in every log, so it shows nothing.
+            (None, true) => ensure!(
+                scenario
+                    .serial
+                    .com1
+                    .iter()
+                    .chain(&scenario.serial.com2)
+                    .any(|marker| !marker.is_empty()),
+                "a shutdown scenario needs serial markers, one of them not empty: they tell its \
+                 power-off or reset from a guest that died"
+            ),
+            (Some(_), true) => bail!("a scenario passes through debug-exit or shutdown, not both"),
+            (None, false) => bail!("a scenario needs debug-exit, or shutdown = true"),
+        }
         let esp = &scenario.esp;
         ensure!(
             scenario.kernel.is_none()

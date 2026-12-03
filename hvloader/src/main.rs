@@ -99,6 +99,8 @@ fn run() -> Result<Infallible> {
         deposit_limit: config.hv.deposit_mib.map_or(0, |mib| u64::from(mib) << 20),
         partitions: config.hv.partitions,
         reserved: 0,
+        // hvloader doesn't claim the persistent log region yet, so hv keeps its log in memory.
+        persistent_log: PhysRange::default(),
     };
     println!(
         "hvloader: reserved {} KiB at {:#x} ({} partitions), AP trampoline at {:#x}, cmdline at {:#x}",
@@ -114,7 +116,7 @@ fn run() -> Result<Infallible> {
         size: size_of::<BootInfo>() as u32,
         console: Console {
             serial_port: config.hv.serial_port,
-            reserved: 0,
+            panic_seconds: config.hv.panic_seconds,
             log_level: config.hv.log_level,
         },
         memory_map: MemoryMap::default(),
