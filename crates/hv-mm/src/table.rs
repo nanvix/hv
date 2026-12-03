@@ -7,6 +7,9 @@
 use alloc::vec::Vec;
 use vstd::prelude::*;
 
+pub mod build;
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
@@ -28,6 +31,13 @@ pub enum Owner {
     Shared { child: u16 },
     /// Firmware memory and MMIO that the root may access.
     Reserved,
+}
+
+/// Why the table refused an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// A frame is outside the table, or in a state that the operation doesn't accept.
+    Invalid,
 }
 
 /// The owner of each frame below the limit. A frame below `codes.len()` has a 2-byte code; the
