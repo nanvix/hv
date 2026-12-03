@@ -254,11 +254,13 @@ impl RootMap {
     }
 }
 
-/// The root's EPT: its identity map, and the MTRR values that its memory types follow, one value
-/// for all of them. While the map's `full` is on, splits fail too; while `splits` is on, new MTRR
-/// values cut a large page.
+/// The root's EPT: its identity map, the address of its root table, which `Partitions::new` takes
+/// only in a frame that the frame table marks as hv's, and the MTRR values that its memory types
+/// follow, one value for all of them. While the map's `full` is on, splits fail too; while
+/// `splits` is on, new MTRR values cut a large page.
 pub struct Ept {
     pub map: RootMap,
+    pub root: u64,
     pub mtrrs: u64,
     pub splits: Switch,
 }
@@ -276,6 +278,10 @@ impl RootEpt for Ept {
 
     fn current_mtrrs(&self) -> &u64 {
         &self.mtrrs
+    }
+
+    fn root(&self) -> u64 {
+        self.root
     }
 
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
