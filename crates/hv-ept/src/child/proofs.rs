@@ -8,6 +8,7 @@ use vstd::prelude::*;
 use super::spec::*;
 use super::*;
 use crate::root::GPA_END;
+use crate::root::proofs::lemma_same_frame;
 use hv_hwspec::table::table_index;
 use hv_paging::format::MAX_PHYS;
 use hv_paging::table::spec::same_page;
@@ -36,6 +37,19 @@ pub proof fn lemma_gpa(gfn: u64)
         (gfn * 0x1000) % 0x1000 == 0,
         spec::gfn((gfn * 0x1000) as u64) == gfn,
 {
+}
+
+/// Below `GPA_END`, an address lies in guest frame `gfn` exactly when its walk selects the same
+/// entries as the frame's address at every level.
+pub proof fn lemma_same_gfn(gpa: u64, gfn: u64)
+    requires
+        gpa < GPA_END,
+        gfn < MAX_GFN,
+    ensures
+        same_page(gpa, (gfn * 0x1000) as u64, 1, 4) <==> spec::gfn(gpa) == gfn,
+{
+    lemma_gpa(gfn);
+    lemma_same_frame(gpa, (gfn * 0x1000) as u64);
 }
 
 /// The walk of `va` in a 4-level table selects the same entries as that of its low 48 bits.
