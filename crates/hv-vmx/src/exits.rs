@@ -99,6 +99,7 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         11 => Exit::Getsec,
         12 => when(c.proc1 & 0x80 != 0, Exit::Hlt, unsupported),
         13 => Exit::Invd,
+        15 => when(c.proc1 & 0x800 != 0, Exit::Rdpmc, unsupported),
         18 => Exit::Hypercall,
         19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 50 | 53 => Exit::VirtInstruction,
         28 => cr_access(raw, block),

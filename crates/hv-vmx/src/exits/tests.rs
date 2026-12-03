@@ -61,6 +61,13 @@ fn exits_that_the_controls_dont_enable_are_unsupported() {
     block.vmcs.checked.controls.proc1 &= !0x80;
     let unsupported = Exit::Unsupported { reason: 12 };
     assert_eq!(decode(&raw(12, 0), &block).exit, unsupported);
+    // RDPMC exits only once RDPMC exiting (primary bit 11) is on.
+    assert_eq!(
+        decode(&raw(15, 0), &block).exit,
+        Exit::Unsupported { reason: 15 }
+    );
+    block.vmcs.checked.controls.proc1 |= 0x800;
+    assert_eq!(decode(&raw(15, 0), &block).exit, Exit::Rdpmc);
     // A failed entry is never an exit of the guest's.
     let failed = Exit::Unsupported {
         reason: 0x8000_0021,
@@ -191,4 +198,24 @@ fn an_interrupted_delivery_comes_back_for_redelivery() {
         error_code: Some(3),
     };
     assert_eq!(info.interrupted, Some(page_fault));
+}
+
+#[test]
+fn an_instruction_length_beyond_15_bytes_counts_as_none() {
+    // No x86 instruction is longer than 15 bytes, so the decoder doesn't pass on a longer one
+    // (`ExitInfo::wf`).
+    let mut cpuid = raw(10, 0);
+    cpuid.instruction_length = 16;
+    assert_eq!(decode(&cpuid, &block()).insn_len, 0);
+    // An INT3 (a software exception, type 6) whose delivery an EPT violation interrupted.
+    let mut ept_violation = raw(48, 0x2);
+    ept_violation.idt_vectoring_info = 0x8000_0603;
+    ept_violation.instruction_length = 0xffff_ffff;
+    let info = decode(&ept_violation, &block());
+    let int3 = Injection::Software {
+        vector: 3,
+        insn_len: 0,
+        exception: true,
+    };
+    assert_eq!((info.insn_len, info.interrupted), (0, Some(int3)));
 }
