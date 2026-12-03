@@ -1,0 +1,6 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# One module from a Rust crate and a C shim (docs/r4l-notes.md).
+obj-m := hv_spike.o
+hv_spike-y := hv_spike_main.o hv_spike_shim.o
