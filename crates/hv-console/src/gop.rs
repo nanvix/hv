@@ -53,7 +53,10 @@ impl Gop {
     /// # Safety
     ///
     /// `base` is 4-byte aligned and points to `size` bytes of framebuffer memory that stay mapped
-    /// and writable, and that only the console accesses, for as long as the console is in use.
+    /// and writable, and that only the console accesses while it draws on them. Its owner may hand
+    /// the screen to someone else, as hv hands it to the root's kernel: the console then draws
+    /// nothing until [`Self::restart`] takes the screen back, and that other user must have kept
+    /// the framebuffer's mode.
     pub unsafe fn new(
         base: *mut u32,
         size: usize,
@@ -87,11 +90,14 @@ impl Gop {
     }
 
     /// Clears the whole screen to the pixel value `background`, which the text is drawn on from
-    /// now on, and starts over at the top left: the panic screen.
+    /// now on, and starts over at the top left: the panic screen. It also takes the screen back
+    /// after the console's owner handed it over (see [`Self::new`]): it repaints every pixel, over
+    /// whatever the other user drew, so the console draws on a screen of its own again.
     pub fn restart(&mut self, background: u32) {
         for offset in 0..self.pixels {
             // SAFETY: the screen's `stride * height` pixels lie within the framebuffer, which `new`
-            // checked, and only the console accesses them.
+            // checked, and the console's owner draws again only from here, once it has taken the
+            // screen back.
             unsafe { self.base.add(offset).write_volatile(background) };
         }
         self.background = background;
@@ -144,7 +150,7 @@ impl Gop {
         let kept = (self.rows - 1) * row;
         for offset in 0..kept {
             // SAFETY: the text rows lie within the framebuffer's `stride * height` pixels, because
-            // `rows * CELL <= height`, and only the console accesses them.
+            // `rows * CELL <= height`, and only the console accesses them while it draws (`new`).
             unsafe {
                 let pixel = self.base.add(offset + row).read_volatile();
                 self.base.add(offset).write_volatile(pixel);
@@ -170,7 +176,7 @@ impl Gop {
                 };
                 // SAFETY: the cell lies within the framebuffer's `stride * height` pixels, because
                 // `rows * CELL <= height` and `columns * CELL <= width <= stride`, and only the
-                // console accesses it.
+                // console accesses it while it draws (`new`).
                 unsafe { self.base.add(cell + y * self.stride + x).write_volatile(pixel) };
             }
         }

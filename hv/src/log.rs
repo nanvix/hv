@@ -13,6 +13,10 @@
 //! over for good ([`take_over`]), so that its report reaches them, and then draws the panic screen
 //! ([`panic_screen`]).
 //!
+//! hv draws on the GOP console only until it hands the screen to the root ([`hand_over_screen`]),
+//! whose kernel drives it from then on. Only the panic screen draws there again, once it has taken
+//! the screen back.
+//!
 //! CPUs write their records one at a time, through a ticket lock, so their lines don't interleave.
 //! The records that may have interrupted the lock's holder on their own CPU skip the lock, and may
 //! interleave with another CPU's instead:
@@ -24,7 +28,7 @@
 
 use core::fmt::{self, Write};
 use core::str;
-use core::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use hv_abi::boot::{BootInfo, Framebuffer, LogLevel, PAGE_SIZE, PERSISTENT_LOG_PAGES, PixelFormat};
 use hv_boot::info::Frames;
@@ -54,6 +58,9 @@ static RECORD: TicketLock<(), Unconstrained> = TicketLock::new(());
 static mut RING: LogRing = LogRing::empty();
 static mut GOP: Option<Gop> = None;
 static BUSY: AtomicU32 = AtomicU32::new(FREE);
+/// Whether records still go to the GOP console: until hv hands the screen to the root
+/// ([`hand_over_screen`]). Only a record that holds `BUSY` reads or clears it.
+static SCREEN: AtomicBool = AtomicBool::new(true);
 
 /// `BUSY`'s value when no record holds it.
 const FREE: u32 = 0;
@@ -132,8 +139,9 @@ fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
         return None;
     }
     // SAFETY: BootInfo validation checked that the framebuffer holds no memory that may become
-    // RAM, and the entry page tables identity-map it; after ExitBootServices, only hv uses it, and
-    // only through the log.
+    // RAM, and the entry page tables identity-map it; after ExitBootServices, only hv uses it,
+    // through the log, until `hand_over_screen` gives it to the root; after that, hv draws on it
+    // only once a fatal error's panic screen has taken it back (`Gop::restart`).
     unsafe {
         Gop::new(
             fb.memory.base as *mut u32,
@@ -333,10 +341,55 @@ fn release(me: u32) {
     let _ = BUSY.compare_exchange(me, FREE, Ordering::Release, Ordering::Relaxed);
 }
 
+/// Hands the GOP console's screen to the root, which hv starts next (PLAN.md section 4.7): a last
+/// record says so on every console, and from then on records reach the serial console, the log
+/// ring, and the persistent log region, but not the screen. Only a fatal error's panic screen draws
+/// on it again, once it has taken it back. The bootstrap processor calls this right before the
+/// root's first entry; a second call, or one while hv stops after a fatal error, does nothing.
+#[cfg_attr(
+    not(feature = "test-crash"),
+    allow(
+        dead_code,
+        reason = "the Linux root's start calls it, on the root-linux-boot line (#742)"
+    )
+)]
+pub fn hand_over_screen() {
+    if stop::stopping() {
+        return;
+    }
+    let record = RECORD.lock();
+    if SCREEN.load(Ordering::Relaxed) {
+        if LogLevel::INFO.0 <= LEVEL.load(Ordering::Relaxed) {
+            line(
+                LogLevel::INFO,
+                format_args!("the screen is the root's now; hv logs on the serial console"),
+            );
+        }
+        // No other record takes `BUSY` while this one holds the record lock, but one from the NMI
+        // handler may hold it for its line, which never waits. A fatal error's report holds it
+        // for good, and its panic screen takes the screen back anyway.
+        let me = percpu::current().index + 1;
+        while BUSY
+            .compare_exchange(FREE, me, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            if stop::stopping() {
+                record.unlock();
+                return;
+            }
+            cpu::pause();
+        }
+        SCREEN.store(false, Ordering::Relaxed);
+        release(me);
+    }
+    record.unlock();
+}
+
 /// Shows the panic screen on the GOP console, if there's one: the end of the log, whose last
 /// records report the fatal error, on a red background, and then when hv resets the platform. Only
-/// the CPU that took the consoles over calls it. Returns how long hv shows the screen before the
-/// reset, in seconds, if there's one.
+/// the CPU that took the consoles over calls it. If hv handed the screen to the root, this takes it
+/// back: it repaints every pixel, over whatever the root drew. Returns how long hv shows the screen
+/// before the reset, in seconds, if there's one.
 pub fn panic_screen() -> Option<u16> {
     let (ring, gop) = (&raw const RING, &raw mut GOP);
     // SAFETY: the calling CPU took the GOP console over for good.
@@ -482,7 +535,10 @@ impl Write for Consoles {
             // and the GOP console.
             unsafe {
                 (*ring).write(text.as_bytes());
-                if let Some(gop) = &mut *gop {
+                // Once hv has handed the screen to the root, records leave it alone.
+                if let Some(gop) = &mut *gop
+                    && SCREEN.load(Ordering::Relaxed)
+                {
                     gop.write(text.as_bytes());
                 }
             }

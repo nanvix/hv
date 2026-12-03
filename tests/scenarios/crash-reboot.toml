@@ -2,11 +2,12 @@
 # Licensed under the MIT License.
 
 # hv's crash diagnostics end to end (docs/architecture/crash-diagnostics.md). On the run's first
-# boot, the persistent log region's boot 0, hv panics on purpose (its test-crash hook): it reports
-# the panic, shows the panic screen for hv.toml's panic_seconds (3), and resets the platform through
-# 0xcf9. QEMU then reboots the machine with its RAM, OVMF and hvloader run again, hvloader claims
-# the same region, and hv logs the previous boot's report back from it, then ends the run through
-# isa-debug-exit.
+# boot, the persistent log region's boot 0, hv hands the screen over as it does before it starts
+# the root, then panics on purpose (its test-crash hook): it reports the panic, takes the screen
+# back for the panic screen, shows it for hv.toml's panic_seconds (3), and resets the platform
+# through 0xcf9. QEMU then reboots the machine with its RAM, OVMF and hvloader run again, hvloader
+# claims the same region, and hv logs the previous boot's report back from it, then ends the run
+# through isa-debug-exit.
 timeout-secs = 180
 debug-exit = 0x10
 hv-features = ["test-crash"]
@@ -23,6 +24,7 @@ qemu-args = ["-action", "reboot=reset"]
 com1 = [
     "hvloader: persistent log region at 0x",
     "hv: persistent log: boot 0, with no log from a previous boot",
+    "hv: the screen is the root's now; hv logs on the serial console",
     "hv: error: panic at ",
     "hv: panic screen shown; the platform resets in 3 seconds",
     "hvloader: persistent log region at 0x",

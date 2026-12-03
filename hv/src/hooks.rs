@@ -66,6 +66,8 @@ pub fn raise_page_fault(address: u64) {
 pub fn crash_on_first_boot(boot: Option<u64>) {
     if boot == Some(0) {
         crate::stop::reset_in_tests();
+        // As hv does right before it starts the root: the panic screen must take the screen back.
+        crate::log::hand_over_screen();
         panic!("test-crash: the first boot of the run panics on purpose");
     }
 }
