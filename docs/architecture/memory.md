@@ -136,7 +136,7 @@ What's verified: the address space's view, guest frame to host frame and rights,
 says; no table but the root is ever empty between calls; a mapping that fails changes no table; and the pool's
 accounting changes only by the tables that come and go. Both forms of a large page translate every guest-physical
 address alike through hardware's walk, to the same host address with the same rights and memory type; only the
-size of what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). Every call that changes a
+size of what a processor caches differs. Every call that changes a
 mapping, of a 4 KiB page or a large one, also goes through memories that each translate every guest-physical address
 as before or as after the call, so a processor that walks the EPT meanwhile finds only an address's old translation
 or its new one, even while a table-backed large page changes one entry at a time. The proofs consider each of those
@@ -146,8 +146,8 @@ links that the other calls change are those to tables that they emptied, which k
 the invalidation. No call invalidates what processors cache: the partition's generation and the shootdown do
 (below).
 
-A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
-`hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
+A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with a walk
+of the EPT that takes no lock and loads one entry per level. It answers as the EPT
 stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
 filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
 unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.
