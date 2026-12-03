@@ -83,7 +83,8 @@ fn boot<'a>(
     }
     let max_leaf = largest_pages(&units, QEMU_HAW_FIELD);
     let domain = Domain::new(host_mem(), HostFrames::new(1024), max_leaf, 1 << 48).unwrap();
-    // SAFETY: the tests build no waits of their own, and their memories flush every write.
+    // SAFETY: the tests build no waits of their own, and their memories, `VtdMem`s, flush every
+    // write and free nothing when dropped.
     unsafe {
         start(
             units,
