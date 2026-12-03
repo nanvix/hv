@@ -1,0 +1,23 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-azurelinux scenario's partition (tests/scenarios/child-azurelinux.toml; docs/hvctl.md):
+# the Azure Linux child (images/azurelinux/child.yaml, docs/linux-images.md), on one VP. OpenVMM
+# boots it through mu_msvm's UEFI firmware, from the openvmm-hv package, with its disk and a NIC
+# on VMBus: the disk is the root's second NVMe disk, which the scenario gives QEMU, and the NIC
+# is OpenVMM's user-mode NAT. The child reports the end of its boot on its console, and runs
+# until `hvctl stop`.
+name = "azurelinux"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 1024
+
+[boot]
+mode = "uefi"
+firmware = "/usr/share/openvmm/MSVM.fd"
+
+[[disk]]
+path = "/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvchild"
+
+[[nic]]
+backend = "consomme"

@@ -36,11 +36,15 @@ pub struct Caps {
     pub sagaw: u64,
     /// CAP_REG.MGAW (bits 21:16) plus one: the maximum guest address width.
     pub mgaw: u64,
+    /// CAP_REG.FRO (bits 33:24) times 16: the offset of the first fault-recording register.
+    pub fro: u64,
     /// CAP_REG.SSLPS (bits 37:34) bits 0 and 1: 2-MByte and 1-GByte pages.
     pub page_2m: bool,
     pub page_1g: bool,
     /// CAP_REG.PSI (bit 39): page-selective-within-domain IOTLB invalidation.
     pub psi: bool,
+    /// CAP_REG.NFR (bits 47:40) plus one: the number of fault-recording registers.
+    pub nfr: u64,
     /// CAP_REG.MAMV (bits 53:48): the largest address mask of a page-selective invalidation.
     pub mamv: u64,
     /// CAP_REG.DRD (bit 55) and DWD (bit 54): the unit drains reads and writes when an IOTLB
@@ -50,6 +54,9 @@ pub struct Caps {
     /// VER_REG.MAX (bits 7:4): the architecture's major version. Units of version 2 or later
     /// drain whether or not an invalidation asks.
     pub major_version: u64,
+    /// ECAP_REG.C (bit 0): the unit snoops its accesses to translation structures. If it
+    /// doesn't, hv's table writes must reach memory past the CPU caches.
+    pub coherent: bool,
     /// ECAP_REG.QI (bit 1): queued invalidation.
     pub qi: bool,
     /// ECAP_REG.DT (bit 2): device-TLBs.
@@ -98,13 +105,16 @@ impl Caps {
             cm: cap & (1u64 << 7u64) != 0,
             sagaw: (cap >> 8u64) & 0x1f,
             mgaw: ((cap >> 16u64) & 0x3f) + 1,
+            fro: ((cap >> 24u64) & 0x3ff) * 16,
             page_2m: cap & (1u64 << 34u64) != 0,
             page_1g: cap & (1u64 << 35u64) != 0,
             psi: cap & (1u64 << 39u64) != 0,
+            nfr: ((cap >> 40u64) & 0xff) + 1,
             mamv: (cap >> 48u64) & 0x3f,
             drd: cap & (1u64 << 55u64) != 0,
             dwd: cap & (1u64 << 54u64) != 0,
             major_version: ((ver as u64) >> 4u64) & 0xf,
+            coherent: ecap & (1u64 << 0u64) != 0,
             qi: ecap & (1u64 << 1u64) != 0,
             device_tlb: ecap & (1u64 << 2u64) != 0,
             pass_through: ecap & (1u64 << 6u64) != 0,
