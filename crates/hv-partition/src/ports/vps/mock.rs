@@ -41,12 +41,43 @@ pub const RIP: u32 = 0x0002_0010;
 /// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
 pub const RFLAGS: u32 = 0x0002_0011;
 
-/// What register `name` reads as in the power-up state, for the double: RIP and RFLAGS have their
-/// architectural values, and the others are zero.
+// hv-abi's names of the other registers whose reset value isn't zero.
+const CR0: u32 = 0x0004_0000;
+const XFEM: u32 = 0x0004_0005;
+const DR6: u32 = 0x0005_0004;
+const DR7: u32 = 0x0005_0005;
+const ES: u32 = 0x0006_0000;
+const CS: u32 = 0x0006_0001;
+const SS: u32 = 0x0006_0002;
+const GS: u32 = 0x0006_0005;
+const LDTR: u32 = 0x0006_0006;
+const TR: u32 = 0x0006_0007;
+const IDTR: u32 = 0x0007_0000;
+const GDTR: u32 = 0x0007_0001;
+const PAT: u32 = 0x0008_0004;
+
+/// What register `name` reads as in the power-up state, for the double: hv-spec's `reset_value`,
+/// with the segments in hv-abi's `SegmentRegister` format (the base from bit 0, the limit from bit
+/// 64, the selector from bit 96, and the attributes from bit 112) and GDTR and IDTR in its
+/// `TableRegister` format (the limit from bit 48, and the base from bit 64).
 pub fn reset_value(name: u32) -> u128 {
+    let segment = |base: u128, limit: u128, selector: u128, attributes: u128| {
+        base | limit << 64 | selector << 96 | attributes << 112
+    };
     match name {
         RIP => 0xfff0,
         RFLAGS => 2,
+        CR0 => 0x6000_0010,
+        XFEM => 1,
+        DR6 => 0xffff_0ff0,
+        DR7 => 0x400,
+        PAT => 0x0007_0406_0007_0406,
+        CS => segment(0xffff_0000, 0xffff, 0xf000, 0x9b),
+        // ES, SS, DS, FS, and GS.
+        ES | SS..=GS => segment(0, 0xffff, 0, 0x93),
+        LDTR => segment(0, 0xffff, 0, 0x82),
+        TR => segment(0, 0xffff, 0, 0x8b),
+        IDTR | GDTR => 0xffff << 48,
         _ => 0,
     }
 }
