@@ -243,6 +243,20 @@ pub open(crate) spec fn keeps_canonical(old: Block, new: Block) -> bool {
     old.is_canonical() ==> new.is_canonical()
 }
 
+/// Physical address `a` starts a 4-KByte frame below 2^`width`, as the VM-entry checks want a
+/// bitmap's (`hv_hwspec::vmx::controls::page_addr_ok`, for that physical-address width).
+pub open spec fn frame_ok(a: u64, width: u64) -> bool {
+    a & 0xfff == 0 && a >> width == 0
+}
+
+/// The bitmaps of a filter at `pa`, I/O bitmaps A and B and the MSR bitmap in the three frames
+/// from `pa`, lie below 2^`width` (`ControlBlock::filter_wf`).
+pub open spec fn filter_frames_ok(pa: u64, width: u64) -> bool {
+    &&& frame_ok(pa, width)
+    &&& frame_ok((pa + 0x1000) as u64, width)
+    &&& frame_ok((pa + 0x2000) as u64, width)
+}
+
 impl Block {
     /// Guest register `r`, for a well-formed `r`: the general registers but RSP in the shadow's
     /// array, CR2, DR0 to DR3, and DR6 beside the VMCS, and the others in their VMCS fields. The
@@ -323,6 +337,15 @@ impl Block {
     /// `canonical_controls`).
     pub open(crate) spec fn is_canonical(&self) -> bool {
         canonical_guest(self.vmcs.checked.guest) && canonical_controls(self.vmcs.checked.controls)
+    }
+
+    /// The bitmaps that the controls name lie below 2^`width` (`ControlBlock::filter_ok`).
+    pub open(crate) spec fn bitmaps_ok(&self, width: u64) -> bool {
+        let c = self.vmcs.checked.controls;
+        frame_ok(c.io_bitmap_a, width) && frame_ok(c.io_bitmap_b, width) && frame_ok(
+            c.msr_bitmap,
+            width,
+        )
     }
 }
 

@@ -17,6 +17,8 @@ use hv_hwspec::vmx::host::VmcsHost;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
+#[cfg(verus_only)]
+use hv_virt::caps as virt;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Interruptibility, Plan};
 #[cfg(verus_only)]
@@ -92,6 +94,8 @@ impl Block {
             b.guest().timer is None,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
             b.is_canonical(),
+            forall|c: virt::Caps| #[trigger]
+                b.filter_ok(c) == spec::filter_frames_ok(filter.pa(), c.phys_width),
     {
         let pa = filter.pa();
         let choice = Choice {
@@ -663,6 +667,17 @@ impl ControlBlock for Block {
 
     open spec fn msr_covered(msr: u32) -> bool {
         crate::filter::spec::covered(msr)
+    }
+
+    /// The bitmaps' three frames, from `Filter::pa`, are 4-KByte aligned and lie below
+    /// 2^`caps.phys_width`.
+    open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
+        spec::filter_frames_ok(filter.pa(), caps.phys_width)
+    }
+
+    /// The bitmaps that the controls name do (`Block::bitmaps_ok`).
+    open spec fn filter_ok(&self, caps: virt::Caps) -> bool {
+        self.bitmaps_ok(caps.phys_width)
     }
 
     /// The state beyond the view follows from it (`spec::canonical_guest`,

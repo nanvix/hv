@@ -123,6 +123,8 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
     ensures
         c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
         c.pin & 0x28 == 0x28 && c.entry & 0xc004 == 0xc004 && c.event == 0,
+        c.io_bitmap_a == choice.io_bitmap_a && c.io_bitmap_b == choice.io_bitmap_b,
+        c.msr_bitmap == choice.msr_bitmap,
 {
     let vmx = caps.vmx();
     let pin = PIN_ALWAYS | if choice.external_interrupts {
