@@ -111,6 +111,9 @@ dispatches the VP again once it has taken any pending interrupt and checked for 
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once.
 
+A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
+intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
+
 ## VP run ownership
 
 `DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),

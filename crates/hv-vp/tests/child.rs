@@ -93,6 +93,10 @@ struct Hv {
     closing: bool,
     /// The nested tables now allow what faulted.
     widened: bool,
+    /// The entries made.
+    entries: u32,
+    /// The raw reasons of the exits that reached the processor.
+    reasons: Vec<u32>,
 }
 
 impl Host<Block> for Hv {
@@ -132,6 +136,14 @@ impl Host<Block> for Hv {
 
     fn refresh(&mut self) -> bool {
         !self.closing
+    }
+
+    fn entering(&mut self) {
+        self.entries += 1;
+    }
+
+    fn exited(&mut self, reason: u32) {
+        self.reasons.push(reason);
     }
 
     fn nmi(&mut self) {
@@ -229,6 +241,42 @@ fn a_held_back_entry_keeps_its_injection_for_the_next_dispatch() {
     assert_eq!(
         (rec.block.injected.as_slice(), rec.redo),
         ([interrupt].as_slice(), None)
+    );
+}
+
+#[test]
+fn hv_learns_of_each_entry_and_of_each_exit_that_reached_the_processor() {
+    let mut cpuid = Run::exit(Exit::Cpuid, 2);
+    cpuid.exit.reason = 10;
+    let mut hlt = Run::exit(Exit::Hlt, 1);
+    hlt.exit.reason = 12;
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Gated, 0), cpuid, hlt]);
+    let mut hv = Hv::default();
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
+    assert_eq!(
+        (hv.entries, hv.reasons.as_slice()),
+        (1, [].as_slice()),
+        "a held-back entry never left hv"
+    );
+    assert!(matches!(
+        run(&mut cpu, &mut rec, &mut hv).0,
+        Stop::Exit(ExitInfo {
+            exit: Exit::Hlt,
+            ..
+        })
+    ));
+    assert_eq!(
+        (hv.entries, hv.reasons.as_slice()),
+        (3, [10, 12].as_slice())
+    );
+}
+
+#[test]
+fn a_machine_check_stops_hv() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::MachineCheck, 0)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()).0,
+        Stop::MachineCheck
     );
 }
 
