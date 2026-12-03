@@ -407,6 +407,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         ensures
             final(self).wf(),
             final(self).units().len() == old(self).units().len(),
+            forall|j: int|
+                0 <= j < old(self).units().len() ==> #[trigger] final(self).units()[j].spec_caps()
+                    == old(self).units()[j].spec_caps(),
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
@@ -431,6 +434,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 self.units@.len() == old(self).units@.len(),
                 i <= self.units@.len(),
                 old(self).wf(),
+                forall|j: int|
+                    0 <= j < self.units@.len() ==> #[trigger] self.units@[j].spec_caps() == old(
+                        self,
+                    ).units@[j].spec_caps(),
                 forall|j: int|
                     0 <= j < self.units@.len() ==> {
                         &&& #[trigger] self.units@[j].wf()

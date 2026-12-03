@@ -439,6 +439,30 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             new.mapped() + new.stale(),
         );
     }
+
+    /// Calls that keep unit `i`'s capabilities and the root table, and allow every frame that
+    /// this VT-d allows, such as `next_fault`, keep the unit's caches holding only what hv
+    /// allows: `dma_ok` reads nothing else, and physical memory `pm` is the same.
+    pub proof fn lemma_dma_same(&self, new: &Self, i: int, pm: PhysMem, cache: VtdCache)
+        requires
+            0 <= i < self.units().len(),
+            0 <= i < new.units().len(),
+            new.units()[i].spec_caps()@ == self.units()[i].spec_caps()@,
+            new.spec_root() == self.spec_root(),
+            self.dma_ok(pm, i, cache),
+            self.mapped() + self.stale() <= new.mapped() + new.stale(),
+        ensures
+            new.dma_ok(pm, i, cache),
+    {
+        lemma_widen(
+            pm,
+            self.units()[i].spec_caps()@,
+            self.spec_root(),
+            cache,
+            self.mapped() + self.stale(),
+            new.mapped() + new.stale(),
+        );
+    }
 }
 
 /// Physical memory that holds the frames of `big` with their entries holds those of `small`,
