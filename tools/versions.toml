@@ -96,8 +96,9 @@ mu-msvm-asset = "firmware-RELEASE-X64-CLANGPDB.tar.gz"
 mu-msvm-sha256 = "11de0809a9ce7b18d35b302dce4198bccf26f2e681ffd63c54cafe9ec843bb64"
 # The openvmm-hv RPM's release: bump it with every change to the pins above or to
 # packaging/rpm/openvmm-hv, so that the package's version always increases. The release ends with
-# the fork's commit, for provenance only, since commit hashes don't order.
-rpm-release = 2
+# the fork's commit, for provenance only, since commit hashes don't order. It's a string, like every
+# pin here, since tools/HvTools.psm1 reads only strings.
+rpm-release = "2"
 
 [fuzz]
 # cargo-fuzz runs the fuzz targets in fuzz/ in a Linux container, through `cargo xtask fuzz`
