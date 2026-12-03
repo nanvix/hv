@@ -159,7 +159,7 @@ pub open spec fn result_value(st: Status, reps: nat) -> nat {
 /// `regs` with RIP past the VMCALL.
 pub open spec fn past_vmcall(regs: Regs) -> Regs {
     let rip = reg(register_name::RIP);
-    regs.insert(rip, (regs[rip] + VMCALL_LENGTH) % (U64_RANGE as int))
+    regs.insert(rip, (reg_value(regs, rip) + VMCALL_LENGTH) % (U64_RANGE as int))
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL (`hypercall::vmcall_return`).
@@ -173,7 +173,7 @@ pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
             result_value(st, outcome.reps) as int,
         ),
         None => {
-            let rcx = regs[reg(register_name::RCX)] as nat;
+            let rcx = reg_value(regs, reg(register_name::RCX)) as nat;
             let next = control_word(code(rcx), fast(rcx), rep_count(rcx), outcome.reps);
             regs.insert(reg(register_name::RCX), next as int)
         },
@@ -210,7 +210,7 @@ pub open spec fn dispatch_return(root: Regs, exit: Exit) -> Regs {
 /// The CPL of a VP with registers `regs` (`hypercall::cpl`): SS.DPL, bits 6:5 of SS's attributes,
 /// which the TLFS segment format holds at bit 112.
 pub open spec fn cpl(regs: Regs) -> nat {
-    field(regs[reg(register_name::SS)] as nat, 117, 4)
+    field(reg_value(regs, reg(register_name::SS)) as nat, 117, 4)
 }
 
 /// The width, in bits, of the guest-physical addresses that hv maps for a child, as the limits
