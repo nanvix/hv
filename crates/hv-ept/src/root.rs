@@ -151,14 +151,16 @@ fn attrs(memtype: u8) -> (a: Attrs)
     ensures
         a == spec::attrs(memtype),
 {
-    Attrs { read: true, write: true, execute: true, memtype, ipat: false }
+    Attrs { read: true, write: true, execute: true, memtype, ipat: false, mark: false }
 }
 
 /// Builds the root's identity EPT for `runs` in `mem`, which holds no table, with frames from
 /// `alloc`: 4-level tables that map each frame of the runs at its own address, readable,
 /// writable, and executable, with the run's memory type and IPAT clear, and nothing else
 /// ([`spec::identity`]). They use 1 GiB and 2 MiB pages wherever `caps` and the runs allow. Their
-/// frames come from `alloc`, which held none of them before.
+/// frames come from `alloc`, which held none of them before. If `alloc` runs out of frames, the
+/// tables built so far stay allocated: hv builds the root's EPT once, at boot, where that failure
+/// stops hv.
 pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r:
     Result<PageTable<Ept, M>, Error>)
     requires
@@ -171,6 +173,7 @@ pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc
             Ok(t) => {
                 &&& spec::valid(runs@, caps)
                 &&& t.wf()
+                &&& t.synced()
                 &&& t.spec_levels() == 4
                 &&& t.spec_max_leaf() == spec::max_leaf(caps)
                 &&& t.spec_max_phys() == spec::max_phys(caps)
@@ -207,6 +210,7 @@ pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc
             max == spec::max_phys(caps),
             max_leaf == spec::max_leaf(caps),
             t.wf(),
+            t.synced(),
             t.spec_levels() == 4,
             t.spec_max_leaf() == max_leaf,
             t.spec_max_phys() == max,
@@ -254,6 +258,7 @@ impl<M: TableMem> RootEpt<M> {
                 Ok(ept) => {
                     &&& spec::valid(runs@, caps)
                     &&& ept.wf()
+                    &&& ept.table().synced()
                     &&& ept.types() == spec::run_types(runs@)
                     &&& ept.hidden() == Set::<u64>::empty()
                     &&& ept.frames() <= final(alloc).used()
@@ -289,12 +294,14 @@ impl<M: TableMem> RootEpt<M> {
     pub fn hide<A: FrameAlloc>(&mut self, alloc: &mut A, frame: u64) -> (r: Result<(), Error>)
         requires
             old(self).wf(),
+            old(self).table().synced(),
             old(self).types().contains_key(frame),
             !old(self).hidden().contains(frame),
             old(alloc).inv(),
             old(self).frames() <= old(alloc).used(),
         ensures
             final(self).wf(),
+            final(self).table().synced(),
             final(self).types() == old(self).types(),
             final(self).table().spec_root() == old(self).table().spec_root(),
             final(alloc).inv(),
@@ -306,10 +313,18 @@ impl<M: TableMem> RootEpt<M> {
                 Ok(()) => final(self).hidden() == old(self).hidden().insert(frame),
                 Err(e) => e == Error::OutOfMemory && final(self).hidden() == old(self).hidden(),
             },
+            crate::child::spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).pages(),
+                final(self).pages(),
+            ),
+            final(self).steps_from(old(self)),
     {
         proof {
             proofs::lemma_visible(*self, frame);
             self.table.lemma_leaf(frame);
+            self.table.lemma_disciplined_start();
         }
         let mut level: u64 = match self.table.lookup(frame) {
             Some(leaf) => leaf.level,
@@ -318,6 +333,7 @@ impl<M: TableMem> RootEpt<M> {
         while level > 1
             invariant
                 self.wf(),
+                self.table().synced(),
                 self.types() == old(self).types(),
                 self.hidden() == old(self).hidden(),
                 self.table().same_shape(&old(self).table()),
@@ -330,15 +346,40 @@ impl<M: TableMem> RootEpt<M> {
                 ),
                 1 <= level <= 3,
                 self.table@(frame) matches Some(leaf) && leaf.level == level,
+                old(self).history().len() <= self.history().len(),
+                forall|k: int|
+                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
+                        self,
+                    ).history()[k],
+                forall|k: int|
+                    old(self).history().len() <= k < self.history().len()
+                        ==> crate::child::spec::translations(
+                        #[trigger] self.history()[k],
+                        old(self).table().spec_root(),
+                    ) == old(self).pages(),
+                self.steps_from(old(self)),
             decreases level,
         {
             let ghost pre = *self;
             match self.table.split(alloc, frame, level) {
                 Ok(()) => {},
-                Err(_) => return Err(Error::OutOfMemory),
+                Err(_) => {
+                    proof {
+                        proofs::lemma_old_or_new_pages(*old(self), *self);
+                    }
+                    return Err(Error::OutOfMemory);
+                },
             }
             proof {
                 proofs::lemma_split(pre, *self, frame, level as nat);
+                proofs::lemma_split_history(pre, *self, *old(self));
+                assert forall|k: int|
+                    0 <= k < pre.history().len() implies #[trigger] self.history()[k]
+                    == pre.history()[k] by {
+                    assert(self.history().subrange(0, pre.history().len() as int)[k]
+                        == self.history()[k]);
+                }
+                proofs::lemma_steps_from(*old(self), pre, *self);
             }
             level -= 1;
         }
@@ -347,6 +388,9 @@ impl<M: TableMem> RootEpt<M> {
         self.hidden = Ghost(self.hidden@.insert(frame));
         proof {
             proofs::lemma_hide(pre, *self, frame);
+            proofs::lemma_write_history(pre, *self, *old(self));
+            proofs::lemma_old_or_new_pages(*old(self), *self);
+            proofs::lemma_steps_from(*old(self), pre, *self);
         }
         Ok(())
     }
@@ -356,41 +400,57 @@ impl<M: TableMem> RootEpt<M> {
     pub fn reveal(&mut self, frame: u64, memtype: u8)
         requires
             old(self).wf(),
+            old(self).table().synced(),
             old(self).hidden().contains(frame),
             spec::memtype_ok(memtype),
         ensures
             final(self).wf(),
+            final(self).table().synced(),
             final(self).types() == old(self).types().insert(frame, memtype),
             final(self).hidden() == old(self).hidden().remove(frame),
             final(self).frames() == old(self).frames(),
             final(self).table().spec_root() == old(self).table().spec_root(),
+            crate::child::spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).pages(),
+                final(self).pages(),
+            ),
+            final(self).steps_from(old(self)),
     {
         let ghost pre = *self;
         proof {
             proofs::lemma_hidden(*self, frame);
+            self.table.lemma_disciplined_start();
         }
         self.table.remap(frame, 1, frame, attrs(memtype));
         self.types = Ghost(self.types@.insert(frame, memtype));
         self.hidden = Ghost(self.hidden@.remove(frame));
         proof {
             proofs::lemma_reveal(pre, *self, frame, memtype);
+            proofs::lemma_write_history(pre, *self, pre);
+            proofs::lemma_old_or_new_pages(pre, *self);
+            proofs::lemma_steps_from(pre, pre, *self);
         }
     }
 
-    /// Splits the pages around `b`, a frame's address, with tables from `alloc`, until no page
-    /// crosses `b`. A boundary that no page crossed, such as `c`, stays one. If `alloc` runs out,
-    /// it stops, with the frames that the root reaches and their memory types unchanged.
-    fn unstraddle<A: FrameAlloc>(&mut self, alloc: &mut A, b: u64, Ghost(c): Ghost<u64>) -> (r:
-        Result<(), Error>)
+    /// Splits the pages that cross `b`, a frame's address, with tables from `alloc`, until none
+    /// does: at most two, from 1 GiB to 2 MiB to 4 KiB. Every frame keeps its translation and
+    /// memory type, and only page sizes change, so a boundary that no page crossed stays one. It
+    /// returns whether a page crossed `b`. If `alloc` runs out, it stops, with the frames that
+    /// the root reaches and their memory types unchanged. A change of memory types across `b`
+    /// must wait until no processor caches the pages that crossed it.
+    pub fn split_at<A: FrameAlloc>(&mut self, alloc: &mut A, b: u64) -> (r: Result<bool, Error>)
         requires
             old(self).wf(),
+            old(self).table().synced(),
             old(alloc).inv(),
             old(self).frames() <= old(alloc).used(),
             b < GPA_END,
             b % 0x1000 == 0,
-            spec::clean(old(self).table()@, c),
         ensures
             final(self).wf(),
+            final(self).table().synced(),
             final(self).types() == old(self).types(),
             final(self).hidden() == old(self).hidden(),
             final(self).table().same_shape(&old(self).table()),
@@ -399,15 +459,34 @@ impl<M: TableMem> RootEpt<M> {
             final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
                 old(self).frames(),
             ),
-            spec::clean(final(self).table()@, c),
+            forall|c: u64|
+                spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(
+                    final(self).table()@,
+                    c,
+                ),
             match r {
-                Ok(()) => spec::clean(final(self).table()@, b),
+                Ok(crossed) => {
+                    &&& spec::clean(final(self).table()@, b)
+                    &&& crossed == !spec::clean(old(self).table()@, b)
+                },
                 Err(e) => e == Error::OutOfMemory,
             },
+            crate::child::spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).pages(),
+                final(self).pages(),
+            ),
+            final(self).steps_from(old(self)),
     {
+        let mut crossed = false;
+        proof {
+            self.table.lemma_disciplined_start();
+        }
         loop
             invariant
                 self.wf(),
+                self.table().synced(),
                 self.types() == old(self).types(),
                 self.hidden() == old(self).hidden(),
                 self.table().same_shape(&old(self).table()),
@@ -418,12 +497,28 @@ impl<M: TableMem> RootEpt<M> {
                 ),
                 b < GPA_END,
                 b % 0x1000 == 0,
-                spec::clean(self.table()@, c),
+                forall|c: u64|
+                    spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(self.table()@, c),
+                crossed ==> !spec::clean(old(self).table()@, b),
+                !crossed ==> *self == *old(self),
+                old(self).history().len() <= self.history().len(),
+                forall|k: int|
+                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
+                        self,
+                    ).history()[k],
+                forall|k: int|
+                    old(self).history().len() <= k < self.history().len()
+                        ==> crate::child::spec::translations(
+                        #[trigger] self.history()[k],
+                        old(self).table().spec_root(),
+                    ) == old(self).pages(),
+                self.steps_from(old(self)),
             decreases self.table()@(b)->0.level,
         {
             proof {
                 self.table.lemma_leaf(b);
                 assert(spec::reaches(self.table()@(b), self.types(), self.hidden(), b));
+                proofs::lemma_old_or_new_pages(*old(self), *self);
             }
             let leaf = match self.table.lookup(b) {
                 Some(leaf) => leaf,
@@ -431,23 +526,50 @@ impl<M: TableMem> RootEpt<M> {
                     proof {
                         proofs::lemma_clean(*self, b);
                     }
-                    return Ok(());
+                    return Ok(crossed);
                 },
             };
             if leaf.addr == b {
                 proof {
                     proofs::lemma_clean(*self, b);
                 }
-                return Ok(());
+                return Ok(crossed);
             }
             let ghost pre = *self;
+            proof {
+                assert(!spec::clean(self.table()@, b));
+            }
             if self.table.split(alloc, b, leaf.level).is_err() {
+                proof {
+                    assert forall|c: u64|
+                        spec::clean(old(self).table()@, c) implies #[trigger] spec::clean(
+                        self.table()@,
+                        c,
+                    ) by {
+                        assert(spec::clean(pre.table()@, c));
+                    }
+                }
                 return Err(Error::OutOfMemory);
             }
             proof {
                 proofs::lemma_split(pre, *self, b, leaf.level as nat);
-                proofs::lemma_split_clean(pre, *self, b, leaf.level as nat, c);
+                proofs::lemma_split_history(pre, *self, *old(self));
+                assert forall|c: u64|
+                    spec::clean(old(self).table()@, c) implies #[trigger] spec::clean(
+                    self.table()@,
+                    c,
+                ) by {
+                    proofs::lemma_split_clean(pre, *self, b, leaf.level as nat, c);
+                }
+                assert forall|k: int|
+                    0 <= k < pre.history().len() implies #[trigger] self.history()[k]
+                    == pre.history()[k] by {
+                    assert(self.history().subrange(0, pre.history().len() as int)[k]
+                        == self.history()[k]);
+                }
+                proofs::lemma_steps_from(*old(self), pre, *self);
             }
+            crossed = true;
         }
     }
 
@@ -455,10 +577,15 @@ impl<M: TableMem> RootEpt<M> {
     /// root's MTRR writes change the host physical-type map. It first splits the large pages
     /// that cross the run's ends, with tables from `alloc`, so that the other pages keep their
     /// size; if `alloc` runs out, the memory types are unchanged. A hidden frame keeps its slot,
-    /// and takes the new type when it comes back.
+    /// and takes the new type when it comes back. While processors run the root, call
+    /// [`RootEpt::split_at`] and [`RootEpt::retype_within`] instead, and have them flush in
+    /// between: a processor must never hold the translation of a split page together with
+    /// translations of its parts of another memory type (the SDM's TLB rules for page-size
+    /// changes; CVE-2018-12207).
     pub fn retype<A: FrameAlloc>(&mut self, alloc: &mut A, run: Run) -> (r: Result<(), Error>)
         requires
             old(self).wf(),
+            old(self).table().synced(),
             old(alloc).inv(),
             old(self).frames() <= old(alloc).used(),
             spec::run_ok(run, GPA_END),
@@ -468,6 +595,7 @@ impl<M: TableMem> RootEpt<M> {
                 ).types().contains_key(f),
         ensures
             final(self).wf(),
+            final(self).table().synced(),
             final(self).hidden() == old(self).hidden(),
             final(self).table().spec_root() == old(self).table().spec_root(),
             final(alloc).inv(),
@@ -483,25 +611,115 @@ impl<M: TableMem> RootEpt<M> {
                 ),
                 Err(e) => e == Error::OutOfMemory && final(self).types() == old(self).types(),
             },
+            crate::child::spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).pages(),
+                final(self).pages(),
+            ),
+            final(self).steps_from(old(self)),
     {
         let end = run.start + run.pages * 0x1000;
-        self.unstraddle(alloc, run.start, Ghost(0))?;
-        if end < GPA_END {
-            self.unstraddle(alloc, end, Ghost(run.start))?;
+        let ghost start = *self;
+        self.split_at(alloc, run.start)?;
+        let ghost split = *self;
+        proof {
+            if end >= GPA_END {
+                self.table.lemma_disciplined_start();
+            }
         }
+        let second = if end < GPA_END {
+            self.split_at(alloc, end)
+        } else {
+            Ok(false)
+        };
+        proof {
+            crate::child::proofs::lemma_old_or_new_pages_chain(
+                start.memories(),
+                split.memories(),
+                self.memories(),
+                start.pages(),
+                split.pages(),
+                self.pages(),
+            );
+            proofs::lemma_steps_from(start, split, *self);
+        }
+        second?;
         proof {
             if end == GPA_END {
                 proofs::lemma_clean_end(*self);
             }
+        }
+        let ghost both = *self;
+        self.retype_within(run);
+        proof {
+            crate::child::proofs::lemma_old_or_new_pages_chain(
+                start.memories(),
+                both.memories(),
+                self.memories(),
+                start.pages(),
+                both.pages(),
+                self.pages(),
+            );
+            proofs::lemma_steps_from(start, both, *self);
+        }
+        Ok(())
+    }
+
+    /// Gives the frames of `run`, which the root's EPT maps or hid, the run's memory type, when no
+    /// page crosses the run's ends ([`RootEpt::split_at`]). It splits no page, so it needs no
+    /// memory and keeps every boundary that no page crossed. A hidden frame keeps its slot, and
+    /// takes the new type when it comes back.
+    pub fn retype_within(&mut self, run: Run)
+        requires
+            old(self).wf(),
+            old(self).table().synced(),
+            spec::run_ok(run, GPA_END),
+            forall|f: u64|
+                spec::in_run(run, f) && f % 0x1000 == 0 ==> #[trigger] old(
+                    self,
+                ).types().contains_key(f),
+            spec::clean(old(self).table()@, run.start),
+            spec::clean(old(self).table()@, (run.start + spec::size(run.pages)) as u64),
+        ensures
+            final(self).wf(),
+            final(self).table().synced(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).table().spec_root() == old(self).table().spec_root(),
+            final(self).table().same_shape(&old(self).table()),
+            final(self).frames() == old(self).frames(),
+            final(self).types() == spec::retyped(
+                old(self).types(),
+                run,
+                (run.start + spec::size(run.pages)) as u64,
+            ),
+            forall|c: u64|
+                spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(
+                    final(self).table()@,
+                    c,
+                ),
+            crate::child::spec::old_or_new_pages(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).pages(),
+                final(self).pages(),
+            ),
+            final(self).steps_from(old(self)),
+    {
+        let end = run.start + run.pages * 0x1000;
+        proof {
             assert(self.types() =~= spec::retyped(self.types(), run, run.start));
+            self.table.lemma_disciplined_start();
         }
         let ghost types = self.types();
         let mut gpa = run.start;
         while gpa < end
             invariant
                 self.wf(),
+                self.table().synced(),
                 self.hidden() == old(self).hidden(),
                 self.table().spec_root() == old(self).table().spec_root(),
+                self.frames() == old(self).frames(),
                 types == old(self).types(),
                 self.types() == spec::retyped(types, run, gpa),
                 forall|f: u64|
@@ -514,11 +732,22 @@ impl<M: TableMem> RootEpt<M> {
                 gpa % 0x1000 == 0,
                 spec::clean(self.table()@, gpa),
                 spec::clean(self.table()@, end),
-                alloc.inv(),
-                self.frames() <= alloc.used(),
-                alloc.used().difference(self.frames()) == old(alloc).used().difference(
-                    old(self).frames(),
-                ),
+                forall|c: u64|
+                    spec::clean(old(self).table()@, c) ==> #[trigger] spec::clean(self.table()@, c),
+                self.pages() == old(self).pages(),
+                old(self).history().len() <= self.history().len(),
+                forall|k: int|
+                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
+                        self,
+                    ).history()[k],
+                forall|k: int|
+                    old(self).history().len() <= k < self.history().len()
+                        ==> crate::child::spec::translations(
+                        #[trigger] self.history()[k],
+                        old(self).table().spec_root(),
+                    ) == old(self).pages(),
+                self.table().same_shape(&old(self).table()),
+                self.steps_from(old(self)),
             decreases end - gpa,
         {
             let ghost pre = *self;
@@ -547,10 +776,20 @@ impl<M: TableMem> RootEpt<M> {
                     self.types = Ghost(spec::retyped(types, run, (gpa + size) as u64));
                     proof {
                         proofs::lemma_retype_page(pre, *self, gpa, run, types);
+                        proofs::lemma_retyped_pages(pre, *self);
+                        proofs::lemma_write_history(pre, *self, *old(self));
                         proofs::lemma_page_end(pre, gpa);
                         let a = spec::attrs(run.memtype);
                         proofs::lemma_protect_clean(pre, *self, gpa, a, (gpa + size) as u64);
                         proofs::lemma_protect_clean(pre, *self, gpa, a, end);
+                        assert forall|c: u64|
+                            spec::clean(old(self).table()@, c) implies #[trigger] spec::clean(
+                            self.table()@,
+                            c,
+                        ) by {
+                            proofs::lemma_protect_clean(pre, *self, gpa, a, c);
+                        }
+                        proofs::lemma_steps_from(*old(self), pre, *self);
                     }
                     gpa += size;
                 },
@@ -558,13 +797,16 @@ impl<M: TableMem> RootEpt<M> {
                     self.types = Ghost(spec::retyped(types, run, (gpa + 0x1000) as u64));
                     proof {
                         proofs::lemma_retype_hidden(pre, *self, gpa, run, types);
+                        proofs::lemma_retyped_pages(pre, *self);
                         proofs::lemma_hidden_end(pre, gpa);
                     }
                     gpa += 0x1000;
                 },
             }
         }
-        Ok(())
+        proof {
+            proofs::lemma_old_or_new_pages(*old(self), *self);
+        }
     }
 }
 

@@ -33,7 +33,7 @@ pub proof fn lemma_route(
         e matches Exit::Msr { msr, .. } ==> covered == s.partitions[s.running(
             cpu,
         ).partition].policy.msrs.contains(msr as nat),
-        e matches Exit::NestedFault { gpa, access } ==> s.running(cpu).partition == ROOT || !(
+        e matches Exit::NestedFault { gpa, access, .. } ==> s.running(cpu).partition == ROOT || !(
         s.aspace(s.running(cpu).partition).contains_key((gpa / 4096) as nat) && access@.within(
             s.aspace(s.running(cpu).partition)[(gpa / 4096) as nat].perms,
         )),

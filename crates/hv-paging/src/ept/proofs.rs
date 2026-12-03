@@ -2,23 +2,27 @@
 // Licensed under the MIT License.
 
 //! Lemmas about the EPT format, and its refinement: hardware's 4-level EPT walk (hv-hwspec's
-//! `ept::ept_walk`) through hv's tables finds what their view says.
+//! `ept::ept_walk`) through hv's tables finds what their view says. The last lemmas say the same of
+//! any memory of hv's tables whose walks read only well-formed entries, as each memory that a
+//! change goes through is, and of the walks that reach the mappings that a processor caches.
 
 use vstd::prelude::*;
 
-use hv_hwspec::addr::{PageSize, Perms, PhysMem};
+use hv_hwspec::addr::{PageSize, Perms, PhysAddr, PhysMem};
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::ept::{
     EptCaps, EptResult, EptTranslation, ept_entry_perms, ept_is_leaf, ept_levels,
     ept_misconfigured, ept_present, ept_walk, ept_walk_from, eptrta,
 };
-use hv_hwspec::table::{entry_addr, table_index};
+use hv_hwspec::table::{entry_addr, level_shift, table_index};
+use hv_hwspec::tlb::proofs::{lemma_prefix_above, lemma_reaches};
+use hv_hwspec::tlb::{GuestPhysCached, ept_walk_reaches};
 
 use super::spec::*;
 use super::*;
 use crate::format::{MAX_PHYS, encodable, fits, page_size};
 use crate::mem::TableMem;
-use crate::table::spec::{agrees, page_ok, walk_wf};
+use crate::table::spec::{agrees, page_ok, visits, walk, walk_wf};
 use crate::table::{Leaf, PageTable};
 
 verus! {
@@ -66,6 +70,11 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
             } else {
                 0x80
             };
+            let k: u64 = if attrs.mark {
+                0x800
+            } else {
+                0
+            };
             let entry = encoding(e, level);
             assert(page_size(level) == 0x1000 || page_size(level) == 0x20_0000 || page_size(level)
                 == 0x4000_0000);
@@ -77,20 +86,22 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
                 &&& (entry >> 3) & 7 == t
                 &&& (entry & 0x40 != 0) == (i == 0x40)
                 &&& (entry & 0x80 != 0) == (s == 0x80)
+                &&& (entry & 0x800 != 0) == (k == 0x800)
             }) by (bit_vector)
                 requires
-                    entry == addr | (0x1 | w | x | (t << 3) | i | s),
+                    entry == addr | (0x1 | w | x | (t << 3) | i | s | k),
                     addr % 0x1000 == 0,
                     t < 8,
                     w == 0x2 || w == 0,
                     x == 0x4 || x == 0,
                     i == 0x40 || i == 0,
                     s == 0x80 || s == 0,
+                    k == 0x800 || k == 0,
             ;
             if level == 1 {
                 assert(entry & 0x000f_ffff_ffff_f000 == addr) by (bit_vector)
                     requires
-                        entry == addr | (0x1 | w | x | (t << 3) | i | s),
+                        entry == addr | (0x1 | w | x | (t << 3) | i | s | k),
                         addr % 0x1000 == 0,
                         addr < 0x10_0000_0000_0000,
                         t < 8,
@@ -98,11 +109,12 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
                         x == 0x4 || x == 0,
                         i == 0x40 || i == 0,
                         s == 0x80 || s == 0,
+                        k == 0x800 || k == 0,
                 ;
             } else if level == 2 {
                 assert(entry & 0x000f_ffff_ffe0_0000 == addr) by (bit_vector)
                     requires
-                        entry == addr | (0x1 | w | x | (t << 3) | i | s),
+                        entry == addr | (0x1 | w | x | (t << 3) | i | s | k),
                         addr % 0x20_0000 == 0,
                         addr < 0x10_0000_0000_0000,
                         t < 8,
@@ -110,11 +122,12 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
                         x == 0x4 || x == 0,
                         i == 0x40 || i == 0,
                         s == 0x80 || s == 0,
+                        k == 0x800 || k == 0,
                 ;
             } else {
                 assert(entry & 0x000f_ffff_c000_0000 == addr) by (bit_vector)
                     requires
-                        entry == addr | (0x1 | w | x | (t << 3) | i | s),
+                        entry == addr | (0x1 | w | x | (t << 3) | i | s | k),
                         addr % 0x4000_0000 == 0,
                         addr < 0x10_0000_0000_0000,
                         t < 8,
@@ -122,6 +135,7 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
                         x == 0x4 || x == 0,
                         i == 0x40 || i == 0,
                         s == 0x80 || s == 0,
+                        k == 0x800 || k == 0,
                 ;
             }
         },
@@ -159,12 +173,12 @@ proof fn lemma_hw_bits(e: u64)
     assert((u64::MAX >> 43u64) & (u64::MAX << 12u64) == 0x1f_f000u64) by (bit_vector);
 }
 
-/// hv's EPT page flags are in bits 7:0.
+/// hv's EPT page flags are in bits 11:0, below every address bit.
 proof fn lemma_page_flags(attrs: Attrs, level: nat)
     requires
         attrs.memtype < 8,
     ensures
-        spec::page_flags(attrs, level) & !0xffu64 == 0,
+        spec::page_flags(attrs, level) & !0xfffu64 == 0,
 {
     let t = attrs.memtype as u64;
     let r: u64 = if attrs.read {
@@ -192,7 +206,12 @@ proof fn lemma_page_flags(attrs: Attrs, level: nat)
     } else {
         0x80
     };
-    assert((r | w | x | (t << 3) | i | s) & !0xffu64 == 0) by (bit_vector)
+    let k: u64 = if attrs.mark {
+        0x800
+    } else {
+        0
+    };
+    assert((r | w | x | (t << 3) | i | s | k) & !0xfffu64 == 0) by (bit_vector)
         requires
             t < 8,
             r == 0x1 || r == 0,
@@ -200,15 +219,16 @@ proof fn lemma_page_flags(attrs: Attrs, level: nat)
             x == 0x4 || x == 0,
             i == 0x40 || i == 0,
             s == 0x80 || s == 0,
+            k == 0x800 || k == 0,
     ;
 }
 
-/// An entry with an address below 2^`m`, aligned to `align` + 1, and flags in bits 7:0 sets none
-/// of bits 51:`m`, nor any of `align`'s bits from bit 12 up.
+/// An entry with an address below 2^`m`, aligned to `align` + 1, and flags in bits 11:0 sets
+/// none of bits 51:`m`, nor any of `align`'s bits from bit 12 up.
 #[verifier::bit_vector]
 proof fn lemma_no_reserved(addr: u64, flags: u64, m: u64, align: u64)
     requires
-        flags & !0xffu64 == 0,
+        flags & !0xfffu64 == 0,
         align == 0xfff || align == 0x1f_ffff || align == 0x3fff_ffff,
         addr & align == 0,
         addr < 1u64 << m,
@@ -254,7 +274,7 @@ proof fn lemma_hw_entry(e: u64, level: nat, caps: EptCaps, max_leaf: nat, max_ph
     match interp(e, level) {
         Entry::Absent => {},
         Entry::Table { addr } => {
-            assert(0x7u64 & !0xffu64 == 0) by (bit_vector);
+            assert(0x7u64 & !0xfffu64 == 0) by (bit_vector);
             assert(addr & 0xfff == 0) by (bit_vector)
                 requires
                     addr % 0x1000 == 0,
@@ -402,6 +422,302 @@ pub proof fn lemma_translation(leaf: Leaf<Attrs>)
     lemma_encoding(Entry::Page { addr: leaf.addr, attrs: leaf.attrs }, leaf.level as nat);
     lemma_hw_bits(e);
     hv_hwspec::bits::proofs::lemma_address_masks();
+}
+
+/// Hardware's EPT walk of `gpa` through the 4-level tables of `mem`, under `eptp`, finds what hv's
+/// walk of `mem` finds, if that walk reads only well-formed entries: `lemma_walk` for a memory
+/// that a change goes through.
+pub proof fn lemma_walk_mem(
+    pm: PhysMem,
+    caps: EptCaps,
+    eptp: u64,
+    mem: Map<u64, Seq<u64>>,
+    gpa: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        ept_levels(eptp) == 4,
+        13 <= caps.maxphyaddr <= 52,
+        max_phys <= 1u64 << caps.maxphyaddr,
+        max_leaf <= 1 || caps.page_2m,
+        max_leaf <= 2 || caps.page_1g,
+        walk_wf::<Ept>(mem, eptrta(eptp), 4, gpa, max_leaf, max_phys),
+        agrees(pm, mem),
+    ensures
+        ept_walk(pm, caps, eptp, gpa) == if gpa & mask(51, 48) != 0 {
+            EptResult::Violation
+        } else {
+            walk_result(walk::<Ept>(mem, eptrta(eptp), 4, gpa))
+        },
+{
+    let root = eptrta(eptp);
+    lemma_walk_from(pm, caps, mem, root, 4, gpa, max_leaf, max_phys);
+    hv_hwspec::bits::proofs::lemma_address_masks();
+    let m = caps.maxphyaddr;
+    assert(1u64 << m <= 0x10_0000_0000_0000u64) by (bit_vector)
+        requires
+            m <= 52,
+    ;
+    assert(root & 0x000f_ffff_ffff_f000 == root) by (bit_vector)
+        requires
+            root % 0x1000 == 0,
+            root < 0x10_0000_0000_0000,
+    ;
+    assert(entry_addr(eptp, gpa, 4) == entry_addr(root, gpa, 4));
+}
+
+/// The entry of `mem` that hardware reads at `level` on the walk of `gpa` from `table`, in any
+/// physical memory that holds `mem`'s tables, and what it means there.
+pub(crate) proof fn lemma_read(
+    pm: PhysMem,
+    caps: EptCaps,
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    gpa: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<Ept>(mem, table, level, gpa, max_leaf, max_phys),
+        agrees(pm, mem),
+        13 <= caps.maxphyaddr <= 52,
+        max_phys <= 1u64 << caps.maxphyaddr,
+        max_leaf <= 1 || caps.page_2m,
+        max_leaf <= 2 || caps.page_1g,
+    ensures
+        pm(entry_addr(table, gpa, level)) == mem[table][table_index(gpa, level) as int],
+        ({
+            let e = mem[table][table_index(gpa, level) as int];
+            &&& ept_present(e) == !(interp(e, level) is Absent)
+            &&& ept_present(e) ==> !ept_misconfigured(caps, e, level) && ept_is_leaf(e, level) == (
+            interp(e, level) is Page)
+            &&& interp(e, level) matches Entry::Table { addr } ==> ept_entry_perms(e)
+                == Perms::all() && e & mask(51, 12) == addr && walk_wf::<Ept>(
+                mem,
+                addr,
+                (level - 1) as nat,
+                gpa,
+                max_leaf,
+                max_phys,
+            )
+        }),
+{
+    let i = table_index(gpa, level);
+    let e = mem[table][i as int];
+    let m = caps.maxphyaddr;
+    assert(1u64 << m <= 0x10_0000_0000_0000u64) by (bit_vector)
+        requires
+            m <= 52,
+    ;
+    crate::table::proofs::lemma_index(gpa, level);
+    crate::x64::proofs::lemma_entry_addr(table, gpa, level);
+    if let Entry::Table { addr } = interp(e, level) {
+        assert(walk_wf::<Ept>(mem, addr, (level - 1) as nat, gpa, max_leaf, max_phys));
+        assert(addr < max_phys);
+    }
+    lemma_hw_entry(e, level, caps, max_leaf, max_phys);
+}
+
+/// Hardware's walk of `gpa` from a table of `mem`, whose walk reads only well-formed entries,
+/// ends the same in any two physical memories that hold `mem`'s tables.
+pub proof fn lemma_walk_from_agree(
+    pm: PhysMem,
+    pm2: PhysMem,
+    caps: EptCaps,
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    gpa: u64,
+    perms: Perms,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<Ept>(mem, table, level, gpa, max_leaf, max_phys),
+        agrees(pm, mem),
+        agrees(pm2, mem),
+        13 <= caps.maxphyaddr <= 52,
+        max_phys <= 1u64 << caps.maxphyaddr,
+        max_leaf <= 1 || caps.page_2m,
+        max_leaf <= 2 || caps.page_1g,
+    ensures
+        ept_walk_from(pm, caps, gpa, level, table, perms) == ept_walk_from(
+            pm2,
+            caps,
+            gpa,
+            level,
+            table,
+            perms,
+        ),
+    decreases level,
+{
+    lemma_read(pm, caps, mem, table, level, gpa, max_leaf, max_phys);
+    lemma_read(pm2, caps, mem, table, level, gpa, max_leaf, max_phys);
+    let e = mem[table][table_index(gpa, level) as int];
+    if let Entry::Table { addr } = interp(e, level) {
+        lemma_walk_from_agree(
+            pm,
+            pm2,
+            caps,
+            mem,
+            addr,
+            (level - 1) as nat,
+            gpa,
+            perms.and(ept_entry_perms(e)),
+            max_leaf,
+            max_phys,
+        );
+    }
+}
+
+/// A walk of `gpa` from a table of `mem` that reaches cached mapping `c` in one physical memory
+/// that holds `mem`'s tables reaches it in any other.
+pub proof fn lemma_reaches_agree(
+    pm: PhysMem,
+    pm2: PhysMem,
+    caps: EptCaps,
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    gpa: u64,
+    perms: Perms,
+    c: GuestPhysCached,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<Ept>(mem, table, level, gpa, max_leaf, max_phys),
+        agrees(pm, mem),
+        agrees(pm2, mem),
+        13 <= caps.maxphyaddr <= 52,
+        max_phys <= 1u64 << caps.maxphyaddr,
+        max_leaf <= 1 || caps.page_2m,
+        max_leaf <= 2 || caps.page_1g,
+        ept_walk_reaches(pm, caps, gpa, level, table, perms, c),
+    ensures
+        ept_walk_reaches(pm2, caps, gpa, level, table, perms, c),
+    decreases level,
+{
+    lemma_read(pm, caps, mem, table, level, gpa, max_leaf, max_phys);
+    lemma_read(pm2, caps, mem, table, level, gpa, max_leaf, max_phys);
+    let e = mem[table][table_index(gpa, level) as int];
+    if level > c.level {
+        if let Entry::Table { addr } = interp(e, level) {
+            lemma_reaches_agree(
+                pm,
+                pm2,
+                caps,
+                mem,
+                addr,
+                (level - 1) as nat,
+                gpa,
+                perms.and(ept_entry_perms(e)),
+                c,
+                max_leaf,
+                max_phys,
+            );
+        }
+    }
+}
+
+/// A walk that reaches cached mapping `c` for one address reaches it for every address that `c`
+/// covers, as they select the same entries down to `c`'s.
+pub proof fn lemma_reaches_covered(
+    pm: PhysMem,
+    caps: EptCaps,
+    seen: u64,
+    gpa: u64,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    c: GuestPhysCached,
+)
+    requires
+        ept_walk_reaches(pm, caps, seen, level, table, perms, c),
+        level <= 5,
+        c.prefix == gpa >> level_shift(c.level),
+    ensures
+        ept_walk_reaches(pm, caps, gpa, level, table, perms, c),
+    decreases level,
+{
+    lemma_reaches(pm, caps, seen, level, table, perms, c);
+    lemma_prefix_above(seen, gpa, c.level, level);
+    assert(entry_addr(table, gpa, level) == entry_addr(table, seen, level));
+    if level > c.level {
+        let entry = pm(entry_addr(table, seen, level));
+        lemma_reaches_covered(
+            pm,
+            caps,
+            seen,
+            gpa,
+            (level - 1) as nat,
+            entry & mask(51, 12),
+            perms.and(ept_entry_perms(entry)),
+            c,
+        );
+    }
+}
+
+/// A walk of `gpa` through `mem`'s tables that reaches cached paging-structure entry `c` goes on,
+/// in `mem`, through the table that `c` references: hv's walk visits it, finds there what it finds
+/// from the start, and reads only well-formed entries below it.
+pub proof fn lemma_reaches_table(
+    pm: PhysMem,
+    caps: EptCaps,
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    gpa: u64,
+    perms: Perms,
+    c: GuestPhysCached,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<Ept>(mem, table, level, gpa, max_leaf, max_phys),
+        agrees(pm, mem),
+        13 <= caps.maxphyaddr <= 52,
+        max_phys <= 1u64 << caps.maxphyaddr,
+        max_leaf <= 1 || caps.page_2m,
+        max_leaf <= 2 || caps.page_1g,
+        ept_walk_reaches(pm, caps, gpa, level, table, perms, c),
+        !ept_is_leaf(c.entry, c.level),
+    ensures
+        2 <= c.level <= level,
+        interp(c.entry, c.level) == (Entry::Table::<Attrs> { addr: c.entry & mask(51, 12) }),
+        walk_wf::<Ept>(mem, c.entry & mask(51, 12), (c.level - 1) as nat, gpa, max_leaf, max_phys),
+        visits::<Ept>(mem, table, level, gpa, c.entry & mask(51, 12)),
+        walk::<Ept>(mem, table, level, gpa) == walk::<Ept>(
+            mem,
+            c.entry & mask(51, 12),
+            (c.level - 1) as nat,
+            gpa,
+        ),
+    decreases level,
+{
+    lemma_reaches(pm, caps, gpa, level, table, perms, c);
+    lemma_read(pm, caps, mem, table, level, gpa, max_leaf, max_phys);
+    let e = mem[table][table_index(gpa, level) as int];
+    if let Entry::Table { addr } = interp(e, level) {
+        if level > c.level {
+            lemma_reaches_table(
+                pm,
+                caps,
+                mem,
+                addr,
+                (level - 1) as nat,
+                gpa,
+                perms.and(ept_entry_perms(e)),
+                c,
+                max_leaf,
+                max_phys,
+            );
+        } else {
+            assert(visits::<Ept>(mem, addr, (level - 1) as nat, gpa, c.entry & mask(51, 12)));
+        }
+    }
 }
 
 } // verus!

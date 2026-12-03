@@ -16,13 +16,16 @@ verus! {
 
 /// Table frames that hv reaches at their physical address plus a fixed offset. Trusted
 /// (docs/TRUSTED.md): it reads and writes the frames through raw pointers, and assumes that they
-/// hold what its contents say, as the units read them.
+/// hold what its contents say, as the units read them. Its history is ghost bookkeeping: each
+/// change records the new contents.
 pub struct VtdMem {
     offset: u64,
     flush: bool,
-    // Only ghost code reads the contents, and plain builds erase them.
+    // Only ghost code reads the contents and the history, and plain builds erase them.
     #[allow(dead_code)]
     contents: Ghost<Map<u64, Seq<u64>>>,
+    #[allow(dead_code)]
+    history: Ghost<Seq<Map<u64, Seq<u64>>>>,
 }
 
 impl VtdMem {
@@ -41,13 +44,17 @@ impl VtdMem {
             mem.inv(),
             mem.contents() == Map::<u64, Seq<u64>>::empty(),
     {
-        VtdMem { offset, flush, contents: Ghost::assume_new() }
+        VtdMem { offset, flush, contents: Ghost::assume_new(), history: Ghost::assume_new() }
     }
 }
 
 impl TableMem for VtdMem {
     closed spec fn contents(&self) -> Map<u64, Seq<u64>> {
         self.contents@
+    }
+
+    closed spec fn history(&self) -> Seq<Map<u64, Seq<u64>>> {
+        self.history@
     }
 
     closed spec fn inv(&self) -> bool {
@@ -69,8 +76,13 @@ impl TableMem for VtdMem {
         // Units walk the tables while hv changes them, so each entry changes in one store.
         unsafe { slot.write_volatile(entry) };
         if self.flush {
-            // SAFETY: `slot` is mapped (see above).
-            unsafe { write_back(slot) };
+            // SAFETY: `slot` is mapped (see above), and CLFLUSH changes no memory and no flags. It
+            // writes the line back to memory and drops it from the CPU caches, ordered with respect
+            // to later writes, so the line reaches memory before hv's next register write tells a
+            // unit to look (SDM Vol. 2A, CLFLUSH).
+            unsafe {
+                core::arch::asm!("clflush [{}]", in(reg) slot, options(nostack, preserves_flags))
+            };
         }
     }
 
@@ -81,18 +93,8 @@ impl TableMem for VtdMem {
     #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
     fn forget(&mut self, frame: u64) {
         self.contents = Ghost(self.contents@.remove(frame));
+        self.history = Ghost(self.history@.push(self.contents@));
     }
 }
 
 } // verus!
-/// Writes the cache line that holds `slot` back to memory and drops it from the CPU caches
-/// (CLFLUSH). CLFLUSH is ordered with respect to later writes, so the line reaches memory before
-/// hv's next register write tells a unit to look (SDM Vol. 2A, CLFLUSH).
-///
-/// # Safety
-///
-/// `slot` is mapped.
-unsafe fn write_back(slot: *mut u64) {
-    // SAFETY: the caller guarantees that `slot` is mapped; CLFLUSH changes no memory and no flags.
-    unsafe { core::arch::asm!("clflush [{}]", in(reg) slot, options(nostack, preserves_flags)) }
-}

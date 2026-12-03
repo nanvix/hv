@@ -9,11 +9,12 @@ use std::collections::VecDeque;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{Injection, Interruptibility, Plan};
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_virt::processor::Processor;
+use hv_virt::reflect::DEBUG_CONDITIONS;
 
 /// RFLAGS.IF.
 pub const IF: u64 = 1 << 9;
@@ -222,6 +223,10 @@ impl ControlBlock for Block {
         self.filter = filter.clone();
     }
 
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        (self.cr0_owned, self.cr4_owned)
+    }
+
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
         (self.cr0_owned, self.cr4_owned) = (cr0, cr4);
     }
@@ -234,6 +239,10 @@ impl ControlBlock for Block {
         self.tsc_offset = offset;
     }
 
+    fn nested_root(&self) -> u64 {
+        self.nested_root
+    }
+
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
         (self.nested_root, self.vp_tag) = (nested_root, vp_tag);
     }
@@ -243,6 +252,33 @@ impl ControlBlock for Block {
 pub struct Run {
     pub writes: Vec<(Reg, u64)>,
     pub exit: ExitInfo,
+}
+
+/// An exit as `Processor::enter` promises it (`ExitInfo::wf`): general registers 0 to 15, port
+/// I/O of 1, 2, or 4 bytes, exceptions as `Exit::wf` bounds their vectors and payloads, and an
+/// instruction of at most 15 bytes.
+fn well_formed(info: &ExitInfo) -> bool {
+    let exit = match info.exit {
+        Exit::CrAccess {
+            op: CrOp::Write { gpr } | CrOp::Read { gpr },
+            ..
+        } => gpr < 16,
+        Exit::PortIo { size, .. } => matches!(size, 1 | 2 | 4),
+        Exit::Exception {
+            vector,
+            error_code,
+            payload,
+            software,
+        } => {
+            vector < 32
+                && (vector != 1 || payload & !DEBUG_CONDITIONS == 0)
+                && (matches!(vector, 1 | 14) || payload == 0)
+                && (!software
+                    || (matches!(vector, 1 | 3 | 4) && error_code.is_none() && payload == 0))
+        }
+        _ => true,
+    };
+    exit && info.insn_len <= 15
 }
 
 impl Run {
@@ -342,6 +378,7 @@ impl Processor for Cpu {
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        assert!(well_formed(&run.exit), "a malformed exit");
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
@@ -352,11 +389,32 @@ impl Processor for Cpu {
             };
         }
         block.entered.push(block.activity);
-        block.injected.extend(block.injection.take());
+        let injected = block.injection.take();
+        block.injected.extend(injected);
         block.activity = Activity::Active;
+        let owned = [
+            (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
+            (Reg::Cr4, block.cr4_owned.mask, block.reg(Reg::Cr4)),
+        ];
         for (r, v) in run.writes {
             block.set_reg(r, v);
         }
+        for (r, mask, v) in owned {
+            assert_eq!(
+                block.reg(r) & mask,
+                v & mask,
+                "a run that changes owned bits"
+            );
+        }
+        // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
+        // blocking when an exit cut the delivery short.
+        if injected == Some(Injection::Nmi) {
+            block.nmi_blocked = true;
+        }
+        if run.exit.interrupted == Some(Injection::Nmi) {
+            block.nmi_blocked = false;
+        }
+        assert!(block.valid(), "a run that leaves the block invalid");
         block.launched = true;
         run.exit
     }

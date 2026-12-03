@@ -79,12 +79,42 @@ pub open spec fn cpuid_answer(g: Guest, leaf: u32, subleaf: u32, native: Regs, p
     }
 }
 
-pub open spec fn gp() -> Next {
-    Next::Enter { raise: Some(Injection::Exception { vector: 13, error_code: Some(0) }) }
+/// Whether the guest runs in real mode: CR0.PE (bit 0) clear. hv's VMCSs use unrestricted guest,
+/// so the guest's CR0.PE is its own.
+pub open spec fn real_mode(g: Guest) -> bool {
+    g.reg(Reg::Cr0) & 1 == 0
+}
+
+/// #GP for the guest `g`: with error code 0, except in real mode, where exceptions push no error
+/// code and VM entry refuses to deliver one with unrestricted guest (SDM Vol. 3C §27.2.1.3).
+pub open spec fn gp_injection(g: Guest) -> Injection {
+    Injection::Exception {
+        vector: 13,
+        error_code: if real_mode(g) {
+            None
+        } else {
+            Some(0)
+        },
+    }
+}
+
+pub open spec fn gp(g: Guest) -> Next {
+    Next::Enter { raise: Some(gp_injection(g)) }
+}
+
+pub open spec fn ud_injection() -> Injection {
+    Injection::Exception { vector: 6, error_code: None }
 }
 
 pub open spec fn ud() -> Next {
-    Next::Enter { raise: Some(Injection::Exception { vector: 6, error_code: None }) }
+    Next::Enter { raise: Some(ud_injection()) }
+}
+
+/// The guest once hv raised a fault in it: RFLAGS.RF set, as delivering a fault sets it in the
+/// RFLAGS image that it pushes (SDM Vol. 3A §6.12.1), so that the instruction's retry after IRET
+/// skips an instruction breakpoint on it.
+pub open spec fn faulted(g: Guest) -> Guest {
+    g.with_reg(Reg::Rflags, g.reg(Reg::Rflags) | RFLAGS_RF)
 }
 
 pub open spec fn done(g: Guest, len: u8) -> (Guest, Next) {
@@ -122,11 +152,11 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
             hv_partition::root::msr::Outcome::WriteMsr(_) => if o.taken {
                 done(g, len)
             } else {
-                (g, gp())
+                (faulted(g), gp(g))
             },
             hv_partition::root::msr::Outcome::Mtrr => (g, Next::Mtrr { msr: m, value }),
             hv_partition::root::msr::Outcome::Icr => (g, Next::Icr(edx_eax(g))),
-            hv_partition::root::msr::Outcome::Gp => (g, gp()),
+            hv_partition::root::msr::Outcome::Gp => (faulted(g), gp(g)),
         }
     }
 }
@@ -153,7 +183,7 @@ pub open spec fn io_step(
         };
         let out = io::handle(port, size, value, string, p.io);
         if out is Gp {
-            (g, gp())
+            (faulted(g), gp(g))
         } else if string {
             (g, Next::Other)
         } else {
@@ -168,7 +198,7 @@ pub open spec fn io_step(
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
                 },
-                hv_partition::root::io::Outcome::Gp => (g, gp()),
+                hv_partition::root::io::Outcome::Gp => (faulted(g), gp(g)),
             }
         }
     }
@@ -177,14 +207,14 @@ pub open spec fn io_step(
 /// What `hv_partition::root::exits::decide` says about exit `e`, applied to the guest.
 pub open spec fn decided(g: Guest, len: u8, e: exits::Exit) -> (Guest, Next) {
     match exits::spec_decide(e) {
-        Effect::Ud => (g, ud()),
+        Effect::Ud => (faulted(g), ud()),
         Effect::Wbinvd => done(g, len),
         Effect::Halt => (
             Guest { activity: Activity::Halted, ..completed(g, len) },
             Next::Enter { raise: None },
         ),
         Effect::Reset => (g, Next::Reset),
-        _ => (g, gp()),
+        _ => (faulted(g), gp(g)),
     }
 }
 
@@ -206,12 +236,12 @@ pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Gues
             o,
         ),
         Exit::Xsetbv => if xsetbv_faults(g.reg(Reg::Gpr(1)) as u32, edx_eax(g), p.xcr0) {
-            (g, gp())
+            (faulted(g), gp(g))
         } else {
             done(g, len)
         },
         Exit::CrAccess { cr, op } => if cr == 4 && op is Write {
-            (g, gp())
+            (faulted(g), gp(g))
         } else {
             (g, Next::Reset)
         },

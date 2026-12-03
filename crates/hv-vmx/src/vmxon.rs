@@ -32,8 +32,9 @@ pub const CR4_VMXE: u64 = 0x2000;
 pub enum FeatureControl {
     /// Nothing: firmware locked it with VMX enabled outside SMX.
     Ready,
-    /// A write of this value, which enables VMX outside SMX (bit 2) and sets the lock bit (bit 0),
-    /// which holds until the next reset.
+    /// A write of this value, which enables VMX outside SMX (bit 2) and sets the lock bit (bit 0).
+    /// The lock holds until a power-up reset: a reset that keeps PWRGOOD asserted preserves the
+    /// whole locked MSR (SDM Vol. 4, IA32_FEATURE_CONTROL).
     Lock(u64),
 }
 

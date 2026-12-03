@@ -49,6 +49,15 @@ os:
     - kernel-modules-core
     install:
     - kernel-hv
+    # hvdrv: loads at boot, and creates /dev/hv under hv.
+    - hvdrv-kmod
+    # hvctl and hv-testvmm (docs/hvctl.md), and the child-payload scenario,
+    # whose service runs only when the command line has hv.test=child-payload.
+    - hv-tools
+    - hv-tools-tests
+    # OpenVMM, which hvctl runs, and the UEFI firmware of UEFI children,
+    # /usr/share/openvmm/MSVM.fd (docs/openvmm-integration.md).
+    - openvmm-hv
     - openssh-server
     # Firmware and the regulatory database for the Intel Wi-Fi that kernel-hv
     # enables; linux-firmware's weak dependencies leave them out.
@@ -56,10 +65,6 @@ os:
     - iwlwifi-mvm-firmware
     - iwlwifi-mld-firmware
     - wireless-regdb
-    # OpenVMM's runtime libraries, until the openvmm-hv RPM requires them.
-    - libgcc
-    - openssl-libs
-    - zlib-ng-compat
   users:
   - name: root
     sshPublicKeyPaths:
@@ -81,6 +86,7 @@ os:
   services:
     enable:
     - sshd
+    - hv-test-child-payload
 
 scripts:
   postCustomization:

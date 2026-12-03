@@ -32,14 +32,19 @@ bench = false
 
 # Test hooks for the scenarios (tests/scenarios/): with test-ud or test-pf, once it has logged its
 # boot summary, hv raises #UD or #PF on purpose; with test-gp, it recovers from a WRMSR's #GP; with
-# test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-child, hv
-# dispatches a child's VP on every CPU in turn.
+# test-vmx, every CPU runs a trivial guest once it's in VMX operation; with test-crash, the first
+# boot of a run that has a persistent log region panics, and its fatal path resets the platform
+# instead of ending the run, so that the next boot reads the report back; with test-mce, hv runs its
+# #MC handler through `int 18` once it has logged its boot summary; with test-child, hv dispatches
+# a child's VP on every CPU in turn.
 [features]
 test-gp = []
 test-ud = []
 test-pf = []
 test-vmx = []
 test-child = ["dep:vstd"]
+test-crash = []
+test-mce = []
 
 # `cargo xtask build` builds this package for this target only.
 [package.metadata.hv]

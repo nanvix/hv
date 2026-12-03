@@ -12,7 +12,7 @@ use hv_acpi::dmar::{self, RemappingStructure};
 use hv_iommu::boot::{self, Frames, Resources};
 use hv_iommu::domain::Domain;
 use hv_iommu::drhd::{self, Drhd};
-use hv_iommu::iommu::Iommu;
+use hv_iommu::iommu::{DmaFault, Iommu};
 use hv_iommu::mem::VtdMem;
 use hv_iommu::regs::{Mmio, Status};
 use hv_mm::table::{FrameTable, Owner};
@@ -28,8 +28,9 @@ const MAX_UNITS: usize = (PAGE_SIZE / 4) as usize;
 /// The widest addresses, in bits, that the identity domain's 4-level tables translate.
 const DOMAIN_BITS: u64 = 48;
 
-/// The faults that hv takes from a unit's records at a time.
-const MAX_FAULTS: usize = 16;
+/// The most fault reports that `log_faults` takes at a time: a device that keeps faulting keeps
+/// the units reporting.
+const MAX_REPORTS: usize = 64;
 
 /// hv's VT-d units, translating with the root identity domain.
 pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
@@ -136,9 +137,19 @@ pub fn segments(dmar: &Dmar) -> Vec<Segment> {
         .collect()
 }
 
+/// The first frame past those that the identity domain over `dmar`'s units maps: the frame table
+/// `table`'s limit, or the first frame past the widest addresses that both the units (the DMAR's
+/// host address width) and the domain's 4-level tables translate, whichever is lower. The domain
+/// maps every frame below it except hv's, and no frame past it.
+pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
+    let bits = (u64::from(dmar.haw) + 1).min(DOMAIN_BITS);
+    table.frames().min(1 << bits.saturating_sub(12))
+}
+
 /// Brings up every unit that `dmar` describes, translating with the root identity domain over
-/// the frames below the domain's bound that `table`, hv's frame table, doesn't give hv. The units'
-/// tables and queues come from the boot pool, the frames `pool`, which the units must reach.
+/// the frames below the domain's bound (`bound`) that `table`, hv's frame table, doesn't give hv.
+/// The units' tables and queues come from the boot pool, the frames `pool`, which the units must
+/// reach.
 pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vtd {
     let haw = u64::from(dmar.haw) + 1;
     if haw < 12 || pool.end > 1 << (haw.min(52) - 12) {
@@ -162,12 +173,13 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
             // only VT-d uses them. Flushing is right whether or not the units snoop.
             mem: unsafe { VtdMem::new(0, true) },
             frame,
-            // SAFETY: the word lies in the boot pool, hv's memory, which no partition reaches and
-            // which the identity domain leaves out, and only this unit's waits name it.
+            // SAFETY: the word lies in the boot pool, hv's memory for good, which no partition
+            // reaches and which the identity domain leaves out. Only this unit's queue names it,
+            // which `boot::start` turns on with registers of its own.
             status: unsafe { Status::new(word as usize, word) },
         });
     }
-    let bound = table.frames().min(1 << (haw.min(DOMAIN_BITS) - 12));
+    let bound = bound(dmar, table);
     let keep: Vec<Frames> = table
         .runs(Owner::Hv, bound)
         .iter()
@@ -182,7 +194,10 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
     let Ok(domain) = Domain::new(mem, PoolFrames, max_leaf, bound * PAGE_SIZE) else {
         stop::fatal(|| error!("the boot pool can't spare the identity domain's root"))
     };
-    // SAFETY: as for the queues, and every unit's status word is its own.
+    // SAFETY: as for the queues. Every unit's status word is its own queue's, in the boot pool,
+    // which hv never takes back, so nothing else uses the word even if VT-d doesn't come up. The
+    // tables that the units walk take their frames from `PoolFrames`, which hands each frame out
+    // once and never takes one back, so they keep them even if VT-d doesn't come up.
     let started = unsafe {
         boot::start(
             units,
@@ -208,21 +223,29 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
     }
 }
 
-/// Logs the DMA faults that the units recorded, and clears their records.
-pub fn log_faults(iommu: &mut Vtd) {
-    for unit in 0..iommu.count() {
-        for _ in 0..MAX_FAULTS {
-            let Some(fault) = iommu.take_fault(unit) else {
-                break;
-            };
-            error!(
-                "VT-d unit {unit}: DMA {} of page {:#x} by {:#06x} faulted, reason {:#x}",
-                if fault.read { "read" } else { "write" },
-                fault.page,
-                fault.source_id,
-                fault.reason
-            );
+/// Logs a report from the units' fault registers (`Iommu::next_fault`).
+pub fn log(report: DmaFault) {
+    match report {
+        DmaFault::Recorded { unit, fault } => error!(
+            "VT-d unit {unit}: DMA {} of page {:#x} by {:#06x} faulted, reason {:#x}",
+            if fault.read { "read" } else { "write" },
+            fault.page,
+            fault.source_id,
+            fault.reason
+        ),
+        DmaFault::Lost { unit } => {
+            error!("VT-d unit {unit} dropped faults: its fault-recording registers were full")
         }
+    }
+}
+
+/// Logs the faults that the units reported, at most `MAX_REPORTS`, and clears their records.
+pub fn log_faults(iommu: &mut Vtd) {
+    for _ in 0..MAX_REPORTS {
+        let Some(report) = iommu.next_fault() else {
+            break;
+        };
+        log(report);
     }
 }
 

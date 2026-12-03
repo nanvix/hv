@@ -154,16 +154,20 @@ pub open spec fn mov_from_cr8_exits(c: VmcsControls) -> bool {
 
 /// What a guest read of CR0 or CR4 returns, for the register's guest/host mask `mask`, read
 /// shadow `shadow`, and value `cr` (§28.3): the shadow's bits where the mask is set and the
-/// register's elsewhere. MOV from CR0 and from CR4 read all 64 bits. SMSW reads bits 15:0 into
-/// memory or a 16-bit register, whose other bits it leaves alone, bits 31:0 into a 32-bit
-/// register, whose bits 63:32 it clears, and all 64 bits into a 64-bit register.
+/// register's elsewhere. In 64-bit mode, MOV from CR0 and from CR4 read all 64 bits, and SMSW
+/// reads bits 15:0 into memory or a 16-bit register, whose other bits it leaves alone, bits 31:0
+/// into a 32-bit register, whose bits 63:32 it clears, and all 64 bits into a 64-bit register.
+/// Outside 64-bit mode, MOV from CR0 and from CR4 read bits 31:0, and SMSW into a 32-bit register
+/// leaves bits 31:16 of the register undefined (SMSW and MOV CR references).
 pub open spec fn guest_cr_read(mask: u64, shadow: u64, cr: u64) -> u64 {
     (shadow & mask) | (cr & !mask)
 }
 
-/// CR0 or CR4 after a MOV to it with source `value` that neither causes a VM exit nor faults,
-/// for the register's guest/host mask `mask` and value `cr` (§28.3): the bits that the mask sets
-/// keep their values, and the others take `value`'s.
+/// CR0 or CR4 after a MOV to it that neither causes a VM exit nor faults, where `value` is what
+/// the instruction writes to the register, for the register's guest/host mask `mask` and value
+/// `cr` (§28.3): the bits that the mask sets keep their values, and the others take `value`'s.
+/// For CR4, `value` is the source operand. For CR0, it's the source as MOV to CR0 writes it,
+/// which ignores CR0's reserved bits and keeps ET set (SDM Vol. 3A §2.5; `cr::cr0_after_mov`).
 pub open spec fn guest_cr_write(mask: u64, cr: u64, value: u64) -> u64 {
     (cr & mask) | (value & !mask)
 }
@@ -259,7 +263,8 @@ pub enum Instruction {
     MsrList,
     Pconfig,
     Vmfunc,
-    Encls,
+    /// ENCLS with leaf number EAX = `eax`.
+    Encls { eax: u32 },
 }
 
 /// Whether instruction `i` raises #UD in VMX non-root operation with controls `c` within
@@ -267,7 +272,8 @@ pub enum Instruction {
 /// RDTSCP and RDPID, "enable INVPCID", "enable XSAVES/XRSTORS", "enable user wait and pause" for
 /// UMONITOR, UMWAIT, and TPAUSE, "enable PCONFIG", "enable VM functions" for VMFUNC, and "enable
 /// MSR-list instructions", a tertiary control that `controls_modeled` keeps 0, for RDMSRLIST and
-/// WRMSRLIST. Such an instruction never causes a VM exit.
+/// WRMSRLIST. Such an instruction never causes its own VM exit; the #UD is an ordinary exception,
+/// which causes a VM exit only if bit 6 of the exception bitmap is set (§28.2).
 pub open spec fn instruction_ud(c: VmcsControls, i: Instruction) -> bool {
     match i {
         Instruction::Rdtscp | Instruction::Rdpid => !c.enable_rdtscp(),
@@ -284,9 +290,9 @@ pub open spec fn instruction_ud(c: VmcsControls, i: Instruction) -> bool {
 }
 
 /// Whether instruction `i` causes a VM exit in VMX non-root operation with controls `c` within
-/// `controls_modeled`, where `xss_exiting` is the XSS-exiting bitmap, when `i` doesn't raise #UD
-/// by `instruction_ud` and passes the checks with priority over VM exits (§28.1.1 to §28.1.3),
-/// such as GETSEC's #UD while CR4.SMXE is 0:
+/// `controls_modeled`, where `xss_exiting` and `encls_exiting` are the XSS-exiting and
+/// ENCLS-exiting bitmaps, when `i` doesn't raise #UD by `instruction_ud` and passes the checks
+/// with priority over VM exits (§28.1.1 to §28.1.3), such as GETSEC's #UD while CR4.SMXE is 0:
 /// - CPUID, GETSEC, INVD, XSETBV, and the VMX instructions exit unconditionally; INVEPT,
 ///   INVVPID, VMCALL, VMCLEAR, VMLAUNCH, VMPTRLD, VMPTRST, VMRESUME, VMXOFF, and VMXON exit at
 ///   any CPL. VMREAD and VMWRITE exit too, since the model leaves VMCS shadowing out.
@@ -295,12 +301,22 @@ pub open spec fn instruction_ud(c: VmcsControls, i: Instruction) -> bool {
 ///   their control is 1. MOV-DR exits come even before the CPL check and the #UD of DR4 and DR5
 ///   with CR4.DE.
 /// - XSAVES and XRSTORS exit when EDX:EAX, IA32_XSS, and the XSS-exiting bitmap share a set bit.
-/// - RDPID, UMONITOR, PCONFIG, VMFUNC, and ENCLS don't exit: the model leaves "enable ENCLS
-///   exiting" out, so ENCLS executes as outside VMX operation.
+/// - ENCLS exits with "enable ENCLS exiting" when the ENCLS-exiting bitmap has the bit of its
+///   leaf, EAX, or bit 63 for a leaf of 63 or more (§27.6.16). Its #UD outside protected mode,
+///   in virtual-8086 mode, without SGX1, or above CPL 0 has priority; its #GP while
+///   IA32_FEATURE_CONTROL doesn't enable SGX comes only after the exit check (the ENCLS
+///   reference, Vol. 3D §41.2).
+/// - RDPID, UMONITOR, PCONFIG, and VMFUNC don't exit.
 ///
-/// PAUSE-loop exiting can also make PAUSE exit at CPL 0 (`pause_may_exit`). Triple faults and
-/// INIT signals, which aren't instructions, always cause VM exits (§28.2).
-pub open spec fn instruction_exits(c: VmcsControls, xss_exiting: u64, i: Instruction) -> bool {
+/// PAUSE-loop exiting can also make PAUSE exit at CPL 0 (`pause_may_exit`). Triple faults, which
+/// aren't instructions, always cause VM exits, and INIT signals do except in the wait-for-SIPI
+/// activity state, which blocks them (§28.2; `apic::ipi_effect`).
+pub open spec fn instruction_exits(
+    c: VmcsControls,
+    xss_exiting: u64,
+    encls_exiting: u64,
+    i: Instruction,
+) -> bool {
     match i {
         Instruction::Cpuid | Instruction::Getsec | Instruction::Invd | Instruction::Xsetbv => true,
         Instruction::Invept
@@ -330,12 +346,21 @@ pub open spec fn instruction_exits(c: VmcsControls, xss_exiting: u64, i: Instruc
         Instruction::MovDr => c.mov_dr_exiting(),
         Instruction::DescriptorTable => c.descriptor_table_exiting(),
         Instruction::Xsaves { edx_eax, xss } => edx_eax & xss & xss_exiting != 0,
+        Instruction::Encls { eax } => {
+            c.encls_exiting() && bit(
+                encls_exiting,
+                if eax < 63 {
+                    eax as u64
+                } else {
+                    63
+                },
+            )
+        },
         Instruction::Rdpid
         | Instruction::Umonitor
         | Instruction::MsrList
         | Instruction::Pconfig
-        | Instruction::Vmfunc
-        | Instruction::Encls => false,
+        | Instruction::Vmfunc => false,
     }
 }
 

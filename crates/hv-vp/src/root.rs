@@ -23,6 +23,7 @@ use hv_virt::exit::{CrOp, Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::reflect::RFLAGS_RF;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -121,18 +122,70 @@ pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     block.set_blocking(false, nmi_blocked);
 }
 
-fn gp() -> (n: Next)
+/// #GP for the root VP of `block`: with error code 0, except in real mode, where exceptions push no
+/// error code and VM entry refuses to deliver one (`spec::gp_injection`).
+pub fn gp_injection<B: ControlBlock>(block: &B) -> (i: Injection)
     ensures
-        n == spec::gp(),
+        i == spec::gp_injection(block.guest()),
 {
-    Next::Enter { raise: Some(Injection::Exception { vector: 13, error_code: Some(0) }) }
+    let error_code = if block.reg(Reg::Cr0) & 1 == 0 {
+        None
+    } else {
+        Some(0)
+    };
+    Injection::Exception { vector: 13, error_code }
 }
 
-fn ud() -> (n: Next)
+/// Raises #GP (`gp_injection`) in the root VP of `block` as the processor delivers a fault: with
+/// RFLAGS.RF in the image that it pushes (`spec::faulted`), so that the instruction's retry after
+/// IRET skips an instruction breakpoint on it. VM entry pushes the guest's RFLAGS as it is.
+pub fn raise_gp<B: ControlBlock>(block: &mut B) -> (i: Injection)
     ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
+        i == spec::gp_injection(old(block).guest()),
+{
+    let i = gp_injection(block);
+    set_rf(block);
+    i
+}
+
+/// Raises #UD in the root VP of `block` as a fault, as `raise_gp` does.
+pub fn raise_ud<B: ControlBlock>(block: &mut B) -> (i: Injection)
+    ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
+        i == spec::ud_injection(),
+{
+    set_rf(block);
+    Injection::Exception { vector: 6, error_code: None }
+}
+
+fn set_rf<B: ControlBlock>(block: &mut B)
+    ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
+{
+    let rflags = block.reg(Reg::Rflags);
+    block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
+}
+
+fn gp<B: ControlBlock>(block: &mut B) -> (n: Next)
+    ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
+        n == spec::gp(old(block).guest()),
+{
+    Next::Enter { raise: Some(raise_gp(block)) }
+}
+
+fn ud<B: ControlBlock>(block: &mut B) -> (n: Next)
+    ensures
+        final(block).guest() == spec::faulted(old(block).guest()),
+        final(block).placement() == old(block).placement(),
         n == spec::ud(),
 {
-    Next::Enter { raise: Some(Injection::Exception { vector: 6, error_code: None }) }
+    Next::Enter { raise: Some(raise_ud(block)) }
 }
 
 fn edx_eax<B: ControlBlock>(block: &B) -> (v: u64)
@@ -230,11 +283,11 @@ pub fn handle<B: ControlBlock, P: Platform>(
                     complete(block, len);
                     (Next::Enter { raise: None }, none)
                 },
-                _ => (gp(), none),
+                _ => (gp(block), none),
             }
         },
         Exit::CrAccess { cr, op } => if cr == 4 && matches!(op, CrOp::Write { .. }) {
-            (gp(), none)
+            (gp(block), none)
         } else {
             (Next::Reset, none)
         },
@@ -278,7 +331,7 @@ fn decided<B: ControlBlock, P: Platform>(
         Observed { native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }, taken: false, input: 0 },
     );
     match exits::decide(e) {
-        Effect::Ud => (ud(), none),
+        Effect::Ud => (ud(block), none),
         Effect::Wbinvd => {
             platform.wbinvd();
             complete(block, len);
@@ -290,7 +343,7 @@ fn decided<B: ControlBlock, P: Platform>(
             (Next::Enter { raise: None }, none)
         },
         Effect::Reset => (Next::Reset, none),
-        _ => (gp(), none),
+        _ => (gp(block), none),
     }
 }
 
@@ -347,12 +400,12 @@ fn handle_msr<B: ControlBlock, P: Platform>(
                 complete(block, len);
                 (Next::Enter { raise: None }, observed)
             } else {
-                (gp(), observed)
+                (gp(block), observed)
             }
         },
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, none),
         msr::Outcome::Icr => (Next::Icr(edx_eax(block)), none),
-        msr::Outcome::Gp => (gp(), none),
+        msr::Outcome::Gp => (gp(block), none),
     }
 }
 
@@ -394,7 +447,7 @@ fn handle_io<B: ControlBlock, P: Platform>(
     };
     let out = io::handle(port, size, value, string, &policy.io);
     if matches!(out, io::Outcome::Gp) {
-        return (gp(), none);
+        return (gp(block), none);
     }
     if string {
         return (Next::Other, none);
@@ -422,7 +475,7 @@ fn handle_io<B: ControlBlock, P: Platform>(
                 Ghost(Observed { native: none@.native, taken: false, input }),
             )
         },
-        io::Outcome::Gp => (gp(), none),
+        io::Outcome::Gp => (gp(block), none),
     }
 }
 

@@ -14,10 +14,17 @@ mod entry;
 mod exception;
 mod frames;
 mod gdt;
-#[cfg(any(feature = "test-gp", feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(
+    feature = "test-gp",
+    feature = "test-ud",
+    feature = "test-pf",
+    feature = "test-crash",
+    feature = "test-mce"
+))]
 mod hooks;
 mod idt;
 mod log;
+mod mce;
 mod memory;
 mod nmi;
 mod paging;
@@ -25,6 +32,8 @@ mod percpu;
 mod root;
 mod sipi;
 mod smp;
+mod stacks;
+mod stats;
 mod stop;
 mod trampoline;
 mod tsc;
@@ -57,12 +66,13 @@ const CPUID_XSAVE: u32 = 1 << 26;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
-/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, builds its frame
-/// table and the root's EPT, brings VT-d up, starts the pool that the root deposits frames into,
-/// moves to its own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that
-/// NMI kicks reach every CPU, logs the DMA faults that VT-d recorded, and shares what the root's
-/// vCPUs need. Then it stops, since nothing loads the root kernel yet.
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
+/// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
+/// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, starts the
+/// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
+/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
+/// VT-d recorded, and shares what the root's vCPUs need. Then it stops, since nothing loads the
+/// root kernel yet.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -97,6 +107,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     );
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
+    let _boot = log::start_persistent(layout.persistent_log);
+    #[cfg(feature = "test-crash")]
+    hooks::crash_on_first_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
@@ -107,27 +120,31 @@ extern "C" fn main(boot_info: u64) -> ! {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
-        survey(&tables);
+        survey(&tables, boot.entry.identity_end);
         let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
         (vtd::parse(tables.dmar, boot.entry.identity_end), io)
     };
     let table = frames::table(&regions, &layout, &dmar);
-    let ept = root::build(&table, &regions);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    let ept = root::build(&table, &regions);
     frames::start(table, boot.hv.deposit_limit);
-    paging::enter(paging::build(
-        &boot,
-        &layout,
-        &regions,
-        &vtd::segments(&dmar),
-    ));
+    let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
+        stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
+    };
+    let mut extra = vtd::segments(&dmar);
+    extra.extend_from_slice(&stacks);
+    paging::enter(paging::build(&boot, &layout, &regions, &extra));
+    // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
+    unsafe { percpu::adopt_stacks() };
     info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
+    #[cfg(feature = "test-mce")]
+    hooks::raise_machine_check();
     // The first address past the entry identity map is mapped nowhere, on the entry page tables
     // or on hv's.
     #[cfg(feature = "test-pf")]
@@ -135,10 +152,16 @@ extern "C" fn main(boot_info: u64) -> ! {
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
-    // SAFETY: this is the bootstrap processor's data, and no AP runs yet.
-    unsafe { vmx::start_bsp(cpu, &boot) };
+    // Every CPU's VMXON region needs this.
+    vmx::locate(&boot);
     #[cfg(feature = "test-vmx")]
+    vmx_smoke::build();
+    // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
+    // does once it has moved onto them, so that its host state holds their CR3.
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe { vmx::start(cpu) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data.
     unsafe {
         vmx_smoke::run(cpu)
     };
@@ -189,8 +212,9 @@ extern "C" fn main(boot_info: u64) -> ! {
 }
 
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
-/// logs what it found.
-fn survey(tables: &acpi::Tables) {
+/// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
+/// place.
+fn survey(tables: &acpi::Tables, identity_end: u64) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -225,7 +249,9 @@ fn survey(tables: &acpi::Tables) {
         cpus.len(),
         siblings.count()
     );
-    let Some((tsc_hz, source)) = tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref()) else {
+    let Some((tsc_hz, source)) =
+        tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
+    else {
         stop::fatal(|| error!("no way to calibrate the TSC"));
     };
     info!(
@@ -240,14 +266,14 @@ fn start_aps(boot: &BootInfo) {
     let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
         stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
     };
-    // SAFETY: only this code uses the trampoline's pages and the frames, and this processor runs
-    // on hv's page tables, whose root CR3 holds.
+    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back,
+    // and this processor runs on hv's page tables, whose root CR3 holds.
     let trampoline =
         match unsafe { Trampoline::install(boot.hv.ap_trampoline, tables, cr::read_cr3()) } {
             Ok(trampoline) => trampoline,
             Err(error) => stop::fatal(|| error!("the AP trampoline: {error}")),
         };
-    // SAFETY: the CPUs are listed, and this processor is set up.
+    // SAFETY: the CPUs are listed, this processor is set up, and the startup tables stay in place.
     unsafe { ap::start(&trampoline) };
     let cpus = percpu::cpus();
     let mut online = 0;
@@ -293,10 +319,12 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
         ("memory map", layout.memory_map),
         ("kernel", layout.kernel),
         ("initrd", layout.initrd),
+        ("persistent log", layout.persistent_log),
     ];
     for (name, frames) in ranges {
         info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);
     }
+    info!("partitions: at most {}", boot.hv.partition_cap());
     let cmdline = boot.root.cmdline;
     // A range without bytes is absent, and its base may be null, which `from_raw_parts` forbids.
     let bytes: &[u8] = if cmdline.size == 0 {

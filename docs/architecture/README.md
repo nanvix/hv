@@ -26,9 +26,9 @@ confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD
 3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
    [exits and interrupts](exits-and-interrupts.md), and [the virtualization interface](virtualization-interface.md):
    how children run.
-4. [The hypercall interface](hypercall-interface.md) and [root-side software](root-software.md): how the root
-   drives hv.
-5. [Consoles and logging](consoles-and-logging.md).
+4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md), and
+   [root-side software](root-software.md): how the root drives hv.
+5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md).
 6. [Verification](verification.md) and [build and test](build-and-test.md): how the design is proven and tested.
 
 ## System overview
@@ -86,7 +86,7 @@ flowchart TB
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit (SVM later: `hv-svm`) | `hv-vmx` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
 | Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
-| vLAPIC (stage B) | hv-resident virtual LAPIC | `hv-vlapic` |
+| vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
 | Partitions | Partition lifecycle and per-partition policies | `hv-partition` |
 | Hypercalls | Dispatcher, privilege checks, input and output copies | `hv-hypercall` |
 | SMP | Locks, per-CPU mailboxes, NMI kicks | `hv-smp` |
@@ -141,7 +141,7 @@ flowchart LR
 | B3 | Child ↔ child | Nothing: child-to-child sharing is excluded | Separate EPTs built from the ownership table; state switched on every partition change | T1, T5, T6, T10 |
 | B4 | Root → hv | Hypercalls, intercepted instructions | Identity EPT without hv frames, the intercept policy, the verified dispatcher | T2, T3, T7, T9 |
 | B5 | Devices → memory | DMA | The VT-d root identity domain, which leaves out hv frames | T2, T3, T4 |
-| B6 | Verified ↔ trusted code | Calls into the trusted base | A specification for every trusted item, reviewed in [TRUSTED.md](../TRUSTED.md) | — |
+| B6 | Verified ↔ trusted code | Calls into the trusted base | A specification for every trusted item, reviewed in [TRUSTED.md](../TRUSTED.md) and [approved](verification.md#growing-the-trusted-base) before it merges | — |
 
 The root is trusted *by its children*: it can read and write their memory and it controls their devices. hv
 doesn't trust the root for its own integrity, though: whatever the root does, it can't reach hv's memory or
@@ -158,16 +158,20 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, how a dispatch ends, run ownership, state switching, VMCS migration | §4.4 |
 | [memory.md](memory.md) | Frame ownership, child RAM, unmap and TLB shootdown, deposits, metadata pools | §4.5 |
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
+| [vlapic.md](vlapic.md) | hv's verified vLAPIC (stage B): moving from stage A, state, inputs and outputs, T5, the SDM choices | §4.6 |
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |
+| [hypercall-dispatch.md](hypercall-dispatch.md) | hv's side of a hypercall: the VMCALL hookup, the dispatcher, the partition table and its ports, the lock | §4.8, §5 |
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
+| [openvmm.md](openvmm.md) | OpenVMM's `virt_hv` backend: the fork, setting up a child, guest memory, VP state, the run loop, kicks, interrupt stages | §4.6, §4.9 |
 | [verification.md](verification.md) | Verification layers, theorems, verified vs. trusted, concurrency proofs | §6 |
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 
 Related documents: [threat model](../threat-model.md), [ABI](../abi.md), [trusted base](../TRUSTED.md),
-[testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md), and the
-[Linux boot-protocol checklist](../linux-boot-checklist.md).
+[testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md),
+[theorem coverage](../theorem-coverage.md), [hvdrv](../hvdrv.md) with its `/dev/hv` interface, [hvctl](../hvctl.md),
+and the [Linux boot-protocol checklist](../linux-boot-checklist.md).
 
 ## Maintaining these docs
 
@@ -176,9 +180,10 @@ records, and protocols; invariants, with the theorems they serve; protocols, as 
 trust boundaries; and brief rationale (why this design over the alternatives in PLAN.md §2.2).
 
 **What belongs elsewhere:** plans, status, and decisions go in [PLAN.md](../PLAN.md); ABI encodings in
-[abi.md](../abi.md); verification commands in [verification.md](../verification.md); trusted items in
-[TRUSTED.md](../TRUSTED.md); tests in [testing.md](../testing.md); procedures in [bare-metal.md](../bare-metal.md);
-implementation details (functions, types, files, data layouts) in the code and its rustdoc.
+[abi.md](../abi.md); `/dev/hv`'s operations in [hvdrv.md](../hvdrv.md); verification commands in
+[verification.md](../verification.md); trusted items in [TRUSTED.md](../TRUSTED.md); tests in
+[testing.md](../testing.md); procedures in [bare-metal.md](../bare-metal.md); implementation details (functions,
+types, files, data layouts) in the code and its rustdoc.
 
 **Rules:**
 - Update the page in the same PR that changes the architecture. If the page hasn't landed yet, put the text in
