@@ -13,6 +13,7 @@ use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::NoMemory;
