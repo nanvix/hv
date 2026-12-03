@@ -51,6 +51,12 @@ pub struct Exit {
     pub guest_linear: u64,
 }
 
+/// Whether IDT-vectoring information `info` reports that the exit interrupted an NMI's delivery:
+/// it's valid (bit 31), with interruption type NMI (2, bits 10:8) (§30.2.4).
+pub open spec fn nmi_cut_short(info: u32) -> bool {
+    info & 0x8000_0000 != 0 && (info >> 8) & 7 == 2
+}
+
 /// Makes `vmcs` this processor's current VMCS, clear: VMCLEAR, then VMPTRLD (§27.11.3).
 ///
 /// # Safety
@@ -346,6 +352,10 @@ fn read_exit() -> Result<Exit, VmFail> {
 /// clears an event that it injected, or the entry injects it again, and sets "IA-32e mode guest"
 /// from the guest's IA32_EFER.LMA, which the check holds to it with "load IA32_EFER" (§29.3.1.1).
 ///
+/// An exit that interrupts an NMI's delivery (`nmi_cut_short`) leaves the blocking by NMI that the
+/// delivery set, though no handler runs: `run` drops it from the state that it reads back, so that
+/// the NMI can be injected again, which VM entry refuses under blocking by NMI (§29.3.1.5).
+///
 /// # Safety
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
@@ -365,6 +375,8 @@ pub unsafe fn run(
             old(vmcs).launched,
             old(vmcs).launched,
         ),
+        r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
+            ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
 {
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
@@ -397,10 +409,17 @@ pub unsafe fn run(
     if exit.reason & 0x8000_0000 == 0 {
         vmcs.launched = true;
     }
-    match read_guest(vmcs) {
-        Ok(()) => Ok(exit),
-        Err(failed) => Err(NotRun::Failed(failed)),
+    if let Err(failed) = read_guest(vmcs) {
+        return Err(NotRun::Failed(failed));
     }
+    if exit.idt_vectoring_info & 0x8000_0000 != 0 && (exit.idt_vectoring_info >> 8) & 7 == 2 {
+        let intr = vmcs.checked.guest.interruptibility;
+        vmcs.checked.guest.interruptibility = intr & !8;
+        proof {
+            assert(intr & !8u32 & 8 == 0) by (bit_vector);
+        }
+    }
+    Ok(exit)
 }
 
 } // verus!
