@@ -836,13 +836,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
-                let call = Call::TranslateGva { vp: v, gva: gva_page as nat };
                 match r.0 {
                     Ok(_) => {
                         &&& r.2@ == r.1@
                         &&& refreshed(pre@, r.1@, v)
                         &&& inv(r.1@)
-                        &&& valid(r.1@, call)
+                        &&& forall|dirty: Regs, memory: Map<nat, nat>|
+                            #[trigger] valid(
+                                r.1@,
+                                Call::TranslateGva {
+                                    vp: v,
+                                    gva: gva_page as nat,
+                                    flags: flags as nat,
+                                    dirty,
+                                    memory,
+                                },
+                            )
                     },
                     Err(e) => {
                         &&& r.1@ == pre@
