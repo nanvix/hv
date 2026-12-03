@@ -23,7 +23,11 @@ use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{area, at, fits, interrupt_bits, kept, loc, placed};
 use crate::vps::regs::{read, write};
 #[cfg(verus_only)]
+use crate::vps::xsave::spec::mxcsr_loaded;
+#[cfg(verus_only)]
 use hv_spec::abi::decode::vp::without_shadow;
+#[cfg(verus_only)]
+use hv_spec::abi::xsave::mxcsr_byte;
 
 verus! {
 
@@ -175,9 +179,16 @@ proof fn lemma_kept_trans<B: ControlBlock>(a: Record<B>, b: Record<B>, c: Record
         kept(a, c),
 {
     assert forall|k: int|
-        0 <= k < area(a).len() && !(160 <= k < 416) && k != 512 implies #[trigger] area(c)[k]
-        == area(a)[k] by {
+        0 <= k < area(a).len() && !(160 <= k < 416) && k != 512 && !mxcsr_byte(
+            k,
+        ) implies #[trigger] area(c)[k] == area(a)[k] by {
         assert(area(b)[k] == area(a)[k]);
+    }
+    assert forall|k: int| 24 <= k < 28 implies #[trigger] mxcsr_loaded(area(c), k) == mxcsr_loaded(
+        area(a),
+        k,
+    ) by {
+        assert(mxcsr_loaded(area(b), k) == mxcsr_loaded(area(a), k));
     }
 }
 
