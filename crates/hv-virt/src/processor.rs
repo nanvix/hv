@@ -16,7 +16,7 @@ use crate::flush::Flush;
 #[cfg(verus_only)]
 use crate::flush::spec::flushed;
 #[cfg(verus_only)]
-use crate::guest::spec::{GuestState, ran};
+use crate::guest::spec::{Guest, GuestState, ran};
 #[cfg(verus_only)]
 use hv_spec::prim::CpuId;
 
@@ -163,7 +163,9 @@ pub trait Processor {
     /// child can't turn off, so no guest can hold the CPU in a loop of exception deliveries
     /// without an exit. The exit leaves the block valid, which a backend can make sure of without
     /// trusting the hardware: VMX checks the state that the exit saved and, should a check fail,
-    /// puts back the guest state from before the entry and reports an unsupported exit.
+    /// puts back the guest state from before the entry and reports an unsupported exit. A backend
+    /// may hold the entry back when hv has work for the CPU (`Exit::Gated`): then nothing runs,
+    /// the block keeps its launch state, and the planned injection comes back as interrupted.
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -178,8 +180,15 @@ pub trait Processor {
             final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
-            final(block).placement() == (Placement { launched: true, ..old(block).placement() }),
+            final(block).placement() == (Placement {
+                launched: old(block).placement().launched || !(info.exit is Gated),
+                ..old(block).placement()
+            }),
             ran(old(block).guest(), final(block).guest()),
+            info.exit is Gated ==> {
+                &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
+                &&& info.interrupted == old(block).guest().injection
+            },
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
             old(block).canonical() ==> final(block).canonical(),

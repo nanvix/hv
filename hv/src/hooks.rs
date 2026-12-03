@@ -5,7 +5,7 @@
 //! panics on purpose, so that a scenario checks hv's exception path or its crash diagnostics end to
 //! end.
 
-#[cfg(any(feature = "test-ud", feature = "test-pf"))]
+#[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
 use core::arch::asm;
 
 #[cfg(feature = "test-gp")]
@@ -42,6 +42,14 @@ pub fn recover_general_protection() {
 pub fn raise_undefined_opcode() {
     // SAFETY: `ud2` raises #UD, whose handler reports it and stops hv.
     unsafe { asm!("ud2", options(nomem, nostack)) };
+}
+
+/// Runs hv's #MC handler through `int 18`, as a machine check would, though no bank holds an
+/// error.
+#[cfg(feature = "test-mce")]
+pub fn raise_machine_check() {
+    // SAFETY: `int 18` runs vector 18's gate, hv's #MC handler, which reports it and stops hv.
+    unsafe { asm!("int 18", options(nomem, nostack)) };
 }
 
 /// Raises #PF by reading `address`, which no page table maps.
