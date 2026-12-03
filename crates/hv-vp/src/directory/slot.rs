@@ -14,6 +14,7 @@
 //! run counters.
 
 use alloc::vec::Vec;
+use hv_intrinsics::cpu::pause;
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
@@ -484,6 +485,11 @@ impl<R, M: Records<R>> Slot<R, M> {
             } else if status != HELD && status - RUNNING != me {
                 return Err(Observed::Running { cpu: status - RUNNING });
             }
+            // A spin-wait loop, while another CPU holds the slot or took it first: `pause` saves
+            // power and lets a sibling hardware thread, or a hypervisor below hv, see the spin
+            // (SDM Vol. 2B, PAUSE).
+
+            pause();
         }
     }
 

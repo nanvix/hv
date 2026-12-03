@@ -25,7 +25,7 @@ use hv_spec::abi::decode::{self, Inputs, le_u32, value};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::{le_bytes, register_values};
 #[cfg(verus_only)]
-use hv_spec::abi::reset_value;
+use hv_spec::abi::{U64_RANGE, reset_value};
 #[cfg(verus_only)]
 use hv_spec::env::proofs::lemma_runs_settle_refl;
 #[cfg(verus_only)]
@@ -93,19 +93,17 @@ fn known(n: u32) -> (r: bool)
     ensures
         r == known_register(n as nat),
 {
-    n == name::INTERNAL_ACTIVITY_STATE.0 || in_names(n, name::PENDING_INTERRUPTION, 3) || in_names(
+    n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::PENDING_DEBUG_EXCEPTION.0 || in_names(
         n,
-        name::RAX,
-        0x11,
-    ) || in_names(n, name::XMM0, 15) || in_names(n, name::CR0, 5) || in_names(n, name::DR0, 5)
-        || in_names(n, name::ES, 7) || in_names(n, name::IDTR, 1) || in_names(n, name::TSC, 2)
-        || in_names(n, name::PAT, 7) || n == name::MTRR_DEF_TYPE.0 || in_names(
-        n,
-        name::MTRR_PHYS_BASE0,
-        7,
-    ) || in_names(n, name::MTRR_PHYS_MASK0, 7) || in_names(n, name::MTRR_FIX64K_00000, 10) || n
-        == name::TSC_AUX.0 || n == name::XSS.0 || in_names(n, name::S_CET, 1) || n
-        == name::INTERRUPT_SSP_TABLE_ADDR.0 || n == name::TSC_DEADLINE.0
+        name::PENDING_INTERRUPTION,
+        3,
+    ) || in_names(n, name::RAX, 0x11) || in_names(n, name::XMM0, 15) || in_names(n, name::CR0, 5)
+        || in_names(n, name::DR0, 5) || in_names(n, name::ES, 7) || in_names(n, name::IDTR, 1)
+        || in_names(n, name::TSC, 2) || in_names(n, name::PAT, 7) || n == name::MTRR_DEF_TYPE.0
+        || in_names(n, name::MTRR_PHYS_BASE0, 7) || in_names(n, name::MTRR_PHYS_MASK0, 7)
+        || in_names(n, name::MTRR_FIX64K_00000, 10) || n == name::TSC_AUX.0 || n == name::XSS.0
+        || in_names(n, name::S_CET, 1) || n == name::INTERRUPT_SSP_TABLE_ADDR.0 || n
+        == name::TSC_DEADLINE.0
 }
 
 /// Writes `v`, little-endian, to `page[off..off + 16]`.
@@ -243,6 +241,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         == hv_spec::abi::reg_value(_out@, le_u32(input@, 16 + 4 * j) as nat) by {
                         assert(names@[j] == le_u32(input@, 16 + 4 * j));
                     }
+                    assert forall|j: int|
+                        0 <= j < count && le_u32(input@, 16 + 4 * j) as nat
+                            == tsc_register() implies #[trigger] values@[j] < U64_RANGE by {
+                        assert(names@[j] == le_u32(input@, 16 + 4 * j));
+                    }
                 }
                 let mut k: usize = 0;
                 while k < count as usize
@@ -256,6 +259,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                 _out@,
                                 le_u32(input@, 16 + 4 * j) as nat,
                             ),
+                        forall|j: int|
+                            0 <= j < count && le_u32(input@, 16 + 4 * j) as nat == tsc_register()
+                                ==> #[trigger] values@[j] < U64_RANGE,
                         output@.take(16 * k) == register_values(input@, _out@, k as nat),
                     decreases count - k,
                 {
