@@ -195,6 +195,27 @@ every one that hv writes after it, holds only translations of that generation or
 current memory translates as the address space does, each change goes through memories that translate every address
 as before or as after it, a map keeps its generation, and an unmap or a change of rights takes a new generation
 only once its writes are done.
+What a CPU really caches meets that (T4's O1 and O2). Hardware walks hv's tables while hv changes them, reading each
+level as it gets there, and it caches paging-structure entries that later walks resume from.
+- The page-table engine says what each change does to the walks (`disciplined`): every memory's walks read only
+  well-formed entries. Each write keeps every table that a walk reads, linked by the same entry, or drops a table
+  that maps nothing, which the next change gives up.
+- Its model of a processor's cache, against the hardware model's TLB, keeps `tlb_ok` through fills, evictions,
+  INVEPT, and hv's changes:
+  - every cached mapping was read from a memory since the processor's flush;
+  - every cached link is still on a walk of the current memory, or reaches a dropped table, which reads as not
+    present.
+
+  So whatever the processor may translate is what one of those memories translates.
+- The EPT manager's calls keep the discipline, and what a memory's walks translate is what that memory holds of the
+  address space.
+- A CPU's pair stands for a flush that came once its generation had begun, so what the CPU uses lies within what its
+  pairs stand for.
+- A dropped table stays out of every memory, unwritten, until the wait for the unmap's generation, which every CPU
+  that may still use it has flushed by then.
+
+T4 is assembled in the partition table from these facts, the coverage of every partition's EPT, and the protocol's
+invariant.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
