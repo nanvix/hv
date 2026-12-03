@@ -55,10 +55,6 @@ pub const XSAVE_COMPONENTS: u64 = 0x2e7;
 } // verus!
 
 const _: () = {
-    const fn same(a: [u32; 4], b: [u32; 4]) -> bool {
-        a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
-    }
-
     assert!(SUPPORTED_CPUID_MAX == hv_abi::policy::SUPPORTED_CPUID_MAX);
     assert!(SET_CPUID_MAX == hv_abi::policy::SET_CPUID_MAX);
     assert!(MSR_POLICY_MAX == hv_abi::policy::MSR_POLICY_MAX);
@@ -68,20 +64,32 @@ const _: () = {
         assert!(HANDLEABLE_MSRS[i] == hv_abi::policy::HANDLEABLE_MSRS[i]);
         i += 1;
     }
-    assert!(same(LEAF_1_FEATURES, hv_abi::policy::LEAF_1_FEATURES));
-    assert!(same(LEAF_7_0_FEATURES, hv_abi::policy::LEAF_7_0_FEATURES));
-    assert!(same(LEAF_7_N_FEATURES, hv_abi::policy::LEAF_7_N_FEATURES));
-    assert!(same(
-        LEAF_8000_0001_FEATURES,
-        hv_abi::policy::LEAF_8000_0001_FEATURES
-    ));
-    assert!(same(
-        LEAF_8000_0007_FEATURES,
-        hv_abi::policy::LEAF_8000_0007_FEATURES
-    ));
-    assert!(same(
-        LEAF_8000_0008_FEATURES,
-        hv_abi::policy::LEAF_8000_0008_FEATURES
-    ));
+    // Each feature mask, word by word: a helper function here would be code outside `verus!`.
+    let features = [
+        (LEAF_1_FEATURES, hv_abi::policy::LEAF_1_FEATURES),
+        (LEAF_7_0_FEATURES, hv_abi::policy::LEAF_7_0_FEATURES),
+        (LEAF_7_N_FEATURES, hv_abi::policy::LEAF_7_N_FEATURES),
+        (
+            LEAF_8000_0001_FEATURES,
+            hv_abi::policy::LEAF_8000_0001_FEATURES,
+        ),
+        (
+            LEAF_8000_0007_FEATURES,
+            hv_abi::policy::LEAF_8000_0007_FEATURES,
+        ),
+        (
+            LEAF_8000_0008_FEATURES,
+            hv_abi::policy::LEAF_8000_0008_FEATURES,
+        ),
+    ];
+    let mut leaf = 0;
+    while leaf < features.len() {
+        let mut word = 0;
+        while word < 4 {
+            assert!(features[leaf].0[word] == features[leaf].1[word]);
+            word += 1;
+        }
+        leaf += 1;
+    }
     assert!(XSAVE_COMPONENTS == hv_abi::policy::XSAVE_COMPONENTS);
 };
