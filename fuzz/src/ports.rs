@@ -19,11 +19,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
+use hv_abi_verus::diag::VpStats;
 use hv_mm::frames::Frames;
 use hv_mm::table::PARTITIONS;
 use hv_paging::mem::DirectMem;
 use hv_partition::partition::Phase;
-use hv_partition::ports::vps::{MAX_VPS, Running, TSC};
+use hv_partition::ports::vps::{CpuidEntry, MAX_VPS, Running, TSC};
 use hv_partition::ports::{
     AddressSpace, Iommu, LARGE_PAGE, MAX_GFN, NoMemory, Rights, RootEpt, Shootdown, Timeout, Vps,
 };
@@ -333,8 +334,23 @@ pub struct Directory {
     records: BTreeMap<(u16, u32), Vec<u64>>,
     /// The registers that the VPs' records hold, by name; the others read as their reset values.
     regs: BTreeMap<(u16, u32), BTreeMap<u32, u128>>,
+    /// The vectors of the events that the VMM asserted for the VPs, 2 for an NMI.
+    events: BTreeMap<(u16, u32), BTreeSet<u32>>,
+    /// The MSR ranges of the children whose VMM set an MSR policy.
+    msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
+    /// The VPs' CPUID tables, by leaf and subleaf, if it's significant.
+    cpuid: BTreeMap<(u16, u32), CpuidTable>,
     held: Option<(u16, u32)>,
 }
+
+/// A VP's CPUID table, by leaf and subleaf, if it's significant.
+type CpuidTable = BTreeMap<(u32, Option<u32>), [u32; 4]>;
+
+/// The MSRs that the double can handle, as in hv-partition's double: the SYSENTER MSRs and EFER.
+const HANDLEABLE: [u32; 4] = [0x174, 0x175, 0x176, 0xc000_0080];
+
+/// The leaf that the double refuses in a CPUID table, Intel PT's, as in hv-partition's double.
+const HIDDEN_LEAF: u32 = 0x14;
 
 /// A value that the double's registers never hold, as in hv-partition's double.
 const INVALID: u128 = u128::MAX;
@@ -402,6 +418,20 @@ impl Vps for Directory {
         self.run_pages.contains_key(&(p, i))
     }
 
+    fn vp_count(&self, p: u16) -> u32 {
+        self.run_pages.keys().filter(|&&(q, _)| q == p).count() as u32
+    }
+
+    fn vp_frames(&self, p: u16) -> u64 {
+        let records = self.records.iter().filter(|&(&(q, _), _)| q == p);
+        records.map(|(_, frames)| frames.len() as u64).sum()
+    }
+
+    fn stats(&self, p: u16, i: u32) -> VpStats {
+        assert!(self.exists(p, i));
+        VpStats::default()
+    }
+
     fn in_run_page(&self, frame: u64) -> bool {
         self.run_pages.values().any(|pages| pages.contains(&frame))
     }
@@ -436,6 +466,8 @@ impl Vps for Directory {
     fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
         assert!(self.run_pages.remove(&(p, i)).is_some());
         self.regs.remove(&(p, i));
+        self.events.remove(&(p, i));
+        self.cpuid.remove(&(p, i));
         for frame in self.records.remove(&(p, i)).unwrap_or_default() {
             frames.release(frame, p).unwrap();
         }
@@ -466,6 +498,17 @@ impl Vps for Directory {
         0
     }
 
+    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64) {
+        assert!(self.exists(p, i) && flags < 16);
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        // The double maps the first 4096 guest-virtual pages 0x100 pages up.
+        if gva_page < 0x1000 {
+            (0, gva_page + 0x100)
+        } else {
+            (1, 0)
+        }
+    }
+
     fn set_tsc_offset(&mut self, p: u16, _offset: u64) {
         assert!(self.phases.contains_key(&p));
     }
@@ -484,6 +527,64 @@ impl Vps for Directory {
     fn activate(&mut self, p: u16, i: u32) {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+    }
+
+    fn assert(&mut self, p: u16, i: u32, vector: u32) {
+        assert!(self.exists(p, i) && (vector == 2 || (16..=255).contains(&vector)));
+        self.events.entry((p, i)).or_default().insert(vector);
+    }
+
+    fn handles(&self, first: u32, last: u32) -> bool {
+        assert!(first <= last);
+        let within = HANDLEABLE
+            .iter()
+            .filter(|&&msr| first <= msr && msr <= last);
+        within.count() as u64 == u64::from(last - first) + 1
+    }
+
+    fn set_msr_policy(&mut self, p: u16, ranges: &[(u32, u32)]) {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        assert!(
+            ranges
+                .iter()
+                .all(|&(first, last)| self.handles(first, last))
+        );
+        self.msr_policies.insert(p, ranges.to_vec());
+    }
+
+    fn allowed(&self, entry: CpuidEntry) -> bool {
+        // Intel PT, and AMX's tile data among the XSAVE components.
+        entry.leaf != HIDDEN_LEAF && !(entry.leaf == 0xd && entry.result[0] & (1 << 17) != 0)
+    }
+
+    fn supported_cpuid(&self, leaf: u32, subleaf: u32) -> [u32; 4] {
+        if (0x4000_0000..0x5000_0000).contains(&leaf) {
+            [0; 4]
+        } else {
+            [leaf, subleaf, 0, 0]
+        }
+    }
+
+    fn set_cpuid(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        entries: &[CpuidEntry],
+    ) -> Result<(), NoMemory> {
+        assert_eq!(self.phases.get(&p), Some(&Phase::Setup));
+        assert!(self.exists(p, i));
+        // The table's first entries take a pool frame.
+        if !self.cpuid.contains_key(&(p, i)) {
+            let frame = frames.take(p).map_err(|_| NoMemory)?;
+            self.records.get_mut(&(p, i)).unwrap().push(frame);
+        }
+        let table = self.cpuid.entry((p, i)).or_default();
+        for entry in entries {
+            let subleaf = entry.significant.then_some(entry.subleaf);
+            table.insert((entry.leaf, subleaf), entry.result);
+        }
+        Ok(())
     }
 }
 
