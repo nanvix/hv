@@ -16,15 +16,29 @@ use std::{
 };
 
 #[allow(dead_code, unused_attributes)]
-#[path = "../uapi/src/lib.rs"]
+#[path = "../../../../crates/hv-abi/src/lib.rs"]
+mod hv_abi;
+#[allow(dead_code, unused_attributes)]
+#[path = "../../uapi/src/lib.rs"]
 mod uapi;
+
+mod hvcall;
+mod partitions;
 
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
 }
 
 const EPERM: i32 = 1;
+const ENOENT: i32 = 2;
+const EBUSY: i32 = 16;
+const EINVAL: i32 = 22;
 const ENOTTY: i32 = 25;
+const ENOSPC: i32 = 28;
+
+/// hv's `INVALID_PARTITION_STATE` and `NO_RESOURCES` statuses.
+const INVALID_PARTITION_STATE: u16 = 0x0007;
+const NO_RESOURCES: u16 = 0x001d;
 
 /// What `GET_INFO` reports for the fake hv.
 const FAKE_INFO: uapi::Info = uapi::Info {
@@ -43,8 +57,19 @@ type Outcome = Result<(), String>;
 /// A case's name, and its test.
 type Case = (&'static str, fn(&File) -> Outcome);
 
-/// The cases, in the order they run.
-const CASES: [Case; 2] = [("info", info), ("unknown-ioctls", unknown_ioctls)];
+/// The cases, in the order they run. Each leaves no partition behind.
+const CASES: [Case; 10] = [
+    ("info", info),
+    ("unknown-ioctls", unknown_ioctls),
+    ("partitions", partitions::lifecycle),
+    ("partition-arguments", partitions::arguments),
+    ("partition-ownership", partitions::ownership),
+    ("partition-teardown", partitions::teardown),
+    ("hvcall-counters", hvcall::counters),
+    ("hvcall-properties", hvcall::properties),
+    ("hvcall-log", hvcall::log),
+    ("hvcall-arguments", hvcall::arguments),
+];
 
 fn open() -> io::Result<File> {
     OpenOptions::new().read(true).write(true).open(uapi::DEVICE)
@@ -82,11 +107,8 @@ fn unknown_ioctls(file: &File) -> Outcome {
     let unused = (uapi::GET_INFO & !0xff) | 0x7f;
     fails(call(file, unused, &mut arg), ENOTTY, "an unused number")?;
     let resized = (uapi::GET_INFO & !(0x3fff << 16)) | (8 << 16);
-    fails(
-        call(file, resized, &mut arg),
-        ENOTTY,
-        "GET_INFO with 8 bytes",
-    )
+    let result = call(file, resized, &mut arg);
+    fails(result, ENOTTY, "GET_INFO with 8 bytes")
 }
 
 fn main() -> ExitCode {

@@ -429,23 +429,6 @@ pub proof fn lemma_runs_settle_trans(a: State, b: State, c: State, cpu: CpuId)
     }
 }
 
-/// What the other CPUs' running changes, their running can change back, so `runs_settle` is
-/// symmetric between states that satisfy the invariant.
-pub proof fn lemma_runs_settle_symm(a: State, b: State, cpu: CpuId)
-    requires
-        runs_settle(a, b, cpu),
-        inv(a),
-    ensures
-        runs_settle(b, a, cpu),
-{
-    assert forall|p: PartitionId|
-        #![trigger a.partitions[p]]
-        a.partitions.contains_key(p) implies vps_run(b.partitions[p], a.partitions[p]) by {
-        assert(b.partitions.contains_key(p));
-        lemma_vps_run_symm(a.partitions[p], b.partitions[p]);
-    }
-}
-
 proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
     requires
         vps_run(a, b),
@@ -468,23 +451,6 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
             events: b.vps[i].events,
             ..a.vps[i]
         });
-    }
-}
-
-proof fn lemma_vps_run_symm(a: Partition, b: Partition)
-    requires
-        vps_run(a, b),
-    ensures
-        vps_run(b, a),
-{
-    assert forall|i: VpIndex| #![trigger a.vps[i]] a.vps.contains_key(i) implies a.vps[i] == Vp {
-        run: a.vps[i].run,
-        regs: a.vps[i].regs,
-        activity: a.vps[i].activity,
-        events: a.vps[i].events,
-        ..b.vps[i]
-    } by {
-        assert(b.vps.contains_key(i));
     }
 }
 
