@@ -271,6 +271,7 @@ fn well_formed(info: &ExitInfo) -> bool {
             software,
         } => {
             vector < 32
+                && vector != 18
                 && (vector != 1 || payload & !DEBUG_CONDITIONS == 0)
                 && (matches!(vector, 1 | 14) || payload == 0)
                 && (!software
