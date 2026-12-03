@@ -44,7 +44,7 @@ pub enum Effect {
     /// A 64-bit register keeps its bits in `keep` and gets `set`: `(v & keep) | set`.
     Bits { keep: u64, set: u64 },
     /// A segment register gets these parts. `attributes` is `None` where the SDM leaves the type
-    /// to the processor.
+    /// to the processor: the segment is then only known to be present (P, bit 7).
     Segment { selector: u16, base: u64, limit: u32, attributes: Option<u32> },
     /// A descriptor-table register gets this base and limit.
     Table { base: u64, limit: u32 },
@@ -70,6 +70,12 @@ pub open spec fn cet_msr(index: u32) -> bool {
     index == 0x6a0 || 0x6a2 <= index <= 0x6a8
 }
 
+/// The x2APIC's MSRs, 800H to 8FFH: the local APIC's registers in x2APIC mode (SDM Vol. 3A
+/// §13.12.1.2).
+pub open spec fn x2apic_msr(index: u32) -> bool {
+    0x800 <= index <= 0x8ff
+}
+
 /// What INIT does to register `r` of a processor whose signature (its family, model, and
 /// stepping, which CPUID.01H:EAX also reports) is `signature` (Table 12-1):
 /// - EDX gets the signature; EAX gets 0, since INIT never runs the built-in self-test; every
@@ -81,13 +87,15 @@ pub open spec fn cet_msr(index: u32) -> bool {
 /// - CS gets selector F000H and base FFFF_0000H, and SS, DS, ES, FS, and GS selector 0 and
 ///   base 0, each with limit FFFFH and `SEGMENT_ATTRIBUTES`. LDTR and TR get selector 0, base
 ///   0, and limit FFFFH; the SDM says "present, R/W" of their attributes, which names no system
-///   segment type, so the type is left open. GDTR and IDTR get base 0 and limit FFFFH.
+///   segment type, so only their present bit is given. GDTR and IDTR get base 0 and limit FFFFH.
 /// - XCR0 and the XSAVE-managed state (x87, SSE, AVX, PKRU, and the others) are kept, except
 ///   MPX's: BND0 to BND3 get 0, which is BNDREGS's initial configuration, and BNDCFGU gets 0. The
 ///   table doesn't list BNDSTATUS, BNDCSR's other register, so BNDCSR is left open.
 /// - The MSRs are kept, as §12.1 says of INIT, except IA32_EFER, IA32_BNDCFGS, and the FS and GS
 ///   bases, which are the segments' bases: they get 0. The table lists no CET state, so the
-///   shadow-stack pointer and the CET MSRs are left open.
+///   shadow-stack pointer and the CET MSRs are left open. The x2APIC's MSRs are left open too:
+///   they're the local APIC's registers, which INIT resets as power-up does except the APIC's ID
+///   (§13.4.7.3), and the model gives only the TPR's reset, through CR8.
 pub open spec fn after_init(r: Reg, signature: u32) -> Effect {
     match r {
         Reg::Gpr(2) => Effect::Bits { keep: 0, set: signature as u64 },
@@ -133,7 +141,7 @@ pub open spec fn after_init(r: Reg, signature: u32) -> Effect {
         Reg::Msr(index) => if index == IA32_EFER || index == IA32_BNDCFGS || index == IA32_FS_BASE
             || index == IA32_GS_BASE {
             Effect::Bits { keep: 0, set: 0 }
-        } else if cet_msr(index) {
+        } else if cet_msr(index) || x2apic_msr(index) {
             Effect::Unspecified
         } else {
             Effect::Kept
@@ -177,7 +185,10 @@ pub open spec fn allows(e: Effect, pre: Value, post: Value) -> bool {
                 &&& s == selector
                 &&& b == base
                 &&& l == limit
-                &&& attributes matches Some(x) ==> a == x
+                &&& match attributes {
+                    Some(x) => a == x,
+                    None => a & 0x80 != 0,
+                }
             },
             _ => false,
         },
