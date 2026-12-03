@@ -339,6 +339,21 @@ fn hv_completes_hlt_before_the_vmm_sees_it() {
 }
 
 #[test]
+fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 0x102);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()).0,
+        exit(Exit::Hlt, 1)
+    );
+    assert_eq!(
+        rec.block.reg(Reg::PendingDebug),
+        0x10,
+        "the VMM's next dispatch delivers the trap"
+    );
+}
+
+#[test]
 fn a_triple_fault_shuts_the_vp_down() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::TripleFault, 0)]);
     assert_eq!(

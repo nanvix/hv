@@ -120,8 +120,8 @@ pub fn check(
     }
 }
 
-/// `check` for the activity state, the pending events, the interrupt state, and the general
-/// registers.
+/// `check` for the activity state, the pending events and debug exceptions, the interrupt state,
+/// and the general registers.
 fn check_events(
     n: u32,
     value: u128,
@@ -140,6 +140,8 @@ fn check_events(
         pending_interruption(value)
     } else if n == name::PENDING_EVENT0.0 {
         pending_exception(value)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        value < 0x20
     } else if n == name::INTERRUPT_STATE.0 {
         value < 4
     } else if n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::PENDING_EVENT1.0 {

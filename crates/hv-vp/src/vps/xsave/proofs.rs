@@ -15,10 +15,11 @@ use hv_spec::abi::decode::le_u64;
 use hv_spec::abi::decode::vp::xmm;
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::xsave::{
-    CHILD_XSTATE, LAST_COMPONENT, XSAVE_REST, align64, area, area_end, area_size, features, has,
-    le_value, mxcsr_byte, mxcsr_init, rest, table_result, xcomp_bv, xcomp_byte, xmm_byte,
+    CHILD_XSTATE, LAST_COMPONENT, MAX_COMPONENT, XSAVE_REST, align64, area, area_end, area_size,
+    features, has, layout, le_value, mxcsr_byte, mxcsr_init, rest, table_result, xcomp_bv,
+    xcomp_byte, xmm_byte,
 };
-use hv_spec::abi::{cpu_support, field, host_cpuid, reg_value, reset_value};
+use hv_spec::abi::{cpu_support, field, reg_value, reset_value};
 use hv_spec::prim::Regs;
 use hv_spec::state::CpuidKey;
 
@@ -144,10 +145,10 @@ pub proof fn lemma_cpuid_of_update(s: Seq<CpuidEntry>, j: int, e: CpuidEntry)
 pub proof fn lemma_area_end_grows(e: u64, c: nat, end: nat)
     ensures
         area_end(e, c, end) >= end,
-    decreases LAST_COMPONENT + 1 - c,
+    decreases MAX_COMPONENT + 1 - c,
 {
-    if c <= LAST_COMPONENT {
-        let (size, _, flags, _) = cpu_support((0xd, c));
+    if c <= MAX_COMPONENT {
+        let (size, _, flags, _) = layout(c);
         let start = if flags as u64 & 2 != 0 {
             align64(end)
         } else {
@@ -161,13 +162,30 @@ pub proof fn lemma_area_end_grows(e: u64, c: nat, end: nat)
     }
 }
 
-/// What `cpu_support` reports for XSAVE component `c`, which a child may enable: the CPU's
-/// results `r` (`Blocks::cpuid`).
+/// A compacted area with components `e`, which a child may enable, ends where its components below
+/// `c` end once `c` is past the last component that a child may enable.
+pub proof fn lemma_area_end_past(e: u64, c: nat, end: nat)
+    requires
+        e & !CHILD_XSTATE == 0,
+        LAST_COMPONENT < c,
+    ensures
+        area_end(e, c, end) == end,
+    decreases MAX_COMPONENT + 1 - c,
+{
+    if c <= MAX_COMPONENT {
+        let b = c as u64;
+        assert(e & !0x2e7u64 == 0 && 10 <= b <= 62 ==> e & (1u64 << b) == 0) by (bit_vector);
+        lemma_area_end_past(e, c + 1, end);
+    }
+}
+
+/// What `cpu_support` reports for XSAVE component `c`, which a child may enable: the CPUs' layout
+/// for it, `r` (`Blocks::cpuid`).
 pub proof fn lemma_component(c: nat, r: [u32; 4])
     requires
         2 <= c <= LAST_COMPONENT,
         has(CHILD_XSTATE, c),
-        host_cpuid((0xd, c)) == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
+        layout(c) == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
     ensures
         cpu_support((0xd, c)) == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
 {
