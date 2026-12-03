@@ -58,6 +58,15 @@ fn an_unusable_segment_reads_as_not_present() {
     assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), 0x02);
 }
 
+#[test]
+fn pending_debug_exceptions_read_in_the_abi_layout() {
+    let (_, mut block) = block();
+    // B0, B1, an enabled breakpoint (bit 12), BS, and RTM (bit 16): the ABI holds B0 to B3 and
+    // SingleStep (bit 4) only.
+    block.vmcs.checked.guest.pending_debug = 0x1_5003;
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
+}
+
 /// `block()`, with the root's translation: an EPT at 2 MiB and VPID 1.
 fn translated() -> (Caps, Block) {
     let (caps, mut block) = block();
@@ -125,16 +134,38 @@ fn an_ap_enters_at_its_sipi_vector_as_after_init() {
 }
 
 #[test]
-fn blocking_holds_a_single_step_trap_back() {
+fn a_single_step_trap_that_blocking_holds_back_is_single_step() {
     let (caps, mut block) = translated();
-    // Blocking by STI, then RFLAGS.TF: the trap waits in BS of the pending debug exceptions.
+    // Blocking by STI, then RFLAGS.TF: VM entry needs the trap pending in BS, and no RFLAGS
+    // write puts it there.
     block.vmcs.checked.guest.interruptibility = 1;
     block.write(Reg::Rflags, 0x302);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(!block.vmcs.check(&caps));
+    block.write(Reg::PendingDebug, 0x10);
     assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
     assert!(block.vmcs.check(&caps));
     block.write(Reg::Rflags, 0x202);
-    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(!block.vmcs.check(&caps));
+    block.write(Reg::PendingDebug, 0);
     assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn pending_debug_exceptions_take_the_abi_layout() {
+    let (caps, mut block) = translated();
+    // DR7 enables breakpoint 1 (L1); B0, B1, and SingleStep are pending.
+    block.write(Reg::Dr7, 0x404);
+    block.write(Reg::PendingDebug, 0x13);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x5003);
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
+    assert!(block.vmcs.check(&caps));
+    // Neither breakpoint is enabled any more, then breakpoint 0 is (G0).
+    block.write(Reg::Dr7, 0x400);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4003);
+    block.write(Reg::Dr7, 0x402);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x5003);
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
 }
 
 #[test]
@@ -164,16 +195,32 @@ fn waiting_for_a_sipi_stays_in_the_shadow() {
 }
 
 #[test]
-fn init_discards_pending_debug_exceptions() {
+fn init_discards_the_pending_debug_exceptions_that_the_view_doesnt_hold() {
     let (caps, mut block) = translated();
-    // A single-step trap (BS) and a data breakpoint (B0) caught pending, as by an NMI exit.
-    block.vmcs.checked.guest.pending_debug = 0x4001;
+    // A data breakpoint (B0) that DR7 enables (bit 12), a single-step trap (BS), and an RTM debug
+    // exception (bit 16), caught pending as by an NMI exit.
+    block.vmcs.checked.guest.pending_debug = 0x1_5001;
     block.set_activity(Activity::Active);
-    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4001);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x1_5001);
     block.set_activity(Activity::WaitForSipi);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4001);
+    assert_eq!(block.read(Reg::PendingDebug), 0x11);
+    // INIT's own registers clear the rest.
+    block.write(Reg::PendingDebug, 0);
     block.set_activity(Activity::Active);
     assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
     assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn init_discards_blocking_by_smi_and_by_enclave_interruption() {
+    let (_, mut block) = translated();
+    // Blocking by STI, MOV SS, SMI, NMI, and enclave interruption.
+    block.vmcs.checked.guest.interruptibility = 0x1f;
+    block.set_activity(Activity::WaitForSipi);
+    // The blocking that hv-virt sees stays, for INIT's own `set_blocking`.
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 0xb);
+    assert!(block.interruptibility().shadow && block.interruptibility().nmi_blocked);
 }
 
 #[test]
@@ -182,7 +229,22 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
     block.set_reg(Reg::Rflags, 0x302);
     block.set_blocking(true, false);
     let g = &block.vmcs.checked.guest;
-    assert_eq!((g.interruptibility, g.pending_debug), (1, 0x4000));
+    assert_eq!((g.interruptibility, g.pending_debug), (1, 0));
+    // RFLAGS.TF under the shadow needs the single-step trap pending.
+    assert!(block.interruptibility().shadow && !block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0x10);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x202);
+    block.set_blocking(true, false);
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 1);
+    // A VMM clears IF: blocking by STI would fail the entry checks.
+    block.set_reg(Reg::Rflags, 2);
+    assert_eq!(block.vmcs.checked.guest.interruptibility, 2);
     assert!(block.interruptibility().shadow && block.vmcs.check(&caps));
 }
 
@@ -275,4 +337,72 @@ fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
     root.set_intercepts(fewest);
     assert_eq!(proc1(&root) & 0x18_0800, 0);
     assert!(root.vmcs.check(&caps));
+}
+
+#[test]
+fn the_guests_efer_decides_its_ia32e_mode() {
+    // A 64-bit state as linux-direct-boot loads it into the root's block: paging with PAE, EFER.LME
+    // and LMA, a busy 64-bit TSS, and a 64-bit code segment.
+    let (caps, mut block) = translated();
+    let long = [
+        (Reg::Cr0, 0x8000_0031),
+        (Reg::Cr3, 0x10_0000),
+        (Reg::Cr4, 0x2020),
+        (Reg::Efer, 0x500),
+        (Reg::Attributes(Segment::Cs), 0x209b),
+        (Reg::Attributes(Segment::Tr), 0x8b),
+    ];
+    for (r, v) in long {
+        block.write(r, v);
+    }
+    // The shadow's "IA-32e mode guest" control is still 0, which VM entry rejects with LMA set, so
+    // an entry takes it from EFER.LMA.
+    assert!(!block.vmcs.check(&caps));
+    let c = &block.vmcs.checked;
+    block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
+    assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0x200);
+    assert!(block.vmcs.check(&caps));
+    // Leaving long mode clears it again.
+    for (r, v) in [
+        (Reg::Cr0, 0x31),
+        (Reg::Efer, 0),
+        (Reg::Attributes(Segment::Cs), 0x9b),
+    ] {
+        block.write(r, v);
+    }
+    let c = &block.vmcs.checked;
+    block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
+    assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn an_exits_state_takes_the_form_that_the_view_reads() {
+    let (_, mut block) = translated();
+    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
+    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
+    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
+    assert!(canonicalize(&mut block.vmcs.checked.guest));
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
+}
+
+#[test]
+fn a_state_that_the_view_cant_express_isnt_canonical() {
+    let cases: [fn(&mut VmcsGuest); 6] = [
+        |g| g.link_pointer = 0,
+        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
+        |g| g.interruptibility = 3,
+        |g| g.interruptibility = 1,
+        |g| g.interruptibility = 4,
+        // A pending debug exception in a transaction (RTM).
+        |g| g.pending_debug = 0x1_0000,
+        |g| g.gdtr_limit = 0x1_0000,
+    ];
+    for (i, change) in cases.into_iter().enumerate() {
+        let (_, mut block) = translated();
+        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+        change(&mut block.vmcs.checked.guest);
+        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+    }
 }

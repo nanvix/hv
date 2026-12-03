@@ -28,6 +28,12 @@ use crate::protocol::ShootdownProtocol;
 
 verus! {
 
+/// The protocol's invariant, for other crates: the state machine's own `invariant` exists only
+/// where hv-shootdown itself is verified, so callers outside it state this one, which is the same.
+pub open spec fn protocol_ok(s: ShootdownProtocol::State) -> bool {
+    s.invariant()
+}
+
 /// The address spaces' history: at `(p, t)`, the translations that partition `p`'s EPT held
 /// during generation `t`.
 pub type History = Map<(PartitionId, nat), Map<Gfn, Mapping>>;
