@@ -103,9 +103,15 @@ fn run(cli: Cli) -> Result<()> {
             trust::run(&workspace)
         }
         Command::BuildImage => docker::build_image(&workspace).map(|tag| println!("{tag}")),
-        Command::Rpms => docker::run(&workspace, "rpms", &[]),
+        Command::Rpms => {
+            docker::check_openvmm(&workspace, true)?;
+            docker::run(&workspace, "rpms", &[])
+        }
         Command::Images => docker::images(&workspace),
-        Command::Openvmm => docker::run(&workspace, "openvmm", &[]),
+        Command::Openvmm => {
+            docker::check_openvmm(&workspace, false)?;
+            docker::run(&workspace, "openvmm", &[])
+        }
         Command::Fuzz(args) => fuzz::run(&workspace, &args),
     }
 }

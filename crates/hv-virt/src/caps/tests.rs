@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Caps, Intercepts, TimeBound};
+use super::{Caps, Intercepts, Native, TimeBound};
 
 const NONE: Intercepts = Intercepts {
     external_interrupt: false,
@@ -25,6 +25,12 @@ fn nested_vmx() -> Caps {
         available,
         time_bound: TimeBound::ExternalInterrupt,
         halt_state: false,
+        native: Native {
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: true,
+        },
         apic_virtualization: false,
         posted_interrupts: false,
         shadowing: false,
