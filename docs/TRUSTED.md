@@ -164,8 +164,8 @@ check.
 
 ### Hardware models
 
-The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a model's module (for example
-`hv_hwspec::paging`), not its individual items.
+The models in `hv-hwspec`, and the register layouts that hv's drivers decode, reviewed against the Intel manuals.
+Entries name a model's module (for example `hv_hwspec::paging`), not its individual items.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
@@ -194,6 +194,7 @@ The models in `hv-hwspec`, reviewed against the Intel manuals. Entries name a mo
 | `hv_hwspec::msr` | `crates/hv-hwspec/src/msr.rs` | When WRMSR to the MSRs whose writes hv checks raises #GP: IA32_APIC_BASE's reserved bits, its modes and the transitions between them, and the x2APIC lock (IA32_XAPIC_DISABLE_STATUS), and IA32_XSS without XSAVES or with unsupported bits | Review against SDM Vol. 3A §13.4.4 and §13.12.5, Vol. 1 §13.3, and Vol. 4 Table 2-2; `msr::proofs` shows that a locked x2APIC stays in x2APIC mode |
 | `hv_hwspec::regs` | `crates/hv-hwspec/src/regs.rs` | Which registers a VM entry loads, which a VM exit saves and overwrites, and which neither touches, so that software must switch them (T6), for the modeled controls. A register that a transition changes only in part counts as untouched; a segment register's value leaves out the fields of an unusable segment, which transitions may leave undefined and software can't observe; and a save counts only where the control settings guarantee it | Review against SDM Vol. 3C §29.3.2, §30.3, §30.5, and Table 27-14, and the MSR indices in SDM Vol. 4 |
 | `hv_hwspec::init` | `crates/hv-hwspec/src/init.rs` | The processor state after INIT and after a SIPI: the value that INIT gives each register or that it keeps, with the LDTR and TR attribute types, MPX's BNDCSR state component, the shadow-stack pointer, and the CET MSRs left open, since the SDM doesn't give them; that an AP waits for a SIPI after INIT and the BSP doesn't; and the real-mode start (CS and RIP) that a SIPI gives. The local APIC's registers after INIT aren't modeled | Review against SDM Vol. 3A §12.1, Table 12-1 row by row, §11.4, §13.4.7.3, and §13.12.5.1; `init::proofs` shows that INIT is idempotent and overwrites what a SIPI sets |
+| `hv_iommu::caps::spec` | `crates/hv-iommu/src/caps/spec.rs` | Where CAP_REG and ECAP_REG hold RWBF, CM, and QI, the capabilities that hv checks besides those of the model's `vtd_caps`; `Caps::new` proves that its view is `hv_hwspec::vtd::vtd_caps`. `supported`, hv's requirements, is a definition, not an assumption | Review against VT-d §11.4.2 and §11.4.3; host tests decode the registers of QEMU's intel-iommu |
 
 ### Linker layout
 
