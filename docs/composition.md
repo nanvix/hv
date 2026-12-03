@@ -79,8 +79,8 @@ entries and at the child exits that hv handles, and those are boundaries of thei
 
 A CPU's TLB fills and evictions are model steps only if what the CPU really caches lies within the model's TLBs
 (T4's O1 and O2, [verification](architecture/verification.md)). hv-partition proves that against hv-hwspec's TLB
-model (#971, #986 and #1010). The proof takes two facts about physical memory as hypotheses, which the composition
-gives:
+model (#971; in review: #986, and #1010 to #1030 for the partition table). The proof takes two facts about physical
+memory as hypotheses, which the composition gives:
 - an EPT's tables in memory hold its current memory, as hv-paging's ghost history records it, at every fill and
   after each of hv's stores to them;
 - a table that an unmap dropped reads as not present until the unmap's invalidation has finished.
