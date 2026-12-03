@@ -23,7 +23,7 @@ use hv_vmx::block::Block;
 use hv_vmx::caps::Caps;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
-use hv_vmx::run::{self, Exit, NotRun};
+use hv_vmx::run::{self, Exit, NotRun, SoftSwitch};
 use hv_vmx::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
 
 use crate::log::{error, info};
@@ -190,8 +190,9 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
 fn enter(index: u32, caps: &Caps, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let launched = vmcs.launched;
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
-    // guest's code page.
-    match unsafe { run::run(caps, vmcs) } {
+    // guest's code page. No child ran on this CPU yet, so a fresh switch describes its soft
+    // registers: they're the root's.
+    match unsafe { run::run(caps, vmcs, &mut SoftSwitch::new(), false) } {
         Ok(exit) if exit.reason == reason => {
             info!(
                 "vmx: CPU {index}: guest exit {} after {}",
