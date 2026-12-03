@@ -231,4 +231,37 @@ pub fn write_xss(value: u64) -> (ok: bool)
     value == 0
 }
 
+/// IA32_PRED_CMD: a write of its bit 0 is IBPB, which drops the branch predictions trained so far
+/// (SDM Vol. 4, Table 2-2). It holds no state, so hv issues the command for a child rather than
+/// switching the MSR.
+pub const IA32_PRED_CMD: u32 = 0x49;
+
+/// What hv does for a child's access to IA32_PRED_CMD, which its MSR policy covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PredCmd {
+    /// Issue IBPB, and complete the WRMSR.
+    Ibpb,
+    /// Complete the WRMSR, which commands nothing.
+    Nothing,
+    /// Raise #GP.
+    Gp,
+}
+
+/// What hv does with a child's access to IA32_PRED_CMD, a WRMSR of `value` if `write`, else a
+/// RDMSR, on a CPU that has IBPB if `has_ibpb`. As on the CPU: the MSR is write-only, its only
+/// command is IBPB (bit 0), a write of 0 commands nothing, and a CPU without IBPB has no such MSR.
+pub fn pred_cmd(write: bool, value: u64, has_ibpb: bool) -> (c: PredCmd)
+    ensures
+        c is Ibpb <==> write && has_ibpb && value == 1,
+        c is Nothing <==> write && has_ibpb && value == 0,
+{
+    if !write || !has_ibpb || value > 1 {
+        PredCmd::Gp
+    } else if value == 1 {
+        PredCmd::Ibpb
+    } else {
+        PredCmd::Nothing
+    }
+}
+
 } // verus!

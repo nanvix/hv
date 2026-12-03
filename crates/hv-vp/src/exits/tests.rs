@@ -153,3 +153,13 @@ fn hv_restores_only_areas_compacted_for_what_a_child_may_enable() {
     assert!(!area_loadable(0x2, compacted, false, 0x1f80, 0x7), "header");
     assert!(!area_loadable(0x2, compacted, true, 1 << 16, 0x7), "MXCSR");
 }
+
+#[test]
+fn a_childs_ibpb_runs_in_hv_and_anything_else_at_pred_cmd_faults() {
+    assert_eq!(pred_cmd(true, 1, true), PredCmd::Ibpb);
+    assert_eq!(pred_cmd(true, 0, true), PredCmd::Nothing);
+    assert_eq!(pred_cmd(true, 2, true), PredCmd::Gp, "a reserved bit");
+    assert_eq!(pred_cmd(true, 1 << 7, true), PredCmd::Gp, "SBPB, AMD's");
+    assert_eq!(pred_cmd(false, 0, true), PredCmd::Gp, "write-only");
+    assert_eq!(pred_cmd(true, 1, false), PredCmd::Gp, "no IBPB");
+}
