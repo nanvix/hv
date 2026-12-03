@@ -16,7 +16,7 @@ use crate::flush::Flush;
 #[cfg(verus_only)]
 use crate::flush::spec::flushed;
 #[cfg(verus_only)]
-use crate::guest::spec::{Guest, ran};
+use crate::guest::spec::{Guest, GuestState, ran};
 #[cfg(verus_only)]
 use hv_spec::prim::CpuId;
 
@@ -26,9 +26,16 @@ verus! {
 pub trait Processor {
     type Block: ControlBlock;
 
+    /// What the backend's entry checks read of the CPU's capabilities (VMX: the CR0 and CR4 fixed
+    /// bits, MAXPHYADDR, the linear-address width, the activity states, and the supported
+    /// IA32_DEBUGCTL bits). hv checks at boot that every CPU's are the bootstrap processor's.
+    type EntryCaps;
+
     spec fn cpu(&self) -> CpuId;
 
     spec fn caps(&self) -> Caps;
+
+    spec fn entry_caps(&self) -> Self::EntryCaps;
 
     /// The block that's current on the CPU, by its `Placement::id` (VMX: the current VMCS).
     spec fn current(&self) -> Option<u64>;
@@ -44,6 +51,33 @@ pub trait Processor {
     /// launch state says). No operation changes it for a block that it leaves alone, so a block
     /// checked once stays checked until something changes it.
     spec fn valid(&self, block: &Self::Block) -> bool;
+
+    /// The backend's entry checks accept a guest in state `s` on a CPU whose capabilities are
+    /// `caps`, whatever hv's controls (`controls_ok`). Acceptance is a function of the guest's
+    /// registers, activity, and blocking alone, so DispatchVp refuses exactly the VP states that it
+    /// rejects (T7).
+    spec fn accepts(caps: Self::EntryCaps, s: GuestState) -> bool;
+
+    /// `block`'s controls and this CPU's host state pass the backend's entry checks, leaving any
+    /// injection aside (VMX: the execution, exit, and entry controls, and the host state).
+    spec fn controls_ok(&self, block: &Self::Block) -> bool;
+
+    /// A canonical block with no injection passes the entry checks exactly when its controls do
+    /// and its guest state does, where NMI exits come with the NMI window (VMX: the window needs
+    /// virtual NMIs, which follow NMI exits) and the guest doesn't page in 32-bit PAE mode
+    /// (`GuestState::pae`), whose page-directory pointers the view leaves out.
+    proof fn lemma_valid_splits(&self, block: &Self::Block)
+        requires
+            block.canonical(),
+            block.guest().injection is None,
+            block.guest().nmi_window ==> block.guest().intercepts.nmi,
+            !block.guest().state().pae(),
+        ensures
+            self.valid(block) == (self.controls_ok(block) && Self::accepts(
+                self.entry_caps(),
+                block.guest().state(),
+            )),
+    ;
 
     fn capabilities(&self) -> (caps: Caps)
         ensures
@@ -67,6 +101,7 @@ pub trait Processor {
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
+            final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
             final(self).current() == Some(old(block).placement().id),
             final(block).guest() == old(block).guest(),
@@ -75,7 +110,11 @@ pub trait Processor {
                 ..old(block).placement()
             }),
             final(self).valid(final(block)) == old(self).valid(old(block)),
+            final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
+            final(block).canonical() == old(block).canonical(),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
+            forall|b: Self::Block| #[trigger]
+                final(self).controls_ok(&b) == old(self).controls_ok(&b),
     ;
 
     /// Makes `block` inactive, with its state in memory, so that another CPU can load it (VMX:
@@ -86,6 +125,7 @@ pub trait Processor {
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
+            final(self).entry_caps() == old(self).entry_caps(),
             final(self).cached() == old(self).cached(),
             final(self).current() == if old(self).current() == Some(old(block).placement().id) {
                 None
@@ -99,7 +139,11 @@ pub trait Processor {
                 ..old(block).placement()
             }),
             final(self).valid(final(block)) == old(self).valid(old(block)),
+            final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
+            final(block).canonical() == old(block).canonical(),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
+            forall|b: Self::Block| #[trigger]
+                final(self).controls_ok(&b) == old(self).controls_ok(&b),
     ;
 
     /// Enters the guest of the current block and runs it until it exits (VMX: VMLAUNCH, or
@@ -124,6 +168,7 @@ pub trait Processor {
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
+            final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
             final(block).placement() == (Placement {
@@ -136,7 +181,11 @@ pub trait Processor {
                 &&& info.interrupted == old(block).guest().injection
             },
             final(self).valid(final(block)),
+            final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
+            old(block).canonical() ==> final(block).canonical(),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
+            forall|b: Self::Block| #[trigger]
+                final(self).controls_ok(&b) == old(self).controls_ok(&b),
             info.wf(),
             old(block).guest().allows_exit(info.exit),
     ;
@@ -146,9 +195,12 @@ pub trait Processor {
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
+            final(self).entry_caps() == old(self).entry_caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == flushed(old(self).cached(), f),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
+            forall|b: Self::Block| #[trigger]
+                final(self).controls_ok(&b) == old(self).controls_ok(&b),
     ;
 }
 
