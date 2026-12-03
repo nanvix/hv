@@ -12,7 +12,8 @@
 //! documentation states: a successful map, unmap, or protect, of a 4 KiB page or a large one, is
 //! what a query sees next; a new child's TSC offset is 0; and a frame where the dispatcher may
 //! read or write a call's pages is RAM that the root's identity maps reach, which hide exactly the
-//! root's RAM that it doesn't reach. A drain that times out ends the run, as it stops hv.
+//! root's RAM that it doesn't reach. The root also writes its MTRRs, which retype its EPT. A drain
+//! that times out ends the run, as it stops hv.
 
 use std::ops::Range;
 
@@ -24,7 +25,7 @@ use hv_partition::partition::{Partitions, TSC_OFFSET};
 use hv_partition::ports::{LARGE_PAGE, MAX_GFN, Rights};
 use vstd::prelude::Ghost;
 
-use crate::ports::{Cpus, Domain, Hidden, Ram, RootMap, Space, Switch};
+use crate::ports::{Cpus, Directory, Domain, Ept, Hidden, Ram, RootMap, Space, Switch};
 
 mod seeds;
 #[cfg(test)]
@@ -32,16 +33,18 @@ mod tests;
 
 pub use seeds::seeds;
 
-type Table = Partitions<Space, Cpus, RootMap, Domain>;
+type Table = Partitions<Space, Cpus, Ept, Domain, Directory>;
 
 /// What a run turns on and off, and reads, of the doubles that the partition table owns: the
-/// failures of the hides in the root's EPT and in its IOMMU domain, and of the IOTLB drain; and
-/// the frames that each of those identity maps hid.
+/// failures of the hides and splits in the root's EPT, of the hides in its IOMMU domain, and of the
+/// IOTLB drain; whether new MTRR values cut a large page; and the frames that each of those identity
+/// maps hid.
 #[derive(Default)]
 struct Handles {
     ept_full: Switch,
     iommu_full: Switch,
     stuck: Switch,
+    splits: Switch,
     ept_hidden: Hidden,
     iommu_hidden: Hidden,
 }
@@ -100,8 +103,8 @@ enum Call {
         reps: Vec<Rep>,
         drain_times_out: bool,
     },
-    /// From now on, the hides in the root's EPT, in its IOMMU domain, or in both fail, as when a
-    /// split finds no table, or they succeed again.
+    /// From now on, the root's EPT fails its hides and splits, its IOMMU domain its hides, or both,
+    /// as when a split finds no table, or they succeed again.
     RootMapsFull {
         ept: bool,
         iommu: bool,
@@ -110,6 +113,11 @@ enum Call {
     /// of a call's input or output page.
     RootRam {
         frame: Frame,
+    },
+    /// The root writes its MTRRs: values `mtrrs`, whose memory types cut a large page if `splits`.
+    RetypeRoot {
+        mtrrs: u8,
+        splits: bool,
     },
 }
 
@@ -278,9 +286,13 @@ fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
         iommu_hidden: Hidden::new(pool),
         ..Handles::default()
     };
-    let ept = RootMap {
-        hidden: handles.ept_hidden.clone(),
-        full: handles.ept_full.clone(),
+    let ept = Ept {
+        map: RootMap {
+            hidden: handles.ept_hidden.clone(),
+            full: handles.ept_full.clone(),
+        },
+        mtrrs: 0,
+        splits: handles.splits.clone(),
     };
     let iommu = Domain {
         map: RootMap {
@@ -290,7 +302,8 @@ fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
         stuck: handles.stuck.clone(),
     };
     let slots = usize::from(input.slots % 16) + 1;
-    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu);
+    let vps = Directory::default();
+    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps);
     (table, handles)
 }
 
@@ -359,6 +372,18 @@ fn execute(table: &mut Table, handles: &Handles, call: Call) -> bool {
             let hidden = ram(frame) && !reached;
             assert_eq!(handles.ept_hidden.contains(frame), hidden);
             assert_eq!(handles.iommu_hidden.contains(frame), hidden);
+        }
+        Call::RetypeRoot { mtrrs, splits } => {
+            let (old, new) = (*table.root_mtrrs(), u64::from(mtrrs));
+            handles.splits.set(splits);
+            match table.retype_root(&new, Ghost::assume_new()).0 {
+                // The memory types follow the one MTRR value.
+                Ok(changed) => {
+                    assert_eq!(*table.root_mtrrs(), new);
+                    assert_eq!(changed, old != new);
+                }
+                Err(_) => assert_eq!(*table.root_mtrrs(), old),
+            }
         }
     }
     true

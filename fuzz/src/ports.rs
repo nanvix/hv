@@ -3,12 +3,14 @@
 
 //! Doubles of hv-partition's ports, adapted from its host tests' (crates/hv-partition/src/ports/mock.rs):
 //! an address space whose translations are a map, with a pool frame for its root and one for each
-//! run of 512 guest frames that it maps; the root's identity maps as the frames that they hid; CPUs
-//! that keep the generations as hv-shootdown's protocol does; and an IOMMU that drains. Each one
+//! run of 512 guest frames that it maps; the root's identity maps as the frames that they hid, and
+//! its EPT's memory types as one MTRR value; CPUs that keep the generations as hv-shootdown's
+//! protocol does; an IOMMU that drains; and the VP directory as the children's phases. Each one
 //! asserts the preconditions that its port's specification gives the verified code, so a call
-//! outside them stops the run as a crash. [`Switch`]es make hides and drains fail, as a page-table
-//! split that finds no table and an IOTLB drain that times out do, and the harness reads what the
-//! identity maps hid through their [`Hidden`] sets, while the partition table owns the doubles.
+//! outside them stops the run as a crash. [`Switch`]es make hides, splits, and drains fail, as a
+//! page-table split that finds no table and an IOTLB drain that times out do, and new MTRR values
+//! cut large pages; the harness reads what the identity maps hid through their [`Hidden`] sets,
+//! while the partition table owns the doubles.
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::cell::{Cell, RefCell};
@@ -18,9 +20,11 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use hv_mm::frames::Frames;
+use hv_mm::table::PARTITIONS;
 use hv_paging::mem::DirectMem;
+use hv_partition::partition::Phase;
 use hv_partition::ports::{
-    AddressSpace, Iommu, LARGE_PAGE, MAX_GFN, NoMemory, Rights, RootEpt, Shootdown, Timeout,
+    AddressSpace, Iommu, LARGE_PAGE, MAX_GFN, NoMemory, Rights, RootEpt, Shootdown, Timeout, Vps,
 };
 
 /// Memory that a pool zeroes the frames that it frees or hands back through: a buffer that holds
@@ -249,23 +253,53 @@ impl RootMap {
     }
 }
 
-impl RootEpt for RootMap {
+/// The root's EPT: its identity map, and the MTRR values that its memory types follow, one value
+/// for all of them. While the map's `full` is on, splits fail too; while `splits` is on, new MTRR
+/// values cut a large page.
+pub struct Ept {
+    pub map: RootMap,
+    pub mtrrs: u64,
+    pub splits: Switch,
+}
+
+impl RootEpt for Ept {
+    type Mtrrs = u64;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
-        self.hide_frame(frame)
+        self.map.hide_frame(frame)
     }
 
     fn reveal(&mut self, frame: u64) {
-        self.reveal_frame(frame)
+        self.map.reveal_frame(frame)
+    }
+
+    fn current_mtrrs(&self) -> &u64 {
+        &self.mtrrs
+    }
+
+    fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
+        if self.map.full.on() {
+            return Err(NoMemory);
+        }
+        Ok(self.splits.on() && self.mtrrs != *new)
+    }
+
+    fn retype_mtrrs(&mut self, new: &u64) -> bool {
+        let changed = self.mtrrs != *new;
+        self.mtrrs = *new;
+        changed
     }
 }
 
-/// The root's identity domain. While `stuck` is on, drains time out.
+/// The root's identity domain, which records no faults. While `stuck` is on, drains time out.
 pub struct Domain {
     pub map: RootMap,
     pub stuck: Switch,
 }
 
 impl Iommu for Domain {
+    type Fault = u64;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
     }
@@ -279,6 +313,31 @@ impl Iommu for Domain {
             return Err(Timeout);
         }
         Ok(())
+    }
+
+    fn next_fault(&mut self) -> Option<u64> {
+        None
+    }
+}
+
+/// The VP directory: the phase of each slot that holds a child.
+#[derive(Default)]
+pub struct Directory {
+    phases: BTreeMap<u16, Phase>,
+}
+
+impl Vps for Directory {
+    fn open(&mut self, p: u16) {
+        assert!(0 < p && p < PARTITIONS);
+        assert!(self.phases.insert(p, Phase::Setup).is_none());
+    }
+
+    fn finalize(&mut self, p: u16) {
+        assert_eq!(self.phases.insert(p, Phase::Finalized), Some(Phase::Setup));
+    }
+
+    fn close(&mut self, p: u16) {
+        assert!(self.phases.remove(&p).is_some());
     }
 }
 
