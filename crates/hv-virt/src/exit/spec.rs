@@ -121,7 +121,7 @@ pub open spec fn model_exit(
                 }
             },
         ),
-        Exit::NestedFault { gpa, access } => Some(
+        Exit::NestedFault { gpa, access, .. } => Some(
             if root {
                 model::Exit::RootIntercept
             } else {
