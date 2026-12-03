@@ -241,7 +241,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 (
                     Err(Error::Invalid(Reason::VpState)),
                     pre,
-                    Ghost(model::dispatch(pre@, _cpu as nat, v)),
+                    Ghost(model::dispatch(pre@, _cpu as nat, v, 0)),
                 )
             },
         }
@@ -351,7 +351,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         proofs::lemma_kept(before, *self, pre@);
                         proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v, 0);
                     return (
                         Err(Error::Invalid(Reason::VpState)),
                         pre,
@@ -570,7 +570,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         proofs::lemma_kept(before, *self, pre@);
                         proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v, 0);
                     return (
                         Err(Error::Invalid(Reason::VpState)),
                         pre,
@@ -838,7 +838,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         proofs::lemma_kept(before, *self, pre@);
                         proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v, 0);
                     return (Err(Error::Invalid(Reason::VpState)), pre, Ghost(lin));
                 }
                 true
