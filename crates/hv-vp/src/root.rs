@@ -25,6 +25,7 @@ use hv_virt::exit::{CrOp, Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::reflect::RFLAGS_RF;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -105,10 +106,10 @@ pub enum Next {
 }
 
 /// Completes the root's instruction of `len` bytes: RIP moves past it, which wraps at 32 bits
-/// outside 64-bit mode; the blocking by STI or MOV SS that it was under is over; and the
-/// single-step trap that the processor raises after it is pending (`spec::single_steps`), as VM
-/// entry needs it under the HLT that hv completes. hv completes children's instructions this way
-/// too.
+/// outside 64-bit mode; the blocking by STI or MOV SS that it was under is over; the single-step
+/// trap that the processor raises after it is pending (`spec::single_steps`), as VM entry needs it
+/// under the HLT that hv completes; and RFLAGS.RF is clear, so the next instruction's breakpoint
+/// isn't suppressed. hv completes children's instructions this way too.
 pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     ensures
         final(block).guest() == spec::completed(old(block).guest(), len),
@@ -117,7 +118,8 @@ pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     let efer = block.reg(Reg::Efer);
     let cs = block.reg(Reg::Attributes(Segment::Cs));
     let long = efer & 0x400 != 0 && cs & 0x2000 != 0;
-    let steps = block.reg(Reg::Rflags) & 0x100 != 0 && block.reg(Reg::DebugCtl) & 0x2 == 0;
+    let rflags = block.reg(Reg::Rflags);
+    let steps = rflags & 0x100 != 0 && block.reg(Reg::DebugCtl) & 0x2 == 0;
     let pending = stepped(block.reg(Reg::PendingDebug), steps);
     let rip = block.reg(Reg::Rip);
     let next = (rip as u128 + len as u128) as u64;
@@ -128,6 +130,7 @@ pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     };
     block.set_reg(Reg::Rip, next);
     block.set_reg(Reg::PendingDebug, pending);
+    block.set_reg(Reg::Rflags, rflags & !RFLAGS_RF);
     let nmi_blocked = block.interruptibility().nmi_blocked;
     block.set_blocking(false, nmi_blocked);
 }

@@ -481,6 +481,18 @@ fn a_completed_instruction_raises_the_single_step_trap_unless_btf_is_set() {
     assert_eq!(block.reg(Reg::PendingDebug), 0);
 }
 
+#[test]
+fn a_completed_instruction_clears_rf() {
+    // `complete` clears RF whatever the exit saved: an EPT violation outside event delivery saves
+    // RF set (SDM Vol. 3C §28.3.3), and an instruction that hv emulates after one mustn't suppress
+    // the next instruction's breakpoint.
+    let mut cpu = Cpu::default();
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x1_0246);
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Rflags), 0x246);
+}
+
 /// An AP's vCPU after the root's SIPI: real mode at 9D00:0000, with INIT's CR0 (CD, NW, ET, and
 /// NE, which VMX operation fixes), a 32-bit busy TSS, and RAX holding `rax`.
 fn real_mode(rax: u64) -> Block {
