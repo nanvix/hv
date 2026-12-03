@@ -49,7 +49,8 @@ pub open spec fn stepped(pending: u64, steps: bool) -> u64 {
 }
 
 /// The guest once hv has completed its instruction of `len` bytes: RIP past it, the blocking by
-/// STI or MOV SS that it was under over, and the single-step trap that it raises pending.
+/// STI or MOV SS that it was under over, the single-step trap that it raises pending, and
+/// RFLAGS.RF clear.
 pub open spec fn completed(g: Guest, len: u8) -> Guest {
     let pending = stepped(g.reg(Reg::PendingDebug), single_steps(g));
     Guest {
@@ -57,7 +58,7 @@ pub open spec fn completed(g: Guest, len: u8) -> Guest {
         ..g.with_reg(Reg::Rip, advance(g.reg(Reg::Rip), len, long_mode(g))).with_reg(
             Reg::PendingDebug,
             pending,
-        )
+        ).with_reg(Reg::Rflags, g.reg(Reg::Rflags) & !RFLAGS_RF)
     }
 }
 
