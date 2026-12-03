@@ -287,7 +287,8 @@ impl Partition {
     /// them. A region that sticks out of the range fails the call before it changes anything.
     pub(crate) fn unmap(&self, first: u64, count: u64) -> Result<Status> {
         let end = first + count;
-        let mut regions = self.regions.lock();
+        let mut memory = self.memory.lock();
+        let GuestMemory { regions, call } = &mut *memory;
         let inside = |region: &Region| region.first >= first && region.end() <= end;
         if regions
             .iter()
@@ -295,14 +296,13 @@ impl Partition {
         {
             return Err(EINVAL);
         }
-        let call = Pages::new()?;
         let mut index = 0;
         while index < regions.len() {
             if !regions[index].overlaps(first, count) {
                 index += 1;
                 continue;
             }
-            let status = regions[index].unmap(self, &call)?;
+            let status = regions[index].unmap(self, call)?;
             if status != Status::SUCCESS {
                 return Ok(status);
             }

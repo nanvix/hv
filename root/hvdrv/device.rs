@@ -259,7 +259,7 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let result = partition.unmap(first, count as u64);
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply(writer, &arg, result)
+        reply_status(writer, &arg, result)
     }
 
     fn hvcall(&self, user: UserSlice) -> Result {
