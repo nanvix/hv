@@ -63,7 +63,9 @@ as `\EFI\hv\hvloader.efi` for a firmware boot entry), `hv.elf`, the root's kerne
 and an `hv.toml` that boots them with the disk's command line and without development-only
 settings. Every partition keeps its GUID, since the command line names the root partition by it
 and `/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
-(`tests/scenarios/README.md`).
+(`tests/scenarios/README.md`). Two options, for test labs only, change the image's root partition
+in the build container: `--autologin-tty1` logs root in on the display's console too, and
+`--ssh-key <file>` authorizes more SSH keys for root (`docker/README.md`).
 
 ## Boot paths
 
@@ -77,8 +79,29 @@ The root disk boots two ways, with the same kernel, initramfs, and command line:
 The root's console is COM2 (`console=ttyS1,115200`), because hv owns COM1; root is logged in
 automatically on it. SSH accepts the `ssh/` key for root: Azure Linux disables root logins over
 SSH, and the images re-enable them for keys only. The command line also carries
-`nmi_watchdog=0` and `mem_sleep_default=s2idle`. The Azure Linux child's console is its COM1.
-The minimal child prints `HV_MINIMAL_SHELL_READY` on its console before it starts a shell.
+`nmi_watchdog=0` and `mem_sleep_default=s2idle`.
+
+The Azure Linux child boots through UEFI, as OpenVMM boots it with mu_msvm, `--hv`, its disk on
+VMBus SCSI (storvsc), and a VMBus NIC (netvsc). Its console is COM1 (`console=ttyS0`), where root
+is logged in automatically. Once the boot has finished, a unit of the image,
+`hv-child-ready.service`, prints `HV_CHILD_READY: <state>` there through the kernel log:
+`running`, or `degraded` after a `hv-child: failed unit: <unit>` line for each failed unit.
+
+The minimal child has no disk: a VMM boots its `vmlinuz` and `initramfs.img` directly, with
+`console=ttyS0 earlycon=uart8250,io,0x3f8` on the command line. Its init prints
+`hv-minimal: kernel <release>, cpus <online CPUs>` on the console, then `HV_MINIMAL_SHELL_READY`,
+and then starts a shell. Two words on the command line change that:
+
+- `hv_minimal.cpus=N`: the marker needs N CPUs online. Otherwise init prints
+  `HV_MINIMAL_FAIL: <reason>` instead, on one line.
+- `hv_minimal.poweroff`: init powers the machine off (S5) after the marker or the failure,
+  instead of starting a shell, so that the VMM exits.
+
+Its kernel has Hyper-V's clock and timers (`CONFIG_HYPERV`), which stay idle without Hyper-V's
+CPUID leaves. It boots under OpenVMM's Linux direct boot without `--hv`, on the PIT and the PM
+timer, and with it, on Hyper-V's reference TSC page. OpenVMM exits when the child powers off if
+it runs with `--guest-shutdown-action exit`. With `panic=-1` on the child's command line, a panic
+resets the child, and `--guest-reset-action exit:<code>` then ends OpenVMM with that code.
 
 The initramfs images are generic (dracut `hostonly="no"`): Azure Linux defaults to host-only
 images, which would carry only the drivers of the machine that built them.
@@ -130,7 +153,8 @@ hv's path boots the same disk without firmware: replace the two `pflash` drives 
 `-kernel target\images\root-boot\vmlinuz -initrd target\images\root-boot\initramfs.img -append
 (Get-Content target\images\root-boot\cmdline)`. The minimal child needs no disk:
 `-kernel target\images\minimal\vmlinuz -initrd target\images\minimal\initramfs.img -append
-console=ttyS0 -serial stdio`.
+console=ttyS0 -serial stdio`. With `hv_minimal.poweroff` also on its command line, QEMU exits once
+the child has printed its marker.
 
 ## kernel-hv's patches
 
