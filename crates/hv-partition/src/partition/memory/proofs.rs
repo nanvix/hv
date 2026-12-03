@@ -123,6 +123,24 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     }
 }
 
+/// Child `p`'s generation is at most the last one issued (hv-spec's `inv_tlbs`), so the one that
+/// `pend` gives it is newer.
+pub(super) proof fn lemma_newer<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        t.refines_reps(pre),
+        inv(pre),
+        t.live(p),
+    ensures
+        t.generation(p) <= t.cpus.last(),
+{
+    assert(pre.partitions.contains_key(p));
+    assert(pre.partitions[p] == t.child_view(p));
+}
+
 /// A map rep with the large-page flag, which maps the large page from guest frame `g` of child
 /// `p` to the frames from `f` on, which were the root's alone, refines hv-spec's `map_large`:
 /// the frames are shared with `p`, and `p`'s tables changed only by taking pool frames.

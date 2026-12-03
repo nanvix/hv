@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_shootdown::refinement::covered;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
@@ -192,6 +193,22 @@ pub open spec fn pended(quarantine: Map<Frame, PartitionId>, pending: Option<u16
     }
 }
 
+/// `from` once child `p`'s generations from `lo` to `hi` start at memory `k` of its EPT.
+pub open spec fn started(
+    from: spec_fn(PartitionId, nat) -> nat,
+    p: PartitionId,
+    lo: nat,
+    hi: nat,
+    k: nat,
+) -> spec_fn(PartitionId, nat) -> nat {
+    |q: PartitionId, t: nat|
+        if q == p && lo <= t <= hi {
+            k
+        } else {
+            from(q, t)
+        }
+}
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p` is a child in the table.
     pub open(super) spec fn live(&self, p: PartitionId) -> bool {
@@ -282,9 +299,51 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// What the CPUs may still walk of the children's EPTs is safe to walk (T4): a table that an
     /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
-    /// done.
+    /// done, and what a CPU may read of a child's EPT is within what the child's address space
+    /// held from the generation at which the CPU flushed it on.
     pub open(super) spec fn caches_safe(&self) -> bool {
-        self.quarantines()
+        &&& self.quarantines()
+        &&& self.covers()
+    }
+
+    /// Child `p`'s generation, while it's live.
+    pub open(super) spec fn generation(&self, p: PartitionId) -> nat {
+        self.cpus.generation(p)->0
+    }
+
+    /// The memory of child `p`'s EPT at which generation `t` began.
+    pub open(super) spec fn start(&self, p: PartitionId, t: nat) -> int {
+        (self.from@)(p, t) as int
+    }
+
+    /// What each child's address space held at each of its generations (hv-shootdown's
+    /// `History`).
+    pub open(super) spec fn history(&self) -> Map<(PartitionId, nat), Map<Gfn, Mapping>> {
+        self.history@
+    }
+
+    /// The memories of child `p`'s EPT, in the order of hv's writes (hv-shootdown's `Memories`).
+    pub open(super) spec fn memories(&self, p: PartitionId) -> Seq<Map<Gfn, Mapping>> {
+        self.child(p).space.memories()
+    }
+
+    /// The history holds each child's address space at its generation, and from the memory at
+    /// which each generation up to the child's began, the memories of its EPT hold only
+    /// translations that the child's address space held from that generation on
+    /// (hv-shootdown's `covered`): what a CPU that flushed the child then may read.
+    pub open(super) spec fn covers(&self) -> bool {
+        &&& forall|p: PartitionId| #[trigger]
+            self.live(p) ==> self.history@[(p, self.generation(p))] == self.child(p).space.view()
+        &&& forall|p: PartitionId, t: nat|
+            #![trigger self.start(p, t)]
+            self.live(p) && t <= self.generation(p) ==> covered(
+                self.child(p).space.memories(),
+                self.start(p, t),
+                self.history@,
+                p,
+                t,
+                self.generation(p),
+            )
     }
 
     /// The root's MTRR values, which the memory types of its EPT follow.
