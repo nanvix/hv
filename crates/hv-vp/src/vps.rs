@@ -889,9 +889,49 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         n
     }
 
-    fn vp_frames(&self, p: u16) -> u64 {
-        let n = self.vp_count(p);
-        n as u64 * VP_FRAMES
+    fn vp_frames(&self, p: u16) -> (n: u64) {
+        let ghost owners = self.owners_of(p as nat);
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(spec::below(owners, 0) =~= Set::<Frame>::empty());
+        }
+        if p as usize >= self.phases.len() {
+            proof {
+                assert(owners.dom() =~= Set::<Frame>::empty());
+            }
+            return 0;
+        }
+        let mut n: u64 = 0;
+        let mut i: u32 = 0;
+        while i < MAX_VPS as u32
+            invariant
+                i <= MAX_VPS,
+                n <= i as u64 * VP_FRAMES,
+                self.inv(),
+                p < self.phases@.len(),
+                owners == self.owners_of(p as nat),
+                spec::below(owners, i as nat).finite(),
+                n as nat == spec::below(owners, i as nat).len(),
+            decreases MAX_VPS - i,
+        {
+            proof {
+                proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+                Self::lemma_frames_below(*self, p as nat, i as nat);
+            }
+            if self.entries[key(p, i)].is_some() {
+                n += VP_FRAMES;
+            }
+            i += 1;
+        }
+        proof {
+            assert(spec::below(owners, MAX_VPS as nat) =~= owners.dom()) by {
+                assert forall|f: Frame| #[trigger] owners.contains_key(f) implies owners[f]
+                    < MAX_VPS by {
+                    assert(self.owned_frame(p as nat, f));
+                }
+            }
+        }
+        n
     }
 
     fn stats(&self, p: u16, i: u32) -> VpStats {
