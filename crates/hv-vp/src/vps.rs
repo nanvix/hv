@@ -4,9 +4,11 @@
 //! The partition table's port to the children's VPs (hv-partition's `Vps`), over the directory
 //! that DispatchVp reads without the table's lock (`directory`): so far, what it needs of hv's
 //! glue beside the directory's records, and a child VP's control block, which it builds on that
-//! (`blocks`), and what a child's VPs may hold (`policy`).
+//! (`blocks`), what a child's VPs may hold (`policy`), and where a VP's record holds its registers
+//! (`regs`).
 
 pub mod blocks;
 pub mod policy;
+pub mod regs;
 
 pub use blocks::Blocks;
