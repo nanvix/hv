@@ -215,6 +215,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             large,
                             reason,
                         )
+                        &&& reason == spec::map_reason(
+                            pre@.is_child(p as nat),
+                            pre@.aspace(p as nat),
+                            pre@.frames,
+                            spec::run_pages(pre@),
+                            gfn as nat,
+                            frame as nat,
+                            rights@,
+                            large,
+                        )
                     },
                 }
             }),
@@ -374,6 +384,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& !rep_valid(pre@, rep)
                         &&& r.1@ == pre@
                         &&& map_refused(pre@, p, g, f, rights@, true, reason)
+                        &&& reason == spec::map_reason(
+                            pre@.is_child(p),
+                            pre@.aspace(p),
+                            pre@.frames,
+                            spec::run_pages(pre@),
+                            g,
+                            f,
+                            rights@,
+                            true,
+                        )
                     },
                 }
             }),
@@ -386,9 +406,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         if !rights.read || !gfn.is_multiple_of(LARGE_PAGE) || !frame.is_multiple_of(LARGE_PAGE)
             || gfn >= MAX_GFN || MAX_GFN - gfn < LARGE_PAGE {
+            proof {
+                reveal(spec::large_map_reason);
+            }
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         if self.child_at(i).space.maps_any(gfn) {
+            proof {
+                reveal(spec::large_map_reason);
+            }
             return (Err(Error::Invalid(Reason::InUse)), pre);
         }
         let table = self.frames.table();
@@ -401,8 +427,25 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     limit as nat
                 };
                 assert(in_page(frame as nat, h) && !root_ram(pre@, h));
+                assert(!pre@.frames.contains_key(h));
+                reveal(spec::large_map_reason);
             }
             return (Err(Error::Invalid(Reason::Access)), pre);
+        }
+        proof {
+            assert(spec::large_map_reason(
+                pre@.aspace(p),
+                pre@.frames,
+                spec::run_pages(pre@),
+                gfn as nat,
+                frame as nat,
+                rights@,
+            ) == spec::large_frames_reason(pre@.frames, spec::run_pages(pre@), frame as nat, 0))
+                by {
+                reveal(spec::large_map_reason);
+                assert forall|x: Frame|
+                    in_page(frame as nat, x) implies #[trigger] pre@.frames.contains_key(x) by {}
+            }
         }
         let mut k: u64 = 0;
         while k < LARGE_PAGE
@@ -417,6 +460,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 forall|h: nat|
                     frame <= h < frame + k ==> #[trigger] pre@.frames.contains_key(h)
                         && pre@.frames[h] is Root && !pre@.in_run_page(h),
+                spec::map_reason(
+                    pre@.is_child(i as nat),
+                    pre@.aspace(i as nat),
+                    pre@.frames,
+                    spec::run_pages(pre@),
+                    gfn as nat,
+                    frame as nat,
+                    rights@,
+                    true,
+                ) == spec::large_frames_reason(pre@.frames, spec::run_pages(pre@), frame as nat, 0),
             decreases LARGE_PAGE - k,
         {
             let h = frame + k;
@@ -432,10 +485,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         assert(pre@.frames[h as nat] is Root);
                     }
                 },
-                Owner::Shared { .. } => return (Err(Error::Invalid(Reason::InUse)), pre),
+                Owner::Shared { .. } => {
+                    proof {
+                        proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
+                    }
+                    return (Err(Error::Invalid(Reason::InUse)), pre);
+                },
                 _ => {
                     proof {
                         assert(!root_ram(pre@, h as nat));
+                        proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
                     }
                     return (Err(Error::Invalid(Reason::Access)), pre);
                 },
@@ -443,6 +502,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             if self.vps.in_run_page(h) {
                 proof {
                     assert(pre@.in_run_page(h as nat));
+                    proofs::lemma_large_frames_reason(pre@, frame as nat, k as nat);
                 }
                 return (Err(Error::Invalid(Reason::InUse)), pre);
             }
@@ -492,7 +552,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert forall|h: nat|
                 frame <= h < frame + LARGE_PAGE implies #[trigger] mid.frames@.contains_key(h)
                 && mid.frames@[h] is Root by {
-                assert(pre@.frames.contains_key(h) && pre@.frames[h] is Root);
+                assert(in_page(frame as nat, h));
+                assert(pre@.frames.contains_key(h));
+                assert(pre@.frames[h] is Root);
             }
         }
         // The frames are the root's alone, so they're shared with the child from then on.
