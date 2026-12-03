@@ -60,13 +60,59 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if split.is_ok() {
             self.cpus.wait(0);
         }
+        // Each of the root's two generations starts at its EPT's memory when it comes; neither
+        // half changes the root's translations.
+
+        self.history = Ghost(
+            self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
+        );
+        self.from = Ghost(
+            started(
+                self.from@,
+                ROOT,
+                before.generation(ROOT) + 1,
+                self.generation(ROOT),
+                (self.root.ept.memories().len() - 1) as nat,
+            ),
+        );
+        let ghost mid = *self;
+        proof {
+            super::coverage::lemma_covers_root_bump(before, mid);
+        }
         let r = match split {
             Ok(_) => Ok(self.root.ept.retype_mtrrs(new)),
             Err(e) => Err(e),
         };
+        let ghost typed = *self;
+        proof {
+            if split is Ok {
+                super::coverage::lemma_covers_root_same(mid, typed);
+            } else {
+                super::coverage::lemma_covers_kept(mid, typed);
+            }
+        }
         self.cpus.bump(0);
         self.cpus.wait(0);
+        self.history = Ghost(
+            self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
+        );
+        self.from = Ghost(
+            started(
+                self.from@,
+                ROOT,
+                typed.generation(ROOT) + 1,
+                self.generation(ROOT),
+                (self.root.ept.memories().len() - 1) as nat,
+            ),
+        );
         proof {
+            super::coverage::lemma_unwritten(
+                self.root.ept.memories(),
+                typed.root.ept.view(),
+                self.root.ept.view(),
+            );
+            super::coverage::lemma_covers_root_bump(typed, *self);
+            super::proofs::lemma_quarantine_kept(before, *self);
             proofs::lemma_retyped(before, *self, pre);
         }
         (r, Ghost(retyped(pre)))

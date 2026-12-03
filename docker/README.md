@@ -163,3 +163,19 @@ the `openvmm-hv` RPM does. It copies the stripped binary to `/out/openvmm` and, 
 does, its debug info to `/out/openvmm.dbg`. Cargo's home and target directory live in
 `/cache/openvmm`. `cargo xtask openvmm` builds whatever the submodule holds, and says so when that
 isn't `openvmm.commit` without local changes or untracked files.
+
+### `fuzz`
+
+`fuzz.sh` (`cargo xtask fuzz <target>`) builds a fuzz target from `fuzz/` with cargo-fuzz, with
+debug assertions and AddressSanitizer, and runs it for `--time` seconds (60 by default), with the
+libFuzzer flags that `[package.metadata.flags]` in `fuzz/Cargo.toml` gives the target, such as
+`-max_len` or `-timeout`; xtask refuses those that `fuzz.sh` sets, for the time, the mode, and
+where inputs go. The nightly toolchain and cargo-fuzz that `[fuzz]` pins install once into
+`/cache/fuzz`, which also holds Cargo's home, the build, and each target's corpus,
+`/cache/fuzz/corpus/<target>`, which grows from run to run. libFuzzer also reads the seeds in
+`fuzz/corpus/<target>/` in place, and a copy of the files elsewhere that `[package.metadata.seeds]`
+names for the target, in `/cache/fuzz/seeds/<target>`. An input that crashes the target, leaks,
+times out, or runs out of memory lands in `/out/fuzz/<target>/`
+(`<repo>\target\images\fuzz\<target>`), and the command fails. `cargo xtask fuzz <target> --tmin
+<artifact>` then minimizes one into `minimized-<name>` beside it, for `--time` seconds and with the
+same flags. `cargo xtask fuzz --list` lists the targets.
