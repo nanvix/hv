@@ -62,6 +62,23 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
      root, context, and second-level table writes from the CPU caches before VT-d uses them.
 
    The raw VT-d registers are [below](#raw-vt-d-registers).
+8. **No child on the BSP while the root uses the 8259 PIC.** With `noapic`, the root's legacy
+   interrupts reach the BSP from the 8259 as ExtINT. QEMU injects those into vCPU 0 itself: after
+   an interrupt-window exit it sets the VP's pending event (`WHvRegisterPendingEvent`, ExtINT). If
+   the injection lands while vCPU 0 runs a child, an L2 with RFLAGS.IF = 0 and external-interrupt
+   exiting, WHP takes the child's exit and then fails the VP. QEMU pauses the VM with "WHPX:
+   Unexpected VP exit code 5" (`WHvRunVpExitReasonInvalidVpRegisterValue`), with vCPU 0 at hv's
+   VM-exit entry.
+   - Root vCPUs take ExtINT normally, so runs without children never see it. hvdrv's run-loop stress
+     test ([#673](https://github.com/nanvix/hv/pull/673)) with DispatchVp
+     ([#774](https://github.com/nanvix/hv/pull/774)) on 4 vCPUs failed within seconds. It passed for
+     120 s with no children on vCPU 0, or with the root's PIC-routed serial console quiet.
+   - Nested runs that run children boot the root with its I/O APIC in use: `kernel-hv` from its
+     `.hv1` release on ([#695](https://github.com/nanvix/hv/pull/695),
+     [#697](https://github.com/nanvix/hv/pull/697)), without `noapic`. A quiet console makes the
+     failure rare but doesn't remove it.
+   - Bare metal is unaffected: there, an ExtINT during a child's run is an ordinary
+     external-interrupt exit, and it stays pending for the root.
 
 ## Setup
 
