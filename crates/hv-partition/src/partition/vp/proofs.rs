@@ -748,11 +748,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         }
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
-<<<<<<< HEAD
-||||||| merged common ancestors
-=======
     crate::partition::pool_side::lemma_hidden_kept(before, after);
->>>>>>> origin/main
 }
 
 /// A table whose VP directory changed only VP `v`, to `vp`, with the same run state, refines `pre`
@@ -824,11 +820,7 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
         }
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
-<<<<<<< HEAD
-||||||| merged common ancestors
-=======
     crate::partition::pool_side::lemma_hidden_kept(before, after);
->>>>>>> origin/main
 }
 
 } // verus!

@@ -8,31 +8,13 @@ use vstd::prelude::*;
 
 use super::super::spec::{counted, counted_child};
 use super::*;
-<<<<<<< HEAD
-use crate::partition::spec::tsc_offset_of;
-use crate::ports::spec::pool_of;
-||||||| merged common ancestors
-use crate::ports::spec::pool_of;
-=======
 use crate::ports::MAX_GFN;
 use crate::ports::spec::{large_pages, large_range, pool_of, retabled};
->>>>>>> origin/main
 
 verus! {
 
-<<<<<<< HEAD
-/// A change of the children's counts alone, as `count` makes, keeps the table's refinement: the
-/// same slots hold children, with the same phases, address spaces, and TSC offsets, and the VP
-/// directory is the same.
-pub(in crate::partition) proof fn lemma_counted<
-||||||| merged common ancestors
-/// A change of the children's counts alone, as `count` makes, keeps the table's refinement: the
-/// same slots hold children, with the same phases, address spaces, and TSC offsets.
-pub(in crate::partition) proof fn lemma_counted<
-=======
 /// A child of a well-formed table has its address space's counts.
 pub(in crate::partition) proof fn lemma_counted_slot<
->>>>>>> origin/main
     A: AddressSpace,
     S: Shootdown,
     E: RootEpt,
@@ -200,24 +182,6 @@ pub(in crate::partition) proof fn lemma_used_retabled(
             assert(before[f] == (FrameState::HvPool { user: None }));
         }
     }
-<<<<<<< HEAD
-    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
-        q,
-    ).space.tables().disjoint(after.vps.metadata(q)) by {
-        assert(before.child(q).space.tables().disjoint(before.vps.metadata(q)));
-    }
-    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.vps.tsc_offset(q)
-        == tsc_offset_of(after.child(q).tsc_offset) by {
-        assert(before.vps.tsc_offset(q) == tsc_offset_of(before.child(q).tsc_offset));
-    }
-    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
-        assert(pool_of(before.frames@, q) == before.metadata(q));
-        assert(after.live(q) == before.live(q));
-||||||| merged common ancestors
-    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
-        assert(pool_of(before.frames@, q) == before.metadata(q));
-        assert(after.live(q) == before.live(q));
-=======
     lemma_used_delta(u0, u1, from, to);
 }
 
@@ -269,7 +233,6 @@ pub(in crate::partition) proof fn lemma_used_unlinked(
         if gone.contains(f) {
             assert(pool_of(before, p).contains(f));
         }
->>>>>>> origin/main
     }
     assert(u1 =~= u0.difference(gone).union(to.difference(from)));
     assert(from <= u0) by {

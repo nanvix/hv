@@ -11,6 +11,7 @@ extern crate std;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
+use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
@@ -189,23 +190,9 @@ impl Vps for Directory {
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
         self.regs.remove(&(p, i));
-<<<<<<< HEAD:crates/hv-partition/src/ports/vps/mock.rs
-||||||| merged common ancestors:crates/hv-partition/src/ports/vps/mock.rs
-<<<<<<<<< Temporary merge branch 1
-=======
         self.halted.remove(&(p, i));
->>>>>>> origin/main:crates/hv-partition/doubles/vps.rs
         self.events.remove(&(p, i));
         self.cpuid.remove(&(p, i));
-<<<<<<< HEAD:crates/hv-partition/src/ports/vps/mock.rs
-        self.halted.remove(&(p, i));
-||||||| merged common ancestors:crates/hv-partition/src/ports/vps/mock.rs
-||||||||| merged common ancestors
-=========
-        self.halted.remove(&(p, i));
->>>>>>>>> Temporary merge branch 2
-=======
->>>>>>> origin/main:crates/hv-partition/doubles/vps.rs
         if let Some(record) = self.records.remove(&(p, i)) {
             for frame in record.frames {
                 frames.release(frame, p).unwrap();
