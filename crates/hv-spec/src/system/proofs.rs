@@ -131,4 +131,21 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
     }
 }
 
+/// Every run of steps preserves the invariant.
+pub proof fn lemma_runs_inv(s: State, steps: Seq<Step>, t: State)
+    requires
+        inv(s),
+        runs(s, steps, t),
+    ensures
+        inv(t),
+    decreases steps.len(),
+{
+    if steps.len() > 0 {
+        let mid = choose|mid: State| #[trigger]
+            next(s, mid, steps[0]) && runs(mid, steps.drop_first(), t);
+        lemma_next(s, mid, steps[0]);
+        lemma_runs_inv(mid, steps.drop_first(), t);
+    }
+}
+
 } // verus!

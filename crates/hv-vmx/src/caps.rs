@@ -6,12 +6,15 @@
 //! run on it.
 //!
 //! hv requires what its VMCSs use and treats every other feature as optional. It accepts a
-//! processor that forces controls on, as long as hv's VMCSs can carry them. Nested VMX under
-//! QEMU/WHPX (docs/nested-probe.md) passes: it forces HLT, MWAIT, and MONITOR exiting on, and it has
-//! no VMX-preemption timer, no wait-for-SIPI activity state, no APIC virtualization, VMCS
-//! shadowing, PML, or WBINVD exiting, and only write-back EPT paging structures. A processor
-//! without the TRUE capability MSRs (IA32_VMX_BASIC[55]) forces CR3-load and CR3-store exiting on,
-//! which hv doesn't handle, so hv refuses it.
+//! processor that forces controls on, as long as hv's VMCSs can carry them. It also requires the
+//! bits that VMX operation fixes in CR0 and CR4 to let a guest run in real mode, as RESET, INIT, and
+//! a new VP start one (`spec::fixed_ok`): Intel's processors and nested VMX fix only PE, NE, and PG
+//! in CR0, and VMXE in CR4, to 1. Nested VMX under QEMU/WHPX (docs/nested-probe.md) passes: it
+//! forces HLT, MWAIT, and MONITOR exiting on, and it has no VMX-preemption timer, no wait-for-SIPI
+//! activity state, no APIC virtualization, VMCS shadowing, PML, or WBINVD exiting, and only
+//! write-back EPT paging structures. A processor without the TRUE capability MSRs
+//! (IA32_VMX_BASIC[55]) forces CR3-load and CR3-store exiting on, which hv doesn't handle, so hv
+//! refuses it.
 //!
 //! Discovery also reports whether the processor is immune to iTLB multihit (CVE-2018-12207), a
 //! machine check when a guest executes from a page whose size the paging structures change. On a
@@ -136,6 +139,18 @@ pub const EPT_VPID_USED: u64 = 0x0601_0610_4040;
 /// larger, so hv traps guest writes to IA32_DEBUGCTL and keeps them within these bits.
 pub const DEBUGCTL_SUPPORTED: u64 = 0x3;
 
+/// The CR0 bits that hv lets VMX operation fix to 1 (IA32_VMX_CR0_FIXED0, A.7): PE and PG, which
+/// unrestricted guest frees, NE, and ET, which a real-mode guest of hv's sets.
+pub const CR0_FIXABLE: u64 = 0x8000_0031;
+
+/// The CR0 bits that a real-mode guest of hv's sets, which IA32_VMX_CR0_FIXED1 must let be 1: NE
+/// and ET.
+pub const CR0_REAL: u64 = 0x30;
+
+/// The CR4 bit that hv lets VMX operation fix to 1 (IA32_VMX_CR4_FIXED0, A.8), and which
+/// IA32_VMX_CR4_FIXED1 must let be 1: VMXE, the only CR4 bit that a real-mode guest of hv's sets.
+pub const CR4_FIXABLE: u64 = 0x2000;
+
 /// What a processor lacks that hv needs from VMX.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
@@ -160,6 +175,11 @@ pub enum Missing {
     /// CPUID reports a linear-address width other than 48 or 57 bits, or a MAXPHYADDR above 52
     /// bits or not above the TME key-ID bits.
     AddressWidths,
+    /// VMX operation fixes a CR0 or CR4 bit that a real-mode guest of hv's can't have
+    /// (`spec::fixed_ok`): IA32_VMX_CR0_FIXED0 fixes to 1 a bit other than PE, ET, NE, and PG,
+    /// IA32_VMX_CR0_FIXED1 fixes ET or NE to 0, IA32_VMX_CR4_FIXED0 fixes to 1 a bit other than
+    /// VMXE, or IA32_VMX_CR4_FIXED1 fixes VMXE to 0.
+    FixedBits,
 }
 
 /// The VMX capabilities of a processor that has everything hv needs (`spec::requirements_met`):
@@ -349,6 +369,10 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     if !(vmx.tme_keyid_bits < vmx.maxphyaddr && vmx.maxphyaddr <= 52 && (vmx.linear_width == 48
         || vmx.linear_width == 57)) {
         return Err(Missing::AddressWidths);
+    }
+    if vmx.cr0_fixed0 & !CR0_FIXABLE != 0 || vmx.cr0_fixed1 & CR0_REAL != CR0_REAL || vmx.cr4_fixed0
+        & !CR4_FIXABLE != 0 || vmx.cr4_fixed1 & CR4_FIXABLE != CR4_FIXABLE {
+        return Err(Missing::FixedBits);
     }
     Ok(
         Caps {
