@@ -105,16 +105,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& counts is Some <==> s.is_child(p as nat)
                     &&& counts matches Some(c) ==> c.mapped_pages == s.aspace(p as nat).len()
                 },
-            counts matches Some(c) ==> (self.table_frames(p as nat).len() + self.vps.metadata(
-                p as nat,
-            ).len() <= u64::MAX ==> c.pool_frames == self.table_frames(p as nat).len()
-                + self.vps.metadata(p as nat).len()),
+            counts matches Some(c) ==> (self.metadata(p as nat).len() <= u64::MAX ==> c.pool_frames
+                == self.metadata(p as nat).len()),
     {
         let i = self.slot(p)?;
         let child = self.child_at(i);
         proof {
             proofs::lemma_counted_slot(*self, p as nat);
             proofs::lemma_counts(self.child(p as nat));
+            vstd::set_lib::lemma_set_disjoint_lens(
+                self.child(p as nat).space.tables(),
+                self.vps.metadata(p as nat),
+            );
         }
         let (vps, frames) = (self.vps.vp_count(i as u16), self.vps.vp_frames(i as u16));
         let pool_frames = adjust(child.tables, frames, 0);
