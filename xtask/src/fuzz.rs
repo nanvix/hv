@@ -29,8 +29,9 @@ pub struct Args {
     /// List the targets, fuzz/fuzz_targets/<target>.rs
     #[arg(long, conflicts_with_all = ["target", "time", "tmin"])]
     list: bool,
-    /// How long to fuzz, or to minimize with --tmin, in seconds
-    #[arg(long, default_value_t = 60)]
+    /// How long to fuzz, or to minimize with --tmin, in seconds (at least 1: libFuzzer takes 0 as no
+    /// limit)
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
     time: u64,
     /// Minimize this crash, which a run left in target/images/fuzz/<target>/, instead of fuzzing
     #[arg(long, value_name = "ARTIFACT")]
