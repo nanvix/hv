@@ -271,14 +271,14 @@ fn mapping_refuses_frames_that_are_not_the_roots_ram() {
 #[test]
 fn mapping_refuses_bad_rights_guest_frames_and_partitions() {
     let mut t = table();
-    let read_only = Rights {
+    let execute_only = Rights {
         read: false,
         write: false,
         execute: true,
     };
     let bad = Err(Error::Invalid(Reason::Parameter));
     assert_eq!(
-        t.map_gpa(1, 0x10, 0x20, read_only, false, Ghost::assume_new())
+        t.map_gpa(1, 0x10, 0x20, execute_only, false, Ghost::assume_new())
             .0,
         bad
     );
@@ -454,6 +454,8 @@ fn unmapping_large_skips_pages_that_map_nothing_and_refuses_misaligned_ones() {
     let mut t = table();
     map(&mut t, 1, 0x400, 0x22);
     assert_eq!(unmap_large(&mut t, 1, 0x200), Ok(()));
+    // The last aligned page of the guest frames' range, whose run of 512 doesn't fit in a u64.
+    assert_eq!(unmap_large(&mut t, 1, 0xffff_ffff_ffff_fe00), Ok(()));
     assert_eq!(
         unmap_large(&mut t, 1, 0x401),
         Err(Error::Invalid(Reason::Parameter))

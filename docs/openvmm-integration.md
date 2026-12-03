@@ -37,7 +37,9 @@ commits", which is what a future upstreaming proposal needs.
   (owner decision, 2026-12-01).
 - Upstream's pull-request workflows run only for `main` and `release/*`, so pull requests against
   `hv/main` don't start OpenVMM's CI. hv's CI builds the submodule (the fork is public, so the
-  checkout needs no token).
+  checkout needs no token). GitHub doesn't run the fork's own workflows either, so hv's
+  `virt-hv.yml` checks `virt_hv` at a pull request's head on demand (`docs/ci.md`), and the pull
+  request links the run.
 
 **Syncing with upstream:**
 - Never rewrite `hv/main`: hv commits reference its commits through the submodule, so a rewrite

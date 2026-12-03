@@ -62,6 +62,50 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
      root, context, and second-level table writes from the CPU caches before VT-d uses them.
 
    The raw VT-d registers are [below](#raw-vt-d-registers).
+8. **No child on the BSP while the root uses the 8259 PIC.** With `noapic`, the root's legacy
+   interrupts reach the BSP, which is vCPU 0 under QEMU, from the 8259 as ExtINT. QEMU injects those
+   into vCPU 0 itself: after an interrupt-window exit it sets the VP's pending event
+   (`WHvRegisterPendingEvent`, ExtINT). If the injection lands while vCPU 0 runs a child, an L2 with
+   RFLAGS.IF = 0 and external-interrupt exiting, Hyper-V takes the child's exit and then fails the
+   VP: QEMU pauses the VM with "WHPX: Unexpected VP exit code 5"
+   (`WHvRunVpExitReasonInvalidVpRegisterValue`), with vCPU 0 at hv's VM-exit entry.
+   - While vCPU 0 runs the root's vCPU instead, the root takes the injected ExtINT as it would on
+     bare metal, so runs without children never see the failure. hvdrv's run-loop stress test
+     ([#673](https://github.com/nanvix/hv/pull/673)) with DispatchVp
+     ([#774](https://github.com/nanvix/hv/pull/774)) on 4 vCPUs failed within seconds. It passed for
+     120 s with no children on vCPU 0, or with the root's PIC-routed serial console quiet.
+   - Nested runs that run children boot the root with its I/O APIC in use: `kernel-hv` from its
+     `.hv1` release on ([#695](https://github.com/nanvix/hv/pull/695),
+     [#697](https://github.com/nanvix/hv/pull/697)), without `noapic`. There, QEMU hands the root's
+     interrupts to Hyper-V's in-kernel APIC (`WHvRequestInterrupt`) instead of writing the VP's
+     pending event. With such a root on 4 vCPUs, the same stress test passed for 120 s without CPU
+     hotplug and for 600 s with it (6.06M dispatches), with no exit code 5. A quiet console on a
+     `noapic` root makes the failure rare but doesn't remove it.
+   - Bare metal is unaffected: there, an ExtINT during a child's run is an ordinary
+     external-interrupt exit, and it stays pending for the root.
+9. **An interrupt for a vCPU that runs the root waits for the vCPU's next exit.** hv runs the root
+   without external-interrupt exiting (docs/PLAN.md §4.3: the root takes its interrupts directly).
+   Under WHPX, an interrupt for a vCPU that is running the root reaches the root only when the vCPU
+   next passes through hv. A busy root vCPU, or one in an exit-free loop such as `idle=poll`'s, can
+   then miss its IPIs and its own LAPIC timer for tens of seconds. Linux reports soft lockups in
+   `smp_call_function_many_cond` on the CPUs that wait for its IPIs, and an RCU stall ("timer
+   wakeup didn't happen ... cpu=N") for its timer. With the default HLT idle loop it's rare, since
+   every HLT exits.
+   - hv's mitigation, under a hypervisor only, is PAUSE exiting for the root. Linux's busy loops
+     spin on PAUSE (`cpu_relax()`): `idle=poll`'s loop, the csd waits, and spinlocks. So each spin
+     passes through hv, and the vCPU's held interrupts arrive on the way back. WHPX offers no
+     PAUSE-loop exiting (fallback 5), which would exit only on long spins, so every PAUSE exits. With
+     `idle=poll`, root-azurelinux passed 15 of 15 runs with it, with no soft lockups or RCU stalls.
+     Without it, all 8 runs stalled, for tens of seconds or for good, and 5 failed (2026-12-03). A
+     kick of each forwarded IPI's target ([#834](https://github.com/nanvix/hv/pull/834)) made no
+     measurable difference: all 5 runs with only the kick stalled. Linux skips the IPI to a CPU that
+     polls for work, and no kick reaches a vCPU's own timer.
+   - A root vCPU in a loop with neither PAUSE nor an exit, such as a compute-bound user process,
+     still gets its interrupts only at its next exit.
+   - Bare metal is unaffected. The full fix would be external-interrupt exiting, with hv injecting
+     each vector, under a hypervisor. That would change the root's interrupt model, so it's out of
+     scope unless WHPX root runs become unreliable: more than 1 failing root-azurelinux run in 10
+     (orchestrator, 2026-12-02).
 
 ## Setup
 
