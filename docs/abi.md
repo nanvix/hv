@@ -151,7 +151,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
-| `0502h` | `Stats` | Simple | Scope (hv, a child, or a child's VP) → its counters |
+| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, or hv's exits) → its counters |
 
 Rep limits in parentheses are what one page holds, or the control word's limit.
 
@@ -271,10 +271,12 @@ boot's log, which it finds in the persistent log region ([the boot protocol](#th
 own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is
 marked `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line
 breaks and replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of
-this boot. `Stats`
-returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
-mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
-dispatches, exits that hv handled).
+this boot. `Stats` returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged),
+a child's (VPs, mapped guest pages, pool frames that hold its metadata), a VP's (dispatches, exits for the VMM,
+interrupted dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason
+below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the
+children's. A VM-entry failure counts under its basic reason. hv adds up each CPU's counts without stopping the
+CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these.
 
 ## Registers
 

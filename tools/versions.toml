@@ -100,8 +100,8 @@ mu-msvm-sha256 = "11de0809a9ce7b18d35b302dce4198bccf26f2e681ffd63c54cafe9ec843bb
 rpm-release = 1
 
 [fuzz]
-# cargo-fuzz runs the fuzz targets under crates/*/fuzz in an Azure Linux 4 container
-# (crates/hv-acpi/fuzz/README.md). It needs a nightly toolchain, which the fuzz crates use instead
-# of rust.toolchain.
+# cargo-fuzz runs the fuzz targets in fuzz/ in a Linux container, through `cargo xtask fuzz`
+# (docker/scripts/fuzz.sh). It needs a nightly toolchain, which fuzz/ uses instead of
+# rust.toolchain; fuzz/rust-toolchain.toml pins it too, and an xtask test checks that they match.
 nightly = "nightly-2026-11-30"
 cargo-fuzz = "0.13.2"
