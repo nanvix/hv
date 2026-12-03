@@ -31,10 +31,34 @@ pub open spec fn advance(rip: u64, len: u8, long: bool) -> u64 {
     }
 }
 
-/// The guest once hv has completed its instruction of `len` bytes: RIP past it, and the blocking
-/// by STI or MOV SS that it was under over.
+/// The processor raises a single-step trap after the guest's instruction: RFLAGS.TF (bit 8) is
+/// set, and IA32_DEBUGCTL.BTF (bit 1), which keeps single steps for branches, is clear. hv
+/// completes no branch.
+pub open spec fn single_steps(g: Guest) -> bool {
+    g.reg(Reg::Rflags) & 0x100 != 0 && g.reg(Reg::DebugCtl) & 0x2 == 0
+}
+
+/// The pending debug exceptions once an instruction completes: B0 to B3 stay, and single step
+/// (bit 4) is pending exactly when the instruction raises it.
+pub open spec fn stepped(pending: u64, steps: bool) -> u64 {
+    (pending & 0xf) | if steps {
+        0x10u64
+    } else {
+        0u64
+    }
+}
+
+/// The guest once hv has completed its instruction of `len` bytes: RIP past it, the blocking by
+/// STI or MOV SS that it was under over, and the single-step trap that it raises pending.
 pub open spec fn completed(g: Guest, len: u8) -> Guest {
-    Guest { shadow: false, ..g.with_reg(Reg::Rip, advance(g.reg(Reg::Rip), len, long_mode(g))) }
+    let pending = stepped(g.reg(Reg::PendingDebug), single_steps(g));
+    Guest {
+        shadow: false,
+        ..g.with_reg(Reg::Rip, advance(g.reg(Reg::Rip), len, long_mode(g))).with_reg(
+            Reg::PendingDebug,
+            pending,
+        )
+    }
 }
 
 /// EDX:EAX, the operand of WRMSR and XSETBV.
