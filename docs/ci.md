@@ -1,27 +1,29 @@
 # CI
 
 hv's CI runs on GitHub-hosted Ubuntu runners (`ubuntu-26.04`). There's no self-hosted runner, so the QEMU scenarios
-that need VT-x run locally, under WHPX (docs/PLAN.md §2.1). Every job runs one `cargo xtask` command, so the same
+that need VT-x run locally, under WHPX (docs/PLAN.md §2.1). Every check runs one `cargo xtask` command, so the same
 checks run on a development machine.
 
 ## What runs when
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `trust-report`, `lint`, `build`, `boot-smoke`, `test`, `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, and boot-smoke, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
+| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
-ready for review runs them. `main` requires the six checks of `ci.yml` and resolved review conversations.
+ready for review runs them. `main` requires `ci.yml`'s two checks, `checks` and `verify`, and resolved review
+conversations.
 `linux-artifacts` isn't required: its path filter keeps it from running on most pull requests, and a required check
 that never runs blocks the merge.
 
-The jobs of `ci.yml`:
+The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a job of its own:
 
-| Job | Command | Passes when |
+| Check | Command | Passes when |
 |---|---|---|
-| `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`, every trusted item has a `docs/TRUSTED.md` entry, and no entry is stale |
+| `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`; every trusted item has exactly one `docs/TRUSTED.md` entry, and no entry is stale; the verified crates keep their code inside `verus!`, and build only on workspace packages and Verus's crates ([docs/TRUSTED.md](TRUSTED.md), "Policy") |
 | `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target), and verusfmt (the verified crates) are clean |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
@@ -39,18 +41,26 @@ share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools
 `cargo fmt --check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to
 `main`, runs on demand, and the nightly stability runs check everything.
 
+The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
+and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
+of the six jobs that `ci.yml` had then waited a median 9.5 minutes (p90 32) and ran a median 0.4 to 0.8 minutes.
+In one job, they queue once and share one setup and one compile cache. Each step runs even after another fails, so
+a run shows every check's result, and the job's summary lists their outcomes. `boot-smoke` joined the job because it
+never failed in that day's runs, so being required with the rest costs nothing; Verus, the slowest check, keeps a job
+of its own.
+
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
-since rustdoc can include a package's own) skips the work of `lint`, `build`, `boot-smoke`, `test`, and `verify`. Each
-job's first step after the checkout finds that out from the same diff, before any setup, and the job then reports
-success within seconds, so the required checks still appear. Nothing in `lint` applies to documentation today.
-`trust-report` always runs, because it reads `docs/TRUSTED.md`.
+since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, and the work of `verify`. Each
+job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
+required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
+it reads `docs/TRUSTED.md`.
 
 A new push to a pull request cancels the run that it supersedes. Each push to `main` gets a concurrency group of its
 own, so that every merge commit gets a result: GitHub keeps only the newest pending run of a group, and a shared
 group would drop the runs of merges that land close together.
 
 `gh workflow run CI --ref <branch>` runs `ci.yml` on demand, on the branch's head. Like a push to `main`, the run
-checks every package, does every job's work, and reports the same six checks, in a concurrency group of its commit.
+checks every package, does every job's work, and reports the same two checks, in a concurrency group of its commit.
 It gives `main` a result when GitHub drops the event of a push, as it does during an Actions outage.
 
 `verify-stability.yml` checks that the proofs don't depend on luck ([docs/verification.md](verification.md),
@@ -84,14 +94,25 @@ OpenVMM's `virt_hv` links `libhv`, and OpenVMM builds with its own toolchain (1.
 which the build image installs, whenever it runs: for a change to `root/libhv`, to `hv-abi` or `hvdrv-uapi` (in
 `root/hvdrv`), which `libhv` uses, and nightly, which catches a dependency update in `Cargo.lock`.
 
+`virt-hv.yml` checks OpenVMM's `virt_hv` backend, which lands on the `nanvix/openvmm` fork's `hv/main`
+([OpenVMM integration](openvmm-integration.md)). GitHub doesn't run the fork's workflows "due to the scale of GitHub
+Actions usage", until a maintainer turns them back on, so hv's repository runs the check on demand instead:
+`gh workflow run virt-hv.yml -R nanvix/hv -f ref=<commit>` checks the fork out at the commit, and runs OpenVMM's
+rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes from the fork's `hv/main`, then
+clippy (`-D warnings`), rustdoc, and the tests of `virt_hv` alone, with OpenVMM's toolchain and `--locked`. A
+`virt_hv` pull request's body links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its
+pull requests if its workflows come back. The run executes the commit's build scripts and tests on `main`'s ref, in
+`main`'s cache scope, so the job has no cache step, and so it can't write cache entries that hv's CI would restore;
+dispatch it only on commits that the fleet wrote and that you've read.
+
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
   `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
-  `boot-smoke` job prints their versions.
+  `checks` job's QEMU step prints their versions.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
   by digest. Pull requests start from `main`'s caches, and only runs on `main` save cargo caches: a pull request's
   own entries, one per job, would fill the repository's 10 GB of caches, and GitHub would evict `main`'s, the
-  `kernel-hv` RPMs among them.
+  `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another repository's code in `main`'s scope.
 - The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
 
 ## Reproducing CI locally

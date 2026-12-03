@@ -142,54 +142,63 @@ pub open spec fn cpl(regs: Regs) -> nat {
     crate::abi::cpl(regs)
 }
 
-/// The root VP's registers once hv returns `outcome` from its VMCALL; the ABI defines them
+/// The root VP's registers once hv returns `outcome` from its VMCALL, which is `len` bytes long
+/// (the VM exit reports the instruction's length, prefixes included); the ABI defines them
 /// (`abi::vmcall_return`). When the call completes: the status and the reps completed in RAX, a
 /// fast call's outputs in their registers, and RIP past the VMCALL. When it continues: the new rep
 /// start index in RCX, and nothing else, so the root re-executes the same call from there. Other
 /// outputs go to the output page, root memory, which the model leaves out.
 #[verifier::opaque]
-pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
-    crate::abi::vmcall_return(regs, outcome)
+pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
+    crate::abi::vmcall_return(regs, outcome, len)
 }
 
-/// `s` once the root VP on `cpu` resumes from its VMCALL with `outcome`.
-pub open spec fn returned(s: State, cpu: CpuId, outcome: Outcome) -> State {
+/// `s` once the root VP on `cpu` resumes from its VMCALL, `len` bytes long, with `outcome`.
+pub open spec fn returned(s: State, cpu: CpuId, outcome: Outcome, len: nat) -> State {
     let r = VpRef { partition: ROOT, index: cpu };
-    s.with_vp(r, Vp { regs: vmcall_return(s.vp(r).regs, outcome), ..s.vp(r) })
+    s.with_vp(r, Vp { regs: vmcall_return(s.vp(r).regs, outcome, len), ..s.vp(r) })
 }
 
-/// The root VP on `cpu`, at CPL 0, executes VMCALL with `call`, and hv returns `outcome`. Only the
-/// root's kernel calls hv: a VMCALL from the root's user mode, and every child's, is an exit
-/// instead (`exit::Exit::Vmcall`).
+/// The root VP on `cpu`, at CPL 0, executes VMCALL with `call`, and hv returns `outcome`. The
+/// VMCALL is `len` bytes long, since prefixes may precede it. Only the root's kernel calls hv: a
+/// VMCALL from the root's user mode, and every child's, is an exit instead (`exit::Exit::Vmcall`).
 pub open spec fn hypercall(
     pre: State,
     post: State,
     cpu: CpuId,
     call: Hypercall,
     outcome: Outcome,
+    len: nat,
 ) -> bool {
     &&& pre.cpus.contains_key(cpu)
     &&& pre.cpus[cpu].mode is Root
     &&& cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0
     &&& match call {
-        Hypercall::Simple { call } => simple(pre, post, cpu, call, outcome),
-        Hypercall::Rep { reps, start } => rep::rep_call(pre, post, cpu, reps, start, outcome),
+        Hypercall::Simple { call } => simple(pre, post, cpu, call, outcome, len),
+        Hypercall::Rep { reps, start } => rep::rep_call(pre, post, cpu, reps, start, outcome, len),
         Hypercall::Malformed { start, code } => {
             &&& outcome.status == Some(Status::Invalid { code })
             &&& outcome.reps == start
             &&& outcome.out.len() == 0
-            &&& post == returned(pre, cpu, outcome)
+            &&& post == returned(pre, cpu, outcome, len)
         },
     }
 }
 
 /// A simple call completes. A valid call succeeds, with its effect and output, except that one
 /// that needs hv metadata may fail with `InsufficientMemory`; an invalid one fails with
-/// `Invalid`, and a status code that says why. A failed call has no effect. DispatchVp's root VP resumes only when the VP exits
-/// (`exit::to_root`), with the exit message.
-pub open spec fn simple(pre: State, post: State, cpu: CpuId, call: Call, outcome: Outcome) -> bool {
+/// `Invalid`, and a status code that says why. A failed call has no effect. DispatchVp's root VP
+/// resumes only when the VP exits (`exit::to_root`), with the exit message.
+pub open spec fn simple(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    call: Call,
+    outcome: Outcome,
+    len: nat,
+) -> bool {
     let out = outcome.out;
-    let failed = out.len() == 0 && post == returned(pre, cpu, outcome);
+    let failed = out.len() == 0 && post == returned(pre, cpu, outcome, len);
     &&& outcome.reps == 0
     &&& match outcome.status {
         Some(Status::Success) => {
@@ -197,9 +206,9 @@ pub open spec fn simple(pre: State, post: State, cpu: CpuId, call: Call, outcome
             &&& out.len() == 1
             &&& output(pre, call, out[0])
             &&& post == if call is DispatchVp {
-                effect(pre, cpu, call, out[0])
+                effect(pre, cpu, call, out[0], len)
             } else {
-                returned(effect(pre, cpu, call, out[0]), cpu, outcome)
+                returned(effect(pre, cpu, call, out[0], len), cpu, outcome, len)
             }
         },
         Some(Status::Invalid { code }) => !valid(pre, call) && explains(pre, call, code) && failed,
@@ -242,7 +251,7 @@ pub open spec fn supported_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// When simple call `call` is valid in `s`.
 pub open spec fn valid(s: State, call: Call) -> bool {
     match call {
-        Call::CreatePartition => true,
+        Call::CreatePartition => partition::has_room(s),
         Call::DeletePartition { partition } => partition::deletable(s, partition),
         Call::GetProperty { partition, prop } => {
             s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
@@ -299,8 +308,8 @@ pub open spec fn valid(s: State, call: Call) -> bool {
 }
 
 /// The effect of valid simple call `call` on `s`, by the root VP on `cpu`, with output `out`.
-/// DispatchVp hands the CPU to the VP.
-pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output) -> State {
+/// DispatchVp hands the CPU to the VP, and the CPU keeps the length of the VMCALL, `len`.
+pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat) -> State {
     match call {
         Call::CreatePartition => partition::create(s, out->id),
         Call::DeletePartition { partition } => partition::delete(s, partition),
@@ -318,6 +327,7 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output) -> State 
             vp::take_inputs(s, vp, dirty, event),
             cpu,
             vp,
+            len,
         ),
         Call::SetVpState { vp, regs, activity } => vp::set_state(s, vp, regs, activity, out->value),
         Call::SetVpCpuid { vp, entries } => vp::set_cpuid(s, vp, entries),

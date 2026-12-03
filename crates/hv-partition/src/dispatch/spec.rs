@@ -5,7 +5,7 @@ use hv_abi_verus::hypercall::{Status, status as code};
 use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::explain::in_use;
 use hv_spec::hypercall::memory::in_large;
-use hv_spec::hypercall::partition::{handleable_msrs, in_setup};
+use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
 use hv_spec::hypercall::vp::max_vps;
 use hv_spec::hypercall::{Call, Rep};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES};
@@ -53,6 +53,7 @@ pub open spec fn range_at(p: Seq<u8>, k: int) -> (u32, u32) {
 /// What `reason` says about `s` when the table refuses call `call`.
 pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
     match call {
+        Call::CreatePartition => reason == Reason::NoResources && !has_room(s),
         Call::DeletePartition { partition } => match reason {
             Reason::Partition => !s.is_child(partition),
             Reason::InUse => s.is_child(partition),
