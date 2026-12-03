@@ -35,12 +35,12 @@ if it has a GOP console. Then it stops the platform explicitly: it waits the pan
 screen ([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then resets through the chipset's reset
 control register (port 0xCF9). When CPUID reports a hypervisor, as in test runs, hv first writes QEMU's
 `isa-debug-exit` port, which ends the run if the VM has that device, usually before hv gets to the reset. A VM
-without the device goes on to the delay and the reset, as bare metal does, and so does a test that exercises the
-reset, such as the warm-reboot test, which has hv skip that write. If the CPU that reports the error hits another
-fatal error at any point before the reset, hv skips whatever is left of the report, the screen, and the delay, and
-goes on to stop the platform: the screen may be missing or partial. A fatal error on any other CPU meanwhile stops
-only that CPU, and the report goes on. Under QEMU/WHPX, a triple fault of hv itself would hang the VM instead of
-resetting it.
+without the device goes on as bare metal does, to the delay if hv drew a panic screen, and then the reset, and so
+does a test that exercises the reset, such as the warm-reboot test, which has hv skip that write. If the CPU that
+reports the error hits another fatal error at any point before the reset, hv skips whatever is left of the report,
+the screen, and the delay, and goes on to stop the platform: the screen may be missing or partial. A fatal error on
+any other CPU meanwhile stops only that CPU, and the report goes on. Under QEMU/WHPX, a triple fault of hv itself
+would hang the VM instead of resetting it.
 
 ## The GOP text console
 
