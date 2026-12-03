@@ -266,18 +266,21 @@ pub unsafe fn install(cpu: &'static PerCpu, ist: [u64; 3]) {
     // SAFETY: the tables stay in place for good, and the caller guarantees that only this CPU
     // uses them and the stacks.
     unsafe { gdt::load(cpu.tables.get(), ist) };
-    // SAFETY: IA32_GS_BASE exists on every x86-64 processor, and loading the segments, which may
-    // have cleared it, came first.
+    // SAFETY: IA32_GS_BASE exists on every x86-64 processor. The write points the GS base at this
+    // CPU's data, as the code after it expects, after loading the segments, which may have
+    // cleared it.
     unsafe { msr::write(GS_BASE_MSR, cpu as *const PerCpu as u64) };
 }
 
-/// The data of the CPU that runs this code.
+/// The data of the CPU that runs this code. hv's entry paths (`main`, and the APs' entry) run
+/// [`install`] on each CPU before anything on it calls this.
 pub fn current() -> &'static PerCpu {
     // SAFETY: reading IA32_GS_BASE has no side effect.
     let base = unsafe { msr::read(GS_BASE_MSR) };
-    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good. The
-    // CPU writes its descriptor tables while references to its data are live, so the tables sit
-    // in an `UnsafeCell`, which these references don't cover.
+    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good, and
+    // every CPU runs `install` before anything calls this. The CPU writes its descriptor tables
+    // while references to its data are live, so the tables sit in an `UnsafeCell`, which these
+    // references don't cover.
     unsafe { &*(base as *const PerCpu) }
 }
 
