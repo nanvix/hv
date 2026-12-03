@@ -18,9 +18,14 @@ stateDiagram-v2
     direction LR
     [*] --> Running
     Running --> Fatal: exception, panic, watchdog, machine check
-    Fatal --> Reported: the other CPUs stop; the report goes to every console and both logs
+    Fatal --> Reported: the other CPUs stop, and the report goes to every console and both logs
     Reported --> Shown: the panic screen, with a GOP console
-    Shown --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
+    Shown --> [*]: the panic delay, then a platform reset, unless QEMU ends a test run first
+    Reported --> [*]: without a GOP console, a platform reset, unless QEMU ends a test run first
+    note right of Fatal
+        Another fatal error on the reporting CPU
+        skips whatever is left, up to the reset
+    end note
 ```
 
 ## Stopping the other CPUs
@@ -137,9 +142,12 @@ the screen is shown, for whoever watches it, such as a test that dumps the scree
 Then it waits the panic delay, so that a person can read the screen, and resets the platform explicitly (§4.3).
 The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. The TSC times it; before
 hv has calibrated the TSC, it assumes the fastest TSC, 10 GHz, so the delay may last longer. In test runs,
-which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so a test doesn't wait
-for the delay, unless it exercises the reset itself: the warm-reboot test has hv skip that write, wait, and reset, so
-that the next boot finds the persistent log. Without a GOP console, there's no screen and no delay. There is no mode
+which run under a hypervisor, hv first writes QEMU's `isa-debug-exit` port, which ends the run if the VM has that
+device, so a test doesn't wait for the delay. A test that exercises the reset itself has hv skip that write: the
+warm-reboot test waits and resets, so that the next boot finds the persistent log. Without a GOP console, there's no
+screen and no delay. If the reporting CPU hits another fatal error at any point before the reset, hv skips whatever
+is left of the report, the screen, and the delay, and goes on to the reset, so the screen may be missing or partial;
+a fatal error on another CPU meanwhile only stops that CPU ([above](#stopping-the-other-cpus)). There is no mode
 that halts with the screen until a power cycle: the persistent log serves post-mortems.
 
 ## Streaming the log
@@ -204,8 +212,7 @@ quiet machine may check rarely.
 
 ## Machine checks
 
-The policy is option A, provisional: the orchestrator's choice while the owner was unavailable, which the owner may
-override:
+The policy is option A, which the owner confirmed (2026-12-03):
 
 - **In the root,** as on bare metal: the machine-check banks and corrected-error interrupts pass through to the
   root, and a machine check that interrupts the root goes to the root's own handler.
@@ -236,10 +243,10 @@ How each case is handled:
 
 `hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
 basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
-them ([hvctl](../hvctl.md)). On main, hv's dispatcher refuses that scope as an invalid parameter: the glue that
-serves it comes with the hypercall line ([open points](#open-points)). Its frames scope, refused the same way for
-now, is to count the frames of hv's frame table by owner, which `hvctl stats --frames` prints: a frame that a
-deleted child left mapped would show as `shared`.
+them ([hvctl](../hvctl.md)). Its frames scope is to count the frames of hv's frame table by owner, which
+`hvctl stats --frames` prints: a frame that a deleted child left mapped would show as `shared`. hv's verified
+dispatcher serves both scopes with the counts that its glue gives it; the glue comes with the hypercall line
+([open points](#open-points)).
 
 Each CPU counts its own exits: the root's and the children's run loops are to count each VM exit by its basic exit
 reason as they handle it, and only that CPU writes its counts, so counting takes no locked instruction. The `Stats`
@@ -265,7 +272,8 @@ watchdog's and the fatal path's NMIs, stopping a CPU for good, and hvloader's us
 ## Open points
 
 - Stamping and checking the watchdog, and counting exits, from the root's and the children's run loops
-  (`root-vmx`, `world-switch`), and serving the `Stats` call's exits scope (`hypercall-core`), once those reach main.
+  (`root-vmx`, `world-switch`), and the glue that gives the `Stats` call's exits and frames scopes their counts
+  (`hypercall-core`), once those reach main.
 - Stopping for good, once hv is stopping, right before each VM entry and on each NMI exit, in the root's and the
   children's run loops (`root-vmx`, `world-switch`).
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
