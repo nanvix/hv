@@ -609,8 +609,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     Ok(_) => {
                         &&& refreshed(pre@, r.1@, v)
                         &&& inv(r.1@)
-                        &&& forall|dirty: Regs, memory: Map<nat, nat>|
-                            #[trigger] valid(
+                        &&& forall|dirty: Regs, memory: Map<nat, nat>| #[trigger]
+                            valid(
                                 r.1@,
                                 Call::TranslateGva {
                                     vp: v,
