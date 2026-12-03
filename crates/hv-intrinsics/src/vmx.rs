@@ -47,6 +47,16 @@ verus! {
 /// the NMI, and a gate that the NMI's handling set keeps hv from entering. A VMLAUNCH that failed
 /// leaves its `jmp` in the window, and the repeat fails the same way. The paths that don't enter
 /// load hv's IA32_SPEC_CTRL back.
+///
+/// # Safety
+///
+/// As for its callers, `vmlaunch` and `vmresume`: the current VMCS's host-state fields hold this
+/// processor's state, with `exit_rip()` in the host RIP field (this sets the host RSP field to its
+/// own frame); its controls and guest state keep the guest within what it may use; `gprs` points
+/// to the guest's registers, valid for reads and writes until it returns; `gate` is null or points
+/// to a gate that stays valid for reads until it returns; and `switch` points to this processor's
+/// mitigation switch, valid for reads and writes until it returns, whose mitigations the
+/// processor supports.
 #[verifier::external]
 // `#[unsafe(naked)]`, spelled so that verusfmt 0.7.4 can parse it.
 #[cfg_attr(all(), unsafe(naked))]

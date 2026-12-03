@@ -266,9 +266,11 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let guest = host.map_or(0, guest_spec_ctrl);
     let mut switch = vmx.switch(true, guest);
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
-    // guest's code page. There's no gate, and the CPU supports the mitigations that `run` turned
-    // on and the guest's IA32_SPEC_CTRL. No child ran on this CPU yet, so a fresh soft-register
-    // switch describes it: its soft registers are the root's.
+    // guest's code page. Its bitmaps intercept nothing, which is safe only because the guest's
+    // code is hv's own and runs nothing but CPUID and VMCALL. There's no gate, and the CPU
+    // supports the mitigations that `run` turned on and the guest's IA32_SPEC_CTRL. No child ran
+    // on this CPU yet, so a fresh soft-register switch describes it: its soft registers are the
+    // root's.
     match unsafe {
         run::run(
             vmx.caps(),
