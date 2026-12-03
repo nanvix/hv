@@ -94,13 +94,14 @@ proof fn lemma_map_large(s: State, p: PartitionId, g: Gfn, f: Frame, perms: Perm
 proof fn lemma_partition(s: State, call: Call) -> (code: nat)
     requires
         !valid(s, call),
-        call is DeletePartition || call is GetProperty || call is SetProperty
-            || call is SetMsrPolicy || call is FinalizePartition,
+        call is CreatePartition || call is DeletePartition || call is GetProperty
+            || call is SetProperty || call is SetMsrPolicy || call is FinalizePartition,
     ensures
         partition_explains(s, call, code),
 {
     reveal(property_valid);
     match call {
+        Call::CreatePartition => status::NO_RESOURCES.0 as nat,
         Call::DeletePartition { partition } => if !s.is_child(partition) {
             status::INVALID_PARTITION_ID.0 as nat
         } else {
@@ -229,6 +230,7 @@ pub proof fn lemma_explains(s: State, call: Call)
                 },
                 _ => status::INVALID_PARTITION_ID.0 as nat,
             },
+            Call::CreatePartition => lemma_partition(s, call),
             Call::DeletePartition { .. } => lemma_partition(s, call),
             Call::GetProperty { .. } => lemma_partition(s, call),
             Call::SetProperty { .. } => lemma_partition(s, call),
