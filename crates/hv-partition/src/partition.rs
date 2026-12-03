@@ -27,7 +27,7 @@ use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_prop
 use hv_spec::hypercall::{Call, Output, output, valid};
 #[cfg(verus_only)]
 use hv_spec::invariant::inv;
-use hv_spec::prim::{Frame, PartitionId};
+use hv_spec::prim::{Frame, Gfn, Mapping, PartitionId};
 #[cfg(verus_only)]
 use hv_spec::prim::{Perms, ROOT};
 use hv_spec::state::State;
@@ -37,9 +37,12 @@ use hv_spec::state::root_identity;
 use hv_spec::system::init;
 #[cfg(verus_only)]
 use spec::{
-    abi_properties, map_refused, pended, pends, pool_moves, released, retyped, root_ram, unlink,
+    abi_properties, map_refused, pended, pends, pool_moves, released, retyped, root_ram, started,
+    unlink,
 };
 
+#[cfg(verus_keep_ghost)]
+mod coverage;
 pub mod memory;
 pub mod policy;
 pub mod pool;
@@ -145,6 +148,12 @@ pub struct Partitions<A, S, E, I, V> {
     /// with that child. CPUs may still walk them through what they cache, so they stay free
     /// until that invalidation is done (T4).
     quarantine: Ghost<Map<Frame, PartitionId>>,
+    /// What each child's address space held at each of its generations: what a CPU that flushed
+    /// the child at a generation may have cached of it since (hv-shootdown's `History`).
+    history: Ghost<Map<(PartitionId, nat), Map<Gfn, Mapping>>>,
+    /// For each child and generation, the memory of the child's EPT that was current when the
+    /// generation came: a CPU that flushed the child at that generation reads it or later ones.
+    from: Ghost<spec_fn(PartitionId, nat) -> nat>,
     /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
     vps: V,
 }
@@ -200,6 +209,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             cpus,
             pending: None,
             quarantine: Ghost(Map::empty()),
+            history: Ghost(Map::empty()),
+            from: Ghost(|p: PartitionId, t: nat| 0nat),
             vps,
         };
         proof {
@@ -357,10 +368,27 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.children[id] = Some(
             Child { phase: Phase::Setup, space, tsc_offset: None, mapped: 0, tables: 1 },
         );
+        // The new generation's coverage starts at the address space's current memory.
+        self.history = Ghost(
+            self.history@.insert(
+                (id as nat, self.generation(id as nat)),
+                self.child(id as nat).space.view(),
+            ),
+        );
+        self.from = Ghost(
+            started(
+                self.from@,
+                id as nat,
+                0,
+                self.generation(id as nat),
+                (self.child(id as nat).space.memories().len() - 1) as nat,
+            ),
+        );
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             proofs::lemma_none_quarantined(before);
-            proofs::lemma_caches_kept(before, *self);
+            proofs::lemma_quarantine_kept(before, *self);
+            coverage::lemma_covers_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
