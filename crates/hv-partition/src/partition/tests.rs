@@ -71,7 +71,7 @@ fn a_child_starts_in_setup_with_the_next_generation_and_a_root_table_from_the_po
     let mut t = table(4, 1);
     assert_eq!(create(&mut t), Ok(1));
     let root = t.child_at(1).space.root;
-    assert_eq!(t.ept(1), Some(root));
+    assert_eq!(t.ept(1), Some(root << 12));
     assert_eq!(t.cpus.generations[&1], 1);
     assert_eq!(t.child_at(1).phase, Phase::Setup);
     assert_eq!(t.frames.table().owner(root), Owner::Pool { user: Some(1) });

@@ -1,0 +1,73 @@
+# The root's CPUID view, rule by rule, on synthetic results: all ones shows what hv clears, and
+# all zeros what it sets.
+# Columns: flags, topology, the root's CR4, leaf, subleaf, the CPU's EAX EBX ECX EDX, and the
+# root's EAX EBX ECX EDX. Flags: m hides MONITOR and MWAIT; r, i, x, and w let the root execute
+# RDTSCP, INVPCID, XSAVES, and WAITPKG; "-" is none. Topology: the root's counts at level types
+# 1 to 6 (0 keeps the CPU's). CR4 bit 18 is OSXSAVE, and bit 22 PKE.
+# Leaf 1: no debug store, VMX, SMX, silicon debug, DCA, or hypervisor bit; MONITOR only where
+# shown; OSXSAVE from CR4.
+mrixw 0,0,0,0,0,0 0      0x1        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 77fbf783 ffdfffff
+rixw  0,0,0,0,0,0 40000  0x1        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 7ffbf78b ffdfffff
+mrixw 0,0,0,0,0,0 40000  0x1        0 00000000 00000000 00000000 00000000  00000000 00000000 08000000 00000000
+# Leaf 6: no HDC, fast IA32_HWP_REQUEST access, HFI, or Thread Director, nor their enumeration.
+mrixw 0,0,0,0,0,0 0      0x6        0 ffffffff ffffffff ffffffff ffffffff  ff73dfff ffffffff ffff00ff 00000000
+# Leaf 7: no SGX, RDT, MPX, Processor Trace, bus-lock detection, ENQCMD, SGX launch control,
+# user interrupts, TSX force-abort, PCONFIG, architectural LBRs, FRED, HRESET, MSRLIST, PPIN,
+# MSR_IMM, or APX; IA32_ARCH_CAPABILITIES always; OSPKE from CR4.
+mrixw 0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9effffff fff3dfdf
+mrixw 0,0,0,0,0,0 0      0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9effffef fff3dfdf
+mrixw 0,0,0,0,0,0 400000 0x7        0 00000000 00000000 00000000 00000000  00000000 00000000 00000010 20000000
+mrixw 0,0,0,0,0,0 0      0x7        1 ffffffff ffffffff ffffffff ffffffff  f7bdffff fffffffe ffffffdf ffdfffff
+mrixw 0,0,0,0,0,0 0      0x7        2 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
+# Instructions that the backend doesn't enable: INVPCID, WAITPKG, XSAVES with its IA32_XSS states,
+# and RDTSCP with RDPID.
+m     0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2bfb 9ebfffdf fff3dfdf
+mixw  0,0,0,0,0,0 400000 0x7        0 ffffffff ffffffff ffffffff ffffffff  ffffffff fdff2ffb 9ebfffff fff3dfdf
+m     0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  fffffff7 ffffffff 00000000 00000000
+m     0,0,0,0,0,0 0      0x80000001 0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff f7ffffff
+mrixw 0,0,0,0,0,0 0      0x80000001 0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
+# Without XSAVES, the subleaves of supervisor states (ECX[0], here CET's 0DH.0BH) are zeros, as
+# for any unsupported state; user states (AVX's 0DH.2) stay.
+m     0,0,0,0,0,0 0      0xd      0xb 00000010 00000000 00000001 00000000  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd      0xb 00000010 00000000 00000001 00000000  00000010 00000000 00000001 00000000
+m     0,0,0,0,0,0 0      0xd        2 00000100 00000240 00000000 00000000  00000100 00000240 00000000 00000000
+# Only the XSAVE states that hv allows are enumerated, XCR0's 0-2, 5-7, 9, 17, and 18, and
+# IA32_XSS's CET and HWP states; the others' subleaves of leaf 0DH are zeros: MPX's (3, 4),
+# Processor Trace's (8), PASID's (0AH), HDC's (0DH), user interrupts' (0EH), architectural LBRs'
+# (0FH), and APX's (13H). HWP's (10H) and AMX's TILECFG (11H) stay.
+mrixw 0,0,0,0,0,0 0      0xd        0 ffffffff ffffffff ffffffff ffffffff  000602e7 ffffffff ffffffff 00000000
+mrixw 0,0,0,0,0,0 0      0xd        1 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 00011800 00000000
+mrixw 0,0,0,0,0,0 0      0xd        3 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd        4 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd        8 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd      0xa ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd      0xd ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd      0xe ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd      0xf ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd     0x13 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xd     0x10 00000008 00000000 00000001 00000000  00000008 00000000 00000001 00000000
+mrixw 0,0,0,0,0,0 0      0xd     0x11 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
+# Key Locker, without its IWKey backup.
+mrixw 0,0,0,0,0,0 0      0x19       0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffef ffffffff ffffffff
+# Leaves of hidden features are zeros: 05H where MONITOR is hidden, 09H (DCA), 0FH and 10H (RDT),
+# 12H (SGX), 14H (Processor Trace), 1BH (PCONFIG), 1CH (architectural LBRs), and 20H (HRESET).
+mrixw 0,0,0,0,0,0 0      0x5        0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+rixw  0,0,0,0,0,0 0      0x5        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
+mrixw 0,0,0,0,0,0 0      0x9        0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0xf        0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x10       1 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x12       0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x12       1 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x14       0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x14       1 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x1b       0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x1c       0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+mrixw 0,0,0,0,0,0 0      0x20       0 ffffffff ffffffff ffffffff ffffffff  00000000 00000000 00000000 00000000
+# Topology, with SMT off on a package of 14 cores and 20 threads: the root sees one thread per
+# core. The level type is in ECX[15:8]; types without a count, and invalid levels, stay.
+mrixw 1,14,0,0,0,0 0     0xb        0 00000001 00000002 00000100 00000008  00000001 00000001 00000100 00000008
+mrixw 1,14,0,0,0,0 0     0x1f       1 00000007 00050014 00000201 00000008  00000007 0005000e 00000201 00000008
+mrixw 1,14,0,0,0,0 0     0x1f       2 00000007 00000014 00000502 00000008  00000007 00000014 00000502 00000008
+mrixw 1,14,0,0,0,0 0     0xb        3 00000000 00000000 00000003 00000008  00000000 00000000 00000003 00000008
+# Other leaves are the CPU's own.
+-     0,0,0,0,0,0 0      0x0        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
