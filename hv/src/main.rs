@@ -3,6 +3,8 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod acpi;
 mod apic;
 mod entry;
@@ -14,6 +16,7 @@ mod idt;
 mod log;
 mod memory;
 mod nmi;
+mod paging;
 mod percpu;
 mod smp;
 mod stop;
@@ -35,8 +38,8 @@ static mut BSP: PerCpu = PerCpu::new();
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, logs a summary of the BootInfo, checks that NMI kicks reach it, and then
-/// stops.
+/// pool to the heap, logs what it finds in the ACPI tables, moves to its own page tables, logs a
+/// summary of the BootInfo, checks that NMI kicks reach it, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -62,36 +65,44 @@ extern "C" fn main(boot_info: u64) -> ! {
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
     memory::init(layout.pool);
+    let regions = validation::regions(&boot);
+    // The ACPI tables are on the entry identity map, which hv's page tables replace: nothing that
+    // points into them outlives this block.
+    {
+        let memory = acpi::Memory::new(&boot);
+        let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
+            Ok(tables) => tables,
+            Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
+        };
+        // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
+        let processors = tables
+            .madt
+            .entries()
+            .filter(|entry| match entry {
+                MadtEntry::LocalApic { flags, .. } | MadtEntry::LocalX2Apic { flags, .. } => {
+                    flags & (madt::ENABLED | madt::ONLINE_CAPABLE) != 0
+                }
+                _ => false,
+            })
+            .count();
+        // 0 stands for a table that the firmware doesn't list.
+        let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
+        let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
+        let dmar = tables.dmar.map_or(0, <[u8]>::len);
+        info!(
+            "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
+             DMAR of {dmar} bytes"
+        );
+    }
+    paging::enter(paging::build(&boot, &layout, &regions));
+    info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
     hooks::raise_undefined_opcode();
-    // The first address past the entry identity map is mapped nowhere.
+    // The first address past the entry identity map is mapped nowhere, on the entry page tables
+    // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
-    let memory = acpi::Memory::new(&boot);
-    let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
-        Ok(tables) => tables,
-        Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
-    };
-    // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
-    let processors = tables
-        .madt
-        .entries()
-        .filter(|entry| match entry {
-            MadtEntry::LocalApic { flags, .. } | MadtEntry::LocalX2Apic { flags, .. } => {
-                flags & (madt::ENABLED | madt::ONLINE_CAPABLE) != 0
-            }
-            _ => false,
-        })
-        .count();
-    // 0 stands for a table that the firmware doesn't list.
-    let pm_timer = tables.fadt.map_or(0, |fadt| fadt.pm_tmr_blk);
-    let hpet = tables.hpet.map_or(0, |hpet| hpet.base_address.address);
-    let dmar = tables.dmar.map_or(0, <[u8]>::len);
-    info!(
-        "ACPI: {processors} processors, PM timer at port {pm_timer:#x}, HPET at {hpet:#x}, \
-         DMAR of {dmar} bytes"
-    );
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
