@@ -45,3 +45,15 @@ fn highest_of_each_single_vector() {
         assert_eq!(s.highest(), Some(v));
     }
 }
+
+#[test]
+fn words_hold_32_vectors_each() {
+    let mut s = VectorSet::empty();
+    for v in [0x21, 0x5f, 0xff] {
+        s.insert(v);
+    }
+    assert_eq!(s.word(0), 0);
+    assert_eq!(s.word(1), 1 << 1);
+    assert_eq!(s.word(2), 1 << 31);
+    assert_eq!(s.word(7), 1 << 31);
+}

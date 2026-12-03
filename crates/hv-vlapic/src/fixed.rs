@@ -15,12 +15,14 @@ use hv_hwspec::lapic::*;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
-mod spec;
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
 #[cfg(verus_only)]
 use proofs::*;
+#[cfg(verus_only)]
+use spec::power_up_state;
 
 verus! {
 
@@ -42,14 +44,7 @@ impl Fixed {
     /// the SVR FFH, which leaves the APIC software-disabled (§13.4.7.1).
     pub fn power_up() -> (r: Self)
         ensures
-            r@ == (Lapic {
-                irr: Seq::new(256, |_v: int| false),
-                isr: Seq::new(256, |_v: int| false),
-                tmr: Seq::new(256, |_v: int| false),
-                tpr: 0,
-                svr: 0xff,
-                errors: 0,
-            }),
+            r@ == power_up_state(),
     {
         Fixed {
             irr: VectorSet::empty(),
@@ -203,6 +198,30 @@ impl Fixed {
             r == self@.errors,
     {
         self.errors
+    }
+
+    /// The IRR.
+    pub fn irr(&self) -> (r: &VectorSet)
+        ensures
+            r@ == self@.irr,
+    {
+        &self.irr
+    }
+
+    /// The ISR.
+    pub fn isr(&self) -> (r: &VectorSet)
+        ensures
+            r@ == self@.isr,
+    {
+        &self.isr
+    }
+
+    /// The TMR.
+    pub fn tmr(&self) -> (r: &VectorSet)
+        ensures
+            r@ == self@.tmr,
+    {
+        &self.tmr
     }
 }
 

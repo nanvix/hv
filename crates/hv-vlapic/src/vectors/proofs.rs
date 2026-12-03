@@ -6,6 +6,8 @@
 use vstd::prelude::*;
 use vstd::std_specs::bits::u64_leading_zeros;
 
+use hv_hwspec::bits::bit;
+use hv_hwspec::lapic::access::vector_word;
 use hv_hwspec::lapic::highest;
 use hv_hwspec::lapic::proofs::lemma_highest;
 
@@ -140,6 +142,35 @@ pub(super) proof fn lemma_empty_highest(s: VectorSet)
         highest(s@) is None,
 {
     lemma_highest(s@);
+}
+
+/// Word `k` of a set, half of its 64-bit word `k / 2`, holds its flags for vectors 32k to
+/// 32k + 31.
+pub(super) proof fn lemma_word(s: VectorSet, k: u8, r: u32)
+    requires
+        k < 8,
+        r == (s.words@[k as int / 2] >> (32 * (k % 2)) as u64) as u32,
+    ensures
+        vector_word(s@, k, r as u64),
+{
+    let word = s.words@[k as int / 2];
+    let shift = (32 * (k % 2)) as u64;
+    assert((r as u64) >> 32u64 == 0) by (bit_vector);
+    assert forall|j: u64| j < 32 implies #[trigger] bit(r as u64, j) == s@[32 * k + j] by {
+        assert(bit(r as u64, j) == (word & 1u64 << ((shift + j) as u64) != 0)) by (bit_vector)
+            requires
+                r == (word >> shift) as u32,
+                shift == 0 || shift == 32,
+                j < 32,
+        ;
+        assert((32 * k + j) / 64 == k as int / 2 && (32 * k + j) % 64 == shift + j)
+            by (nonlinear_arith)
+            requires
+                k < 8,
+                j < 32,
+                shift == 32 * (k % 2),
+        ;
+    }
 }
 
 } // verus!

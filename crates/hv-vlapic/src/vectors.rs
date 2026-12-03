@@ -7,6 +7,8 @@
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
+use hv_hwspec::lapic::access::vector_word;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::highest;
 
 #[cfg(verus_keep_ghost)]
@@ -101,6 +103,21 @@ impl VectorSet {
             lemma_empty_highest(*self);
         }
         None
+    }
+
+    /// Word `k` of the set, `k` from 0 to 7: its flags for vectors 32k to 32k + 31, as a vector
+    /// register's word `k` reads.
+    pub fn word(&self, k: u8) -> (r: u32)
+        requires
+            k < 8,
+        ensures
+            vector_word(self@, k, r as u64),
+    {
+        let r = (self.words[(k / 2) as usize] >> (32 * (k % 2)) as u64) as u32;
+        proof {
+            lemma_word(*self, k, r);
+        }
+        r
     }
 }
 
