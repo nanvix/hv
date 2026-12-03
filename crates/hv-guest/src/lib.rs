@@ -20,7 +20,10 @@
 
 pub mod ia32e;
 pub mod memory;
+pub mod pae;
+pub mod paging32;
 pub mod regs;
+pub mod translate;
 pub mod translation;
 
 mod bits;
