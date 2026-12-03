@@ -3,7 +3,7 @@
 
 //! hv's calls that `HVCALL` makes, with their inputs and outputs in hv-abi's layouts.
 
-use hv_abi::diag::{HvStats, LogReadInput, PartitionStats, StatsInput, VpStats};
+use hv_abi::diag::{ExitStats, HvStats, LogReadInput, PartitionStats, StatsInput, VpStats};
 use hv_abi::event::{AssertInterruptInput, TranslateGvaInput, TranslateGvaOutput};
 use hv_abi::hypercall::CallCode;
 use hv_abi::partition::{GetPropertyInput, PropertyOutput, SetPropertyInput};
@@ -39,6 +39,8 @@ unsafe impl Plain for HvStats {}
 unsafe impl Plain for PartitionStats {}
 // SAFETY: As above.
 unsafe impl Plain for VpStats {}
+// SAFETY: As above.
+unsafe impl Plain for ExitStats {}
 // SAFETY: As above.
 unsafe impl Plain for CpuidResult {}
 // SAFETY: As above.
