@@ -196,7 +196,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
 }
 
 /// An exit for a control-register access, by its exit qualification (Table 30-3), if hv owns
-/// bits of the register or it's CR8.
+/// bits of the register, or it's CR8 and both CR8 exits are on (`Intercepts::cr8`).
 fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
@@ -215,7 +215,8 @@ fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
         _ => CrOp::Lmsw { source: ((q >> 16) & 0xffff) as u16 },
     };
     let u = &block.vmcs.unchecked;
-    if cr == 8 || (cr == 0 && u.cr0_mask != 0) || (cr == 4 && u.cr4_mask != 0) {
+    let cr8_exits = block.vmcs.checked.controls.proc1 & 0x18_0000 == 0x18_0000;
+    if (cr == 8 && cr8_exits) || (cr == 0 && u.cr0_mask != 0) || (cr == 4 && u.cr4_mask != 0) {
         Exit::CrAccess { cr, op }
     } else {
         Exit::Unsupported { reason: raw.reason }
