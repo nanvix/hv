@@ -13,8 +13,8 @@ use std::{
 };
 
 use crate::{
-    EEXIST, Outcome, call, fails,
-    hv_abi::memory::Access,
+    EEXIST, EINVAL, Outcome, call, fails,
+    hv_abi::{hypercall::Status, memory::Access},
     hvcall::stats,
     ioctl,
     partitions::{create, delete},
@@ -136,9 +136,9 @@ fn pool(file: &File) -> Result<(u64, u64), String> {
 }
 
 /// Mapping, from an argument partly in read-only memory, and with deposits from a rep in the middle
-/// of a call; overlaps; and teardown with memory mapped. Each mapping starts 4 KiB into a 2 MiB
-/// chunk and covers part of the next, so it maps 4 KiB pages, whose tables take the fake hv's pool
-/// frames: one table per chunk.
+/// of a call; overlaps, and memory that's mapped already; a map that fails after a whole batch; and
+/// teardown with memory mapped. Each mapping starts 4 KiB into a 2 MiB chunk and covers part of the
+/// next, so it maps 4 KiB pages, whose tables take the fake hv's pool frames: one table per chunk.
 pub(crate) fn lifecycle(file: &File) -> Outcome {
     let id = create(file)?;
     let (low, high) = (Memory::small(2 * MIB)?, Memory::small(2 * MIB)?);
@@ -154,6 +154,12 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
     if status != 0 {
         return Err(format!("an overlapping mapping: status {status:#x}"));
     }
+    // hv maps a root frame only once: the same memory at other guest pages fails at its first rep.
+    let (result, status) = map(file, id, 8 * MIB, low.address(), 2 * MIB);
+    fails(result, EEXIST, "a second mapping of the same memory")?;
+    if status != Status::OBJECT_IN_USE.0 {
+        return Err(format!("a second mapping: status {status:#x}"));
+    }
     // The pool's last free frames take the next chunk's table, and the call after it needs a
     // deposit at its third rep, which starts the chunk after.
     let (result, _) = map(file, id, 4 * MIB + PAGE, high.address(), 2 * MIB);
@@ -165,6 +171,20 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
     if pool(file)? != mapped {
         return Err(format!("mapped with a deposit: {:?}", pool(file)?));
     }
+    // A map past the fake hv's 16 MiB of guest pages fails in its second batch, after its first
+    // mapped 509 pages: hvdrv unmaps them, so their chunk's table goes back to the pool, and the
+    // same pages map again.
+    let past = Memory::small(4 * MIB)?;
+    let (result, status) = map(file, id, 14 * MIB, past.address(), 4 * MIB);
+    fails(result, EINVAL, "a map past the guest pages")?;
+    if status != Status::INVALID_PARAMETER.0 {
+        return Err(format!("a map past the guest pages: status {status:#x}"));
+    }
+    if pool(file)? != mapped {
+        return Err(format!("after a failed map: {:?}", pool(file)?));
+    }
+    let (result, _) = map(file, id, 14 * MIB, past.address(), 2 * MIB);
+    result.map_err(|e| format!("MAP_GPA after a failed map: {e}"))?;
     // The teardown unmaps the memory, so hv deletes the partition, and withdraws every frame.
     delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))?;
     let stats = stats(file)?;

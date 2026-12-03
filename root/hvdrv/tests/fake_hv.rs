@@ -318,6 +318,11 @@ impl Partition {
         self.frames.iter().filter(|&&frame| frame != 0).count()
     }
 
+    /// A guest page of the partition maps root frame `frame`.
+    fn maps(&self, frame: u64) -> bool {
+        self.frames.contains(&frame)
+    }
+
     /// Maps guest page `page` to `frame`, taking a table from `pool` for a chunk's first mapping.
     fn map(&mut self, pool: &mut Pool, page: u64, frame: u64) -> Status {
         let Some((page, chunk)) = locate(page) else {
@@ -397,10 +402,10 @@ impl State {
         if (map && !access.is_valid()) || (!map && access.0 != 0) {
             return (Status::INVALID_PARAMETER, 0);
         }
-        let Some(partition) = self
+        let Some(index) = self
             .partitions
-            .iter_mut()
-            .find(|slot| header.partition.0 != 0 && slot.id == header.partition.0)
+            .iter()
+            .position(|slot| header.partition.0 != 0 && slot.id == header.partition.0)
         else {
             return (Status::INVALID_PARTITION_ID, 0);
         };
@@ -410,9 +415,14 @@ impl State {
                 let offset = size_of::<GpaPagesHeader>() + usize::from(rep) * size_of::<u64>();
                 // SAFETY: The caller vouches for the input page, which holds a frame per rep.
                 let frame: u64 = unsafe { read(input + offset as u64) };
-                partition.map(&mut self.pool, page, frame)
+                // hv maps a root frame at most once, into one child.
+                if self.partitions.iter().any(|slot| slot.maps(frame)) {
+                    Status::OBJECT_IN_USE
+                } else {
+                    self.partitions[index].map(&mut self.pool, page, frame)
+                }
             } else {
-                partition.unmap(&mut self.pool, page)
+                self.partitions[index].unmap(&mut self.pool, page)
             };
             if status != Status::SUCCESS {
                 return (status, rep);
