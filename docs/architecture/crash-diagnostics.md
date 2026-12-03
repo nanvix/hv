@@ -97,13 +97,24 @@ boot's report.
 ## The panic screen
 
 hv draws its text console on the GOP framebuffer until it starts the root; then the framebuffer belongs to the
-root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking: it
-clears the screen to a panic color and draws a header, the report, and the last lines of its log.
+root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking.
+The CPU that reports the error first takes the log ring, the GOP console, and the persistent log region over
+for good, so that its report always reaches them, while other CPUs' records reach only the serial console from
+then on. A record on its own CPU that the error interrupted never goes on, so it takes them over from that
+record at once. A record on another CPU gets up to a second to end its line; after that, the take-over
+happens anyway, and that record then doesn't release them. The report is then best-effort: while hv goes
+down, the late record and the report may write the ring, the screen, and the region at once, and their lines
+may interleave there; the serial console still gets the whole report. After the report, the CPU clears the
+screen to red and draws, in white, the end of the log, as much of its last 4 KiB as fits, whose last records
+are the report, and a last line that says when the platform resets. Then it says on the serial console that
+the screen is shown, for whoever watches it, such as a test that dumps the screen.
 
 Then it waits the panic delay, so that a person can read the screen, and resets the platform explicitly (§4.3).
-The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. In test runs, which run
-under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits for the delay.
-There is no mode that halts with the screen until a power cycle: the persistent log serves post-mortems.
+The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. The TSC times it; before
+hv has calibrated the TSC, it assumes the fastest TSC, 10 GHz, so the delay may last longer. In test runs,
+which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits
+for the delay. Without a GOP console, there's no screen and no delay. There is no mode that halts with the
+screen until a power cycle: the persistent log serves post-mortems.
 
 ## Streaming the log
 
@@ -160,8 +171,8 @@ errors to the root is to be revisited on the bare-metal test machine.
 
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Counters of exits by reason are to join them,
-as an addition to `Stats`.
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall, and its exits scope counts the VM exits by
+VMX basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)).
 
 ## Trust
 
@@ -180,7 +191,6 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 
 ## Open points
 
-- The layout of the exit counters in `Stats` (`crash-diagnostics`, `hypercall-core`).
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.
