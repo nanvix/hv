@@ -41,6 +41,11 @@ pub enum Exit {
     /// the faulting address, for CR2; 0 otherwise. `software` marks INT1, INT3, and INTO, which
     /// exit on the instruction itself, with neither an error code nor a payload.
     Exception { vector: u8, error_code: Option<u32>, payload: u64, software: bool },
+    /// A machine check (crash diagnostics, option A, provisional): an exception exit with vector
+    /// 18, which every child intercepts (`caps::CHILD_EXCEPTIONS`), or a machine check during VM
+    /// entry, at the root too (VMX: basic exit reason 41). After one during entry,
+    /// `ExitInfo::interrupted` holds the injection that the entry would have made, as for `Gated`.
+    MachineCheck,
     Cpuid,
     Hlt,
     Mwait,
@@ -145,14 +150,17 @@ pub enum Disposition {
     /// hv ignores it and re-enters, unless it returns a child's CPU to the root
     /// (`HANDLED_LIMIT`).
     Drop,
-    /// hv resets the platform: the root failed, or hv's tables did, which the proofs rule out.
+    /// hv resets the platform: the root failed, or a child took a machine check, which hv reports
+    /// first, or hv's tables failed, which the proofs rule out.
     Reset,
 }
 
 /// Where hv routes `exit` of a root VP (`root`) or a child VP. `covered` tells whether the
 /// partition's MSR policy covers the MSR of an MSR exit, and `vmm_window` whether a window exit's
 /// window is one that the child's VMM asked for (stage A), with no event of hv's own waiting for
-/// it: the VMM owns its events, so the window goes to the VMM.
+/// it: the VMM owns its events, so the window goes to the VMM. A machine check follows option A
+/// of crash diagnostics (provisional): the root takes its own, which hv injects as #MC
+/// (`reflect::reflection`), and a child's ends in hv's report and a reset, never at a VMM.
 pub open spec fn spec_route(
     exit: Exit,
     root: bool,
@@ -165,6 +173,8 @@ pub open spec fn spec_route(
         (Exit::InterruptWindow | Exit::NmiWindow | Exit::TimerExpired, _) => Disposition::Deliver,
         (Exit::Init, _) => Disposition::Drop,
         (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
+        (Exit::MachineCheck, true) => Disposition::Handle,
+        (Exit::MachineCheck, false) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
         (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
@@ -197,6 +207,8 @@ pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool) -> (d: Dis
         (Exit::InterruptWindow | Exit::NmiWindow | Exit::TimerExpired, _) => Disposition::Deliver,
         (Exit::Init, _) => Disposition::Drop,
         (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
+        (Exit::MachineCheck, true) => Disposition::Handle,
+        (Exit::MachineCheck, false) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
         (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
