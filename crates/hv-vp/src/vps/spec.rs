@@ -158,6 +158,16 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         }
     }
 
+    /// The high-water marks bound the VPs' slots: each VP's index is below its partition's mark,
+    /// and its partition below `ptop`.
+    pub(super) open spec fn bounds_wf(&self) -> bool {
+        &&& self.tops@.len() == self.phases@.len()
+        &&& self.ptop <= self.phases@.len()
+        &&& forall|p: int| 0 <= p < self.tops@.len() ==> #[trigger] self.tops@[p] <= MAX_VPS
+        &&& forall|p: nat, i: nat| #[trigger]
+            self.present(p, i) ==> p < self.ptop && i < self.tops@[p as int]
+    }
+
     /// The port's invariant.
     pub(super) open spec fn inv(&self) -> bool {
         &&& self.directory.wf()
@@ -169,6 +179,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
         &&& forall|r: Record<B>| #[trigger] M::parked(r) == (r.idle(M::caps()) && r.areas::<M>())
         &&& forall|p: nat| #[trigger] self.part_wf(p)
         &&& self.held_wf()
+        &&& self.bounds_wf()
     }
 }
 
