@@ -234,11 +234,11 @@ table's, which only its calls change, under its lock (CPUs read the generations 
 the protocol's and each CPU reading a partition's EPT only from the memories from the one at which a generation
 that it flushed began, hv-spec's invariant for the CPUs' caches holds, and what each CPU really caches is within
 what hv-spec's CPU caches.
-The cache model discharges that last hypothesis, with the proofs of each step in review. A CPU's pair is at its
-last flush of the partition (O2). For each live pair, one that's current or whose partition the CPU runs or may
-enter without a flush, each step of the CPU, of the protocol, and of hv's calls keeps what the CPU really caches
-within the cache invariant from the memory at which the pair's generation began. A CPU whose pair went stale flushes
-the partition before it runs it again, so the tables that an unmap's wait releases meanwhile don't matter to it.
+The cache model discharges that last hypothesis. A CPU's pair is at its last flush of the partition (O2). For each
+live pair, one that's current or whose partition the CPU runs or may enter without a flush, each step of the CPU, of
+the protocol, and of hv's calls keeps what the CPU really caches within the cache invariant from the memory at which
+the pair's generation began. A CPU whose pair went stale flushes the partition before it runs it again, so the
+tables that an unmap's wait releases meanwhile don't matter to it.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
