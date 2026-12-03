@@ -118,6 +118,7 @@ pub trait Host<B: ControlBlock> {
             final(rec).wf(),
             final(rec).block.placement() == old(rec).block.placement(),
             final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+            final(rec).keeps_areas(*old(rec)),
     ;
 }
 
@@ -203,6 +204,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(rec).block.placement().id == old(rec).block.placement().id,
         final(rec).block.placement().cpu == old(rec).block.placement().cpu,
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).keeps_areas(*old(rec)),
 {
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
@@ -211,6 +213,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         invariant
             handled < HANDLED_LIMIT,
             rec.wf(),
+            rec.keeps_areas(*old(rec)),
             cpu.cpu() == old(cpu).cpu(),
             cpu.caps() == old(cpu).caps(),
             cpu.current() == old(cpu).current(),

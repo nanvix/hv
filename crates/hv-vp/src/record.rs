@@ -2,10 +2,13 @@
 // Licensed under the MIT License.
 
 //! A child's VP's record: its control block and the state that hv keeps beside it, in a frame of
-//! hv's pool that the VP's slot names (`directory`). Whoever holds the VP's claim owns it.
+//! hv's pool that the VP's slot names (`directory`), with two more frames of the pool that it
+//! reaches, its XSAVE area and its CPUID table. Whoever holds the VP's claim owns it.
 
 use vstd::prelude::*;
+use vstd::raw_ptr::PointsTo;
 
+use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
@@ -14,6 +17,16 @@ use hv_virt::event::Injection;
 pub mod spec;
 
 verus! {
+
+/// The most entries that a VP's CPUID table holds: hv-abi's `SET_CPUID_MAX`.
+pub const CPUID_ENTRIES: usize = 127;
+
+/// A VP's XSAVE area, a frame of hv's pool: the XSAVE components that hv switches for the VP, in
+/// the compacted format.
+pub type XsaveArea = [u8; 4096];
+
+/// A VP's CPUID table, a frame of hv's pool.
+pub type CpuidTable = [CpuidEntry; CPUID_ENTRIES];
 
 /// A child's VP's record.
 pub struct Record<B> {
@@ -29,19 +42,75 @@ pub struct Record<B> {
     /// which can change its paging state without the invalidation that the guest's own change
     /// would bring (`dispatch`).
     pub last_cpu: Option<u64>,
+    /// The VP's run page in the root's memory, by page number: its control page, then its
+    /// register page. It never changes.
+    pub run_page: [u64; 2],
+    /// The VP's XCR0 (the ABI's XFEM).
+    pub xcr0: u64,
+    /// The VP's values of the MSRs that hv switches in software, in `switch::SWITCHED_MSRS`'s
+    /// order.
+    pub msrs: [u64; 7],
+    /// The VP's MTRRs, which its VMM emulates, so hv only keeps their values: IA32_MTRR_DEF_TYPE,
+    /// the variable ranges' 8 bases, then their 8 masks, and the 11 fixed ranges, in the ABI's
+    /// order.
+    pub mtrrs: [u64; 28],
+    /// The physical address of the VP's XSAVE area, and the permission to reach it.
+    pub xsave: u64,
+    pub xsave_perm: Tracked<PointsTo<XsaveArea>>,
+    /// The physical address of the VP's CPUID table, the number of its entries in use, and the
+    /// permission to reach it.
+    pub cpuid: u64,
+    pub cpuid_len: u32,
+    pub cpuid_perm: Tracked<PointsTo<CpuidTable>>,
 }
 
 impl<B> Record<B> {
-    /// The record of a VP whose control block is `block`, with no delivery to redo, a task
-    /// priority of 0, and no CPU that ran it.
-    pub fn new(block: B) -> (r: Self)
+    /// The record of a VP whose control block is `block`, with run page `run_page`, and the XSAVE
+    /// area and the CPUID table at physical addresses `xsave` and `cpuid`, which `xsave_perm` and
+    /// `cpuid_perm` reach. The VP has no delivery to redo, a task priority of 0, no CPU that ran
+    /// it, the reset values of XCR0, the switched MSRs, and the MTRRs, and an empty CPUID table.
+    pub fn new(
+        block: B,
+        run_page: [u64; 2],
+        xsave: u64,
+        xsave_perm: Tracked<PointsTo<XsaveArea>>,
+        cpuid: u64,
+        cpuid_perm: Tracked<PointsTo<CpuidTable>>,
+    ) -> (r: Self)
         ensures
             r.block == block,
             r.redo is None,
             r.cr8 == 0,
             r.last_cpu is None,
+            r.run_page == run_page,
+            r.xcr0 == 1,
+            forall|k: int| 0 <= k < 7 ==> #[trigger] r.msrs[k] == 0,
+            forall|k: int| 0 <= k < 28 ==> #[trigger] r.mtrrs[k] == 0,
+            r.xsave == xsave,
+            r.xsave_perm == xsave_perm,
+            r.cpuid == cpuid,
+            r.cpuid_len == 0,
+            r.cpuid_perm == cpuid_perm,
     {
-        Record { block, redo: None, cr8: 0, last_cpu: None }
+        proof {
+            broadcast use vstd::array::axiom_spec_array_fill_for_copy_type;
+
+        }
+        Record {
+            block,
+            redo: None,
+            cr8: 0,
+            last_cpu: None,
+            run_page,
+            xcr0: 1,
+            msrs: [0;7],
+            mtrrs: [0;28],
+            xsave,
+            xsave_perm,
+            cpuid,
+            cpuid_len: 0,
+            cpuid_perm,
+        }
     }
 }
 
