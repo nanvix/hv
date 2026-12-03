@@ -4,13 +4,16 @@
 //! T6 over the model: no step carries the registers of VPs outside a child into what the child
 //! sees. Two states agree for child `p` when they differ at most in the registers of VPs outside
 //! `p`, which is what `erase_foreign_regs` forgets. The steps outside hv's handlers keep them
-//! agreeing.
+//! agreeing, and so do exits, injection (`exits`), and simple calls (`calls`).
 use vstd::prelude::*;
 
 use super::super::*;
 use crate::env::pend;
 use crate::invariant::*;
 use crate::state::proofs::lemma_running;
+
+pub mod calls;
+pub mod exits;
 
 verus! {
 
