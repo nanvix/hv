@@ -46,6 +46,8 @@ mod coverage;
 pub mod memory;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
+mod pool_side;
+#[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod retype;
 #[cfg(verus_keep_ghost)]
@@ -139,6 +141,9 @@ pub struct Partitions<A, S, E, I> {
     /// the generation came: a CPU that flushed the partition at that generation reads it or later
     /// ones.
     from: Ghost<spec_fn(PartitionId, nat) -> nat>,
+    /// The root's generation when its invalidation was last done: every CPU that runs the root
+    /// flushed it at that generation or a later one.
+    root_flushed: Ghost<nat>,
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
@@ -200,6 +205,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                         0nat
                     },
             ),
+            root_flushed: Ghost(generation),
         };
         proof {
             assert forall|s: State|
@@ -209,6 +215,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                     ROOT,
                 )->0 implies table.refines(s) by {
                 coverage::lemma_covers_new(table);
+                pool_side::lemma_hidden_new(table);
                 proofs::lemma_new(table, s);
             }
         }
@@ -359,6 +366,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
             proofs::lemma_none_quarantined(before);
             proofs::lemma_quarantine_kept(before, *self);
             coverage::lemma_covers_create(before, *self, id as nat);
+            pool_side::lemma_taken(before, *self, pre@);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
