@@ -26,8 +26,8 @@ mod tests;
 verus! {
 
 /// What `raw` reports about the exit of `block`'s guest, decoded with the guest state that the
-/// exit saved in `block`: the exit, the length of the instruction that caused it, and the event
-/// whose delivery it interrupted (§30.2.4).
+/// exit saved in `block`: the exit, the length of the instruction that caused it, the event
+/// whose delivery it interrupted (§30.2.4), and the exit reason, as hv's exit statistics count it.
 ///
 /// The exit interrupted an event delivery exactly when the IDT-vectoring information is valid
 /// (bit 31), and then `interrupted` is that event. A valid entry that the decoder can't decode
@@ -41,6 +41,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
         info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
+        info.reason == raw.reason,
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -56,6 +57,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
             0
         },
         interrupted,
+        reason: raw.reason,
     }
 }
 

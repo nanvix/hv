@@ -237,13 +237,14 @@ impl Processor for Cpu {
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
         }
-        let mut machine_check = false;
+        // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
+        let mut reason: u32 = 0;
         let decoded = match ran {
             Ok(exit) => {
+                reason = exit.reason;
                 // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't
                 // run, and what the exit saved is stale but for the exit reason (§29.8).
                 if exit.reason == 0x8000_0029 {
-                    machine_check = true;
                     None
                 } else {
                     let info = exits::decode(&exit, block);
@@ -268,7 +269,7 @@ impl Processor for Cpu {
         if !self.passes(block) {
             stall();
         }
-        if machine_check {
+        if reason == 0x8000_0029 {
             // The injection that the entry planned is still pending, and goes first at the next
             // entry. The entry checked that an NMI that it injects finds no blocking by NMI
             // (§29.3.1.5), and the state is the one that it checked.
@@ -276,12 +277,13 @@ impl Processor for Cpu {
                 & 8 != 0 {
                 stall();
             }
-            ExitInfo { exit: Exit::MachineCheck, insn_len: 0, interrupted: planned }
+            ExitInfo { exit: Exit::MachineCheck, insn_len: 0, interrupted: planned, reason }
         } else {
             ExitInfo {
                 exit: Exit::Unsupported { reason: u32::MAX },
                 insn_len: 0,
                 interrupted: None,
+                reason,
             }
         }
     }
