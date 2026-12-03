@@ -79,28 +79,45 @@ say "/dev/hv is there"
 
 hvctl create "$esp/$name.toml" || fail "hvctl create $name.toml failed"
 hvctl start "$name" || fail "hvctl start $name failed"
-run=$(systemctl show --property InvocationID --value "hv-partition@$name.service")
 say "started $name"
+# The relay drops the carriage returns that end the child's serial lines.
 hvctl console "$name" | while IFS= read -r line; do
-    printf '%s: %s\n' "$name" "$line" >/dev/kmsg
+    printf '%s: %s\n' "$name" "${line%$'\r'}" >/dev/kmsg
 done &
 
-# output: what the run's VMM wrote, the child's console among it, without carriage returns.
+# output: what the partition's service logged in its latest run, the VMM's output and so the
+# child's console among it, without carriage returns. The journal keeps it once systemd has
+# unloaded the stopped service, as for `hvctl console`.
 output() {
-    journalctl --no-pager --quiet --output cat "_SYSTEMD_INVOCATION_ID=$run" | tr -d '\r'
+    journalctl --no-pager --quiet --output cat --unit "hv-partition@$name.service" --invocation=0 |
+        tr -d '\r'
 }
 
 # status: the partition's state as `hvctl list` shows it, such as "running (pid 42)" or "failed
-# (status 3)".
+# (status 3)". The root image has no awk.
 status() {
-    hvctl list | awk -v name="$name" '$1 == name { $1 = $2 = ""; sub(/^ +/, ""); print }'
+    local partition vmm state
+    hvctl list | while read -r partition vmm state; do
+        if [[ $partition == "$name" ]]; then
+            echo "$state"
+        fi
+    done
 }
 
-# last: the last three lines of the output, on one line, once the journal has caught up with what
-# the VMM wrote before it ended.
+# last: the VMM's last three lines, without systemd's about the service, on one line.
 last() {
-    sleep 2
-    output | tail -n 3 | paste -s -d '|'
+    grep -v -F "hv-partition@$name.service" <<<"$out" | tail -n 3 | paste -s -d '|'
+}
+
+# relayed: whether the child's line has reached the root's console after the partition's name,
+# which the relay writes independently of this loop, within 10 s.
+relayed() {
+    for _ in {1..10}; do
+        # Without -q, each grep reads all of its input, which pipefail needs.
+        dmesg | grep -F "] $name: " | grep -F "$up" >/dev/null && return 0
+        sleep 1
+    done
+    return 1
 }
 
 deadline=$((SECONDS + timeout))
@@ -108,9 +125,25 @@ while :; do
     # The state first: the output read after it holds whatever the VMM wrote before it ended.
     now=$(status)
     out=$(output)
+    case $now in
+    failed* | stopped)
+        # journald can take the VMM's last lines after systemd has seen it end.
+        for _ in {1..5}; do
+            [[ $out == *"$up"* || $out == *"$failed"* ]] && break
+            sleep 1
+            out=$(output)
+        done
+        ;;
+    esac
     if [[ $out == *"$up"* ]]; then
-        [[ -z $powers_off || $now == stopped ]] && break
-        [[ $now == failed* ]] && fail "OpenVMM failed after the child was up ($now): $(last)"
+        if [[ -n $powers_off ]]; then
+            [[ $now == stopped ]] && break
+            [[ $now == failed* ]] && fail "OpenVMM failed after the child was up ($now): $(last)"
+        else
+            # A child that runs until `hvctl stop` must still run, so that the stop ends it.
+            [[ $now == running* ]] && break
+            fail "the child ended by itself after it was up ($now): $(last)"
+        fi
     elif [[ $out == *"$failed"* ]]; then
         fail "the child failed: $(grep -o -e "$failed.*" -e 'failed unit: .*' <<<"$out" | paste -s -d '|')"
     else
@@ -121,9 +154,12 @@ while :; do
     ((SECONDS < deadline)) || fail "the child wasn't up after $timeout s ($now)"
     sleep 1
 done
+relayed || fail "the child's line didn't reach the root's console"
 say "the child is up${powers_off:+, and powered off}"
 
 if [[ -z $powers_off ]]; then
+    now=$(status)
+    [[ $now == running* ]] || fail "the child ended by itself after it was up ($now)"
     hvctl stop "$name" || fail "hvctl stop $name failed"
     now=$(status)
     [[ $now == stopped ]] || fail "hvctl stop left $name $now"
