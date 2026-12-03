@@ -5,6 +5,7 @@
 //! `/etc/hv/partitions`, and the systemd service `hv-partition@<name>` supervises its VMM, which
 //! `hvctl exec` starts.
 
+mod diag;
 mod manifest;
 mod systemd;
 mod vmm;
@@ -18,6 +19,7 @@ use std::process::{self, Command, ExitCode};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use libhv::Hv;
 
 use crate::manifest::{Manifest, Vmm, check_name};
 use crate::systemd::{systemctl, unit};
@@ -53,6 +55,21 @@ enum Cmd {
     Destroy { name: String },
     /// Follow a partition's console, as its VMM's service logs it
     Console { name: String },
+    /// Print hv's log
+    Log {
+        /// Keep printing what hv logs next
+        #[arg(short, long)]
+        follow: bool,
+    },
+    /// Print hv's counters
+    Stats {
+        /// Print hv's VM exits by basic exit reason instead, the root's and the children's
+        #[arg(long, conflicts_with = "frames")]
+        exits: bool,
+        /// Print the census of hv's frames by owner instead
+        #[arg(long)]
+        frames: bool,
+    },
     /// Replace hvctl with the partition's VMM, as hv-partition@<NAME>.service does
     Exec { name: String },
 }
@@ -78,13 +95,19 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Create { manifest, start } => create(dir, &manifest, start),
         Cmd::Start { name } => {
             Manifest::load(dir, &name)?;
-            service(&name, "start")
+            start_service(&name)
         }
         Cmd::Stop { name } => service(&name, "stop"),
         Cmd::Pause { name } => service(&name, "freeze"),
         Cmd::Resume { name } => service(&name, "thaw"),
         Cmd::Destroy { name } => destroy(dir, &name),
         Cmd::Console { name } => console(&name),
+        Cmd::Log { follow } => diag::log(&Hv::open()?, &mut io::stdout().lock(), follow),
+        Cmd::Stats { exits: true, .. } => diag::exit_stats(&Hv::open()?, &mut io::stdout().lock()),
+        Cmd::Stats { frames: true, .. } => {
+            diag::frame_stats(&Hv::open()?, &mut io::stdout().lock())
+        }
+        Cmd::Stats { .. } => diag::stats(&Hv::open()?, &mut io::stdout().lock()),
         Cmd::Exec { name } => exec(dir, &name),
     }
 }
@@ -122,7 +145,8 @@ fn list(dir: &Path) -> Result<()> {
             Err(_) => "invalid",
         };
         let pid = (state.pid).map_or_else(String::new, |pid| format!(" (pid {pid})"));
-        println!("{name:<24} {vmm:<8} {}{pid}", state.state);
+        let failure = (state.failure).map_or_else(String::new, |why| format!(" ({why})"));
+        println!("{name:<24} {vmm:<8} {}{pid}{failure}", state.state);
     }
     Ok(())
 }
@@ -142,9 +166,23 @@ fn create(dir: &Path, path: &Path, start: bool) -> Result<()> {
         systemctl(&["enable", &unit(name)])?;
     }
     if start {
-        systemctl(&["start", &unit(name)])?;
+        start_service(name)?;
     }
     Ok(())
+}
+
+/// Starts the partition `name`'s service. Once it's stopped or failed, its VMM will create a new
+/// partition, so hv must hold fewer children than the most it can: hvctl says so here, rather than
+/// start a VMM that fails.
+fn start_service(name: &str) -> Result<()> {
+    let states = systemd::states(&[name.to_owned()])?;
+    if states
+        .iter()
+        .all(|state| matches!(state.state, "stopped" | "failed"))
+    {
+        diag::room(&Hv::open()?)?;
+    }
+    systemctl(&["start", &unit(name)])
 }
 
 /// Writes `text` to `installed` whole, unless `installed` exists: a new temporary file in the same
@@ -193,7 +231,12 @@ fn exec(dir: &Path, name: &str) -> Result<()> {
         pin(&cpus)?;
     }
     let (program, args) = vmm::command(&manifest);
-    let error = Command::new(program).args(args).exec();
+    let mut command = Command::new(program);
+    command.args(args);
+    if program == vmm::OPENVMM {
+        command.stdin(vmm::stdin().context("failed to make OpenVMM's standard input")?);
+    }
+    let error = command.exec();
     Err(error).with_context(|| format!("failed to run {program}"))
 }
 

@@ -8,12 +8,15 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | AP, BSP | Application processor; bootstrap processor (the CPU that runs firmware and the loader) |
 | BootInfo | The record that the loader hands to hv: memory map, ACPI and SMBIOS pointers, framebuffer mode, payloads |
 | Child partition | A partition that the root creates and manages; untrusted, and isolated from other children |
-| Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back |
+| Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back, zeroed |
 | DispatchVp | The hypercall that runs a child VP on the calling CPU until hv returns to the root: at an exit for the VMM, at a physical interrupt, or at one of hv's [bounds](partitions-and-world-switch.md#ending-a-dispatch) |
 | DMAR, DRHD, RMRR | The ACPI table that describes VT-d; one IOMMU unit; a firmware region that devices may DMA to |
-| EP4TA | A partition's EPT root, which tags every guest-physical and combined translation that a CPU caches for it |
+| Enterable state | A VP's registers and activity that the platform's CPUs can enter with hv's controls, fixed at boot; `DispatchVp` enters a VP only in one ([what a dispatch accepts](partitions-and-world-switch.md)) |
+| Entry gate | A per-CPU flag that holds a VM entry back when hv has work for the CPU first, such as a kick whose NMI arrived while the CPU was in hv |
+| EOI broadcast | The EOI message that a local APIC sends the I/O APICs when software ends a level-triggered interrupt |
 | EPT | Extended page tables: per-partition translation from guest-physical to host-physical addresses |
 | EPT generation | A partition's generation number, renewed when its mappings or rights are removed; each CPU compares it with the generation it last flushed, to flush lazily |
+| EPTRTA | A partition's EPT root, which tags every guest-physical and combined translation that a CPU caches for it (EP4TA in older editions of Intel's SDM) |
 | Exit message | What hv writes into the run page when an exit needs the VMM, in the TLFS intercept-message layout |
 | Frame ownership table | hv's record of the owner of every physical frame; the core verified invariant |
 | GPA, HPA, GVA | Guest-physical, host-physical, and guest-virtual addresses |
@@ -23,21 +26,28 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | HvPool | Pages the root deposited for hv's metadata, each free or holding one partition's metadata |
 | Identity EPT, identity domain | The root's EPT and VT-d domain: GPA = HPA, leaving out hv's frames |
 | Intercept, VM exit | A configured event that transfers control from a partition to hv |
+| Interrupt window, NMI window | A VM exit that the processor takes as soon as the guest can take an interrupt, or an NMI, so that hv or the VMM can inject the event that waited for it |
 | IOTLB | The IOMMU's translation cache |
 | Kick | An NMI that makes a CPU process its mailbox now |
 | Mailbox | A per-CPU, generation-numbered slot for cross-CPU requests, acknowledged by the target |
 | Partition | The unit of isolation: an address space, its VPs, and their policies |
+| Partition cap | The most partitions that hv hosts at once, the root's included; `hv.toml` sets it, and hv's discovery reports it |
+| Persistent log region | RAM that keeps hv's log across a warm reboot, at an address that hvloader keeps stable ([crash diagnostics](crash-diagnostics.md)) |
+| Quarantine | Keeping a pool frame that an unmap unlinked from the EPT out of reuse until the invalidation that follows the unmap is done |
 | Rep call | A hypercall over a list of elements; hv bounds its time, and the root re-executes it to continue |
 | Root partition | Azure Linux 4: owns all devices, runs the VMMs, and is trusted by the children |
 | Run page | A per-VP page shared by hv, `hvdrv`, and the VMM: exit messages and run controls such as `immediate_exit` |
+| Shootdown | Invalidating a partition's cached translations on the CPUs that may hold them: a new EPT generation, kicks to the CPUs that run the partition, and their acknowledgments; the others flush before they run it again |
 | Stage A, stage B | Child interrupts emulated by the VMM's user-mode APIC; later by hv's verified vLAPIC |
 | TLFS | The Hyper-V Top-Level Functional Specification, whose calling convention, exit messages, and register names hv's ABI follows |
 | Trusted base | Code and models that verification assumes rather than proves; listed in [TRUSTED.md](../TRUSTED.md) |
 | VMCS | The VMX control structure: one per VP, plus one root VMCS per CPU |
 | VMM | The virtual machine monitor in the root: OpenVMM with the `virt_hv` backend, one process per child |
 | VMX root, non-root | The CPU mode hv runs in; the mode partitions run in |
+| vLAPIC | hv's verified virtual local APIC for a child VP, in stage B ([vLAPIC](vlapic.md)) |
 | VP | Virtual processor |
 | VPID | A tag that VMX attaches to cached linear and combined translations: the root has one, and all children share another |
 | VT-d | Intel's IOMMU (DMA remapping) |
+| Watchdog | hv's software check that no CPU stays in hv too long: another CPU in hv sends a hung one an NMI that makes it report where it is, then stops hv ([crash diagnostics](crash-diagnostics.md#the-watchdog)) |
 | World switch | Switching a CPU from one partition's context to another's |
 | xAPIC, x2APIC | LAPIC access modes: memory-mapped registers; MSRs |

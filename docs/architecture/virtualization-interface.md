@@ -104,9 +104,18 @@ stateDiagram-v2
 **What an entry requires:**
 - the CPU's current block, active on that CPU;
 - a block that passes the backend's entry checks for that CPU (T8). hv checks a block that it changed since the last
-  exit, and an exit leaves the block passing them without a trusted assumption: the backend checks the state that the
-  hardware saved, and should a check fail, it puts back the state from before the entry and reports an unsupported
-  exit;
+  exit, and the check is exact: it fails only for a block that the entry checks would refuse, so DispatchVp refuses
+  exactly the VP states that the hardware would. On a canonical block, whose state beyond the view the backend
+  derives from the view, with no injection planned, NMI exits on with the NMI window, and the guest outside 32-bit
+  PAE paging (whose page-directory pointers the view leaves out, so hv refuses that mode in v0), the checks split
+  into the block's controls with the CPU's host state, and the guest's state, which they read through its
+  registers, activity, and blocking alone, with the CPU's entry capabilities.
+  hv checks at boot that every CPU's entry capabilities are the bootstrap processor's, so the VP states that hv
+  accepts are one set. hv keeps each block's controls well formed for the CPUs' shared capabilities (the nested
+  tables' root aligned and addressable, a VP tag that the CPUs have, allowed intercepts with NMI exits, the guest
+  timer only where there is one, and a usable filter), so they pass on whichever CPU runs the block. An exit leaves the block passing the checks without a trusted assumption:
+  the backend checks the state that the hardware saved, and should a check fail, it puts back the state from before
+  the entry and reports an unsupported exit;
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
 - the forced intercepts on, only available ones, and NMI exits;
@@ -138,7 +147,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
 | HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
-| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes) |
+| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes, and the guest-linear address where the backend reports it) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
 | NMIs | hv's mailbox work, or re-injection into the root | return to the root |
 | Gated entries | hv's mailbox work | return to the root |

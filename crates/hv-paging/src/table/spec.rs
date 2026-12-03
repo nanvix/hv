@@ -34,6 +34,16 @@ pub open spec fn translates<A>(leaf: Option<Leaf<A>>, v: u64, pa: int, attrs: A)
     &&& leaf->0.addr + v as nat % page_size(leaf->0.level as nat) == pa
 }
 
+/// Whether `leaf` is a page that a table whose pages lie at levels up to `max_leaf` and below
+/// `max_phys` can hold: at such a level, aligned to its size, below `max_phys`, and with valid
+/// attributes.
+pub open spec fn page_ok<F: Format>(leaf: Leaf<F::Attrs>, max_leaf: nat, max_phys: u64) -> bool {
+    &&& 1 <= leaf.level <= max_leaf
+    &&& leaf.addr as nat % page_size(leaf.level as nat) == 0
+    &&& leaf.addr + page_size(leaf.level as nat) <= max_phys
+    &&& F::attrs_wf(leaf.attrs)
+}
+
 /// `entry` is well formed at `level`, and it means `Absent` there.
 pub open spec fn absent<F: Format>(entry: u64, level: nat) -> bool {
     F::interp(entry, level) is Absent && F::wf(entry, level)
@@ -112,6 +122,13 @@ pub open spec fn same_page(v: u64, va: u64, level: nat, levels: nat) -> bool {
     forall|l: nat| level <= l <= levels ==> #[trigger] table_index(v, l) == table_index(va, l)
 }
 
+/// `va` with index `i` at `level`: the address that selects entry `i` in a table at `level`, and
+/// the same entries as `va` at the other levels.
+pub open spec fn with_index(va: u64, level: nat, i: u64) -> u64 {
+    let shift = hv_hwspec::table::level_shift(level);
+    (va & !(0x1ffu64 << shift)) | (i << shift)
+}
+
 /// Whether the walk of `va` that continues in the table at `table`, at `level`, reaches the table
 /// at `target`.
 pub open spec fn visits<F: Format>(
@@ -162,6 +179,162 @@ pub open spec fn keeps_tables<F: Format>(
     }
 }
 
+/// Whether history `new` extends history `old` with memories that each hold the frames of `kept`
+/// with their entries, and then `last`. Hardware that walks the tables while they change from
+/// `kept` to `last` reads `kept`'s tables, as other frames that the memories gained aren't linked
+/// yet, until one write leaves `last`.
+pub open spec fn steps(
+    old: Seq<Map<u64, Seq<u64>>>,
+    new: Seq<Map<u64, Seq<u64>>>,
+    kept: Map<u64, Seq<u64>>,
+    last: Map<u64, Seq<u64>>,
+) -> bool {
+    &&& old.len() < new.len()
+    &&& new.subrange(0, old.len() as int) == old
+    &&& new.last() == last
+    &&& forall|k: int| old.len() <= k < new.len() - 1 ==> kept.submap_of(#[trigger] new[k])
+}
+
+/// Whether history `new` extends history `old` with memories that each translate every address,
+/// by a walk from `root` through `levels` levels, as `view` does, and then `last`. Hardware that
+/// walks the tables while they change into `last` finds what they translated before, until one
+/// write leaves `last`.
+pub open spec fn walk_steps<F: Format>(
+    old: Seq<Map<u64, Seq<u64>>>,
+    new: Seq<Map<u64, Seq<u64>>>,
+    root: u64,
+    levels: nat,
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    last: Map<u64, Seq<u64>>,
+) -> bool {
+    &&& old.len() < new.len()
+    &&& new.subrange(0, old.len() as int) == old
+    &&& new.last() == last
+    &&& forall|k: int, va: u64|
+        old.len() <= k < new.len() - 1 ==> #[trigger] walk::<F>(new[k], root, levels, va) == view(
+            va,
+        )
+}
+
+/// Whether every entry of the table at `t` is absent at `level` in `mem`.
+pub open spec fn empty_table<F: Format>(mem: Map<u64, Seq<u64>>, t: u64, level: nat) -> bool {
+    forall|j: int| 0 <= j < 512 ==> #[trigger] F::interp(mem[t][j], level) is Absent
+}
+
+/// Whether no walk from the root at `root`, through `levels` levels, reaches the table at `t` in
+/// `mem`.
+pub open spec fn unvisited<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    root: u64,
+    levels: nat,
+    t: u64,
+) -> bool {
+    forall|va: u64| !#[trigger] visits::<F>(mem, root, levels, va, t)
+}
+
+/// Whether every entry that the walk of `va` reads in `old`, from the table at `table` at
+/// `level`, and that references a table, is in `new` too, unless the table that it references
+/// is empty in `old`, stays in `new` as it was, and no walk from `root` reaches it in `new`. A
+/// processor that cached such an entry from `old` finds the same tables through it in `new`, or
+/// a table that maps nothing and that nothing links anymore.
+pub open spec fn keeps_or_drops<F: Format>(
+    old: Map<u64, Seq<u64>>,
+    new: Map<u64, Seq<u64>>,
+    root: u64,
+    levels: nat,
+    table: u64,
+    level: nat,
+    va: u64,
+) -> bool
+    decreases level,
+{
+    if level == 0 {
+        true
+    } else {
+        let i = table_index(va, level) as int;
+        match F::interp(old[table][i], level) {
+            Entry::Table { addr } => {
+                ||| {
+                    &&& new.contains_key(table)
+                    &&& new[table][i] == old[table][i]
+                    &&& keeps_or_drops::<F>(old, new, root, levels, addr, (level - 1) as nat, va)
+                }
+                ||| {
+                    &&& empty_table::<F>(old, addr, (level - 1) as nat)
+                    &&& new.contains_key(addr)
+                    &&& new[addr] == old[addr]
+                    &&& unvisited::<F>(new, root, levels, addr)
+                }
+            },
+            _ => true,
+        }
+    }
+}
+
+/// Whether the change from memory `k` of history `h` to memory `k + 1`, of a table whose walks
+/// start at `root`, keeps what hardware that walks the tables relies on (O1):
+/// - the walks of the new memory read only well-formed entries of tables in it;
+/// - every entry that a walk of the old memory reads and that references a table stays, unless
+///   the change drops that table: it's empty, it stays as it was, and no walk reaches it anymore;
+/// - a dropped table leaves the memory with the next change, so nothing writes or links it again
+///   until another frame-allocating change takes its frame.
+///
+/// It's opaque, as [`disciplined`] is.
+#[verifier::opaque]
+pub open spec fn step_ok<F: Format>(
+    h: Seq<Map<u64, Seq<u64>>>,
+    k: int,
+    root: u64,
+    levels: nat,
+    max_leaf: nat,
+    max_phys: u64,
+) -> bool {
+    &&& forall|va: u64| #[trigger] walk_wf::<F>(h[k + 1], root, levels, va, max_leaf, max_phys)
+    &&& forall|va: u64| #[trigger]
+        keeps_or_drops::<F>(h[k], h[k + 1], root, levels, root, levels, va)
+    &&& forall|va: u64, t: u64| #[trigger]
+        visits::<F>(h[k], root, levels, va, t) && unvisited::<F>(h[k + 1], root, levels, t) ==> k
+            + 2 < h.len() && h[k + 2] == h[k + 1].remove(t)
+}
+
+/// Whether the memories of history `h` from `s` on follow one another as a page table's changes
+/// make them, for hardware that walks the tables meanwhile, reading each level at its own time or
+/// from entries that it cached (O1): the walks of memory `s` read only well-formed entries, and
+/// each change from there keeps what [`step_ok`] says. It's opaque, so that the contracts that
+/// state it don't burden the proofs of the changes; the lemmas reveal it.
+#[verifier::opaque]
+pub open spec fn disciplined<F: Format>(
+    h: Seq<Map<u64, Seq<u64>>>,
+    s: int,
+    root: u64,
+    levels: nat,
+    max_leaf: nat,
+    max_phys: u64,
+) -> bool {
+    &&& 0 <= s < h.len()
+    &&& forall|va: u64| #[trigger] walk_wf::<F>(h[s], root, levels, va, max_leaf, max_phys)
+    &&& forall|k: int|
+        s <= k < h.len() - 1 ==> #[trigger] step_ok::<F>(h, k, root, levels, max_leaf, max_phys)
+}
+
+/// Whether the memories of history `h` from `s` on only lose frames: each holds only frames that
+/// the one before it holds. Changes that take no frame for a table, such as unmaps and changes of
+/// rights, go through such memories. So once one of them gives up a table that it dropped, no
+/// later one holds it, links it or writes it, until a change that takes frames does.
+pub open spec fn shrinking(h: Seq<Map<u64, Seq<u64>>>, s: int) -> bool {
+    &&& 0 <= s < h.len()
+    &&& forall|k: int| s <= k < h.len() - 1 ==> h[k + 1].dom() <= #[trigger] h[k].dom()
+}
+
+/// Whether the memories of history `h` from `s` on only gain frames: each holds every frame that
+/// the one before it holds. Changes that give no table up, such as maps, splits and changes of one
+/// entry, go through such memories. A change that drops a table gives it up next (`step_ok`), so
+/// they drop none.
+pub open spec fn growing(h: Seq<Map<u64, Seq<u64>>>, s: int) -> bool {
+    &&& 0 <= s < h.len()
+    &&& forall|k: int| s <= k < h.len() - 1 ==> #[trigger] h[k].dom() <= h[k + 1].dom()
+}
+
 impl<F: Format, M: TableMem> View for PageTable<F, M> {
     type V = spec_fn(u64) -> Option<Leaf<F::Attrs>>;
 
@@ -175,6 +348,17 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// The frames that hold the tables, with their entries.
     pub open(super) spec fn contents(&self) -> Map<u64, Seq<u64>> {
         self.mem.contents()
+    }
+
+    /// What the memory held after each change so far, in order ([`TableMem::history`]).
+    pub open(super) spec fn history(&self) -> Seq<Map<u64, Seq<u64>>> {
+        self.mem.history()
+    }
+
+    /// Whether the history ends with what the memory holds now: its last memory is the current one.
+    pub open spec fn synced(&self) -> bool {
+        &&& 0 < self.history().len()
+        &&& self.history().last() == self.contents()
     }
 
     pub open(super) spec fn spec_root(&self) -> u64 {
@@ -230,6 +414,32 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// a page takes it.
     pub open(super) spec fn slot(&self, va: u64, level: nat) -> bool {
         exists|t: u64| #[trigger] self.slot_at(va, level, t)
+    }
+
+    /// Whether every entry of table `t` is absent.
+    pub open(super) spec fn empty(&self, t: u64) -> bool {
+        forall|i: int|
+            0 <= i < 512 ==> #[trigger] F::interp(
+                self.contents()[t][i],
+                self.nodes@[t].level,
+            ) is Absent
+    }
+
+    /// Whether no table but the root is empty: the tree holds only tables that map something.
+    pub open(super) spec fn pruned(&self) -> bool {
+        forall|t: u64| #[trigger] self.nodes@.contains_key(t) && t != self.root ==> !self.empty(t)
+    }
+
+    /// Whether every empty table but the root is on the walk of `va`, where `prune` removes them.
+    pub open(super) spec fn pruned_but(&self, va: u64) -> bool {
+        forall|t: u64| #[trigger]
+            self.nodes@.contains_key(t) && t != self.root && self.empty(t) ==> visits::<F>(
+                self.contents(),
+                self.root,
+                self.levels as nat,
+                va,
+                t,
+            )
     }
 
     /// `new` holds every table of the tree that has an entry that references a table, with that
@@ -308,6 +518,13 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
         &&& forall|t: u64| #[trigger] self.nodes@.contains_key(t) ==> self.node_ok(t)
         &&& forall|t: u64, i: int|
             self.nodes@.contains_key(t) && 0 <= i < 512 ==> #[trigger] self.entry_ok(t, i)
+    }
+}
+
+impl Reserve {
+    /// The frames that the reserve holds, in the order that it took them.
+    pub(super) open spec fn held(&self) -> Seq<u64> {
+        self.frames@.subrange(0, self.len as int)
     }
 }
 
