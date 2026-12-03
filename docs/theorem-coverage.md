@@ -65,7 +65,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step | AssertInterrupt; vLAPIC | Child-loop premises; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | The model; a child's view | T6 over the child's view; hv-vp's register split; hv's choices | The split's refinement to the model's T6; handled exits; rep stops |
 | [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher's core; the first VP calls | VMCALL handler, VP calls, hookup; DispatchVp's inputs | DispatchVp's run and exit |
-| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states | Backend; root and child VMCSs; reset states; DispatchVp's acceptance | Review facts; completion's single-step trap |
+| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states | Backend; root and child VMCSs; reset states; DispatchVp's acceptance; completion's single-step trap | Review facts |
 | [T9](#t9-panic-and-ub-freedom) | Verus on every verified crate; trust report | — | Trusted code by review only |
 
 ## T1 and T10: children and their memory
@@ -308,11 +308,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     pending debug exceptions to be a register (#969), virt-arch-abstraction; the shadow's kind to be canonical, and
     the register's VMCS mapping (#974, #998), vmx-enable; and the register in the model, which INIT clears (#966,
     #975), hv-abi-v0 and spec-model.
+  - The single-step trap after an instruction that hv completes: since no setter sets it (#969, #998), hv-vp's
+    completion sets it when TF is set and BTF is clear, for the root and children alike (#1008, world-switch).
 - **Open.**
   - Review facts that connect the proofs to the hardware: only the checked path executes VMWRITE, VMLAUNCH, and
     VMRESUME, and the field encodings match the SDM's (vmx-enable).
-  - The single-step trap after an instruction that hv completes: since no setter sets it (#969, #998), hv-vp's
-    completion sets it when TF is set and BTF is clear, for the root and children alike (world-switch).
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions
