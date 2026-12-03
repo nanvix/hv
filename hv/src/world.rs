@@ -19,18 +19,13 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_hypercall::page::Page;
 use hv_intrinsics::cpu::{cpuid, read_tsc};
-use hv_partition::root::cr::{actual_cr0, actual_cr4};
-use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
-use hv_virt::guest::{CHILD_CR0, Owned, Reg};
 use hv_vmx::block::Block;
 use hv_vmx::caps::{Caps, discover};
 use hv_vmx::cpu::{Region, copy_host, read_raw};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
-use hv_vp::dispatch::CHILD_VPID;
-use hv_vp::exits::{OWNED_CR0, OWNED_CR4};
 use hv_vp::record::Record;
 use hv_vp::switch::ChildFilter;
 use hv_vp::vps::Blocks;
@@ -43,9 +38,6 @@ use crate::{memory, percpu, stop, vmx};
 
 /// The directory of the children's VPs.
 pub type Vps = Directory<Record<Block>, Frames>;
-
-/// CR0 as a VP reads it at reset: CD, NW, and ET (SDM Vol. 3A, Table 10-1).
-const RESET_CR0: u64 = 0x6000_0010;
 
 /// Where hv reaches the frames of its pool: through its direct map, at their physical addresses.
 pub struct Frames;
@@ -61,7 +53,7 @@ impl Records<Record<Block>> for Frames {
 }
 
 impl Blocks<Block> for Frames {
-    unsafe fn block(region: u64, ept: u64) -> Block {
+    unsafe fn fresh(region: u64) -> Block {
         let Some(parts) = children() else {
             stop::fatal(|| error!("world: a child's VP without VMX"));
         };
@@ -73,7 +65,7 @@ impl Blocks<Block> for Frames {
             (*vmcs).0[0] = parts.caps.revision();
         }
         // SAFETY: the region starts with the revision identifier, and no other block uses it.
-        let mut block = unsafe {
+        unsafe {
             Block::new(
                 &parts.caps,
                 copy_host(&parts.host),
@@ -81,27 +73,14 @@ impl Blocks<Block> for Frames {
                 &parts.filter,
                 true,
             )
-        };
-        block.set_translation(ept, CHILD_VPID);
-        block.set_intercepts(
-            Intercepts {
-                nmi: true,
-                ..parts.forced
-            }
-            .for_child(),
-        );
-        let cr0 = Owned {
-            mask: OWNED_CR0,
-            shadow: RESET_CR0 & OWNED_CR0,
-        };
-        let cr4 = Owned {
-            mask: OWNED_CR4,
-            shadow: 0,
-        };
-        block.set_cr_ownership(cr0, cr4);
-        block.set_reg(Reg::Cr0, actual_cr0(RESET_CR0 & !CHILD_CR0));
-        block.set_reg(Reg::Cr4, actual_cr4(0));
-        block
+        }
+    }
+
+    fn forced() -> Intercepts {
+        match children() {
+            Some(parts) => parts.forced,
+            None => stop::fatal(|| error!("world: a child's VP without VMX")),
+        }
     }
 
     fn read_root(page: u64, out: &mut Page) {
@@ -240,9 +219,20 @@ fn xsave_areas(cpus: u64) -> Option<Xsave> {
 }
 
 /// What the children's control blocks share, from the bootstrap processor, which runs this, if it
-/// and the other CPUs run guests.
+/// and the other CPUs run guests and allow the exits that a child needs beside the ones that they
+/// force (`hv_vp::vps::Blocks::forced`).
 fn shared() -> Option<Children> {
-    let forced = vmx::shared()?.forced;
+    let offer = vmx::shared()?;
+    let forced = offer.forced;
+    let child = Intercepts {
+        nmi: true,
+        ..forced
+    }
+    .for_child();
+    if !offer.allows(child) {
+        error!("world: children can't run: the CPUs don't allow the exits that a child needs");
+        return None;
+    }
     let caps = discover(&read_raw()).ok()?;
     // SAFETY: the bootstrap processor runs this before it runs the root, so it holds no mutable
     // reference to its VMX state.

@@ -45,7 +45,8 @@ use hv_vp::exits::{self, Cr0Write, OWNED_CR0, OWNED_CR4};
 use hv_vp::record::{CPUID_ENTRIES, Record};
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
-use hv_vp::vps::{HANDLEABLE, regs};
+use hv_vp::vps::policy::HANDLEABLE;
+use hv_vp::vps::regs;
 use vstd::prelude::Ghost;
 
 use super::{Frames, Xsave, capacity, directory, xsave};
@@ -239,7 +240,7 @@ struct Child<'a> {
     /// The CPU's index.
     cpu: usize,
     xsave: &'static Xsave,
-    /// The partition's MSR policy (`hv_vp::vps::HANDLEABLE`).
+    /// The partition's MSR policy (`hv_vp::vps::policy::HANDLEABLE`).
     policy: u64,
     /// The XSAVE components that the VP's CPUID enables: its area's format.
     enabled: u64,
