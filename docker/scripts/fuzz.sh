@@ -2,8 +2,9 @@
 # Builds a fuzz target from fuzz/ with cargo-fuzz and runs it, or minimizes an input that it
 # failed on (`cargo xtask fuzz`). docker/README.md has the contract.
 #
-#   fuzz.sh run <target> <seconds>     fuzz for <seconds>; failing inputs go to /out/fuzz/<target>/
-#   fuzz.sh tmin <target> <artifact>   minimize <artifact>, a file under /out/fuzz/<target>/
+#   fuzz.sh run <target> <seconds> [flag...]   fuzz for <seconds>, with libFuzzer's <flag>s;
+#                                              failing inputs go to /out/fuzz/<target>/
+#   fuzz.sh tmin <target> <artifact>           minimize <artifact>, a file under /out/fuzz/<target>/
 set -euo pipefail
 source /src/docker/scripts/lib.sh
 
@@ -34,6 +35,8 @@ mkdir -p "$out"
 case $mode in
 run)
     seconds=$3
+    # The flags that fuzz/Cargo.toml's [package.metadata.flags] gives the target.
+    flags=("${@:4}")
     # The corpus grows in the cache volume, from the seeds in fuzz/corpus/<target>/.
     corpus="/cache/fuzz/corpus/$target"
     mkdir -p "$corpus"
@@ -42,7 +45,7 @@ run)
         [[ -e $corpus/${seed##*/} ]] || cp "$seed" "$corpus/"
     done
     "$binary" -artifact_prefix="$out/" -max_total_time="$seconds" -timeout=10 \
-        -print_final_stats=1 "$corpus"
+        -print_final_stats=1 "${flags[@]}" "$corpus"
     ;;
 tmin)
     artifact=$3
