@@ -22,6 +22,10 @@ use crate::{
 const PIN_BATCH: usize = 4096;
 /// The guest pages in a large page.
 const LARGE: u64 = LARGE_PAGE_PAGES;
+/// The most large pages that one call maps or unmaps. hv's work in a call grows with the guest
+/// pages that it covers, whatever their size, and the root's CPU can't reschedule until the call
+/// returns: one large page covers about as many as a call of 4 KiB pages does.
+const LARGE_REPS: u16 = 1;
 
 /// A partition's guest memory: the regions that `MAP_GPA` mapped, in no order, and the pages of the
 /// calls that map and unmap them, which the partition keeps so that its teardown needs no memory.
@@ -136,8 +140,9 @@ impl Region {
             }
             let large = self.large(index);
             let first = self.first + index as u64;
+            let most = if large { LARGE_REPS } else { MAP_GPA_MAX_REPS };
             let mut reps = 0;
-            while index < count && reps < MAP_GPA_MAX_REPS && self.large(index) == large {
+            while index < count && reps < most && self.large(index) == large {
                 let offset = size_of::<GpaPagesHeader>() + usize::from(reps) * size_of::<u64>();
                 call.write(offset, &self.pages.frame(index))?;
                 index += if large { LARGE as usize } else { 1 };
@@ -206,7 +211,8 @@ impl Region {
     }
 }
 
-/// Unmaps `reps` guest pages from `first`, or large pages, in calls of up to the most reps.
+/// Unmaps `reps` guest pages from `first`, or large pages, in calls of up to the most reps: of
+/// 4 KiB pages, the ABI's, and of large pages, [`LARGE_REPS`].
 fn unmap(
     partition: &Partition,
     call: &Pages,
@@ -214,15 +220,15 @@ fn unmap(
     reps: u64,
     large: bool,
 ) -> Result<Status> {
-    let (step, flags) = if large {
-        (LARGE, GpaPagesHeader::LARGE_PAGE)
+    let (step, flags, most) = if large {
+        (LARGE, GpaPagesHeader::LARGE_PAGE, LARGE_REPS)
     } else {
-        (1, 0)
+        (1, 0, Control::MAX_REPS)
     };
     let mut done = 0;
     while done < reps {
         resched();
-        let count = (reps - done).min(Control::MAX_REPS.into());
+        let count = (reps - done).min(most.into());
         let header = GpaPagesHeader {
             partition: partition.id,
             first: first + done * step,
