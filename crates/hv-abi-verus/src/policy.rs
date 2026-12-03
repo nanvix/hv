@@ -19,7 +19,7 @@ pub const SET_CPUID_MAX: u32 = 127;
 
 pub const MSR_POLICY_MAX: u32 = 510;
 
-pub const HANDLEABLE_MSRS: [u32; 16] = [
+pub const HANDLEABLE_MSRS: [u32; 17] = [
     0x174,
     0x175,
     0x176,
@@ -36,6 +36,7 @@ pub const HANDLEABLE_MSRS: [u32; 16] = [
     0xc000_0101,
     0xc000_0102,
     0xc000_0103,
+    0x49,
 ];
 
 pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];
