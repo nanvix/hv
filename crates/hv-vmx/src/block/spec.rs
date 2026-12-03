@@ -3,6 +3,7 @@
 
 //! The VMX control block's view: what hv-virt sees of the VMCS shadow and the state beside it.
 
+use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_virt::block::spec::Placement;
 use hv_virt::guest::spec::Guest;
@@ -81,7 +82,7 @@ pub open spec fn numbered_segment(i: int) -> Segment {
     }
 }
 
-/// A number for each well-formed register, 0 to 69: the general registers, the debug-address
+/// A number for each well-formed register, 0 to 70: the general registers, the debug-address
 /// registers, the parts of the segment registers, then the others.
 pub open spec fn reg_number(r: Reg) -> int {
     match r {
@@ -109,6 +110,7 @@ pub open spec fn reg_number(r: Reg) -> int {
         Reg::GdtrLimit => 67,
         Reg::IdtrBase => 68,
         Reg::IdtrLimit => 69,
+        Reg::PendingDebug => 70,
     }
 }
 
@@ -145,7 +147,8 @@ pub open spec fn numbered_reg(i: int) -> Reg {
             66 => Reg::GdtrBase,
             67 => Reg::GdtrLimit,
             68 => Reg::IdtrBase,
-            _ => Reg::IdtrLimit,
+            69 => Reg::IdtrLimit,
+            _ => Reg::PendingDebug,
         }
     }
 }
@@ -153,7 +156,7 @@ pub open spec fn numbered_reg(i: int) -> Reg {
 /// The registers that hv-virt's view of a block maps: every well-formed one (`lemma_regs`), as a
 /// finite set.
 pub open spec fn regs() -> Set<Reg> {
-    set_int_range(0, 70).map_by(|i: int| numbered_reg(i), |r: Reg| reg_number(r))
+    set_int_range(0, 71).map_by(|i: int| numbered_reg(i), |r: Reg| reg_number(r))
 }
 
 /// The view maps every well-formed register.
@@ -163,13 +166,14 @@ pub proof fn lemma_regs(r: Reg)
     ensures
         regs().contains(r),
 {
-    lemma_int_range(0, 70);
-    set_int_range(0, 70).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
+    lemma_int_range(0, 71);
+    set_int_range(0, 71).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
 }
 
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
-/// before, and the rest of the shadow that hv-virt sees is unchanged. Opaque, so that callers
-/// frame a register by name rather than by the view's cases.
+/// before, and the rest of the shadow that hv-virt sees is unchanged; only the interrupt shadow's
+/// kind may change (`same_blocking`). Opaque, so that callers frame a register by name rather
+/// than by the view's cases.
 #[verifier::opaque]
 pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool {
     &&& forall|k: Reg| #[trigger]
@@ -181,7 +185,10 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.vmcs.region == old.vmcs.region && new.vmcs.launched == old.vmcs.launched
     &&& new.vmcs.checked.controls == old.vmcs.checked.controls
     &&& new.vmcs.checked.guest.activity == old.vmcs.checked.guest.activity
-    &&& new.vmcs.checked.guest.interruptibility == old.vmcs.checked.guest.interruptibility
+    &&& same_blocking(
+        old.vmcs.checked.guest.interruptibility,
+        new.vmcs.checked.guest.interruptibility,
+    )
     &&& new.vmcs.unchecked.exception_bitmap == old.vmcs.unchecked.exception_bitmap
     &&& new.vmcs.unchecked.cr0_mask == old.vmcs.unchecked.cr0_mask
     &&& new.vmcs.unchecked.cr0_read_shadow == old.vmcs.unchecked.cr0_read_shadow
@@ -191,6 +198,68 @@ pub open(crate) spec fn assigned(old: Block, new: Block, r: Reg, v: u64) -> bool
     &&& new.filter == old.filter && new.timer == old.timer
     &&& new.nested_root == old.nested_root && new.vp_tag == old.vp_tag
     &&& new.cpu == old.cpu && new.launched == old.launched && new.child == old.child
+}
+
+/// Interruptibility states `old` and `new` block alike what hv-virt sees, the shadow and NMIs, and
+/// differ at most in the shadow's kind: blocking by STI (bit 0) or by MOV SS (bit 1).
+pub open spec fn same_blocking(old: u32, new: u32) -> bool {
+    &&& view::shadow(new) == view::shadow(old) && view::nmi_blocked(new) == view::nmi_blocked(old)
+    &&& new & !3 == old & !3
+}
+
+/// What a reset state needs of the guest state that hv-virt's view leaves out (SDM Vol. 3C
+/// §27.4): no shadow VMCS linked; no pending debug exception but the ones that the view holds,
+/// and no blocking but by STI, MOV SS, or NMI, which the view holds too (`events_clear`); and no
+/// access-rights bit above the unusable bit (bit 16) and no descriptor-table limit bit above bit
+/// 15, which the view drops. Opaque, so that only the proofs that read its parts carry them.
+#[verifier::opaque]
+pub open spec fn hidden_clear(g: VmcsGuest) -> bool {
+    &&& g.link_pointer == u64::MAX
+    &&& events_clear(g)
+    &&& g.es.access_rights < 0x2_0000 && g.cs.access_rights < 0x2_0000
+    &&& g.ss.access_rights < 0x2_0000 && g.ds.access_rights < 0x2_0000
+    &&& g.fs.access_rights < 0x2_0000 && g.gs.access_rights < 0x2_0000
+    &&& g.ldtr.access_rights < 0x2_0000 && g.tr.access_rights < 0x2_0000
+    &&& g.gdtr_limit <= 0xffff && g.idtr_limit <= 0xffff
+}
+
+/// Guest state `g` has no pending debug exception outside B0 to B3 and BS, which the view's
+/// `PendingDebug` holds, so none by an enabled breakpoint (bit 12) or by RTM (bit 16); and
+/// nothing blocks events but STI, MOV SS, or NMI: no SMI or enclave interruption.
+pub open spec fn events_clear(g: VmcsGuest) -> bool {
+    g.pending_debug & !0x400f == 0 && g.interruptibility & !0xb == 0
+}
+
+/// Block `new`, which a setter made of `old`, keeps what a reset state needs beyond hv-virt's
+/// view: hidden guest state that was clear stays clear, unless `new` has a breakpoint pending
+/// that DR7 enables (bit 12, which `PendingDebug` and DR7 writes derive), and unrestricted guest
+/// stays on.
+pub open(crate) spec fn keeps_hidden(old: Block, new: Block) -> bool {
+    &&& old.hidden_clear() && new.vmcs.checked.guest.pending_debug & 0x1000 == 0
+        ==> new.hidden_clear()
+    &&& old.unrestricted() ==> new.unrestricted()
+}
+
+/// Block `new`, which a setter made of `old`, holds `old`'s guest state: the setter changed only
+/// controls, or state beside the VMCS.
+pub open(crate) spec fn guest_kept(old: Block, new: Block) -> bool {
+    new.vmcs.checked.guest == old.vmcs.checked.guest
+}
+
+/// Controls `c` with "activate secondary controls" (primary bit 31) and "unrestricted guest"
+/// (secondary bit 7) run the guest under unrestricted guest.
+pub proof fn lemma_unrestricted(c: VmcsControls)
+    requires
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
+    ensures
+        c.unrestricted_guest(),
+{
+    let (proc1, proc2) = (c.proc1, c.proc2);
+    assert((proc1 as u64) & (1u64 << 31u64) != 0 && (proc2 as u64) & (1u64 << 7u64) != 0)
+        by (bit_vector)
+        requires
+            proc1 & 0x8000_0000 != 0 && proc2 & 0x80 != 0,
+    ;
 }
 
 impl Block {
@@ -215,6 +284,7 @@ impl Block {
             Reg::Dr(n) => self.vmcs.soft.dr@[n as int],
             Reg::Dr6 => self.vmcs.soft.dr6,
             Reg::Dr7 => g.dr7,
+            Reg::PendingDebug => view::pending_debug(g.pending_debug),
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
             Reg::DebugCtl => g.debugctl,
@@ -267,6 +337,23 @@ impl Block {
             launched: self.launched,
             child: self.child,
         }
+    }
+
+    /// The block's guest state beyond hv-virt's view is clear (`hidden_clear`).
+    pub open(crate) spec fn hidden_clear(&self) -> bool {
+        hidden_clear(self.vmcs.checked.guest)
+    }
+
+    /// The block's guest has no pending debug exception, and no blocking by SMI or by enclave
+    /// interruption (`events_clear`).
+    pub open(crate) spec fn events_clear(&self) -> bool {
+        events_clear(self.vmcs.checked.guest)
+    }
+
+    /// The block runs its guest under unrestricted guest (`lemma_unrestricted`).
+    pub open(crate) spec fn unrestricted(&self) -> bool {
+        let c = self.vmcs.checked.controls;
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0
     }
 }
 
