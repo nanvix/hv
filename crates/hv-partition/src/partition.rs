@@ -1,0 +1,294 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The partition table (§4.5, §4.8): the children that the root creates, and the partition calls
+//! on them.
+//!
+//! A child's identifier is its slot in the table, which has a fixed capacity. Its metadata, its
+//! address space's tables for now, comes from hv's pool, which the root fills with deposits. The
+//! table refines hv-spec's state together with hv-mm's frame table, and each call refines its
+//! hv-spec transition.
+
+use alloc::vec::Vec;
+use hv_mm::frames::Frames;
+use vstd::prelude::*;
+
+use crate::ports::AddressSpace;
+#[cfg(verus_only)]
+use hv_mm::table::PARTITIONS;
+#[cfg(verus_only)]
+use hv_spec::hypercall::partition::{create, finalize};
+#[cfg(verus_only)]
+use hv_spec::hypercall::{Call, Output, output, valid};
+#[cfg(verus_only)]
+use hv_spec::invariant::inv;
+use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::system::init;
+#[cfg(verus_only)]
+use spec::pool_moves;
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The precondition of a call that the state doesn't meet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// The partition isn't a child.
+    Partition,
+    /// The child's phase doesn't allow the call.
+    State,
+}
+
+/// Why a call failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The call isn't valid in the current state (hv-spec's `Invalid`).
+    Invalid(Reason),
+    /// The call is valid, but hv has no free pool frame for the metadata it needs, or no free slot
+    /// for a child (hv-spec's `InsufficientMemory`).
+    InsufficientMemory,
+}
+
+/// A child's lifecycle phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Being set up by its VMM.
+    Setup,
+    /// Finalized: its VPs can run.
+    Finalized,
+}
+
+/// A child partition.
+pub struct Child<A> {
+    phase: Phase,
+    space: A,
+    /// The EPT generation, renewed whenever a translation of the child is removed or narrowed.
+    generation: u64,
+}
+
+/// The partition table, with hv's frames, which the partition and memory calls change together.
+pub struct Partitions<A> {
+    frames: Frames,
+    /// The slot of each identifier; the root's, 0, stays empty.
+    children: Vec<Option<Child<A>>>,
+    /// The last generation that hv issued. Generations are never reused.
+    generation: u64,
+}
+
+/// The generation after `generation`. Generations never wrap: at one a nanosecond, 2^64 of them
+/// last over five centuries, so hv stops here instead.
+#[verifier::exec_allows_no_decreases_clause]
+fn next(generation: u64) -> (next: u64)
+    ensures
+        next == generation + 1,
+{
+    loop {
+        if generation < u64::MAX {
+            return generation + 1;
+        }
+    }
+}
+
+impl<A: AddressSpace> Partitions<A> {
+    /// The table at boot, with slots for `capacity` identifiers, the root's included. It refines
+    /// every initial state of hv-spec with hv's frames whose last generation is 0.
+    pub fn new(frames: Frames, capacity: usize) -> (table: Self)
+        requires
+            frames.wf(),
+            1 <= capacity <= PARTITIONS,
+        ensures
+            forall|s: State|
+                #![trigger table.refines(s)]
+                init(s) && s.frames == frames@ && s.last_gen == 0 ==> table.refines(s),
+    {
+        let mut children = Vec::with_capacity(capacity);
+        while children.len() < capacity
+            invariant
+                children@.len() <= capacity,
+                forall|i: int| 0 <= i < children@.len() ==> children@[i] is None,
+            decreases capacity - children@.len(),
+        {
+            children.push(None);
+        }
+        let table = Partitions { frames, children, generation: 0 };
+        proof {
+            assert forall|s: State|
+                #![trigger table.refines(s)]
+                init(s) && s.frames == table.frames@ && s.last_gen == 0 implies table.refines(
+                s,
+            ) by {
+                proofs::lemma_new(table, s);
+            }
+        }
+        table
+    }
+
+    /// The EPT root of child `p`, and its EPT generation, if `p` is a child. A dispatch of `p`'s
+    /// VPs loads that EPT, and a CPU whose recorded generation for `p` is older flushes `p` first
+    /// (§4.5).
+    pub fn ept(&self, p: u64) -> (ept: Option<(u64, u64)>)
+        requires
+            self.wf(),
+        ensures
+            forall|s: State|
+                #![trigger self.refines(s)]
+                self.refines(s) ==> match ept {
+                    Some((_, generation)) => s.is_child(p as nat) && s.partitions[p as nat].ept_gen
+                        == generation as nat,
+                    None => !s.is_child(p as nat),
+                },
+    {
+        match self.slot(p) {
+            Some(i) => {
+                let child = self.child_at(i);
+                Some((child.space.root(), child.generation))
+            },
+            None => None,
+        }
+    }
+
+    /// The slot of child `p`, if it's a child.
+    fn slot(&self, p: u64) -> (slot: Option<usize>)
+        requires
+            self.wf(),
+        ensures
+            match slot {
+                Some(i) => i == p && self.live(p as nat),
+                None => !self.live(p as nat),
+            },
+    {
+        if 0 < p && p < self.children.len() as u64 && self.children[p as usize].is_some() {
+            Some(p as usize)
+        } else {
+            None
+        }
+    }
+
+    /// Child `i`, which is live.
+    fn child_at(&self, i: usize) -> (child: &Child<A>)
+        requires
+            self.live(i as nat),
+        ensures
+            *child == self.child(i as nat),
+    {
+        self.children[i].as_ref().unwrap()
+    }
+
+    /// The first free identifier, if any.
+    fn free_slot(&self) -> (slot: Option<usize>)
+        requires
+            self.wf(),
+        ensures
+            match slot {
+                Some(i) => 0 < i < self.children@.len() && !self.live(i as nat),
+                None => forall|p: nat| 0 < p < self.children@.len() ==> #[trigger] self.live(p),
+            },
+    {
+        let mut i: usize = 1;
+        while i < self.children.len()
+            invariant
+                1 <= i <= self.children@.len(),
+                forall|p: nat| 0 < p < i ==> #[trigger] self.live(p),
+            decreases self.children@.len() - i,
+        {
+            if self.children[i].is_none() {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// CreatePartition: a child in setup, with the next generation and an address space that maps
+    /// nothing, whose root table comes from hv's pool.
+    pub fn create_partition(&mut self, pre: Ghost<State>) -> (r: (Result<u64, Error>, Ghost<State>))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.1@),
+            match r.0 {
+                Ok(id) => {
+                    &&& output(pre@, Call::CreatePartition, Output::Partition { id: id as nat })
+                    &&& pool_moves(create(pre@, id as nat), r.1@)
+                },
+                Err(e) => e == Error::InsufficientMemory && r.1@ == pre@,
+            },
+    {
+        let id = match self.free_slot() {
+            Some(id) => id,
+            None => return (Err(Error::InsufficientMemory), pre),
+        };
+        let ghost before = *self;
+        let space = match A::new(&mut self.frames, id as u16) {
+            Ok(space) => space,
+            Err(_) => {
+                proof {
+                    proofs::lemma_frames_kept(before, *self, pre@);
+                }
+                return (Err(Error::InsufficientMemory), pre);
+            },
+        };
+        self.generation = next(self.generation);
+        self.children[id] = Some(Child { phase: Phase::Setup, space, generation: self.generation });
+        let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
+        proof {
+            proofs::lemma_create(before, *self, pre@, id as nat);
+        }
+        (Ok(id as u64), Ghost(post))
+    }
+
+    /// FinalizePartition: child `p`'s setup ends.
+    pub fn finalize_partition(&mut self, p: u64, pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.1@),
+            match r.0 {
+                Ok(()) => {
+                    &&& valid(pre@, Call::FinalizePartition { partition: p as nat })
+                    &&& r.1@ == finalize(pre@, p as nat)
+                },
+                Err(e) => {
+                    &&& !valid(pre@, Call::FinalizePartition { partition: p as nat })
+                    &&& r.1@ == pre@
+                    &&& match e {
+                        Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                        Error::Invalid(Reason::State) => pre@.is_child(p as nat)
+                            && pre@.partitions[p as nat].phase is Finalized,
+                        _ => false,
+                    }
+                },
+            },
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        match self.child_at(i).phase {
+            Phase::Setup => {},
+            Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
+        }
+        let ghost before = *self;
+        let child = self.children[i].take().unwrap();
+        self.children[i] = Some(Child { phase: Phase::Finalized, ..child });
+        proof {
+            assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            proofs::lemma_finalize(before, *self, pre@, p as nat);
+        }
+        (Ok(()), Ghost(finalize(pre@, p as nat)))
+    }
+}
+
+} // verus!

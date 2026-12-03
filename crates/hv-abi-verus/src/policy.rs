@@ -38,6 +38,20 @@ pub const HANDLEABLE_MSRS: [u32; 16] = [
     0xc000_0103,
 ];
 
+pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];
+
+pub const LEAF_7_0_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0xffff_ffef, 0xffff_ffff];
+
+pub const LEAF_7_N_FEATURES: [u32; 4] = [0xffff_ffff, 0xffff_ffff, 0xffff_ffff, 0xffff_ffff];
+
+pub const LEAF_8000_0001_FEATURES: [u32; 4] = [0, 0, 0xffff_ffff, 0xffff_ffff];
+
+pub const LEAF_8000_0007_FEATURES: [u32; 4] = [0, 0, 0, 0xffff_ffff];
+
+pub const LEAF_8000_0008_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0, 0];
+
+pub const XSAVE_COMPONENTS: u64 = 0x2e7;
+
 } // verus!
 
 const _: () = {
@@ -50,4 +64,32 @@ const _: () = {
         assert!(HANDLEABLE_MSRS[i] == hv_abi::policy::HANDLEABLE_MSRS[i]);
         i += 1;
     }
+    // Each feature mask, word by word: a helper function here would be code outside `verus!`.
+    let features = [
+        (LEAF_1_FEATURES, hv_abi::policy::LEAF_1_FEATURES),
+        (LEAF_7_0_FEATURES, hv_abi::policy::LEAF_7_0_FEATURES),
+        (LEAF_7_N_FEATURES, hv_abi::policy::LEAF_7_N_FEATURES),
+        (
+            LEAF_8000_0001_FEATURES,
+            hv_abi::policy::LEAF_8000_0001_FEATURES,
+        ),
+        (
+            LEAF_8000_0007_FEATURES,
+            hv_abi::policy::LEAF_8000_0007_FEATURES,
+        ),
+        (
+            LEAF_8000_0008_FEATURES,
+            hv_abi::policy::LEAF_8000_0008_FEATURES,
+        ),
+    ];
+    let mut leaf = 0;
+    while leaf < features.len() {
+        let mut word = 0;
+        while word < 4 {
+            assert!(features[leaf].0[word] == features[leaf].1[word]);
+            word += 1;
+        }
+        leaf += 1;
+    }
+    assert!(XSAVE_COMPONENTS == hv_abi::policy::XSAVE_COMPONENTS);
 };

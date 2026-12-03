@@ -68,6 +68,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         &&& supported(self.caps)
         &&& self.queue.wf(self.regs.hw())
         &&& self.records.wf()
+        &&& self.records.of(self.regs.hw().cap)
     }
 
     /// The unit's state.
@@ -99,7 +100,9 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
     ///
     /// # Safety
     ///
-    /// No wait names `status`'s word but those of the unit's queue.
+    /// No wait names `status`'s word but those of the unit's queue. The unit reads what `mem`
+    /// holds: it snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with
+    /// `flush`.
     pub unsafe fn start(bus: B, haw_field: u8, mem: M, frame: u64, status: Status, rta: u64) -> (r:
         Result<Self, Error>)
         requires
@@ -150,8 +153,8 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                 return Err(Error::Timeout);
             }
         }
-        // SAFETY: the caller vouches that no other wait names the word, and the queue goes to
-        // this unit only.
+        // SAFETY: the caller vouches that no other wait names the word and that the unit reads
+        // what `mem` holds, and the queue goes to this unit only.
 
         let mut queue = match unsafe { qi::enable(&mut regs, mem, frame, status) } {
             Ok(queue) => queue,
@@ -245,6 +248,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
 fn drop_faults<B: Bus>(regs: &mut Regs<B>, records: &Records)
     requires
         records.wf(),
+        records.of(old(regs).hw().cap),
     ensures
         final(regs).hw() == old(regs).hw(),
 {
@@ -253,6 +257,7 @@ fn drop_faults<B: Bus>(regs: &mut Regs<B>, records: &Records)
     while more && n < 256
         invariant
             records.wf(),
+            records.of(regs.hw().cap),
             regs.hw() == old(regs).hw(),
         decreases 256 - n,
     {
