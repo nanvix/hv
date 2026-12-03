@@ -105,7 +105,9 @@ pub fn check() {
         let _ = tsc::wait(report, stop::stopping);
         if !stop::stopping() && cpu.in_hv_since.load(Ordering::Acquire) != since {
             // The CPU went back to its partition, or entered hv again, meanwhile: it wasn't stuck.
-            cpu.report.store(false, Ordering::Relaxed);
+            // The report flag stays set: the CPU's NMI handler consumes it, and ignores it unless
+            // the CPU is past the threshold then, and another check may have set it since, for a
+            // later stay in hv, which clearing it here would lose.
             continue;
         }
         let stuck = milliseconds(elapsed, hz);
