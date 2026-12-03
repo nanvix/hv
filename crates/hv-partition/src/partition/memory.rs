@@ -543,6 +543,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     && pre@.frames[x] is Root && !pre@.in_run_page(x) by {
                     if x == frame + k {
                         assert(x == h as nat);
+                        assert(pre@.frames[h as nat] is Root);
                     }
                 }
             }
