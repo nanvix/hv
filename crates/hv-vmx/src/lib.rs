@@ -14,6 +14,9 @@
 
 #![no_std]
 
+// `run`'s proofs state hv-spec's T8 for hv, and plain builds erase them.
+use hv_spec as _;
+
 mod bits;
 pub mod caps;
 pub mod checks;

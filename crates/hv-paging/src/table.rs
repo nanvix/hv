@@ -933,6 +933,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             final(self).wf(),
             final(self).same_shape(old(self)),
             final(alloc).inv(),
+            old(self).frames() <= final(self).frames(),
             final(self).frames() <= final(alloc).used(),
             final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
                 old(self).frames(),
@@ -1108,6 +1109,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             final(self).wf(),
             final(self).same_shape(old(self)),
             final(alloc).inv(),
+            old(self).frames() <= final(self).frames(),
             final(self).frames() <= final(alloc).used(),
             final(alloc).used().difference(final(self).frames()) == old(alloc).used().difference(
                 old(self).frames(),
@@ -1706,6 +1708,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 final(self).contents(),
             ),
             r is Err ==> final(self).history() == old(self).history(),
+            old(self).synced() ==> final(self).synced(),
     {
         proof {
             self.lemma_keeps(self.contents());
@@ -1929,6 +1932,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ) == old(self)@(v),
+            old(self).synced() ==> final(self).synced(),
     {
         loop
             invariant
@@ -1955,6 +1959,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                         self.levels as nat,
                         v,
                     ) == old(self)@(v),
+                old(self).synced() ==> self.synced(),
             decreases self.nodes@.len(),
         {
             let (t, level, parent, at) = self.last(va);
