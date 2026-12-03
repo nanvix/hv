@@ -128,6 +128,8 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) 
         b.guest().child_owned(),
         b.guest().nested_root == ept,
         b.guest().vp_tag == CHILD_VPID,
+        b.guest().cr0_owned.visible(b.guest().reg(Reg::Cr0)) == RESET_CR0,
+        b.guest().cr4_owned.visible(b.guest().reg(Reg::Cr4)) == 0,
 {
     // SAFETY: as the caller guarantees.
     let mut b = unsafe { K::fresh(region) };
@@ -142,6 +144,12 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) 
     proof {
         assert(OWNED_CR0 & CHILD_CR0 == CHILD_CR0) by (compute_only);
         assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4) by (compute_only);
+        assert((Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 }).visible(
+            hv_partition::root::cr::spec::actual_cr0(RESET_CR0 & !CHILD_CR0),
+        ) == RESET_CR0) by (compute_only);
+        assert((Owned { mask: OWNED_CR4, shadow: 0 }).visible(
+            hv_partition::root::cr::spec::actual_cr4(0),
+        ) == 0) by (compute_only);
     }
     b
 }
