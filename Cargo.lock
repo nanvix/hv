@@ -220,9 +220,11 @@ dependencies = [
  "hv-console",
  "hv-intrinsics",
  "hv-paging",
+ "hv-partition",
  "hv-smp",
  "hv-virt",
  "hv-vmx",
+ "hv-vp",
 ]
 
 [[package]]

@@ -26,6 +26,7 @@ mod memory;
 mod nmi;
 mod paging;
 mod percpu;
+mod sipi;
 mod smp;
 mod stacks;
 mod stats;
@@ -58,7 +59,8 @@ const CR4_MCE: u64 = 1 << 6;
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
 /// from the ACPI tables, moves to its own page tables, logs a summary of the BootInfo, starts the
-/// other CPUs, checks that NMI kicks reach every CPU, and then stops.
+/// other CPUs, checks that NMI kicks reach every CPU and that the root's INIT and SIPI start and
+/// restart the vCPUs of its APs, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -154,6 +156,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    sipi::smoke();
     stop::done()
 }
 
