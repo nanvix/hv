@@ -17,14 +17,23 @@ pub struct Args {
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
-    for image in build(workspace, args.release)?.values() {
+    let images = build(workspace, args.release, &[])?;
+    if images.is_empty() {
+        println!("no bare-metal package to build");
+    }
+    for image in images.values() {
         println!("{}", image.display());
     }
     Ok(())
 }
 
-/// Builds every bare-metal package for its target, and returns the images by package name.
-pub fn build(workspace: &Workspace, release: bool) -> Result<BTreeMap<String, PathBuf>> {
+/// Builds every bare-metal package for its target, hv with the cargo features `hv_features`, and
+/// returns the images by package name.
+pub fn build(
+    workspace: &Workspace,
+    release: bool,
+    hv_features: &[String],
+) -> Result<BTreeMap<String, PathBuf>> {
     let profile = if release { "release" } else { "dev" };
     let mut images = BTreeMap::new();
     for (package, target) in workspace.bare_metal() {
@@ -35,6 +44,9 @@ pub fn build(workspace: &Workspace, release: bool) -> Result<BTreeMap<String, Pa
             profile,
             "--message-format=json-render-diagnostics",
         ]);
+        if package.name == "hv" && !hv_features.is_empty() {
+            cargo.args(["--features", &hv_features.join(",")]);
+        }
         let image = executable(&process::stdout(&mut cargo)?)
             .with_context(|| format!("cargo built no executable for {}", package.name))?;
         images.insert(package.name.clone(), image);

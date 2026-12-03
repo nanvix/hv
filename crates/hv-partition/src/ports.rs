@@ -60,6 +60,9 @@ pub trait AddressSpace: Sized {
     /// The pool frames that hold its tables.
     spec fn tables(&self) -> Set<Frame>;
 
+    /// The pool frame that holds its root table, one of its tables.
+    spec fn root_table(&self) -> Frame;
+
     spec fn wf(&self) -> bool;
 
     /// An empty address space for child `p`, with a root table from the pool. When it fails, the
@@ -87,10 +90,14 @@ pub trait AddressSpace: Sized {
             },
     ;
 
-    /// The physical address of the root table, which the EPT pointer names.
-    fn root(&self) -> u64
+    /// The physical address of the root table, which the EPT pointer names: the address of the
+    /// root table's frame, which is one of the address space's tables.
+    fn root(&self) -> (r: u64)
         requires
             self.wf(),
+        ensures
+            r as nat == self.root_table() * 4096,
+            self.tables().contains(self.root_table()),
     ;
 
     /// Whether the address space translates no guest frame.

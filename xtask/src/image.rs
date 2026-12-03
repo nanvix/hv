@@ -9,7 +9,7 @@ use crate::workspace::Workspace;
 use crate::{build, esp};
 
 pub fn run(workspace: &Workspace, args: &build::Args) -> Result<()> {
-    let images = build::build(workspace, args.release)?;
+    let images = build::build(workspace, args.release, &[])?;
     let mut files = esp::hv_files(&images, "hvloader")?;
     // hvloader also gets the path that a firmware boot entry names.
     let loader = files[0].1.clone();
