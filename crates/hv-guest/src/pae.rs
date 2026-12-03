@@ -13,12 +13,18 @@ use crate::table::entry_addr;
 use crate::translation::{Fault, Rights, Translation, Walk};
 
 #[cfg(verus_only)]
+use crate::table::proofs::{lemma_reads_descend, lemma_reads_entry};
+#[cfg(verus_only)]
+use crate::table::spec::walk_from_reads;
+#[cfg(verus_only)]
 use crate::translation::spec::walk_matches;
 #[cfg(verus_only)]
 use hv_hwspec::pae::{self, PaeMode};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -62,6 +68,13 @@ pub fn walk<M: GpaReader>(mem: &M, c: &Controls, pdptes: &[u64; 4], la: u64) -> 
             r,
             pae::pae_walk(mem.mem(), PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr }, pdptes@, la),
         ),
+        r matches Err(Fault::Unreadable(gpa)) ==> spec::walk_reads(
+            mem.mem(),
+            PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr },
+            pdptes@,
+            la,
+            gpa,
+        ),
 {
     let ghost mode = PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr };
     let index = bits(la, 31, 30);
@@ -89,9 +102,15 @@ pub fn walk<M: GpaReader>(mem: &M, c: &Controls, pdptes: &[u64; 4], la: u64) -> 
                 pdptes@,
                 la,
             ),
+            forall|gpa: u64| #[trigger]
+                walk_from_reads(mem.mem(), spec::reserved(mode), la, level as nat, table, gpa)
+                    ==> spec::walk_reads(mem.mem(), mode, pdptes@, la, gpa),
         decreases level,
     {
         let addr = entry_addr(table, la, level);
+        proof {
+            lemma_reads_entry(mem.mem(), spec::reserved(mode), la, level as nat, table);
+        }
         let entry = match mem.read_u64(addr) {
             Some(entry) => entry,
             None => return Err(Fault::Unreadable(addr)),
@@ -105,6 +124,9 @@ pub fn walk<M: GpaReader>(mem: &M, c: &Controls, pdptes: &[u64; 4], la: u64) -> 
         }
         if is_leaf(entry, level) {
             return Ok(Translation::of_leaf(entry, level, rights_here));
+        }
+        proof {
+            lemma_reads_descend(mem.mem(), spec::reserved(mode), la, level as nat, table);
         }
         table = entry & mask(51, 12);
         rights = rights_here;
