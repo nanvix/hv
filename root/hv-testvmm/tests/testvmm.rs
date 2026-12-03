@@ -43,6 +43,14 @@ fn out(port: u16, value: u8, rip: u64) -> Message {
     message(MessageType::X64_IO_PORT_INTERCEPT, io)
 }
 
+/// A fake hv that supports PAE and long mode for children.
+fn fake() -> FakeHv {
+    let fake = FakeHv::new();
+    fake.set_supported_cpuid(1, 0, [0, 0, 0, 1 << 6]);
+    fake.set_supported_cpuid(0x8000_0001, 0, [0, 0, 0, 1 << 29]);
+    fake
+}
+
 /// A VM of 16 MiB with a 100-byte payload, and its partition's ID.
 fn vm(fake: &FakeHv) -> (TestVm, u64) {
     let vm = TestVm::new(&Hv::with_device(fake.clone()), 16, &[0xf4; 100]).unwrap();
@@ -57,7 +65,7 @@ fn read_u64(fake: &FakeHv, partition: u64, gpa: u64) -> u64 {
 
 #[test]
 fn sets_up_the_payloads_machine() {
-    let fake = FakeHv::new();
+    let fake = fake();
     let (_vm, id) = vm(&fake);
     let memory = &fake.mappings(id)[0];
     assert_eq!(
@@ -76,12 +84,21 @@ fn sets_up_the_payloads_machine() {
     assert_eq!(register(RegisterName::RSP), 16 << 20);
     assert_eq!(register(RegisterName::CR3), 0x1000);
     assert_eq!(register(RegisterName::EFER), 0x500);
+    let cpuid = fake.cpuid(id, 0).into_iter();
+    let leaves: Vec<_> = cpuid.map(|entry| (entry.leaf, entry.result.edx)).collect();
+    let supported = [
+        (0, 0),
+        (1, 1 << 6),
+        (0x8000_0000, 0),
+        (0x8000_0001, 1 << 29),
+    ];
+    assert_eq!(leaves, supported);
     assert!(fake.is_finalized(id));
 }
 
 #[test]
 fn prints_until_the_payload_exits() {
-    let fake = FakeHv::new();
+    let fake = fake();
     let (mut vm, id) = vm(&fake);
     let start = PAYLOAD;
     fake.on_run(id, 0, move |run| *run.message = out(0xe9, b'h', start));
@@ -100,7 +117,7 @@ fn prints_until_the_payload_exits() {
 
 #[test]
 fn fails_when_the_payload_halts_or_strays() {
-    let fake = FakeHv::new();
+    let fake = fake();
     let (mut vm, id) = vm(&fake);
     let halt = message(MessageType::X64_HALT, header(PAYLOAD));
     fake.on_run(id, 0, move |run| *run.message = halt);
@@ -119,4 +136,16 @@ fn refuses_a_payload_that_does_not_fit() {
         .unwrap()
         .to_string();
     assert!(error.contains("doesn't fit"), "{error}");
+}
+
+#[test]
+fn refuses_an_hv_without_long_mode() {
+    let fake = FakeHv::new();
+    fake.set_supported_cpuid(1, 0, [0, 0, 0, 1 << 6]);
+    let error = TestVm::new(&Hv::with_device(fake.clone()), 16, &[0xf4; 100])
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("long mode"), "{error}");
+    assert!(fake.partitions().is_empty());
 }
