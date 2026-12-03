@@ -213,7 +213,10 @@ table, which the VMM set. A new VP's CPUID table is empty and reports no feature
 its registers: until then, a value that needs a feature, such as CR4.OSXSAVE, EFER.LME, or an XCR0 component beyond
 x87 and SSE, fails with `INVALID_REGISTER_VALUE`. A `SetVpCpuid` that changes the XSAVE components that the table
 enables resets the VP's XCR0 and XSAVE state, but XMM0 to XMM15, to their reset values. XCR0's is 1, x87 alone,
-which every table allows, so the VP's XCR0 never enables a component that its table doesn't.
+which every table allows, so the VP's XCR0 never enables a component that its table doesn't. An `XSAVE` state that
+`SetVpState` takes is one that `XRSTORS` takes, with no reserved bit set in MXCSR even where its header leaves SSE's
+state out. `GetVpState` writes SSE's state present, as `XRSTORS` loads it: XMM0 to XMM15 zero and MXCSR 1F80h where
+the VP's state left it out.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
@@ -263,9 +266,10 @@ kept byte if the ring overwrote it (`lost` says how many were lost), and a reade
 until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. Positions,
 and `Stats`' bytes logged, count this boot's log only. After a warm reset, hv logs the last lines of the previous
 boot's log, which it finds in the persistent log region ([the boot protocol](#the-boot-protocol)), as records of its
-own, so a reader finds them in this boot's log. Each is marked as coming from the previous boot and holds only
-printable text: the region is untrusted, so hv replaces invalid UTF-8 and control characters, line breaks included,
-and no line can pass for a record of this boot. `Stats`
+own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is
+marked `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line
+breaks and replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of
+this boot. `Stats`
 returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
 mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
 dispatches, exits that hv handled).
