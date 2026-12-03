@@ -143,6 +143,8 @@ fn locate(n: u32) -> (l: Loc)
         Loc::Block(Reg::SysenterEip)
     } else if n == name::SYSENTER_ESP.0 {
         Loc::Block(Reg::SysenterEsp)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        Loc::Block(Reg::PendingDebug)
     } else if (name::ES.0..=name::TR.0).contains(&n) {
         Loc::Segment(segment_at(n - name::ES.0))
     } else if n == name::IDTR.0 {
@@ -583,6 +585,7 @@ fn reset_misc<B: ControlBlock>(b: &mut B)
     b.set_reg(Reg::Cr3, 0);
     b.set_reg(Reg::Dr6, 0xffff_0ff0);
     b.set_reg(Reg::Dr7, 0x400);
+    b.set_reg(Reg::PendingDebug, 0);
     b.set_reg(Reg::Efer, 0);
     b.set_reg(Reg::Pat, 0x0007_0406_0007_0406);
     b.set_reg(Reg::SysenterCs, 0);

@@ -4,7 +4,7 @@
 use hv_spec::abi::decode::vp::{xmm, xsave_ids, xsave_regs, xsave_size};
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::encode::xsave_state;
-use hv_spec::abi::{cpu_support, reg_value, xsave};
+use hv_spec::abi::{reg_value, xsave};
 use hv_spec::hypercall::vp::{set_state, tsc_register};
 use hv_spec::prim::{RegId, Regs, VpRef};
 use hv_spec::state::{CpuidKey, State, Vp};
@@ -52,11 +52,11 @@ pub(super) proof fn lemma_xmms_all(state: Seq<u8>)
 proof fn lemma_area_end(e: u64, c: nat, end: nat)
     ensures
         xsave::area_end(e, c, end) >= end,
-    decreases xsave::LAST_COMPONENT + 1 - c,
+    decreases xsave::MAX_COMPONENT + 1 - c,
 {
-    if c <= xsave::LAST_COMPONENT {
+    if c <= xsave::MAX_COMPONENT {
         if xsave::has(e, c) {
-            let (size, _, flags, _) = cpu_support((0xd, c));
+            let (size, _, flags, _) = xsave::layout(c);
             let start = if flags as u64 & 2 != 0 {
                 xsave::align64(end)
             } else {
