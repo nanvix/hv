@@ -13,6 +13,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::partition::Phase;
+use hv_abi_verus::policy::XSAVE_COMPONENTS;
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and its child's EPT root.
@@ -316,11 +317,29 @@ impl Vps for Directory {
             let frame = frames.take(p).map_err(|_| NoMemory)?;
             self.records.get_mut(&(p, i)).unwrap().frames.push(frame);
         }
+        let before = features(self.cpuid.get(&(p, i)));
         let table = self.cpuid.entry((p, i)).or_default();
         for entry in entries {
             let subleaf = entry.significant.then_some(entry.subleaf);
             table.insert((entry.leaf, subleaf), entry.result);
         }
+        // A change in the XSAVE components that the table enables resets XFEM (hv-spec's
+        // `cpuid_reset_regs`).
+        if features(self.cpuid.get(&(p, i))) != before {
+            if let Some(regs) = self.regs.get_mut(&(p, i)) {
+                regs.remove(&XFEM);
+            }
+        }
         Ok(())
     }
+}
+
+/// The XSAVE components that CPUID table `table` enables, as hv-spec's `xsave::features` has them:
+/// x87 and SSE, and those that leaf 0Dh gives for subleaf 0, by its entry for the subleaf or else
+/// its entry for every subleaf, that a child may use.
+fn features(table: Option<&CpuidTable>) -> u64 {
+    let eax = table
+        .and_then(|t| t.get(&(0xd, Some(0))).or_else(|| t.get(&(0xd, None))))
+        .map_or(0, |r| r[0]);
+    (3 | u64::from(eax)) & XSAVE_COMPONENTS
 }

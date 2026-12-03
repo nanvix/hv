@@ -90,21 +90,22 @@ fn only_children_have_counts() {
 }
 
 #[test]
-fn a_childs_counts_include_its_vps_and_their_records() {
+fn a_childs_counts_include_its_vps() {
     let mut t = table(4, 8);
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
     for (index, run_page) in [(0, [0x30, 0x31]), (5, [0x32, 0x33])] {
         let r = t.create_vp(1, index, run_page, Ghost::assume_new()).0;
         assert_eq!(r, Ok(()));
     }
-    // The EPT's root table, and three frames for each VP's record.
+    // The EPT's root table, and three frames for each VP's record. The records join
+    // `pool_frames` once the VP port counts them.
     assert_eq!(metadata(&t, 1), 7);
     assert_eq!(
         t.partition_counts(1),
         Some(PartitionCounts {
             vps: 2,
             mapped_pages: 0,
-            pool_frames: 7,
+            pool_frames: 1,
         })
     );
 }
