@@ -333,6 +333,7 @@ dependencies = [
  "hv-hwspec",
  "hv-mm",
  "hv-paging",
+ "hv-shootdown",
  "hv-spec",
  "vstd",
 ]
@@ -377,6 +378,7 @@ dependencies = [
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -397,6 +399,8 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-partition",
+ "hv-virt",
  "vstd",
 ]
 

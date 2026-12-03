@@ -16,9 +16,10 @@ impl CallCode {
     /// oldest byte that hv keeps if the ring has overwritten it, or at the end of the log if the
     /// position is past it. A reader passes each call's `next` to its next one.
     pub const LOG_READ: Self = Self(0x0501);
-    /// [`StatsInput`]; the output holds the scope's counters: [`HvStats`], [`PartitionStats`], or
-    /// [`VpStats`]. Fails with `INVALID_PARAMETER` (an unknown scope, or a nonzero partition or VP
-    /// that the scope doesn't take), `INVALID_PARTITION_ID` (not a child), or `INVALID_VP_INDEX`.
+    /// [`StatsInput`]; the output holds the scope's counters: [`HvStats`], [`PartitionStats`],
+    /// [`VpStats`], or [`ExitStats`]. Fails with `INVALID_PARAMETER` (an unknown scope, or a nonzero
+    /// partition or VP that the scope doesn't take), `INVALID_PARTITION_ID` (not a child), or
+    /// `INVALID_VP_INDEX`.
     pub const STATS: Self = Self(0x0502);
 }
 
@@ -52,7 +53,7 @@ pub const LOG_READ_MAX: u32 = (PAGE_SIZE - size_of::<LogReadHeader>()) as u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StatsInput {
     /// The child, for [`StatsScope::PARTITION`] and [`StatsScope::VP`]; zero for
-    /// [`StatsScope::HV`].
+    /// [`StatsScope::HV`] and [`StatsScope::EXITS`].
     pub partition: PartitionId,
     /// The VP, for [`StatsScope::VP`]; zero for the others.
     pub vp: VpIndex,
@@ -71,6 +72,8 @@ impl StatsScope {
     pub const PARTITION: Self = Self(1);
     /// A child's VP's: [`VpStats`].
     pub const VP: Self = Self(2);
+    /// hv's VM exits by reason: [`ExitStats`].
+    pub const EXITS: Self = Self(3);
 }
 
 #[repr(C)]
@@ -112,6 +115,40 @@ pub struct VpStats {
     pub hv_exits: u64,
 }
 
+/// The VM exits that hv has taken since it started, by VMX basic exit reason: bits 15:0 of the
+/// exit reason (SDM Vol. 3D, Appendix C), so a VM-entry failure counts under its own (33, 34, or
+/// 41). hv adds up each CPU's counts without stopping the CPUs, so while VPs run, the counts aren't
+/// a snapshot.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExitStats {
+    /// The counts of each basic exit reason below [`EXIT_REASONS`], at its index. hv counts no
+    /// reason at or above it.
+    pub reasons: [ExitCounts; EXIT_REASONS],
+}
+
+impl Default for ExitStats {
+    fn default() -> Self {
+        Self {
+            reasons: [ExitCounts::default(); EXIT_REASONS],
+        }
+    }
+}
+
+/// The VM exits of one basic exit reason.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExitCounts {
+    /// From the root's VPs.
+    pub root: u64,
+    /// From the children's VPs.
+    pub children: u64,
+}
+
+/// The basic exit reasons that [`ExitStats`] counts, from 0. A later hv may count more, in entries
+/// after these.
+pub const EXIT_REASONS: usize = 128;
+
 const _: () = {
     assert!(size_of::<LogReadInput>() == 8);
     assert!(size_of::<LogReadHeader>() == 24);
@@ -121,4 +158,6 @@ const _: () = {
     assert!(size_of::<HvStats>() == 32);
     assert!(size_of::<PartitionStats>() == 24);
     assert!(size_of::<VpStats>() == 32);
+    assert!(size_of::<ExitCounts>() == 16);
+    assert!(size_of::<ExitStats>() == 2048);
 };
