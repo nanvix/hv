@@ -117,10 +117,30 @@ impl Blocks<Block> for Frames {
         }
     }
 
+    unsafe fn write_root(page: u64, bytes: &[u8]) {
+        if bytes.len() > PAGE_BYTES {
+            stop::fatal(|| error!("world: a write of {} bytes to a root page", bytes.len()));
+        }
+        let target = memory::virt(page << 12);
+        for (i, byte) in bytes.iter().enumerate() {
+            // SAFETY: the caller vouches that the page is root RAM, which hv's direct map maps, and
+            // the bytes fit in it. The root may read them meanwhile, so each is stored once.
+            unsafe { target.add(i).write_volatile(*byte) };
+        }
+    }
+
+    fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4] {
+        let r = hv_intrinsics::cpu::cpuid(leaf, subleaf);
+        [r.eax, r.ebx, r.ecx, r.edx]
+    }
+
     fn tsc() -> u64 {
         read_tsc()
     }
 }
+
+/// The bytes of a page.
+const PAGE_BYTES: usize = 4096;
 
 /// What every child VP's control block shares: the VMX capabilities of the bootstrap processor,
 /// its host state, which every entry overwrites with the entering processor's, the children's
