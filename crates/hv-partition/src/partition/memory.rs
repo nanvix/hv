@@ -518,6 +518,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     frame <= h < frame + LARGE_PAGE ==> #[trigger] mid.frames@.contains_key(h)
                         && mid.frames@[h] is Root,
                 forall|h: nat|
+                    in_page(frame as nat, h) ==> #[trigger] pre@.frames.contains_key(h)
+                        && pre@.frames[h] is Root,
+                forall|h: nat|
                     #![trigger self.frames@[h]]
                     self.frames@.contains_key(h) ==> self.frames@[h] == if frame <= h < frame + k {
                         FrameState::Shared { child: p }
