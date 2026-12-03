@@ -382,8 +382,19 @@ impl Processor for Cpu {
         block.entered.push(block.activity);
         block.injected.extend(block.injection.take());
         block.activity = Activity::Active;
+        let owned = [
+            (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
+            (Reg::Cr4, block.cr4_owned.mask, block.reg(Reg::Cr4)),
+        ];
         for (r, v) in run.writes {
             block.set_reg(r, v);
+        }
+        for (r, mask, v) in owned {
+            assert_eq!(
+                block.reg(r) & mask,
+                v & mask,
+                "a run that changes owned bits"
+            );
         }
         assert!(block.valid(), "a run that leaves the block invalid");
         assert!(well_formed(&run.exit), "a malformed exit");
