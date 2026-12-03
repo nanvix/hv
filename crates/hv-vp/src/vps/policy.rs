@@ -1,58 +1,45 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a child's VPs may hold and see: the register values that hv takes, the MSRs that hv can
-//! handle for a child, and the CPUID results that hv accepts and can virtualize.
+//! What a child's VPs may hold and see: the register values that hv takes, within the limits that
+//! each VP's CPUID table sets, the MSRs that hv can handle for a child, and the CPUID results that
+//! hv can virtualize and accepts (`cpuid`).
 
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::HANDLEABLE_MSRS;
 use hv_abi_verus::register::register_name as name;
-use hv_partition::ports::vps::CpuidEntry;
+#[cfg(verus_only)]
+use hv_partition::ports::spec::msr_set;
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::known_register;
 #[cfg(verus_only)]
+use hv_spec::abi::registers;
+#[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
-use hv_spec::hypercall::supported_cpuid;
-#[cfg(verus_only)]
-use hv_spec::hypercall::vp::cpuid_allowed;
+use hv_spec::hypercall::partition::proofs::lemma_handleable_msrs;
 use hv_spec::state::CpuidKey;
-use hv_virt::block::ControlBlock;
-
-use super::blocks::Blocks;
 #[cfg(verus_only)]
-use super::xsave::spec::features_ok;
+use proofs::*;
+#[cfg(verus_only)]
+use spec::*;
+use values::*;
+
+pub mod cpuid;
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+pub mod values;
+
+pub use cpuid::{allowed, supported};
 
 verus! {
-
-/// The MSRs that hv can handle for a child (hv-abi's `handleable_msrs`), by their bit in a
-/// partition's MSR policy word in the directory: the SYSENTER MSRs, IA32_DEBUGCTL (reads),
-/// IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs, the FS and GS bases, the
-/// kernel GS base, and IA32_TSC_AUX.
-pub const HANDLEABLE: [u32; 16] = [
-    0x174,
-    0x175,
-    0x176,
-    0x1d9,
-    0x277,
-    0x48,
-    0xda0,
-    0xc000_0080,
-    0xc000_0081,
-    0xc000_0082,
-    0xc000_0083,
-    0xc000_0084,
-    0xc000_0100,
-    0xc000_0101,
-    0xc000_0102,
-    0xc000_0103,
-];
-
-/// The policy word of a new child, which holds every MSR that hv can handle (hv-abi's default
-/// policy).
-pub const ALL: u64 = 0xffff;
 
 /// Whether register `n` of a VP with CPUID table `cpuid` may hold `value` (hv-abi's
 /// `value_valid`): the internal activity state, the TSC deadline, and pending event 1 hold only
@@ -70,103 +57,390 @@ pub open spec fn value_valid(
     }
 }
 
-/// Whether register `n` of a VP with CPUID table `cpuid`, whose XSAVE components are `features`,
-/// may hold `value`. The values that DispatchVp's `exits::loadable` refuses fail here first, so a
-/// dispatch never refuses what a call took.
-#[verifier::external_body]
-pub fn check<B: ControlBlock, M: Blocks<B>>(
-    features: u64,
+/// What a VP's CPUID table lets its registers hold (`spec::limits_ok`). The port keeps them
+/// beside the table, so that checking a register's value reads no table.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// The XSAVE components that the table enables (hv-spec's `xsave::features`).
+    pub features: u64,
+    /// The CR4 bits that the table allows.
+    pub cr4: u64,
+    /// The EFER bits that the table allows.
+    pub efer: u64,
+    /// The linear-address width.
+    pub linear: u8,
+    /// The physical-address width, MAXPHYADDR.
+    pub physical: u8,
+    /// The table reports LAM, whose bits CR3 may then set.
+    pub lam: bool,
+    /// The table reports MTRRs.
+    pub mtrr: bool,
+    /// The table reports RDTSCP or RDPID, which read IA32_TSC_AUX.
+    pub tsc_aux: bool,
+}
+
+/// The limits of a new VP's empty CPUID table (`spec::lemma_limits_reset`): x87 and SSE, CR4's
+/// bits 10:0, no EFER bit, 48-bit linear and 36-bit physical addresses, and none of LAM, the
+/// MTRRs, RDTSCP, and RDPID.
+pub const RESET_LIMITS: Limits = Limits {
+    features: 3,
+    cr4: 0x7ff,
+    efer: 0,
+    linear: 48,
+    physical: 36,
+    lam: false,
+    mtrr: false,
+    tsc_aux: false,
+};
+
+/// Whether register `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`.
+pub fn check(
+    limits: &Limits,
     n: u32,
     value: u128,
     Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
 ) -> (ok: bool)
     requires
-        features_ok(cpuid, features),
+        limits_ok(cpuid, *limits),
         known_register(n as nat),
     ensures
         ok == value_valid(cpuid, n as nat, value as int),
 {
-    let v = value as u64;
-    if n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::TSC_DEADLINE.0 || n
-        == name::PENDING_EVENT1.0 || n == name::XSS.0 {
+    proof {
+        lemma_limits_ok(cpuid, *limits);
+    }
+    if n < name::XMM0.0 {
+        check_events(n, value, Ghost(cpuid))
+    } else if n < name::ES.0 {
+        check_controls(limits, n, value, Ghost(cpuid))
+    } else if n < name::TSC.0 {
+        check_segments(limits.linear, n, value, Ghost(cpuid))
+    } else {
+        check_msrs(limits, n, value, Ghost(cpuid))
+    }
+}
+
+/// `check` for the activity state, the pending events, the interrupt state, and the general
+/// registers.
+fn check_events(
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        known_register(n as nat),
+        n < name::XMM0.0,
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        reveal(abi::register_value_valid);
+    }
+    if n == name::PENDING_INTERRUPTION.0 {
+        pending_interruption(value)
+    } else if n == name::PENDING_EVENT0.0 {
+        pending_exception(value)
+    } else if n == name::INTERRUPT_STATE.0 {
+        value < 4
+    } else if n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::PENDING_EVENT1.0 {
         value == 0
-    } else if n == name::CR8.0 {
-        value < 16
-    } else if n == name::CR0.0 || n == name::SFMASK.0 || n == name::TSC_AUX.0 {
-        value >> 32 == 0
+    } else if n == name::RFLAGS.0 {
+        value < BOUND64 && value as u64 & 0xffff_ffff_ffc0_8028 == 0 && value as u64 & 2 != 0
+    } else {
+        value < BOUND64
+    }
+}
+
+/// `check` for the XMM, control, and debug registers.
+fn check_controls(
+    limits: &Limits,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        limits_ok(cpuid, *limits),
+        known_register(n as nat),
+        name::XMM0.0 <= n < name::ES.0,
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        reveal(abi::register_value_valid);
+        lemma_limits_ok(cpuid, *limits);
+    }
+    if n < name::CR0.0 {
+        return true;
+    } else if value >= BOUND64 {
+        return false;
+    }
+    let v = value as u64;
+    if n == name::CR0.0 {
+        let pe_ok = v & 0x8000_0000 == 0 || v & 1 != 0;
+        let cd_ok = v & 0x2000_0000 == 0 || v & 0x4000_0000 != 0;
+        v & !0xe005_003f == 0 && pe_ok && cd_ok
+    } else if n == name::CR3.0 {
+        let lam: u64 = if limits.lam {
+            0x6000_0000_0000_0000
+        } else {
+            0
+        };
+        below(v & !lam, limits.physical)
     } else if n == name::CR4.0 {
-        value >> 32 == 0 && !crate::exits::mov_to_cr4(v)
+        v & !limits.cr4 == 0
+    } else if n == name::CR8.0 {
+        v < 0x10
     } else if n == name::XFEM.0 {
-        let host = M::cpuid(0xd, 0);
-        let supported = host[0] as u64 | (host[3] as u64) << 32;
-        value >> 64 == 0 && crate::exits::xsetbv(0, v, features, supported).is_some()
-    } else if n == name::LSTAR.0 || n == name::CSTAR.0 || n == name::KERNEL_GS_BASE.0 {
-        value >> 64 == 0 && (v >> 47 == 0 || v >> 47 == 0x1_ffff)
+        let sse_ok = v & 4 == 0 || v & 2 != 0;
+        let avx512_ok = v & 0xe0 == 0 || v & 0xe0 == 0xe0 && v & 4 != 0;
+        v & !limits.features == 0 && v & 1 != 0 && sse_ok && avx512_ok
+    } else if n == name::DR6.0 || n == name::DR7.0 {
+        v < 0x1_0000_0000
     } else {
         true
     }
 }
 
+/// `check` for the segment and table registers, whose bases are canonical for linear-address
+/// width `linear`.
+fn check_segments(
+    linear: u8,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        linear as nat == registers::linear_width(cpuid),
+        known_register(n as nat),
+        name::ES.0 <= n < name::TSC.0,
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        reveal(abi::register_value_valid);
+    }
+    if n <= name::DS.0 {
+        segment_register(value, false, linear, Ghost(cpuid))
+    } else if n <= name::TR.0 {
+        segment_register(value, true, linear, Ghost(cpuid))
+    } else {
+        table_register(value, linear, Ghost(cpuid))
+    }
+}
+
+/// `check` for the MSRs.
+fn check_msrs(
+    limits: &Limits,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        limits_ok(cpuid, *limits),
+        known_register(n as nat),
+        name::TSC.0 <= n,
+    ensures
+        ok == value_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        reveal(abi::register_value_valid);
+        lemma_limits_ok(cpuid, *limits);
+    }
+    if n == name::TSC_AUX.0 {
+        return value < 0x1_0000_0000 && (value == 0 || limits.tsc_aux);
+    } else if n >= name::XSS.0 {
+        return value == 0;
+    } else if n >= name::MTRR_DEF_TYPE.0 {
+        return mtrr(limits, n, value, Ghost(cpuid));
+    } else if value >= BOUND64 {
+        return false;
+    }
+    let v = value as u64;
+    if n == name::EFER.0 {
+        v & !limits.efer == 0
+    } else if n == name::PAT.0 {
+        memory_types(v, 8, true)
+    } else if n == name::SYSENTER_CS.0 || n == name::SFMASK.0 {
+        v < 0x1_0000_0000
+    } else if n == name::STAR.0 {
+        v & 0xffff_ffff == 0
+    } else if n == name::TSC.0 {
+        true
+    } else {
+        canonical(v, limits.linear)
+    }
+}
+
+/// Whether MTRR `n` of a VP whose CPUID table `cpuid` sets `limits` may hold `value`
+/// (`registers::mtrr_valid`).
+fn mtrr(
+    limits: &Limits,
+    n: u32,
+    value: u128,
+    Ghost(cpuid): Ghost<Map<CpuidKey, (nat, nat, nat, nat)>>,
+) -> (ok: bool)
+    requires
+        limits_ok(cpuid, *limits),
+        known_register(n as nat),
+        name::MTRR_DEF_TYPE.0 <= n < name::TSC_AUX.0,
+    ensures
+        ok == registers::mtrr_valid(cpuid, n as nat, value as int),
+{
+    proof {
+        lemma_limits_ok(cpuid, *limits);
+    }
+    if !limits.mtrr {
+        return value == 0;
+    } else if value >= BOUND64 {
+        return false;
+    }
+    let v = value as u64;
+    if n == name::MTRR_DEF_TYPE.0 {
+        v & !0xcff == 0 && memory_types(v, 1, false)
+    } else if n < name::MTRR_PHYS_MASK0.0 {
+        v & 0xf00 == 0 && memory_types(v, 1, false) && below(v, limits.physical)
+    } else if n < name::MTRR_FIX64K_00000.0 {
+        v & 0x7ff == 0 && below(v, limits.physical)
+    } else {
+        memory_types(v, 8, false)
+    }
+}
+
 /// Whether hv can handle every MSR from `first` to `last`.
-#[verifier::external_body]
 pub fn handles(first: u32, last: u32) -> (r: bool)
     requires
         first <= last,
     ensures
         r == forall|m: nat| first <= m <= last ==> #[trigger] handleable_msrs().contains(m),
 {
-    let mut found: u64 = 0;
+    let mut m = first;
+    loop
+        invariant
+            first <= m <= last,
+            forall|x: nat| first <= x < m ==> #[trigger] handleable_msrs().contains(x),
+        decreases last - m,
+    {
+        if !handleable(m) {
+            return false;
+        } else if m == last {
+            return true;
+        }
+        m += 1;
+    }
+}
+
+/// Whether hv can handle MSR `m`.
+fn handleable(m: u32) -> (r: bool)
+    ensures
+        r == handleable_msrs().contains(m as nat),
+{
     let mut k: usize = 0;
-    while k < 16 {
-        if first <= HANDLEABLE[k] && HANDLEABLE[k] <= last {
-            found += 1;
+    while k < HANDLEABLE_MSRS.len()
+        invariant
+            k <= HANDLEABLE_MSRS@.len(),
+            forall|j: int| 0 <= j < k ==> HANDLEABLE_MSRS@[j] != m,
+        decreases HANDLEABLE_MSRS@.len() - k,
+    {
+        if HANDLEABLE_MSRS[k] == m {
+            proof {
+                lemma_handleable_msrs(m as nat);
+                assert(HANDLEABLE_MSRS@[k as int] as nat == m as nat);
+            }
+            return true;
         }
         k += 1;
     }
-    found == last as u64 - first as u64 + 1
+    proof {
+        lemma_handleable_msrs(m as nat);
+    }
+    false
+}
+
+/// The policy word of a new child, which holds every MSR that hv can handle (hv-abi's default
+/// policy): a bit for each of hv-abi's `HANDLEABLE_MSRS`.
+pub fn all() -> (w: u64)
+    ensures
+        policy_holds(w, handleable_msrs()),
+{
+    let mut w: u64 = 0;
+    let mut k: usize = 0;
+    proof {
+        assert(0u64 >> 0u64 == 0) by (bit_vector);
+    }
+    while k < HANDLEABLE_MSRS.len()
+        invariant
+            k <= HANDLEABLE_MSRS@.len() <= 64,
+            w >> k as u64 == 0,
+            forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, handleable_msrs()),
+        decreases HANDLEABLE_MSRS@.len() - k,
+    {
+        let ghost before = w;
+        w |= 1 << k as u64;
+        proof {
+            lemma_handleable_msrs(HANDLEABLE_MSRS@[k as int] as nat);
+            lemma_bits_step(before, w, k as u64, true, handleable_msrs());
+        }
+        k += 1;
+    }
+    w
 }
 
 /// The policy word of the MSRs of `ranges`, each from its first MSR to its last: bit `k` for
-/// `HANDLEABLE[k]` if a range holds it.
-#[verifier::external_body]
-pub fn bits(ranges: &[(u32, u32)]) -> u64 {
-    let mut bits: u64 = 0;
+/// hv-abi's `HANDLEABLE_MSRS[k]` if a range holds it.
+pub fn bits(ranges: &[(u32, u32)]) -> (w: u64)
+    ensures
+        policy_holds(w, msr_set(ranges@)),
+{
+    let mut w: u64 = 0;
     let mut k: usize = 0;
-    while k < 16 {
-        let mut r: usize = 0;
-        while r < ranges.len() {
-            if ranges[r].0 <= HANDLEABLE[k] && HANDLEABLE[k] <= ranges[r].1 {
-                bits |= 1 << k as u64;
-            }
-            r += 1;
+    proof {
+        assert(0u64 >> 0u64 == 0) by (bit_vector);
+    }
+    while k < HANDLEABLE_MSRS.len()
+        invariant
+            k <= HANDLEABLE_MSRS@.len() <= 64,
+            w >> k as u64 == 0,
+            forall|j: int| 0 <= j < k ==> #[trigger] bit_holds(w, j, msr_set(ranges@)),
+        decreases HANDLEABLE_MSRS@.len() - k,
+    {
+        let held = holds(ranges, HANDLEABLE_MSRS[k]);
+        let ghost before = w;
+        if held {
+            w |= 1 << k as u64;
+        }
+        proof {
+            lemma_bits_step(before, w, k as u64, held, msr_set(ranges@));
         }
         k += 1;
     }
-    bits
+    w
 }
 
-/// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table.
-#[verifier::external_body]
-pub fn allowed(entry: CpuidEntry) -> (r: bool)
+/// Whether a range of `ranges` holds MSR `m`.
+fn holds(ranges: &[(u32, u32)], m: u32) -> (r: bool)
     ensures
-        r == cpuid_allowed(entry@.0, entry@.1),
+        r == msr_set(ranges@).contains(m as nat),
 {
-    (0x4000_0000 <= entry.leaf && entry.leaf <= 0x4fff_ffff) || entry.result == [0u32;4]
-}
-
-/// What hv can virtualize for CPUID leaf `leaf` and subleaf `subleaf`: EAX, EBX, ECX, and EDX.
-#[verifier::external_body]
-pub fn supported<B: ControlBlock, M: Blocks<B>>(leaf: u32, subleaf: u32) -> (r: [u32; 4])
-    ensures
-        supported_cpuid((leaf as nat, subleaf as nat)) == (
-            r[0] as nat,
-            r[1] as nat,
-            r[2] as nat,
-            r[3] as nat,
-        ),
-{
-    let _ = (leaf, subleaf);
-    [0;4]
+    let mut found = false;
+    let mut r: usize = 0;
+    while r < ranges.len()
+        invariant
+            r <= ranges.len(),
+            found == msr_set(ranges@.take(r as int)).contains(m as nat),
+        decreases ranges.len() - r,
+    {
+        proof {
+            lemma_msr_set_take(ranges@, r as int);
+        }
+        if ranges[r].0 <= m && m <= ranges[r].1 {
+            found = true;
+        }
+        r += 1;
+    }
+    proof {
+        assert(ranges@.take(ranges.len() as int) =~= ranges@);
+    }
+    found
 }
 
 } // verus!

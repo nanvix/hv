@@ -58,11 +58,13 @@ use crate::directory::spec::key as slot_key;
 use crate::directory::{self, Directory, MAX_VPS, Records};
 use crate::record::{CpuidTable, Record, XsaveArea};
 #[cfg(verus_only)]
+use policy::spec::{lemma_limits_reset, limits_ok};
+#[cfg(verus_only)]
 use regs::spec::{lemma_agrees_events, lemma_refreshed, refreshed, reset_vp};
 #[cfg(verus_only)]
 use spec::{distinct, frame_set, unclaimed, with_frames};
 #[cfg(verus_only)]
-use xsave::spec::lemma_reset_features;
+use xsave::spec::{features_ok, lemma_limits_features};
 
 pub mod blocks;
 pub mod policy;
@@ -75,6 +77,7 @@ mod translate;
 pub mod xsave;
 
 pub use blocks::Blocks;
+use policy::Limits;
 use translate::{Paging, VpRegs, translate_gva};
 
 verus! {
@@ -84,13 +87,13 @@ verus! {
 pub const VP_FRAMES: u64 = 4;
 
 /// A VP that exists: its slot in the directory, the pool frames of its records, by page number
-/// (`VP_FRAMES`' order), its run page, the XSAVE components that its CPUID table enables, and the
-/// claim on its record while the port owns it: in setup, and while the lock holder holds the VP.
+/// (`VP_FRAMES`' order), its run page, the limits that its CPUID table sets, and the claim on its
+/// record while the port owns it: in setup, and while the lock holder holds the VP.
 struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
     slot: &'static Slot<Record<B>, M>,
     frames: [u64; 4],
     run_page: [u64; 2],
-    features: u64,
+    limits: Limits,
     claim: Option<Claim<Record<B>, M>>,
 }
 
@@ -374,13 +377,33 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             self.inv(),
             self.present(p as nat, i as nat),
         ensures
-            f == self.entry(p as nat, i as nat).features,
+            f == self.entry(p as nat, i as nat).limits.features,
+            features_ok(self.vps_of(p as nat)[i as nat].cpuid, f),
+    {
+        self.limits(p, i).features
+    }
+
+    /// The limits that the CPUID table of VP `i` of partition `p`, which exists, sets.
+    fn limits(&self, p: u16, i: u32) -> (l: Limits)
+        requires
+            self.inv(),
+            self.present(p as nat, i as nat),
+        ensures
+            l == self.entry(p as nat, i as nat).limits,
+            limits_ok(self.vps_of(p as nat)[i as nat].cpuid, l),
+            features_ok(self.vps_of(p as nat)[i as nat].cpuid, l.features),
     {
         proof {
             proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+            assert(self.part_wf(p as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+            lemma_limits_features(
+                self.vps_of(p as nat)[i as nat].cpuid,
+                self.entry(p as nat, i as nat).limits,
+            );
         }
         match &self.entries[key(p, i)] {
-            Some(e) => e.features,
+            Some(e) => e.limits,
             None => unreached(),
         }
     }
@@ -504,7 +527,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         self.offsets.set(p as usize, 0);
         self.msrs = Ghost(self.msrs@.insert(p as nat, None));
         self.directory.set_tsc_offset(p as u64, 0);
-        self.directory.set_msrs(p as u64, policy::ALL);
+        self.directory.set_msrs(p as u64, policy::all());
         self.directory.set_phase(p as u64, directory::Phase::Setup);
         proof {
             let q = p as nat;
@@ -931,7 +954,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                             slot,
                             frames: t,
                             run_page,
-                            features: xsave::RESET_FEATURES,
+                            limits: policy::RESET_LIMITS,
                             claim: Some(claim),
                         },
                     ),
@@ -951,7 +974,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                 );
                 proof {
                     let (q, j) = (p as nat, i as nat);
-                    lemma_reset_features();
+                    lemma_limits_reset();
                     assert forall|m: int| 0 <= m < 4 implies !before.owners_of(q).contains_key(
                         #[trigger] t[m] as nat,
                     ) by {
@@ -1061,9 +1084,9 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         match e.slot.hold(me as u64) {
             Ok(c) => {
                 let ghost vp = before.vps_of(p as nat)[i as nat];
-                let ghost vp2 = refreshed(vp, e.features, c.record());
+                let ghost vp2 = refreshed(vp, e.limits.features, c.record());
                 proof {
-                    lemma_refreshed(vp, e.features, c.record());
+                    lemma_refreshed(vp, e.limits.features, c.record());
                 }
                 e.claim = Some(c);
                 self.entries.set(k, Some(e));
@@ -1163,10 +1186,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.present(p as nat, i as nat));
             assert(self.entry_wf(p as nat, i as nat));
         }
+        let features = self.features(p, i);
         let rec = self.record(p, i);
         let mem = SpaceMemory::new(space, M::ram());
-        // PKRU 0 until the walk reads the XSAVE area's (vp-regs' `xsave::pkru`).
-        let vp = VpRegs::of(rec, 0, dirty);
+        let pkru = xsave::pkru::<B, M>(rec, features, Ghost(self.vps_of(p as nat)[i as nat]));
+        let vp = VpRegs::of(rec, pkru, dirty);
         translate_gva(self.paging.features(), &mem, &vp, gva_page, flags)
     }
 
@@ -1185,8 +1209,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(self.present(p as nat, i as nat));
             assert(self.entry_wf(p as nat, i as nat));
         }
-        let features = self.features(p, i);
-        policy::check::<B, M>(features, n, value, Ghost(self.vps_of(p as nat)[i as nat].cpuid))
+        let limits = self.limits(p, i);
+        policy::check(&limits, n, value, Ghost(self.vps_of(p as nat)[i as nat].cpuid))
     }
 
     fn set(&mut self, p: u16, i: u32, n: u32, value: u128) {
@@ -1198,10 +1222,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(before.present(p as nat, i as nat));
             assert(before.entry_wf(p as nat, i as nat));
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            lemma_limits_features(vp.cpuid, before.entry(p as nat, i as nat).limits);
         }
         let k = key(p, i);
-        if let Some(Entry { claim: Some(c), features, .. }) = &mut self.entries[k] {
-            regs::set::<B, M>(c.get_mut(), *features, n, value, Ghost(vp));
+        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            regs::set::<B, M>(c.get_mut(), limits.features, n, value, Ghost(vp));
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
@@ -1222,8 +1247,8 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
         }
         let k = key(p, i);
-        if let Some(Entry { claim: Some(c), features, .. }) = &mut self.entries[k] {
-            regs::activate::<B, M>(c.get_mut(), *features, Ghost(vp));
+        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            regs::activate::<B, M>(c.get_mut(), limits.features, Ghost(vp));
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
@@ -1253,7 +1278,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             let e = self.entry(p as nat, i as nat);
             if let Some(c) = e.claim {
-                lemma_agrees_events(vp, vp.events.insert(ev), e.features, c.record());
+                lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, c.record());
             }
             Self::lemma_held_frame(before, *self);
             assert(self.entry_wf(p as nat, i as nat));
@@ -1280,7 +1305,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     fn allowed(&self, entry: CpuidEntry) -> (r: bool) {
-        policy::allowed(entry)
+        policy::allowed::<B, M>(entry)
     }
 
     fn supported_cpuid(&self, leaf: u32, subleaf: u32) -> (r: [u32; 4]) {
@@ -1297,13 +1322,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(before.present(p as nat, i as nat));
             assert(before.entry_wf(p as nat, i as nat));
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            lemma_limits_features(vp.cpuid, before.entry(p as nat, i as nat).limits);
         }
         let k = key(p, i);
-        let mut result: Option<u64> = None;
-        if let Some(Entry { claim: Some(c), features, .. }) = &mut self.entries[k] {
-            result = xsave::set_cpuid::<B, M>(c.get_mut(), *features, entries, Ghost(vp));
-            if let Some(f) = result {
-                *features = f;
+        let mut result: Option<Limits> = None;
+        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            result = xsave::set_cpuid::<B, M>(c.get_mut(), limits.features, entries, Ghost(vp));
+            if let Some(l) = result {
+                *limits = l;
             }
         }
         match result {
@@ -1401,10 +1427,11 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
             assert(before.present(p as nat, i as nat));
             assert(before.entry_wf(p as nat, i as nat));
             proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            lemma_limits_features(vp.cpuid, before.entry(p as nat, i as nat).limits);
         }
         let k = key(p, i);
-        if let Some(Entry { claim: Some(c), features, .. }) = &mut self.entries[k] {
-            xsave::set_state::<B, M>(c.get_mut(), *features, state, Ghost(vp));
+        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            xsave::set_state::<B, M>(c.get_mut(), limits.features, state, Ghost(vp));
         }
         self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
         proof {
