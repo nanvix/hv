@@ -259,6 +259,7 @@ fn status_offset(cmd: u32) -> Option<usize> {
     Some(match cmd {
         uapi::CREATE_PARTITION => offset_of!(uapi::CreatePartition, status),
         uapi::FINALIZE_PARTITION => offset_of!(uapi::Partition, status),
+        uapi::HVCALL => offset_of!(uapi::Hvcall, status),
         _ => return None,
     })
 }
