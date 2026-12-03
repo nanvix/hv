@@ -94,6 +94,7 @@ non-trivial reasoning into lemmas, so that executable signatures stay readable.
 - `cargo fmt --all --check`.
 - clippy with `-D warnings` for every touched crate, on its target.
 - `verusfmt --check` and Verus verification for every touched verified crate.
+- actionlint, if you touched `.github/`.
 - The tests you added or touched.
 
 `cargo xtask lint`, `cargo xtask verify`, and `cargo xtask test` wrap these, and CI runs them on every pull request
