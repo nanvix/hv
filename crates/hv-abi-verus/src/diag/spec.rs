@@ -33,4 +33,7 @@ pub struct ExExitStats(hv_abi::diag::ExitStats);
 #[verifier::external_type_specification]
 pub struct ExExitCounts(hv_abi::diag::ExitCounts);
 
+#[verifier::external_type_specification]
+pub struct ExFrameStats(hv_abi::diag::FrameStats);
+
 } // verus!
