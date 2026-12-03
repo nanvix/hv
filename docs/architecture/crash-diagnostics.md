@@ -190,6 +190,10 @@ How each case is handled:
 `hvctl stats` reports hv-wide counters through the `Stats` hypercall, and its exits scope counts the VM exits by
 VMX basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)).
 
+Each CPU counts its own exits (`hv/src/stats.rs`): the root's and the children's run loops call `stats::exit` with
+the exit-reason field at each VM exit, and only that CPU writes its counts, so counting takes no locked
+instruction. The `Stats` call adds the CPUs' counts up without stopping them.
+
 ## Trust
 
 The region's header checks and the log ring are verified. The rest is hv wiring in the

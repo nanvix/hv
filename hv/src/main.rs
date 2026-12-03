@@ -28,6 +28,7 @@ mod paging;
 mod percpu;
 mod smp;
 mod stacks;
+mod stats;
 mod stop;
 mod trampoline;
 mod tsc;
