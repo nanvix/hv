@@ -99,6 +99,18 @@ pub(crate) fn lifecycle(file: &File) -> Outcome {
     if buffer[..FAKE_XSAVE_SIZE] != xsave(7) {
         return Err("the state that SET_VP_STATE set didn't stay".into());
     }
+    // A set from a buffer that ends inside the state's last page fails before hv reads zeros for
+    // the rest, even when the missing byte is zero, as the last of this state is.
+    let mut short = xsave(25);
+    let (result, _, status) = state(file, id, 0, XSAVE, &mut short[..FAKE_XSAVE_SIZE - 1], true);
+    fails(result, ENOSPC, "a set from a buffer a byte short")?;
+    let (result, _, _) = state(file, id, 0, XSAVE, &mut buffer, false);
+    result.map_err(|e| format!("GET_VP_STATE after a short set: {e}"))?;
+    if status != INSUFFICIENT_BUFFER || buffer[..FAKE_XSAVE_SIZE] != xsave(7) {
+        return Err(format!(
+            "a set a byte short: status {status:#x}, or it took effect"
+        ));
+    }
     // hv refuses a malformed state, and the APIC state until stage B.
     set[4097] ^= 1;
     let (result, _, status) = state(file, id, 0, XSAVE, &mut set, true);
