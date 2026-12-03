@@ -371,6 +371,42 @@ fn a_blocked_interrupt_waits_for_its_window() {
 }
 
 #[test]
+fn an_nmi_that_an_exit_cut_short_goes_again_and_then_blocks_nmis() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    cpu.load(&mut vp);
+    let mut fault = Run::exit(
+        Exit::NestedFault {
+            gpa: 0x7000,
+            access: Rights {
+                read: false,
+                write: true,
+                execute: false,
+            },
+            linear: None,
+        },
+        0,
+    );
+    fault.exit.interrupted = Some(Injection::Nmi);
+    cpu.script([fault, Run::exit(Exit::Hlt, 1)]);
+    let mut pending = Pending {
+        nmi: true,
+        ..Pending::default()
+    };
+    let Stop::Exit(info) = run(&mut cpu, &mut vp, &mut pending, false) else {
+        panic!("the fault goes to the VMM");
+    };
+    assert_eq!(info.interrupted, Some(Injection::Nmi));
+    assert!(!vp.interruptibility().nmi_blocked);
+    assert_eq!(
+        run(&mut cpu, &mut vp, &mut pending, false),
+        stop(Exit::Hlt, 1)
+    );
+    assert_eq!(vp.injected, [Injection::Nmi, Injection::Nmi]);
+    assert!(vp.interruptibility().nmi_blocked);
+}
+
+#[test]
 fn an_interrupted_delivery_is_injected_again() {
     let mut cpu = Cpu::new(0, caps(true));
     let mut vp = child(0x1000);
