@@ -1,0 +1,32 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The Azure Linux root reboots through a triple fault (docs/PLAN.md section 9.4, `root-linux-boot`).
+# The root boots as in root-reboot, with `reboot=t`, so that Linux reboots by triple-faulting. A
+# root triple fault resets the platform, as it would without hv (docs/PLAN.md section 4.3): hv
+# logs it and takes its fatal path, which on bare metal resets the platform and under QEMU ends the
+# run through isa-debug-exit with 0x11 (hv/src/stop.rs).
+timeout-secs = 600
+debug-exit = 0x11
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test.sh' = "tests/scenarios/root-azurelinux/hv-test.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in root-azurelinux: hv-test.sh runs as a unit of its own once the root boots.
+cmdline = "reboot=t systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec sh /run/hv-esp/hv-test.sh reboot'\""
+
+[serial]
+com1 = ["hv: starting the root", ": exit TripleFault: resetting"]
+com2 = [
+    "hv-test: ok: multi-user.target is active (system running)",
+    "hv-test: rebooting",
+    "reboot: Restarting system",
+]
