@@ -229,9 +229,10 @@ the VP's state left it out.
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
 page; a failed walk is a successful call. In PAE mode, the walk reads the four PDPTEs at CR3 again, as `MOV` to CR3
-would, and a paging structure that the child's memory doesn't map, or doesn't let it read, ends the walk with
-`GPA_UNMAPPED` or `GPA_NO_READ_ACCESS`. The walk only reads: v0 doesn't take the TLFS flag that sets the accessed
-and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a fixed
+would, so a present one that sets a reserved bit, which `MOV` to CR3 refuses, ends it with
+`INVALID_PAGE_TABLE_FLAGS`. A paging structure that the child's memory doesn't map, or doesn't let it read, ends the
+walk with `GPA_UNMAPPED` or `GPA_NO_READ_ACCESS`. The walk only reads: v0 doesn't take the TLFS flag that sets the
+accessed and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a fixed
 interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first, then
 the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
 
