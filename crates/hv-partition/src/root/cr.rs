@@ -6,10 +6,19 @@
 //! hv owns the CR4 bits of features that it hides: VMXE, which VMX operation fixes to 1, SMXE,
 //! user interrupts (UINTR), and FRED. Their read shadow is 0, so the root reads them clear, and a
 //! write that sets one exits and raises #GP, as on a CPU without the feature; writes that leave them
-//! clear don't exit. CR0 isn't shadowed: VMX operation fixes CR0.NE to 1, even for an unrestricted
-//! guest, and the root sees it set, so no CR0 access exits and hv never emulates MOV to CR0.
+//! clear don't exit. VMX operation fixes CR0.NE to 1, even for an unrestricted guest, and the root
+//! sees it set.
+//!
+//! hv also owns CR0.PE and CR0.PG, which switch the root between real mode, protected mode, and
+//! paging, IA-32e mode included. Their read shadow is the root's own value (`cr0_shadow`), so the
+//! root reads them back unchanged, and only a MOV to CR0 or an LMSW that toggles one exits. hv
+//! then applies the write as the processor would (`cr0_write`, `cr0_lmsw`), so the root's mode
+//! switches never run inside a nested hypervisor's guest, whose IA-32e activation fails under
+//! nested VMX, and bare metal runs the same path.
 
 use vstd::prelude::*;
+
+use hv_hwspec::cr::CrState;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -18,8 +27,15 @@ pub mod spec;
 
 verus! {
 
-/// CR0.NE.
+/// CR0.PE, CR0.NE, and CR0.PG.
+pub const CR0_PE: u64 = 1;
+
 pub const CR0_NE: u64 = 1 << 5;
+
+pub const CR0_PG: u64 = 1 << 31;
+
+/// The CR0 bits that hv owns (the guest/host mask), whose read shadow is the root's own value.
+pub const CR0_OWNED: u64 = CR0_PE | CR0_PG;
 
 /// CR4.VMXE, CR4.SMXE, CR4.UINTR, and CR4.FRED.
 pub const CR4_VMXE: u64 = 1 << 13;
@@ -31,10 +47,22 @@ pub const CR4_UINTR: u64 = 1 << 25;
 pub const CR4_FRED: u64 = 1 << 32;
 
 /// The CR4 bits that hv owns (the guest/host mask), and what the root reads in them (the read
-/// shadow). CR0 has neither.
+/// shadow).
 pub const CR4_OWNED: u64 = CR4_VMXE | CR4_SMXE | CR4_UINTR | CR4_FRED;
 
 pub const CR4_SHADOW: u64 = 0;
+
+/// What the root's MOV to CR0 that exits does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cr0Write {
+    /// The write raises #GP, as on the processor in VMX operation.
+    Gp,
+    /// The write would switch to PAE paging, which needs the PDPTEs loaded, and hv doesn't run
+    /// the root in that mode: hv resets the platform.
+    Unsupported,
+    /// The root runs with this CR0 and IA32_EFER after the write.
+    Write { cr0: u64, efer: u64 },
+}
 
 /// The CR0 that the root runs with, for the CR0 that it would have on bare metal: NE set.
 pub fn actual_cr0(visible: u64) -> (r: u64)
@@ -59,6 +87,67 @@ pub fn visible_cr4(actual: u64) -> (r: u64)
         r == spec::visible_cr4(actual),
 {
     (actual & !CR4_OWNED) | (CR4_SHADOW & CR4_OWNED)
+}
+
+/// The CR0 read shadow of the root that runs with CR0 `actual`: its own PE and PG.
+pub fn cr0_shadow(actual: u64) -> (r: u64)
+    ensures
+        r == spec::cr0_shadow(actual),
+{
+    actual & CR0_OWNED
+}
+
+/// What the root's MOV to CR0 of `value` does in state `s`: the CR0 and CR4 that it runs with,
+/// IA32_EFER, CS.L, and TR. Outside 64-bit mode, `value` is the 32-bit operand, zero-extended.
+/// The write faults where hv-hwspec's model of MOV to CR0 says, and where it would clear NE,
+/// which VMX operation fixes (SDM Vol. 3C §28.3). A write that sets PG with CR4.PAE set and
+/// IA32_EFER.LME clear would switch to PAE paging. Otherwise CR0 takes the written bits, with ET
+/// set, and IA32_EFER.LMA becomes LME ANDed with the new PG.
+pub fn cr0_write(s: CrState, value: u64) -> (r: Cr0Write)
+    ensures
+        r == spec::cr0_write(s, value),
+{
+    let activates = bit(s.efer, 8) && !bit(s.cr0, 31) && bit(value, 31);
+    let reserved = value >> 32 != 0;
+    let pg_without_pe = bit(value, 31) && !bit(value, 0);
+    let nw_without_cd = bit(value, 29) && !bit(value, 30);
+    let bad_activation = activates && (!bit(s.cr4, 5) || s.cs_l || s.tr_16bit);
+    let bad_deactivation = !bit(value, 31) && (bit(s.efer, 10) && s.cs_l || bit(s.cr4, 17));
+    let wp_under_cet = !bit(value, 16) && bit(s.cr4, 23);
+    let faults = reserved || pg_without_pe || nw_without_cd || bad_activation || bad_deactivation
+        || wp_under_cet;
+    if faults || !bit(value, 5) {
+        Cr0Write::Gp
+    } else if !bit(s.cr0, 31) && bit(value, 31) && bit(s.cr4, 5) && !bit(s.efer, 8) {
+        Cr0Write::Unsupported
+    } else {
+        let efer = if bit(s.efer, 8) && bit(value, 31) {
+            s.efer | 0x400
+        } else {
+            s.efer & !0x400u64
+        };
+        Cr0Write::Write { cr0: (value & 0xe005_003f) | 0x10, efer }
+    }
+}
+
+/// Whether bit `i` of `v` is set.
+fn bit(v: u64, i: u64) -> (b: bool)
+    requires
+        i < 64,
+    ensures
+        b == hv_hwspec::bits::bit(v, i),
+{
+    v & (1u64 << i) != 0
+}
+
+/// The CR0 that the root runs with after its LMSW of `source` exits, from CR0 `cr0`: PE, MP, EM,
+/// and TS from bits 3:0 of `source`, except that LMSW never clears PE (SDM Vol. 2A, LMSW). LMSW
+/// writes no other bit and never faults at CPL 0.
+pub fn cr0_lmsw(cr0: u64, source: u16) -> (r: u64)
+    ensures
+        r == spec::cr0_lmsw(cr0, source),
+{
+    (cr0 & !0xfu64) | (source as u64 & 0xf) | (cr0 & CR0_PE)
 }
 
 } // verus!

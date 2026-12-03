@@ -139,16 +139,20 @@ pub enum TimeBound {
     ExternalInterrupt,
 }
 
-/// The instructions that a guest executes natively where the backend lets it, in every control
-/// block (VMX: the secondary controls that enable them, without which they raise #UD in a guest;
-/// SVM: unless intercepted). hv hides the others from guests' CPUID.
+/// The instructions that a guest executes natively where the backend lets it (VMX: the secondary
+/// controls that enable them, without which they raise #UD in a guest; SVM: unless intercepted):
+/// in every control block, except `user_wait`, which only the root's blocks get. hv hides the
+/// others from guests' CPUID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Native {
     pub rdtscp: bool,
     pub invpcid: bool,
-    /// XSAVES and XRSTORS.
+    /// XSAVES and XRSTORS. A child runs with its own IA32_XSS, which hv switches at every world
+    /// switch (0 in v0), so they reach only the child's own state components.
     pub xsaves: bool,
-    /// TPAUSE, UMONITOR, and UMWAIT.
+    /// TPAUSE, UMONITOR, and UMWAIT, in the root's blocks only: they raise #UD in a child's, since
+    /// hv doesn't switch IA32_UMWAIT_CONTROL, whose time limit ends their waits and shows in their
+    /// result (CF).
     pub user_wait: bool,
 }
 

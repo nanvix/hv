@@ -384,6 +384,7 @@ fn an_interrupted_delivery_is_injected_again() {
                 write: true,
                 execute: false,
             },
+            linear: None,
         },
         0,
     );
