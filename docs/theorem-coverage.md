@@ -302,7 +302,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#973), and the ABI names the pending debug exceptions as a register, and refuses 32-bit PAE paging mode at
   DispatchVp in v0 (#963). The trust report checks that only hv-intrinsics' VMX wrappers and hv-vmx's `run` name
   VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline, as identifiers or in assembly: TRUSTED.md's restricted
-  names (#NNNN).
+  names (#1102).
 - **In review.**
   - hv-vmx's backend for hv-virt, in the stack from #342 to #816 (#802 and #816 at its top), with the per-CPU line
     (#508, #565, and root-vmx's #572 and #665), vmx-enable. The root's VMCSs and run loop, which checks every entry
