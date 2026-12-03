@@ -424,10 +424,10 @@ impl Vps for Directory {
         }
         // A change in the XSAVE components that the table enables resets XFEM (hv-spec's
         // `cpuid_reset_regs`).
-        if features(self.cpuid.get(&(p, i))) != before {
-            if let Some(regs) = self.regs.get_mut(&(p, i)) {
-                regs.remove(&XFEM);
-            }
+        if features(self.cpuid.get(&(p, i))) != before
+            && let Some(regs) = self.regs.get_mut(&(p, i))
+        {
+            regs.remove(&XFEM);
         }
         Ok(())
     }
