@@ -80,8 +80,13 @@ pub fn build() {
 }
 
 /// Runs the trivial guest on this CPU, whose data is `cpu`; any failure stops hv.
-pub fn run(cpu: &PerCpu) {
-    let Some(vmx) = cpu.vmx() else {
+///
+/// # Safety
+///
+/// `cpu` is the data of the CPU that runs this.
+pub unsafe fn run(cpu: &PerCpu) {
+    // SAFETY: as the caller guarantees, this is the CPU's own data.
+    let Some(vmx) = (unsafe { cpu.vmx() }) else {
         stop::fatal(|| error!("vmx: CPU {}: not in VMX operation", cpu.index));
     };
     if !BUILT.load(Ordering::Acquire) {

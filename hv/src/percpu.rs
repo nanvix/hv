@@ -79,10 +79,16 @@ impl PerCpu {
         }
     }
 
-    /// The CPU in VMX root operation, if it entered it. Another CPU reads an AP's only once it has
-    /// seen the AP online, and only the bootstrap processor reads its own.
-    pub fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
-        // SAFETY: the CPU sets its VMX state before another CPU reads it, and never again.
+    /// The CPU in VMX root operation, if it entered it.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, or another CPU does, once it has seen the CPU
+    /// online, and only for an AP: an AP sets its VMX state before it comes online, and the
+    /// bootstrap processor sets its own after, which no AP reads.
+    pub unsafe fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, the CPU has set its VMX state, if ever, before this,
+        // and never sets it again.
         unsafe { (*self.vmx.get()).as_ref() }
     }
 

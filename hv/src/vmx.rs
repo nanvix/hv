@@ -87,10 +87,16 @@ fn tables(cpu: &PerCpu) -> HostTables {
 }
 
 /// Logs how many of the online CPUs are in VMX root operation.
-pub fn summarize(cpus: &[PerCpu]) {
+///
+/// # Safety
+///
+/// The bootstrap processor runs this.
+pub unsafe fn summarize(cpus: &[PerCpu]) {
     let online = cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire));
     let (count, vmx) = online.fold((0, 0), |(count, vmx), cpu| {
-        (count + 1, vmx + usize::from(cpu.vmx().is_some()))
+        // SAFETY: this is the bootstrap processor, which reads its own VMX state and an AP's only
+        // once it has seen the AP online.
+        (count + 1, vmx + usize::from(unsafe { cpu.vmx() }.is_some()))
     });
     info!("vmx: {vmx} of {count} online CPUs in VMX operation");
 }

@@ -113,8 +113,12 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: this is the bootstrap processor's data, and no AP reads it.
     unsafe { vmx::start(cpu) };
     #[cfg(feature = "test-vmx")]
-    vmx_smoke::run(cpu);
-    vmx::summarize(percpu::cpus());
+    // SAFETY: this is the bootstrap processor's data.
+    unsafe {
+        vmx_smoke::run(cpu)
+    };
+    // SAFETY: this is the bootstrap processor.
+    unsafe { vmx::summarize(percpu::cpus()) };
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
