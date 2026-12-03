@@ -42,8 +42,9 @@ flowchart LR
 [frame ownership table](memory.md)). MMIO is passed through, except the IOMMU registers. Child RAM is root memory,
 so it stays mapped in the root while a child uses it. The identity EPT changes rarely, only for deposits,
 withdrawals, and MTRR updates, and those changes are batched. Every CPU invalidates the old translations before it
-runs the root again: a deposit kicks the CPUs that run the root, and the others flush when they return to it
-([the NMI policy](#the-nmi-policy-mailboxes-and-kicks)). A withdrawal only adds translations, so it needs none.
+runs the root again: a deposit or an MTRR update kicks the CPUs that run the root, and the others flush when they
+return to it ([the NMI policy](#the-nmi-policy-mailboxes-and-kicks)). A withdrawal only adds translations, so it
+needs none.
 Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by iTLB multihit
 ([memory](memory.md#child-ram-pinning-and-mapping)), since the root is trusted for availability.
 
@@ -69,9 +70,10 @@ root. External-interrupt exiting is off while the root runs, so interrupts reach
   neither that path nor xAPIC mode, and crashes while it sets up the I/O APIC. So `kernel-hv` carries one small
   patch, bound for upstream: a locked x2APIC without remapping falls back to physical mode with APIC IDs of at most
   255 ([root-side software](root-software.md)). hv also appends `x2apic_phys` to the command line that it builds for
-  the root ([boot](boot.md#the-linux-boot-protocol-contract)). Until `kernel-hv` carries the patch, test boots add
-  `noapic`, which costs the I/O APIC's pins above 15. Showing the root a hypervisor that Linux recognizes, and giving
-  it a virtual interrupt-remapping unit, were rejected; the second may come later.
+  the root ([boot](boot.md#the-linux-boot-protocol-contract)). `kernel-hv` carries the patch from its `.hv1` build
+  on; an older build boots only with `noapic`, which costs the I/O APIC's pins above 15. Showing the root a
+  hypervisor that Linux recognizes, and giving it a virtual interrupt-remapping unit, were rejected; the second may
+  come later.
 - hv intercepts only the x2APIC ICR; there's no xAPIC MMIO trapping. An ICR write with reserved bits set gets #GP,
   and one with a reserved delivery mode is dropped. INIT and SIPI become hv's own signals to the root vCPUs they
   address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
@@ -97,7 +99,7 @@ only to CPUs that must act *now*:
   flushes the root's EPT when it returns to the root, because the root's EPT generation moved;
 - for a partition deletion, every CPU, in one mailbox round that flushes the child before the call returns, so the
   tags of its cached translations can be reused at once ([memory](memory.md#unmap-and-tlb-shootdown));
-- for an MTRR update, the CPUs that run the root, twice, as for a deposit
+- for an MTRR update, which retypes the root's EPT, the CPUs that run the root, twice, as for a deposit
   ([below](#memory-types-and-mtrr-virtualization));
 - for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine)).
 
@@ -144,26 +146,37 @@ limitation.
 - The root's MTRR reads and writes go to one copy for the whole root, not one per vCPU, because Linux programs the
   same MTRRs on every CPU and the identity EPT has one set of memory types. The partition table keeps it with the
   root's EPT, under its lock. The root sees at most 16 variable ranges. Each write retypes the root's memory in two
-  steps ([memory](memory.md#the-roots-ept)), each followed by an invalidation of the root's translations on every
-  CPU, as an unmap's is ([memory](memory.md#unmap-and-tlb-shootdown)): first the large pages that the new types cut
-  are split, then the types change. Every write takes both invalidations, even one that changes nothing. An invalid
-  write gets #GP, and so does one for which hv's memory can't hold the split tables; no type changes then:
+  steps ([memory](memory.md#the-roots-ept)), each followed by an acknowledged invalidation of the root's translations
+  on every CPU that runs the root, as an unmap's is ([memory](memory.md#unmap-and-tlb-shootdown)): first the large
+  pages that the new types cut are split, then the types change (orchestrator, 2026-12-02). Every write takes both
+  invalidations, even one that changes nothing, as hv-spec's step for it does. An invalid write gets #GP, and so
+  does one for which hv's memory can't hold the split tables; no type changes then:
 
 ```mermaid
 sequenceDiagram
     participant R as Root vCPU writing an MTRR
     participant H as hv on that CPU
-    participant O as hv on every other CPU that runs the root
+    participant O as Other CPUs that run the root
     R->>H: MTRR write exit
     Note over H: take the partition table's lock
-    Note over H: split the large pages that the new types cut
+    Note over H: split the large pages that the new types cut,<br/>keeping every frame's type
     H->>O: new root EPT generation, NMI kick
-    O->>H: INVEPT, ack
-    Note over H: rewrite the memory types
+    O-->>H: INVEPT, ack
+    Note over H: give the frames their new types
     H->>O: new root EPT generation, NMI kick
-    O->>H: INVEPT, ack
+    O-->>H: INVEPT, ack
+    Note over H: release the lock
     H->>R: resume after the write, or #GP
 ```
+
+- No CPU may hold a large translation and a smaller one of another memory type for the same frame where it uses
+  them: the SDM leaves that undefined, and on CPUs affected by iTLB multihit it raises a machine check
+  (CVE-2018-12207). So hv splits first, keeping the types, and every CPU that runs the root drops the large
+  translations before any type changes. A CPU that runs a child may still hold them, under the root's EPT root,
+  which it doesn't use there, and it flushes the root's EPT before it runs the root again, since the root's EPT
+  generation moved. If hv lacks the tables for a split, no type changes, and the write gets #GP.
+- This needs no rendezvous that holds every CPU in hv: hv's acknowledged invalidation is enough, and Linux writes
+  MTRRs rarely, inside a rendezvous of its own CPUs.
 
 ## CPUID policy
 

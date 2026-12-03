@@ -242,7 +242,7 @@ pub open spec fn supported_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
 /// When simple call `call` is valid in `s`.
 pub open spec fn valid(s: State, call: Call) -> bool {
     match call {
-        Call::CreatePartition => true,
+        Call::CreatePartition => partition::has_room(s),
         Call::DeletePartition { partition } => partition::deletable(s, partition),
         Call::GetProperty { partition, prop } => {
             s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
