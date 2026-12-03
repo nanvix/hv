@@ -63,7 +63,9 @@ as `\EFI\hv\hvloader.efi` for a firmware boot entry), `hv.elf`, the root's kerne
 and an `hv.toml` that boots them with the disk's command line and without development-only
 settings. Every partition keeps its GUID, since the command line names the root partition by it
 and `/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
-(`tests/scenarios/README.md`).
+(`tests/scenarios/README.md`). Two options, for test labs only, change the image's root partition
+in the build container: `--autologin-tty1` logs root in on the display's console too, and
+`--ssh-key <file>` authorizes more SSH keys for root (`docker/README.md`).
 
 ## Boot paths
 
