@@ -248,11 +248,7 @@ impl Processor for Cpu {
                 // delivery set, though no handler runs: drop it, so that hv can inject the NMI
                 // again, which VM entry refuses under blocking by NMI (§29.3.1.5).
                 if let Some(Injection::Nmi) = info.interrupted {
-                    let intr = block.vmcs.checked.guest.interruptibility;
-                    block.vmcs.checked.guest.interruptibility = intr & !8;
-                    proof {
-                        assert(intr & !8u32 & 8 == 0) by (bit_vector);
-                    }
+                    block.unblock_nmi();
                 }
                 if self.passes(block) {
                     Some(info)
