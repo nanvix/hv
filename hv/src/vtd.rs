@@ -136,9 +136,19 @@ pub fn segments(dmar: &Dmar) -> Vec<Segment> {
         .collect()
 }
 
+/// The first frame past those that the identity domain over `dmar`'s units maps: the frame table
+/// `table`'s limit, or the first frame past the widest addresses that both the units (the DMAR's
+/// host address width) and the domain's 4-level tables translate, whichever is lower. The domain
+/// maps every frame below it except hv's, and no frame past it.
+pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
+    let bits = (u64::from(dmar.haw) + 1).min(DOMAIN_BITS);
+    table.frames().min(1 << bits.saturating_sub(12))
+}
+
 /// Brings up every unit that `dmar` describes, translating with the root identity domain over
-/// the frames below the domain's bound that `table`, hv's frame table, doesn't give hv. The units'
-/// tables and queues come from the boot pool, the frames `pool`, which the units must reach.
+/// the frames below the domain's bound (`bound`) that `table`, hv's frame table, doesn't give hv.
+/// The units' tables and queues come from the boot pool, the frames `pool`, which the units must
+/// reach.
 pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vtd {
     let haw = u64::from(dmar.haw) + 1;
     if haw < 12 || pool.end > 1 << (haw.min(52) - 12) {
@@ -167,7 +177,7 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
             status: unsafe { Status::new(word as usize, word) },
         });
     }
-    let bound = table.frames().min(1 << (haw.min(DOMAIN_BITS) - 12));
+    let bound = bound(dmar, table);
     let keep: Vec<Frames> = table
         .runs(Owner::Hv, bound)
         .iter()
