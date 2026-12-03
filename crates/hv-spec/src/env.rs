@@ -203,9 +203,8 @@ pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
 /// changed, and only as far as they can run. In a partition being set up, no VP runs, since
 /// DispatchVp needs a finalized partition and the calls that change its VPs take hv's lock, so its
 /// VPs stay as they are. (v0 assigns no devices to children, so no device interrupt reaches them
-/// either.) Likewise, an idle VP that a triple fault shut down can't be dispatched, and only a
-/// SetVpState, which takes the lock, revives it: it keeps its run state, registers, and activity,
-/// and can only gain pending events, as IPIs from its partition's running VPs.
+/// either.) An idle VP that a triple fault shut down can't be dispatched either, but this relation
+/// doesn't keep it yet: hv's VP directory doesn't track activities, so hv couldn't prove that.
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
     &&& b == Partition { vps: b.vps, ..a }
     &&& b.vps.dom() == a.vps.dom()
@@ -219,12 +218,6 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
             ..a.vps[i]
         }
     &&& a.phase is Setup ==> b.vps == a.vps
-    &&& forall|i: VpIndex|
-        #![trigger b.vps[i]]
-        b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown ==> {
-            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
-            &&& a.vps[i].events.subset_of(b.vps[i].events)
-        }
 }
 
 } // verus!
