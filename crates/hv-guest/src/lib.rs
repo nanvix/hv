@@ -6,7 +6,9 @@
 //!
 //! - **Guest memory** is read through a [`memory::GpaReader`]. hv's implementation translates
 //!   each guest-physical address through the child's EPT, so the walker reads only memory that
-//!   the child can read itself.
+//!   the child can read itself. hv walks through a [`memo::Memo`], which reads each word at most
+//!   once per call, so that the walks of a call see one memory whatever the child changes
+//!   meanwhile.
 //! - **The walker never writes guest memory.** It doesn't set accessed or dirty flags: the
 //!   processor sets them when the child's own accesses go through a translation, and hv-hwspec
 //!   proves that such updates never change a translation. `TranslateGva` doesn't set them either:
@@ -21,6 +23,7 @@
 pub mod access;
 pub mod fetch;
 pub mod ia32e;
+pub mod memo;
 pub mod memory;
 pub mod pae;
 pub mod paging32;
