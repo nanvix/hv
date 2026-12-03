@@ -9,14 +9,24 @@ use std::vec::Vec;
 use hv_abi_verus::boot::{Framebuffer, PhysRange, PixelFormat};
 
 use super::{
-    ACPI_RSDP_ADDR, CMD_LINE_PTR, EXT_CMD_LINE_PTR, EXT_RAMDISK_IMAGE, EXT_RAMDISK_SIZE, Error,
-    Pointers, RAMDISK_IMAGE, RAMDISK_SIZE, SETUP_DATA, SIZE, TYPE_OF_LOADER, VID_MODE, write,
+    ACPI_RSDP_ADDR, CMD_LINE_PTR, EFI_LOADER_SIGNATURE, EFI_MEMDESC_SIZE, EFI_MEMDESC_VERSION,
+    EFI_MEMMAP, EFI_MEMMAP_HI, EFI_MEMMAP_SIZE, EFI_SYSTAB, EFI_SYSTAB_HI, EXT_CMD_LINE_PTR,
+    EXT_RAMDISK_IMAGE, EXT_RAMDISK_SIZE, Error, Pointers, RAMDISK_IMAGE, RAMDISK_SIZE, SETUP_DATA,
+    SIZE, TYPE_OF_LOADER, VID_MODE, write,
 };
 use crate::bytes::{read_u16, read_u32, read_u64};
 use crate::linux::e820::{Kind, Region, ZEROPAGE_COUNT};
+use crate::linux::efi::Info;
 use crate::linux::header::{self, SETUP_SECTS};
 use crate::linux::place::Span;
 use crate::linux::screen;
+
+/// hv's EFI tables, below 4 GiB.
+const EFI: Info = Info {
+    systab: 0x7f00_0000,
+    memmap: 0x7f00_00c8,
+    memmap_size: 80,
+};
 
 /// A valid image whose setup header has a recognizable byte at each offset.
 fn image() -> Vec<u8> {
@@ -53,6 +63,11 @@ fn fills_in_the_loaders_fields_and_keeps_the_kernels() {
         },
         setup_data: 0x10_1800,
         acpi_rsdp: 0x10_2000,
+        efi: Info {
+            systab: 0x3_7f00_0000,
+            memmap: 0x3_7f00_00c8,
+            memmap_size: 80,
+        },
     };
     let mut bp = vec![0; SIZE];
     let fb = Framebuffer::default();
@@ -67,6 +82,14 @@ fn fills_in_the_loaders_fields_and_keeps_the_kernels() {
     assert_eq!(read_u32(&bp, EXT_CMD_LINE_PTR), 1);
     assert_eq!(read_u64(&bp, SETUP_DATA), 0x10_1800);
     assert_eq!(read_u64(&bp, ACPI_RSDP_ADDR), 0x10_2000);
+    assert_eq!(&bp[EFI_LOADER_SIGNATURE..EFI_SYSTAB], b"EL64");
+    assert_eq!(read_u32(&bp, EFI_SYSTAB), 0x7f00_0000);
+    assert_eq!(read_u32(&bp, EFI_SYSTAB_HI), 3);
+    assert_eq!(read_u32(&bp, EFI_MEMDESC_SIZE), 40);
+    assert_eq!(read_u32(&bp, EFI_MEMDESC_VERSION), 1);
+    assert_eq!(read_u32(&bp, EFI_MEMMAP), 0x7f00_00c8);
+    assert_eq!(read_u32(&bp, EFI_MEMMAP_HI), 3);
+    assert_eq!(read_u32(&bp, EFI_MEMMAP_SIZE), 80);
     assert_eq!(bp[ZEROPAGE_COUNT], 2);
     let loader_field = |i: usize| {
         (VID_MODE..VID_MODE + 2).contains(&i)
@@ -98,6 +121,7 @@ fn gives_no_initrd_as_zeros_and_describes_the_framebuffer() {
         },
         setup_data: 0,
         acpi_rsdp: 0x10_2000,
+        efi: EFI,
     };
     let fb = Framebuffer {
         memory: PhysRange {
@@ -128,6 +152,7 @@ fn refuses_a_map_linux_would_ignore() {
         initrd: Span { start: 0, end: 0 },
         setup_data: 0,
         acpi_rsdp: 0,
+        efi: EFI,
     };
     let mut bp = vec![0; SIZE];
     let fb = Framebuffer::default();
