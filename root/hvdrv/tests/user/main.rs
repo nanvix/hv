@@ -23,7 +23,9 @@ mod hv_abi;
 mod uapi;
 
 mod hvcall;
+mod memory;
 mod partitions;
+mod vps;
 
 unsafe extern "C" {
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
@@ -31,13 +33,17 @@ unsafe extern "C" {
 
 const EPERM: i32 = 1;
 const ENOENT: i32 = 2;
+const ENOMEM: i32 = 12;
+const EFAULT: i32 = 14;
 const EBUSY: i32 = 16;
+const EEXIST: i32 = 17;
 const EINVAL: i32 = 22;
 const ENOTTY: i32 = 25;
 const ENOSPC: i32 = 28;
 
-/// hv's `INVALID_PARTITION_STATE` and `NO_RESOURCES` statuses.
+/// hv's `INVALID_PARTITION_STATE`, `INSUFFICIENT_MEMORY`, and `NO_RESOURCES` statuses.
 const INVALID_PARTITION_STATE: u16 = 0x0007;
+const INSUFFICIENT_MEMORY: u16 = 0x000b;
 const NO_RESOURCES: u16 = 0x001d;
 
 /// What `GET_INFO` reports for the fake hv.
@@ -58,7 +64,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 11] = [
+const CASES: [Case; 19] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -66,6 +72,14 @@ const CASES: [Case; 11] = [
     ("partition-ownership", partitions::ownership),
     ("deposits", partitions::deposits),
     ("partition-teardown", partitions::teardown),
+    ("memory", memory::lifecycle),
+    ("memory-large-pages", memory::large_pages),
+    ("memory-unmapping", memory::unmapping),
+    ("memory-arguments", memory::arguments),
+    ("memory-rollback", memory::rollback),
+    ("vps", vps::lifecycle),
+    ("vp-mappings", vps::mappings),
+    ("vp-file-lifetime", vps::file_lifetime),
     ("hvcall-counters", hvcall::counters),
     ("hvcall-properties", hvcall::properties),
     ("hvcall-log", hvcall::log),

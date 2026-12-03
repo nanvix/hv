@@ -31,8 +31,10 @@ mod device;
 mod discovery;
 mod helpers;
 mod hypercall;
+mod memory;
 mod partition;
 mod passthrough;
+mod vp;
 
 module! {
     type: HvDrv,

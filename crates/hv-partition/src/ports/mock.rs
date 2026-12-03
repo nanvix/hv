@@ -1,16 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Doubles of the ports for host tests: an address space whose translations are a map, with a pool
-//! frame for its root and one for each run of 512 guest frames that it maps, and CPUs that record
-//! the invalidations they're asked for; and memory for the pool to zero frames in.
+//! Doubles of the ports for host tests: an address space whose translations are a map, with a
+//! pool frame for its root and one for each run of 512 guest frames that it maps, the root's
+//! identity maps as the frames that they hid, and CPUs and IOMMUs that record the invalidations
+//! they're asked for; and memory for the pool to zero frames in.
 
 extern crate std;
 
 use hv_paging::mem::DirectMem;
 use std::alloc::{Layout, alloc_zeroed};
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use super::*;
@@ -89,38 +90,126 @@ impl AddressSpace for Space {
     }
 
     fn destroy(self, frames: &mut Frames, p: u16) {
-        assert!(self.translations.is_empty());
-        for table in self.tables.into_values() {
-            frames.release(table, p).unwrap();
-        }
+        assert!(self.translations.is_empty() && self.tables.is_empty());
         frames.release(self.root, p).unwrap();
+    }
+}
+
+/// The root's identity map, in its EPT or its device domain: the frames that it hid. While `full`
+/// is set, hides fail, as when a split finds no table.
+#[derive(Default)]
+pub struct RootMap {
+    pub hidden: BTreeSet<u64>,
+    pub full: bool,
+}
+
+impl RootMap {
+    fn hide_frame(&mut self, frame: u64) -> Result<(), NoMemory> {
+        if self.full {
+            return Err(NoMemory);
+        }
+        assert!(self.hidden.insert(frame));
+        Ok(())
+    }
+
+    fn reveal_frame(&mut self, frame: u64) {
+        assert!(self.hidden.remove(&frame));
+    }
+}
+
+impl RootEpt for RootMap {
+    fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
+        self.hide_frame(frame)
+    }
+
+    fn reveal(&mut self, frame: u64) {
+        self.reveal_frame(frame)
+    }
+}
+
+/// The root's identity domain, which counts its drains. While `stuck` is set, drains time out.
+#[derive(Default)]
+pub struct Domain {
+    pub map: RootMap,
+    pub drains: usize,
+    pub stuck: bool,
+}
+
+impl Iommu for Domain {
+    fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
+        self.map.hide_frame(frame)
+    }
+
+    fn reveal(&mut self, frame: u64) {
+        self.map.reveal_frame(frame)
+    }
+
+    fn drain(&mut self) -> Result<(), Timeout> {
+        if self.stuck {
+            return Err(Timeout);
+        }
+        self.drains += 1;
+        Ok(())
     }
 }
 
 /// An invalidation that the CPUs were asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flush {
+    /// A wait for the CPUs that run `partition` to flush it at `generation`, its generation.
     Invalidate { partition: u16, generation: u64 },
+    /// The retirement of `partition`, when the last generation issued was `generation`.
     Retire { partition: u16, generation: u64 },
 }
 
-#[derive(Default)]
+/// The generations, as hv-shootdown's protocol keeps them, and the invalidations that the CPUs
+/// were asked for. The root starts with generation 0.
 pub struct Cpus {
+    pub last: u64,
+    pub generations: BTreeMap<u16, u64>,
+    pub pending: BTreeSet<u16>,
     pub flushes: Vec<Flush>,
 }
 
+impl Default for Cpus {
+    fn default() -> Self {
+        Cpus {
+            last: 0,
+            generations: BTreeMap::from([(0, 0)]),
+            pending: BTreeSet::new(),
+            flushes: Vec::new(),
+        }
+    }
+}
+
 impl Shootdown for Cpus {
-    fn invalidate(&mut self, partition: u16, generation: u64) {
+    fn create(&mut self, p: u16) -> u64 {
+        self.last += 1;
+        assert!(self.generations.insert(p, self.last).is_none());
+        self.last
+    }
+
+    fn bump(&mut self, p: u16) -> u64 {
+        self.last += 1;
+        assert!(self.generations.insert(p, self.last).is_some());
+        self.pending.insert(p);
+        self.last
+    }
+
+    fn wait(&mut self, partition: u16) {
+        assert!(self.pending.remove(&partition));
         self.flushes.push(Flush::Invalidate {
             partition,
-            generation,
+            generation: self.generations[&partition],
         });
     }
 
-    fn retire(&mut self, partition: u16, generation: u64) {
+    fn retire(&mut self, partition: u16) {
+        assert!(!self.pending.contains(&partition));
+        self.generations.remove(&partition).unwrap();
         self.flushes.push(Flush::Retire {
             partition,
-            generation,
+            generation: self.last,
         });
     }
 }
