@@ -271,6 +271,32 @@ pub proof fn lemma_old_or_new_chain(
     }
 }
 
+/// Memories covered for the pair `(p, t0)` are covered for any older pair `(p, t)` too: a CPU that
+/// flushed earlier may cache all that a later flush allows.
+pub proof fn lemma_covered_earlier(
+    mems: Memories,
+    from: int,
+    h: History,
+    p: PartitionId,
+    t: nat,
+    t0: nat,
+    g: nat,
+)
+    requires
+        covered(mems, from, h, p, t0, g),
+        t <= t0,
+    ensures
+        covered(mems, from, h, p, t, g),
+{
+    reveal(covered);
+    assert forall|k: int, gfn: Gfn|
+        from <= k < mems.len() && #[trigger] mems[k].contains_key(gfn) implies exists|u: nat|
+        t <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn]) by {
+        let u = choose|u: nat| t0 <= u <= g && #[trigger] holds(h[(p, u)], gfn, mems[k][gfn]);
+        assert(holds(h[(p, u)], gfn, mems[k][gfn]));
+    }
+}
+
 /// Changing another partition's history keeps the memories of `q` covered.
 pub proof fn lemma_covered_other(
     mems: Memories,
