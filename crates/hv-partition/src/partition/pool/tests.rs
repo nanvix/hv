@@ -74,6 +74,20 @@ fn deposits_refuse_frames_that_are_shared_or_not_the_roots_ram() {
 }
 
 #[test]
+fn deposits_refuse_a_vps_run_page() {
+    let mut t = table(4, 1);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    // A VP whose run page is frames 0x30 and 0x31, as CreateVp registers it.
+    t.vps.run_pages.insert((1, 0), [0x30, 0x31]);
+    for frame in [0x30, 0x31] {
+        assert_eq!(deposit(&mut t, frame), Err(Error::Invalid(Reason::InUse)));
+        assert_eq!(t.frames.table().owner(frame), Owner::Root);
+        assert!(!hidden(&t, frame));
+    }
+    assert_eq!(deposit(&mut t, 0x32), Ok(()));
+}
+
+#[test]
 fn a_deposit_that_needs_memory_changes_nothing() {
     let mut t = table(4, 0);
     t.root.ept.full = true;
