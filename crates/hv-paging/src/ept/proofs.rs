@@ -66,6 +66,11 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
             } else {
                 0x80
             };
+            let k: u64 = if attrs.mark {
+                0x800
+            } else {
+                0
+            };
             let entry = encoding(e, level);
             assert(page_size(level) == 0x1000 || page_size(level) == 0x20_0000 || page_size(level)
                 == 0x4000_0000);
@@ -77,20 +82,22 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
                 &&& (entry >> 3) & 7 == t
                 &&& (entry & 0x40 != 0) == (i == 0x40)
                 &&& (entry & 0x80 != 0) == (s == 0x80)
+                &&& (entry & 0x800 != 0) == (k == 0x800)
             }) by (bit_vector)
                 requires
-                    entry == addr | (0x1 | w | x | (t << 3) | i | s),
+                    entry == addr | (0x1 | w | x | (t << 3) | i | s | k),
                     addr % 0x1000 == 0,
                     t < 8,
                     w == 0x2 || w == 0,
                     x == 0x4 || x == 0,
                     i == 0x40 || i == 0,
                     s == 0x80 || s == 0,
+                    k == 0x800 || k == 0,
             ;
             if level == 1 {
                 assert(entry & 0x000f_ffff_ffff_f000 == addr) by (bit_vector)
                     requires
-                        entry == addr | (0x1 | w | x | (t << 3) | i | s),
+                        entry == addr | (0x1 | w | x | (t << 3) | i | s | k),
                         addr % 0x1000 == 0,
                         addr < 0x10_0000_0000_0000,
                         t < 8,
@@ -98,11 +105,12 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
                         x == 0x4 || x == 0,
                         i == 0x40 || i == 0,
                         s == 0x80 || s == 0,
+                        k == 0x800 || k == 0,
                 ;
             } else if level == 2 {
                 assert(entry & 0x000f_ffff_ffe0_0000 == addr) by (bit_vector)
                     requires
-                        entry == addr | (0x1 | w | x | (t << 3) | i | s),
+                        entry == addr | (0x1 | w | x | (t << 3) | i | s | k),
                         addr % 0x20_0000 == 0,
                         addr < 0x10_0000_0000_0000,
                         t < 8,
@@ -110,11 +118,12 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
                         x == 0x4 || x == 0,
                         i == 0x40 || i == 0,
                         s == 0x80 || s == 0,
+                        k == 0x800 || k == 0,
                 ;
             } else {
                 assert(entry & 0x000f_ffff_c000_0000 == addr) by (bit_vector)
                     requires
-                        entry == addr | (0x1 | w | x | (t << 3) | i | s),
+                        entry == addr | (0x1 | w | x | (t << 3) | i | s | k),
                         addr % 0x4000_0000 == 0,
                         addr < 0x10_0000_0000_0000,
                         t < 8,
@@ -122,6 +131,7 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
                         x == 0x4 || x == 0,
                         i == 0x40 || i == 0,
                         s == 0x80 || s == 0,
+                        k == 0x800 || k == 0,
                 ;
             }
         },
@@ -159,12 +169,12 @@ proof fn lemma_hw_bits(e: u64)
     assert((u64::MAX >> 43u64) & (u64::MAX << 12u64) == 0x1f_f000u64) by (bit_vector);
 }
 
-/// hv's EPT page flags are in bits 7:0.
+/// hv's EPT page flags are in bits 11:0, below every address bit.
 proof fn lemma_page_flags(attrs: Attrs, level: nat)
     requires
         attrs.memtype < 8,
     ensures
-        spec::page_flags(attrs, level) & !0xffu64 == 0,
+        spec::page_flags(attrs, level) & !0xfffu64 == 0,
 {
     let t = attrs.memtype as u64;
     let r: u64 = if attrs.read {
@@ -192,7 +202,12 @@ proof fn lemma_page_flags(attrs: Attrs, level: nat)
     } else {
         0x80
     };
-    assert((r | w | x | (t << 3) | i | s) & !0xffu64 == 0) by (bit_vector)
+    let k: u64 = if attrs.mark {
+        0x800
+    } else {
+        0
+    };
+    assert((r | w | x | (t << 3) | i | s | k) & !0xfffu64 == 0) by (bit_vector)
         requires
             t < 8,
             r == 0x1 || r == 0,
@@ -200,15 +215,16 @@ proof fn lemma_page_flags(attrs: Attrs, level: nat)
             x == 0x4 || x == 0,
             i == 0x40 || i == 0,
             s == 0x80 || s == 0,
+            k == 0x800 || k == 0,
     ;
 }
 
-/// An entry with an address below 2^`m`, aligned to `align` + 1, and flags in bits 7:0 sets none
-/// of bits 51:`m`, nor any of `align`'s bits from bit 12 up.
+/// An entry with an address below 2^`m`, aligned to `align` + 1, and flags in bits 11:0 sets
+/// none of bits 51:`m`, nor any of `align`'s bits from bit 12 up.
 #[verifier::bit_vector]
 proof fn lemma_no_reserved(addr: u64, flags: u64, m: u64, align: u64)
     requires
-        flags & !0xffu64 == 0,
+        flags & !0xfffu64 == 0,
         align == 0xfff || align == 0x1f_ffff || align == 0x3fff_ffff,
         addr & align == 0,
         addr < 1u64 << m,
@@ -254,7 +270,7 @@ proof fn lemma_hw_entry(e: u64, level: nat, caps: EptCaps, max_leaf: nat, max_ph
     match interp(e, level) {
         Entry::Absent => {},
         Entry::Table { addr } => {
-            assert(0x7u64 & !0xffu64 == 0) by (bit_vector);
+            assert(0x7u64 & !0xfffu64 == 0) by (bit_vector);
             assert(addr & 0xfff == 0) by (bit_vector)
                 requires
                     addr % 0x1000 == 0,
