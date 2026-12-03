@@ -8,7 +8,7 @@ use std::io;
 
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
-use libhv::{Hv, MapFlags};
+use libhv::{Device, Hv, Ioctl, MapFlags, uapi};
 use libhv_fake::{FakeHv, Mapping};
 
 /// Page-aligned memory for a guest.
@@ -114,6 +114,30 @@ fn refuses_what_hv_refuses_to_map() {
     first.unmap_gpa_range(last, 0x1000).unwrap();
     // SAFETY: As above.
     unsafe { second.map_gpa_range(pointer, 0x2000, 0, flags).unwrap() };
+}
+
+#[test]
+fn zeroes_the_status_unless_a_call_failed() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let mut memory = Box::new(Pages([0; 4 * 4096]));
+    let mut arg = uapi::MapGpa {
+        partition: partition.id().0,
+        user_address: memory.0.as_mut_ptr() as u64,
+        size: 0x1000,
+        access: Access::READ.0 as u32,
+        status: Status::OBJECT_IN_USE.0,
+        ..Default::default()
+    };
+    // SAFETY: The fake doesn't access the memory, which outlives the partition.
+    unsafe { fake.ioctl(Ioctl::MapGpa(&mut arg)) }.unwrap();
+    assert_eq!(arg.status, 0);
+    // hvdrv refuses an overlapping guest range itself, before any call.
+    arg.status = Status::OBJECT_IN_USE.0;
+    // SAFETY: As above.
+    let error = unsafe { fake.ioctl(Ioctl::MapGpa(&mut arg)) }.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(arg.status, 0);
 }
 
 #[test]
