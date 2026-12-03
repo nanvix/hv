@@ -1646,6 +1646,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             if s == self.nodes@[t].parent && i == self.nodes@[t].index {
                 assert(addr == t);
                 assert(empty_table::<F>(self.contents(), t, (ls - 1) as nat));
+                assert(n.contains_key(t) && n[t] == self.contents()[t]);
             } else {
                 assert(n[s][i] == self.contents()[s][i]);
                 self.lemma_unlink_keeps_from(n, t, addr, (ls - 1) as nat, va);
