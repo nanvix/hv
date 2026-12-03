@@ -11,11 +11,14 @@ mod vp;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
+use std::slice;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::policy::{CpuidEntry, CpuidResult, MsrRange};
 use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
 
@@ -42,6 +45,8 @@ struct State {
     log: Vec<u8>,
     /// The position of the oldest byte that hv's ring keeps.
     log_oldest: u64,
+    /// What `GET_SUPPORTED_CPUID` answers, by leaf and subleaf, or zeros.
+    supported_cpuid: BTreeMap<(u32, u32), [u32; 4]>,
 }
 
 impl FakeHv {
@@ -63,6 +68,7 @@ impl FakeHv {
             mapped_run_pages: 0,
             log: Vec::new(),
             log_oldest: 0,
+            supported_cpuid: BTreeMap::new(),
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -118,11 +124,63 @@ impl FakeHv {
         state.log_oldest = state.log_oldest.saturating_add(bytes).min(end);
     }
 
+    /// Makes `GET_SUPPORTED_CPUID` answer `registers` (EAX, EBX, ECX, EDX) for the leaf and
+    /// subleaf.
+    pub fn set_supported_cpuid(&self, leaf: u32, subleaf: u32, registers: [u32; 4]) {
+        self.state()
+            .supported_cpuid
+            .insert((leaf, subleaf), registers);
+    }
+
+    /// The VP's CPUID table, by leaf, subleaf, and flags.
+    pub fn cpuid(&self, partition: u64, vp: u32) -> Vec<CpuidEntry> {
+        let state = self.state();
+        let table = &state.partitions[&partition].vps[&vp].cpuid;
+        let entry = |(&(leaf, subleaf, flags), &[eax, ebx, ecx, edx]): (_, &[u32; 4])| CpuidEntry {
+            leaf,
+            subleaf,
+            flags,
+            result: CpuidResult { eax, ebx, ecx, edx },
+            reserved: 0,
+        };
+        table.iter().map(entry).collect()
+    }
+
+    /// The partition's MSR policy.
+    pub fn msr_policy(&self, partition: u64) -> Vec<MsrRange> {
+        self.state().partitions[&partition].msr_policy.clone()
+    }
+
+    /// The events asserted for the VP, in order: their types and vectors.
+    pub fn interrupts(&self, partition: u64, vp: u32) -> Vec<(InterruptType, u32)> {
+        self.state().partitions[&partition].vps[&vp]
+            .interrupts
+            .clone()
+    }
+
     /// A register of the VP's, as libhv last set it, or zero.
     pub fn register(&self, partition: u64, vp: u32, name: u32) -> u128 {
         let state = self.state();
         let vp = &state.partitions[&partition].vps[&vp];
         vp.registers.get(&name).copied().unwrap_or(0)
+    }
+
+    /// Reads the partition's memory at `gpa` into `buffer`, through the mapping that covers it.
+    pub fn read_guest(&self, partition: u64, gpa: u64, buffer: &mut [u8]) {
+        let state = self.state();
+        let end = gpa.checked_add(buffer.len() as u64);
+        let mappings =
+            (state.partitions.get(&partition)).map_or(&[][..], |p| p.mappings.as_slice());
+        let covers = |m: &&Mapping| end.is_some_and(|end| m.gpa <= gpa && end <= m.gpa + m.size);
+        let Some(mapping) = mappings.iter().find(covers).copied() else {
+            // Without the lock, so that the fake stays usable while the test unwinds.
+            drop(state);
+            panic!("no mapping covers the range");
+        };
+        let address =
+            ptr::with_exposed_provenance((mapping.user_address + gpa - mapping.gpa) as usize);
+        // SAFETY: libhv's callers keep the memory that they map valid while it's mapped.
+        buffer.copy_from_slice(unsafe { slice::from_raw_parts(address, buffer.len()) });
     }
 
     /// Makes a run of the VP, after the ones scripted before, do `run`: change the run page as
