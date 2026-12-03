@@ -16,10 +16,10 @@ use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::event::decode as decode_event;
 use hv_spec::abi::decode::policy::decode as decode_policy;
-use hv_spec::abi::decode::policy::{cpuid_entries, msr_ranges};
+use hv_spec::abi::decode::policy::{cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges};
 use hv_spec::abi::decode::vp::decode as decode_vp;
 use hv_spec::abi::decode::vp::{assocs, dirty_wf, names as decode_names};
-use hv_spec::abi::decode::{Inputs, decode as abi_decode, form, generic_failure, value};
+use hv_spec::abi::decode::{Inputs, decode as abi_decode, form, generic_failure, invalid, value};
 use hv_spec::abi::decode::{le_u16, le_u32};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::register_values;
@@ -513,6 +513,44 @@ pub(super) proof fn lemma_no_output(s: State, i: Inputs, st: Status, out: Output
         simple_wrote(s, i, decode_event(i), st, out, page, 0),
         simple_wrote(s, i, decode_policy(i), st, out, page, 0),
 {
+}
+
+/// SET_VP_CPUID's input page `p`, with count `count`, whose first `count` entries aren't all well
+/// formed with distinct keys, doesn't decode: one of them isn't, or two have the same key.
+pub(super) proof fn lemma_cpuid_invalid(p: Seq<u8>, count: nat)
+    requires
+        count == le_u32(p, 12),
+        !({
+            &&& forall|k: int| 0 <= k < count ==> #[trigger] cpuid_entry_wf(p, 16 + 32 * k)
+            &&& forall|a: int, b: int|
+                0 <= a < b < count ==> #[trigger] cpuid_key(p, 16 + 32 * a) != #[trigger] cpuid_key(
+                    p,
+                    16 + 32 * b,
+                )
+        }),
+    ensures
+        forall|i: Inputs|
+            i.page == p && code(i.rcx) == value(SET_VP_CPUID) ==> #[trigger] decode_policy(i)
+                == invalid(i),
+{
+    assert forall|i: Inputs|
+        i.page == p && code(i.rcx) == value(SET_VP_CPUID) implies #[trigger] decode_policy(i)
+        == invalid(i) by {
+        if exists|k: int| 0 <= k < count && !#[trigger] cpuid_entry_wf(p, 16 + 32 * k) {
+            let k = choose|k: int| 0 <= k < count && !#[trigger] cpuid_entry_wf(p, 16 + 32 * k);
+            assert(!cpuid_entry_wf(i.page, 16 + 32 * k));
+        } else {
+            let (a, b) = choose|a: int, b: int|
+                0 <= a < b < count && #[trigger] cpuid_key(p, 16 + 32 * a) == #[trigger] cpuid_key(
+                    p,
+                    16 + 32 * b,
+                );
+            assert(cpuid_key(i.page, 16 + 32 * a) == cpuid_key(i.page, 16 + 32 * b));
+            // The decoding nests the second search in the first's body, which needs an entry's
+            // term as its witness.
+            assert(cpuid_entry_wf(i.page, 16 + 32 * a));
+        }
+    }
 }
 
 } // verus!
