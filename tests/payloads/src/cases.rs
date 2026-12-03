@@ -9,10 +9,12 @@ mod boot;
 mod control;
 mod cpuid;
 mod exceptions;
+mod ipi;
 mod msr;
 mod mtrr;
 mod nmi;
 mod pio;
+mod sipi;
 mod sleep;
 mod smp;
 
@@ -30,10 +32,16 @@ pub const EVERY_CPU: &[Case] = &[
     ("nmi", nmi::run),
 ];
 
-/// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too, and last
-/// the sleep requests, which suspend the machine if they get through.
+/// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too, INIT and
+/// SIPI on the APs, fixed IPIs between all the CPUs, and last the sleep requests, which suspend the
+/// machine if they get through.
 pub const BSP: [&[Case]; 3] = [
     &[("boot", boot::run)],
     EVERY_CPU,
-    &[("smp", smp::run), ("sleep", sleep::run)],
+    &[
+        ("smp", smp::run),
+        ("sipi", sipi::run),
+        ("ipi", ipi::run),
+        ("sleep", sleep::run),
+    ],
 ];
