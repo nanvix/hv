@@ -358,6 +358,16 @@ impl Processor for Cpu {
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        assert!(well_formed(&run.exit), "a malformed exit");
+        if !self.cached.contains(&block.nested_root) {
+            self.cached.push(block.nested_root);
+        }
+        if run.exit.exit == Exit::Gated {
+            return ExitInfo {
+                interrupted: block.injection.take(),
+                ..run.exit
+            };
+        }
         block.entered.push(block.activity);
         block.injected.extend(block.injection.take());
         block.activity = Activity::Active;
@@ -376,10 +386,6 @@ impl Processor for Cpu {
             );
         }
         assert!(block.valid(), "a run that leaves the block invalid");
-        assert!(well_formed(&run.exit), "a malformed exit");
-        if !self.cached.contains(&block.nested_root) {
-            self.cached.push(block.nested_root);
-        }
         block.launched = true;
         run.exit
     }
