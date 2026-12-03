@@ -66,13 +66,14 @@ const CPUID_XSAVE: u32 = 1 << 26;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
-/// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
-/// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, builds its frame
-/// table, brings VT-d up, builds the root's EPT, loads the root kernel into the root's RAM, starts
-/// the pool that takes the root's deposits, moves to its own page tables, logs a summary of the
-/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
-/// VT-d recorded, starts the partition table, and shares what the root's vCPUs need. Then it runs
-/// the root's bootstrap vCPU from the kernel's entry point, or stops if hv runs no root.
+/// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
+/// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
+/// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, loads the
+/// root kernel into the root's RAM, starts the pool that takes the root's deposits, moves to its
+/// own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks
+/// reach every CPU, logs the DMA faults that VT-d recorded, starts the partition table, and shares
+/// what the root's vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's entry
+/// point, or stops if hv runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -107,6 +108,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     );
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
+    log::start_persistent(layout.persistent_log);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
