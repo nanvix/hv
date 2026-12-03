@@ -7,17 +7,19 @@ use hv_mm::table::{FrameTable, Owner};
 use super::*;
 use crate::ports::Rights;
 use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space, ram};
+use crate::ports::vps::mock::Directory;
 
-pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain>;
+pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
-/// A table with `capacity` slots, over RAM at frames 0..0x100 and hv's memory at 0x100..0x200,
-/// whose pool holds the root's deposits of frames 0x80.. up to `pool` of them, which the root's
-/// identity maps hid.
+/// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
+/// 0x100..0x200, whose pool holds the root's deposits of frames 0x80.. up to `pool` of them, which
+/// the root's identity maps hid.
 pub(super) fn table(capacity: usize, pool: u64) -> Table {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
         region(0, 0x100, RegionKind::Ram),
         region(0x100, 0x100, RegionKind::Hv),
+        region(0x400, 0x400, RegionKind::Ram),
     ];
     let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16, ram());
     let deposits = 0x80..0x80 + pool;
@@ -35,7 +37,14 @@ pub(super) fn table(capacity: usize, pool: u64) -> Table {
         },
         ..Domain::default()
     };
-    Partitions::new(frames, capacity, Cpus::default(), ept, iommu)
+    Partitions::new(
+        frames,
+        capacity,
+        Cpus::default(),
+        ept,
+        iommu,
+        Directory::default(),
+    )
 }
 
 fn create(t: &mut Table) -> Result<u64, Error> {
@@ -62,7 +71,7 @@ fn children_get_the_free_slots_in_order_until_the_table_is_full() {
     assert_eq!(create(&mut t), Ok(2));
     assert_eq!(create(&mut t), Ok(3));
     assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
-    assert_eq!(t.generation, 3);
+    assert_eq!(t.cpus.last, 3);
 }
 
 #[test]
@@ -70,12 +79,13 @@ fn a_child_starts_in_setup_with_the_next_generation_and_a_root_table_from_the_po
     let mut t = table(4, 1);
     assert_eq!(create(&mut t), Ok(1));
     let root = t.child_at(1).space.root;
-    assert_eq!(t.ept(1), Some((root << 12, 1)));
+    assert_eq!(t.ept(1), Some(root << 12));
+    assert_eq!(t.cpus.generations[&1], 1);
     assert_eq!(t.child_at(1).phase, Phase::Setup);
     assert_eq!(t.frames.table().owner(root), Owner::Pool { user: Some(1) });
     assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
     assert!(t.children[2].is_none());
-    assert_eq!(t.generation, 1);
+    assert_eq!(t.cpus.last, 1);
 }
 
 #[test]
@@ -158,8 +168,23 @@ fn delete_retires_the_child_on_every_cpu_and_returns_its_tables_to_the_pool() {
     );
     assert_eq!(t.frames.table().owner(root), Owner::Pool { user: None });
     assert_eq!(t.ept(1), None);
+    assert!(!t.cpus.generations.contains_key(&1));
     assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::Partition)));
     assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(t.cpus.generations[&1], 3);
+}
+
+#[test]
+fn the_vp_directory_follows_the_children_phases() {
+    let mut t = table(4, 2);
+    assert_eq!(create(&mut t), Ok(1));
+    assert_eq!(create(&mut t), Ok(2));
+    assert_eq!(t.vps.phases[&1], Phase::Setup);
+    assert_eq!(finalize(&mut t, 2), Ok(()));
+    assert_eq!(t.vps.phases[&2], Phase::Finalized);
+    assert_eq!(delete(&mut t, 1), Ok(()));
+    assert!(!t.vps.phases.contains_key(&1));
+    assert_eq!(t.vps.phases.len(), 1);
 }
 
 #[test]

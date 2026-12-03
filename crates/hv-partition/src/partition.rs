@@ -16,7 +16,9 @@ use alloc::vec::Vec;
 use hv_mm::frames::Frames;
 use vstd::prelude::*;
 
-use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
+#[cfg(verus_only)]
+use crate::ports::spec::pool_of;
+use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
@@ -33,12 +35,13 @@ use hv_spec::state::root_identity;
 #[cfg(verus_only)]
 use hv_spec::system::init;
 #[cfg(verus_only)]
-use spec::{abi_properties, pool_moves};
+use spec::{abi_properties, map_refused, pends, pool_moves, retyped, root_ram};
 
 pub mod memory;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod proofs;
+pub mod retype;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -94,59 +97,42 @@ pub enum Phase {
 pub struct Child<A> {
     phase: Phase,
     space: A,
-    /// The EPT generation, renewed whenever a translation of the child is removed or narrowed.
-    generation: u64,
     /// The TSC offset that the VMM set, if any; it's 0 until then.
     tsc_offset: Option<u64>,
 }
 
 /// The root's memory: its EPT and its identity device domain, which hide the frames in the pool,
-/// its EPT generation, and whether the reps of the current VMCALL execution leave a drain of the
-/// IOTLBs for its end.
+/// and whether the reps of the current VMCALL execution leave a drain of the IOTLBs for its end.
 pub struct Root<E, I> {
     ept: E,
     iommu: I,
-    /// The EPT generation, renewed whenever a translation of the root is removed.
-    generation: u64,
     /// Whether the reps hid frames that the IOTLBs may still cache.
     drain: bool,
 }
 
-/// The partition table, with hv's frames, the root's memory, and the CPUs' view of the address
-/// spaces, which the partition and memory calls change together.
-pub struct Partitions<A, S, E, I> {
+/// The partition table, with hv's frames, the root's memory, the EPT generations and the
+/// invalidation of what the CPUs cache, and the VP directory, which the partition and memory calls
+/// change together.
+pub struct Partitions<A, S, E, I, V> {
     frames: Frames,
     /// The slot of each identifier; the root's, 0, stays empty.
     children: Vec<Option<Child<A>>>,
     root: Root<E, I>,
-    /// The last generation that hv issued. Generations are never reused.
-    generation: u64,
     cpus: S,
-    /// The invalidation that the reps of the current VMCALL execution leave for its end: the
-    /// partition whose CPUs must flush it, and the generation that they record.
-    pending: Option<(u16, u64)>,
+    /// The partition whose invalidation the reps of the current VMCALL execution leave for its
+    /// end.
+    pending: Option<u16>,
+    /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
+    vps: V,
 }
 
-/// The generation after `generation`. Generations never wrap: at one a nanosecond, 2^64 of them
-/// last over five centuries, so hv stops here instead.
-#[verifier::exec_allows_no_decreases_clause]
-fn next(generation: u64) -> (next: u64)
-    ensures
-        next == generation + 1,
-{
-    loop {
-        if generation < u64::MAX {
-            return generation + 1;
-        }
-    }
-}
-
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
-    /// The table at boot, with slots for `capacity` identifiers, the root's included, and the
-    /// root's EPT and identity domain: identity maps over the frames that the root may access,
-    /// which hid the pool's frames, with no IOTLB caching a hidden frame. It refines every initial
-    /// state of hv-spec with hv's frames and CPUs, and last generation 0.
-    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I) -> (table: Self)
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// The table at boot, with slots for `capacity` identifiers, the root's included; the root's
+    /// EPT and identity domain: identity maps over the frames that the root may access, which hid
+    /// the pool's frames, with no IOTLB caching a hidden frame; the generations, where only the
+    /// root has one; and the VP directory, with no child. It refines every initial state of hv-spec
+    /// with hv's frames and those generations.
+    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table: Self)
         requires
             frames.wf(),
             1 <= capacity <= PARTITIONS,
@@ -159,11 +145,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 #![trigger frames@[f]]
                 frames@.contains_key(f) && frames@[f] is HvPool ==> ept.hidden().contains(f)
                     && iommu.hidden().contains(f),
+            forall|p: nat| #[trigger] cpus.generation(p) is Some <==> p == ROOT,
+            forall|p: nat| !#[trigger] cpus.pending(p),
+            vps.wf(),
+            forall|p: nat| #[trigger] vps.phase(p) is None,
         ensures
             forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == frames@ && s.cpus == cpus.cpus() && s.last_gen == 0
-                    ==> table.refines(s),
+                init(s) && s.frames == frames@ && s.last_gen == cpus.last()
+                    && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0 ==> table.refines(s),
     {
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -174,52 +164,57 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         {
             children.push(None);
         }
-        let root = Root { ept, iommu, generation: 0, drain: false };
-        let table = Partitions { frames, children, root, generation: 0, cpus, pending: None };
+        let root = Root { ept, iommu, drain: false };
+        let table = Partitions { frames, children, root, cpus, pending: None, vps };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
-                init(s) && s.frames == table.frames@ && s.cpus == table.cpus.cpus() && s.last_gen
-                    == 0 implies table.refines(s) by {
+                init(s) && s.frames == table.frames@ && s.last_gen == table.cpus.last()
+                    && s.partitions[ROOT].ept_gen == table.cpus.generation(
+                    ROOT,
+                )->0 implies table.refines(s) by {
                 proofs::lemma_new(table, s);
             }
         }
         table
     }
 
-    /// The root's EPT generation. A CPU that returns to the root from a child flushes the root
-    /// first if the generation that it recorded for the root is older (§4.5).
-    pub fn root_generation(&self) -> (generation: u64)
-        ensures
-            forall|s: State|
-                #![trigger self.refines(s)]
-                self.refines(s) ==> s.partitions[ROOT].ept_gen == generation as nat,
-    {
-        self.root.generation
-    }
-
-    /// The EPT root of child `p`, and its EPT generation, if `p` is a child. A dispatch of `p`'s
-    /// VPs loads that EPT, and a CPU whose recorded generation for `p` is older flushes `p` first
-    /// (§4.5).
-    pub fn ept(&self, p: u64) -> (ept: Option<(u64, u64)>)
+    /// The EPT root of child `p`, if `p` is a child, which a dispatch of `p`'s VPs loads. Before
+    /// it enters `p`, a CPU compares the generation that it flushed for `p` with `p`'s, which the
+    /// shootdown protocol holds, and flushes `p` first if it's behind (§4.5).
+    pub fn ept(&self, p: u64) -> (ept: Option<u64>)
         requires
             self.wf(),
         ensures
             forall|s: State|
                 #![trigger self.refines(s)]
-                self.refines(s) ==> match ept {
-                    Some((_, generation)) => s.is_child(p as nat) && s.partitions[p as nat].ept_gen
-                        == generation as nat,
-                    None => !s.is_child(p as nat),
-                },
+                self.refines(s) ==> (ept is Some <==> s.is_child(p as nat)),
     {
-        match self.slot(p) {
-            Some(i) => {
-                let child = self.child_at(i);
-                Some((child.space.root(), child.generation))
-            },
-            None => None,
+        let i = self.slot(p)?;
+        Some(self.child_at(i).space.root())
+    }
+
+    /// Takes one DMA fault that the root's IOMMUs recorded, if any, and clears its record, for
+    /// the diagnostic calls to log. Nothing that hv-spec sees changes, so the table still refines
+    /// the states that it refined, between calls or between the reps of a VMCALL execution.
+    pub fn next_fault(&mut self) -> (fault: Option<I::Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            forall|s: State|
+                #![trigger final(self).refines(s)]
+                old(self).refines(s) ==> final(self).refines(s),
+            forall|s: State|
+                #![trigger final(self).refines_reps(s)]
+                old(self).refines_reps(s) ==> final(self).refines_reps(s),
+    {
+        let ghost before = *self;
+        let fault = self.root.iommu.next_fault();
+        proof {
+            proofs::lemma_faults_taken(before, *self);
         }
+        fault
     }
 
     /// The slot of child `p`, if it's a child.
@@ -304,10 +299,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 return (Err(Error::InsufficientMemory), pre);
             },
         };
-        self.generation = next(self.generation);
-        self.children[id] = Some(
-            Child { phase: Phase::Setup, space, generation: self.generation, tsc_offset: None },
-        );
+        self.cpus.create(id as u16);
+        self.vps.open(id as u16);
+        self.children[id] = Some(Child { phase: Phase::Setup, space, tsc_offset: None });
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             proofs::lemma_create(before, *self, pre@, id as nat);
@@ -460,6 +454,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
         self.children[i] = Some(Child { phase: Phase::Finalized, ..child });
+        self.vps.finalize(i as u16);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             proofs::lemma_finalize(before, *self, pre@, p as nat);
@@ -469,7 +464,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
 
     /// DeletePartition: child `p`, which maps nothing and has no VPs, goes away. Every CPU drops
     /// what it caches of `p`, so that `p`'s identifier and its EPT root can be reused (T4), and
-    /// `p`'s last tables return to the pool.
+    /// `p`'s last table, its EPT's root, returns to the pool: the call's work is bounded.
     pub fn delete_partition(&mut self, p: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -483,6 +478,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 Ok(()) => {
                     &&& valid(pre@, Call::DeletePartition { partition: p as nat })
                     &&& r.1@ == delete(pre@, p as nat)
+                    &&& pool_of(pre@.frames, p as nat).len() == 1
                 },
                 Err(e) => {
                     &&& !valid(pre@, Call::DeletePartition { partition: p as nat })
@@ -502,9 +498,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         if !self.child_at(i).space.is_empty() {
             return (Err(Error::Invalid(Reason::InUse)), pre);
         }
+        proof {
+            self.child(p as nat).space.lemma_empty();
+            assert(pool_of(pre@.frames, p as nat) == self.metadata(p as nat));
+        }
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
-        self.cpus.retire(i as u16, self.generation);
+        self.cpus.retire(i as u16);
+        self.vps.close(i as u16);
         child.space.destroy(&mut self.frames, i as u16);
         proof {
             proofs::lemma_delete(before, *self, child, pre@, p as nat);
