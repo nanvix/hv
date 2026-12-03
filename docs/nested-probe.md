@@ -75,8 +75,10 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
      120 s with no children on vCPU 0, or with the root's PIC-routed serial console quiet.
    - Nested runs that run children boot the root with its I/O APIC in use: `kernel-hv` from its
      `.hv1` release on ([#695](https://github.com/nanvix/hv/pull/695),
-     [#697](https://github.com/nanvix/hv/pull/697)), without `noapic`. A quiet console makes the
-     failure rare but doesn't remove it.
+     [#697](https://github.com/nanvix/hv/pull/697)), without `noapic`. There, QEMU hands the root's
+     interrupts to WHP's in-kernel APIC (`WHvRequestInterrupt`) instead of writing the VP's pending
+     event. No run with children has used such a root yet: hvdrv's test image predates `.hv1`. A
+     quiet console makes the failure rare but doesn't remove it.
    - Bare metal is unaffected: there, an ExtINT during a child's run is an ordinary
      external-interrupt exit, and it stays pending for the root.
 
