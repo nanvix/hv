@@ -24,6 +24,9 @@ mod stop;
 mod trampoline;
 mod tsc;
 mod validation;
+mod vmx;
+#[cfg(feature = "test-vmx")]
+mod vmx_smoke;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
@@ -97,11 +100,26 @@ extern "C" fn main(boot_info: u64) -> ! {
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
+    // Every CPU's VMXON region needs this.
+    vmx::locate(&boot);
+    #[cfg(feature = "test-vmx")]
+    vmx_smoke::build();
+    // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
+    // does once it has moved onto them, so that its host state holds their CR3.
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe { vmx::start(cpu) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data.
+    unsafe {
+        vmx_smoke::run(cpu)
+    };
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
+    // SAFETY: this is the bootstrap processor.
+    unsafe { vmx::summarize(percpu::cpus()) };
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
