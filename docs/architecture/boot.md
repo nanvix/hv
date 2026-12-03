@@ -76,10 +76,12 @@ start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD wit
 which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
 and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
 writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: the root's
-identity EPT and boot blocks, its own page tables, VMCSs. What VT-d's bring-up needs comes before it: the frame
-table, the copy of the DMAR and the list of memory regions that it starts from, and hv's heap, which holds them. No
-later boot step turns root RAM into hv's frames, because the identity domain leaves out only the frames that are
-hv's when VT-d starts; at run time, a deposit hides each page from the domain itself.
+identity EPT, its own page tables, VMCSs. It writes the root's boot blocks after VT-d is up too, although they're in
+the root's RAM, which the root's devices can still reach: only the root relies on them, and the identity domain lets
+its devices reach all of its RAM anyway. What VT-d's bring-up needs comes before it: the frame table, the copy of
+the DMAR and the list of memory regions that it starts from, and hv's heap, which holds them. No later boot step
+turns root RAM into hv's frames, because the identity domain leaves out only the frames that are hv's when VT-d
+starts; at run time, a deposit hides each page from the domain itself.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
