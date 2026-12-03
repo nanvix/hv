@@ -81,6 +81,7 @@ pub proof fn lemma_cpl(regs: Regs, ss_attributes: u16)
 /// return from the VMCALL.
 pub proof fn lemma_return(regs: Regs, rcx: u64, ret: Return, outcome: Outcome)
     requires
+        regs.contains_key(reg(register_name::RCX)),
         regs[reg(register_name::RCX)] == rcx,
         encodes(ret, rcx, outcome),
     ensures
