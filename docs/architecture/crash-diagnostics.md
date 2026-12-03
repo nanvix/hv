@@ -204,8 +204,7 @@ quiet machine may check rarely.
 
 ## Machine checks
 
-The policy is option A, provisional: the orchestrator's choice while the owner was unavailable, which the owner may
-override:
+The policy is option A, which the owner confirmed (2026-12-03):
 
 - **In the root,** as on bare metal: the machine-check banks and corrected-error interrupts pass through to the
   root, and a machine check that interrupts the root goes to the root's own handler.
@@ -236,10 +235,10 @@ How each case is handled:
 
 `hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
 basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
-them ([hvctl](../hvctl.md)). On main, hv's dispatcher refuses that scope as an invalid parameter: the glue that
-serves it comes with the hypercall line ([open points](#open-points)). Its frames scope, refused the same way for
-now, is to count the frames of hv's frame table by owner, which `hvctl stats --frames` prints: a frame that a
-deleted child left mapped would show as `shared`.
+them ([hvctl](../hvctl.md)). Its frames scope is to count the frames of hv's frame table by owner, which
+`hvctl stats --frames` prints: a frame that a deleted child left mapped would show as `shared`. hv's verified
+dispatcher serves both scopes with the counts that its glue gives it; the glue comes with the hypercall line
+([open points](#open-points)).
 
 Each CPU counts its own exits: the root's and the children's run loops are to count each VM exit by its basic exit
 reason as they handle it, and only that CPU writes its counts, so counting takes no locked instruction. The `Stats`
@@ -265,7 +264,8 @@ watchdog's and the fatal path's NMIs, stopping a CPU for good, and hvloader's us
 ## Open points
 
 - Stamping and checking the watchdog, and counting exits, from the root's and the children's run loops
-  (`root-vmx`, `world-switch`), and serving the `Stats` call's exits scope (`hypercall-core`), once those reach main.
+  (`root-vmx`, `world-switch`), and the glue that gives the `Stats` call's exits and frames scopes their counts
+  (`hypercall-core`), once those reach main.
 - Stopping for good, once hv is stopping, right before each VM entry and on each NMI exit, in the root's and the
   children's run loops (`root-vmx`, `world-switch`).
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
