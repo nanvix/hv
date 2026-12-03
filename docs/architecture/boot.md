@@ -108,8 +108,9 @@ Each unit goes through the same steps:
 2. Turn interrupt remapping off if firmware turned it on: hv remaps no interrupts in v0.
 3. If firmware's invalidation queue runs, wait until the unit has fetched its descriptors, then turn it off. A unit
    may keep the queue on unless the last descriptor it fetched was a wait, as QEMU's does. hv then refuses to start,
-   naming the unit and that descriptor's type, rather than add a wait of its own to firmware's queue (provisional
-   decision, 2026-12-03, until the bare-metal test machine shows whether real firmware leaves such a queue).
+   naming the unit and that descriptor's type, rather than add a wait of its own to firmware's queue (confirmed by
+   the owner, 2026-12-03; revisited on the bare-metal test machine, which shows whether real firmware leaves such a
+   queue).
 4. Start hv's own queue.
 5. Point the unit at hv's root table. Translation stays as firmware left it, so a unit that translates switches
    from firmware's tables to hv's without a window.

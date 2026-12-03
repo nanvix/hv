@@ -199,7 +199,7 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
 - **Firmware's invalidation queue stays on.** When firmware leaves VT-d's queued invalidation running, hv waits until
   each unit has fetched its descriptors and turns the queue off. QEMU's unit keeps the queue on unless the last
   descriptor it fetched was an invalidation wait, and real units may too. hv then refuses to start rather than add a
-  wait of its own to firmware's queue (provisional decision, 2026-12-03). The symptom is `hv refuses to start: VT-d
+  wait of its own to firmware's queue (confirmed by the owner, 2026-12-03). The symptom is `hv refuses to start: VT-d
   unit N keeps firmware's invalidation queue on; its last descriptor, at 0x…, has type T, not a wait (0x5)`; or
   `… isn't in RAM that the entry identity map reaches` when the memory map doesn't list the descriptor's address as
   RAM, so hv doesn't read it; or `… it hasn't fetched the descriptors from H up to T` if the unit never fetches them.

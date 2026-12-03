@@ -262,7 +262,7 @@ pub fn start(
 /// the entry identity map, which ends at `identity_end`, only if the memory map's `regions` list
 /// it as memory that a read can't disturb (`plain_memory`); otherwise it logs only the address,
 /// since IQA_REG may point anywhere. hv doesn't add a wait of its own to firmware's queue
-/// (decision, 2026-12-03, provisional until the test machine).
+/// (confirmed by the owner, 2026-12-03; revisited on the test machine).
 fn firmware_queue(
     index: usize,
     iqa: u64,
