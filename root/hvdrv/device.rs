@@ -30,6 +30,7 @@ use crate::{
         partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
     },
     hypercall::{self, Pages},
+    memory::GuestMemory,
     partition::Partition,
     passthrough::{self, Names},
     uapi,
@@ -169,7 +170,7 @@ impl HvFile {
         let pages = Pages::new()?;
         pages.write(0, &CreatePartitionInput { flags: 0 })?;
         // The partition's own allocations come first, so that once hv creates it, hvdrv tracks it.
-        let regions = KBox::pin_init(new_mutex!(KVec::new()), GFP_KERNEL)?;
+        let memory = KBox::pin_init(new_mutex!(GuestMemory::new()?), GFP_KERNEL)?;
         let deposits = &self.device.deposits;
         let deposited = AtomicUsize::new(0);
         let status = deposits.call(&deposited, || pages.simple(CallCode::CREATE_PARTITION));
@@ -186,7 +187,7 @@ impl HvFile {
                 id: output.partition,
                 deposited,
                 deposits: deposits.clone(),
-                regions,
+                memory,
             },
             GFP_KERNEL,
         )?;
