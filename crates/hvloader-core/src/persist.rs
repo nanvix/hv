@@ -6,10 +6,11 @@ use hv_abi::boot::{PAGE_SIZE, PERSISTENT_LOG_PAGES};
 /// The region's size, in bytes.
 pub const SIZE: u64 = PERSISTENT_LOG_PAGES * PAGE_SIZE;
 
-/// The lowest address of a new region. Firmware allocates from the top of memory down, on every
-/// boot, before hvloader runs again, so a region placed low keeps its contents across a warm reset.
-/// The first 16 MiB, the ISA DMA zone, stay the root's.
-pub const FLOOR: u64 = 16 << 20;
+/// The lowest address of a new region. While it boots, before hvloader runs again, firmware
+/// allocates from the top of memory down, and it may also write to low memory that its memory map
+/// later lists as free: OVMF decompresses its firmware volumes below 32 MiB. A region placed low,
+/// but above the floor, keeps its contents across a warm reset.
+pub const FLOOR: u64 = 64 << 20;
 
 /// The variable's value for a region at `base`: the address, little-endian.
 pub fn encode(base: u64) -> [u8; 8] {
