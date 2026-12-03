@@ -4,9 +4,10 @@
 //! An output-only text console on a linear framebuffer of 32-bit pixels.
 //!
 //! The console draws the 8x8 glyphs of [`font`] at twice their size, so each character cell is 16
-//! pixels square, in one color on black. Text wraps at the right edge, and a line feed on the
-//! bottom row scrolls the screen up by a row. The console reads the framebuffer only to scroll,
-//! and every access to it is volatile, since it's device memory.
+//! pixels square, in one color on a background, black until [`Gop::restart`] changes it. Text
+//! wraps at the right edge, and a line feed on the bottom row scrolls the screen up by a row. The
+//! console reads the framebuffer only to scroll, and every access to it is volatile, since it's
+//! device memory.
 
 mod font;
 #[cfg(test)]
@@ -23,6 +24,8 @@ const CELL: usize = 8 * SCALE;
 pub struct Gop {
     /// The framebuffer's first pixel.
     base: *mut u32,
+    /// The number of pixels on the screen, padding included: `stride * height`.
+    pixels: usize,
     /// The distance between scan lines, in pixels.
     stride: usize,
     /// The size of the text grid, in cells.
@@ -34,6 +37,8 @@ pub struct Gop {
     row: usize,
     /// The pixel value of the text.
     color: u32,
+    /// The pixel value of everything else.
+    background: u32,
 }
 
 verus! {
@@ -69,14 +74,29 @@ impl Gop {
         Some(
             Self {
                 base,
+                pixels,
                 stride,
                 columns: width / CELL,
                 rows: height / CELL,
                 column: 0,
                 row: 0,
                 color,
+                background: 0,
             },
         )
+    }
+
+    /// Clears the whole screen to the pixel value `background`, which the text is drawn on from
+    /// now on, and starts over at the top left: the panic screen.
+    pub fn restart(&mut self, background: u32) {
+        for offset in 0..self.pixels {
+            // SAFETY: the screen's `stride * height` pixels lie within the framebuffer, which `new`
+            // checked, and only the console accesses them.
+            unsafe { self.base.add(offset).write_volatile(background) };
+        }
+        self.background = background;
+        self.column = 0;
+        self.row = 0;
     }
 
     /// Writes `bytes` as text. A line feed starts a new line, and every other byte that isn't
@@ -119,7 +139,7 @@ impl Gop {
         }
         for offset in kept..kept + row {
             // SAFETY: the bottom text row lies within the framebuffer's pixels, as above.
-            unsafe { self.base.add(offset).write_volatile(0) };
+            unsafe { self.base.add(offset).write_volatile(self.background) };
         }
     }
 
@@ -133,7 +153,7 @@ impl Gop {
                 let pixel = if lit {
                     self.color
                 } else {
-                    0
+                    self.background
                 };
                 // SAFETY: the cell lies within the framebuffer's `stride * height` pixels, because
                 // `rows * CELL <= height` and `columns * CELL <= width <= stride`, and only the

@@ -9,6 +9,10 @@
 //! record also goes to the region's ring, and the cache lines that it changed go back to memory at
 //! once, so that the next boot finds the record after a warm reset, even one that hv doesn't see.
 //!
+//! After a fatal error, the CPU that reports it takes the ring, the GOP console, and the region
+//! over for good ([`take_over`]), so that its report reaches them, and then draws the panic screen
+//! ([`panic_screen`]).
+//!
 //! CPUs write their records one at a time, through a ticket lock, so their lines don't interleave.
 //! The records that may have interrupted the lock's holder on their own CPU skip the lock, and may
 //! interleave with another CPU's instead:
@@ -31,7 +35,7 @@ use hv_console::serial;
 use hv_intrinsics::cpu;
 use hv_smp::lock::{TicketLock, Unconstrained};
 
-use crate::{memory, percpu, stop};
+use crate::{memory, percpu, stop, tsc};
 
 /// The serial console's I/O port, or 0 for none.
 static SERIAL_PORT: AtomicU16 = AtomicU16::new(0);
@@ -55,10 +59,22 @@ static PERSISTENT: AtomicU64 = AtomicU64::new(0);
 /// The size of the cache lines that `clflush` writes back (CPUID.01H:EBX\[15:8\], in 8 bytes).
 static FLUSH_LINE: AtomicU64 = AtomicU64::new(64);
 
+/// How long hv shows the panic screen before it resets the platform, in seconds.
+static PANIC_SECONDS: AtomicU16 = AtomicU16::new(0);
+/// The panic screen's background, red in the framebuffer's pixel format.
+static PANIC_BACKGROUND: AtomicU32 = AtomicU32::new(0);
+/// The CPU that took the consoles over for good to report a fatal error, or `u32::MAX`.
+static FATAL_CPU: AtomicU32 = AtomicU32::new(u32::MAX);
+
 /// How much of the previous boot's log hv logs again: its last lines within this many bytes.
 const PREVIOUS_BYTES: usize = 4096;
 /// The mark of the records that log the previous boot's lines again.
 const PREVIOUS_MARK: &str = "previous boot";
+/// How long a fatal error's report waits for a record on another CPU to end its line, in
+/// microseconds, before it takes the consoles over anyway.
+const TAKE_OVER_MICROSECONDS: u64 = 100_000;
+/// How much of the end of the log the panic screen shows, at most, in bytes.
+const SCREEN_BYTES: u64 = 4096;
 
 const _: () = assert!(persist::PAGES as u64 == PERSISTENT_LOG_PAGES);
 
@@ -73,6 +89,7 @@ pub fn init(boot: &BootInfo) {
     }
     SERIAL_PORT.store(console.serial_port, Ordering::Relaxed);
     LEVEL.store(console.log_level.0, Ordering::Relaxed);
+    PANIC_SECONDS.store(console.panic_seconds, Ordering::Relaxed);
 }
 
 /// Starts the GOP console on `boot`'s framebuffer, which the console clears at once. BootInfo
@@ -80,7 +97,14 @@ pub fn init(boot: &BootInfo) {
 /// become RAM, so drawing on it can't overwrite hv's memory. The records before it appear only
 /// on the serial console and in the log ring.
 pub fn start_gop(boot: &BootInfo) {
-    let gop = gop(&boot.framebuffer, boot.entry.identity_end);
+    let fb = &boot.framebuffer;
+    let red = match fb.format {
+        PixelFormat::RGB => 0x0000_00a0,
+        PixelFormat::BGR => 0x00a0_0000,
+        _ => fb.red_mask,
+    };
+    PANIC_BACKGROUND.store(red, Ordering::Relaxed);
+    let gop = gop(fb, boot.entry.identity_end);
     // SAFETY: the bootstrap processor calls this between records, before it starts the other CPUs,
     // so nothing else references the GOP console.
     unsafe { GOP = gop };
@@ -232,6 +256,64 @@ fn flush(phys: u64, start: u64) {
     unsafe { cpu::clflush(base + persist::WRITTEN as u64) };
 }
 
+/// Takes the log ring, the GOP console, and the persistent log region over for good, for the report
+/// of the fatal error that the calling CPU stops hv for. It waits a little for a record on another
+/// CPU to end its line, then takes them anyway. From then on, the calling CPU's records always
+/// reach them, and other CPUs' records only reach the serial console.
+pub fn take_over() {
+    let _ = tsc::wait(TAKE_OVER_MICROSECONDS, || {
+        !BUSY.swap(true, Ordering::Acquire)
+    });
+    FATAL_CPU.store(percpu::current().index, Ordering::Relaxed);
+}
+
+/// Shows the panic screen on the GOP console, if there's one: the end of the log, whose last
+/// records report the fatal error, on a red background, and then when hv resets the platform. Only
+/// the CPU that took the consoles over calls it. Returns how long hv shows the screen before the
+/// reset, in seconds, if there's one.
+pub fn panic_screen() -> Option<u16> {
+    let (ring, gop) = (&raw const RING, &raw mut GOP);
+    // SAFETY: the calling CPU took the GOP console over for good.
+    let gop = unsafe { (*gop).as_mut()? };
+    gop.restart(PANIC_BACKGROUND.load(Ordering::Relaxed));
+    // SAFETY: the calling CPU took the ring over for good.
+    let mut position = unsafe { (*ring).written() }.saturating_sub(SCREEN_BYTES);
+    // Unless the text starts the log, its first line is cut off.
+    let mut cut = position > 0;
+    let mut chunk = [0; 256];
+    loop {
+        // SAFETY: as above.
+        let (next, _, length) = unsafe { (*ring).read(position, &mut chunk, 0) };
+        if length == 0 {
+            break;
+        }
+        let mut text = &chunk[..length];
+        if cut {
+            let end = text.iter().position(|&byte| byte == b'\n');
+            cut = end.is_none();
+            text = end.map_or(&[], |end| &text[end + 1..]);
+        }
+        gop.write(text);
+        position = next;
+    }
+    let seconds = PANIC_SECONDS.load(Ordering::Relaxed);
+    let _ = writeln!(
+        Screen(gop),
+        "hv stopped after a fatal error; the platform resets in {seconds} seconds"
+    );
+    Some(seconds)
+}
+
+/// The GOP console, as the writer of the panic screen's last line.
+struct Screen<'a>(&'a mut Gop);
+
+impl Write for Screen<'_> {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.0.write(text.as_bytes());
+        Ok(())
+    }
+}
+
 /// Writes a record at `level`, unless the log's level drops it. The record waits for the one that
 /// another CPU is writing, unless hv is stopping after a fatal error or the record comes from the
 /// NMI handler.
@@ -250,9 +332,11 @@ pub fn write(level: LogLevel, args: fmt::Arguments<'_>) {
 
 /// Writes the record's line to the consoles.
 fn line(level: LogLevel, args: fmt::Arguments<'_>) {
-    // The record holds the ring and the GOP console until its line ends, so that a record that
-    // interrupts it can't land in the middle of its line there.
-    let exclusive = !BUSY.swap(true, Ordering::Acquire);
+    // The record holds the ring, the GOP console, and the region until its line ends, so that a
+    // record that interrupts it can't land in the middle of its line there. The CPU that reports a
+    // fatal error holds them for good.
+    let fatal = FATAL_CPU.load(Ordering::Relaxed) == percpu::current().index;
+    let exclusive = fatal || !BUSY.swap(true, Ordering::Acquire);
     let persistent = if exclusive {
         PERSISTENT.load(Ordering::Acquire)
     } else {
@@ -273,7 +357,7 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
     if let Some(start) = start {
         flush(persistent, start);
     }
-    if exclusive {
+    if exclusive && !fatal {
         BUSY.store(false, Ordering::Release);
     }
 }

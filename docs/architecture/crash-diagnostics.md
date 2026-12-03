@@ -94,13 +94,19 @@ boot's report.
 ## The panic screen
 
 hv draws its text console on the GOP framebuffer until it starts the root; then the framebuffer belongs to the
-root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking: it
-clears the screen to a panic color and draws a header, the report, and the last lines of its log.
+root ([consoles and logging](consoles-and-logging.md)). On a fatal error, hv takes it back without asking.
+The CPU that reports the error first takes the log ring, the GOP console, and the persistent log region over
+for good: it waits up to 100 ms for a record on another CPU to end its line, then takes them anyway, so its
+report always reaches them, while other CPUs' records reach only the serial console from then on. After the
+report, it clears the screen to red and draws, in white, the end of the log, as much of its last 4 KiB as fits,
+whose last records are the report, and a last line that says when the platform resets.
 
 Then it waits the panic delay, so that a person can read the screen, and resets the platform explicitly (§4.3).
-The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. In test runs, which run
-under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits for the delay.
-There is no mode that halts with the screen until a power cycle: the persistent log serves post-mortems.
+The delay is `panic_seconds` in `hv.toml`, 30 seconds by default; 0 resets at once. The TSC times it; before
+hv has calibrated the TSC, it assumes the fastest TSC, 10 GHz, so the delay may last longer. In test runs,
+which run under a hypervisor, hv first ends the run through QEMU's `isa-debug-exit` device, so no test waits
+for the delay. Without a GOP console, there's no screen and no delay. There is no mode that halts with the
+screen until a power cycle: the persistent log serves post-mortems.
 
 ## Streaming the log
 
