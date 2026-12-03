@@ -4,7 +4,9 @@
 //! Doubles of the ports for host tests: an address space whose translations are a map, with a
 //! pool frame for its root and one for each run of 512 guest frames that it maps, the root's
 //! identity maps as the frames that they hid, and CPUs and IOMMUs that record the invalidations
-//! they're asked for; and memory for the pool to zero frames in.
+//! they're asked for; and memory for the pool to zero frames in. The identity maps' failures are
+//! [`Switch`]es and their hidden frames a [`Hidden`] set, which a test keeps clones of, so that it
+//! can turn the failures on and off and read the sets while the partition table owns the maps.
 
 extern crate std;
 
@@ -12,8 +14,10 @@ use hv_mm::frames::Frames;
 use hv_paging::mem::DirectMem;
 use hv_partition::ports::*;
 use std::alloc::{Layout, alloc_zeroed};
+use std::cell::{Cell, RefCell};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::vec::Vec;
 
 /// Memory that a pool zeroes the frames it frees or hands back through: a buffer that holds RAM
@@ -161,28 +165,60 @@ impl AddressSpace for Space {
     }
 }
 
+/// A failure that a test turns on and off, while the partition table owns the double that fails:
+/// each clone is the same switch.
+#[derive(Clone, Default)]
+pub struct Switch(Rc<Cell<bool>>);
+
+impl Switch {
+    pub fn set(&self, on: bool) {
+        self.0.set(on);
+    }
+
+    pub fn on(&self) -> bool {
+        self.0.get()
+    }
+}
+
+/// The frames that one of the root's identity maps hid, which a test reads while the partition
+/// table owns the map: each clone is the same set.
+#[derive(Clone, Default)]
+pub struct Hidden(Rc<RefCell<BTreeSet<u64>>>);
+
+impl Hidden {
+    pub fn contains(&self, frame: &u64) -> bool {
+        self.0.borrow().contains(frame)
+    }
+}
+
+impl FromIterator<u64> for Hidden {
+    fn from_iter<T: IntoIterator<Item = u64>>(frames: T) -> Self {
+        Hidden(Rc::new(RefCell::new(frames.into_iter().collect())))
+    }
+}
+
 /// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
-/// EPT, the MTRR values that its memory types follow. While `full` is set, hides and splits fail,
-/// as when a split finds no table. While `splits` is set, new MTRR values cut a large page.
+/// EPT, the MTRR values that its memory types follow. While `full` is on, hides and splits fail,
+/// as when a split finds no table. While `splits` is on, new MTRR values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
-    pub hidden: BTreeSet<u64>,
+    pub hidden: Hidden,
     pub mtrrs: u64,
-    pub full: bool,
-    pub splits: bool,
+    pub full: Switch,
+    pub splits: Switch,
 }
 
 impl RootMap {
     fn hide_frame(&mut self, frame: u64) -> Result<(), NoMemory> {
-        if self.full {
+        if self.full.on() {
             return Err(NoMemory);
         }
-        assert!(self.hidden.insert(frame));
+        assert!(self.hidden.0.borrow_mut().insert(frame));
         Ok(())
     }
 
     fn reveal_frame(&mut self, frame: u64) {
-        assert!(self.hidden.remove(&frame));
+        assert!(self.hidden.0.borrow_mut().remove(&frame));
     }
 }
 
@@ -203,10 +239,10 @@ impl RootEpt for RootMap {
     }
 
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
-        if self.full {
+        if self.full.on() {
             return Err(NoMemory);
         }
-        Ok(self.splits && self.mtrrs != *new)
+        Ok(self.splits.on() && self.mtrrs != *new)
     }
 
     fn retype_mtrrs(&mut self, new: &u64) -> bool {
@@ -217,12 +253,12 @@ impl RootEpt for RootMap {
 }
 
 /// The root's identity domain, which counts its drains and records no faults. While `stuck` is
-/// set, drains time out.
+/// on, drains time out.
 #[derive(Default)]
 pub struct Domain {
     pub map: RootMap,
     pub drains: usize,
-    pub stuck: bool,
+    pub stuck: Switch,
 }
 
 impl Iommu for Domain {
@@ -237,7 +273,7 @@ impl Iommu for Domain {
     }
 
     fn drain(&mut self) -> Result<(), Timeout> {
-        if self.stuck {
+        if self.stuck.on() {
             return Err(Timeout);
         }
         self.drains += 1;
