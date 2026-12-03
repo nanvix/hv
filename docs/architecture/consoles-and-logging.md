@@ -25,20 +25,21 @@ stateDiagram-v2
     HvConsole --> RootOwned: hv starts the root (in review)
     HvConsole --> PanicScreen: hv hits a fatal error
     RootOwned --> PanicScreen: hv hits a fatal error
-    PanicScreen --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
+    PanicScreen --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset, sooner if the reporting CPU hits another fatal error
     HvConsole --> [*]: the reporting CPU hits another fatal error while it reports or draws, so no full screen and no delay
     RootOwned --> [*]: the reporting CPU hits another fatal error while it reports or draws, so no full screen and no delay
 ```
 
 After the hand-over, hv draws only after a fatal error. Once the report of one is complete, hv draws the panic screen
-if it has a GOP console. If the CPU that reports the error hits another fatal error while it writes the report or
-draws the screen, hv skips the rest of the screen, and the delay: the screen is missing or partial. A fatal error on
-any other CPU meanwhile stops only that CPU, and the report goes on. Then hv stops the platform explicitly. When CPUID
-reports a hypervisor, as in test runs, it writes QEMU's `isa-debug-exit` device, which ends a QEMU run at once; a
-test that exercises the reset, such as the warm-reboot test, has hv skip that write. If the run goes on, as on bare
-metal, in a VM without that device, or in such a test, hv waits the panic delay when it has drawn a panic screen
+if it has a GOP console. Then it stops the platform explicitly. When CPUID reports a hypervisor, as in test runs, it
+writes QEMU's `isa-debug-exit` device, which ends a QEMU run at once; a test that exercises the reset, such as the
+warm-reboot test, has hv skip that write. If the run goes on, as on bare metal, in a VM without that device, or in
+such a test, hv waits the panic delay when it has drawn a panic screen
 ([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then resets through the chipset's reset control
-register (port 0xCF9). Under QEMU/WHPX, a triple fault of hv itself would hang the VM instead of resetting it.
+register (port 0xCF9). If the CPU that reports the error hits another fatal error before the reset, while it writes
+the report, draws the screen, or waits, hv skips whatever is left of the screen and of the delay, and stops the
+platform at once: the screen may be missing or partial. A fatal error on any other CPU meanwhile stops only that CPU,
+and the report goes on. Under QEMU/WHPX, a triple fault of hv itself would hang the VM instead of resetting it.
 
 ## The GOP text console
 
