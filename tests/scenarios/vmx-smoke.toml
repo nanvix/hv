@@ -6,7 +6,10 @@
 # only its code page: VMLAUNCH until the guest's CPUID exits, then VMRESUME past it until its VMCALL
 # exits (docs/PLAN.md section 9.4, vmx-enable). It runs the guest twice, from a VMCS shadow and then
 # through hv-virt's ControlBlock and Processor, and once every CPU has run it, the bootstrap
-# processor runs it through hv-virt again with the capabilities that the CPUs share. It needs VT-x,
+# processor runs it through hv-virt again with the capabilities that the CPUs share. Each CPU also
+# runs a guest that reads DR0 in the root's block, then one that reads DR0 in a child's block, with
+# DR0 set, and sets another, which the child's block then holds, and then the root's again, which
+# reads the root's DR0 unchanged: hv switches CR2, DR0 to DR3, and DR6 in software. It needs VT-x,
 # so it runs only on WHPX.
 timeout-secs = 120
 debug-exit = 0x10
@@ -26,18 +29,22 @@ com1 = [
     "hv: vmx: CPU 0: guest exit 10 after VMLAUNCH",
     "hv: vmx: CPU 0: guest exit 18 after VMRESUME",
     "hv: vmx: CPU 0: hv-virt exits Cpuid, then Hypercall",
+    "hv: vmx: CPU 0: a child reads and sets its own DR0, and the root keeps its own",
     "hv: vmx: CPU 1: VMXON, revision ",
     "hv: vmx: CPU 1: guest exit 10 after VMLAUNCH",
     "hv: vmx: CPU 1: guest exit 18 after VMRESUME",
     "hv: vmx: CPU 1: hv-virt exits Cpuid, then Hypercall",
+    "hv: vmx: CPU 1: a child reads and sets its own DR0, and the root keeps its own",
     "hv: vmx: CPU 2: VMXON, revision ",
     "hv: vmx: CPU 2: guest exit 10 after VMLAUNCH",
     "hv: vmx: CPU 2: guest exit 18 after VMRESUME",
     "hv: vmx: CPU 2: hv-virt exits Cpuid, then Hypercall",
+    "hv: vmx: CPU 2: a child reads and sets its own DR0, and the root keeps its own",
     "hv: vmx: CPU 3: VMXON, revision ",
     "hv: vmx: CPU 3: guest exit 10 after VMLAUNCH",
     "hv: vmx: CPU 3: guest exit 18 after VMRESUME",
     "hv: vmx: CPU 3: hv-virt exits Cpuid, then Hypercall",
+    "hv: vmx: CPU 3: a child reads and sets its own DR0, and the root keeps its own",
     "hv: 4 of 4 CPUs online",
     "hv: vmx: 4 of 4 online CPUs in VMX operation",
     "hv: vmx: children's large pages: ",

@@ -47,6 +47,18 @@ pub fn read_cr2() -> u64
     value
 }
 
+/// Writes `value` to CR2, which only reports page faults. No VM transition loads or saves CR2, so
+/// hv switches it between its guests in software.
+#[verifier::external_body]
+pub fn write_cr2(value: u64)
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: CR2 holds what the next read returns until a page fault replaces it; the write
+    // configures nothing and touches no memory.
+    unsafe { asm!("mov cr2, {}", in(reg) value, options(nomem, nostack, preserves_flags)) };
+}
+
 /// Reads CR3.
 #[verifier::external_body]
 pub fn read_cr3() -> u64
