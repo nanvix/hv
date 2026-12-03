@@ -1748,7 +1748,8 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// The frames go back to `alloc` at once, though processors may still cache the links to these
     /// tables, or be walking them. If hardware uses the tables, the caller must keep anything from
     /// reusing the frames until every processor that may cache or walk them has invalidated its
-    /// translations, as hv's unmaps do before they release hv's lock.
+    /// translations, as hv's unmaps do before they release hv's lock. Meanwhile, every memory that
+    /// it goes through translates each address as before.
     pub fn prune<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64)
         requires
             old(self).wf(),
@@ -1766,6 +1767,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 old(self).frames(),
             ),
             forall|v: u64| #[trigger] final(self)@(v) == old(self)@(v),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            forall|k: int, v: u64|
+                old(self).history().len() <= k < final(self).history().len()
+                    ==> #[trigger] spec::walk::<F>(
+                    final(self).history()[k],
+                    old(self).spec_root(),
+                    old(self).spec_levels() as nat,
+                    v,
+                ) == old(self)@(v),
     {
         loop
             invariant
@@ -1779,6 +1793,19 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).frames(),
                 ),
                 forall|v: u64| #[trigger] self@(v) == old(self)@(v),
+                old(self).history().len() <= self.history().len(),
+                forall|k: int|
+                    0 <= k < old(self).history().len() ==> #[trigger] self.history()[k] == old(
+                        self,
+                    ).history()[k],
+                forall|k: int, v: u64|
+                    old(self).history().len() <= k < self.history().len()
+                        ==> #[trigger] spec::walk::<F>(
+                        self.history()[k],
+                        self.root,
+                        self.levels as nat,
+                        v,
+                    ) == old(self)@(v),
             decreases self.nodes@.len(),
         {
             let (t, level, parent, at) = self.last(va);
@@ -1796,12 +1823,33 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             let absent = F::encode(Entry::Absent, level + 1);
             self.mem.write(parent, at, absent);
+            let ghost unlinked = self.mem.contents();
             self.mem.forget(t);
             alloc.release(t);
             self.nodes = Ghost(self.nodes@.remove(t));
             proof {
                 pre.lemma_unlink(*self, t, absent);
                 pre.lemma_visits_parent(pre.root, pre.levels as nat, va, t);
+                // The memory between the two steps still holds `t`, which nothing links anymore.
+                assert(self.contents().submap_of(unlinked));
+                self.lemma_walk_supermap(unlinked);
+                assert forall|k: int, v: u64|
+                    old(self).history().len() <= k
+                        < self.history().len() implies #[trigger] spec::walk::<F>(
+                    self.history()[k],
+                    self.root,
+                    self.levels as nat,
+                    v,
+                ) == old(self)@(v) by {
+                    assert(self@(v) == pre@(v));
+                    if k == pre.history().len() {
+                        assert(self.history()[k] == unlinked);
+                    } else if k > pre.history().len() {
+                        assert(self.history()[k] == self.contents());
+                    } else {
+                        assert(self.history()[k] == pre.history()[k]);
+                    }
+                }
                 assert forall|x: u64| #[trigger]
                     self.nodes@.contains_key(x) && x != self.root && self.empty(
                         x,
