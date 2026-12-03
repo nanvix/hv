@@ -151,7 +151,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
-| `0502h` | `Stats` | Simple | Scope (hv, a child, or a child's VP) → its counters |
+| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, or hv's exits) → its counters |
 
 Rep limits in parentheses are what one page holds, or the control word's limit.
 
@@ -204,7 +204,11 @@ pending for the next dispatch, and after 64 exits in a row that it handled itsel
 finalization and for a running or shut-down VP. The register and state calls need an idle VP. `SetVpRegisters`
 sets all its values or none. The set calls check each value on its own (reserved bits, the VP's CPUID features);
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
-`INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. State types: `XSAVE`
+`INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. In v0, `DispatchVp` also
+fails that way for a VP in 32-bit PAE paging mode (CR0.PG and CR4.PAE set, EFER.LMA clear): entering it would need
+its page-directory pointers, which hv would have to load from guest memory, as MOV to CR3 does. So a 32-bit PAE
+guest can't run in v0. A 64-bit guest passes from protected mode without paging straight into IA-32e mode, so it
+never stops in that mode. State types: `XSAVE`
 (1), the compacted `XSAVES` format of the features that the VP's CPUID enables; `APIC` (2), stage B only
 (`FEATURE_UNAVAILABLE` in v0). `GetVpState` writes the state into the pages that it lists, and its size into the
 output page. If the pages are too small, it fails with `INSUFFICIENT_BUFFER` and still writes the size, so a VMM
@@ -235,7 +239,8 @@ topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, s
 subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its own. hv
 answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that follow
 the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
-CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features (EBX of subleaves 0 and 1) follow XCR0 and IA32_XSS.
+CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features follow XCR0 and IA32_XSS: EBX of subleaf 0, and EBX of
+subleaf 1 if its EAX reports XSAVEC or XSAVES (bits 1 and 3), as KVM does; else it stays as the table has it.
 Outside the hypervisor range, an entry may set only the features that `GetSupportedCpuid` reports for the entry's
 subleaf, or for subleaf 0 if the entry answers every subleaf, and otherwise `SetVpCpuid` fails with
 `CPUID_FEATURE_VALIDATION_ERROR`:
@@ -266,10 +271,12 @@ boot's log, which it finds in the persistent log region ([the boot protocol](#th
 own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is
 marked `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line
 breaks and replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of
-this boot. `Stats`
-returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's (VPs,
-mapped guest pages, pool frames that hold its metadata), and a VP's (dispatches, exits for the VMM, interrupted
-dispatches, exits that hv handled).
+this boot. `Stats` returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged),
+a child's (VPs, mapped guest pages, pool frames that hold its metadata), a VP's (dispatches, exits for the VMM,
+interrupted dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason
+below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the
+children's. A VM-entry failure counts under its basic reason. hv adds up each CPU's counts without stopping the
+CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these.
 
 ## Registers
 
@@ -285,7 +292,7 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 | Debug | DR0 to DR3, DR6, DR7 |
 | Segments and tables | ES, CS, SS, DS, FS, GS, LDTR, TR, IDTR, GDTR |
 | MSRs | TSC, EFER, `KERNEL_GS_BASE`, PAT, SYSENTER_CS/EIP/ESP, STAR, LSTAR, CSTAR, SFMASK, the MTRRs, `TSC_AUX`, XSS, S_CET, SSP, the interrupt SSP table address, `TSC_DEADLINE` |
-| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1 |
+| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1, pending debug exceptions |
 
 In v0 the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode (CPUID hides it), so the
 internal activity state and `TSC_DEADLINE` read as zero and take only zero; so does pending event 1, since an
@@ -294,8 +301,15 @@ address read as zero and take only zero too. Writing the activity state makes a 
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
 interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
 event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
-both registers are pending, and no exit leaves both. The run page's injection is separate: hv queues it as
-`AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
+both registers are pending, and no exit leaves both. The pending debug exceptions (TLFS
+`HvX64RegisterPendingDebugException`, 0001_0007h, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
+breakpoints met; bit 4, a single step) are the debug exceptions that an interrupt shadow or a halt held back at an
+exit, such as a single step over MOV SS, which the VP's next entry delivers. hv sets the single-step bit itself when it
+completes an instruction for a VP whose RFLAGS.TF is set, where the processor would raise the trap; no other write
+changes the register implicitly. With an interrupt shadow, VM entry needs the bit set exactly when RFLAGS.TF is (and
+the guest's IA32_DEBUGCTL.BTF clear), so `DispatchVp` fails with `INVALID_REGISTER_VALUE` otherwise. A VMM that
+saves and restores a VP's registers saves and restores this register too; it resets to zero, and INIT clears it. The
+run page's injection is separate: hv queues it as `AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
 and the APIC registers stay the VMM's until stage B.
 
@@ -307,6 +321,22 @@ attributes 9Bh, and RIP FFF0h. RFLAGS is 2, CR0 6000_0010h, XCR0 1, DR6 FFFF_0FF
 have limit FFFFh. The TSC reads as it always does, the host's plus the partition's `TSC_OFFSET`. Everything else is
 zero, RDX included: it holds the processor signature, CPUID.01H:EAX, which a new VP's empty CPUID table gives as 0.
 The XSAVE state starts in its initial configuration.
+
+`SetVpRegisters`, `SetVpState`, and the register page's dirty fields at `DispatchVp` take a value only if it fits
+its register, sets no reserved bit, and uses only features that the VP's CPUID table reports; otherwise the call
+fails with `INVALID_REGISTER_VALUE` (hv-spec's `abi::registers` states each register's rule). CR4's UMIP, LA57,
+FSGSBASE, PCIDE, OSXSAVE, SMEP, SMAP, PKE, LASS, and LAM_SUP, and EFER's SCE, LME and LMA, and NXE need their
+features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. XCR0 holds x87 and only components that the
+table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has no supervisor XSAVE
+component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear, which Intel 64
+processors reserve; the MTRRs are zero without the MTRR feature. The
+table's address widths, CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses:
+the MSRs that hold linear addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments
+are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay
+below MAXPHYADDR. A pending interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that
+fits its type, an error code below 2^16 and only for an exception that pushes one, an instruction length from 1 to
+15 for the software types, the nested bit clear (hv never reports a nested event), and in pending event 0 an
+exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table.
 
 ## The run page
 

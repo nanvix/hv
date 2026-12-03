@@ -6,15 +6,16 @@
 mod mock;
 
 use hv_virt::block::ControlBlock;
-use hv_virt::caps::{Caps, Intercepts, TimeBound};
+use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::{Injection, plan};
-use hv_virt::exit::{Disposition, Exit, ExitInfo, route};
+use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, route};
+use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Reg};
+use hv_virt::guest::{Activity, Owned, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 
-use mock::{Block, Cpu, IF, Run};
+use mock::{Block, Cpu, Filter, IF, Run};
 
 /// What nested VMX under QEMU/WHPX offers (docs/nested-probe.md), with or without a halted
 /// state.
@@ -27,6 +28,7 @@ fn caps(halt_state: bool) -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        exceptions: 0,
     };
     let forced = Intercepts {
         hlt: true,
@@ -40,10 +42,17 @@ fn caps(halt_state: bool) -> Caps {
             external_interrupt: true,
             nmi: true,
             pause: true,
+            exceptions: u32::MAX,
             ..forced
         },
         time_bound: TimeBound::ExternalInterrupt,
         halt_state,
+        native: Native {
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: true,
+        },
         apic_virtualization: false,
         posted_interrupts: false,
         shadowing: false,
@@ -51,16 +60,9 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4).
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB and #AC exit.
 fn child(id: u64) -> Block {
-    Block::new(
-        id,
-        Intercepts {
-            external_interrupt: true,
-            nmi: true,
-            ..caps(true).forced
-        },
-    )
+    Block::for_child(id, caps(true).forced.for_child())
 }
 
 #[derive(Debug, PartialEq)]
@@ -75,9 +77,10 @@ enum Stop {
 }
 
 /// hv's loop on `cpu` for the VP of `block`, which is current there: it plans the VP's events,
-/// checks the block, enters it, and handles the exits that hv handles itself, until one needs
-/// more. `interrupt` is the VP's pending interrupt, and `interrupted` a delivery that an earlier
-/// exit interrupted.
+/// checks the block, enters it, and handles the exits that hv handles itself, reflecting the
+/// exceptions that it intercepts, until one needs more. `interrupt` is the VP's pending interrupt,
+/// and `interrupted` the delivery to redo first: one that an earlier exit interrupted, or an
+/// exception that hv reflects.
 fn run<P: Processor>(
     cpu: &mut P,
     block: &mut P::Block,
@@ -105,9 +108,18 @@ fn run<P: Processor>(
             *interrupt = None;
         }
         interrupted = info.interrupted.or(held);
-        match route(info.exit, root, false) {
+        match route(info.exit, root, false, false) {
             Disposition::Deliver | Disposition::Drop => {}
-            Disposition::Handle => complete(block, info),
+            Disposition::Handle => match info.exit {
+                // Combining an exception with the delivery that it cut short is beyond this loop,
+                // so `complete` rejects that case.
+                Exit::Exception {
+                    vector, error_code, ..
+                } if interrupted.is_none() => {
+                    interrupted = Some(Injection::Exception { vector, error_code });
+                }
+                _ => complete(block, info),
+            },
             Disposition::ToRoot if info.exit == Exit::Hlt => {
                 skip(block, info.insn_len);
                 return Stop::Exit(ExitInfo {
@@ -126,8 +138,10 @@ fn run<P: Processor>(
 }
 
 /// Completes an exit that hv handles: CPUID returns 0x1f in EAX and zeros elsewhere, and HLT
-/// halts the VP, which then continues after the instruction. The loop emulates no other exit, so
-/// it rejects them rather than skip them as if it had.
+/// halts the VP, which then continues after the instruction. MSR, port, and CR accesses that the
+/// partition's policy gives hv only move the VP past them: their emulation (root-vmx,
+/// world-switch) is beyond this loop. The loop emulates no other exit, so it rejects them rather
+/// than skip them as if it had.
 fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
     match info.exit {
         Exit::Cpuid => {
@@ -136,6 +150,7 @@ fn complete<B: ControlBlock>(block: &mut B, info: ExitInfo) {
             }
         }
         Exit::Hlt => block.set_activity(Activity::Halted),
+        Exit::Msr { .. } | Exit::PortIo { .. } | Exit::CrAccess { .. } => {}
         other => panic!("the test loop doesn't emulate {other:?}"),
     }
     skip(block, info.insn_len);
@@ -152,6 +167,61 @@ fn skip<B: ControlBlock>(block: &mut B, insn_len: u8) {
 
 fn stop(exit: Exit, insn_len: u8) -> Stop {
     Stop::Exit(Run::exit(exit, insn_len).exit)
+}
+
+/// A root policy: writes to IA32_APIC_BASE (1Bh) and COM1's ports exit.
+struct RootPolicy;
+
+impl FilterPolicy for RootPolicy {
+    fn msr_exits(&self, msr: u32, write: bool) -> bool {
+        msr == 0x1b && write
+    }
+
+    fn port_exits(&self, port: u16) -> bool {
+        (0x3f8..0x400).contains(&port)
+    }
+}
+
+#[test]
+fn the_filter_and_cr_ownership_decide_which_accesses_exit() {
+    let filter = Filter::build(&RootPolicy);
+    assert!(filter.msr(0x1b, true) && !filter.msr(0x1b, false));
+    assert!(
+        filter.msr(0x4000_0000, false),
+        "an uncovered MSR always exits"
+    );
+    assert!(filter.port_io(0x3f6, 4) && !filter.port_io(0x3f0, 4));
+    assert!(filter.port_io(0xffff, 2), "port I/O that wraps exits");
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = Block::new(0x1000, caps(true).forced);
+    root.set_filter(&filter);
+    let vmxe = Owned {
+        mask: 1 << 13,
+        shadow: 0,
+    };
+    root.set_cr_ownership(Owned { mask: 0, shadow: 0 }, vmxe);
+    cpu.load(&mut root);
+    let apic_base = Exit::Msr {
+        msr: 0x1b,
+        write: true,
+    };
+    let com1 = Exit::PortIo {
+        port: 0x3fe,
+        size: 4,
+        write: false,
+        string: false,
+        rep: false,
+    };
+    let cr4 = Exit::CrAccess {
+        cr: 4,
+        op: CrOp::Write { gpr: 0 },
+    };
+    cpu.script([apic_base, com1, cr4, Exit::Hypercall].map(|e| Run::exit(e, 2)));
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut None, None, true),
+        stop(Exit::Hypercall, 2)
+    );
+    assert_eq!(root.reg(Reg::Rip), 6);
 }
 
 #[test]
@@ -192,9 +262,24 @@ fn hv_handles_cpuid_and_forwards_port_io() {
         string: false,
         rep: false,
     };
-    cpu.script([Run::exit(Exit::Cpuid, 2), Run::exit(io, 1)]);
+    let ac = Exit::Exception {
+        vector: 17,
+        error_code: Some(0),
+    };
+    cpu.script([
+        Run::exit(Exit::Cpuid, 2),
+        Run::exit(ac, 0),
+        Run::exit(io, 1),
+    ]);
     assert_eq!(run(&mut cpu, &mut vp, &mut None, None, false), stop(io, 1));
     assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1002));
+    assert_eq!(
+        vp.injected,
+        [Injection::Exception {
+            vector: 17,
+            error_code: Some(0)
+        }]
+    );
 }
 
 #[test]
