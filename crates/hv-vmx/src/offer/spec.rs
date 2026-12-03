@@ -54,7 +54,8 @@ pub open spec fn available(c: VmxCaps) -> Intercepts {
 /// - the HLT activity state where IA32_VMX_MISC[6] reports it;
 /// - RDTSCP, INVPCID, XSAVES and XRSTORS, and the user-wait instructions where their secondary
 ///   controls (bits 3, 12, 20, and 26) can be 1, since hv's VMCSs then set them;
-/// - none of the optional features.
+/// - none of the optional features;
+/// - MAXPHYADDR less TME's key-ID bits as the physical-address width, and 16-bit VPIDs.
 pub open spec fn offer(c: VmxCaps) -> Caps {
     Caps {
         forced: forced(c),
@@ -71,10 +72,17 @@ pub open spec fn offer(c: VmxCaps) -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: if c.tme_keyid_bits <= c.maxphyaddr {
+            (c.maxphyaddr - c.tme_keyid_bits) as u64
+        } else {
+            0
+        },
+        max_vp_tag: 0xffff,
     }
 }
 
-/// The capabilities that CPUs offering `a` and `b` share.
+/// The capabilities that CPUs offering `a` and `b` share, with the narrower physical-address
+/// width and the fewer VP tags.
 pub open spec fn meet(a: Caps, b: Caps) -> Caps {
     let (x, y) = (a.forced, b.forced);
     let forced = Intercepts {
@@ -120,6 +128,16 @@ pub open spec fn meet(a: Caps, b: Caps) -> Caps {
         posted_interrupts: a.posted_interrupts && b.posted_interrupts,
         shadowing: a.shadowing && b.shadowing,
         dirty_logging: a.dirty_logging && b.dirty_logging,
+        phys_width: if a.phys_width <= b.phys_width {
+            a.phys_width
+        } else {
+            b.phys_width
+        },
+        max_vp_tag: if a.max_vp_tag <= b.max_vp_tag {
+            a.max_vp_tag
+        } else {
+            b.max_vp_tag
+        },
     }
 }
 
