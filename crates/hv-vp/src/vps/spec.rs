@@ -8,6 +8,7 @@ use hv_spec::state::{Event, FrameState};
 
 use super::policy::spec::limits_ok;
 use super::regs::spec::agrees;
+use super::xsave::spec::table_ok;
 use super::*;
 use crate::directory::protocol::Status;
 use crate::directory::slot::MAX_CPUS;
@@ -121,6 +122,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             }
             &&& M::parked(c.record())
             &&& agrees(vp, e.limits.features, c.record())
+            &&& phase == directory::Phase::Setup ==> table_ok(vp.cpuid, c.record())
         })
         &&& limits_ok(vp.cpuid, e.limits)
         &&& distinct(e.frames)

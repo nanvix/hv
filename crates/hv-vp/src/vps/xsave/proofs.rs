@@ -84,8 +84,8 @@ pub proof fn lemma_field_bytes(x: u32)
 {
     lemma_u32_shr_is_div(x, 8);
     lemma_u32_shr_is_div(x, 0);
-    assert(((x >> 8u32) as u8) as u32 == (x >> 8u32) % 256 && (x as u8) as u32 == x % 256 && x >> 0u32
-        == x) by (bit_vector);
+    assert(((x >> 8u32) as u8) as u32 == (x >> 8u32) % 256 && (x as u8) as u32 == x % 256 && x
+        >> 0u32 == x) by (bit_vector);
 }
 
 /// Appending entry `e` to CPUID entries `s` gives `e`'s key `e`'s results.

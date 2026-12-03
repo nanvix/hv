@@ -119,7 +119,11 @@ fn last_key(table: &CpuidTable, len: usize, leaf: u32, subleaf: u32, exact: bool
                     )
             },
             None => forall|j: int|
-                0 <= j < len ==> #[trigger] table@[j]@.0 != key_of(leaf as nat, subleaf as nat, exact),
+                0 <= j < len ==> #[trigger] table@[j]@.0 != key_of(
+                    leaf as nat,
+                    subleaf as nat,
+                    exact,
+                ),
         },
 {
     let mut k = len;
@@ -127,7 +131,11 @@ fn last_key(table: &CpuidTable, len: usize, leaf: u32, subleaf: u32, exact: bool
         invariant
             k <= len <= CPUID_ENTRIES,
             forall|j: int|
-                k <= j < len ==> #[trigger] table@[j]@.0 != key_of(leaf as nat, subleaf as nat, exact),
+                k <= j < len ==> #[trigger] table@[j]@.0 != key_of(
+                    leaf as nat,
+                    subleaf as nat,
+                    exact,
+                ),
         decreases k,
     {
         k -= 1;
@@ -162,7 +170,8 @@ fn table_result_of(table: &CpuidTable, len: usize, leaf: u32, subleaf: u32) -> (
     match last_key(table, len, leaf, subleaf, true) {
         Some(k) => {
             proof {
-                assert forall|j: int| k < j < s.len() implies #[trigger] s[j]@.0 != s[k as int]@.0 by {
+                assert forall|j: int| k < j < s.len() implies #[trigger] s[j]@.0
+                    != s[k as int]@.0 by {
                     assert(table@[j]@.0 != exact);
                 }
                 proofs::lemma_cpuid_of_last(s, k as int);
@@ -179,9 +188,8 @@ fn table_result_of(table: &CpuidTable, len: usize, leaf: u32, subleaf: u32) -> (
             match last_key(table, len, leaf, subleaf, false) {
                 Some(k) => {
                     proof {
-                        assert forall|j: int| k < j < s.len() implies #[trigger] s[j]@.0 != s[
-                            k as int
-                        ]@.0 by {
+                        assert forall|j: int| k < j < s.len() implies #[trigger] s[j]@.0
+                            != s[k as int]@.0 by {
                             assert(table@[j]@.0 != any);
                         }
                         proofs::lemma_cpuid_of_last(s, k as int);
@@ -714,39 +722,56 @@ fn find_key(table: &CpuidTable, n: usize, e: CpuidEntry) -> (r: Option<usize>)
     None
 }
 
+/// Zeros bytes `from` to `to` of XSAVE area `area`, and leaves the others.
+fn zero(area: &mut XsaveArea, from: usize, to: usize)
+    requires
+        from <= to <= 4096,
+    ensures
+        forall|i: int| from <= i < to ==> #[trigger] final(area)@[i] == 0,
+        forall|i: int|
+            0 <= i < 4096 && !(from <= i < to) ==> #[trigger] final(area)@[i] == old(area)@[i],
+{
+    let ghost before = area@;
+    let mut j = from;
+    while j < to
+        invariant
+            from <= j <= to <= 4096,
+            area@.len() == 4096,
+            forall|i: int| from <= i < j ==> #[trigger] area@[i] == 0,
+            forall|i: int| 0 <= i < 4096 && !(from <= i < j) ==> #[trigger] area@[i] == before[i],
+        decreases to - j,
+    {
+        area[j] = 0;
+        j += 1;
+    }
+}
+
 /// Resets XSAVE area `area` for components `e` (`spec::reset_bytes`), but for the XMM registers,
 /// which keep their values, as a SetVpCpuid that changes the components does (hv-spec's
 /// `cpuid_reset_regs`): their bytes stay if XSTATE_BV holds SSE's state, which it then does, and
 /// are zeros, SSE's initial configuration, otherwise.
 fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
     ensures
-        forall|k: int| 0 <= k < 16 ==> #[trigger] xmm_bits(final(area)@, k) == xmm_bits(old(area)@, k),
+        forall|k: int|
+            0 <= k < 16 ==> #[trigger] xmm_bits(final(area)@, k) == xmm_bits(old(area)@, k),
         26 <= layout::area_size(e) <= 4096 ==> layout::rest(e, final(area)@) == reset_value(
             layout::XSAVE_REST,
         ),
 {
     let ghost before = area@;
     let keep = area[512] & 2 != 0;
-    let mut j: usize = 0;
-    while j < 4096
-        invariant
-            j <= 4096,
-            area@.len() == 4096,
-            before.len() == 4096,
-            keep == (before[512] & 2 != 0),
-            forall|i: int|
-                0 <= i < j ==> #[trigger] area@[i] == if keep && 160 <= i < 416 {
-                    before[i]
-                } else {
-                    0
-                },
-            forall|i: int| j <= i < 4096 ==> #[trigger] area@[i] == before[i],
-        decreases 4096 - j,
-    {
-        if !keep || j < 160 || j >= 416 {
-            area[j] = 0;
-        }
-        j += 1;
+    zero(area, 0, 160);
+    zero(area, 416, 4096);
+    if !keep {
+        zero(area, 160, 416);
+    }
+    proof {
+        assert forall|i: int| 0 <= i < 4096 implies #[trigger] area@[i] == if keep && 160 <= i
+            < 416 {
+            before[i]
+        } else {
+            0
+        } by {}
     }
     area[24] = 0x80;
     area[25] = 0x1f;
@@ -860,9 +885,8 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         proof {
             assert(entries@.take(k as int + 1) =~= entries@.take(k as int).push(e));
             proofs::lemma_cpuid_of_push(entries@.take(k as int), e);
-            assert(vp.cpuid.union_prefer_right(m.insert(e@.0, e@.1)) =~= vp.cpuid.union_prefer_right(
-                m,
-            ).insert(e@.0, e@.1));
+            assert(vp.cpuid.union_prefer_right(m.insert(e@.0, e@.1))
+                =~= vp.cpuid.union_prefer_right(m).insert(e@.0, e@.1));
         }
         match find_key(&merged, n, e) {
             Some(j) => {
@@ -886,8 +910,9 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
                 proof {
                     let t = merged@.take(n as int + 1);
                     assert(t =~= s.push(e));
-                    assert forall|a: int, b: int| #![trigger t[a], t[b]] 0 <= a < b < t.len() implies t[a]@.0
-                        != t[b]@.0 by {
+                    assert forall|a: int, b: int|
+                        #![trigger t[a], t[b]]
+                        0 <= a < b < t.len() implies t[a]@.0 != t[b]@.0 by {
                         if b == n {
                             assert(t[a] == merged@[a]);
                         } else {
@@ -903,10 +928,7 @@ pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         assert(entries@.take(entries@.len() as int) =~= entries@);
     }
-    let limits = match table_limits::<B, M>(&merged, n) {
-        Some(l) => l,
-        None => return None,
-    };
+    let limits = table_limits::<B, M>(&merged, n)?;
     let dst: &mut CpuidTable = ptr_mut_ref(
         M::exec_page::<CpuidTable>(rec.cpuid),
         Tracked(rec.cpuid_perm.borrow_mut()),
