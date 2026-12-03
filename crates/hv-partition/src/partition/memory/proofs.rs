@@ -121,6 +121,24 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
     }
 }
 
+/// Child `p`'s generation is at most the last one issued (hv-spec's `inv_tlbs`), so the one that
+/// `pend` gives it is newer.
+pub(super) proof fn lemma_newer<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
+    t: Partitions<A, S, E, I>,
+    pre: State,
+    p: PartitionId,
+)
+    requires
+        t.refines_reps(pre),
+        inv(pre),
+        t.live(p),
+    ensures
+        t.generation(p) <= t.cpus.last(),
+{
+    assert(pre.partitions.contains_key(p));
+    assert(pre.partitions[p] == t.child_view(p));
+}
+
 /// No frame is a VP's run page: the children have no VPs yet, and v0's root VPs have none.
 pub(super) proof fn lemma_no_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
     t: Partitions<A, S, E, I>,
