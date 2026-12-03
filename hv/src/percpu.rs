@@ -59,16 +59,18 @@ pub struct PerCpu {
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
     /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
-    /// once, before it comes online, and only the CPU itself changes it, once the bootstrap
-    /// processor has published the capabilities that the CPUs share (`vmx::share`).
+    /// once, before another CPU reads it: an AP before it comes online, and the bootstrap
+    /// processor, whose state no AP reads, after it starts the APs. Only the CPU itself changes it,
+    /// once the bootstrap processor has published the capabilities that the CPUs share
+    /// (`vmx::share`).
     vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
     /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
-// tables, which only that CPU uses, and through its VMX state, which it sets once before it comes
-// online and changes only once no other CPU reads it.
+// tables, which only that CPU uses, and through its VMX state, which it sets once before another
+// CPU reads it and changes only once no other CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -92,11 +94,14 @@ impl PerCpu {
     /// # Safety
     ///
     /// The CPU that this data belongs to runs this, and holds no mutable reference to its VMX
-    /// state (`vmx_mut`); or another CPU does, once it has seen the CPU online and before the
-    /// bootstrap processor publishes the capabilities that the CPUs share (`vmx::share`).
+    /// state (`vmx_mut`); or another CPU does, only for an AP, once it has seen the AP online and
+    /// before the bootstrap processor publishes the capabilities that the CPUs share
+    /// (`vmx::share`). An AP sets its VMX state before it comes online, and the bootstrap
+    /// processor sets its own after, which no AP reads.
     pub unsafe fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
-        // SAFETY: the CPU sets its VMX state before it comes online, and changes it only once the
-        // shared capabilities are published, through `vmx_mut`, which the caller doesn't hold.
+        // SAFETY: as the caller guarantees, nothing writes the state while the reference lives: the
+        // CPU has set it, if ever, before this, and changes it only through `vmx_mut`, which the
+        // caller's contract rules out meanwhile.
         unsafe { (*self.vmx.get()).as_ref() }
     }
 
@@ -104,9 +109,9 @@ impl PerCpu {
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, before it comes online or once the bootstrap
-    /// processor has published the shared capabilities (`vmx::shared`), and holds no other
-    /// reference to its VMX state.
+    /// The CPU that this data belongs to runs this, and holds no other reference to its VMX
+    /// state; an AP does so before it comes online, or once the bootstrap processor has published
+    /// the shared capabilities (`vmx::shared`). No AP reads the bootstrap processor's state.
     #[allow(
         clippy::mut_from_ref,
         reason = "the state is in an UnsafeCell, which no other CPU reads then"
@@ -121,9 +126,10 @@ impl PerCpu {
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, once, before it comes online.
+    /// The CPU that this data belongs to runs this, once, before another CPU reads its VMX state:
+    /// an AP does before it comes online, and no AP reads the bootstrap processor's.
     pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
-        // SAFETY: no other CPU reads the state before this CPU comes online.
+        // SAFETY: no other CPU reads the state yet.
         unsafe { *self.vmx.get() = Some(vmx) };
     }
 

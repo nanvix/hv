@@ -100,8 +100,8 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     unsafe { idt::load() };
     // The bootstrap processor checked that the processor has an x2APIC.
     if apic::enable() {
-        // SAFETY: this is the CPU's own data, it isn't online yet, and the bootstrap processor
-        // entered VMX operation before it started the APs.
+        // SAFETY: this is the CPU's own data, it isn't online yet, it keeps the entry page tables,
+        // and the bootstrap processor recorded where hv's image is before it started the APs.
         unsafe { vmx::start(cpu) };
         #[cfg(feature = "test-vmx")]
         // SAFETY: this is the CPU's own data, and it isn't online yet.
