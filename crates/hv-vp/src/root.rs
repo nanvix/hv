@@ -105,7 +105,10 @@ pub enum Next {
 }
 
 /// Completes the root's instruction of `len` bytes: RIP moves past it, which wraps at 32 bits
-/// outside 64-bit mode, and the blocking by STI or MOV SS that it was under is over.
+/// outside 64-bit mode; the blocking by STI or MOV SS that it was under is over; and the
+/// single-step trap that the processor raises after it is pending (`spec::single_steps`), as VM
+/// entry needs it under the HLT that hv completes. hv completes children's instructions this way
+/// too.
 pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     ensures
         final(block).guest() == spec::completed(old(block).guest(), len),
@@ -114,6 +117,8 @@ pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
     let efer = block.reg(Reg::Efer);
     let cs = block.reg(Reg::Attributes(Segment::Cs));
     let long = efer & 0x400 != 0 && cs & 0x2000 != 0;
+    let steps = block.reg(Reg::Rflags) & 0x100 != 0 && block.reg(Reg::DebugCtl) & 0x2 == 0;
+    let pending = stepped(block.reg(Reg::PendingDebug), steps);
     let rip = block.reg(Reg::Rip);
     let next = (rip as u128 + len as u128) as u64;
     let next = if long {
@@ -122,8 +127,26 @@ pub fn complete<B: ControlBlock>(block: &mut B, len: u8)
         next & 0xffff_ffff
     };
     block.set_reg(Reg::Rip, next);
+    block.set_reg(Reg::PendingDebug, pending);
     let nmi_blocked = block.interruptibility().nmi_blocked;
     block.set_blocking(false, nmi_blocked);
+}
+
+fn stepped(pending: u64, steps: bool) -> (v: u64)
+    ensures
+        v == spec::stepped(pending, steps),
+        v < 0x20,
+{
+    let step: u64 = if steps {
+        0x10
+    } else {
+        0
+    };
+    assert((pending & 0xf) | step < 0x20) by (bit_vector)
+        requires
+            step == 0x10 || step == 0,
+    ;
+    (pending & 0xf) | step
 }
 
 fn gp() -> (n: Next)
