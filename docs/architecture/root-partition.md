@@ -271,8 +271,6 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 ## Open points
 
 - The `IA32_FEATURE_CONTROL` and TXT cases at boot, such as a CPU whose firmware locked VMX off (`vmx-enable`).
-- Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
-  registers in memory space: hv must police it too, or refuse to start (`root-vmx`).
 - hv-managed early microcode (not scheduled).
 
 Related: [boot](boot.md), [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md).
