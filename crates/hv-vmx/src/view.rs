@@ -222,8 +222,13 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
     } else {
         0
     };
+    let r: u32 = if x.rdpmc {
+        0x800
+    } else {
+        0
+    };
     let pin_new = (pin & !0x29) | e | n;
-    let proc1_new = (proc1 & !0x6000_0480) | h | m | mo | p;
+    let proc1_new = (proc1 & !0x6000_0c80) | h | m | r | mo | p;
     let proc2_new = (proc2 & !0x40) | w;
     assert((pin_new & 1 != 0) == (e != 0) && (pin_new & 8 != 0) == (n != 0)) by (bit_vector)
         requires
@@ -234,14 +239,16 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
     assert({
         &&& (proc1_new & 0x80 != 0) == (h != 0)
         &&& (proc1_new & 0x400 != 0) == (m != 0)
+        &&& (proc1_new & 0x800 != 0) == (r != 0)
         &&& (proc1_new & 0x2000_0000 != 0) == (mo != 0)
         &&& (proc1_new & 0x4000_0000 != 0) == (p != 0)
         &&& proc1_new & 4 == proc1 & 4 && proc1_new & 0x40_0000 == proc1 & 0x40_0000
     }) by (bit_vector)
         requires
-            proc1_new == (proc1 & !0x6000_0480) | h | m | mo | p,
+            proc1_new == (proc1 & !0x6000_0c80) | h | m | r | mo | p,
             h == 0 || h == 0x80,
             m == 0 || m == 0x400,
+            r == 0 || r == 0x800,
             mo == 0 || mo == 0x2000_0000,
             p == 0 || p == 0x4000_0000,
     ;
@@ -251,6 +258,104 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
             w == 0 || w == 0x40,
     ;
     (pin_new, proc1_new, proc2_new)
+}
+
+/// The ABI's pending debug exceptions in pending-debug-exceptions field `pending`
+/// (`spec::pending_debug`).
+pub fn pending_debug(pending: u64) -> (v: u64)
+    ensures
+        v == spec::pending_debug(pending),
+        v < 0x20,
+{
+    assert((pending & 0xf) | (pending >> 14 & 1) << 4 < 0x20) by (bit_vector);
+    (pending & 0xf) | (pending >> 14 & 1) << 4
+}
+
+/// The breakpoints that DR7 value `dr7` enables (`spec::enabled_breakpoints`).
+pub fn enabled_breakpoints(dr7: u64) -> (m: u64)
+    ensures
+        m == spec::enabled_breakpoints(dr7),
+{
+    let b0: u64 = if dr7 & 3 != 0 {
+        1
+    } else {
+        0
+    };
+    let b1: u64 = if dr7 & 0xc != 0 {
+        2
+    } else {
+        0
+    };
+    let b2: u64 = if dr7 & 0x30 != 0 {
+        4
+    } else {
+        0
+    };
+    let b3: u64 = if dr7 & 0xc0 != 0 {
+        8
+    } else {
+        0
+    };
+    b0 | b1 | b2 | b3
+}
+
+/// The pending-debug-exceptions field for the ABI's pending debug exceptions `v`, which fit it,
+/// under DR7 value `dr7`: B0 to B3, BS for SingleStep, and the enabled-breakpoint bit (12) iff
+/// DR7 enables one of the breakpoints, which VM entry needs to deliver them (§27.7.3).
+pub fn pending_field(v: u64, dr7: u64) -> (pending: u64)
+    requires
+        v < 0x20,
+    ensures
+        spec::pending_debug(pending) == v,
+        pending & !0x400f == 0 || pending & !0x400f == 0x1000,
+        pending & 0x1000 == 0 ==> pending & !0x400f == 0,
+        pending & 0x1000 != 0 <==> v & spec::enabled_breakpoints(dr7) != 0,
+{
+    let b: u64 = if v & enabled_breakpoints(dr7) != 0 {
+        0x1000
+    } else {
+        0
+    };
+    let pending = (v & 0xf) | (v >> 4 & 1) << 14 | b;
+    assert({
+        &&& ((pending & 0xf) | (pending >> 14 & 1) << 4) == v
+        &&& pending & !0x400f == b
+        &&& (pending & 0x1000 != 0) == (b != 0)
+    }) by (bit_vector)
+        requires
+            v < 0x20,
+            b == 0 || b == 0x1000,
+            pending == (v & 0xf) | (v >> 4 & 1) << 14 | b,
+    ;
+    pending
+}
+
+/// Pending-debug-exceptions field `pending` under a new DR7 value `dr7`: its enabled-breakpoint
+/// bit (12) set iff DR7 enables one of its breakpoints, or kept with a pending RTM debug
+/// exception (bit 16), which needs it (§29.3.1.5). The rest stays.
+pub fn breakpoints_under(pending: u64, dr7: u64) -> (r: u64)
+    ensures
+        spec::pending_debug(r) == spec::pending_debug(pending),
+        r & !0x1000 == pending & !0x1000,
+        pending & !0x400f == 0 && r & 0x1000 == 0 ==> r & !0x400f == 0,
+{
+    if pending & enabled_breakpoints(dr7) != 0 || pending & 0x1_0000 != 0 {
+        assert({
+            &&& ((pending | 0x1000) & 0xf) | ((pending | 0x1000) >> 14 & 1) << 4 == (pending & 0xf)
+                | (pending >> 14 & 1) << 4
+            &&& (pending | 0x1000) & !0x1000 == pending & !0x1000 && (pending | 0x1000) & 0x1000
+                != 0
+        }) by (bit_vector);
+        pending | 0x1000
+    } else {
+        assert({
+            &&& ((pending & !0x1000) & 0xf) | ((pending & !0x1000) >> 14 & 1) << 4 == (pending
+                & 0xf) | (pending >> 14 & 1) << 4
+            &&& (pending & !0x1000) & !0x1000 == pending & !0x1000
+            &&& pending & !0x400f == 0 ==> (pending & !0x1000) & !0x400f == 0
+        }) by (bit_vector);
+        pending & !0x1000
+    }
 }
 
 /// The primary processor-based controls `proc1` with interrupt-window and NMI-window exiting as
@@ -274,7 +379,7 @@ pub fn window_controls(proc1: u32, interrupt_window: bool, nmi_window: bool) -> 
     let r = (proc1 & !0x40_0004) | i | n;
     assert({
         &&& (r & 4 != 0) == (i != 0) && (r & 0x40_0000 != 0) == (n != 0)
-        &&& r & 0x80 == proc1 & 0x80 && r & 0x400 == proc1 & 0x400
+        &&& r & 0x80 == proc1 & 0x80 && r & 0x400 == proc1 & 0x400 && r & 0x800 == proc1 & 0x800
         &&& r & 0x2000_0000 == proc1 & 0x2000_0000 && r & 0x4000_0000 == proc1 & 0x4000_0000
     }) by (bit_vector)
         requires
