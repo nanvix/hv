@@ -84,7 +84,8 @@ pub unsafe fn write(port: u16, bytes: &[u8]) {
 #[verifier::external]
 unsafe fn put(port: u16, byte: u8) {
     for _ in 0..POLLS {
-        // SAFETY: reading LSR has no side effects.
+        // SAFETY: the caller guarantees a UART at `port`, or no device; reading its LSR only
+        // clears the LSR's error bits, which touches no memory.
         if unsafe { port::read_u8(port + LSR) } & LSR_THR_EMPTY != 0 {
             break;
         }
