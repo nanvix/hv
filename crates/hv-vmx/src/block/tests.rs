@@ -228,6 +228,23 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
 }
 
 #[test]
+fn the_hlt_state_needs_the_single_step_trap_that_tf_raises() {
+    // A HLT that hv completed with RFLAGS.TF set (`hv_vp::root::complete`).
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x302);
+    block.set_activity(Activity::Halted);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0x10);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
+    assert!(block.vmcs.check(&caps));
+    // IA32_DEBUGCTL.BTF keeps single steps for branches, so none may be pending.
+    block.set_reg(Reg::DebugCtl, 0x2);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
 fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x202);
