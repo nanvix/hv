@@ -22,6 +22,8 @@ const USER: u16 = 0xf3;
 /// The only child, and hv's log.
 const CHILD: u64 = 7;
 const LOG: &[u8] = b"hv: hello";
+/// The bytes of XSAVE state that a VP's GetVpState needs.
+const STATE_SIZE: u64 = 0x1040;
 
 /// hv's components and the root's RAM, recording the calls that reach the components and the
 /// guest pages or frames of the reps that run. The rep that names `fail` fails.
@@ -207,7 +209,7 @@ impl VpCalls for Hv {
         _cpu: u32,
         regs: VmcallRegs,
         _input: &Page,
-        _output: &mut Page,
+        output: &mut Page,
     ) -> (
         Status,
         usize,
@@ -216,7 +218,20 @@ impl VpCalls for Hv {
         Ghost<State>,
         Ghost<State>,
     ) {
-        self.call(C(regs.rcx as u16));
+        let code = C(regs.rcx as u16);
+        self.call(code);
+        // GetVpState's pages are too few: it fails, and writes the size that they need.
+        if code == C::GET_VP_STATE {
+            output[..8].copy_from_slice(&STATE_SIZE.to_le_bytes());
+            return (
+                Status::INSUFFICIENT_BUFFER,
+                8,
+                pre,
+                Ghost::assume_new(),
+                pre,
+                pre,
+            );
+        }
         (Status::SUCCESS, 0, pre, Ghost::assume_new(), pre, pre)
     }
 }
@@ -565,6 +580,17 @@ fn hands_the_vp_calls_to_their_component() {
         completes(Status::SUCCESS, 0)
     );
     assert_eq!(hv.calls(), [C::CREATE_VP.0, C::DELETE_VP.0]);
+}
+
+#[test]
+fn copies_what_a_failed_vp_call_writes() {
+    let mut hv = Hv::new();
+    let get_state = C::GET_VP_STATE.0 as u64;
+    assert_eq!(
+        vmcall(&mut hv, &mut never(), get_state, P, 2 * P),
+        completes(Status::INSUFFICIENT_BUFFER, 0)
+    );
+    assert_eq!(read_u64(&hv.ram[2], 0), STATE_SIZE);
 }
 
 #[test]

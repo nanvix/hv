@@ -7,9 +7,10 @@ use vstd::prelude::*;
 
 use super::*;
 use crate::root::GPA_END;
-use hv_paging::ept::Attrs;
+use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::MAX_PHYS;
 use hv_paging::table::Leaf;
+use hv_paging::table::spec::walk;
 
 verus! {
 
@@ -94,10 +95,39 @@ pub open spec fn leaf(
     }
 }
 
+/// Whether history `new` extends history `old` with memories that each translate every
+/// guest-physical address below `GPA_END`, by a walk from `root`, as `before` or as `after` does:
+/// hardware that walks the tables while they change finds either an address's old translation or
+/// its new one.
+pub open spec fn old_or_new(
+    old: Seq<Map<u64, Seq<u64>>>,
+    new: Seq<Map<u64, Seq<u64>>>,
+    root: u64,
+    before: spec_fn(u64) -> Option<Leaf<Attrs>>,
+    after: spec_fn(u64) -> Option<Leaf<Attrs>>,
+) -> bool {
+    &&& old.len() <= new.len()
+    &&& forall|k: int| 0 <= k < old.len() ==> #[trigger] new[k] == old[k]
+    &&& forall|k: int, gpa: u64|
+        old.len() <= k < new.len() && gpa < GPA_END ==> #[trigger] walk::<Ept>(new[k], root, 4, gpa)
+            == before(gpa) || walk::<Ept>(new[k], root, 4, gpa) == after(gpa)
+}
+
 impl<M: TableMem> ChildEpt<M> {
     /// The translations, by guest frame, those of the large pages included.
     pub open(super) spec fn view(&self) -> Map<nat, Page> {
         self.pages@
+    }
+
+    /// The page that maps each guest-physical address below `GPA_END`.
+    pub open spec fn leaves(&self) -> spec_fn(u64) -> Option<Leaf<Attrs>> {
+        |gpa: u64|
+            leaf(self.view(), self.large(), self.spec_large_leaves(), self.spec_guest_pat(), gpa)
+    }
+
+    /// What the memory that holds the tables held after each change so far.
+    pub open(super) spec fn history(&self) -> Seq<Map<u64, Seq<u64>>> {
+        self.table.history()
     }
 
     /// The first guest frames of the large pages.
