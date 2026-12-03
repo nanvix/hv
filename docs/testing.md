@@ -76,6 +76,9 @@ run.
   into `fuzz/`.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
+- `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
+  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally, and CI
+  fails until it's committed.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.
