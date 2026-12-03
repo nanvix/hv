@@ -93,9 +93,10 @@ So two runs that start from states that a child can't tell apart, and take the s
 in states that it can't tell apart, whatever other partitions do meanwhile. The model's first statement, over every
 partition's registers, still holds of the model, but it left hv an obligation that no hypervisor can meet: whether hv
 injects an event into a VP depends on that VP's registers. That the hardware's and hv's choices in a child's own
-steps depend only on its view and the step's inputs is the implementation's part: the world switch's split of the
-registers for guest execution, and lemmas in the crates that make hv's own choices, such as the event to inject or
-where a rep call stops.
+steps depend only on its view and the step's inputs, apart from the resource channels and timing that T6 leaves out
+([below](#what-the-proofs-dont-cover)), is the implementation's part: the world switch's split of the registers for
+guest execution, and lemmas in the crates that make hv's own choices, such as the event to inject, or where a rep
+call stops, which also depends on hv's time bound.
 
 A few operations are still placeholders, functions about which nothing is known, so the proofs hold whatever they
 turn out to be: the register effects of the exits that hv handles itself, of an injection, and of saving a VP at an
