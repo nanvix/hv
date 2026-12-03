@@ -49,6 +49,7 @@ impl PageSize {
     pub fn shift(self) -> (shift: u64)
         ensures
             shift == self@.shift(),
+            12 <= shift <= 30,
     {
         match self {
             PageSize::Size4K => 12,
@@ -160,5 +161,8 @@ pub enum Fault {
     /// be read.
     Unreadable(u64),
 }
+
+/// The outcome of a walk.
+pub type Walk = Result<Translation, Fault>;
 
 } // verus!
