@@ -175,6 +175,8 @@ check.
 | `hv_console::serial::write` | `crates/hv-console/src/serial.rs` | Port I/O: sends bytes through the transmit register, polling the line status a bounded number of times; it reads nothing else | boot-smoke checks hv's serial log |
 | `hv_console::serial::put` | `crates/hv-console/src/serial.rs` | Port I/O (`#[verifier::external]`), `write`'s helper: polls the line status a bounded number of times, then writes one byte to the transmit register | Review against the 16550 register set; boot-smoke, which checks hv's serial log |
 | `hv_console::gop::Gop` | `crates/hv-console/src/gop.rs` | The console's methods (`#[verifier::external]`): write pixels with volatile stores through raw pointers into the framebuffer that GOP reported, after checking that its scan lines fit; read it, with volatile loads, only to scroll | Host tests on an in-memory framebuffer with guard pixels past its end; boot-smoke draws hv's log |
+| `<hv_mm::table::build::Range as fmt::Display>` | `crates/hv-mm/src/table/build.rs` | Formatting for hv's log (`#[verifier::external]`, since Verus has no model of `core::fmt`): writes a frame range as the physical addresses it spans, and changes no state | Review; output only, and nothing that hv decides depends on it |
+| `<hv_mm::table::build::Refusal as fmt::Display>` | `crates/hv-mm/src/table/build.rs` | Formatting for hv's log (`#[verifier::external]`): says why the frame table refuses the memory map, with `Range`'s formatting, and changes no state | Review; output only: hv refuses to start whatever it writes |
 
 ### Hardware models
 
