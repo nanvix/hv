@@ -17,9 +17,11 @@
 mod device;
 mod diag;
 mod error;
+mod event;
 mod exit;
 mod hvcall;
 mod partition;
+mod policy;
 mod vp;
 
 use std::sync::Arc;
@@ -29,6 +31,7 @@ use hv_abi::discovery::Features;
 pub use device::{Device, Ioctl, RunPage};
 pub use diag::LogChunk;
 pub use error::{Error, Result, status_name};
+pub use event::{Interrupt, Translation};
 pub use exit::Exit;
 pub use hv_abi;
 pub use hvdrv_uapi as uapi;
