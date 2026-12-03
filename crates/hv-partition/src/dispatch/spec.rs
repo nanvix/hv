@@ -22,6 +22,8 @@ pub open spec fn status(e: Error) -> Status {
         Error::Invalid(Reason::InUse) => code::OBJECT_IN_USE,
         Error::Invalid(Reason::Access) => code::ACCESS_DENIED,
         Error::Invalid(Reason::NoResources) => code::NO_RESOURCES,
+        Error::Invalid(Reason::VpIndex) => code::INVALID_VP_INDEX,
+        Error::Invalid(Reason::VpState) => code::INVALID_VP_STATE,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
 }
