@@ -7,13 +7,16 @@
 use vstd::prelude::*;
 
 use hv_paging::ept::{Attrs, Ept};
-use hv_paging::mem::{FrameAlloc, TableMem};
-use hv_paging::table::PageTable;
+use hv_paging::format::{Entry, Format};
+use hv_paging::mem::{FrameAlloc, Load, TableMem};
+use hv_paging::table::{PageTable, index};
 
-#[cfg(verus_only)]
 use crate::root::GPA_END;
 #[cfg(verus_only)]
-use hv_paging::table::{Leaf, spec::same_page};
+use hv_paging::table::{
+    Leaf,
+    spec::{same_page, walk},
+};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -87,6 +90,7 @@ fn attrs(rights: Rights, guest_pat: bool, mark: bool) -> (a: Attrs)
 
 /// Unmaps, one at a time, the 512 4 KiB pages of `table` that the large page from guest frame
 /// `gfn` covers, which a table of their own holds. That table empties, for `prune` to give back.
+/// Meanwhile, each address translates as before or not at all.
 fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
     requires
         old(table).wf(),
@@ -110,8 +114,21 @@ fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
             } else {
                 old(table)@(x)
             },
+        spec::old_or_new(
+            old(table).history(),
+            final(table).history(),
+            old(table).spec_root(),
+            old(table)@,
+            final(table)@,
+        ),
 {
     let gpa = gfn * 0x1000;
+    let ghost after = |x: u64|
+        if spec::large_base(spec::gfn(x)) == gfn {
+            None
+        } else {
+            old(table)@(x)
+        };
     let mut j: u64 = 0;
     while j < 512
         invariant
@@ -136,6 +153,19 @@ fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
                 } else {
                     old(table)@(x)
                 },
+            forall|x: u64| #[trigger]
+                after(x) == if spec::large_base(spec::gfn(x)) == gfn {
+                    None
+                } else {
+                    old(table)@(x)
+                },
+            spec::old_or_new(
+                old(table).history(),
+                table.history(),
+                old(table).spec_root(),
+                old(table)@,
+                after,
+            ),
         decreases 512 - j,
     {
         let v = gpa + j * 0x1000;
@@ -145,6 +175,7 @@ fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
             proofs::lemma_same_large(v, gfn);
             assert(same_page(gpa, v, 2, 4));
         }
+        let ghost before = table.history();
         table.unmap(v, 1);
         proof {
             assert forall|x: u64| x < GPA_END implies #[trigger] table@(x) == if spec::large_base(
@@ -157,13 +188,45 @@ fn unmap_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64)
                 proofs::lemma_same_gfn(x, (gfn + j) as u64);
                 proofs::lemma_large_base(spec::gfn(x), gfn as nat);
             }
+            assert forall|k: int, x: u64|
+                old(table).history().len() <= k < table.history().len() && x
+                    < GPA_END implies #[trigger] walk::<Ept>(
+                table.history()[k],
+                old(table).spec_root(),
+                4,
+                x,
+            ) == old(table)@(x) || walk::<Ept>(table.history()[k], old(table).spec_root(), 4, x)
+                == after(x) by {
+                if k == before.len() {
+                    assert(table@(x) == walk::<Ept>(
+                        table.history()[k],
+                        old(table).spec_root(),
+                        4,
+                        x,
+                    ));
+                }
+            }
         }
         j += 1;
+    }
+    proof {
+        assert forall|k: int, x: u64|
+            old(table).history().len() <= k < table.history().len() && x
+                < GPA_END implies #[trigger] walk::<Ept>(
+            table.history()[k],
+            old(table).spec_root(),
+            4,
+            x,
+        ) == old(table)@(x) || walk::<Ept>(table.history()[k], old(table).spec_root(), 4, x)
+            == table@(x) by {
+            assert(after(x) == table@(x));
+        }
     }
 }
 
 /// Gives the 512 4 KiB pages of `table` that the large page from guest frame `gfn` covers, which
-/// a table of their own holds, the attributes `a`, one at a time.
+/// a table of their own holds, the attributes `a`, one at a time. Meanwhile, each address
+/// translates with its old attributes or its new ones.
 fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs)
     requires
         old(table).wf(),
@@ -189,8 +252,21 @@ fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs
             } else {
                 old(table)@(x)
             },
+        spec::old_or_new(
+            old(table).history(),
+            final(table).history(),
+            old(table).spec_root(),
+            old(table)@,
+            final(table)@,
+        ),
 {
     let gpa = gfn * 0x1000;
+    let ghost after = |x: u64|
+        if spec::large_base(spec::gfn(x)) == gfn {
+            Some(Leaf { addr: old(table)@(x)->0.addr, level: 1, attrs: a })
+        } else {
+            old(table)@(x)
+        };
     let mut j: u64 = 0;
     while j < 512
         invariant
@@ -217,6 +293,19 @@ fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs
                 } else {
                     old(table)@(x)
                 },
+            forall|x: u64| #[trigger]
+                after(x) == if spec::large_base(spec::gfn(x)) == gfn {
+                    Some(Leaf { addr: old(table)@(x)->0.addr, level: 1, attrs: a })
+                } else {
+                    old(table)@(x)
+                },
+            spec::old_or_new(
+                old(table).history(),
+                table.history(),
+                old(table).spec_root(),
+                old(table)@,
+                after,
+            ),
         decreases 512 - j,
     {
         let v = gpa + j * 0x1000;
@@ -224,6 +313,7 @@ fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs
             proofs::lemma_gpa((gfn + j) as u64);
             proofs::lemma_large_base((gfn + j) as nat, gfn as nat);
         }
+        let ghost before = table.history();
         table.protect(v, 1, a);
         proof {
             assert forall|x: u64| x < GPA_END implies #[trigger] table@(x) == if spec::large_base(
@@ -239,8 +329,39 @@ fn protect_leaves<M: TableMem>(table: &mut PageTable<Ept, M>, gfn: u64, a: Attrs
                     old(table).lemma_same_leaf(v, x);
                 }
             }
+            assert forall|k: int, x: u64|
+                old(table).history().len() <= k < table.history().len() && x
+                    < GPA_END implies #[trigger] walk::<Ept>(
+                table.history()[k],
+                old(table).spec_root(),
+                4,
+                x,
+            ) == old(table)@(x) || walk::<Ept>(table.history()[k], old(table).spec_root(), 4, x)
+                == after(x) by {
+                if k == before.len() {
+                    assert(table@(x) == walk::<Ept>(
+                        table.history()[k],
+                        old(table).spec_root(),
+                        4,
+                        x,
+                    ));
+                }
+            }
         }
         j += 1;
+    }
+    proof {
+        assert forall|k: int, x: u64|
+            old(table).history().len() <= k < table.history().len() && x
+                < GPA_END implies #[trigger] walk::<Ept>(
+            table.history()[k],
+            old(table).spec_root(),
+            4,
+            x,
+        ) == old(table)@(x) || walk::<Ept>(table.history()[k], old(table).spec_root(), 4, x)
+            == table@(x) by {
+            assert(after(x) == table@(x));
+        }
     }
 }
 
@@ -358,9 +479,9 @@ impl<M: TableMem> ChildEpt<M> {
     }
 
     /// Maps guest frame `gfn`, which isn't mapped, to host frame `frame` with `rights`, which
-    /// include read. The tables that it adds come from `alloc`. It fails with `NoMemory`, and the
-    /// translations are unchanged, if `alloc` runs out, which gives back the tables that it
-    /// added, or if `frame` lies at or above 2^MAXPHYADDR, where the EPT can't reach it.
+    /// include read. The tables that it adds come from `alloc`, which it takes them all from
+    /// before it links any. It fails with `NoMemory`, and changes nothing, if `alloc` runs out,
+    /// or if `frame` lies at or above 2^MAXPHYADDR, where the EPT can't reach it.
     pub fn map<A: FrameAlloc>(&mut self, alloc: &mut A, gfn: u64, frame: u64, rights: Rights) -> (r:
         Result<(), NoMemory>)
         requires
@@ -383,6 +504,9 @@ impl<M: TableMem> ChildEpt<M> {
                 Page { frame: frame as nat, rights },
             ),
             r is Err ==> final(self).view() == old(self).view(),
+            r is Err ==> final(self).tables() == old(self).tables() && final(alloc).used() == old(
+                alloc,
+            ).used(),
             final(self).large() == old(self).large(),
             frame >= old(self).max_frame() ==> r is Err,
     {
@@ -395,7 +519,6 @@ impl<M: TableMem> ChildEpt<M> {
             proofs::lemma_gpa(gfn);
         }
         if self.table.map(alloc, gpa, 1, frame * 0x1000, a).is_err() {
-            self.table.prune(alloc, gpa);
             return Err(NoMemory);
         }
         self.pages = Ghost(self.pages@.insert(gfn as nat, Page { frame: frame as nat, rights }));
@@ -440,6 +563,13 @@ impl<M: TableMem> ChildEpt<M> {
                 },
                 None => !old(self).view().contains_key(gfn as nat),
             },
+            spec::old_or_new(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).leaves(),
+                final(self).leaves(),
+            ),
     {
         proof {
             assert(!self.pages@.contains_key(gfn as nat) ==> self.pages@.remove(gfn as nat)
@@ -453,7 +583,9 @@ impl<M: TableMem> ChildEpt<M> {
             proofs::lemma_gpa(gfn);
         }
         let leaf = self.table.lookup(gpa)?;
+        let ghost pre = *self;
         self.table.unmap(gpa, 1);
+        let ghost mid = self.table;
         self.table.prune(alloc, gpa);
         self.pages = Ghost(self.pages@.remove(gfn as nat));
         proof {
@@ -466,6 +598,9 @@ impl<M: TableMem> ChildEpt<M> {
             ) by {
                 proofs::lemma_same_gfn(x, gfn);
             }
+            proofs::lemma_one_write(pre.table, mid);
+            proofs::lemma_then_prune(pre.table, mid, self.table);
+            self.lemma_old_or_new(&pre);
         }
         Some(leaf.addr / 0x1000)
     }
@@ -487,12 +622,20 @@ impl<M: TableMem> ChildEpt<M> {
                 Page { frame: old(self).view()[gfn as nat].frame, rights },
             ),
             final(self).large() == old(self).large(),
+            spec::old_or_new(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).leaves(),
+                final(self).leaves(),
+            ),
     {
         let gpa = gfn * 0x1000;
         let a = attrs(rights, self.guest_pat, false);
         proof {
             proofs::lemma_gpa(gfn);
         }
+        let ghost pre = *self;
         self.table.protect(gpa, 1, a);
         self.pages = Ghost(
             self.pages@.insert(gfn as nat, Page { frame: self.pages@[gfn as nat].frame, rights }),
@@ -507,14 +650,16 @@ impl<M: TableMem> ChildEpt<M> {
             ) by {
                 proofs::lemma_same_gfn(x, gfn);
             }
+            proofs::lemma_one_write(pre.table, self.table);
+            self.lemma_old_or_new(&pre);
         }
     }
 
     /// Maps the 512 guest frames from `gfn`, none of which is mapped, to the 512 host frames from
     /// `frame`, with `rights`, which include read, as one large page: `gfn` and `frame` are
     /// multiples of 512. The tables that it adds come from `alloc`, the one that holds the large
-    /// page's 4 KiB leaves included. It fails with `NoMemory`, and the translations are unchanged,
-    /// if `alloc` runs out, which gives back the tables that it added, or if the host frames reach
+    /// page's 4 KiB leaves included, which it takes them all from before it links any. It fails
+    /// with `NoMemory`, and changes nothing, if `alloc` runs out, or if the host frames reach
     /// 2^MAXPHYADDR, where the EPT can't reach them.
     pub fn map_large<A: FrameAlloc>(
         &mut self,
@@ -549,6 +694,9 @@ impl<M: TableMem> ChildEpt<M> {
             r is Err ==> final(self).view() == old(self).view() && final(self).large() == old(
                 self,
             ).large(),
+            r is Err ==> final(self).tables() == old(self).tables() && final(alloc).used() == old(
+                alloc,
+            ).used(),
             frame + 512 > old(self).max_frame() ==> r is Err,
     {
         let frames = self.table.max_phys() / 0x1000;
@@ -564,18 +712,48 @@ impl<M: TableMem> ChildEpt<M> {
         // No table is in the way, since the guest frames are unmapped and the tables pruned, so
         // the engine fails only when `alloc` runs out; its contract doesn't say so, and either
         // failure is reported as `NoMemory`.
-        let mapped = if self.large_leaves {
-            self.table.map(alloc, gpa, 2, frame * 0x1000, a)
+        let ghost pages = self.pages@.union_prefer_right(
+            spec::large_pages(gfn as nat, frame as nat, rights),
+        );
+        let ghost large = self.large@.insert(gfn as nat);
+        if self.large_leaves {
+            if self.table.map(alloc, gpa, 2, frame * 0x1000, a).is_err() {
+                return Err(NoMemory);
+            }
+            proof {
+                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                    pages,
+                    large,
+                    self.large_leaves,
+                    self.guest_pat,
+                    x,
+                ) by {
+                    proofs::lemma_same_large(x, gfn);
+                    proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                    proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
+                }
+            }
         } else {
-            self.table.map_table(alloc, gpa, 2, frame * 0x1000, a)
-        };
-        if mapped.is_err() {
-            self.table.prune(alloc, gpa);
-            return Err(NoMemory);
+            if self.table.map_table(alloc, gpa, 2, frame * 0x1000, a).is_err() {
+                return Err(NoMemory);
+            }
+            proof {
+                assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
+                    pages,
+                    large,
+                    self.large_leaves,
+                    self.guest_pat,
+                    x,
+                ) by {
+                    proofs::lemma_same_large(x, gfn);
+                    proofs::lemma_index_1(x);
+                    proofs::lemma_large_base(spec::gfn(x), gfn as nat);
+                    proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
+                }
+            }
         }
-        let ghost pages = spec::large_pages(gfn as nat, frame as nat, rights);
-        self.pages = Ghost(self.pages@.union_prefer_right(pages));
-        self.large = Ghost(self.large@.insert(gfn as nat));
+        self.pages = Ghost(pages);
+        self.large = Ghost(large);
         proof {
             assert(!old(self).large@.contains(gfn as nat)) by {
                 assert(!old(self).view().contains_key(gfn as nat));
@@ -588,18 +766,6 @@ impl<M: TableMem> ChildEpt<M> {
             }) by {
                 proofs::lemma_large_base(g, gfn as nat);
                 proofs::lemma_large_base(spec::large_base(g), gfn as nat);
-            }
-            assert forall|x: u64| x < GPA_END implies #[trigger] self.table@(x) == spec::leaf(
-                self.pages@,
-                self.large@,
-                self.large_leaves,
-                self.guest_pat,
-                x,
-            ) by {
-                proofs::lemma_same_large(x, gfn);
-                proofs::lemma_index_1(x);
-                proofs::lemma_large_base(spec::gfn(x), gfn as nat);
-                proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
             }
         }
         Ok(())
@@ -636,6 +802,13 @@ impl<M: TableMem> ChildEpt<M> {
                     &&& final(self).large() == old(self).large()
                 },
             },
+            spec::old_or_new(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).leaves(),
+                final(self).leaves(),
+            ),
     {
         proof {
             assert(gfn & 0x1ff == 0 <==> gfn % 512 == 0) by (bit_vector);
@@ -652,6 +825,7 @@ impl<M: TableMem> ChildEpt<M> {
         if !leaf.attrs.mark {
             return None;
         }
+        let ghost pre = *self;
         if self.large_leaves {
             self.table.unmap(gpa, 2);
             proof {
@@ -663,6 +837,7 @@ impl<M: TableMem> ChildEpt<M> {
                 } by {
                     proofs::lemma_same_large(x, gfn);
                 }
+                proofs::lemma_one_write(pre.table, self.table);
             }
         } else {
             proof {
@@ -673,6 +848,7 @@ impl<M: TableMem> ChildEpt<M> {
             }
             unmap_leaves(&mut self.table, gfn);
         }
+        let ghost mid = self.table;
         self.table.prune(alloc, gpa);
         self.pages = Ghost(self.pages@.remove_keys(spec::large_range(gfn as nat)));
         self.large = Ghost(self.large@.remove(gfn as nat));
@@ -696,6 +872,8 @@ impl<M: TableMem> ChildEpt<M> {
                 proofs::lemma_large_base(spec::gfn(x), gfn as nat);
                 proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
             }
+            proofs::lemma_then_prune(pre.table, mid, self.table);
+            self.lemma_old_or_new(&pre);
         }
         Some(leaf.addr / 0x1000)
     }
@@ -715,6 +893,13 @@ impl<M: TableMem> ChildEpt<M> {
             final(self).view() == old(self).view().union_prefer_right(
                 spec::large_pages(gfn as nat, old(self).view()[gfn as nat].frame, rights),
             ),
+            spec::old_or_new(
+                old(self).history(),
+                final(self).history(),
+                old(self).spec_root(),
+                old(self).leaves(),
+                final(self).leaves(),
+            ),
     {
         let gpa = gfn * 0x1000;
         let a = attrs(rights, self.guest_pat, true);
@@ -722,6 +907,7 @@ impl<M: TableMem> ChildEpt<M> {
             proofs::lemma_gpa(gfn);
             proofs::lemma_large_base(gfn as nat, gfn as nat);
         }
+        let ghost pre = *self;
         if self.large_leaves {
             self.table.protect(gpa, 2, a);
             proof {
@@ -733,6 +919,7 @@ impl<M: TableMem> ChildEpt<M> {
                 } by {
                     proofs::lemma_same_large(x, gfn);
                 }
+                proofs::lemma_one_write(pre.table, self.table);
             }
         } else {
             proof {
@@ -773,6 +960,7 @@ impl<M: TableMem> ChildEpt<M> {
                 proofs::lemma_large_base(spec::gfn(x), gfn as nat);
                 proofs::lemma_large_base(spec::large_base(spec::gfn(x)), gfn as nat);
             }
+            self.lemma_old_or_new(&pre);
         }
     }
 
@@ -851,6 +1039,45 @@ impl<M: TableMem> ChildEpt<M> {
         alloc.release(self.table.root());
         proof {
             assert(alloc.used() =~= old(alloc).used().difference(self.tables()));
+        }
+    }
+}
+
+/// Whether the child's EPT, whose root table is at `root`, lets it access `gpa` with every right in
+/// `access`: whether the walk of `gpa` ends in a page whose rights include them. It loads one entry
+/// per level from `mem` and takes no lock, for the child's VP to tell whether an EPT violation
+/// is spurious while other processors change the tables.
+///
+/// The answer is what the EPT said when the walk loaded its last entry. That holds because:
+/// - each entry of a child's EPT changes in one store;
+/// - a table is linked once it's cleared or filled, and unlinked only once it's empty, so every
+///   table on the walk's path still holds the next link or the page then;
+/// - the caller keeps the pool from handing out an unlinked table again before the walk ends
+///   ([`hv_paging::mem::DirectMem::loads`]).
+pub fn allows<L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> bool {
+    if gpa >= GPA_END {
+        return false;
+    }
+    let mut table = root;
+    let mut level: u64 = 4;
+    loop
+        invariant
+            1 <= level <= 4,
+        decreases level,
+    {
+        match Ept::decode(mem.load(table, index(gpa, level)), level) {
+            Entry::Page { attrs, .. } => {
+                return (attrs.read || !access.read) && (attrs.write || !access.write) && (
+                attrs.execute || !access.execute);
+            },
+            Entry::Absent => return false,
+            Entry::Table { addr } => {
+                if level == 1 {
+                    return false;
+                }
+                table = addr;
+                level -= 1;
+            },
         }
     }
 }
