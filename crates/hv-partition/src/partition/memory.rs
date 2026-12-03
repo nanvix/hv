@@ -14,26 +14,24 @@
 use hv_mm::table::Owner;
 
 use super::*;
-use crate::ports::Rights;
+use crate::ports::{MAX_GFN, Rights, Timeout};
 #[cfg(verus_only)]
-use hv_spec::hypercall::memory::{protect, unmap};
+use hv_spec::hypercall::memory::{in_large, map, max_gfn, protect, unmap};
 #[cfg(verus_only)]
-use hv_spec::hypercall::rep::{rep_effect, rep_ok, rep_output, rep_valid};
+use hv_spec::hypercall::rep::{rep_effect, rep_needs_memory, rep_ok, rep_output, rep_valid};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Output, Rep};
 #[cfg(verus_only)]
 use hv_spec::prim::Mapping;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
-#[cfg(verus_keep_ghost)]
-pub mod spec;
+pub(super) mod proofs;
 #[cfg(test)]
 mod tests;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
     /// Between calls, the table refines its state between reps too, before the first rep of an
     /// execution.
     pub proof fn lemma_begin_reps(&self, s: State)
@@ -45,19 +43,28 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
     }
 
     /// Ends the reps of a VMCALL execution: every CPU that runs the partition whose
-    /// translations they removed or narrowed flushes it, and acks, before the call returns.
-    pub fn end_reps(&mut self)
+    /// translations they removed or narrowed flushes it, and acks, and if they deposited frames,
+    /// every IOMMU drops what it caches of them, before the call returns. If an IOMMU doesn't in
+    /// time, it fails, and hv must stop: DMA to the frames may not have ended, and they're in the
+    /// pool.
+    pub fn end_reps(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
         ensures
-            forall|s: State|
+            r is Ok ==> forall|s: State|
                 #![trigger final(self).refines(s)]
                 old(self).refines_reps(s) ==> final(self).refines(s),
     {
         let ghost before = *self;
-        if let Some((p, generation)) = self.pending {
-            self.cpus.invalidate(p, generation);
+        if let Some(p) = self.pending {
+            self.cpus.wait(p);
             self.pending = None;
+        }
+        if self.root.drain {
+            if self.root.iommu.drain().is_err() {
+                return Err(Timeout);
+            }
+            self.root.drain = false;
         }
         proof {
             assert forall|s: State|
@@ -66,32 +73,155 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
                 proofs::lemma_ended(before, *self, s);
             }
         }
+        Ok(())
     }
 
-    /// Leaves an invalidation of partition `p` at `generation` pending, after carrying out the one
-    /// that another partition left, if any.
-    fn pend(&mut self, p: u16, generation: u64)
+    /// Gives partition `p`, the root or a child, the next generation, after a rep removed or
+    /// narrowed one of its translations, and leaves its invalidation pending, after carrying out
+    /// the one that another partition left, if any.
+    pub(super) fn pend(&mut self, p: u16)
+        requires
+            old(self).cpus.generation(p as nat) is Some,
+            forall|q: nat| #[trigger] old(self).cpus.pending(q) == pends(old(self).pending, q),
         ensures
             final(self).frames == old(self).frames,
             final(self).children == old(self).children,
-            final(self).generation == old(self).generation,
-            final(self).pending == Some((p, generation)),
-            final(self).cpus_now() == spec::others_flushed(
-                old(self).cpus_now(),
-                old(self).pending,
-                p,
-            ),
+            final(self).root == old(self).root,
+            final(self).pending == Some(p),
+            final(self).cpus.last() == old(self).cpus.last() + 1,
+            final(self).cpus.generation(p as nat) == Some(final(self).cpus.last()),
+            forall|q: nat|
+                q != p ==> #[trigger] final(self).cpus.generation(q) == old(self).cpus.generation(
+                    q,
+                ),
+            forall|q: nat| #[trigger] final(self).cpus.pending(q) == (q == p),
     {
         match self.pending {
-            Some((q, g)) if q != p => self.cpus.invalidate(q, g),
+            Some(q) if q != p => self.cpus.wait(q),
             _ => {},
         }
-        self.pending = Some((p, generation));
+        self.cpus.bump(p);
+        self.pending = Some(p);
+    }
+
+    /// One rep of MapGpaPages: guest frame `gfn` of child `p`, which isn't mapped and is below the
+    /// child's address width, translates to frame `frame`, the root's RAM and not shared, with
+    /// rights `rights`, which are readable; the frame is shared with `p` from then on. The tables
+    /// that the translation needs come from the pool, so the rep may fail with
+    /// InsufficientMemory, and the root then deposits more and retries it. hv-abi fixes the
+    /// address width, which hv-spec's ABI module relates to `MAX_GFN`.
+    pub fn map_gpa(
+        &mut self,
+        p: u64,
+        gfn: u64,
+        frame: u64,
+        rights: Rights,
+        pre: Ghost<State>,
+    ) -> (r: (Result<(), Error>, Ghost<State>))
+        requires
+            old(self).refines_reps(pre@),
+            inv(pre@),
+            max_gfn() == MAX_GFN as nat,
+        ensures
+            final(self).refines_reps(r.1@),
+            ({
+                let rep = Rep::MapGpa {
+                    partition: p as nat,
+                    gfn: gfn as nat,
+                    frame: frame as nat,
+                    perms: rights@,
+                    large: false,
+                };
+                let f = frame as nat;
+                match r.0 {
+                    Ok(()) => rep_ok(pre@, rep, Output::None) && pool_moves(
+                        rep_effect(pre@, rep, Output::None),
+                        r.1@,
+                    ),
+                    Err(Error::InsufficientMemory) => rep_valid(pre@, rep) && rep_needs_memory(rep)
+                        && pool_moves(pre@, r.1@),
+                    Err(Error::Invalid(reason)) => {
+                        &&& !rep_valid(pre@, rep)
+                        &&& r.1@ == pre@
+                        &&& match reason {
+                            Reason::Partition => !pre@.is_child(p as nat),
+                            Reason::Parameter => !rights@.wf() || gfn >= MAX_GFN,
+                            Reason::InUse => (pre@.is_child(p as nat) && pre@.aspace(
+                                p as nat,
+                            ).contains_key(gfn as nat)) || (pre@.frames.contains_key(f)
+                                && pre@.frames[f] is Shared),
+                            Reason::Access => !(pre@.frames.contains_key(f) && (
+                            pre@.frames[f] is Root || pre@.frames[f] is Shared)),
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        if !rights.read || gfn >= MAX_GFN {
+            return (Err(Error::Invalid(Reason::Parameter)), pre);
+        }
+        if self.child_at(i).space.lookup(gfn).is_some() {
+            return (Err(Error::Invalid(Reason::InUse)), pre);
+        }
+        let table = self.frames.table();
+        if frame >= table.frames() {
+            return (Err(Error::Invalid(Reason::Access)), pre);
+        }
+        match table.owner(frame) {
+            Owner::Root => {},
+            Owner::Shared { .. } => return (Err(Error::Invalid(Reason::InUse)), pre),
+            _ => return (Err(Error::Invalid(Reason::Access)), pre),
+        }
+        let ghost before = *self;
+        let mut child = self.children[i].take().unwrap();
+        let mapped = child.space.map(&mut self.frames, i as u16, gfn, frame, rights);
+        self.children[i] = Some(child);
+        let ghost mid = *self;
+        proof {
+            assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
+        }
+        if mapped.is_err() {
+            proof {
+                proofs::lemma_pool_only(before, mid, pre@, p as nat);
+            }
+            return (Err(Error::InsufficientMemory), Ghost(State { frames: self.frames@, ..pre@ }));
+        }
+        // The frame is the root's alone, so it's shared with the child from then on.
+
+        let _shared = self.frames.share(frame, i as u16);
+        proof {
+            proofs::lemma_mapped(
+                before,
+                mid,
+                *self,
+                pre@,
+                p as nat,
+                gfn as nat,
+                frame as nat,
+                rights@,
+                _shared,
+            );
+        }
+        (
+            Ok(()),
+            Ghost(
+                State {
+                    frames: self.frames@,
+                    ..map(pre@, p as nat, gfn as nat, frame as nat, rights@)
+                },
+            ),
+        )
     }
 
     /// One rep of UnmapGpaPages: guest frame `gfn` of child `p`, if it's mapped, is unmapped, and
     /// its frame is the root's alone again; the tables that empty return to the pool. A guest
-    /// frame that isn't mapped is skipped. The rep fails only if `p` isn't a child.
+    /// frame that isn't mapped is skipped. The rep fails if `p` isn't a child, or if the guest
+    /// frame is in a large mapping, which nothing splits.
     pub fn unmap_gpa(&mut self, p: u64, gfn: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -108,8 +238,16 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
                         rep_effect(pre@, rep, Output::None),
                         r.1@,
                     ),
-                    Err(e) => e == Error::Invalid(Reason::Partition) && !rep_valid(pre@, rep)
-                        && r.1@ == pre@,
+                    Err(e) => {
+                        &&& !rep_valid(pre@, rep)
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::Parameter) => pre@.is_child(p as nat)
+                                && in_large(pre@, p as nat, gfn as nat),
+                            _ => false,
+                        }
+                    },
                 }
             }),
     {
@@ -117,6 +255,12 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
+        if self.child_at(i).space.large_base(gfn).is_some() {
+            proof {
+                assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+            }
+            return (Err(Error::Invalid(Reason::Parameter)), pre);
+        }
         let ghost before = *self;
         let mut child = self.children[i].take().unwrap();
         let unmapped = child.space.unmap(&mut self.frames, i as u16, gfn);
@@ -134,23 +278,22 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
                 return (Ok(()), Ghost(State { frames: self.frames@, ..pre@ }));
             },
         };
-        self.generation = next(self.generation);
-        self.children[i] = Some(Child { generation: self.generation, ..child });
+        self.children[i] = Some(child);
         let ghost mid = *self;
         proof {
             assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
         }
         // The frame was shared with the child alone, so it's the root's alone again.
         let _unshared = self.frames.unshare(frame, i as u16);
-        self.pend(i as u16, self.generation);
+        self.pend(i as u16);
         proof {
             proofs::lemma_unmapped(before, mid, *self, pre@, p as nat, gfn as nat, _unshared);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap(pre@, p as nat, gfn as nat) }))
     }
 
-    /// One rep of ProtectGpaPages: guest frame `gfn` of child `p`, which is mapped, gets rights
-    /// `rights`, which are readable.
+    /// One rep of ProtectGpaPages: guest frame `gfn` of child `p`, which is mapped and isn't in a
+    /// large mapping, gets rights `rights`, which are readable.
     pub fn protect_gpa(&mut self, p: u64, gfn: u64, rights: Rights, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -189,19 +332,23 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
             Some(i) => i,
             None => return (Err(Error::Invalid(Reason::Partition)), pre),
         };
-        if !rights.read || self.child_at(i).space.lookup(gfn).is_none() {
+        if !rights.read || self.child_at(i).space.lookup(gfn).is_none() || self.child_at(
+            i,
+        ).space.large_base(gfn).is_some() {
+            proof {
+                assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+            }
             return (Err(Error::Invalid(Reason::Parameter)), pre);
         }
         let ghost before = *self;
         let mut child = self.children[i].take().unwrap();
         child.space.protect(gfn, rights);
-        self.generation = next(self.generation);
-        self.children[i] = Some(Child { generation: self.generation, ..child });
+        self.children[i] = Some(child);
         let ghost mid = *self;
         proof {
             assert(mid.children@ =~= before.children@.update(i as int, mid.children@[i as int]));
         }
-        self.pend(i as u16, self.generation);
+        self.pend(i as u16);
         proof {
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
         }
@@ -246,6 +393,21 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
             Some(i) => Ok(self.child_at(i).space.lookup(gfn)),
             None => Err(Error::Invalid(Reason::Partition)),
         }
+    }
+
+    /// Frame `frame` is RAM that the root reaches: its own, or shared with a child. The
+    /// dispatcher reads a call's input pages and writes its output pages only in such frames.
+    pub fn root_ram(&self, frame: u64) -> (ram: bool)
+        requires
+            self.wf(),
+        ensures
+            forall|s: State|
+                #![trigger self.refines_reps(s)]
+                self.refines_reps(s) ==> (ram == (s.frames.contains_key(frame as nat) && (
+                s.frames[frame as nat] is Root || s.frames[frame as nat] is Shared))),
+    {
+        let table = self.frames.table();
+        frame < table.frames() && matches!(table.owner(frame), Owner::Root | Owner::Shared { .. })
     }
 }
 
