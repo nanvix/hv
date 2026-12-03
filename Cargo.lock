@@ -389,6 +389,7 @@ dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
  "hv-spec",
+ "hv-virt",
  "vstd",
 ]
 
