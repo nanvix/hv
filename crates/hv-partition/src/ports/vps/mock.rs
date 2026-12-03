@@ -83,6 +83,11 @@ pub const HANDLEABLE: [u32; 4] = [0x174, 0x175, 0x176, 0xc000_0080];
 /// The leaf that the double refuses in a CPUID table, Intel PT's.
 pub const HIDDEN_LEAF: u32 = 0x14;
 
+/// AMX's XSAVE components, its tile configuration (XTILECFG, component 17) and its tile data
+/// (XTILEDATA, component 18), whose state hv doesn't switch: the double refuses them where leaf
+/// 0Dh lists the components, in its subleaf 0.
+pub const AMX: u32 = (1 << 17) | (1 << 18);
+
 /// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
 pub const RFLAGS: u32 = 0x0002_0011;
 /// XMM0's register name (hv-abi's `RegisterName::XMM0`); XMM1 to XMM15 follow it.
@@ -438,8 +443,10 @@ impl Vps for Directory {
     }
 
     fn allowed(&self, entry: CpuidEntry) -> bool {
-        // Intel PT, and AMX's tile data among the XSAVE components.
-        entry.leaf != HIDDEN_LEAF && !(entry.leaf == 0xd && entry.result[0] & (1 << 17) != 0)
+        // Intel PT, and AMX's components in leaf 0Dh's subleaf 0, by the subleaf's entry or the
+        // leaf's entry for every subleaf.
+        let components = entry.leaf == 0xd && (entry.subleaf == 0 || !entry.significant);
+        entry.leaf != HIDDEN_LEAF && !(components && entry.result[0] & AMX != 0)
     }
 
     fn supported_cpuid(&self, leaf: u32, subleaf: u32) -> [u32; 4] {
