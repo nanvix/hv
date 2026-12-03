@@ -152,8 +152,6 @@ pub struct Partitions<A, S, E, I, V> {
     /// The partition whose invalidation the reps of the current VMCALL execution leave for its
     /// end.
     pending: Option<u16>,
-    /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
-    vps: V,
     /// The pool frames that left a child's tables since its pending invalidation began, each
     /// with that child. CPUs may still walk them through what they cache, so they stay free
     /// until that invalidation is done (T4).
@@ -166,6 +164,8 @@ pub struct Partitions<A, S, E, I, V> {
     /// the generation came: a CPU that flushed the partition at that generation reads it or later
     /// ones.
     from: Ghost<spec_fn(PartitionId, nat) -> nat>,
+    /// The children's phases and VPs, as DispatchVp finds them without the table's lock.
+    vps: V,
     /// The root's generation when its invalidation was last done: every CPU that runs the root
     /// flushed it at that generation or a later one.
     root_flushed: Ghost<nat>,
@@ -176,7 +176,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// platform's partition cap; the root's EPT and identity domain: identity maps over the frames
     /// that the root may access, which hid the pool's frames, with no IOTLB caching a hidden
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
-    /// It refines every initial state of hv-spec with hv's frames, that cap, and those generations.
+    /// It refines every initial state of hv-spec with hv's frames, that cap, and those
+    /// generations.
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table: Self)
         requires
             frames.wf(),
@@ -226,7 +227,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             root,
             cpus,
             pending: None,
-            vps,
             quarantine: Ghost(Map::empty()),
             history: Ghost(Map::empty().insert((ROOT, generation), view)),
             from: Ghost(
@@ -237,6 +237,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         0nat
                     },
             ),
+            vps,
             root_flushed: Ghost(generation),
         };
         proof {

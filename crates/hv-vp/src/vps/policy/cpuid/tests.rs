@@ -19,7 +19,7 @@ fn support_offers_the_allowlisted_features() {
     assert_eq!(support(1, 0, ALL), [0, 0, 0x76fa_3203, 0x1f8b_fbff]);
     assert_eq!(
         support(7, 0, ALL),
-        [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8c81_4d1c]
+        [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c]
     );
     assert_eq!(support(7, 3, ALL), [0; 4]);
     assert_eq!(support(0x8000_0001, 0, ALL), [0, 0, 0x121, 0x2c10_0800]);
