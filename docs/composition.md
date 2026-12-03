@@ -22,28 +22,43 @@ updates this page, as it updates TRUSTED.md's rows.
 - every transition of hv, from a state whose abstraction keeps hv-spec's invariant, is a run of the model's steps,
   possibly none, followed by `env::caches_settle`.
 
-`lemma_end_to_end` then gives T1 to T5 and T10 in every reachable state. The paths below divide hv's execution
-into transitions as follows. That each one meets `refines` is the composition that stays unproven; see each path's
-"Nothing checks".
-- **Boot** is the start. The state in which the bootstrap processor first enters the root (in review: #607 to
-  #610) abstracts to `init`, and nothing before it is a transition.
-- **A root exit that hv handles itself** (an ICR or MTRR write, INIT, SIPI) is one transition, on the CPU that
-  took it, from the exit to the next entry: hv-spec's exit and inject steps.
-- **A hypercall** is one transition, from its VMCALL exit to the return to the root. It's coarse on purpose:
-  - hv holds PARTITIONS, the lock that the architecture pages call hv's lock, from the dispatcher's first table
-    call until the call ends, so other CPUs' table calls don't interleave with it;
-  - the guests that other CPUs run meanwhile make model runs, which T7 folds into `runs_settle`;
-  - the call linearizes at its table update under the lock. Its shootdown then invalidates the other CPUs' caches,
-    and the call returns only once the shootdown has finished;
-  - between the two, other CPUs' TLBs may hold translations that the model has dropped. So the abstraction is
-    taken at the call's return, after the caches settle, never inside the call.
-- **DispatchVp** is a sequence: each child exit that hv handles inside the dispatch, then the return to the root
-  with the exit message (#774, and the T7 refinement on #912).
-- **NMIs and kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's
-  flush, belong to the transition of the call that posted them.
+`lemma_end_to_end` then gives T1 to T5 and T10 in every reachable state. The abstraction is of the whole machine's
+state. It's taken at boundaries where no CPU is between a hypercall's linearization point and the end of its
+shootdown. hv's execution divides into transitions as follows. That each one meets `refines` is the composition
+that stays unproven; see each path's "Nothing checks".
+- **The start** is the state in which boot has handed every CPU to its root VP (in review: #607 to #610):
+  - the bootstrap processor is about to enter the root;
+  - each AP runs its root VP, parked in wait-for-SIPI;
+  - nothing is cached yet: no TLB or IOTLB entries, and no flushed generations.
 
-So the abstraction is taken on a CPU only when it's about to enter a guest, and, on a CPU that made a hypercall,
-only after the call's shootdown has finished.
+  That state abstracts to `init`: one running root VP per CPU, with no events and no run pages. `init` leaves the
+  activity open, so parked APs count.
+- **The hardware's own transitions**, each one model step:
+  - a guest's execution between an entry and its exit (`Run`);
+  - TLB fills and evictions, and IOTLB fills and evictions;
+  - device interrupts and IPIs;
+  - an NMI that no kick explains, which hv passes to the root (`PlatformNmi`).
+- **A root exit that hv handles itself**, such as an ICR or MTRR write, INIT, or SIPI, is one transition: hv-spec's
+  exit step, from the exit to the next entry, with the injection at that entry.
+- **A hypercall** is one transition, from its VMCALL exit to the return to the root: its hypercall step and its
+  pool moves (a run of PoolTake and PoolRelease steps, `lemma_pool_moves_run`), followed by `caches_settle`. It's
+  coarse on purpose:
+  - hv holds PARTITIONS, the lock that the architecture pages call hv's lock, from the dispatcher's first table
+    call until the call ends, and the call linearizes at its table update under the lock;
+  - its shootdown then invalidates the other CPUs' caches, and the call returns only once the shootdown has
+    finished;
+  - the other CPUs' activity meanwhile is their own transitions, ordered before or after the call's. That
+    reduction is what the lock and T7's `runs_settle` justify, and it's part of the unproven composition.
+- **DispatchVp** is a sequence (#774, and the T7 refinement on #912):
+  1. its own transition, the DispatchVp hypercall step, from the VMCALL exit to the child's entry, with any
+     injection at that entry;
+  2. each child exit that hv handles, with its injection, up to the next entry;
+  3. the exit to the root, with the exit message.
+- **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
+  belong to the transition of the call that posted them.
+
+So the abstraction is never taken while a CPU is inside a call. A CPU that made a hypercall reaches a boundary only
+once the call's shootdown has finished.
 
 ## Boot
 
