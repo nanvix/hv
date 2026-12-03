@@ -691,6 +691,30 @@ fn a_dispatch_takes_the_vmms_fields_only_for_a_run() {
     );
 }
 
+#[test]
+fn a_dispatch_refuses_a_vp_in_32_bit_pae_paging_mode() {
+    // CR0.PE and PG, CR4.PAE, and EFER.LME and LMA, or not.
+    let paged = |efer: u64| {
+        idle(move |rec| {
+            rec.block.set_reg(Reg::Cr0, 0x8000_0011);
+            rec.block.set_reg(Reg::Cr4, 0x20);
+            rec.block.set_reg(Reg::Efer, efer);
+        })
+    };
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let pae = paged(0);
+    assert_eq!(go(&mut cpu, &mut binding, &pae), Err(Refusal::Invalid));
+    assert!(held(&pae, |rec| rec.block.cpu.is_none()), "still idle");
+    let long = paged(0x500);
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &long),
+        Ok(exit(Exit::Hlt, 1)),
+        "IA-32e mode runs"
+    );
+}
+
 /// A pending #PF event (the ABI's pending event 0, TLFS format) with error code 2 and CR2
 /// DEAD_B000h.
 const PF_EVENT: u128 = 1 | 0x100 | (14 << 16) | (2 << 32) | (0xdead_b000 << 64);
