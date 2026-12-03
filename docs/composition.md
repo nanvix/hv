@@ -99,9 +99,9 @@ The rest is the composition's:
 | hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
 | A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
 | The root's EPT tables are in frames of hv's own memory, as its root table is | Verified, in review: hv-ept says which frames hold the root EPT's tables (#1065), and its port names them and their reserve, which `Partitions::new` checks is `Hv` (#1079); the adapter's sentence follows in #680 |
-| No device writes hv's frames, which hold every table: no device domain translates to an hv-owned frame, the pool's included (T2). The pool takes a deposited frame only once the root's caches no longer reach it (#932) | Verified, in review: the IOMMUs' tables are in hv's own memory (#1086), devices' writes between calls miss every table (#1087), and guests' and devices' writes together keep every table and each IOMMU's caches within bounds (`memory_ok`, #1089); the adapter's sentence follows in #678, and hv-iommu's lemmas that the port forwards in vtd-iommu's PR |
+| No device writes hv's frames, which hold every table: no device domain translates to an hv-owned frame, the pool's included (T2). The pool takes a deposited frame only once the root's caches no longer reach it (#932) | Verified, in review: the IOMMUs' tables are in hv's own memory (#1086), devices' writes between calls miss every table (#1087), and guests' and devices' writes together keep every table and each IOMMU's caches within bounds (`memory_ok`, #1089); the adapter's sentence follows in #678, and hv-iommu's lemmas that the port forwards are #1094, with #1095's step lemmas |
 | Devices' writes while hv is partway through a hide or a reveal, between two of its writes to the domain's tables | Open: hv-iommu proves each IOMMU's cache invariant after every table write (#807's `lemma_write`), but the port holds no history of the domain's tables, so no `memory_ok` is stated for those states. It rests on that lemma and on the ordering at the call's linearization point |
-| The IOMMUs' caches at takeover, the induction's base: each unit's `dma_ok` before hv's first call | Open: hv-iommu gives it after boot's global context-cache and IOTLB invalidations (`cache::lemma_contexts_invalidated`, then `lemma_global`), but no proof carries it to the first `memory_ok`. It rests on those lemmas, on boot's VT-d takeover sequence (in review: #544), and on a trusted assumption of `Regs::new` (TRUSTED.md): firmware hands each unit over with no command in progress |
+| The IOMMUs' caches at takeover, the induction's base: each unit's `dma_ok` before hv's first call | Open: hv-iommu gives it after boot's global context-cache and IOTLB invalidations (`cache::lemma_contexts_invalidated`, then `lemma_global`), but no proof carries it to the first `memory_ok`. It rests on those lemmas, on boot's VT-d takeover sequence (in review: #451 and #544), and on a trusted assumption of `Regs::new` (TRUSTED.md): firmware hands each unit over with no command in progress |
 | A DMA write that an IOMMU admitted before a hide and that hasn't completed (hv-hwspec's `PendingDma`) | Open: the drain, an IOTLB invalidation with both drain hints that hv waits for (TRUSTED: `Regs::wait_status`), completes every such DMA write, so none is left between calls. Between a hide and its drain, such a DMA write may reach the hidden frame, which the partition table takes for no table while the drain is pending (#932); the port states nothing about `PendingDma` itself |
 | Guests' and devices' writes during a call, between its linearization point and the end of its invalidation | The ordering of transitions at their linearization points ("Transitions and the abstraction") |
 
@@ -309,9 +309,13 @@ Nothing checks:
 
 `hv/src/hypercall.rs`: the glue is #679, hooked up in #749. Of the pieces it composes, the dispatcher (#375 to #589,
 and #755) and the partition and memory calls' forwarders (#609, #611) are on main. In review:
-- vp-calls' forwarders: #789 to #793;
-- the ports: #678, #680, #691/#701, #727/#729, and #810 (merged into `world-switch/blocks-glue`);
-- DispatchVp (#774) and the MTRR arm (#758).
+- the VP calls' adapters: #675 to #793 (#675 fits the forwarders to the VP port; #676, #683, #700, #709, #715,
+  #791 and #792 decode the calls; #793 implements `VpCalls`), with #1028 and #1085 above them;
+- the ports: #678, #680, #691/#701, #727/#729, and #810 (merged into `world-switch/blocks-glue`), and the VP
+  directory's port implementation (#821 to #891, and the port's own PRs from `hypercall-core/vp-port-impl`, which
+  #749 merges);
+- DispatchVp (#774) and the MTRR arm (#758);
+- the glue for Stats' exits and frames scopes, after #1108, in #679 and #749.
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
