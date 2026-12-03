@@ -8,13 +8,13 @@
 
 extern crate std;
 
+use hv_mm::frames::Frames;
 use hv_paging::mem::DirectMem;
+use hv_partition::ports::*;
 use std::alloc::{Layout, alloc_zeroed};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
-
-use super::*;
 
 /// Memory that a pool zeroes the frames it frees or hands back through: a buffer that holds RAM
 /// frames 0..0x100, the only ones that the tests deposit, at their address plus its base. The
