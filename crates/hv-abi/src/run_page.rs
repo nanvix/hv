@@ -1,0 +1,119 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The run page: the two root pages of a VP that `CREATE_VP` registers, which hv, hvdrv, and the
+//! VMM share. They stay root memory, which hv reaches through its mapping of the root's RAM.
+//!
+//! - The [`ControlPage`] holds the exit message, the event to inject, the window requests, and
+//!   `immediate_exit`.
+//! - The [`RegisterPage`] caches the VP's registers in the TLFS layout, so the VMM completes most
+//!   exits without a call; `vp` says how hv keeps it coherent.
+//!
+//! The VMM can write the run page at any time, so hv reads each input that it uses once, when the
+//! call that takes it starts, into its own memory, and checks it there; it writes its outputs when
+//! the call or the dispatch ends.
+
+use super::hypercall::PAGE_SIZE;
+use super::message::Message;
+use super::register::{InterruptState, PendingInterruption, SegmentRegister};
+
+/// Page 0 of a run page.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlPage {
+    /// The exit message, once `DISPATCH_VP` returns `EXIT`.
+    pub message: Message,
+    /// An event for hv to inject, or zero: a [`PendingInterruption`] with only its pending bit,
+    /// type, and vector set, for an external interrupt with a vector from 16 to 255 or an NMI
+    /// (vector 2). hv takes it when the dispatch starts, as `ASSERT_INTERRUPT` would, and zeroes
+    /// the field when the dispatch ends. Any other value fails `DISPATCH_VP` with
+    /// `INVALID_PARAMETER`.
+    pub injection: PendingInterruption,
+    /// Nonzero makes hvdrv return `-EINTR` instead of dispatching. The VMM's kick handler sets it
+    /// at any time, and hv never reads it.
+    pub immediate_exit: u8,
+    /// 1 asks hv to end the dispatch with an `X64_INTERRUPTION_DELIVERABLE` message once the VP
+    /// can take an external interrupt of class `interrupt_priority`; 0 doesn't. Other values fail
+    /// `DISPATCH_VP` with `INVALID_PARAMETER`.
+    pub interrupt_window: u8,
+    /// The same as `interrupt_window`, for an NMI: once NMIs aren't blocked.
+    pub nmi_window: u8,
+    /// The priority class of the interrupt that the VMM waits to inject: its vector's high 4 bits,
+    /// as the TLFS deliverability notifications' `InterruptPriority`. The VP can take it once
+    /// RFLAGS.IF is set, no interrupt shadow or pending event blocks it, and CR8 is below the
+    /// class; class 0, as for ExtINT, skips the CR8 check. Values above 15 fail `DISPATCH_VP` with
+    /// `INVALID_PARAMETER`.
+    pub interrupt_priority: u8,
+    /// Zero; hv doesn't read it.
+    pub reserved: [u8; PAGE_SIZE - 268],
+}
+
+/// Page 1 of a run page: TLFS `HV_X64_REGISTER_PAGE`. hv rewrites it at every exit, and whenever
+/// a call changes the VP's state. The VMM may change the fields that a dirty bit covers, and then
+/// sets the bit; the others are read only here.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegisterPage {
+    /// [`REGISTER_PAGE_VERSION`].
+    pub version: u16,
+    /// 1: the page holds the VP's registers, as it does from `CREATE_VP` on.
+    pub is_valid: u8,
+    /// Zero.
+    pub vtl: u8,
+    /// The `DIRTY_` bits of the fields that the VMM changed; `vp` says which calls take the fields
+    /// and clear the bits.
+    pub dirty: u32,
+    /// RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, and R8 to R15: [`Self::DIRTY_GENERAL_PURPOSE`].
+    pub gp: [u64; 16],
+    /// [`Self::DIRTY_INSTRUCTION_POINTER`]. The VMM sets RIP when it completes the instruction that
+    /// exited, so a call that takes a dirty RIP also ends an STI or MOV SS interrupt shadow, as
+    /// executing the instruction would, unless the call names the interrupt state itself.
+    pub rip: u64,
+    /// [`Self::DIRTY_FLAGS`].
+    pub rflags: u64,
+    /// Zero.
+    pub reserved: u64,
+    /// XMM0 to XMM5, which Hyper-V's fast hypercalls use: [`Self::DIRTY_XMM`].
+    pub xmm: [u128; 6],
+    /// ES, CS, SS, DS, FS, and GS: [`Self::DIRTY_SEGMENTS`].
+    pub segments: [SegmentRegister; 6],
+    pub cr0: u64,
+    pub cr3: u64,
+    pub cr4: u64,
+    pub cr8: u64,
+    pub efer: u64,
+    pub dr7: u64,
+    /// The register of the same name.
+    pub pending_interruption: PendingInterruption,
+    /// The register of the same name.
+    pub interrupt_state: InterruptState,
+    /// Zero.
+    pub emulation_hints: u64,
+    /// Zero.
+    pub reserved_end: [u8; PAGE_SIZE - 424],
+}
+
+impl RegisterPage {
+    pub const DIRTY_GENERAL_PURPOSE: u32 = 1 << 0;
+    pub const DIRTY_INSTRUCTION_POINTER: u32 = 1 << 1;
+    pub const DIRTY_XMM: u32 = 1 << 2;
+    pub const DIRTY_SEGMENTS: u32 = 1 << 3;
+    pub const DIRTY_FLAGS: u32 = 1 << 4;
+    /// The dirty bits that must be zero.
+    pub const DIRTY_RESERVED: u32 = !0b1_1111;
+}
+
+/// The version of the register page's layout.
+pub const REGISTER_PAGE_VERSION: u16 = 1;
+
+const _: () = {
+    assert!(size_of::<ControlPage>() == PAGE_SIZE);
+    assert!(core::mem::offset_of!(ControlPage, injection) == 256);
+    assert!(core::mem::offset_of!(ControlPage, immediate_exit) == 264);
+    assert!(core::mem::offset_of!(ControlPage, interrupt_priority) == 267);
+    assert!(size_of::<RegisterPage>() == PAGE_SIZE);
+    assert!(core::mem::offset_of!(RegisterPage, xmm) == 160);
+    assert!(core::mem::offset_of!(RegisterPage, segments) == 256);
+    assert!(core::mem::offset_of!(RegisterPage, cr0) == 352);
+    assert!(core::mem::offset_of!(RegisterPage, pending_interruption) == 400);
+};
