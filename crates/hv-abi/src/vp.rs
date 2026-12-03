@@ -57,7 +57,9 @@ impl CallCode {
     /// `count` above [`VP_STATE_MAX_PAGES`]), `INVALID_PARTITION_ID` (not a child),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running), `FEATURE_UNAVAILABLE` (the state needs
     /// hv's APIC), `ACCESS_DENIED` (a page isn't root RAM), or `INSUFFICIENT_BUFFER` (too few
-    /// pages).
+    /// pages). Even then, the output holds the state's size, so a VMM asks for the size with no
+    /// pages (`count` 0), as with `WHvGetVirtualProcessorState`. The size follows only from the
+    /// VP's CPUID table.
     pub const GET_VP_STATE: Self = Self(0x0206);
     /// [`VpStateHeader`], then `count` root page numbers, which hold the state. Fails as
     /// `GET_VP_STATE` does, with `INVALID_PARAMETER` (the state is malformed, or enables features
@@ -134,7 +136,7 @@ pub struct VpStateHeader {
     pub partition: PartitionId,
     pub vp: VpIndex,
     pub state: StateType,
-    /// The number of pages that follow.
+    /// The number of pages that follow, from 0 to [`VP_STATE_MAX_PAGES`].
     pub count: u32,
     /// Zero.
     pub reserved: u32,
@@ -147,7 +149,8 @@ pub const VP_STATE_MAX_PAGES: u32 =
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VpStateOutput {
-    /// The size of the state, in bytes, from the start of the first page.
+    /// The size of the state, in bytes, from the start of the first page. `GET_VP_STATE` writes
+    /// it when it fails with `INSUFFICIENT_BUFFER` too.
     pub size: u64,
 }
 
