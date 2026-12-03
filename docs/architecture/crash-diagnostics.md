@@ -19,7 +19,7 @@ stateDiagram-v2
     Running --> Fatal: exception, panic, watchdog, machine check
     Fatal --> Reported: the report goes to every console and both logs
     Reported --> Shown: the panic screen
-    Shown --> [*]: the panic delay, then a platform reset
+    Shown --> [*]: a test run ends at once; otherwise the panic delay, then a platform reset
 ```
 
 ## The persistent log region
@@ -204,13 +204,14 @@ How each case is handled:
 
 ## Counters
 
-`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope counts the VM exits by VMX
+`hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
 basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
-them ([hvctl](../hvctl.md)).
+them ([hvctl](../hvctl.md)). On main, hv's dispatcher refuses that scope as an invalid parameter: the glue that
+serves it comes with the hypercall line ([open points](#open-points)).
 
 Each CPU counts its own exits: the root's and the children's run loops are to count each VM exit by its basic exit
-reason as they handle it ([open points](#open-points)), and only that CPU writes its counts, so counting takes no
-locked instruction. The `Stats` call adds the CPUs' counts up without stopping them.
+reason as they handle it, and only that CPU writes its counts, so counting takes no locked instruction. The `Stats`
+call is to add the CPUs' counts up without stopping them.
 
 ## Trust
 
@@ -230,7 +231,7 @@ watchdog's NMI, and hvloader's use of its UEFI variable.
 ## Open points
 
 - Stamping and checking the watchdog, and counting exits, from the root's and the children's run loops
-  (`root-vmx`, `world-switch`), once those reach main.
+  (`root-vmx`, `world-switch`), and serving the `Stats` call's exits scope (`hypercall-core`), once those reach main.
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.
