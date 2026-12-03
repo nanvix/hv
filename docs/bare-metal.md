@@ -87,6 +87,26 @@ a catch-all VT-d unit, as it must on real hardware ([what hv refuses](#what-hv-r
 `cargo xtask qemu usb-boot` boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, which is the
 check to run before writing a stick.
 
+### Test-lab options
+
+> **Warning:** the image is for a test lab only. Never use it on a machine that holds anything of value, or that
+> anyone outside the lab can reach. Root has no password and is logged in automatically on COM2. Whoever controls
+> the root controls every partition that hv runs: the root creates them, maps their memory, and runs their devices.
+
+Two build options open the image further, for a test machine that needs them:
+
+- `--autologin-tty1` also logs root in on tty1, the display's console, for a machine without a serial port.
+- `--ssh-key <file>` authorizes the OpenSSH public keys in `<file>` for root, beside the key that `cargo xtask
+  images` generated. `<file>` is a `.pub` file; xtask refuses a private key. It lets other machines in the lab
+  reach the root over SSH without a copy of the generated key.
+
+```powershell
+cargo xtask image usb --autologin-tty1 --ssh-key $HOME\.ssh\id_ed25519.pub
+```
+
+Both edit the image's root partition in the build container, so they need Docker
+([docker](../docker/README.md#image-usbs-test-lab-options)).
+
 ## Writing the image
 
 Writing the image replaces everything on the stick, so first make sure which disk the stick is: by its bus (USB),
@@ -124,8 +144,9 @@ to the end.
 3. hv's log goes to the display (the GOP console) and to COM1. It brings up VT-d, starts the other CPUs, and boots
    the root.
 4. The root's console is on the display (`console=tty0`) and on COM2 (`console=ttyS1,115200`), where root is
-   logged in automatically. Root has no password: log in over SSH with the key that the image build generated,
-   `ssh -i target/images/ssh/id_ed25519 root@<address>`.
+   logged in automatically (on the display too, with `--autologin-tty1`). Root has no password: log in over SSH
+   with the key that the image build generated, `ssh -i target/images/ssh/id_ed25519 root@<address>`, or with one
+   that `--ssh-key` added.
 
 Until the parts that the [status](#bare-metal) lists are on `main`, a stick gets as far as hv's start-up log: hv
 stops once it has checked its CPUs, without VT-d, so step 3's VT-d bring-up and root boot, and step 4, wait for
