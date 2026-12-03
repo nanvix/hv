@@ -94,5 +94,6 @@ fn bits_are_the_handleable_msrs_of_the_ranges() {
     assert_eq!(bits(&[]), 0);
     assert_eq!(bits(&[(0x174, 0x176), (0xc000_0100, 0xc000_0103)]), 0xf007);
     assert_eq!(bits(&[(0xda0, 0xda0), (0x10, 0x20)]), 0x40);
-    assert_eq!(bits(&[(0, u32::MAX)]), ALL);
+    assert_eq!(bits(&[(0, u32::MAX)]), all());
+    assert_eq!(all(), (1 << HANDLEABLE_MSRS.len()) - 1);
 }
