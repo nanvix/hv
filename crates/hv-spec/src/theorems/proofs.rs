@@ -178,10 +178,70 @@ pub proof fn lemma_next_t4_tag_reuse(pre: State, post: State, step: Step)
     ensures
         t4_tag_reuse(pre, post),
 {
-    if let Step::Hypercall { cpu, call, outcome } = step {
-        crate::hypercall::proofs::lemma_hypercall(pre, post, cpu, call, outcome);
+    if let Step::Hypercall { cpu, call, outcome, len } = step {
+        crate::hypercall::proofs::lemma_hypercall(pre, post, cpu, call, outcome, len);
     } else {
         assert(post.partitions.dom() <= pre.partitions.dom());
+    }
+}
+
+/// If hv refines the model (`refines`), every state that it reaches satisfies the invariant, and
+/// so T1–T5 and T10.
+pub proof fn lemma_end_to_end<C>(
+    start: spec_fn(C) -> bool,
+    step: spec_fn(C, C) -> bool,
+    abs: spec_fn(C) -> State,
+    c: C,
+)
+    requires
+        refines(start, step, abs),
+        reachable(start, step, c),
+    ensures
+        inv(abs(c)),
+        t1_child_memory_isolation(abs(c)),
+        t2_hv_integrity(abs(c)),
+        t3_root_confinement(abs(c)),
+        t4_tlb_safety(abs(c)),
+        t5_interrupt_isolation(abs(c)),
+        t10_child_confinement(abs(c)),
+{
+    let trace = choose|trace: Seq<C>| #[trigger]
+        trace_from(start, step, trace) && trace.last() == c;
+    lemma_trace_inv(start, step, abs, trace, trace.len() - 1);
+    lemma_inv_t1(abs(c));
+    lemma_inv_t2(abs(c));
+    lemma_inv_t3(abs(c));
+    lemma_inv_t4(abs(c));
+    lemma_inv_t5(abs(c));
+    lemma_inv_t10(abs(c));
+}
+
+/// Every state of a trace of a system that refines the model abstracts to a state that satisfies
+/// the invariant.
+proof fn lemma_trace_inv<C>(
+    start: spec_fn(C) -> bool,
+    step: spec_fn(C, C) -> bool,
+    abs: spec_fn(C) -> State,
+    trace: Seq<C>,
+    i: int,
+)
+    requires
+        refines(start, step, abs),
+        trace_from(start, step, trace),
+        0 <= i < trace.len(),
+    ensures
+        inv(abs(trace[i])),
+    decreases i,
+{
+    if i == 0 {
+        crate::system::proofs::lemma_init(abs(trace[0]));
+    } else {
+        lemma_trace_inv(start, step, abs, trace, i - 1);
+        assert(step(trace[i - 1], trace[i]));
+        let (steps, t) = choose|steps: Seq<Step>, t: State| #[trigger]
+            runs(abs(trace[i - 1]), steps, t) && caches_settle(t, abs(trace[i]));
+        crate::system::proofs::lemma_runs_inv(abs(trace[i - 1]), steps, t);
+        crate::env::proofs::lemma_caches_settle_inv(t, abs(trace[i]));
     }
 }
 
