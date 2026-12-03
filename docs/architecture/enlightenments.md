@@ -72,7 +72,9 @@ These completion rules are in the [ABI](../abi.md#exit-messages). A rep call tha
 the VMCALL, with its new start index in the control word (RCX, or EDX:EAX in the 32-bit form), as hv's own calls do.
 
 **Synthetic MSRs** take the same path, with `MSR_INTERCEPT`. `hv1` answers them, or the VMM's APIC does for the APIC
-MSRs. The VMM returns an RDMSR's value in RAX and RDX, and moves RIP past the instruction.
+MSRs. For an access that succeeds, the VMM returns an RDMSR's value in RAX and RDX, and moves RIP past the
+instruction. For an MSR that isn't implemented, or an access that the MSR refuses, the VMM injects #GP with
+`SetVpRegisters` (pending event 0) and leaves RIP on the instruction, as OpenVMM's hv backend already does.
 
 **Interrupts** flow the other way. When a synthetic timer fires or a VMBus message arrives, `hv1` writes the message
 into the guest's message page and requests the SINT's vector from the VMM's APIC. If the VP is running, the VMM
