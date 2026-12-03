@@ -138,7 +138,7 @@ changes only by the tables that come and go; and a table that an unmapping unlin
 invalidation that follows the unmapping is done, since the partition table quarantines it and a call that takes pool
 frames first carries out the pending invalidation. Both forms of a large page translate every guest-physical address
 alike through hardware's walk, to the same host address with the same rights and memory type; only the size of what a
-processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). Every call that changes a mapping, of a 4 KiB
+processor caches differs. Every call that changes a mapping, of a 4 KiB
 page or a large one, also goes through memories that each translate every guest-physical address as before or as
 after the call, so a processor that walks the EPT meanwhile finds only an address's old translation or its new one,
 even while a table-backed large page changes one entry at a time. The proofs consider each of those memories whole; a
