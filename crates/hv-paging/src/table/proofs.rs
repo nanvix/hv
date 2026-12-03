@@ -345,6 +345,29 @@ pub proof fn lemma_disciplined_extend<F: Format>(
     }
 }
 
+/// A history that's disciplined from `s` up to its memory `h.len() - 1`, and from there on, is
+/// disciplined from `s`: changes that each keep it compose.
+pub proof fn lemma_disciplined_concat<F: Format>(
+    h: Seq<Map<u64, Seq<u64>>>,
+    s: int,
+    g: Seq<Map<u64, Seq<u64>>>,
+    root: u64,
+    levels: nat,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        disciplined::<F>(h, s, root, levels, max_leaf, max_phys),
+        disciplined::<F>(g, h.len() - 1, root, levels, max_leaf, max_phys),
+        h.len() <= g.len(),
+        forall|j: int| 0 <= j < h.len() ==> #[trigger] g[j] == h[j],
+    ensures
+        disciplined::<F>(g, s, root, levels, max_leaf, max_phys),
+{
+    reveal(disciplined);
+    lemma_disciplined_extend::<F>(h, s, g, root, levels, max_leaf, max_phys);
+}
+
 impl<F: Format, M: TableMem> PageTable<F, M> {
     /// The invariant's facts about table `t` and its entry `i`.
     pub(super) proof fn lemma_entry(&self, t: u64, i: int)
