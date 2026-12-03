@@ -23,9 +23,13 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::guest::{CHILD_CR0, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::Blocks;
+#[cfg(verus_only)]
+use super::policy::value_valid;
+#[cfg(verus_only)]
+use super::xsave::spec::{features_ok, lemma_features_ok};
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::{Record, XsaveArea};
@@ -547,6 +551,73 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         lemma_agrees(vp, features, *rec);
     }
     read::<B, M>(rec, n)
+}
+
+/// Sets register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec` and
+/// whose XSAVE components are `features`, to `value`, which it may hold. The record stays one
+/// that any CPU may load.
+pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &mut Record<B>,
+    features: u64,
+    n: u32,
+    value: u128,
+    Ghost(vp): Ghost<Vp>,
+)
+    requires
+        agrees(vp, features, *old(rec)),
+        old(rec).idle(M::caps()),
+        old(rec).areas::<M>(),
+        features_ok(vp.cpuid, features),
+        known_register(n as nat),
+        n != TSC,
+        value_valid(vp.cpuid, n as nat, value as int),
+    ensures
+        final(rec).idle(M::caps()),
+        final(rec).areas::<M>(),
+        agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+{
+    let _ = features;
+    let ghost before = *rec;
+    proof {
+        lemma_agrees(vp, features, before);
+        lemma_features_ok(vp.cpuid, features);
+        lemma_valid_fits(vp.cpuid, n as nat, value as int);
+    }
+    write::<B, M>(rec, n, value);
+    let ghost mid = *rec;
+    rec.last_cpu = None;
+    proof {
+        lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
+        lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+    }
+}
+
+/// Makes VP `vp`, whose record is `rec` and whose XSAVE components are `features`, active, as
+/// writing its internal activity state does. The record stays one that any CPU may load.
+pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &mut Record<B>,
+    features: u64,
+    Ghost(vp): Ghost<Vp>,
+)
+    requires
+        agrees(vp, features, *old(rec)),
+        old(rec).idle(M::caps()),
+        old(rec).areas::<M>(),
+    ensures
+        final(rec).idle(M::caps()),
+        final(rec).areas::<M>(),
+        agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
+{
+    let _ = features;
+    proof {
+        lemma_agrees(vp, features, *rec);
+    }
+    rec.block.set_activity(Activity::Active);
+    rec.last_cpu = None;
+    proof {
+        lemma_agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *rec);
+        lemma_activated(*old(rec), *rec, features, vp.regs);
+    }
 }
 
 } // verus!

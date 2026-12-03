@@ -160,6 +160,81 @@ pub open spec fn placed(l: Loc) -> bool {
     }
 }
 
+/// The TLFS place of segment register `s` after ES (`segment_at`'s inverse).
+pub open spec fn segment_index(s: Segment) -> nat {
+    match s {
+        Segment::Es => 0,
+        Segment::Cs => 1,
+        Segment::Ss => 2,
+        Segment::Ds => 3,
+        Segment::Fs => 4,
+        Segment::Gs => 5,
+        Segment::Ldtr => 6,
+        Segment::Tr => 7,
+    }
+}
+
+/// The TLFS name of the register that place `l` holds (`loc`'s inverse), or 0 if none.
+pub open spec fn name_of(l: Loc) -> nat {
+    match l {
+        Loc::Cr0 => name::CR0.0 as nat,
+        Loc::Cr4 => name::CR4.0 as nat,
+        Loc::Block(r) => match r {
+            Reg::Gpr(k) => (name::RAX.0 + k) as nat,
+            Reg::Rip => name::RIP.0 as nat,
+            Reg::Rflags => name::RFLAGS.0 as nat,
+            Reg::Cr2 => name::CR2.0 as nat,
+            Reg::Cr3 => name::CR3.0 as nat,
+            Reg::Dr(k) => (name::DR0.0 + k) as nat,
+            Reg::Dr6 => name::DR6.0 as nat,
+            Reg::Dr7 => name::DR7.0 as nat,
+            Reg::Efer => name::EFER.0 as nat,
+            Reg::Pat => name::PAT.0 as nat,
+            Reg::SysenterCs => name::SYSENTER_CS.0 as nat,
+            Reg::SysenterEip => name::SYSENTER_EIP.0 as nat,
+            Reg::SysenterEsp => name::SYSENTER_ESP.0 as nat,
+            _ => 0,
+        },
+        Loc::Segment(s) => (name::ES.0 + segment_index(s)) as nat,
+        Loc::Table(gdtr) => if gdtr {
+            name::GDTR.0 as nat
+        } else {
+            name::IDTR.0 as nat
+        },
+        Loc::Interrupt => name::INTERRUPT_STATE.0 as nat,
+        Loc::Msr(k) => if k == 0 {
+            name::STAR.0 as nat
+        } else if k == 1 {
+            name::LSTAR.0 as nat
+        } else if k == 2 {
+            name::CSTAR.0 as nat
+        } else if k == 3 {
+            name::SFMASK.0 as nat
+        } else if k == 4 {
+            name::KERNEL_GS_BASE.0 as nat
+        } else if k == 5 {
+            name::TSC_AUX.0 as nat
+        } else {
+            name::XSS.0 as nat
+        },
+        Loc::Mtrr(k) => if k == 0 {
+            name::MTRR_DEF_TYPE.0 as nat
+        } else if k < 9 {
+            (name::MTRR_PHYS_BASE0.0 + k - 1) as nat
+        } else if k < 17 {
+            (name::MTRR_PHYS_MASK0.0 + k - 9) as nat
+        } else {
+            (name::MTRR_FIX64K_00000.0 + k - 17) as nat
+        },
+        Loc::Xmm(k) => (name::XMM0.0 + k) as nat,
+        Loc::Cr8 => name::CR8.0 as nat,
+        Loc::Xcr0 => name::XFEM.0 as nat,
+        Loc::Pending => name::PENDING_INTERRUPTION.0 as nat,
+        Loc::Event => name::PENDING_EVENT0.0 as nat,
+        Loc::Zero => 0,
+    }
+}
+
 /// A segment register's TLFS value (hv-abi's `SegmentRegister`): `base` in bits 63:0, `limit` in
 /// bits 95:64, `selector` in bits 111:96, and `attributes` in bits 127:112.
 pub open spec fn segment_bits(base: u64, limit: u64, selector: u64, attributes: u64) -> u128 {

@@ -4,13 +4,27 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::register::interrupt_state;
+use hv_abi_verus::register::pending_interruption as pending;
+use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::spec::le_bytes;
+use hv_partition::ports::vps::TSC;
 use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
+use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u16, le_u32, le_u64, le_u128};
+use hv_spec::abi::registers::{
+    EAX, EBX, ECX, Table, cr4_allowed, gate, interruption_valid, reports,
+};
+use hv_spec::abi::xsave::{XSAVE_REST, area_size};
+use hv_spec::abi::{reg_value, register_value_valid};
+use hv_spec::prim::Regs;
+use hv_virt::block::ControlBlock;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
 
+use super::super::policy::value_valid;
+use super::super::xsave::proofs::lemma_rest_kept;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::record::Record;
 
 verus! {
 
@@ -299,6 +313,285 @@ pub proof fn lemma_pending_round_trip(v: u64)
                 assert(interruption(delivery(v)) == event_bits(6, vector, len));
             }
         }
+    }
+}
+
+/// Every register's place is one that `loc` uses, and only that register's but for the registers
+/// that v0 holds at zero, which are nowhere.
+pub proof fn lemma_loc(n: nat)
+    ensures
+        placed(loc(n)),
+        !(loc(n) is Zero) ==> name_of(loc(n)) == n,
+{
+}
+
+/// Two registers in the same place, somewhere, are the same register.
+pub proof fn lemma_loc_injective(m: nat, n: nat)
+    requires
+        loc(m) == loc(n),
+        !(loc(m) is Zero),
+    ensures
+        m == n,
+{
+    lemma_loc(m);
+    lemma_loc(n);
+}
+
+/// A feature gate within `mask` stays within it.
+proof fn lemma_gate(on: bool, bits: u64, mask: u64)
+    requires
+        bits & !mask == 0,
+    ensures
+        gate(on, bits) & !mask == 0,
+{
+    if !on {
+        assert(0u64 & !mask == 0) by (bit_vector);
+    }
+}
+
+/// CR4's bits that a VP's CPUID table can allow are none that hv owns.
+pub proof fn lemma_cr4_allowed(t: Table)
+    ensures
+        cr4_allowed(t) & OWNED_CR4 == 0,
+{
+    let m: u64 = 0x1877_1fff;
+    assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(0x800u64 & !m == 0 && 0x1000u64 & !m == 0 && 0x1_0000u64 & !m == 0) by (bit_vector)
+        requires
+            m == 0x1877_1fff,
+    ;
+    assert(0x2_0000u64 & !m == 0 && 0x4_0000u64 & !m == 0 && 0x10_0000u64 & !m == 0) by (bit_vector)
+        requires
+            m == 0x1877_1fff,
+    ;
+    assert(0x20_0000u64 & !m == 0 && 0x40_0000u64 & !m == 0 && 0x800_0000u64 & !m == 0)
+        by (bit_vector)
+        requires
+            m == 0x1877_1fff,
+    ;
+    assert(0x1000_0000u64 & !m == 0) by (bit_vector)
+        requires
+            m == 0x1877_1fff,
+    ;
+    let g1 = gate(reports(t, 7, 0, ECX, 2), 0x800);
+    let g2 = gate(reports(t, 7, 0, ECX, 16), 0x1000);
+    let g3 = gate(reports(t, 7, 0, EBX, 0), 0x1_0000);
+    let g4 = gate(reports(t, 1, 0, ECX, 17), 0x2_0000);
+    let g5 = gate(reports(t, 1, 0, ECX, 26), 0x4_0000);
+    let g6 = gate(reports(t, 7, 0, EBX, 7), 0x10_0000);
+    let g7 = gate(reports(t, 7, 0, EBX, 20), 0x20_0000);
+    let g8 = gate(reports(t, 7, 0, ECX, 3), 0x40_0000);
+    let g9 = gate(reports(t, 7, 1, EAX, 6), 0x800_0000);
+    let g10 = gate(reports(t, 7, 1, EAX, 26), 0x1000_0000);
+    lemma_gate(reports(t, 7, 0, ECX, 2), 0x800, m);
+    lemma_gate(reports(t, 7, 0, ECX, 16), 0x1000, m);
+    lemma_gate(reports(t, 7, 0, EBX, 0), 0x1_0000, m);
+    lemma_gate(reports(t, 1, 0, ECX, 17), 0x2_0000, m);
+    lemma_gate(reports(t, 1, 0, ECX, 26), 0x4_0000, m);
+    lemma_gate(reports(t, 7, 0, EBX, 7), 0x10_0000, m);
+    lemma_gate(reports(t, 7, 0, EBX, 20), 0x20_0000, m);
+    lemma_gate(reports(t, 7, 0, ECX, 3), 0x40_0000, m);
+    lemma_gate(reports(t, 7, 1, EAX, 6), 0x800_0000, m);
+    lemma_gate(reports(t, 7, 1, EAX, 26), 0x1000_0000, m);
+    assert(cr4_allowed(t) == 0x7ff | g1 | g2 | g3 | g4 | g5 | g6 | g7 | g8 | g9 | g10);
+    assert((0x7ffu64 | g1 | g2 | g3 | g4 | g5 | g6 | g7 | g8 | g9 | g10) & 0x1_0388_6000u64 == 0)
+        by (bit_vector)
+        requires
+            m == 0x1877_1fff,
+            g1 & !m == 0,
+            g2 & !m == 0,
+            g3 & !m == 0,
+            g4 & !m == 0,
+            g5 & !m == 0,
+            g6 & !m == 0,
+            g7 & !m == 0,
+            g8 & !m == 0,
+            g9 & !m == 0,
+            g10 & !m == 0,
+    ;
+}
+
+/// A pending interruption that VM entry can inject (`registers::interruption_valid`) is one that a
+/// delivery gives.
+pub proof fn lemma_interruption_wf(value: int)
+    requires
+        0 <= value < 0x1_0000_0000_0000_0000,
+        interruption_valid(value),
+    ensures
+        pending_wf(value as u64),
+{
+    let v = value as u64;
+    assert(pending::NMI == 2 && pending::EXCEPTION == 3 && pending::SOFTWARE_INTERRUPT == 4);
+    assert(pending::PRIVILEGED_SOFTWARE_EXCEPTION == 5 && pending::SOFTWARE_EXCEPTION == 6);
+    assert((v / 2) % 8 == (v >> 1u64) & 7 && (v / 0x10) % 2 == (v >> 4u64) & 1 && (v / 0x20) % 0x10
+        == (v >> 5u64) & 0xf && v % 2 == v & 1 && (v / 0x200) % 0x80 == (v >> 9u64) & 0x7f && v
+        / 0x1_0000_0000 == v >> 32u64) by (bit_vector);
+    assert((v / 0x1_0000) % 0x1_0000 < 0x100 ==> (v >> 24u64) & 0xff == 0 && (v >> 16u64) & 0xff
+        == (v / 0x1_0000) % 0x1_0000) by (bit_vector);
+    assert(((v >> 4u64) & 1 == 1) == (v & 0x10 != 0)) by (bit_vector);
+}
+
+/// `lemma_valid_fits` for the names below the XMM registers': the activity state, the pending
+/// events, the interrupt state, and the general registers.
+proof fn lemma_fits_events(t: Table, n: nat, value: int)
+    requires
+        known_register(n),
+        n < name::XMM0.0,
+        value_valid(t, n, value),
+        0 <= value < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
+    ensures
+        fits(loc(n), value),
+{
+    reveal(register_value_valid);
+    if n == name::PENDING_INTERRUPTION.0 {
+        lemma_interruption_wf(value);
+    }
+}
+
+/// `lemma_valid_fits` for the XMM, control, and debug registers.
+proof fn lemma_fits_controls(t: Table, n: nat, value: int)
+    requires
+        known_register(n),
+        name::XMM0.0 <= n < name::ES.0,
+        value_valid(t, n, value),
+        0 <= value < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
+    ensures
+        fits(loc(n), value),
+{
+    reveal(register_value_valid);
+    if n == name::CR4.0 {
+        let (v, a) = (value as u64, cr4_allowed(t));
+        lemma_cr4_allowed(t);
+        assert(OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+        assert(v & 0x1_0388_6000u64 == 0) by (bit_vector)
+            requires
+                v & !a == 0,
+                a & 0x1_0388_6000u64 == 0,
+        ;
+    }
+}
+
+/// `lemma_valid_fits` for the segment and table registers.
+proof fn lemma_fits_segments(t: Table, n: nat, value: int)
+    requires
+        known_register(n),
+        name::ES.0 <= n < name::TSC.0,
+        value_valid(t, n, value),
+        0 <= value < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
+    ensures
+        fits(loc(n), value),
+{
+    reveal(register_value_valid);
+}
+
+/// `lemma_valid_fits` for the MSRs up to SFMASK.
+proof fn lemma_fits_msrs(t: Table, n: nat, value: int)
+    requires
+        known_register(n),
+        name::TSC.0 < n <= name::SFMASK.0,
+        value_valid(t, n, value),
+        0 <= value < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
+    ensures
+        fits(loc(n), value),
+{
+    reveal(register_value_valid);
+}
+
+/// `lemma_valid_fits` for the MTRRs and the MSRs after them.
+proof fn lemma_fits_mtrrs(t: Table, n: nat, value: int)
+    requires
+        known_register(n),
+        name::SFMASK.0 < n,
+        value_valid(t, n, value),
+        0 <= value < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
+    ensures
+        fits(loc(n), value),
+{
+    reveal(register_value_valid);
+}
+
+/// A value that register `n` of a VP with CPUID table `t` may hold fits the register's place.
+pub proof fn lemma_valid_fits(t: Table, n: nat, value: int)
+    requires
+        known_register(n),
+        n != TSC,
+        value_valid(t, n, value),
+        0 <= value < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
+    ensures
+        fits(loc(n), value),
+{
+    if n < name::XMM0.0 {
+        lemma_fits_events(t, n, value);
+    } else if n < name::ES.0 {
+        lemma_fits_controls(t, n, value);
+    } else if n < name::TSC.0 {
+        lemma_fits_segments(t, n, value);
+    } else if n <= name::SFMASK.0 {
+        lemma_fits_msrs(t, n, value);
+    } else {
+        lemma_fits_mtrrs(t, n, value);
+    }
+}
+
+/// Setting register `n` to `x` in a record that holds `regs` gives one that holds `regs` with `n`
+/// at `x`, whatever the CPU that ran it last.
+pub proof fn lemma_set<B: ControlBlock>(
+    old: Record<B>,
+    mid: Record<B>,
+    new: Record<B>,
+    features: u64,
+    regs: Regs,
+    n: nat,
+    x: int,
+)
+    requires
+        holds(old, features, regs),
+        written(old, mid, n, x),
+        new == (Record { last_cpu: new.last_cpu, ..mid }),
+        known_register(n),
+        n != TSC,
+        area_size(features) <= 4096,
+    ensures
+        holds(new, features, regs.insert(n, x)),
+{
+    let after = regs.insert(n, x);
+    assert forall|m: nat| known_register(m) && m != TSC implies #[trigger] value(new, m)
+        == reg_value(after, m) by {
+        assert(value(new, m) == value(mid, m));
+        if m != n {
+            lemma_loc(m);
+            if !(loc(m) is Zero) && loc(m) == loc(n) {
+                lemma_loc_injective(m, n);
+            }
+            assert(value(mid, m) == value(old, m));
+            assert(value(old, m) == reg_value(regs, m));
+        }
+    }
+    lemma_rest_kept(features, area(old), area(mid));
+    assert(n != XSAVE_REST);
+}
+
+/// A record that differs from `old` only in its activity and the CPU that ran it last holds the
+/// same registers.
+pub proof fn lemma_activated<B: ControlBlock>(
+    old: Record<B>,
+    new: Record<B>,
+    features: u64,
+    regs: Regs,
+)
+    requires
+        holds(old, features, regs),
+        new.block.guest() == (hv_virt::guest::spec::Guest {
+            activity: new.block.guest().activity,
+            ..old.block.guest()
+        }),
+        new == (Record { block: new.block, last_cpu: new.last_cpu, ..old }),
+    ensures
+        holds(new, features, regs),
+{
+    assert forall|n: nat| known_register(n) && n != TSC implies #[trigger] value(new, n)
+        == reg_value(regs, n) by {
+        assert(value(new, n) == value(old, n));
     }
 }
 
