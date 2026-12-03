@@ -105,10 +105,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& counts is Some <==> s.is_child(p as nat)
                     &&& counts matches Some(c) ==> c.mapped_pages == s.aspace(p as nat).len()
                 },
-            counts matches Some(c) && self.table_frames(p as nat).len() + self.vps.metadata(
+            counts matches Some(c) ==> (self.table_frames(p as nat).len() + self.vps.metadata(
                 p as nat,
             ).len() <= u64::MAX ==> c.pool_frames == self.table_frames(p as nat).len()
-                + self.vps.metadata(p as nat).len(),
+                + self.vps.metadata(p as nat).len()),
     {
         let i = self.slot(p)?;
         let child = self.child_at(i);
