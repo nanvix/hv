@@ -2,10 +2,10 @@
 
 `hvdrv` is hv's driver in the root partition's kernel (PLAN.md §4.9), and the only caller of hv: a VMCALL from
 root user mode raises #UD. It finds hv through hv's CPUID discovery leaves, and under hv it registers `/dev/hv`,
-through which the root's VMMs create and run child partitions. So far `/dev/hv` answers only `GET_INFO`: the rest of
-its interface comes with the next steps of `hvdrv-module`. This page describes how it's built, packaged, and loaded;
-[the ABI](abi.md) describes the hypercalls that it makes, and [root-side software](architecture/root-software.md) its
-place in the root.
+through which the root's VMMs create and run child partitions. So far `/dev/hv` answers `GET_INFO` and the partition
+ioctls, without deposits yet: the rest of its interface comes with the next steps of `hvdrv-module`. This page
+describes how it's built, packaged, and loaded; [the ABI](abi.md) describes the hypercalls that it makes, and
+[root-side software](architecture/root-software.md) its place in the root.
 
 ## Building
 
@@ -83,7 +83,7 @@ at a time.
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
 | `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report | None |
-| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup | `CreatePartition` |
+| `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
 | `MAP_GPA` | `MapGpa` | Pins memory of the caller's, and maps it into the partition | `MapGpaPages` |
@@ -153,11 +153,11 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
 | `ENOENT` | A partition or VP that isn't the file's, or `INVALID_PARTITION_ID` |
 | `EEXIST` | A mapping that overlaps another, or `OBJECT_IN_USE` |
 | `EBUSY` | `INVALID_PARTITION_STATE` or `INVALID_VP_STATE`: the partition's phase, or a VP that's running or shut down |
-| `ENOMEM` | No kernel memory, a deposit that hv refused (`INSUFFICIENT_MEMORY`), or `NO_RESOURCES` |
+| `ENOMEM` | No kernel memory, or a deposit that hv refused (`INSUFFICIENT_MEMORY`) |
 | `EFAULT` | A bad user pointer, or memory that Linux can't pin |
 | `EACCES` | `ACCESS_DENIED` |
 | `EINTR` | `RUN_VP` stopped by `immediate_exit` or a signal; a long `MAP_GPA` stopped by a fatal signal |
-| `ENOSPC` | A state buffer that's too small (`INSUFFICIENT_BUFFER`) |
+| `ENOSPC` | A state buffer that's too small (`INSUFFICIENT_BUFFER`), or a partition beyond hv's partition cap (`NO_RESOURCES`) |
 | `EOPNOTSUPP` | `FEATURE_UNAVAILABLE`, or a call code that hv doesn't know |
 | `EIO` | Any other status: a call that hv answered in a way that its ABI doesn't allow |
 
@@ -165,9 +165,10 @@ might still use (pinned memory, run pages, deposits) instead of freeing it. The 
 
 - **Host unit tests** cover the modules that don't use the kernel crate (above), in every `hvdrv-kmod` build.
 - **Without hv:** hvdrv reaches hv only through its `cpu` module, which its test build (`--cfg hvdrv_fake`)
-  replaces with a fake hv, `tests/fake_hv.rs`, whose discovery leaves describe an hv v0. So hvdrv registers
-  `/dev/hv` on a root without hv, and the user-space test, `tests/user.rs`, drives its ioctls. `tests/build.sh`
-  builds both with the kernel's toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
+  replaces with a fake hv, `tests/fake_hv.rs`. Its discovery leaves describe an hv v0, and it answers hvdrv's
+  hypercalls as hv's ABI says, with small fixed capacities. So hvdrv registers `/dev/hv` on a root without hv, and
+  the user-space test, `tests/user.rs`, drives its ioctls. `tests/build.sh` builds both with the kernel's
+  toolchain, and every `hvdrv-kmod` build runs it, so they keep building.
   `tests/check.sh` runs them on the root disk, as root: it checks that the installed hvdrv finds no hv, swaps in the
   test build, runs the user-space test, checks that root without `CAP_SYS_ADMIN` can't open `/dev/hv` and that an
   open file keeps the module loaded, fails on any kernel warning, and loads the installed hvdrv again.
