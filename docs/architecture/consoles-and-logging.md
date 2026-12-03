@@ -23,13 +23,13 @@ stateDiagram-v2
     direction LR
     [*] --> HvConsole: hv draws a text console
     HvConsole --> RootOwned: hv starts the root
-    HvConsole --> PanicScreen: hv panics
-    RootOwned --> PanicScreen: hv panics
+    HvConsole --> PanicScreen: hv hits a fatal error
+    RootOwned --> PanicScreen: hv hits a fatal error
     PanicScreen --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
 ```
 
-After the hand-over, hv draws only on panic. After a panic, hv shows the panic screen if it has a GOP console, then
-stops the platform explicitly. When CPUID reports a hypervisor, as in test runs, it writes QEMU's `isa-debug-exit`
+After the hand-over, hv draws only after a fatal error. After one, hv shows the panic screen if it has a GOP console,
+then stops the platform explicitly. When CPUID reports a hypervisor, as in test runs, it writes QEMU's `isa-debug-exit`
 device, which ends a QEMU run at once; a test that exercises the reset, such as the warm-reboot test, has hv skip
 that write. If the run goes on, as on bare metal, in a VM without that device, or in such a test, hv waits the
 panic delay when it has drawn a panic screen ([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then
