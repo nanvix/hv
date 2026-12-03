@@ -107,6 +107,7 @@ impl<M: TableMem> Tables<M> {
         let root = match take(&mut mem, alloc, limit) {
             Some(f) => f,
             None => {
+                mem.forget(context);
                 alloc.release(context);
                 proof {
                     assert(alloc.used() =~= old(alloc).used());
