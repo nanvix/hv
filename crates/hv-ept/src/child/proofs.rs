@@ -17,7 +17,7 @@ use hv_paging::ept::proofs::lemma_translation;
 use hv_paging::ept::spec::translation;
 use hv_paging::format::MAX_PHYS;
 use hv_paging::table::proofs::lemma_walk_leaf;
-use hv_paging::table::spec::{page_ok, same_page, walk, walk_steps, walk_wf};
+use hv_paging::table::spec::{disciplined, page_ok, same_page, walk, walk_steps, walk_wf};
 
 verus! {
 
@@ -473,6 +473,29 @@ impl<M: TableMem> ChildEpt<M> {
         }
         assert(m =~= self.view());
         assert(self.memories().last() == translations(self.history().last(), root));
+    }
+
+    /// Each memory of the history has its translations in `memories()`, and the walks of the
+    /// current memory read only well-formed entries: where the discipline that each call keeps
+    /// (`steps_from`) starts, for an address space that no call has changed yet. The root table
+    /// is one of the tables.
+    pub proof fn lemma_history(&self)
+        requires
+            self.wf(),
+        ensures
+            self.memories().len() == self.history().len(),
+            disciplined::<Ept>(
+                self.history(),
+                self.history().len() - 1,
+                self.spec_root(),
+                4,
+                2,
+                self.spec_max_phys(),
+            ),
+            self.tables().contains(self.spec_root()),
+    {
+        self.table.lemma_disciplined_start();
+        self.table.lemma_root_frame();
     }
 
     /// The EPT maps nothing exactly when the address space translates no guest frame.

@@ -974,6 +974,27 @@ pub proof fn lemma_memories_current<M: TableMem>(ept: RootEpt<M>)
     assert(ept.memories().last() == translations(ept.history().last(), ept.table().spec_root()));
 }
 
+/// Each memory of the history has its translations in `memories()`, and the walks of the current
+/// memory read only well-formed entries: where the discipline that each call keeps (`steps_from`)
+/// starts, for the root's EPT as it was built.
+pub proof fn lemma_history<M: TableMem>(ept: RootEpt<M>)
+    requires
+        ept.wf(),
+        ept.table().synced(),
+    ensures
+        ept.memories().len() == ept.history().len(),
+        disciplined::<Ept>(
+            ept.history(),
+            ept.history().len() - 1,
+            ept.table().spec_root(),
+            4,
+            ept.table().spec_max_leaf() as nat,
+            ept.table().spec_max_phys(),
+        ),
+{
+    ept.table().lemma_disciplined_start();
+}
+
 /// Retyping frames keeps the root's pages: only memory types change.
 pub proof fn lemma_retyped_pages<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>)
     requires
