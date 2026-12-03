@@ -59,7 +59,7 @@ and 3 (`-- --smt-option smt.random_seed=<n>`), and once with one solver instance
 (`-- -V spinoff-all`). A failure shows up in the workflow's runs: the proof is fixed before more code builds on it.
 
 `linux-artifacts.yml` frees disk space on the runner, builds the build image with `cargo xtask build-image`, tests
-`hv-abi` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
+`hv-abi` and `libhv` in it, and builds the RPMs with `cargo xtask rpms` (see [docker/README.md](../docker/README.md)). It uploads
 `target/images/` as the `linux-artifacts` artifact, kept for 7 days: the image's package and toolchain list, and the
 `kernel-hv` RPMs. A cold `kernel-hv` build takes 1 to 1.5 hours on the runner's 4 CPUs (59 to 94 minutes in its first
 three runs), so the job's timeout is 3 hours, and the built RPMs are cached under a key that covers what `rpms.sh`
@@ -77,6 +77,12 @@ the `hv-tools` RPM, and skips the RPMs the same way, since it doesn't change `ke
 `hv-tools` after `kernel-hv`, so such a run doesn't build `hv-tools` either: the next run that builds the RPMs does,
 at the latest the nightly one, which always builds them. A change to the tools' packaging (`packaging/rpm/hv-tools`)
 always builds the RPMs.
+
+OpenVMM's `virt_hv` links `libhv`, and OpenVMM builds with its own toolchain (1.97.1, `[openvmm]` in
+`tools/versions.toml`), so `libhv` builds with it as well as with `rust-toolchain.toml`'s (owner decision,
+2026-12-01). The `lint` and `test` jobs cover the latter; this job runs `libhv`'s tests with OpenVMM's toolchain,
+which the build image installs, whenever it runs: for a change to `root/libhv`, to `hv-abi` or `hvdrv-uapi` (in
+`root/hvdrv`), which `libhv` uses, and nightly, which catches a dependency update in `Cargo.lock`.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
