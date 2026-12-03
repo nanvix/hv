@@ -325,10 +325,10 @@ pub spec const PROC1_MODELED: u64 = 0xffd9_fffe;
 
 /// The secondary processor-based controls that the model covers: "enable EPT", "descriptor-table
 /// exiting", "enable RDTSCP", "enable VPID", "WBINVD exiting", "unrestricted guest", "PAUSE-loop
-/// exiting", "RDRAND exiting", "enable INVPCID", "RDSEED exiting", "conceal VMX from PT",
-/// "enable XSAVES/XRSTORS", "use TSC scaling", "enable user wait and pause", and "VMM bus-lock
-/// detection" (bits 1-3, 5-7, 10-12, 16, 19, 20, 25, 26, 30).
-pub spec const PROC2_MODELED: u64 = 0x4619_1cee;
+/// exiting", "RDRAND exiting", "enable INVPCID", "enable ENCLS exiting", "RDSEED exiting",
+/// "conceal VMX from PT", "enable XSAVES/XRSTORS", "use TSC scaling", "enable user wait and
+/// pause", and "VMM bus-lock detection" (bits 1-3, 5-7, 10-12, 15, 16, 19, 20, 25, 26, 30).
+pub spec const PROC2_MODELED: u64 = 0x4619_9cee;
 
 /// The primary VM-exit controls that the model covers: all but "load IA32_PERF_GLOBAL_CTRL"
 /// (bit 12), "load CET state" (bit 28), "load PKRS" (bit 29), "save IA32_PERF_GLOBAL_CTRL"
