@@ -56,7 +56,7 @@ use crate::partition::Partitions;
 use crate::partition::vp::page::dirty_name;
 use crate::partition::vp::page::read_u128;
 #[cfg(verus_only)]
-use crate::partition::vp::spec::{regs_of, set_registers, valid_all};
+use crate::partition::vp::spec::{pairs_valid, regs_of, set_registers, valid_all};
 #[cfg(verus_only)]
 use crate::partition::{Error, Reason};
 #[cfg(verus_only)]
@@ -318,9 +318,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// SET_VP_REGISTERS from input page `input`, from CPU `me`: the VP that the header names, and
     /// as many `RegisterAssoc`s after the header as the count at 12 says, up to
-    /// `SET_REGISTERS_MAX`, each with zero reserved fields and a name that v0 knows, where a later
-    /// one for a name replaces an earlier one. It returns what GET_VP_REGISTERS does, with no
-    /// output.
+    /// `SET_REGISTERS_MAX`, each with zero reserved fields, a name that v0 knows, and a value that
+    /// the VP may hold, where a later one for a name replaces an earlier one. It returns what
+    /// GET_VP_REGISTERS does, with no output.
     pub fn set_vp_registers_call(&mut self, pre: Ghost<State>, me: u32, input: &Page) -> (r: Ran)
         requires
             old(self).refines(pre@),
@@ -437,7 +437,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let (r, post, lin, out) = self.set_vp_registers(p, index, pairs, &mut page, me, pre);
         let ghost v = VpRef { partition: p as nat, index: index as nat };
-        let ghost regs = decode::vp::assocs(input@, count as nat);
+        let ghost regs = decode::vp::written(lin@.vp(v), input@, count as nat);
         let ghost call = Call::SetVpState {
             vp: v,
             regs: if lin@.has_vp(v) {
@@ -451,10 +451,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 lin@.vp(v).activity
             },
         };
+        proof {
+            proofs::lemma_pairs_valid::<V>(lin@.vp(v), input@, pairs@, count as nat);
+            decode::vp::lemma_written(lin@.vp(v), input@, count as nat);
+        }
         match r {
             Ok(()) => {
                 proof {
                     assert(lin@.has_vp(v));
+                    assert(regs == decode::vp::assocs(input@, count as nat));
                     assert(call == set_registers::<V>(lin@, v, regs_of(pairs@), dirty(page@)));
                     hv_spec::env::proofs::lemma_pool_moves_refl(post@);
                 }
@@ -471,7 +476,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         proofs::lemma_ran(lin@, lin@, call, Err(e));
                     } else if e == Error::Invalid(Reason::RegisterValue) {
                         assert(lin@.has_vp(v));
-                        assert(call == set_registers::<V>(lin@, v, regs_of(pairs@), dirty(page@)));
+                        if pairs_valid::<V>(lin@.vp(v).cpuid, pairs@) {
+                            assert(regs == decode::vp::assocs(input@, count as nat));
+                            assert(call == set_registers::<V>(
+                                lin@,
+                                v,
+                                regs_of(pairs@),
+                                dirty(page@),
+                            ));
+                        } else {
+                            proofs::lemma_union_invalid(
+                                lin@.vp(v),
+                                decode::vp::taken(page@, lin@.vp(v)),
+                                regs,
+                            );
+                        }
                         proofs::lemma_ran(lin@, lin@, call, Err(e));
                     } else if e == Error::Invalid(Reason::Parameter) {
                         assert(lin@.has_vp(v));

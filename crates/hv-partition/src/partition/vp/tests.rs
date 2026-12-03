@@ -357,8 +357,8 @@ fn writes_are_all_or_none() {
 #[test]
 fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
     let mut t = vp();
-    // Only the values that a call leaves in the registers must be valid.
-    let pairs = [(RAX, INVALID), (RAX, 1), (XMM0, 4)];
+    // The register page's values that the input replaces needn't be valid, but every pair must be.
+    let pairs = [(RAX, 7), (RAX, 1), (XMM0, 4)];
     assert_eq!(
         set_vp_registers(&mut t, 1, 0, &pairs, &[(XMM0, INVALID), (RCX, 3)]),
         Ok(())
@@ -366,6 +366,14 @@ fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
     assert_eq!(
         get_vp_registers(&mut t, 1, 0, &[RAX, RCX, XMM0], &[]),
         Ok([1, 3, 4].to_vec())
+    );
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, INVALID), (RAX, 2)], &[]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX], &[]),
+        Ok([1].to_vec())
     );
 }
 
