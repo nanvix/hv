@@ -70,6 +70,7 @@ pub open spec fn supported(caps: Caps) -> bool {
     &&& caps.major_version >= 2 || (caps.drd && caps.dwd)
     &&& caps.qi
     &&& bit(caps.sagaw, AW_4_LEVEL)
+    &&& caps.mgaw >= 30
 }
 
 } // verus!
