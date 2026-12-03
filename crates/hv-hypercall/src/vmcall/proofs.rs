@@ -21,10 +21,10 @@ use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
 use hv_spec::state::State;
 
 use super::spec::{
-    applied, encodes, failed, handled, ran, rep_outcome, simple_mid, simple_outcome,
+    applied, encodes, failed, handled, ran, rep_outcome, simple_mid, simple_outcome, wrote,
 };
 use super::{Return, VmcallRegs};
-use crate::call::spec::simple_ran;
+use crate::call::spec::{simple_ran, simple_wrote};
 use crate::rep::{self, RepCall};
 use decode::decode;
 
@@ -32,7 +32,8 @@ verus! {
 
 /// What the dispatcher did is hv-spec's hypercall step once hv returns to the root past the VMCALL
 /// of `len` bytes, from a CPU that runs its root VP at CPL 0, followed by the pool moves of the
-/// components: T7's shape (`hv_spec::theorems::t7_hypercall_correctness`).
+/// components: T7's step and pool moves (`hv_spec::theorems::t7_hypercall_correctness`), after
+/// which the CPUs' caches settle (`hv_spec::env::caches_settle`).
 pub proof fn lemma_hypercall(
     pre: State,
     mid: State,
@@ -105,7 +106,7 @@ pub proof fn lemma_return(regs: Regs, rcx: u64, ret: Return, outcome: Outcome, l
 }
 
 /// A VMCALL that ran with inputs `i` to `outcome`, which `ret` encodes, to model state `mid`,
-/// which is `post` up to pool moves, was handled with `ret`.
+/// which is `post` up to pool moves, and wrote its outputs to `out_page`, was handled with `ret`.
 pub(super) proof fn lemma_handled(
     pre: State,
     mid: State,
@@ -113,6 +114,7 @@ pub(super) proof fn lemma_handled(
     regs: VmcallRegs,
     i: Inputs,
     outcome: Outcome,
+    out_page: Seq<u8>,
     ret: Return,
 )
     requires
@@ -121,22 +123,35 @@ pub(super) proof fn lemma_handled(
         i.r8 == regs.r8,
         ran(pre, mid, decode(pre, i), outcome),
         pool_moves(mid, post),
+        wrote(pre, i, decode(pre, i), outcome, out_page),
         encodes(ret, regs.rcx, outcome),
     ensures
-        handled(pre, post, regs, i.page, ret),
+        handled(pre, post, regs, i.page, out_page, ret),
 {
     hide(decode);
     hide(ran);
+    hide(wrote);
 }
 
 /// A simple or malformed call that ran as the call modules say ran as hv-spec says, up to pool
-/// moves.
-pub(super) proof fn lemma_simple(pre: State, post: State, hc: Hypercall, s: AbiStatus, out: Output)
+/// moves, and wrote its output as hv-spec encodes it.
+pub(super) proof fn lemma_simple(
+    pre: State,
+    post: State,
+    i: Inputs,
+    hc: Hypercall,
+    s: AbiStatus,
+    out: Output,
+    page: Seq<u8>,
+    length: nat,
+)
     requires
         simple_ran(pre, post, hc, s, out),
+        simple_wrote(pre, i, hc, s, out, page, length),
     ensures
         ran(pre, simple_mid(pre, hc, s, out), hc, simple_outcome(s, out)),
         pool_moves(simple_mid(pre, hc, s, out), post),
+        wrote(pre, i, hc, simple_outcome(s, out), page),
 {
     if hc is Malformed {
         lemma_pool_moves_refl(pre);
@@ -153,6 +168,7 @@ pub(super) proof fn lemma_malformed(pre: State, i: Inputs, s: AbiStatus, reps: u
     ensures
         ran(pre, pre, decode(pre, i), failed(s, reps)),
         pool_moves(pre, pre),
+        decode(pre, i) is Malformed,
 {
     lemma_pool_moves_refl(pre);
 }
@@ -167,12 +183,13 @@ pub(super) proof fn lemma_invalid_header(pre: State, i: Inputs, reps: u16)
     ensures
         ran(pre, pre, decode(pre, i), failed(status::INVALID_PARAMETER, reps)),
         pool_moves(pre, pre),
+        decode(pre, i) is Malformed,
 {
     lemma_pool_moves_refl(pre);
 }
 
 /// A run of reps that went as the rep loop says is a rep call's execution as hv-spec says, up to
-/// pool moves.
+/// pool moves, which wrote the completed reps' output elements as hv-spec encodes them.
 pub(super) proof fn lemma_reps(
     pre: State,
     post: State,
@@ -198,6 +215,7 @@ pub(super) proof fn lemma_reps(
             rep_outcome(end, status, outs),
         ),
         pool_moves(rep::spec::reached(pre, call, input, outs, end as nat), post),
+        forall|i: Inputs| wrote(pre, i, hc, rep_outcome(end, status, outs), pages.1),
 {
 }
 
