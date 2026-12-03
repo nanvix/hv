@@ -294,6 +294,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         ensures
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
+            final(self).spec_root() == old(self).spec_root(),
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).domain_contents() == old(self).domain_contents(),
             r is Ok ==> {

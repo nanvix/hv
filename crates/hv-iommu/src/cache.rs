@@ -31,7 +31,9 @@
 //! `Iommu::dma_ok` states the invariant for each of hv's units, over the memory of every table
 //! that they walk (`Iommu::memory`): through such caches, DMA reaches only the frames that the
 //! domain maps and those hidden since the last drain (`Iommu::lemma_dma_reach`), and writes that
-//! miss those tables keep the invariant (`Iommu::lemma_dma_framed`).
+//! miss those tables keep the invariant (`Iommu::lemma_dma_framed`). So do fills, evictions,
+//! drains, hides, and reveals (`Iommu::lemma_dma_fill`, `lemma_dma_evict`, `lemma_dma_drain`,
+//! and `lemma_dma_kept`).
 
 use crate::context::ROOT_DID;
 use hv_hwspec::addr::{DmaAddr, PhysAddr, PhysMem, frame_number};

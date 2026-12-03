@@ -5,7 +5,9 @@
 //! it, and how hides and reveals keep the invariant.
 
 use super::*;
-use crate::cache::{cache_ok, lemma_access, tables_ok};
+use crate::cache::{
+    cache_ok, lemma_access, lemma_drain, lemma_evict, lemma_fill, lemma_widen, tables_ok,
+};
 use crate::context::proofs::lemma_context_entry_valid;
 use crate::context::spec::{as_context, spec_context_entry};
 use hv_hwspec::addr::{DmaAddr, Perms, PhysAddr, frame_number};
@@ -13,7 +15,8 @@ use hv_hwspec::bits::mask;
 use hv_hwspec::iotlb::proofs::same_second_stage;
 use hv_hwspec::iotlb::{
     ContextCached, SsCached, VtdCache, accesses_frame, context_may_cache, context_may_use,
-    dma_may_access, ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches,
+    dma_may_access, iotlb_invalidate, ss_may_cache, ss_usable_for, ss_walk_from_reaches,
+    ss_walk_reaches, vtd_evicts, vtd_fill,
 };
 use hv_hwspec::vtd::{ContextEntry, context_aw, context_did, context_entry, context_tt};
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod;
@@ -324,6 +327,117 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.domain.lemma_kept_self();
         assert(self.kept_by(self));
         self.lemma_cache_kept(self, i, pm, pn, cache, self.mapped() + self.stale());
+    }
+
+    /// A fill keeps unit `i`'s caches holding only what hv allows, when physical memory `pm`
+    /// holds the tables.
+    pub proof fn lemma_dma_fill(&self, pm: PhysMem, i: int, pre: VtdCache, post: VtdCache)
+        requires
+            self.wf(),
+            0 <= i < self.units().len(),
+            agrees(pm, self.memory()),
+            self.dma_ok(pm, i, pre),
+            vtd_fill(pm, self.units()[i].spec_caps()@, self.spec_root(), pre, post),
+        ensures
+            self.dma_ok(pm, i, post),
+    {
+        let allowed = self.mapped() + self.stale();
+        self.lemma_agrees(pm);
+        self.lemma_memory(pm, i, allowed);
+        lemma_fill(pm, self.units()[i].spec_caps()@, self.spec_root(), pre, post, allowed);
+    }
+
+    /// Evictions keep unit `i`'s caches holding only what hv allows.
+    pub proof fn lemma_dma_evict(&self, pm: PhysMem, i: int, pre: VtdCache, post: VtdCache)
+        requires
+            self.dma_ok(pm, i, pre),
+            vtd_evicts(pre, post),
+        ensures
+            self.dma_ok(pm, i, post),
+    {
+        lemma_evict(
+            pm,
+            self.units()[i].spec_caps()@,
+            self.spec_root(),
+            pre,
+            post,
+            self.mapped() + self.stale(),
+        );
+    }
+
+    /// Once unit `i` completes the drain's invalidation, a domain-selective IOTLB invalidation
+    /// of the root's domain, its caches hold no IOTLB entry. They then hold only what hv allows
+    /// for `new`, a VT-d with the same unit capabilities and root table, whatever frames `new`
+    /// maps and hides: this VT-d after the drain, whose stale frames are none, for one.
+    pub proof fn lemma_dma_drain(
+        &self,
+        new: &Self,
+        pm: PhysMem,
+        i: int,
+        pre: VtdCache,
+        post: VtdCache,
+    )
+        requires
+            self.dma_ok(pm, i, pre),
+            iotlb_invalidate(
+                self.units()[i].spec_caps()@,
+                pre,
+                post,
+                IotlbInvalidation::Domain { did: ROOT_DID },
+            ),
+            new.units()[i].spec_caps() == self.units()[i].spec_caps(),
+            new.spec_root() == self.spec_root(),
+        ensures
+            new.dma_ok(pm, i, post),
+    {
+        lemma_drain(
+            pm,
+            self.units()[i].spec_caps()@,
+            self.spec_root(),
+            pre,
+            post,
+            self.mapped() + self.stale(),
+            new.mapped() + new.stale(),
+        );
+    }
+
+    /// Hides and reveals keep unit `i`'s caches holding only what hv allows: when `new` is this
+    /// VT-d after them, caches that did so for this VT-d in physical memory `pm`, which holds its
+    /// tables, do so for `new` in memory `pn`, which holds `new`'s, if `new` allows every frame
+    /// that this VT-d allows. A hide moves its frame from the mapped frames to the stale ones,
+    /// and a reveal maps its frame again.
+    pub proof fn lemma_dma_kept(
+        &self,
+        new: &Self,
+        i: int,
+        pm: PhysMem,
+        pn: PhysMem,
+        cache: VtdCache,
+    )
+        requires
+            self.wf(),
+            new.wf(),
+            self.kept_by(new),
+            0 <= i < self.units().len(),
+            agrees(pm, self.memory()),
+            agrees(pn, new.memory()),
+            self.dma_ok(pm, i, cache),
+            self.mapped() + self.stale() <= new.mapped() + new.stale(),
+        ensures
+            new.dma_ok(pn, i, cache),
+    {
+        let allowed = self.mapped() + self.stale();
+        self.lemma_agrees(pm);
+        new.lemma_agrees(pn);
+        self.lemma_cache_kept(new, i, pm, pn, cache, allowed);
+        lemma_widen(
+            pn,
+            new.units()[i].spec_caps()@,
+            new.spec_root(),
+            cache,
+            allowed,
+            new.mapped() + new.stale(),
+        );
     }
 }
 
