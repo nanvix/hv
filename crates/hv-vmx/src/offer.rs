@@ -67,6 +67,8 @@ impl Caps {
             posted_interrupts: false,
             shadowing: false,
             dirty_logging: false,
+            phys_width: v.maxphyaddr.saturating_sub(v.tme_keyid_bits),
+            max_vp_tag: 0xffff,
         }
     }
 }
@@ -126,6 +128,16 @@ pub fn meet(a: &virt::Caps, b: &virt::Caps) -> (c: virt::Caps)
         posted_interrupts: a.posted_interrupts && b.posted_interrupts,
         shadowing: a.shadowing && b.shadowing,
         dirty_logging: a.dirty_logging && b.dirty_logging,
+        phys_width: if a.phys_width <= b.phys_width {
+            a.phys_width
+        } else {
+            b.phys_width
+        },
+        max_vp_tag: if a.max_vp_tag <= b.max_vp_tag {
+            a.max_vp_tag
+        } else {
+            b.max_vp_tag
+        },
     }
 }
 
