@@ -151,7 +151,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
-| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, or hv's exits) → its counters |
+| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, hv's exits, or the frame census) → its counters |
 
 Rep limits in parentheses are what one page holds, or the control word's limit.
 
@@ -204,7 +204,11 @@ pending for the next dispatch, and after 64 exits in a row that it handled itsel
 finalization and for a running or shut-down VP. The register and state calls need an idle VP. `SetVpRegisters`
 sets all its values or none. The set calls check each value on its own (reserved bits, the VP's CPUID features);
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
-`INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. State types: `XSAVE`
+`INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. In v0, `DispatchVp` also
+fails that way for a VP in 32-bit PAE paging mode (CR0.PG and CR4.PAE set, EFER.LMA clear): entering it would need
+its page-directory pointers, which hv would have to load from guest memory, as MOV to CR3 does. So a 32-bit PAE
+guest can't run in v0. A 64-bit guest passes from protected mode without paging straight into IA-32e mode, so it
+never stops in that mode. State types: `XSAVE`
 (1), the compacted `XSAVES` format of the features that the VP's CPUID enables; `APIC` (2), stage B only
 (`FEATURE_UNAVAILABLE` in v0). `GetVpState` writes the state into the pages that it lists, and its size into the
 output page. If the pages are too small, it fails with `INSUFFICIENT_BUFFER` and still writes the size, so a VMM
@@ -272,7 +276,12 @@ a child's (VPs, mapped guest pages, pool frames that hold its metadata), a VP's 
 interrupted dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason
 below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the
 children's. A VM-entry failure counts under its basic reason. hv adds up each CPU's counts without stopping the
-CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these.
+CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these. The frame census
+counts the frames below the platform's physical-address limit by owner, each in one class, under the frame table's
+lock: hv's (its memory, and the MMIO that it keeps from the root), the root's (RAM that only the root maps), shared
+(root RAM that a child also maps, zero once no child maps any frame, so a frame that a deleted child left mapped
+shows there), free and used pool frames, and reserved (firmware memory, MMIO that the root may access, and the
+frames above the RAM).
 
 ## Registers
 
@@ -288,7 +297,7 @@ and table registers use the TLFS segment and table formats. v0 supports these na
 | Debug | DR0 to DR3, DR6, DR7 |
 | Segments and tables | ES, CS, SS, DS, FS, GS, LDTR, TR, IDTR, GDTR |
 | MSRs | TSC, EFER, `KERNEL_GS_BASE`, PAT, SYSENTER_CS/EIP/ESP, STAR, LSTAR, CSTAR, SFMASK, the MTRRs, `TSC_AUX`, XSS, S_CET, SSP, the interrupt SSP table address, `TSC_DEADLINE` |
-| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1 |
+| Events | Internal activity state, pending interruption, interrupt state, pending events 0 and 1, pending debug exceptions |
 
 In v0 the VMM keeps halt and wait-for-SIPI itself, and its APIC has no TSC-deadline mode (CPUID hides it), so the
 internal activity state and `TSC_DEADLINE` read as zero and take only zero; so does pending event 1, since an
@@ -297,8 +306,15 @@ address read as zero and take only zero too. Writing the activity state makes a 
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
 interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
 event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
-both registers are pending, and no exit leaves both. The run page's injection is separate: hv queues it as
-`AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
+both registers are pending, and no exit leaves both. The pending debug exceptions (TLFS
+`HvX64RegisterPendingDebugException`, 0001_0007h, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
+breakpoints met; bit 4, a single step) are the debug exceptions that an interrupt shadow or a halt held back at an
+exit, such as a single step over MOV SS, which the VP's next entry delivers. hv sets the single-step bit itself when it
+completes an instruction for a VP whose RFLAGS.TF is set, where the processor would raise the trap; no other write
+changes the register implicitly. With an interrupt shadow, VM entry needs the bit set exactly when RFLAGS.TF is (and
+the guest's IA32_DEBUGCTL.BTF clear), so `DispatchVp` fails with `INVALID_REGISTER_VALUE` otherwise. A VMM that
+saves and restores a VP's registers saves and restores this register too; it resets to zero, and INIT clears it. The
+run page's injection is separate: hv queues it as `AssertInterrupt` would. VMX's unusable segments read as not present, and a segment set with P clear becomes
 unusable, as in KVM. x87 and the other XSAVE features travel in the XSAVE state, which holds the XMM registers too,
 and the APIC registers stay the VMM's until stage B.
 

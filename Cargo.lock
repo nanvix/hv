@@ -220,8 +220,11 @@ dependencies = [
  "hv-console",
  "hv-intrinsics",
  "hv-paging",
+ "hv-partition",
  "hv-smp",
+ "hv-virt",
  "hv-vmx",
+ "hv-vp",
 ]
 
 [[package]]
@@ -377,6 +380,8 @@ dependencies = [
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -388,6 +393,7 @@ dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
  "hv-spec",
+ "hv-virt",
  "vstd",
 ]
 
@@ -396,6 +402,8 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-partition",
+ "hv-virt",
  "vstd",
 ]
 

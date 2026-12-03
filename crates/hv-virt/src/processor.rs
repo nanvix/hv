@@ -16,7 +16,7 @@ use crate::flush::Flush;
 #[cfg(verus_only)]
 use crate::flush::spec::flushed;
 #[cfg(verus_only)]
-use crate::guest::spec::ran;
+use crate::guest::spec::{Guest, ran};
 #[cfg(verus_only)]
 use hv_spec::prim::CpuId;
 
@@ -50,11 +50,12 @@ pub trait Processor {
             caps == self.caps(),
     ;
 
-    /// Checks `block` for an entry on this CPU. A false result means only that hv mustn't enter
-    /// it.
+    /// Checks `block` for an entry on this CPU: the result is exactly the backend's entry checks
+    /// (`valid`), so hv refuses an entry only when it would fail them (DispatchVp's invalid-state
+    /// status, T7).
     fn check(&self, block: &Self::Block) -> (ok: bool)
         ensures
-            ok ==> self.valid(block),
+            ok == self.valid(block),
     ;
 
     /// Makes `block` current on this CPU (VMX: VMPTRLD), which needs it inactive or active here.
@@ -102,10 +103,15 @@ pub trait Processor {
     ;
 
     /// Enters the guest of the current block and runs it until it exits (VMX: VMLAUNCH, or
-    /// VMRESUME once launched; SVM: VMRUN). The exit leaves the block valid, which a backend can
-    /// make sure of without trusting the hardware: VMX checks the state that the exit saved and,
-    /// should a check fail, puts back the guest state from before the entry and reports an
-    /// unsupported exit.
+    /// VMRESUME once launched; SVM: VMRUN). Every block has NMI exits on: hv owns physical NMIs,
+    /// which carry its kicks to other CPUs, so none may reach a guest's own IDT. A child's block
+    /// runs only with the intercepts that a child can't turn off, so no guest can hold the CPU in a
+    /// loop of exception deliveries without an exit. The exit leaves the block valid, which a
+    /// backend can make sure of without trusting the hardware: VMX checks the state that the exit
+    /// saved and, should a check fail, puts back the guest state from before the entry and reports
+    /// an unsupported exit. A backend may hold the entry back when hv has work for the CPU
+    /// (`Exit::Gated`): then nothing runs, the block keeps its launch state, and the planned
+    /// injection comes back as interrupted.
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -113,13 +119,22 @@ pub trait Processor {
             old(self).valid(old(block)),
             old(block).guest().activity.enterable(old(self).caps()),
             old(self).caps().allows(old(block).guest().intercepts),
+            old(block).guest().intercepts.nmi,
+            old(block).placement().child ==> old(block).guest().intercepts.child_safe(),
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
-            final(block).placement() == (Placement { launched: true, ..old(block).placement() }),
+            final(block).placement() == (Placement {
+                launched: old(block).placement().launched || !(info.exit is Gated),
+                ..old(block).placement()
+            }),
             ran(old(block).guest(), final(block).guest()),
+            info.exit is Gated ==> {
+                &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
+                &&& info.interrupted == old(block).guest().injection
+            },
             final(self).valid(final(block)),
             forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             info.wf(),
