@@ -286,13 +286,24 @@ pub open spec fn sipi_state(regs: Regs, vector: nat) -> Regs {
     ).insert(reg(register_name::RIP), 0)
 }
 
-/// Whether a VP with registers `regs` and activity `activity` can take event `e` now: an
-/// interrupt once RFLAGS.IF is set and no interrupt shadow blocks it, an NMI once NMIs aren't
-/// blocked. Until then, the event stays pending (§4.6). virt-arch-abstraction and world-switch
-/// define it.
+/// Whether a VP with registers `regs` and activity `activity` can take event `e` now, as hv-virt's
+/// `Interruptibility::can_take` decides from the registers that hold what blocks events (§4.6). An
+/// active VP with no interrupt shadow (`INTERRUPT_STATE` bit 0, after STI or MOV SS) takes an NMI
+/// (vector 2) once NMIs aren't masked (bit 1), and an interrupt once RFLAGS.IF (bit 9) is set. A
+/// VP that waits for a SIPI or shut down takes nothing. Active covers a halted VP too, whose HLT
+/// stays in its registers, and which the event wakes. Until the VP can take it, the event stays
+/// pending.
 #[verifier::opaque]
 pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
-    arbitrary::<spec_fn(Regs, Activity, Event) -> bool>()(regs, activity, e)
+    let state = reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat;
+    let rflags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
+    &&& activity is Active
+    &&& field(state, 0, 2) == 0
+    &&& if e.vector == 2 {
+        field(state, 1, 2) == 0
+    } else {
+        field(rflags, 9, 2) == 1
+    }
 }
 
 /// A VP's state after hv injects event `e` into it.
@@ -438,7 +449,10 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
 
 /// hv injects a pending event into the VP that CPU `cpu` runs, as hv enters the VP or at an
 /// interrupt or NMI window (§4.6): of the pending events that the VP can take now, one that comes
-/// first in hv's order (`first`). The others stay pending.
+/// first in hv's order (`first`). The others stay pending. In v0 a child's events come from its
+/// VMM alone, so two pending events with one vector are one event, as hv's per-vector bits keep
+/// them. Once the vLAPIC and devices add sources, an injection must take every pending event with
+/// its vector, as an IRR bit does.
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     &&& pre.cpus.contains_key(cpu)
