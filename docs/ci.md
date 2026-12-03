@@ -11,6 +11,7 @@ checks run on a development machine.
 | `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, and boot-smoke, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
+| `virt-hv.yml` | On demand, at a `nanvix/openvmm` commit | `virt_hv` |
 
 Draft pull requests skip the jobs of both pull-request workflows, which then report as skipped, and marking a draft
 ready for review runs them. `main` requires `ci.yml`'s two checks, `checks` and `verify`, and resolved review
@@ -93,6 +94,17 @@ OpenVMM's `virt_hv` links `libhv`, and OpenVMM builds with its own toolchain (1.
 which the build image installs, whenever it runs: for a change to `root/libhv`, to `hv-abi` or `hvdrv-uapi` (in
 `root/hvdrv`), which `libhv` uses, and nightly, which catches a dependency update in `Cargo.lock`.
 
+`virt-hv.yml` checks OpenVMM's `virt_hv` backend, which lands on the `nanvix/openvmm` fork's `hv/main`
+([OpenVMM integration](openvmm-integration.md)). GitHub doesn't run the fork's workflows "due to the scale of GitHub
+Actions usage", until a maintainer turns them back on, so hv's repository runs the check on demand instead:
+`gh workflow run virt-hv.yml -R nanvix/hv -f ref=<commit>` checks the fork out at the commit, and runs OpenVMM's
+rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes from the fork's `hv/main`, then
+clippy (`-D warnings`), rustdoc, and the tests of `virt_hv` alone, with OpenVMM's toolchain and `--locked`. A
+`virt_hv` pull request's body links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its
+pull requests if its workflows come back. The run executes the commit's build scripts and tests on `main`'s ref, in
+`main`'s cache scope, so the job has no cache step, and so it can't write cache entries that hv's CI would restore;
+dispatch it only on commits that the fleet wrote and that you've read.
+
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
   `tools/versions.toml` pins, checked against their pinned SHA-256 digests. QEMU and OVMF are Ubuntu's; the
@@ -100,7 +112,7 @@ which the build image installs, whenever it runs: for a change to `root/libhv`, 
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
   by digest. Pull requests start from `main`'s caches, and only runs on `main` save cargo caches: a pull request's
   own entries, one per job, would fill the repository's 10 GB of caches, and GitHub would evict `main`'s, the
-  `kernel-hv` RPMs among them.
+  `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another repository's code in `main`'s scope.
 - The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
 
 ## Reproducing CI locally

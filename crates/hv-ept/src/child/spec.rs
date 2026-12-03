@@ -114,11 +114,14 @@ pub open spec fn old_or_new(
 }
 
 /// The page that `leaf`, which the walk of guest frame `g`'s address finds, maps `g` to: the host
-/// frame of `g` in the leaf's page, with the leaf's rights.
+/// frame of `g` in the leaf's page, with the leaf's rights. A 2 MiB leaf covers 512 frames and a
+/// 1 GiB one 0x4_0000, which the root's EPT may have.
 pub open spec fn page_of(leaf: Leaf<Attrs>, g: nat) -> Page {
     Page {
         frame: (leaf.addr / 0x1000) as nat + (if leaf.level == 2 {
             g % 512
+        } else if leaf.level == 3 {
+            g % 0x4_0000
         } else {
             0
         }),
