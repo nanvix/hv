@@ -499,6 +499,7 @@ pub open spec fn drained<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>)
     &&& decode(post.hw().submitted[n]) == Some(
         Desc::Iotlb(IotlbInvalidation::Domain { did: ROOT_DID }, drain_all()),
     )
+    &&& decode(post.hw().submitted[n + 1]) matches Some(Desc::Wait { .. })
 }
 
 } // verus!
