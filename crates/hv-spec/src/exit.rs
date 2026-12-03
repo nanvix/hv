@@ -286,23 +286,36 @@ pub open spec fn sipi_state(regs: Regs, vector: nat) -> Regs {
     ).insert(reg(register_name::RIP), 0)
 }
 
+/// The interrupt state's bit for an interrupt shadow, after STI or MOV SS (TLFS
+/// `interrupt_state::INTERRUPT_SHADOW`, bit 0).
+pub spec const INTERRUPT_SHADOW_BIT: nat = 0;
+
+/// The interrupt state's bit for NMIs masked (TLFS `interrupt_state::NMI_MASKED`, bit 1).
+pub spec const NMI_MASKED_BIT: nat = 1;
+
+/// RFLAGS.IF, which lets the VP take interrupts (bit 9).
+pub spec const RFLAGS_IF_BIT: nat = 9;
+
+/// The vector that stands for an NMI in the model's events (`Event::vector`).
+pub spec const NMI_VECTOR: nat = 2;
+
 /// Whether a VP with registers `regs` and activity `activity` can take event `e` now, as hv-virt's
 /// `Interruptibility::can_take` decides from the registers that hold what blocks events (§4.6). An
-/// active VP with no interrupt shadow (`INTERRUPT_STATE` bit 0, after STI or MOV SS) takes an NMI
-/// (vector 2) once NMIs aren't masked (bit 1), and an interrupt once RFLAGS.IF (bit 9) is set. A
-/// VP that waits for a SIPI or shut down takes nothing. Active covers a halted VP too, whose HLT
-/// stays in its registers, and which the event wakes. Until the VP can take it, the event stays
-/// pending.
+/// active VP with no interrupt shadow takes an NMI once NMIs aren't masked, and an interrupt once
+/// RFLAGS.IF is set. A VP that waits for a SIPI or shut down takes nothing. Active covers a halted
+/// VP too, whose HLT stays in its registers, and which the event wakes. Until the VP can take it,
+/// the event stays pending. Each test reads one bit: `field(value, k, 2)` is bit `k` of `value`,
+/// since a field below 2 is one bit wide.
 #[verifier::opaque]
 pub open spec fn can_take(regs: Regs, activity: Activity, e: Event) -> bool {
     let state = reg_value(regs, reg(register_name::INTERRUPT_STATE)) as nat;
     let rflags = reg_value(regs, reg(register_name::RFLAGS)) as nat;
     &&& activity is Active
-    &&& field(state, 0, 2) == 0
-    &&& if e.vector == 2 {
-        field(state, 1, 2) == 0
+    &&& field(state, INTERRUPT_SHADOW_BIT, 2) == 0
+    &&& if e.vector == NMI_VECTOR {
+        field(state, NMI_MASKED_BIT, 2) == 0
     } else {
-        field(rflags, 9, 2) == 1
+        field(rflags, RFLAGS_IF_BIT, 2) == 1
     }
 }
 
