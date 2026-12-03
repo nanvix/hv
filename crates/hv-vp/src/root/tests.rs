@@ -476,6 +476,13 @@ fn cr0_writes_switch_an_ap_from_real_mode_to_long_mode() {
 
 #[test]
 fn cr0_writes_fault_as_on_the_processor() {
+    // In real mode, with CR0.PE clear, the #GP has no error code (`gp_injection`).
+    let real_gp = Next::Enter {
+        raise: Some(Injection::Exception {
+            vector: 13,
+            error_code: None,
+        }),
+    };
     let mut cpu = Cpu::default();
     for (rax, why) in [
         (0x8000_0030, "PG without PE"),
@@ -483,7 +490,11 @@ fn cr0_writes_fault_as_on_the_processor() {
         (0x11, "NE clear"),
     ] {
         let mut block = real_mode(rax);
-        assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), GP, "{why}");
+        assert_eq!(
+            run(&mut block, mov_to_cr0(0), 3, &mut cpu),
+            real_gp,
+            "{why}"
+        );
         assert_eq!(block.reg(Reg::Rip), 0x20, "{why}");
     }
     // Activating IA-32e mode without CR4.PAE.
