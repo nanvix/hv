@@ -15,7 +15,9 @@ verus! {
 /// What `plan` injects fresh is hv-spec's injection of a pending event: if a pending NMI and a
 /// pending interrupt stand for pending hv-spec events, and hv-spec's `exit::can_take` agrees with
 /// `state` on them (a fact of the register refinement, which defines it), the planned injection
-/// delivers one of them, and injecting it is hv-spec's `exit::inject` step.
+/// delivers one of them, and injecting it is hv-spec's `exit::inject` step. With `first_pending`,
+/// which relates hv's view to every event that waits, no event that the VP can take outranks the
+/// injected one in hv-abi's order (an NMI first, then the highest vector).
 pub proof fn lemma_plan_injects_pending(
     s: State,
     cpu: CpuId,
@@ -41,6 +43,7 @@ pub proof fn lemma_plan_injects_pending(
             s.vp(s.running(cpu)).activity,
             interrupt_event,
         )),
+        first_pending(s.vp(s.running(cpu)), nmi, interrupt, state),
     ensures
         chosen(None, nmi, interrupt, state) matches Some(i) ==> {
             let e = if i is Nmi {
