@@ -11,7 +11,7 @@ mod direct;
 mod tests;
 
 pub use bump::Bump;
-pub use direct::{DirectLoad, DirectMem};
+pub use direct::{DirectLoad, DirectMem, DirectRam};
 
 verus! {
 
