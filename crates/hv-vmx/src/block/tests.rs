@@ -125,16 +125,38 @@ fn an_ap_enters_at_its_sipi_vector_as_after_init() {
 }
 
 #[test]
-fn blocking_holds_a_single_step_trap_back() {
+fn a_single_step_trap_that_blocking_holds_back_is_single_step() {
     let (caps, mut block) = translated();
-    // Blocking by STI, then RFLAGS.TF: the trap waits in BS of the pending debug exceptions.
+    // Blocking by STI, then RFLAGS.TF: VM entry needs the trap pending in BS, and no RFLAGS
+    // write puts it there.
     block.vmcs.checked.guest.interruptibility = 1;
     block.write(Reg::Rflags, 0x302);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(!block.vmcs.check(&caps));
+    block.write(Reg::PendingDebug, 0x10);
     assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
     assert!(block.vmcs.check(&caps));
     block.write(Reg::Rflags, 0x202);
-    assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
+    assert!(!block.vmcs.check(&caps));
+    block.write(Reg::PendingDebug, 0);
     assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn pending_debug_exceptions_take_the_abi_layout() {
+    let (caps, mut block) = translated();
+    // DR7 enables breakpoint 1 (L1); B0, B1, and SingleStep are pending.
+    block.write(Reg::Dr7, 0x404);
+    block.write(Reg::PendingDebug, 0x13);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x5003);
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
+    assert!(block.vmcs.check(&caps));
+    // Neither breakpoint is enabled any more, then breakpoint 0 is (G0).
+    block.write(Reg::Dr7, 0x400);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4003);
+    block.write(Reg::Dr7, 0x402);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x5003);
+    assert_eq!(block.read(Reg::PendingDebug), 0x13);
 }
 
 #[test]
@@ -164,13 +186,18 @@ fn waiting_for_a_sipi_stays_in_the_shadow() {
 }
 
 #[test]
-fn init_discards_pending_debug_exceptions() {
+fn init_discards_the_pending_debug_exceptions_that_the_view_doesnt_hold() {
     let (caps, mut block) = translated();
-    // A single-step trap (BS) and a data breakpoint (B0) caught pending, as by an NMI exit.
-    block.vmcs.checked.guest.pending_debug = 0x4001;
+    // A data breakpoint (B0) that DR7 enables (bit 12), a single-step trap (BS), and an RTM debug
+    // exception (bit 16), caught pending as by an NMI exit.
+    block.vmcs.checked.guest.pending_debug = 0x1_5001;
     block.set_activity(Activity::Active);
-    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4001);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x1_5001);
     block.set_activity(Activity::WaitForSipi);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4001);
+    assert_eq!(block.read(Reg::PendingDebug), 0x11);
+    // INIT's own registers clear the rest.
+    block.write(Reg::PendingDebug, 0);
     block.set_activity(Activity::Active);
     assert_eq!(block.vmcs.checked.guest.pending_debug, 0);
     assert!(block.vmcs.check(&caps));
@@ -193,8 +220,11 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
     block.set_reg(Reg::Rflags, 0x302);
     block.set_blocking(true, false);
     let g = &block.vmcs.checked.guest;
-    assert_eq!((g.interruptibility, g.pending_debug), (1, 0x4000));
-    assert!(block.interruptibility().shadow && block.vmcs.check(&caps));
+    assert_eq!((g.interruptibility, g.pending_debug), (1, 0));
+    // RFLAGS.TF under the shadow needs the single-step trap pending.
+    assert!(block.interruptibility().shadow && !block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0x10);
+    assert!(block.vmcs.check(&caps));
 }
 
 #[test]

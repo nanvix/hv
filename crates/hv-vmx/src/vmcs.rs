@@ -346,6 +346,7 @@ pub fn real_mode_guest(caps: &Caps, cs_base: u64, rip: u64) -> (g: VmcsGuest)
     proof {
         reveal(crate::block::spec::hidden_clear);
         assert(forall|x: u32| x == 0 ==> x & !0xb == 0) by (bit_vector);
+        assert(forall|x: u64| x == 0 ==> x & !0x400f == 0) by (bit_vector);
     }
     g
 }

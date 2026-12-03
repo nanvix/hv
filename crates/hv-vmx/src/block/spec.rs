@@ -82,7 +82,7 @@ pub open spec fn numbered_segment(i: int) -> Segment {
     }
 }
 
-/// A number for each well-formed register, 0 to 69: the general registers, the debug-address
+/// A number for each well-formed register, 0 to 70: the general registers, the debug-address
 /// registers, the parts of the segment registers, then the others.
 pub open spec fn reg_number(r: Reg) -> int {
     match r {
@@ -110,6 +110,7 @@ pub open spec fn reg_number(r: Reg) -> int {
         Reg::GdtrLimit => 67,
         Reg::IdtrBase => 68,
         Reg::IdtrLimit => 69,
+        Reg::PendingDebug => 70,
     }
 }
 
@@ -146,7 +147,8 @@ pub open spec fn numbered_reg(i: int) -> Reg {
             66 => Reg::GdtrBase,
             67 => Reg::GdtrLimit,
             68 => Reg::IdtrBase,
-            _ => Reg::IdtrLimit,
+            69 => Reg::IdtrLimit,
+            _ => Reg::PendingDebug,
         }
     }
 }
@@ -154,7 +156,7 @@ pub open spec fn numbered_reg(i: int) -> Reg {
 /// The registers that hv-virt's view of a block maps: every well-formed one (`lemma_regs`), as a
 /// finite set.
 pub open spec fn regs() -> Set<Reg> {
-    set_int_range(0, 70).map_by(|i: int| numbered_reg(i), |r: Reg| reg_number(r))
+    set_int_range(0, 71).map_by(|i: int| numbered_reg(i), |r: Reg| reg_number(r))
 }
 
 /// The view maps every well-formed register.
@@ -164,8 +166,8 @@ pub proof fn lemma_regs(r: Reg)
     ensures
         regs().contains(r),
 {
-    lemma_int_range(0, 70);
-    set_int_range(0, 70).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
+    lemma_int_range(0, 71);
+    set_int_range(0, 71).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
 }
 
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
@@ -206,10 +208,10 @@ pub open spec fn same_blocking(old: u32, new: u32) -> bool {
 }
 
 /// What a reset state needs of the guest state that hv-virt's view leaves out (SDM Vol. 3C
-/// §27.4): no shadow VMCS linked, no pending debug exception, and no blocking but by STI, MOV SS,
-/// or NMI, which the view holds (`events_clear`); and no access-rights bit above the unusable bit
-/// (bit 16) and no descriptor-table limit bit above bit 15, which the view drops. Opaque, so that
-/// only the proofs that read its parts carry them.
+/// §27.4): no shadow VMCS linked; no pending debug exception but the ones that the view holds,
+/// and no blocking but by STI, MOV SS, or NMI, which the view holds too (`events_clear`); and no
+/// access-rights bit above the unusable bit (bit 16) and no descriptor-table limit bit above bit
+/// 15, which the view drops. Opaque, so that only the proofs that read its parts carry them.
 #[verifier::opaque]
 pub open spec fn hidden_clear(g: VmcsGuest) -> bool {
     &&& g.link_pointer == u64::MAX
@@ -221,24 +223,20 @@ pub open spec fn hidden_clear(g: VmcsGuest) -> bool {
     &&& g.gdtr_limit <= 0xffff && g.idtr_limit <= 0xffff
 }
 
-/// No debug exception is pending in guest state `g`, and nothing blocks events but STI, MOV SS,
-/// or NMI: no SMI or enclave interruption.
+/// Guest state `g` has no pending debug exception outside B0 to B3 and BS, which the view's
+/// `PendingDebug` holds, so none by an enabled breakpoint (bit 12) or by RTM (bit 16); and
+/// nothing blocks events but STI, MOV SS, or NMI: no SMI or enclave interruption.
 pub open spec fn events_clear(g: VmcsGuest) -> bool {
-    g.pending_debug == 0 && g.interruptibility & !0xb == 0
-}
-
-/// Guest state `g` holds a single-step trap back (`single_step`): it blocks by STI or MOV SS, or
-/// is in the HLT state, with RFLAGS.TF set and IA32_DEBUGCTL.BTF clear.
-pub open spec fn holds_trap(g: VmcsGuest) -> bool {
-    &&& g.interruptibility & 3 != 0 || g.activity == 1
-    &&& g.rflags & 0x100 != 0 && g.debugctl & 2 == 0
+    g.pending_debug & !0x400f == 0 && g.interruptibility & !0xb == 0
 }
 
 /// Block `new`, which a setter made of `old`, keeps what a reset state needs beyond hv-virt's
-/// view: hidden guest state that was clear stays clear, unless `new` holds a single-step trap
-/// back, and unrestricted guest stays on.
+/// view: hidden guest state that was clear stays clear, unless `new` has a breakpoint pending
+/// that DR7 enables (bit 12, which `PendingDebug` and DR7 writes derive), and unrestricted guest
+/// stays on.
 pub open(crate) spec fn keeps_hidden(old: Block, new: Block) -> bool {
-    &&& old.hidden_clear() && !holds_trap(new.vmcs.checked.guest) ==> new.hidden_clear()
+    &&& old.hidden_clear() && new.vmcs.checked.guest.pending_debug & 0x1000 == 0
+        ==> new.hidden_clear()
     &&& old.unrestricted() ==> new.unrestricted()
 }
 
@@ -286,6 +284,7 @@ impl Block {
             Reg::Dr(n) => self.vmcs.soft.dr@[n as int],
             Reg::Dr6 => self.vmcs.soft.dr6,
             Reg::Dr7 => g.dr7,
+            Reg::PendingDebug => view::pending_debug(g.pending_debug),
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
             Reg::DebugCtl => g.debugctl,

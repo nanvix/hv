@@ -13,11 +13,11 @@
 //! hv never enters, such as wait-for-SIPI, changes only the shadow, never a VMCS.
 //!
 //! A reset state also needs guest state that the view leaves out (`spec::hidden_clear`): no
-//! shadow VMCS linked, no pending debug exception, no blocking by SMI or by enclave interruption,
-//! and no access-rights or descriptor-table limit bit beyond the view's. It also needs unrestricted
-//! guest (`spec::Block::unrestricted`). A new block has both. Each setter keeps them, unless the
-//! block that it leaves holds a single-step trap back (`spec::keeps_hidden`), and wait-for-SIPI
-//! clears the pending debug exceptions and the blocking that INIT discards.
+//! shadow VMCS linked, no pending debug exception beyond the view's `PendingDebug`, no blocking by
+//! SMI or by enclave interruption, and no access-rights or descriptor-table limit bit beyond the
+//! view's. It also needs unrestricted guest (`spec::Block::unrestricted`). A new block has both.
+//! Each setter keeps them, unless the block that it leaves has a breakpoint pending that DR7
+//! enables (`spec::keeps_hidden`), and wait-for-SIPI clears what INIT discards beyond the view.
 
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
@@ -173,6 +173,7 @@ impl Block {
             Reg::Dr(n) => self.vmcs.soft.dr[n as usize],
             Reg::Dr6 => self.vmcs.soft.dr6,
             Reg::Dr7 => g.dr7,
+            Reg::PendingDebug => view::pending_debug(g.pending_debug),
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
             Reg::DebugCtl => g.debugctl,
@@ -191,9 +192,10 @@ impl Block {
     }
 
     /// Sets guest register `r` to `v`, which fits it (`spec::assigned`). A segment that isn't
-    /// present becomes unusable, a change to RFLAGS.TF or IA32_DEBUGCTL.BTF updates a pending
-    /// single-step trap that blocking holds back, and RFLAGS without IF turns a shadow by STI into
-    /// one by MOV SS.
+    /// present becomes unusable, RFLAGS without IF turns a shadow by STI into one by MOV SS, and
+    /// the pending debug exceptions and DR7 together decide whether a pending breakpoint is
+    /// enabled. No write changes another register, so a single-step trap that blocking holds
+    /// back is SingleStep in `PendingDebug`, which hv sets where the processor would raise it.
     pub fn write(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
@@ -213,6 +215,7 @@ impl Block {
             Reg::Cr3 => self.set_cr3(v),
             Reg::Cr4 => self.set_cr4(v),
             Reg::Dr7 => self.set_dr7(v),
+            Reg::PendingDebug => self.set_pending_debug(v),
             Reg::Efer => self.set_efer(v),
             Reg::Pat => self.set_pat(v),
             Reg::DebugCtl => self.set_debugctl(v),
@@ -346,7 +349,6 @@ impl Block {
             }
             self.vmcs.checked.guest.interruptibility = (intr & !1) | 2;
         }
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             reveal(spec::hidden_clear);
             reveal(spec::assigned);
@@ -389,12 +391,32 @@ impl Block {
         }
     }
 
+    /// DR7. A pending breakpoint's enabled-breakpoint bit follows it (`view::breakpoints_under`).
     fn set_dr7(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Dr7, v),
             spec::keeps_hidden(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.dr7 = v;
+        let pending = self.vmcs.checked.guest.pending_debug;
+        self.vmcs.checked.guest.pending_debug = view::breakpoints_under(pending, v);
+        proof {
+            reveal(spec::hidden_clear);
+            reveal(spec::assigned);
+        }
+    }
+
+    /// The pending debug exceptions in the ABI's layout (`view::pending_field`), under the
+    /// block's DR7.
+    fn set_pending_debug(&mut self, v: u64)
+        requires
+            v < 0x20,
+        ensures
+            spec::assigned(*old(self), *final(self), Reg::PendingDebug, v),
+            spec::keeps_hidden(*old(self), *final(self)),
+    {
+        let dr7 = self.vmcs.checked.guest.dr7;
+        self.vmcs.checked.guest.pending_debug = view::pending_field(v, dr7);
         proof {
             reveal(spec::hidden_clear);
             reveal(spec::assigned);
@@ -431,7 +453,6 @@ impl Block {
             spec::keeps_hidden(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.debugctl = v;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             reveal(spec::hidden_clear);
             reveal(spec::assigned);
@@ -620,27 +641,6 @@ fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
     }
 }
 
-/// The pending debug exceptions `pending`, kept consistent while blocking by STI or MOV SS, or
-/// the HLT state, holds a single-step trap back (§29.3.1.5): BS (bit 14) is set iff RFLAGS.TF
-/// is and IA32_DEBUGCTL.BTF isn't. None stay none unless `g` holds a trap back.
-fn single_step(g: &VmcsGuest) -> (pending: u64)
-    ensures
-        g.pending_debug == 0 && !spec::holds_trap(*g) ==> pending == 0,
-{
-    proof {
-        assert(forall|x: u64| x == 0 ==> x & !0x4000 == 0) by (bit_vector);
-    }
-    if g.interruptibility & 3 != 0 || g.activity == 1 {
-        if g.rflags & 0x100 != 0 && g.debugctl & 2 == 0 {
-            g.pending_debug | 0x4000
-        } else {
-            g.pending_debug & !0x4000
-        }
-    } else {
-        g.pending_debug
-    }
-}
-
 impl ControlBlock for Block {
     type Filter = Filter;
 
@@ -683,32 +683,32 @@ impl ControlBlock for Block {
         view::activity(self.vmcs.checked.guest.activity)
     }
 
-    /// Wait-for-SIPI also clears what INIT discards beyond the view: the pending debug exceptions,
-    /// and blocking by SMI and by enclave interruption.
+    /// Wait-for-SIPI also clears what INIT discards beyond the view: blocking by SMI and by enclave
+    /// interruption, and the pending debug exceptions that `PendingDebug` doesn't hold. hv clears
+    /// that register itself, with INIT's other registers.
     fn set_activity(&mut self, a: Activity)
         ensures
             spec::keeps_hidden(*old(self), *final(self)),
             a is WaitForSipi ==> final(self).events_clear(),
     {
         self.vmcs.checked.guest.activity = view::activity_state(a);
-        match a {
-            // Only INIT leads to wait-for-SIPI. INIT discards pending debug exceptions (SDM Vol.
-            // 3A, the processor state after INIT: DR6 = FFFF0FF0H), so none reach the entry after
-            // the SIPI. It acts outside SMM and enclave mode, so it leaves no blocking by SMI or
-            // by enclave interruption, and the interruptibility state's bits above those are
-            // reserved.
-            Activity::WaitForSipi => {
-                let intr = self.vmcs.checked.guest.interruptibility;
-                proof {
-                    assert((intr & 0xb) & 3 == intr & 3 && (intr & 0xb) & 8 == intr & 8 && (intr
-                        & 0xb) & !0xb == 0) by (bit_vector);
-                }
-                self.vmcs.checked.guest.interruptibility = intr & 0xb;
-                self.vmcs.checked.guest.pending_debug = 0;
-            },
-            _ => {
-                self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
-            },
+        if let Activity::WaitForSipi = a {
+            // Only INIT leads to wait-for-SIPI. INIT acts outside SMM and enclave mode, so it
+            // leaves no blocking by SMI or by enclave interruption, and the interruptibility
+            // state's bits above those are reserved. It discards the pending debug exceptions
+            // (SDM Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H), and the enabled-
+            // breakpoint (12) and RTM (16) bits go with them here.
+            let intr = self.vmcs.checked.guest.interruptibility;
+            let pending = self.vmcs.checked.guest.pending_debug;
+            proof {
+                assert((intr & 0xb) & 3 == intr & 3 && (intr & 0xb) & 8 == intr & 8 && (intr & 0xb)
+                    & !0xb == 0) by (bit_vector);
+                assert(((pending & 0x400f) & 0xf) | ((pending & 0x400f) >> 14 & 1) << 4 == (pending
+                    & 0xf) | (pending >> 14 & 1) << 4 && (pending & 0x400f) & !0x400f == 0)
+                    by (bit_vector);
+            }
+            self.vmcs.checked.guest.interruptibility = intr & 0xb;
+            self.vmcs.checked.guest.pending_debug = pending & 0x400f;
         }
         proof {
             reveal(spec::hidden_clear);
@@ -735,7 +735,6 @@ impl ControlBlock for Block {
         let g = &self.vmcs.checked.guest;
         let intr = view::blocking(g.interruptibility, g.rflags & 0x200 != 0, shadow, nmi_blocked);
         self.vmcs.checked.guest.interruptibility = intr;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
             reveal(spec::hidden_clear);
             assert(self.guest().regs =~= old(self).guest().regs);
