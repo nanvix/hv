@@ -319,10 +319,12 @@ impl<M: TableMem> RootEpt<M> {
                 old(self).pages(),
                 final(self).pages(),
             ),
+            final(self).steps_from(old(self)),
     {
         proof {
             proofs::lemma_visible(*self, frame);
             self.table.lemma_leaf(frame);
+            self.table.lemma_disciplined_start();
         }
         let mut level: u64 = match self.table.lookup(frame) {
             Some(leaf) => leaf.level,
@@ -355,6 +357,7 @@ impl<M: TableMem> RootEpt<M> {
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),
+                self.steps_from(old(self)),
             decreases level,
         {
             let ghost pre = *self;
@@ -370,6 +373,13 @@ impl<M: TableMem> RootEpt<M> {
             proof {
                 proofs::lemma_split(pre, *self, frame, level as nat);
                 proofs::lemma_split_history(pre, *self, *old(self));
+                assert forall|k: int|
+                    0 <= k < pre.history().len() implies #[trigger] self.history()[k]
+                    == pre.history()[k] by {
+                    assert(self.history().subrange(0, pre.history().len() as int)[k]
+                        == self.history()[k]);
+                }
+                proofs::lemma_steps_from(*old(self), pre, *self);
             }
             level -= 1;
         }
@@ -380,6 +390,7 @@ impl<M: TableMem> RootEpt<M> {
             proofs::lemma_hide(pre, *self, frame);
             proofs::lemma_write_history(pre, *self, *old(self));
             proofs::lemma_old_or_new_pages(*old(self), *self);
+            proofs::lemma_steps_from(*old(self), pre, *self);
         }
         Ok(())
     }
@@ -405,10 +416,12 @@ impl<M: TableMem> RootEpt<M> {
                 old(self).pages(),
                 final(self).pages(),
             ),
+            final(self).steps_from(old(self)),
     {
         let ghost pre = *self;
         proof {
             proofs::lemma_hidden(*self, frame);
+            self.table.lemma_disciplined_start();
         }
         self.table.remap(frame, 1, frame, attrs(memtype));
         self.types = Ghost(self.types@.insert(frame, memtype));
@@ -417,6 +430,7 @@ impl<M: TableMem> RootEpt<M> {
             proofs::lemma_reveal(pre, *self, frame, memtype);
             proofs::lemma_write_history(pre, *self, pre);
             proofs::lemma_old_or_new_pages(pre, *self);
+            proofs::lemma_steps_from(pre, pre, *self);
         }
     }
 
@@ -463,8 +477,12 @@ impl<M: TableMem> RootEpt<M> {
                 old(self).pages(),
                 final(self).pages(),
             ),
+            final(self).steps_from(old(self)),
     {
         let mut crossed = false;
+        proof {
+            self.table.lemma_disciplined_start();
+        }
         loop
             invariant
                 self.wf(),
@@ -494,6 +512,7 @@ impl<M: TableMem> RootEpt<M> {
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),
+                self.steps_from(old(self)),
             decreases self.table()@(b)->0.level,
         {
             proof {
@@ -542,6 +561,13 @@ impl<M: TableMem> RootEpt<M> {
                 ) by {
                     proofs::lemma_split_clean(pre, *self, b, leaf.level as nat, c);
                 }
+                assert forall|k: int|
+                    0 <= k < pre.history().len() implies #[trigger] self.history()[k]
+                    == pre.history()[k] by {
+                    assert(self.history().subrange(0, pre.history().len() as int)[k]
+                        == self.history()[k]);
+                }
+                proofs::lemma_steps_from(*old(self), pre, *self);
             }
             crossed = true;
         }
@@ -591,11 +617,17 @@ impl<M: TableMem> RootEpt<M> {
                 old(self).pages(),
                 final(self).pages(),
             ),
+            final(self).steps_from(old(self)),
     {
         let end = run.start + run.pages * 0x1000;
         let ghost start = *self;
         self.split_at(alloc, run.start)?;
         let ghost split = *self;
+        proof {
+            if end >= GPA_END {
+                self.table.lemma_disciplined_start();
+            }
+        }
         let second = if end < GPA_END {
             self.split_at(alloc, end)
         } else {
@@ -610,6 +642,7 @@ impl<M: TableMem> RootEpt<M> {
                 split.pages(),
                 self.pages(),
             );
+            proofs::lemma_steps_from(start, split, *self);
         }
         second?;
         proof {
@@ -628,6 +661,7 @@ impl<M: TableMem> RootEpt<M> {
                 both.pages(),
                 self.pages(),
             );
+            proofs::lemma_steps_from(start, both, *self);
         }
         Ok(())
     }
@@ -652,6 +686,7 @@ impl<M: TableMem> RootEpt<M> {
             final(self).table().synced(),
             final(self).hidden() == old(self).hidden(),
             final(self).table().spec_root() == old(self).table().spec_root(),
+            final(self).table().same_shape(&old(self).table()),
             final(self).frames() == old(self).frames(),
             final(self).types() == spec::retyped(
                 old(self).types(),
@@ -669,10 +704,12 @@ impl<M: TableMem> RootEpt<M> {
                 old(self).pages(),
                 final(self).pages(),
             ),
+            final(self).steps_from(old(self)),
     {
         let end = run.start + run.pages * 0x1000;
         proof {
             assert(self.types() =~= spec::retyped(self.types(), run, run.start));
+            self.table.lemma_disciplined_start();
         }
         let ghost types = self.types();
         let mut gpa = run.start;
@@ -709,6 +746,8 @@ impl<M: TableMem> RootEpt<M> {
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),
+                self.table().same_shape(&old(self).table()),
+                self.steps_from(old(self)),
             decreases end - gpa,
         {
             let ghost pre = *self;
@@ -750,6 +789,7 @@ impl<M: TableMem> RootEpt<M> {
                         ) by {
                             proofs::lemma_protect_clean(pre, *self, gpa, a, c);
                         }
+                        proofs::lemma_steps_from(*old(self), pre, *self);
                     }
                     gpa += size;
                 },

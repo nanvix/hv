@@ -114,7 +114,9 @@ the memory must be anonymous, memfd, or hugetlbfs memory that the caller may wri
 mapping of a regular file for writing for the long term. hvdrv maps it with batched `MapGpaPages` calls, as a large
 page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
-and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). A `MAP_GPA` that fails leaves nothing of its
+and 4 KiB pages elsewhere. Between batches, hvdrv lets other work run on its CPU, as a kernel that only preempts
+voluntarily needs, and a fatal signal stops a long `MAP_GPA` (`EINTR`). A mapping can't overlap another (`EEXIST`).
+A `MAP_GPA` that fails leaves nothing of its
 range mapped or pinned: hvdrv unmaps what its earlier batches mapped, which can't fail, and unpins the memory. So the
 caller can retry the same call. `UNMAP_GPA` takes a range that covers whole mappings, and holes, as OpenVMM unmaps:
 it unmaps each mapping inside the range, its aligned 2 MiB pieces as large pages, which clears them however they're
