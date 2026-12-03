@@ -12,7 +12,8 @@ mod vp;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
+use std::slice;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -163,6 +164,24 @@ impl FakeHv {
         let state = self.state();
         let vp = &state.partitions[&partition].vps[&vp];
         vp.register(name)
+    }
+
+    /// Reads the partition's memory at `gpa` into `buffer`, through the mapping that covers it.
+    pub fn read_guest(&self, partition: u64, gpa: u64, buffer: &mut [u8]) {
+        let state = self.state();
+        let end = gpa.checked_add(buffer.len() as u64);
+        let mappings =
+            (state.partitions.get(&partition)).map_or(&[][..], |p| p.mappings.as_slice());
+        let covers = |m: &&Mapping| end.is_some_and(|end| m.gpa <= gpa && end <= m.gpa + m.size);
+        let Some(mapping) = mappings.iter().find(covers).copied() else {
+            // Without the lock, so that the fake stays usable while the test unwinds.
+            drop(state);
+            panic!("no mapping covers the range");
+        };
+        let address =
+            ptr::with_exposed_provenance((mapping.user_address + gpa - mapping.gpa) as usize);
+        // SAFETY: libhv's callers keep the memory that they map valid while it's mapped.
+        buffer.copy_from_slice(unsafe { slice::from_raw_parts(address, buffer.len()) });
     }
 
     /// Makes a run of the VP, after the ones scripted before, do `run`: change the run page as

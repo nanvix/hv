@@ -221,6 +221,7 @@ dependencies = [
  "hv-intrinsics",
  "hv-paging",
  "hv-smp",
+ "hv-vmx",
 ]
 
 [[package]]
@@ -268,6 +269,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -278,6 +287,14 @@ dependencies = [
 name = "hv-intrinsics"
 version = "0.1.0"
 dependencies = [
+ "vstd",
+]
+
+[[package]]
+name = "hv-mm"
+version = "0.1.0"
+dependencies = [
+ "hv-spec",
  "vstd",
 ]
 
@@ -322,6 +339,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-testvmm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libhv",
+ "libhv-fake",
+]
+
+[[package]]
+name = "hv-virt"
+version = "0.1.0"
+dependencies = [
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-vmx"
 version = "0.1.0"
 dependencies = [
@@ -345,6 +380,8 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "libhv",
+ "libhv-fake",
  "serde",
  "toml",
 ]
