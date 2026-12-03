@@ -842,10 +842,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             let mut fields = [(0u32, 0u128);DIRTY_MAX];
             // hv-spec's TranslateGva has no failure for a reserved dirty bit, so the walk then
             // sees no dirty fields.
-            let n = match dirty_fields(&page, &mut fields) {
-                Some(n) => n,
-                None => 0,
-            };
+            let mut n: usize = 0;
+            if let Some(count) = dirty_fields(&page, &mut fields) {
+                n = count;
+            }
             let all: &[(u32, u128)] = &fields;
             self.vps.translate(&self.child_at(i).space, slot, index, &all[..n], gva_page, flags)
         };
