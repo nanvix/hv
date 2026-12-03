@@ -74,9 +74,8 @@ impl<'a> Check<'a> {
             return Ok(());
         }
         if !self.asked {
-            let log = fs::read(&self.log).unwrap_or_default();
-            if let Some(monitor) = &mut self.monitor
-                && String::from_utf8_lossy(&log).contains(&self.screen.after)
+            if self.marked()
+                && let Some(monitor) = &mut self.monitor
             {
                 writeln!(monitor, "screendump {FILE}").context("QEMU's monitor failed")?;
                 self.asked = true;
@@ -106,11 +105,23 @@ impl<'a> Check<'a> {
                 self.dump.display()
             ),
             None if self.asked => bail!("QEMU ended before it wrote the screen dump"),
+            // The guest may have written the marker and ended between two polls.
+            None if self.marked() => bail!(
+                "QEMU ended right after hv.log showed {:?}, before xtask could ask for the screen \
+                 dump",
+                self.screen.after
+            ),
             None => bail!(
                 "QEMU ended before hv.log showed {:?}, the [screen] check's marker",
                 self.screen.after
             ),
         }
+    }
+
+    /// Whether `hv.log` holds the check's marker.
+    fn marked(&self) -> bool {
+        let log = fs::read(&self.log).unwrap_or_default();
+        String::from_utf8_lossy(&log).contains(&self.screen.after)
     }
 }
 
