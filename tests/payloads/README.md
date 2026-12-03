@@ -19,6 +19,12 @@ It also sends INIT-SIPI-SIPI to x2APIC IDs that the MADT doesn't list, hv's park
 among them, which must start nothing.
 Last, the `ipi` case sends fixed IPIs between every CPU, with each destination mode and shorthand.
 
+The BSP then makes the root's hypercalls (docs/abi.md), under hv only, and only once hv takes
+them: until then VMCALL raises #UD, and the cases report a skip. `src/hypercall.rs` makes the
+calls with hv-abi's encodings, through one input and one output page. The `partitions` case
+creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
+finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
+
 ## Command line
 
 | Word | Meaning |

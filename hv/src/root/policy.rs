@@ -7,6 +7,8 @@
 //! The bootstrap processor finds the platform's part at boot (`Facts`), and each CPU reads its
 //! own values as it starts its root vCPU.
 
+use core::sync::atomic::Ordering;
+
 use hv_abi::discovery::{GUEST_WIDTH, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION};
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas::{self, GenericAddress};
@@ -174,9 +176,10 @@ fn discovery(tsc_hz: u64) -> [Regs; 6] {
 }
 
 /// For each topology level type, 1 (SMT) to 6 (die group), that CPUID leaf 1FH, or else 0BH,
-/// lists, the number of the root's logical processors in `cpu`'s domain at that level: the root's
-/// CPUs whose x2APIC IDs agree with `cpu`'s above the level's shift. 0 for the others keeps the
-/// CPU's own counts.
+/// lists, the number of the root's logical processors in `cpu`'s domain at that level: the CPUs
+/// that run root vCPUs, the root-role CPUs that came online as in the ICR emulation's table
+/// (`sipi::root_cpus`), whose x2APIC IDs agree with `cpu`'s above the level's shift. 0 for the
+/// others keeps the CPU's own counts.
 fn topology(cpu: &PerCpu) -> [u16; 6] {
     let mut counts = [0; 6];
     let max = cpu::cpuid(0, 0).eax;
@@ -195,7 +198,11 @@ fn topology(cpu: &PerCpu) -> [u16; 6] {
         if (1..=6).contains(&level) {
             let peers = percpu::cpus()
                 .iter()
-                .filter(|c| c.role == Role::Root && c.apic_id >> shift == cpu.apic_id >> shift)
+                .filter(|c| {
+                    c.role == Role::Root
+                        && c.online.load(Ordering::Acquire)
+                        && c.apic_id >> shift == cpu.apic_id >> shift
+                })
                 .count();
             counts[(level - 1) as usize] = peers as u16;
         }
