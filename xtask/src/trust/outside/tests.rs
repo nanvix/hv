@@ -582,6 +582,10 @@ inject!(r#admit);
 pub fn called() { assume(true); }
 macro_rules! all_tail { ($tail:expr; $($x:expr),*) => { $($x &&)* !done($tail) }; }
 r#verus! { mod raw_verus; }
+pub fn raw_call() { r#assume(false); }
+macro_rules! hide { ($op:ident($b:expr)) => { #[macro_export] macro_rules! hidden { () => { $op($b) }; } }; }
+hide!(assume(false));
+macro_rules! nested { ($($($kw:ident)+)+) => { #[macro_export] $($($kw)+)+ ! verus { () => {} }; }; }
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
         .unwrap()
@@ -596,8 +600,9 @@ r#verus! { mod raw_verus; }
     // module declarations among a module's items, in an outermost `verus!` too, are the walk's to
     // follow, and `r#verus!` is `verus!`. A negation after a repetition, as in `all!` and
     // `all_tail!`, defines nothing: a repetition that doesn't end with a metavariable can't give
-    // `macro_rules`. A macro given `assume` or `admit` could make the call, so those identifiers
-    // count anywhere but in a call, which the inventory reports.
+    // `macro_rules`, unless a repetition ends it that does, as in `nested!`. A macro given `assume`,
+    // `admit`, or a whole call could make one that the inventory doesn't see, so those identifiers
+    // count anywhere, raw or not, calls too.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
@@ -629,6 +634,10 @@ r#verus! { mod raw_verus; }
         "hv_abi::verus_verify as checked_attr",
         "hv_abi::assume",
         "hv_abi::r#admit",
+        "hv_abi::assume",
+        "hv_abi::r#assume",
+        "hv_abi::assume",
+        "hv_abi::verus!",
     ];
     assert_eq!(found, expected);
 }
