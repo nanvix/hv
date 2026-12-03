@@ -14,6 +14,8 @@ use crate::translation::spec::walk_matches;
 #[cfg(verus_only)]
 use hv_hwspec::paging32::{self, Paging32Mode};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +39,9 @@ pub fn walk<M: GpaReader>(
         ),
 {
     let pde_addr = (cr3 & mask(31, 12)) | (bits(la, 31, 22) << 2);
+    proof {
+        proofs::lemma_entry_aligned(cr3, hv_hwspec::bits::bits(la, 31, 22));
+    }
     let pde = match read_u32(mem, pde_addr) {
         Some(pde) => pde,
         None => return Err(Fault::Unreadable(pde_addr & !7u64)),
@@ -68,6 +73,9 @@ pub fn walk<M: GpaReader>(
         );
     }
     let pte_addr = (pde & mask(31, 12)) | (bits(la, 21, 12) << 2);
+    proof {
+        proofs::lemma_entry_aligned(pde, hv_hwspec::bits::bits(la, 21, 12));
+    }
     let pte = match read_u32(mem, pte_addr) {
         Some(pte) => pte,
         None => return Err(Fault::Unreadable(pte_addr & !7u64)),
