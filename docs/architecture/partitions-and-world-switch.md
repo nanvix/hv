@@ -119,11 +119,11 @@ a lock ([memory](memory.md)) and re-enters the child if it now allows the access
 translations that the CPU had cached for the address. This also counts toward the 64 exits.
 
 An exception that the VMM asks for, the VP's pending event 0 (an emulator's #PF or #GP, say), starts the next
-dispatch as a reflected exception would: hv-vp's `take_event` makes it the delivery that the first entry makes, with
-its error code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF
-and DR6's conditions for a #DB. The event then reads as not pending, and the pending interruption holds it until its
-delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
-(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs.
+dispatch as a reflected exception would: hv-vp makes it the delivery that the first entry makes, with its error
+code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF and DR6's
+conditions for a #DB. The event then reads as not pending, and the pending interruption holds it until its delivery
+completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both (`INVALID_REGISTER_VALUE`),
+before it takes the run page's inputs.
 
 A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
 intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
@@ -159,9 +159,9 @@ stateDiagram-v2
   it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
   running.
 - A dispatch that fails changes nothing, as the ABI says of every failed call. The entry checks must see the
-  register-page fields that the VMM changed, so hv-vp's `inputs::take` writes them into the VP's state first, and
-  `inputs::restore` puts back what they replaced if the checks fail. Only a dispatch that runs the VP clears their
-  dirty bits and queues the run page's injection.
+  register-page fields that the VMM changed, so hv-vp writes them into the VP's state first, and puts back what they
+  replaced if the checks fail. Only a dispatch that runs the VP clears their dirty bits and queues the run page's
+  injection.
 - A VP that a triple fault shut down parks as `Shut`, behind a token: the dispatch hands the VP back still claimed as
   running on its CPU, and DispatchVp's glue parks it shut through the partition calls, under their lock, which keep
   the token. A dispatch refuses a `Shut` VP, and only the call that keeps its token holds it again, for the state
@@ -243,8 +243,8 @@ online after hv chose the value, and lacks one of its controls, runs no guest.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
 VMM can't: the MSR holds no state to switch. Other writes, reads, and any access on a CPU without IBPB raise #GP,
-as on the CPU (hv-vp's verified `exits::pred_cmd`). A child's `IA32_SPEC_CTRL` is its own, which every entry and
-exit switches.
+as on the CPU, which hv-vp's proofs check. A child's `IA32_SPEC_CTRL` is its own, which every entry and exit
+switches.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
