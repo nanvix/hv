@@ -9,7 +9,10 @@
 //! block before it runs it (T8). After an exit, `enter` checks the state that the exit saved: if it
 //! ever failed the checks, the block keeps the state it entered with and the exit is unsupported,
 //! so the block stays valid without trusting the processor. A VMX instruction that fails although
-//! its operands are sound never returns: the processor stops there.
+//! its operands are sound never returns: the processor stops there. A machine check that fails
+//! the entry (basic reason 41, §29.9) runs nothing either: the block keeps the state it entered
+//! with, and `enter` reports `Exit::MachineCheck` with the injection that the entry planned as
+//! the interrupted event, which hv redelivers.
 //!
 //! `cached` is ghost state that tracks the EPT roots under which the processor may cache
 //! translations, exactly as hv-virt says: each entry adds the block's root, and each flush removes
@@ -21,6 +24,7 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps as Shared;
+use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
@@ -217,6 +221,12 @@ impl Processor for Cpu {
             block.vmcs.checked.guest.efer,
         );
         let saved = save(&block.vmcs);
+        let controls = &block.vmcs.checked.controls;
+        let planned = view::injection(
+            controls.event,
+            controls.event_error_code,
+            controls.entry_instruction_length,
+        );
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
         let ran = unsafe { run::run(&self.caps, &mut block.vmcs, &mut self.soft, block.child) };
@@ -227,13 +237,21 @@ impl Processor for Cpu {
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
         }
+        let mut machine_check = false;
         let decoded = match ran {
             Ok(exit) => {
-                let info = exits::decode(&exit, block);
-                if self.passes(block) {
-                    Some(info)
-                } else {
+                // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't
+                // run, and what the exit saved is stale but for the exit reason (§29.8).
+                if exit.reason == 0x8000_0029 {
+                    machine_check = true;
                     None
+                } else {
+                    let info = exits::decode(&exit, block);
+                    if self.passes(block) {
+                        Some(info)
+                    } else {
+                        None
+                    }
                 }
             },
             Err(_) => None,
@@ -250,7 +268,22 @@ impl Processor for Cpu {
         if !self.passes(block) {
             stall();
         }
-        ExitInfo { exit: Exit::Unsupported { reason: u32::MAX }, insn_len: 0, interrupted: None }
+        if machine_check {
+            // The injection that the entry planned is still pending, and goes first at the next
+            // entry. The entry checked that an NMI that it injects finds no blocking by NMI
+            // (§29.3.1.5), and the state is the one that it checked.
+            if matches!(planned, Some(Injection::Nmi)) && block.vmcs.checked.guest.interruptibility
+                & 8 != 0 {
+                stall();
+            }
+            ExitInfo { exit: Exit::MachineCheck, insn_len: 0, interrupted: planned }
+        } else {
+            ExitInfo {
+                exit: Exit::Unsupported { reason: u32::MAX },
+                insn_len: 0,
+                interrupted: None,
+            }
+        }
     }
 
     /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't
