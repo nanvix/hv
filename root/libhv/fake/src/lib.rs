@@ -16,7 +16,9 @@ use std::slice;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
+use libhv::hv_abi::policy::{CpuidEntry, CpuidResult, MsrRange};
 use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
 
@@ -39,6 +41,12 @@ struct State {
     /// The VPs' run pages, by their `mmap` offsets.
     run_pages: BTreeMap<u64, vp::RunPagePtr>,
     mapped_run_pages: usize,
+    /// hv's log: every byte logged, by position.
+    log: Vec<u8>,
+    /// The position of the oldest byte that hv's ring keeps.
+    log_oldest: u64,
+    /// What `GET_SUPPORTED_CPUID` answers, by leaf and subleaf, or zeros.
+    supported_cpuid: BTreeMap<(u32, u32), [u32; 4]>,
 }
 
 impl FakeHv {
@@ -58,6 +66,9 @@ impl FakeHv {
             next_partition: 1,
             run_pages: BTreeMap::new(),
             mapped_run_pages: 0,
+            log: Vec::new(),
+            log_oldest: 0,
+            supported_cpuid: BTreeMap::new(),
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -99,6 +110,52 @@ impl FakeHv {
     /// How many run pages are mapped.
     pub fn mapped_run_pages(&self) -> usize {
         self.state().mapped_run_pages
+    }
+
+    /// Appends `text` to hv's log.
+    pub fn log(&self, text: &str) {
+        self.state().log.extend_from_slice(text.as_bytes());
+    }
+
+    /// Makes hv's ring overwrite the log's oldest `bytes`, at most all that the log holds.
+    pub fn overwrite_log(&self, bytes: u64) {
+        let mut state = self.state();
+        let end = state.log.len() as u64;
+        state.log_oldest = state.log_oldest.saturating_add(bytes).min(end);
+    }
+
+    /// Makes `GET_SUPPORTED_CPUID` answer `registers` (EAX, EBX, ECX, EDX) for the leaf and
+    /// subleaf.
+    pub fn set_supported_cpuid(&self, leaf: u32, subleaf: u32, registers: [u32; 4]) {
+        self.state()
+            .supported_cpuid
+            .insert((leaf, subleaf), registers);
+    }
+
+    /// The VP's CPUID table, by leaf, subleaf, and flags.
+    pub fn cpuid(&self, partition: u64, vp: u32) -> Vec<CpuidEntry> {
+        let state = self.state();
+        let table = &state.partitions[&partition].vps[&vp].cpuid;
+        let entry = |(&(leaf, subleaf, flags), &[eax, ebx, ecx, edx]): (_, &[u32; 4])| CpuidEntry {
+            leaf,
+            subleaf,
+            flags,
+            result: CpuidResult { eax, ebx, ecx, edx },
+            reserved: 0,
+        };
+        table.iter().map(entry).collect()
+    }
+
+    /// The partition's MSR policy.
+    pub fn msr_policy(&self, partition: u64) -> Vec<MsrRange> {
+        self.state().partitions[&partition].msr_policy.clone()
+    }
+
+    /// The events asserted for the VP, in order: their types and vectors.
+    pub fn interrupts(&self, partition: u64, vp: u32) -> Vec<(InterruptType, u32)> {
+        self.state().partitions[&partition].vps[&vp]
+            .interrupts
+            .clone()
     }
 
     /// A register of the VP's, as libhv last set it, or zero.
@@ -207,7 +264,7 @@ fn status<'a>(ioctl: &'a mut Ioctl<'_>) -> Option<&'a mut u16> {
 }
 
 /// `RUN_VP`: does the VP's next run, without the state's lock, so that the run may use the fake.
-fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
+fn run_vp(fake: &FakeHv, mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
     let partition = state.partition(arg.partition)?;
     if !partition.finalized {
         let busy = io::ErrorKind::ResourceBusy;
@@ -222,6 +279,7 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
         return Err(io::ErrorKind::Interrupted.into());
     }
     let run = vp.runs.pop_front();
+    vp.dispatches += u64::from(run.is_some());
     drop(state);
     let run = run.ok_or(io::ErrorKind::Interrupted)?;
     // SAFETY: The run page stays allocated. The claim keeps other runs off it until this one
@@ -234,6 +292,12 @@ fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()
         }
     };
     run(view);
+    // The run ended with an exit for the VMM.
+    let mut state = fake.state();
+    let vps = state.partitions.get_mut(&arg.partition).map(|p| &mut p.vps);
+    if let Some(vp) = vps.and_then(|vps| vps.get_mut(&arg.vp)) {
+        vp.vmm_exits += 1;
+    }
     Ok(())
 }
 
@@ -275,14 +339,14 @@ unsafe impl Device for FakeHv {
                 drop(state);
                 drop(removed);
             }
-            Ioctl::RunVp(arg) => return run_vp(state, arg),
+            Ioctl::RunVp(arg) => return run_vp(self, state, arg),
             Ioctl::GetVpState(arg) => {
                 let vp = state.partition(arg.partition)?.vp(arg.vp)?;
                 vp.idle()?.get_state(arg)?;
             }
             Ioctl::SetVpState(arg) => {
                 let vp = state.partition(arg.partition)?.vp(arg.vp)?;
-                vp.idle()?.set_state(arg);
+                vp.idle()?.set_state(arg)?;
             }
             Ioctl::Hvcall(arg) => hvcall::hvcall(&mut state, arg)?,
         }
