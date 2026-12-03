@@ -3,11 +3,14 @@
 
 use vstd::arithmetic::div_mod::{lemma_div_denominator, lemma_fundamental_div_mod_converse};
 use vstd::arithmetic::power::{lemma_pow_adds, lemma_pow_positive, lemma_pow0, lemma_pow1, pow};
+use vstd::bits::lemma_u32_shr_is_div;
 use vstd::prelude::*;
 
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_partition::partition::vp::spec::regs_of;
+use hv_partition::ports::spec::cpuid_of;
+use hv_partition::ports::vps::CpuidEntry;
 use hv_spec::abi::decode::le_u64;
 use hv_spec::abi::decode::vp::xmm;
 use hv_spec::abi::encode::le_bytes;
@@ -15,7 +18,7 @@ use hv_spec::abi::xsave::{
     CHILD_XSTATE, LAST_COMPONENT, XSAVE_REST, align64, area, area_end, area_size, features, has,
     le_value, rest, table_result, xcomp_bv, xcomp_byte, xmm_byte,
 };
-use hv_spec::abi::{cpu_support, host_cpuid, reg_value, reset_value};
+use hv_spec::abi::{cpu_support, field, host_cpuid, reg_value, reset_value};
 use hv_spec::prim::Regs;
 use hv_spec::state::CpuidKey;
 
@@ -23,6 +26,74 @@ use super::RESET_FEATURES;
 use super::spec::reset_bytes;
 
 verus! {
+
+/// Bit `b` of `x` is set exactly where hv-spec's `field` reads 1 for it.
+pub proof fn lemma_field_bit(x: u32, b: u32)
+    requires
+        b < 32,
+    ensures
+        (x & (1u32 << b) != 0) == (field(x as nat, b as nat, 2) == 1),
+{
+    lemma_u32_shr_is_div(x, b);
+    let y = x >> b;
+    assert((x & (1u32 << b) != 0) == (y % 2 == 1)) by (bit_vector)
+        requires
+            y == x >> b,
+            b < 32,
+    ;
+}
+
+/// The two low bytes of `x` are hv-spec's `field`s of 8 bits at bits 8 and 0.
+pub proof fn lemma_field_bytes(x: u32)
+    ensures
+        field(x as nat, 8, 0x100) == ((x >> 8u32) as u8) as nat,
+        field(x as nat, 0, 0x100) == (x as u8) as nat,
+{
+    lemma_u32_shr_is_div(x, 8);
+    lemma_u32_shr_is_div(x, 0);
+    assert(((x >> 8u32) as u8) as u32 == (x >> 8u32) % 256 && (x as u8) as u32 == x % 256 && x
+        >> 0u32 == x) by (bit_vector);
+}
+
+/// The key of entry `k` of CPUID entries `s`, which no later entry has, gives the entry's results.
+pub proof fn lemma_cpuid_of_last(s: Seq<CpuidEntry>, k: int)
+    requires
+        0 <= k < s.len(),
+        forall|j: int| k < j < s.len() ==> #[trigger] s[j]@.0 != s[k]@.0,
+    ensures
+        cpuid_of(s).contains_key(s[k]@.0),
+        cpuid_of(s)[s[k]@.0] == s[k]@.1,
+    decreases s.len(),
+{
+    let rest = s.drop_last();
+    assert(s.last() == s[s.len() - 1]);
+    if k < s.len() - 1 {
+        assert(s[s.len() - 1]@.0 != s[k]@.0);
+        assert(rest[k] == s[k]);
+        assert forall|j: int| k < j < rest.len() implies #[trigger] rest[j]@.0 != rest[k]@.0 by {
+            assert(rest[j] == s[j]);
+        }
+        lemma_cpuid_of_last(rest, k);
+    }
+}
+
+/// A key that none of CPUID entries `s` has has no results.
+pub proof fn lemma_cpuid_of_absent(s: Seq<CpuidEntry>, key: CpuidKey)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> #[trigger] s[j]@.0 != key,
+    ensures
+        !cpuid_of(s).contains_key(key),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        let rest = s.drop_last();
+        assert(s.last() == s[s.len() - 1]);
+        assert forall|j: int| 0 <= j < rest.len() implies #[trigger] rest[j]@.0 != key by {
+            assert(rest[j] == s[j]);
+        }
+        lemma_cpuid_of_absent(rest, key);
+    }
+}
 
 /// The name of pair `k` of `pairs`, which no later pair has, gives the pair's value.
 pub proof fn lemma_regs_of_last(pairs: Seq<(u32, u128)>, k: int)

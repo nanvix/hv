@@ -3,6 +3,42 @@
 
 use super::*;
 
+use hv_partition::ports::vps::CpuidEntry;
+
+use crate::record::CPUID_ENTRIES;
+
+fn entry(leaf: u32, subleaf: u32, significant: bool, eax: u32) -> CpuidEntry {
+    CpuidEntry {
+        leaf,
+        subleaf,
+        significant,
+        result: [eax, 0, 0, 0],
+    }
+}
+
+/// A CPUID table whose first entries are `entries`.
+fn table(entries: &[CpuidEntry]) -> CpuidTable {
+    let mut t = [entry(0, 0, false, 0); CPUID_ENTRIES];
+    t[..entries.len()].copy_from_slice(entries);
+    t
+}
+
+#[test]
+fn a_tables_result_is_its_last_entry_for_the_subleaf_or_else_for_every_subleaf() {
+    let t = table(&[
+        entry(0xd, 0, true, 0x7),
+        entry(0xd, 9, false, 0x3),
+        entry(0xd, 0, true, 0x207),
+    ]);
+    assert_eq!(table_result_of(&t, 3, 0xd, 0)[0], 0x207);
+    assert_eq!(table_result_of(&t, 3, 0xd, 1)[0], 0x3);
+    assert_eq!(table_result_of(&t, 2, 0xd, 0)[0], 0x7);
+    assert_eq!(table_result_of(&t, 3, 7, 0), [0; 4]);
+    // x87 and SSE always, and only the components that a child may enable.
+    assert_eq!(table_features(&t, 3), 0x207);
+    assert_eq!(table_features(&table(&[entry(0xd, 0, true, 0x18)]), 1), 3);
+}
+
 /// An XSAVE state of components `e`, which XRSTORS takes.
 fn state(e: u64) -> Page {
     let mut s = [0; 4096];
