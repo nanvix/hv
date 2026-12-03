@@ -57,13 +57,6 @@ use crate::{apic, sipi, stop, vmx};
 /// own, and never a child's.
 const VPID: u64 = 1;
 
-/// The #UD that hv raises in the root. Its #GP depends on the vCPU's mode
-/// (`exits::gp_injection`).
-const UD: Injection = Injection::Exception {
-    vector: 6,
-    error_code: None,
-};
-
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
 const HYPERVISOR: u32 = 1 << 31;
 
@@ -325,16 +318,17 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
         match next {
             Next::Enter { raise } => interrupted = raise.or(interrupted),
-            Next::Hypercall => interrupted = Some(hypercall()),
+            // No dispatcher serves the root's VMCALL yet: #UD, as on a processor without hv.
+            Next::Hypercall => interrupted = Some(exits::raise_ud(&mut block)),
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
                     Ok(()) => exits::complete(&mut block, info.insn_len),
-                    Err(_) => interrupted = Some(exits::gp_injection(&block)),
+                    Err(_) => interrupted = Some(exits::raise_gp(&mut block)),
                 }
             }
             Next::Mtrr { msr, value } => {
                 if !mtrr(&mut block, msr, value) {
-                    interrupted = Some(exits::gp_injection(&block));
+                    interrupted = Some(exits::raise_gp(&mut block));
                 } else {
                     exits::complete(&mut block, info.insn_len);
                 }
@@ -381,11 +375,6 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     block.set_cr_ownership(cr0, cr4);
     block.set_translation(record.ept, VPID);
     block
-}
-
-/// The root's VMCALL, which no dispatcher serves yet: #UD, as on a processor without hv.
-fn hypercall() -> Injection {
-    UD
 }
 
 /// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, against the root's MTRR
