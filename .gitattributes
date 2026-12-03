@@ -10,3 +10,5 @@
 *.aml binary
 *.bin binary
 *.dat binary
+# Fuzz seeds: raw inputs, whatever bytes they hold
+fuzz/corpus/** binary
