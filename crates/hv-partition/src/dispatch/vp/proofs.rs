@@ -3,13 +3,16 @@
 
 use hv_abi_verus::event::translate_flags;
 use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::policy::call_code::SET_VP_CPUID;
 use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
 use hv_hypercall::call::spec::simple_ran;
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
-use hv_spec::abi::decode::policy::{cpuid_entries, msr_ranges};
+use hv_spec::abi::code;
+use hv_spec::abi::decode::policy::decode as decode_policy;
+use hv_spec::abi::decode::policy::{cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges};
 use hv_spec::abi::decode::vp::{assocs, dirty_wf, names as decode_names};
-use hv_spec::abi::decode::{le_u16, le_u32};
+use hv_spec::abi::decode::{Inputs, invalid, le_u16, le_u32, value};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::register_values;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
@@ -396,6 +399,44 @@ pub(super) proof fn lemma_register_values_step(
 {
     lemma_le_bytes_len(v as nat, 16);
     assert(after.take(16 * (k + 1)) =~= before.take(16 * k) + le_bytes(v as nat, 16));
+}
+
+/// SET_VP_CPUID's input page `p`, with count `count`, whose first `count` entries aren't all well
+/// formed with distinct keys, doesn't decode: one of them isn't, or two have the same key.
+pub(super) proof fn lemma_cpuid_invalid(p: Seq<u8>, count: nat)
+    requires
+        count == le_u32(p, 12),
+        !({
+            &&& forall|k: int| 0 <= k < count ==> #[trigger] cpuid_entry_wf(p, 16 + 32 * k)
+            &&& forall|a: int, b: int|
+                0 <= a < b < count ==> #[trigger] cpuid_key(p, 16 + 32 * a) != #[trigger] cpuid_key(
+                    p,
+                    16 + 32 * b,
+                )
+        }),
+    ensures
+        forall|i: Inputs|
+            i.page == p && code(i.rcx) == value(SET_VP_CPUID) ==> #[trigger] decode_policy(i)
+                == invalid(i),
+{
+    assert forall|i: Inputs|
+        i.page == p && code(i.rcx) == value(SET_VP_CPUID) implies #[trigger] decode_policy(i)
+        == invalid(i) by {
+        if exists|k: int| 0 <= k < count && !#[trigger] cpuid_entry_wf(p, 16 + 32 * k) {
+            let k = choose|k: int| 0 <= k < count && !#[trigger] cpuid_entry_wf(p, 16 + 32 * k);
+            assert(!cpuid_entry_wf(i.page, 16 + 32 * k));
+        } else {
+            let (a, b) = choose|a: int, b: int|
+                0 <= a < b < count && #[trigger] cpuid_key(p, 16 + 32 * a) == #[trigger] cpuid_key(
+                    p,
+                    16 + 32 * b,
+                );
+            assert(cpuid_key(i.page, 16 + 32 * a) == cpuid_key(i.page, 16 + 32 * b));
+            // The decoding nests the second search in the first's body, which needs an entry's
+            // term as its witness.
+            assert(cpuid_entry_wf(i.page, 16 + 32 * a));
+        }
+    }
 }
 
 } // verus!
