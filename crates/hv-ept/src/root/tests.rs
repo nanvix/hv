@@ -104,10 +104,16 @@ impl Arena {
     }
 
     fn build(&self, runs: &[Run], caps: Caps) -> Result<PageTable<Ept, DirectMem>, Error> {
-        let mut bump = Bump::new(BASE, self.frames).unwrap();
-        // SAFETY: `bump` hands out only frames of the buffer, which the tables alone use.
-        let mem = unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) };
-        build(runs, caps, mem, &mut bump)
+        build(runs, caps, self.mem(), &mut self.bump())
+    }
+
+    fn bump(&self) -> Bump {
+        Bump::new(BASE, self.frames).unwrap()
+    }
+
+    fn mem(&self) -> DirectMem {
+        // SAFETY: the bumps over the buffer hand out only its frames, which the tables alone use.
+        unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) }
     }
 }
 
@@ -176,4 +182,25 @@ fn build_checks_the_runs_and_needs_frames() {
         let arena = Arena::new(frames);
         assert_eq!(arena.build(&root(), CAPS).err(), Some(Error::OutOfMemory));
     }
+}
+
+#[test]
+fn new_maps_the_runs_with_nothing_hidden() {
+    let arena = Arena::new(8);
+    let mut bump = arena.bump();
+    let ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    assert_eq!(ept.root(), BASE);
+    assert_eq!(
+        translate(&ept.table, 0x4012_3000),
+        Some((0x4012_3000, WB, 3))
+    );
+    assert_eq!(
+        translate(&ept.table, 0xfee0_0000),
+        Some((0xfee0_0000, UC, 1))
+    );
+    assert_eq!(translate(&ept.table, 0x20_0000), None);
+    let [a, b, ..] = root();
+    let mut bump = arena.bump();
+    let r = RootEpt::new(&[b, a], CAPS, arena.mem(), &mut bump);
+    assert_eq!(r.err(), Some(Error::InvalidRuns));
 }

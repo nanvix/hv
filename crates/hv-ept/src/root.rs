@@ -131,6 +131,18 @@ pub enum Error {
     OutOfMemory,
 }
 
+/// The root's identity EPT, as deposits and withdrawals change it: the frames of the runs that
+/// it was built from, with their memory types, but those that it hid, which the root can't
+/// reach. A hidden frame keeps the slot that it left in the tables, so it comes back without
+/// memory.
+pub struct RootEpt<M: TableMem> {
+    table: PageTable<Ept, M>,
+    #[allow(dead_code)]
+    types: Ghost<IMap<u64, u8>>,
+    #[allow(dead_code)]
+    hidden: Ghost<Set<u64>>,
+}
+
 /// The attributes of the root's mappings with memory type `memtype`.
 fn attrs(memtype: u8) -> (a: Attrs)
     ensures
@@ -223,6 +235,52 @@ pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc
         proofs::lemma_identity(t@, runs@, caps);
     }
     Ok(t)
+}
+
+impl<M: TableMem> RootEpt<M> {
+    /// Builds the root's identity EPT for `runs`, as [`build`] does, with no frame hidden.
+    pub fn new<A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r: Result<
+        Self,
+        Error,
+    >)
+        requires
+            mem.inv(),
+            mem.contents().dom() =~= Set::<u64>::empty(),
+            old(alloc).inv(),
+        ensures
+            final(alloc).inv(),
+            match r {
+                Ok(ept) => {
+                    &&& spec::valid(runs@, caps)
+                    &&& ept.wf()
+                    &&& ept.types() == spec::run_types(runs@)
+                    &&& ept.hidden() == Set::<u64>::empty()
+                    &&& ept.frames() <= final(alloc).used()
+                    &&& final(alloc).used().difference(ept.frames()) == old(alloc).used()
+                },
+                Err(Error::InvalidRuns) => !spec::valid(runs@, caps),
+                Err(Error::OutOfMemory) => spec::valid(runs@, caps),
+            },
+    {
+        let table = build(runs, caps, mem, alloc)?;
+        let ept = RootEpt {
+            table,
+            types: Ghost(spec::run_types(runs@)),
+            hidden: Ghost(Set::empty()),
+        };
+        proof {
+            proofs::lemma_new(ept, runs@, caps);
+        }
+        Ok(ept)
+    }
+
+    /// The address of the root table, which the EPT pointer names.
+    pub fn root(&self) -> (root: u64)
+        ensures
+            root == self.table().spec_root(),
+    {
+        self.table.root()
+    }
 }
 
 } // verus!
