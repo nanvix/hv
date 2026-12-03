@@ -16,6 +16,8 @@ use crate::{ia32e, pae, paging32};
 use hv_hwspec::linear;
 
 #[cfg(verus_keep_ghost)]
+pub(crate) mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
@@ -43,6 +45,13 @@ pub fn walk<M: GpaReader>(mem: &M, features: &Features, regs: &Regs, la: u64) ->
         features.wf(),
     ensures
         spec::walk_matches_linear(mem, r, linear::translate(mem.mem(), features@, regs@, la)),
+        r matches Err(Fault::Unreadable(gpa)) ==> spec::linear_reads(
+            mem.mem(),
+            features@,
+            regs@,
+            la,
+            gpa,
+        ),
 {
     if !bit(regs.cr0, 31) {
         return Ok(Mapping::Unpaged(la & mask(31, 0)));
@@ -74,6 +83,13 @@ pub fn translate<M: GpaReader>(
         features.wf(),
     ensures
         spec::access_matches(mem, r, spec::model_access(mem.mem(), features@, regs@, la, a@)),
+        r matches Err(Fault::Unreadable(gpa)) ==> spec::linear_reads(
+            mem.mem(),
+            features@,
+            regs@,
+            la,
+            gpa,
+        ),
 {
     match walk(mem, features, regs, la) {
         Ok(Mapping::Unpaged(gpa)) => Ok(gpa),
