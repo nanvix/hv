@@ -91,6 +91,8 @@ impl CpuTables {
 ///
 /// `tables` points to tables that stay in place for good, and that nothing else references or
 /// uses; the stacks stay mapped until [`set_ist`] replaces them, and only this CPU uses them.
+/// Loading the segments puts the null selector in GS, which may clear the GS base, so the caller
+/// sets the base afterwards.
 pub unsafe fn load(tables: *mut CpuTables, ist: [u64; 3]) {
     // SAFETY: the caller guarantees that this is the only reference.
     let tables = unsafe { &mut *tables };
@@ -102,8 +104,9 @@ pub unsafe fn load(tables: *mut CpuTables, ist: [u64; 3]) {
     let [tss_low, tss_high] = tss_descriptor(&raw const tables.tss as u64);
     tables.gdt = [0, CODE_DESCRIPTOR, DATA_DESCRIPTOR, tss_low, tss_high];
     let gdt = &raw const tables.gdt;
-    // SAFETY: the GDT holds the descriptors that the selectors name, and it lives as long as the
-    // TSS, for good.
+    // SAFETY: the GDT holds the descriptors that the selectors name: 64-bit code and writable data,
+    // both with DPL 0, and an available TSS, since the tables are new. It lives as long as the
+    // TSS, for good. The caller sets the GS base afterwards.
     unsafe {
         segment::load_gdt(gdt as u64, (size_of::<[u64; 5]>() - 1) as u16);
         segment::load_segments(CODE_SELECTOR, DATA_SELECTOR);
