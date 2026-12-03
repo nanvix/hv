@@ -8,9 +8,9 @@
 
 use core::arch::global_asm;
 
-/// Room for unoptimized builds, which the QEMU scenarios run and whose frames are large, once the
-/// bootstrap processor runs the root's first vCPU on this stack: an AP has needed close to 48 KiB
-/// for a root vCPU in them.
+/// Room for unoptimized builds, which the QEMU scenarios run and whose frames are large: once the
+/// bootstrap processor runs the root's first vCPU on this stack, it has needed 52 KiB of it under
+/// hvdrv's run-loop stress.
 const BOOT_STACK_SIZE: usize = 128 << 10;
 
 /// The bootstrap processor's stack, which it keeps. The linker script puts it above a page that
