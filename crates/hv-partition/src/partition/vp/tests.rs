@@ -8,7 +8,7 @@ use hv_mm::table::Owner;
 use super::*;
 use crate::partition::tests::{Table, table};
 use crate::ports::Rights;
-use crate::ports::vps::mock::{INVALID, RFLAGS, Record};
+use crate::ports::vps::mock::{INVALID, RFLAGS, Record, STATE_SIZE, reset_state};
 
 /// The CPU that the tests' calls come from. The VPs that the tests run, run on CPU 3.
 const ME: u32 = 0;
@@ -554,5 +554,59 @@ fn walks_refuse_missing_children_and_vps() {
             translate_gva(&mut t, 1, index, 0x10),
             Err(Error::Invalid(Reason::VpIndex))
         );
+    }
+}
+
+/// GetVpState of VP `index` of child `p` into `count` root pages from root page 0x40, with the
+/// register page's dirty fields `dirty`: its result, the size that it reports, and the first page
+/// as the root then finds it. The call holds no VP once it returns.
+fn get_vp_state(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    count: u32,
+    dirty: &[(u32, u128)],
+) -> (Result<(), Error>, u64, Page) {
+    dirty_page(t, p, index, dirty);
+    let mut page = [0xa5; 4096];
+    let r = t.get_vp_state(p, index, count, 0x40, &mut page, ME, Ghost::assume_new());
+    assert!(t.vps.held.is_none());
+    let first = t.vps.root.borrow().get(&0x40).copied().unwrap_or([0; 4096]);
+    (r.0, r.1, first)
+}
+
+#[test]
+fn state_reads_report_the_size_and_need_pages_that_hold_the_state() {
+    let mut t = vp();
+    let size = STATE_SIZE as u64;
+    // A VMM asks for the size with no pages.
+    let (r, n, first) = get_vp_state(&mut t, 1, 0, 0, &[]);
+    assert_eq!((r, n), (Err(Error::Invalid(Reason::Buffer)), size));
+    assert_eq!(first, [0; 4096]);
+    // The XMM registers that the register page marks dirty, XMM0 to XMM5, replace the VP's own.
+    t.vps
+        .regs
+        .insert((1, 0), [(XMM0 + 1, 7), (XMM0 + 6, 8)].into());
+    let (r, n, first) = get_vp_state(&mut t, 1, 0, 1, &[(XMM0, 9), (RAX, 1)]);
+    assert_eq!((r, n), (Ok(()), size));
+    let mut state = reset_state();
+    state[160..176].copy_from_slice(&9u128.to_le_bytes());
+    state[256..272].copy_from_slice(&8u128.to_le_bytes());
+    assert_eq!(first[..STATE_SIZE], state[..]);
+    assert_eq!(first[STATE_SIZE..], [0; 4096 - STATE_SIZE]);
+}
+
+#[test]
+fn state_reads_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    assert_eq!(get_vp_state(&mut t, 1, 0, 1, &[]).0, Ok(()));
+    // A VP that runs fails as the call's validity says, whatever the pages.
+    t.vps.running.insert((1, 0), 3);
+    let state_error = Err(Error::Invalid(Reason::VpState));
+    assert_eq!(get_vp_state(&mut t, 1, 0, 0, &[]).0, state_error);
+    for (p, index, error) in [(2, 0, Reason::Partition), (1, 1, Reason::VpIndex)] {
+        let r = get_vp_state(&mut t, p, index, 0, &[]).0;
+        assert_eq!(r, Err(Error::Invalid(error)));
     }
 }
