@@ -8,6 +8,8 @@ use hv_mm::frames::Frames;
 use hv_mm::region::{self, Region, RegionKind};
 use hv_mm::table::build::{LOW_FRAMES, Range, Refusal};
 use hv_mm::table::{Error, FrameTable, Owner};
+use hv_paging::mem::DirectMem;
+use std::alloc::{Layout, alloc_zeroed};
 
 /// The fixtures, and whether QEMU had an IOMMU.
 const FIXTURES: [(&str, &str, bool); 7] = [
@@ -143,6 +145,19 @@ fn sample(start: u64, end: u64) -> impl Iterator<Item = u64> {
     (start..head).chain(tail..end)
 }
 
+/// Memory that a pool zeroes the frames it frees or hands back through: a buffer that holds the 8
+/// frames from `first` on, the only ones that the pool test deposits, at their address plus an
+/// offset. The test never frees it.
+fn memory(first: u64) -> DirectMem {
+    let layout = Layout::from_size_align(8 * 0x1000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) };
+    assert!(!base.is_null());
+    // SAFETY: the pool adopts only the frames that the test deposited, `first..first + 8`, which
+    // the buffer holds at their address plus the offset, and nothing else uses them meanwhile.
+    unsafe { DirectMem::new((base as u64).wrapping_sub(first * 0x1000)) }
+}
+
 #[test]
 fn the_table_gives_every_frame_its_regions_owner() {
     for (name, map, _) in FIXTURES {
@@ -276,11 +291,11 @@ fn boot_reserves_firmware_ranges_and_keeps_the_iommu() {
 fn the_pool_takes_only_root_ram_and_conserves_frames() {
     for (name, map, _) in FIXTURES {
         let regions = regions(map);
-        let mut frames = Frames::new(FrameTable::new(&regions, LIMIT), 8);
         let ram = regions
             .iter()
             .find(|r| r.kind == RegionKind::Ram && r.pages > 16)
             .unwrap();
+        let mut frames = Frames::new(FrameTable::new(&regions, LIMIT), 8, memory(ram.start));
         let reserved = regions
             .iter()
             .find(|r| r.kind == RegionKind::Reserved)

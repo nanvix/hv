@@ -315,6 +315,7 @@ dependencies = [
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -335,6 +336,7 @@ dependencies = [
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
