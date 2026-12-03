@@ -334,8 +334,9 @@ pub(crate) fn unmapping(file: &File) -> Outcome {
     deleted(file, id)
 }
 
-/// Malformed arguments, memory that can't be pinned for writing, and another file's partition
-/// fail before they change anything; so does a range that hv refuses.
+/// Malformed arguments, read-only memory with write rights, and another file's partition fail
+/// before they change anything; so does a range that hv refuses. Read-only memory maps without
+/// write rights.
 pub(crate) fn arguments(file: &File) -> Outcome {
     let id = create(file)?;
     let memory = Memory::small(2 * MIB)?;
@@ -413,6 +414,15 @@ pub(crate) fn arguments(file: &File) -> Outcome {
         EFAULT,
         "read-only memory",
     )?;
+    // Without write rights, hvdrv pins it for reading alone.
+    let mut arg = uapi::MapGpa {
+        access: (Access::READ.0 | Access::EXECUTE.0) as u32,
+        ..arg
+    };
+    call(file, uapi::MAP_GPA, &mut arg)
+        .map_err(|e| format!("MAP_GPA of read-only memory without write rights: {e}"))?;
+    let (result, _) = unmap(file, id, 0, 2 * MIB);
+    result.map_err(|e| format!("UNMAP_GPA of read-only memory: {e}"))?;
     let other = open().map_err(|e| format!("open: {e}"))?;
     fails(
         call(&other, uapi::MAP_GPA, &mut { valid }),

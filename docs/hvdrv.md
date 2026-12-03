@@ -107,9 +107,12 @@ free pool frame left (`NO_RESOURCES`), because other partitions' metadata holds 
 which later teardowns withdraw along with their own, and it withdraws everything left when it unloads. It zeroes each
 page that it withdraws before it frees it, since the page may hold a child's state.
 
-**Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM` and for writing, whatever the guest's rights, so
-the memory must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux refuses to pin a shared
-mapping of a regular file for writing for the long term. hvdrv maps it with batched `MapGpaPages` calls, as a large
+**Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM`, and for writing if the guest's rights include
+writing. Memory for a writable mapping must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux
+refuses to pin a shared mapping of a regular file for writing for the long term. A mapping without write rights, such
+as a ROM's, takes memory that the caller may only read. Linux unshares copy-on-write memory before it pins it for
+reading for the long term, so the guest still sees what the caller writes there later. hvdrv maps it with batched
+`MapGpaPages` calls, as a large
 page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
 and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). A `MAP_GPA` that fails leaves nothing of its

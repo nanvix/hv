@@ -44,9 +44,13 @@ struct Region {
     pages: Pinned,
 }
 
-/// Pages of the VMM's, pinned for writing and for the long term. Dropping them leaves them pinned,
-/// since hv may still map them: only [`Pinned::unpin`] unpins them.
-struct Pinned(KVVec<*mut bindings::page>);
+/// Pages of the VMM's, pinned for the long term, and for writing if the guest may write them.
+/// Dropping them leaves them pinned, since hv may still map them: only [`Pinned::unpin`] unpins
+/// them.
+struct Pinned {
+    pages: KVVec<*mut bindings::page>,
+    writable: bool,
+}
 
 // SAFETY: The pointers only name pinned pages, which any thread may unpin.
 unsafe impl Send for Pinned {}
@@ -54,20 +58,25 @@ unsafe impl Send for Pinned {}
 unsafe impl Sync for Pinned {}
 
 impl Pinned {
-    /// Pins the `count` pages of the caller's memory from `address`.
-    fn pin(address: usize, count: usize) -> Result<Self> {
-        let mut pinned = Self(KVVec::with_capacity(count, GFP_KERNEL_ACCOUNT)?);
-        while pinned.0.len() < count {
+    /// Pins the `count` pages of the caller's memory from `address`, for writing if `writable`:
+    /// memory that the caller may only read pins for reading alone.
+    fn pin(address: usize, count: usize, writable: bool) -> Result<Self> {
+        let mut pinned = Self {
+            pages: KVVec::with_capacity(count, GFP_KERNEL_ACCOUNT)?,
+            writable,
+        };
+        let write = if writable { bindings::FOLL_WRITE } else { 0 };
+        while pinned.pages.len() < count {
             if fatal_signal_pending() {
                 pinned.unpin();
                 return Err(EINTR);
             }
-            let done = pinned.0.len();
+            let done = pinned.pages.len();
             let batch = (count - done).min(PIN_BATCH);
-            let flags = bindings::FOLL_WRITE | bindings::FOLL_LONGTERM;
+            let flags = write | bindings::FOLL_LONGTERM;
             // SAFETY: The vector has room for `batch` more pointers.
             let result = unsafe {
-                let pages = pinned.0.as_mut_ptr().add(done);
+                let pages = pinned.pages.as_mut_ptr().add(done);
                 let start = address + done * PAGE_SIZE;
                 bindings::pin_user_pages_fast(start, batch as c_int, flags, pages)
             };
@@ -80,27 +89,33 @@ impl Pinned {
                 });
             }
             // SAFETY: `pin_user_pages_fast` pinned `result` more pages, and stored their pointers.
-            unsafe { pinned.0.inc_len(result as usize) };
+            unsafe { pinned.pages.inc_len(result as usize) };
         }
         Ok(pinned)
+    }
+
+    /// How many pages there are.
+    fn len(&self) -> usize {
+        self.pages.len()
     }
 
     /// The frame number of page `index`.
     fn frame(&self, index: usize) -> u64 {
         // SAFETY: The page is pinned.
-        unsafe { helpers::hvdrv_page_to_pfn(self.0[index]) as u64 }
+        unsafe { helpers::hvdrv_page_to_pfn(self.pages[index]) as u64 }
     }
 
-    /// Unpins the pages, which the guest may have written.
+    /// Unpins the pages, which the guest may have written if they were pinned for writing.
     fn unpin(mut self) {
+        let (pages, count) = (self.pages.as_mut_ptr(), self.pages.len());
         // SAFETY: The pages are pinned, and no partition maps them.
-        unsafe { bindings::unpin_user_pages_dirty_lock(self.0.as_mut_ptr(), self.0.len(), true) };
+        unsafe { bindings::unpin_user_pages_dirty_lock(pages, count, self.writable) };
     }
 }
 
 impl Region {
     fn end(&self) -> u64 {
-        self.first + self.pages.0.len() as u64
+        self.first + self.pages.len() as u64
     }
 
     /// The region shares a guest page with the `count` pages from `first`.
@@ -113,7 +128,7 @@ impl Region {
     fn large(&self, index: usize) -> bool {
         let pages = LARGE as usize;
         let aligned = (self.first + index as u64).is_multiple_of(LARGE);
-        if !aligned || index + pages > self.pages.0.len() {
+        if !aligned || index + pages > self.pages.len() {
             return false;
         }
         let frame = self.pages.frame(index);
@@ -125,7 +140,7 @@ impl Region {
     /// 4 KiB pages, with deposits as hv needs them. Returns the status of the call that failed, if
     /// one did.
     fn map(&self, partition: &Partition, access: Access, call: &Pages) -> Result<Status> {
-        let count = self.pages.0.len();
+        let count = self.pages.len();
         let mut index = 0;
         while index < count {
             if fatal_signal_pending() {
@@ -262,9 +277,10 @@ impl Partition {
         }
         // The region's slot comes first: hvdrv tracks every region that it maps, or unmaps it.
         regions.reserve(1, GFP_KERNEL)?;
+        let writable = access.0 & Access::WRITE.0 != 0;
         let region = Region {
             first,
-            pages: Pinned::pin(address, count)?,
+            pages: Pinned::pin(address, count, writable)?,
         };
         match region.map(self, access, call) {
             Ok(Status::SUCCESS) => match regions.push_within_capacity(region) {
