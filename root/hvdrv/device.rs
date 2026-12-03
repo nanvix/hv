@@ -369,8 +369,11 @@ impl HvFile {
         if arg.reserved != 0 || input_size > PAGE_SIZE || output_size > PAGE_SIZE {
             return Err(EINVAL);
         }
+        let (input, output) = (usize::try_from(arg.input)?, usize::try_from(arg.output)?);
+        // New zeroed pages: past the caller's input, hv and the check below read zeros, and past
+        // hv's output, the caller gets zeros.
         let pages = Pages::new()?;
-        let input = UserSlice::new(UserPtr::from_addr(arg.input as usize), input_size);
+        let input = UserSlice::new(UserPtr::from_addr(input), input_size);
         pages.copy_in(&mut input.reader(), input_size)?;
         // hv reads hvdrv's copy of the input, so the partition that it names can't change after
         // this check; the call holds the partition until it returns.
@@ -400,7 +403,7 @@ impl HvFile {
         };
         arg.status = status.0;
         if status == Status::SUCCESS {
-            let output = UserSlice::new(UserPtr::from_addr(arg.output as usize), output_size);
+            let output = UserSlice::new(UserPtr::from_addr(output), output_size);
             pages.copy_out(&mut output.writer(), output_size)?;
         }
         reply_status(writer, &arg, Ok(status))
