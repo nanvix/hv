@@ -11,7 +11,7 @@ use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::message::{
     AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MessageType,
 };
-use libhv::hv_abi::register::SegmentRegister;
+use libhv::hv_abi::register::{RegisterName, SegmentRegister};
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::hv_abi::vp::VpIndex;
 use libhv::{Device, DispatchOutcome, Exit, Hv, Ioctl, Partition, Vp, uapi};
@@ -78,8 +78,9 @@ fn completes_an_exit_in_the_run_page() {
     let out = message(MessageType::X64_IO_PORT_INTERCEPT, out);
     fake.on_run(id, 0, move |run| *run.message = out);
     fake.on_run(id, 0, |run| {
+        // The dispatch took the completed RIP.
         assert_eq!(run.registers.rip, 0x1001);
-        assert_eq!(run.registers.dirty, RegisterPage::DIRTY_INSTRUCTION_POINTER);
+        assert_eq!(run.registers.dirty, 0);
     });
     assert_eq!(vp.dispatch().unwrap(), DispatchOutcome::Exit);
     let Exit::IoPort(out) = vp.exit() else {
@@ -91,6 +92,7 @@ fn completes_an_exit_in_the_run_page() {
     registers.rip = next;
     registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
     vp.dispatch().unwrap();
+    assert_eq!(fake.register(id, 0, RegisterName::RIP.0), 0x1001);
 }
 
 #[test]
