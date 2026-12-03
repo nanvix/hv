@@ -28,7 +28,7 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::linear;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
