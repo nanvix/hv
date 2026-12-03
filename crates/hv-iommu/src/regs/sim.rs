@@ -50,6 +50,9 @@ pub struct Sim {
     pub iqa: Cell<u64>,
     pub head: Cell<u64>,
     pub tail: Cell<u64>,
+    /// Whether the last descriptor that the unit fetched was a wait, which QEMU requires before
+    /// it turns its queue off.
+    pub last_wait: Cell<bool>,
     /// The descriptors that the unit completed, in order.
     pub completed: RefCell<Vec<Descriptor>>,
     /// FECTL_REG.
@@ -170,8 +173,9 @@ impl Sim {
             self.head.set(0);
         }
         if changed & QIE != 0 && value & QIE == 0 {
-            // QEMU keeps a queue with descriptors that it hasn't fetched.
-            if self.head.get() != self.tail.get() {
+            // QEMU keeps a queue on unless it has fetched every descriptor, the last of them a
+            // wait.
+            if self.head.get() != self.tail.get() || !self.last_wait.get() {
                 return;
             }
             self.head.set(0);
@@ -212,6 +216,7 @@ impl Sim {
                 }
                 _ => panic!("descriptor {d:x?}"),
             }
+            self.last_wait.set(d.lo & 0xf == 5);
             self.completed.borrow_mut().push(d);
             self.head.set((self.head.get() + 1) % SLOTS);
         }
