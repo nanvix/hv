@@ -7,6 +7,11 @@
 //! vCPUs (`root::recall`), and kicks every other CPU among them with `ROOT_SIGNAL`, which its
 //! mailbox only acks. A target applies its latch before it enters its root vCPU again, or in its
 //! parked loop, where it spins until the latch holds signals (`root::run`).
+//!
+//! Under another hypervisor, the ICR emulation also kicks the CPU of each fixed IPI that it
+//! forwards, other than the sender's. Nested VMX may hold an interrupt for a vCPU that runs the
+//! root until that vCPU next exits to hv, since the root runs without external-interrupt exiting
+//! (docs/nested-probe.md), and the kick's NMI exit is that exit.
 
 use core::sync::atomic::Ordering;
 
@@ -43,14 +48,31 @@ pub fn root_cpus(ids: &mut [Option<u32>; MAX_CPUS]) -> RootCpus<'_> {
     RootCpus::new(&ids[..cpus.len()]).expect("the root's vCPUs have distinct x2APIC IDs")
 }
 
-/// The sink of hv's emulation of an ICR write by the root vCPU of CPU `sender`.
+/// The sink of hv's emulation of an ICR write by the root vCPU of CPU `sender`. With `kick`, which
+/// hv sets under another hypervisor, it kicks the CPU of each fixed IPI that it sends, after the
+/// IPI, unless that CPU is the sender.
 pub struct Icr {
     pub sender: usize,
+    pub kick: bool,
 }
+
+/// The fixed delivery mode, in bits 10:8 of the ICR.
+const FIXED: u64 = 0;
 
 impl Sink for Icr {
     fn send(&mut self, icr: u64) {
         apic::send(x2apic::Icr(icr));
+        // The emulation sends one physical-mode IPI per destination, with its x2APIC ID in bits
+        // 63:32. The IPI is pending in the target's local APIC before the kick's NMI arrives.
+        if self.kick && (icr >> 8) & 7 == FIXED {
+            let id = (icr >> 32) as u32;
+            let target = percpu::cpus().iter().find(|cpu| {
+                cpu.apic_id == id && cpu.role == Role::Root && cpu.online.load(Ordering::Acquire)
+            });
+            if let Some(target) = target.filter(|cpu| cpu.index as usize != self.sender) {
+                smp::kick(target);
+            }
+        }
     }
 
     fn init(&mut self, cpu: usize) {

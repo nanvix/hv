@@ -71,6 +71,9 @@ const GP: Injection = Injection::Exception {
     error_code: Some(0),
 };
 
+/// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
+const HYPERVISOR: u32 = 1 << 31;
+
 /// The root's identity EPT and its MTRRs, from boot on (`build`). Deposits and the root's MTRR
 /// writes change the EPT once the partition manager holds it.
 static EPT: TicketLock<Option<RootEpt<DirectMem>>, Unconstrained> = TicketLock::new(None);
@@ -98,13 +101,15 @@ struct Shared {
 }
 
 /// The root's identity EPT's root table, the capabilities that the CPUs share, the root's
-/// intercept filter, and the platform's part of its policies.
+/// intercept filter, the platform's part of its policies, and whether another hypervisor runs hv
+/// (CPUID.01H:ECX[31]), for the ICR emulation's kicks (`sipi::Icr`).
 #[derive(Clone, Copy)]
 struct Record {
     ept: u64,
     caps: Caps,
     filter: Filter,
     facts: Facts,
+    nested: bool,
 }
 
 // SAFETY: only the call to `share` that claims the record writes it, before it publishes it, and
@@ -147,8 +152,9 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<u64> {
 
 /// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT
 /// whose root is `ept`, the capabilities that the CPUs share, the intercept filter of the root's
-/// policies, and the platform's `facts`. Without the EPT or the capabilities, it publishes that hv
-/// runs no root. Only the first call publishes.
+/// policies, the platform's `facts`, and whether another hypervisor runs hv, from the bootstrap
+/// processor's CPUID. Without the EPT or the capabilities, it publishes that hv runs no root. Only
+/// the first call publishes.
 pub fn share(ept: Option<u64>, facts: Facts) {
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
         return;
@@ -167,6 +173,7 @@ pub fn share(ept: Option<u64>, facts: Facts) {
                 caps,
                 filter,
                 facts,
+                nested: hv_intrinsics::cpu::cpuid(1, 0).ecx & HYPERVISOR != 0,
             })
         }
         _ => {
@@ -335,7 +342,15 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             Next::Flush => vmx.flush(Flush::Vp(VPID)),
             Next::Hypercall => interrupted = Some(hypercall()),
             Next::Icr(value) => {
-                match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
+                match icr::write(
+                    root.ids(),
+                    index,
+                    value,
+                    &mut sipi::Icr {
+                        sender: index,
+                        kick: record.nested,
+                    },
+                ) {
                     Ok(()) => exits::complete(&mut block, info.insn_len),
                     Err(_) => interrupted = Some(GP),
                 }
