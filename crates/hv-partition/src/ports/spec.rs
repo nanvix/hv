@@ -22,6 +22,12 @@ pub open spec fn pool_of(m: Map<Frame, FrameState>, p: PartitionId) -> Set<Frame
     m.dom().filter(|f: Frame| m[f] == (FrameState::HvPool { user: Some(p) }))
 }
 
+/// Frame `f` of `m` is the root's RAM, shared with a child or not (hv-spec's `decode::root_ram`):
+/// hv may copy a page that the root lists from it, or into it.
+pub open spec fn root_page(m: Map<Frame, FrameState>, f: Frame) -> bool {
+    m.contains_key(f) && (m[f] is Root || m[f] is Shared)
+}
+
 /// The MSRs of the MSR ranges `ranges`, each from its first MSR to its last (hv-spec's
 /// `decode::policy::msr_ranges`).
 pub open spec fn msr_set(ranges: Seq<(u32, u32)>) -> Set<nat>

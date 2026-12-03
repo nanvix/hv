@@ -87,6 +87,8 @@ pub enum Reason {
     Cpuid,
     /// A CPUID entry of leaf 0Dh sets an XSAVE feature that hv can't virtualize.
     CpuidXsave,
+    /// The pages that the call lists can't hold the VP's state.
+    Buffer,
 }
 
 /// Why a call failed.

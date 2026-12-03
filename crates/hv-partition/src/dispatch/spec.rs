@@ -35,6 +35,7 @@ pub open spec fn status(e: Error) -> Status {
         Error::Invalid(Reason::RegisterValue) => code::INVALID_REGISTER_VALUE,
         Error::Invalid(Reason::Cpuid) => code::CPUID_FEATURE_VALIDATION_ERROR,
         Error::Invalid(Reason::CpuidXsave) => code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
+        Error::Invalid(Reason::Buffer) => code::INSUFFICIENT_BUFFER,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
 }
