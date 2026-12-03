@@ -49,7 +49,8 @@ flowchart LR
 - **Side channels.** A child may try to observe microarchitectural state that another partition or hv left
   behind: branch predictors, return stack buffers, CPU fill and store buffers, branch history.
 - **SMT siblings.** A child may run on the sibling hyperthread of another partition's VP, or of hv while it
-  handles another partition's exit. SMT is off by default, so this applies only where SMT is enabled.
+  handles another partition's exit. SMT is off, and an explicit opt-in to it comes later (`perf-hardening`), so this
+  applies only once SMT can be enabled.
 
 ## The trusted root
 
@@ -109,7 +110,7 @@ flowchart LR
 | A child uses VMX | VMX is hidden, and VMX instructions raise #UD | Verified exit handlers |
 | Speculation across partitions, such as branch target injection (Spectre v2) | IBPB in both directions of every dispatch, root to child and child to root, since enhanced IBRS doesn't separate guests and the root is a guest of hv too; VERW where needed, an RSB fill, and the BHI mitigation on every partition change | Tested, not proven |
 | A child locks up a CPU with a machine check, by changing a code page's size so that an instruction fetch hits two instruction-TLB entries (iTLB multihit, CVE-2018-12207) | On CPUs that don't enumerate PSCHANGE_MC_NO (`IA32_ARCH_CAPABILITIES` bit 6, or no such MSR), hv backs each large mapping of a child with 512 4 KiB EPT entries, each with the mapping's rights, so no child translation is larger than 4 KiB | Not proven: the models don't cover the erratum |
-| SMT siblings | SMT off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit SMT opt-in, Linux core scheduling of VP threads | hv's default; the root's configuration with SMT on |
+| SMT siblings | SMT off: partitions run on one hardware thread per core, and hv parks each sibling after starting it once, for machine checks. With the explicit SMT opt-in, which comes later (`perf-hardening`), Linux core scheduling of VP threads | hv's default; the root's configuration with SMT on |
 | A root process calls hv directly | VMCALL from root user mode gets #UD; `/dev/hv` is root-only, and each open file manages only its own partitions. No root frame comes from user space: `hvdrv` names them, from memory that it pinned for the caller or from its own deposit allocator | Verified exit handler; `hvdrv` |
 | The root misuses MTRRs, microcode, sleep states, the APIC base, or `IA32_MISC_ENABLE` | Virtualized MTRRs; blocked microcode loads; every sleep state but S5 (soft-off) refused; refused APIC relocation; an x2APIC presented as locked, so the root can't leave x2APIC mode to bypass the ICR intercept; the `IA32_MISC_ENABLE` bits that hv depends on pinned, such as the one that would turn off execute-disable for hv too | Verified exit handlers |
 
