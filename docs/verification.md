@@ -297,9 +297,9 @@ puts on callers. How hv checks those obligations today:
   [TRUSTED.md](TRUSTED.md) rows cover them by review.
 - **Review:** nothing checks that a `SAFETY:` comment discharges every obligation of its callee's
   `# Safety` section. Reviewers check each call site against the callee's contract. A contract says
-  concretely what it requires, never "valid" or "sound" alone. The CR4 and MSR writes, for example, name
-  hv's running state: its page tables and protections, memory types, descriptor tables and TSS, stacks, and
-  GS base.
+  concretely what it requires, never "valid" or "sound" alone. For example, #1075 makes the CR4 and MSR
+  writes name hv's running state: its page tables and protections, memory types, descriptor tables and
+  TSS, stacks, and GS base.
 
 The first audit of these obligations, on 2026-12-03 at `main` fcf0c469, checked every `unsafe` block,
 `unsafe fn`, and `unsafe impl` in hv, hvloader, and the crates, outside tests and proofs: 184 blocks and
