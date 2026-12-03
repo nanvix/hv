@@ -181,6 +181,8 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 entries.push((key, registers));
             }
             let partition = state.partition(partition)?;
+            // hvdrv claims the VP before hv checks the partition's state.
+            partition.vp(vp)?.idle()?;
             if partition.finalized {
                 let busy = io::ErrorKind::ResourceBusy;
                 return fail(status, busy, Status::INVALID_PARTITION_STATE);
@@ -202,6 +204,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             partition.msr_policy = ranges;
         }
         CallCode::ASSERT_INTERRUPT => {
+            // hvdrv doesn't claim the VP: an interrupt may be asserted while it runs.
             let vp = input.vp(state)?;
             let (kind, vector) = (InterruptType(input.u32()?), input.u32()?);
             let valid = match kind {
@@ -219,7 +222,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
             vp.interrupts.push((kind, vector));
         }
         CallCode::TRANSLATE_GVA => {
-            input.vp(state)?;
+            input.vp(state)?.idle()?;
             let (_, flags, page) = (input.u32()?, input.u64()?, input.u64()?);
             if flags & TranslateFlags::RESERVED != 0 {
                 return fail(

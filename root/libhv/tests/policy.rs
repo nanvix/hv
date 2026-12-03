@@ -4,6 +4,7 @@
 //! The CPUID and MSR policy, and events: interrupts and translations.
 
 use std::io;
+use std::sync::Arc;
 
 use libhv::hv_abi::event::{InterruptType, TranslateFlags, TranslateResult};
 use libhv::hv_abi::hypercall::Status;
@@ -114,4 +115,35 @@ fn translates_a_guest_virtual_address() {
     assert_eq!(translation, expected);
     let error = vp.translate_gva(0, TranslateFlags(1 << 4)).unwrap_err();
     assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+}
+
+#[test]
+fn needs_an_idle_vp_to_translate_and_set_its_cpuid() {
+    let fake = FakeHv::new();
+    let partition = Arc::new(Hv::with_device(fake.clone()).create_partition().unwrap());
+    let vp = Arc::new(partition.create_vp(0).unwrap());
+    partition.finalize().unwrap();
+    let (running, owner) = (vp.clone(), partition.clone());
+    fake.on_run(partition.id().0, 0, move |_| {
+        // hvdrv claims the VP, as for a run, before it makes either call.
+        let busy = (io::ErrorKind::ResourceBusy, None);
+        let flags = TranslateFlags::VALIDATE_READ;
+        let error = running.translate_gva(0, flags).unwrap_err();
+        assert_eq!((error.kind(), error.status()), busy);
+        let entry = CpuidEntry {
+            leaf: 0,
+            subleaf: 0,
+            flags: 0,
+            result: CpuidResult::default(),
+            reserved: 0,
+        };
+        let error = running.set_cpuid(&[entry]).unwrap_err();
+        assert_eq!((error.kind(), error.status()), busy);
+        owner.assert_interrupt(0, Interrupt::Nmi).unwrap();
+    });
+    vp.dispatch().unwrap();
+    assert_eq!(
+        fake.interrupts(partition.id().0, 0),
+        [(InterruptType::NMI, 0)]
+    );
 }
