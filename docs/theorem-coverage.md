@@ -60,7 +60,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps | — | T4's gaps |
 | [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks | The root EPT's runs at boot; the DMAR's windows at boot | Boot inputs are trusted |
-| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher | Root VMCS and filter; the intercepts' share in the model, and the root policies' proof; VT-d | The ICR's confinement |
+| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher | Root VMCS and filter; the intercepts' share in the model, and the root policies' proof; VT-d | The ICR's confinement; the SMI command port |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift; O2 | O1 applied to the table; devices' writes; IOTLBs | The run loop's induction; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; the vLAPIC's model M1 and vector sets | What blocks a child's events; vLAPIC | The slot's snapshot; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices; what a child's block gives hv | hv-vp's register split and its refinement to the model; VP-call reasons; a child's CPUID in verified code | The other handled exits |
@@ -126,14 +126,16 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   IA32_MISC_ENABLE's bits 18, 22, and 34 kept; CR4.VMXE, SMXE and UINTR owned; VMX instructions and GETSEC refused;
   INVD as WBINVD; the ICR emulated; and sleep policed. hv-partition's root policies described in those terms, with
   proofs that the description meets them and that the MSR and port policies answer as each handling says (#1104,
-  on #1074), acpi-root-view. Until #608 polices the SMI command port, that proof covers the platforms whose FADT
-  names none; boot's refusal of the others is #608's. The VT-d side, as in T2.
+  on #1074), acpi-root-view. That proof covers the platforms whose sleep registers are PM1 control registers in I/O
+  space (`pm1_only`, which #608's boot check gives) and whose FADT names no SMI command port; extending it to the
+  SMI command port's policy that #608 adds (SMI_CMD, S4BIOS) is still open. The VT-d side, as in T2.
 - **Open.**
   - The root EPT's runs come from trusted boot glue (#607), and the adapter from hv-partition's root port to hv-ept
     is trusted glue too (#680).
   - The proof that hv-vp's ICR emulation sends no physical INIT or SIPI, which it delivers as signals to root vCPUs
     instead, and that its IPIs reach only CPUs that run root vCPUs (`ipi_confined`, on a branch stacked on #1104),
     acpi-root-view.
+  - #1104's proof for platforms whose FADT names an SMI command port, once #608 polices it (acpi-root-view).
   - The ACPI view doesn't enforce T3. The firmware ranges are the frame table's reserved frames, taken from the
     DMAR and the memory map (#544, vtd-iommu), and the view's copying is proved relative to a trusted memory
     accessor. hv refuses to boot on an invalid firmware table (owner decision, ACPI strict).
