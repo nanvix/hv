@@ -36,6 +36,7 @@ use super::regs::proofs::{lemma_le_u64_frame, lemma_le_u128_frame, lemma_loc};
 use super::regs::spec::{agrees, area, lemma_agrees, loc, value};
 use crate::directory::Records;
 use crate::record::{Record, XsaveArea};
+#[cfg(verus_only)]
 use crate::switch::CHILD_XSTATE;
 #[cfg(verus_only)]
 use spec::{features_ok, lemma_features_ok, reset_bytes};
