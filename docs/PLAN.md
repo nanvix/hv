@@ -1163,7 +1163,7 @@ expected serial markers, a timeout, and an expected `isa-debug-exit` code.
 - Convert the disk to raw or VHD1, and enable EMS/SAC on the serial port for headless checks.
 
 ### 8.4 Bare metal
-- `cargo xtask image` builds the USB image. `docs/bare-metal.md` holds the bring-up checklist.
+- `cargo xtask image usb` builds the USB image. `docs/bare-metal.md` holds the bring-up checklist.
 - Diagnostics come from the persistent crash log, the GOP console, and the log ring.
 
 ---
@@ -1201,7 +1201,7 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 22 | `linux-direct-boot` | Booting root Linux directly | M3 | `root-vmx`, `azurelinux-images` | in review |
 | 23 | `acpi-root-view` | Building the root ACPI view | M3 | `acpi-parse`, `frame-ownership` | in review: merged; the checks inside the root wait for the root's Linux boot (`linux-direct-boot`, `root-vmx`) |
 | 24 | `vtd-iommu` | Verifying the VT-d IOMMU driver | M3 | `acpi-parse`, `ept-manager` | in review |
-| 25 | `root-linux-boot` | Validating Azure Linux root boot | M3 | `linux-direct-boot`, `acpi-root-view`, `vtd-iommu`, `root-test-payloads` | in progress |
+| 25 | `root-linux-boot` | Validating Azure Linux root boot | M3 | `linux-direct-boot`, `acpi-root-view`, `vtd-iommu`, `root-test-payloads` | in review: `root-azurelinux` with its checks and CPU offline and online (#742, #848), reboot, poweroff, and a triple fault (#855, #835), and `root-dma-isolation` (#863) pass locally |
 | 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | in review |
 | 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | in review |
 | 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | in review |
@@ -1214,7 +1214,7 @@ met), **in review** (the work is in open PRs), **in progress** (being worked on)
 | 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | pending |
 | 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | pending |
 | 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in review |
-| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | pending |
+| 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in review: the USB image and the bring-up steps; the bring-up waits for the test machine |
 | 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | pending |
 | 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
 | 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `child-tests`, `virt-arch-abstraction` | pending |
