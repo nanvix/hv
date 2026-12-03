@@ -7,14 +7,18 @@
 //! - the port write ends the dispatch with an exit message for the VMM;
 //! - a physical interrupt that arrives while the VP spins ends the dispatch with nothing for the
 //!   VMM, and reaches the root;
+//! - the VP runs with its own CR2, DR0 to DR3, and DR6, which VM transitions don't switch, never
+//!   with the root's, and the root gets its own back;
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself.
 
+use core::arch::asm;
 use core::cell::UnsafeCell;
 
 use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_abi::message::{AccessType, IoPortIntercept, MessageType};
+use hv_abi::register::RegisterName;
 use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::DispatchOutcome;
 
@@ -55,10 +59,13 @@ const PORT: u16 = 0xe9;
 const BYTE: u64 = 0x42;
 const OUT_IP: u64 = 0xf002;
 const SPIN_IP: u64 = 0xf004;
-/// The #DB handler at F000:F010, `iret`, and the IVT's #DB entry at linear address 4, which points
-/// to it.
-const HANDLER: (usize, [u8; 1]) = (0x10, [0xcf]);
-const DB_ENTRY: (usize, [u8; 4]) = (4, [0x10, 0xf0, 0x00, 0xf0]);
+/// The #DB loop, in the low page, which the VP runs with CS 0, since a real-mode CS load sets CS's
+/// base to its selector times 16 and leaves the reset page's alias at FFFF0000h behind: the
+/// handler at 0000:0500, `iret`, the IVT's #DB entry at linear address 4, which points to it, and
+/// the code at 0000:0600, `jmp $`.
+const HANDLER: (usize, [u8; 1]) = (0x500, [0xcf]);
+const DB_ENTRY: (usize, [u8; 4]) = (4, [0x00, 0x05, 0x00, 0x00]);
+const LOOP: (usize, [u8; 2]) = (0x600, [0xeb, 0xfe]);
 /// The reset vector at F000:FFF0: `jmp near F000h`.
 const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
 /// The stack pointer that the #DB loop starts with: the low page's top.
@@ -78,6 +85,48 @@ const TIMER_WAIT_US: u64 = 1_000_000;
 /// How many times the case dispatches the single-stepping VP.
 const DB_RUNS: usize = 3;
 
+/// The registers that hv switches in software beside the general ones, which a child reads with
+/// MOV without an exit: CR2, DR0 to DR3, and DR6, in the order that [`SOFT_CODE`] reads them.
+const SOFT: [RegisterName; 6] = [
+    RegisterName::CR2,
+    RegisterName::DR0,
+    RegisterName::DR1,
+    RegisterName::DR2,
+    RegisterName::DR3,
+    RegisterName::DR6,
+];
+/// The root's values of [`SOFT`] while the case runs, and the child's.
+const ROOT_SOFT: [u64; 6] = [
+    0x1111_1000,
+    0x2222_2000,
+    0x3333_3000,
+    0x4444_4000,
+    0x5555_5000,
+    0xffff_0ff1,
+];
+const CHILD_SOFT: [u64; 6] = [0xc2c2, 0xd0d0, 0xd1d1, 0xd2d2, 0xd3d3, 0xffff_0ff2];
+/// The root's values of [`SOFT`] after the case: their reset values.
+const RESET_SOFT: [u64; 6] = [0, 0, 0, 0, 0, 0xffff_0ff0];
+/// The DR0 that the child writes, and the IP of [`SOFT_CODE`].
+const CHILD_DR0: u64 = 0xbad0;
+const SOFT_IP: u64 = 0xf100;
+/// The code at F000:F100: each of [`SOFT`] into EAX and out to port E9h, then `mov eax, BAD0h;
+/// mov dr0, eax; out E9h, eax; jmp $`.
+const SOFT_CODE: (usize, [u8; 50]) = (
+    0x100,
+    [
+        0x0f, 0x20, 0xd0, 0x66, 0xe7, 0xe9, // mov eax, cr2; out e9h, eax
+        0x0f, 0x21, 0xc0, 0x66, 0xe7, 0xe9, // mov eax, dr0; out e9h, eax
+        0x0f, 0x21, 0xc8, 0x66, 0xe7, 0xe9, // mov eax, dr1; out e9h, eax
+        0x0f, 0x21, 0xd0, 0x66, 0xe7, 0xe9, // mov eax, dr2; out e9h, eax
+        0x0f, 0x21, 0xd8, 0x66, 0xe7, 0xe9, // mov eax, dr3; out e9h, eax
+        0x0f, 0x21, 0xf0, 0x66, 0xe7, 0xe9, // mov eax, dr6; out e9h, eax
+        0x66, 0xb8, 0xd0, 0xba, 0x00, 0x00, // mov eax, 0bad0h
+        0x0f, 0x23, 0xc0, 0x66, 0xe7, 0xe9, // mov dr0, eax; out e9h, eax
+        0xeb, 0xfe, // jmp $
+    ],
+);
+
 pub fn run(h: &mut Harness) {
     if !hypercall::ready(h, "the world switch") {
         return;
@@ -86,6 +135,7 @@ pub fn run(h: &mut Harness) {
     if let Some(child) = child.filter(|_| built) {
         exit_to_vmm(h, child);
         interrupt(h, child);
+        soft_registers(h, child);
         db_loop(h, child);
     }
     if let Some(child) = child {
@@ -109,8 +159,10 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         return (None, false);
     };
     write(LOW, DB_ENTRY);
+    write(LOW, HANDLER);
+    write(LOW, LOOP);
     write(RESET, (0, CODE));
-    write(RESET, HANDLER);
+    write(RESET, SOFT_CODE);
     write(RESET, RESET_VECTOR);
     let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
     // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
@@ -196,8 +248,114 @@ fn interrupt(h: &mut Harness, child: u64) {
     h.check("the VP still spins", registers_rip() == SPIN_IP);
 }
 
+/// The VP reads its own CR2, DR0 to DR3, and DR6, never the root's; its DR0 write stays its own,
+/// and the root gets its own values back.
+fn soft_registers(h: &mut Harness, child: u64) {
+    let input = SOFT
+        .into_iter()
+        .zip(CHILD_SOFT)
+        .flat_map(|(name, value)| [u64::from(name.0), 0, value, 0]);
+    let header = [child, (SOFT.len() as u64) << 32];
+    // SAFETY: SetVpRegisters writes none of the root's memory but the VP's register page.
+    let set = status(unsafe {
+        hypercall::paged(
+            Control::simple(CallCode::SET_VP_REGISTERS),
+            header.into_iter().chain(input),
+        )
+    });
+    h.check(
+        "SetVpRegisters sets the VP's CR2, DR0 to DR3, and DR6",
+        set == Status::SUCCESS,
+    );
+    set_rip(SOFT_IP);
+    // SAFETY: no breakpoint is enabled, and the payload takes no page fault that reads CR2.
+    unsafe { write_soft(ROOT_SOFT) };
+    let mut seen = [0; SOFT.len() + 1];
+    let mut exits = true;
+    for value in &mut seen {
+        let outcome = dispatch(child);
+        let message = control().message;
+        // SAFETY: as in `exit_to_vmm`.
+        let io = unsafe {
+            message
+                .payload
+                .as_ptr()
+                .cast::<IoPortIntercept>()
+                .read_unaligned()
+        };
+        exits &= outcome == Ok(DispatchOutcome::EXIT)
+            && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
+            && io.port == PORT;
+        *value = io.rax & 0xffff_ffff;
+        set_rip(io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf));
+    }
+    let root = read_soft();
+    // SAFETY: as above.
+    unsafe { write_soft(RESET_SOFT) };
+    h.check("the VP exits at each of its port writes", exits);
+    let what = "the VP reads its own CR2, DR0 to DR3, and DR6, not the root's";
+    if seen[..SOFT.len()] == CHILD_SOFT {
+        h.check(what, true);
+    } else {
+        h.check(format_args!("{what} (read {seen:x?})"), false);
+    }
+    let what = "the root gets its own CR2, DR0 to DR3, and DR6 back";
+    if root == ROOT_SOFT {
+        h.check(what, true);
+    } else {
+        h.check(format_args!("{what} (has {root:x?})"), false);
+    }
+    h.check(
+        "the VP's DR0 write stays the VP's",
+        register(child, RegisterName::DR0) == Ok(CHILD_DR0),
+    );
+}
+
+/// GetVpRegisters of one register of VP 0 of `child`: its value, or the status.
+fn register(child: u64, name: RegisterName) -> Result<u64, Status> {
+    let input = [child, 1 << 32, u64::from(name.0)];
+    // SAFETY: GetVpRegisters writes only the output page.
+    match status(unsafe { hypercall::paged(Control::simple(CallCode::GET_VP_REGISTERS), input) }) {
+        Status::SUCCESS => Ok(hypercall::output(0)),
+        status => Err(status),
+    }
+}
+
+/// Sets this CPU's CR2, DR0 to DR3, and DR6 to `v`, in [`SOFT`]'s order.
+///
+/// # Safety
+///
+/// No breakpoint is enabled, and nothing reads CR2 for a page fault meanwhile.
+unsafe fn write_soft(v: [u64; 6]) {
+    // SAFETY: as the caller guarantees; DR6's values fit its 32 bits.
+    unsafe {
+        asm!("mov cr2, {}", in(reg) v[0], options(nostack, preserves_flags));
+        asm!("mov dr0, {}", in(reg) v[1], options(nostack, preserves_flags));
+        asm!("mov dr1, {}", in(reg) v[2], options(nostack, preserves_flags));
+        asm!("mov dr2, {}", in(reg) v[3], options(nostack, preserves_flags));
+        asm!("mov dr3, {}", in(reg) v[4], options(nostack, preserves_flags));
+        asm!("mov dr6, {}", in(reg) v[5], options(nostack, preserves_flags));
+    }
+}
+
+/// This CPU's CR2, DR0 to DR3, and DR6, in [`SOFT`]'s order.
+fn read_soft() -> [u64; 6] {
+    let mut v = [0; 6];
+    // SAFETY: reading the control and debug registers has no side effects at CPL 0.
+    unsafe {
+        asm!("mov {}, cr2", out(reg) v[0], options(nomem, nostack, preserves_flags));
+        asm!("mov {}, dr0", out(reg) v[1], options(nomem, nostack, preserves_flags));
+        asm!("mov {}, dr1", out(reg) v[2], options(nomem, nostack, preserves_flags));
+        asm!("mov {}, dr2", out(reg) v[3], options(nomem, nostack, preserves_flags));
+        asm!("mov {}, dr3", out(reg) v[4], options(nomem, nostack, preserves_flags));
+        asm!("mov {}, dr6", out(reg) v[5], options(nomem, nostack, preserves_flags));
+    }
+    v
+}
+
 /// A VP that single-steps, each step a #DB that hv reflects, returns the CPU to the root.
 fn db_loop(h: &mut Harness, child: u64) {
+    set_rip(LOOP.0 as u64);
     let registers = registers();
     // SAFETY: the register page is the VP's, which hv rewrote when the last dispatch ended, and no
     // dispatch runs now.
@@ -205,17 +363,34 @@ fn db_loop(h: &mut Harness, child: u64) {
         let mut gp = (&raw const (*registers).gp).read_volatile();
         gp[4] = STACK;
         (&raw mut (*registers).gp).write_volatile(gp);
+        let mut segments = (&raw const (*registers).segments).read_volatile();
+        segments[1].selector = 0;
+        segments[1].base = 0;
+        (&raw mut (*registers).segments).write_volatile(segments);
         (&raw mut (*registers).rflags).write_volatile(SINGLE_STEP);
         let dirty = (&raw const (*registers).dirty).read_volatile();
         (&raw mut (*registers).dirty).write_volatile(
-            dirty | RegisterPage::DIRTY_GENERAL_PURPOSE | RegisterPage::DIRTY_FLAGS,
+            dirty
+                | RegisterPage::DIRTY_GENERAL_PURPOSE
+                | RegisterPage::DIRTY_SEGMENTS
+                | RegisterPage::DIRTY_FLAGS,
         );
     }
-    let returned = (0..DB_RUNS).all(|_| dispatch(child) == Ok(DispatchOutcome::INTERRUPTED));
-    h.check(
-        "a VP in a #DB loop doesn't keep the CPU: each dispatch returns INTERRUPTED",
-        returned,
-    );
+    let mut outcomes = [Ok(DispatchOutcome::INTERRUPTED); DB_RUNS];
+    for outcome in &mut outcomes {
+        *outcome = dispatch(child);
+    }
+    let returned = outcomes == [Ok(DispatchOutcome::INTERRUPTED); DB_RUNS];
+    let what = "a VP in a #DB loop doesn't keep the CPU: each dispatch returns INTERRUPTED";
+    if returned {
+        h.check(what, true);
+    } else {
+        let kind = control().message.header.kind.0;
+        h.check(
+            format_args!("{what} (got {outcomes:?}, last message {kind:#x})"),
+            false,
+        );
+    }
 }
 
 /// Deletes the VP, unmaps the child's pages, deletes the child, and withdraws the pool's pages.

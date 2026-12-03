@@ -109,7 +109,9 @@ holds after an NMI or a held-back entry. `DispatchVp` reports all of these retur
 physical interrupt, since they carry nothing for the VMM ([ABI](../abi.md#the-run-loop)). So `hvdrv`'s run loop
 dispatches the VP again once it has taken any pending interrupt and checked for signals and rescheduling. The
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
-debug trap, is reflected, and hv re-enters the child at once.
+debug trap, is reflected, and hv re-enters the child at once. A native INIT doesn't end a dispatch either: hv drops
+it and re-enters the child, as it does for the root, since INIT and SIPI are hv-level signals and hv sends no
+physical INIT once its CPUs are up. The drop counts toward the 64 exits.
 
 ## VP run ownership
 
@@ -169,7 +171,10 @@ and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUI
 CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
 switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
 switch: no child can turn them on. When a feature leaves the mask, its obligations join the list above: XFD and
-`XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers.
+`XFD_ERR` for AMX, PKRS for PKS, and for CET the VMCS CET fields or MSRs, plus the shadow-stack pointers. The root
+may use CET: hv doesn't switch the CET MSRs, since its VMCSs leave the CET load controls off, so the root's values
+stay in the CPU while a child runs. No child can use them: hv owns CR4.CET for children, the children's filter
+makes the CET MSRs exit, and a child's IA32_XSS, which hv switches, holds no CET bit.
 
 XSAVE areas are sized for the maximum over all supported features, never from the size for the current XCR0, which
 changes at run time (and which QEMU 11.1 under WHPX misreports).
