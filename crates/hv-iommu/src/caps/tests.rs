@@ -46,6 +46,14 @@ fn accepts_units_that_always_drain() {
 }
 
 #[test]
+fn accepts_guest_addresses_of_30_bits() {
+    let cap = QEMU_CAP & !(0x3f << 16) | 29 << 16;
+    let caps = Caps::new(QEMU_HAW_FIELD, QEMU_VER, cap, QEMU_ECAP);
+    assert_eq!(caps.mgaw, 30);
+    assert_eq!(caps.check(), Ok(()));
+}
+
+#[test]
 fn refuses_units_that_hv_cannot_use() {
     let cases = [
         (QEMU_CAP | 1 << 4, QEMU_ECAP, Unsupported::WriteBufferFlush),
@@ -61,6 +69,11 @@ fn refuses_units_that_hv_cannot_use() {
             QEMU_CAP & !(1 << 10),
             QEMU_ECAP,
             Unsupported::NoFourLevelTables,
+        ),
+        (
+            QEMU_CAP & !(0x3f << 16) | 28 << 16,
+            QEMU_ECAP,
+            Unsupported::NarrowGuestAddresses,
         ),
     ];
     for (cap, ecap, reason) in cases {
