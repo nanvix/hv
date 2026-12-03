@@ -252,7 +252,7 @@ check.
 
 | Item | Location | Why it's trusted | How it's validated |
 |---|---|---|---|
-| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it | Review; `hvloader-core`'s host tests; and `boot-smoke`, in which hvloader loads the files that `hv.toml` names and enters hv, which gets a BootInfo of the expected version and reads the command line back through it (of the other payloads, it reports only the addresses and sizes) |
+| hvloader | `hvloader/`, `crates/hvloader-core/` | Unverified UEFI glue (PLAN.md §6.3). hv assumes that it loads what `hv.toml` names, reserves hv's memory, builds the entry page tables, and hands over a BootInfo as `hv_abi::boot` describes; hv still validates BootInfo in verified code before it relies on it. Before any other allocation, it claims the persistent log region at the address that its UEFI variable `HvPersistentLog` keeps, or at a new one that it saves there, and never writes to the region; hv treats the region's contents as untrusted | Review; `hvloader-core`'s host tests, among them the variable's checks; and `boot-smoke`, in which hvloader claims the persistent log region, loads the files that `hv.toml` names, and enters hv, which gets a BootInfo of the expected version and reads the command line back through it (of the other payloads, it reports only the addresses and sizes) |
 
 ### Output-only console drivers
 

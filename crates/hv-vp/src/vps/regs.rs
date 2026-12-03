@@ -2,14 +2,16 @@
 // Licensed under the MIT License.
 
 //! Where a VP's record holds each register that v0 knows, by its TLFS name, and the TLFS format of
-//! its value: the control block's registers, the record's own fields, and the XSAVE area's XMM
-//! registers. A new VP's record starts in the reset state (`build`).
+//! its value (`spec::loc`): the control block's registers, the record's own fields, and the XSAVE
+//! area's XMM registers. A new VP's record starts in the reset state (`build`).
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_mut_write, ptr_ref};
 
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
+use hv_hypercall::page::{read_u64, write_u64};
+use hv_partition::partition::vp::page::read_u128;
 use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_partition::ports::vps::TSC;
@@ -21,367 +23,729 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
+#[cfg(verus_only)]
+use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
-use super::xsave::spec::features_ok;
+use super::xsave::spec::{
+    features_ok, lemma_features_ok, lemma_table_empty, lemma_table_kept, table_ok,
+};
 use super::xsave::{RESET_FEATURES, reset_area};
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 #[cfg(verus_only)]
-use spec::{agrees, reset_vp};
+use proofs::*;
+#[cfg(verus_only)]
+use spec::*;
 
+#[cfg(verus_keep_ghost)]
+pub(super) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
 verus! {
 
-/// The segment registers in TLFS order, from ES.
-const SEGMENTS: [Segment; 8] = [
-    Segment::Es,
-    Segment::Cs,
-    Segment::Ss,
-    Segment::Ds,
-    Segment::Fs,
-    Segment::Gs,
-    Segment::Ldtr,
-    Segment::Tr,
-];
+/// Where a VP's record holds a register of v0's (`spec::loc`).
+#[derive(Clone, Copy)]
+pub enum Loc {
+    /// CR0, which the child reads with the bits that hv owns from their shadow.
+    Cr0,
+    /// CR4, likewise.
+    Cr4,
+    /// A register of the control block's (`spec::plain`).
+    Block(Reg),
+    /// A segment register: its base, limit, selector, and attributes in the control block.
+    Segment(Segment),
+    /// GDTR if `true`, else IDTR: its base and limit in the control block.
+    Table(bool),
+    /// The interrupt state: the control block's interrupt shadow and NMI blocking.
+    Interrupt,
+    /// One of the MSRs that hv switches in software, by its index in the record's `msrs`.
+    Msr(usize),
+    /// An MTRR, by its index in the record's `mtrrs`.
+    Mtrr(usize),
+    /// An XMM register, by number, in the XSAVE area.
+    Xmm(usize),
+    /// The task priority.
+    Cr8,
+    /// XCR0.
+    Xcr0,
+    /// The pending interruption: the delivery that the VP's next entry makes first.
+    Pending,
+    /// Pending event 0.
+    Event,
+    /// Nowhere: a register that v0 holds at zero.
+    Zero,
+}
 
-/// The control block's register that holds TLFS register `n`, if it's one of them, with
-/// `name::RSP` and the other general registers by number.
-#[verifier::external_body]
-fn block_reg(n: u32) -> Option<Reg> {
-    if (name::RAX.0..=name::R15.0).contains(&n) {
-        Some(Reg::Gpr((n - name::RAX.0) as u8))
-    } else if n == name::RIP.0 {
-        Some(Reg::Rip)
-    } else if n == name::RFLAGS.0 {
-        Some(Reg::Rflags)
-    } else if n == name::CR0.0 {
-        Some(Reg::Cr0)
-    } else if n == name::CR2.0 {
-        Some(Reg::Cr2)
-    } else if n == name::CR3.0 {
-        Some(Reg::Cr3)
+/// The segment register `k` places after ES in the TLFS order (`spec::segment_at`).
+fn segment_at(k: u32) -> (s: Segment)
+    ensures
+        s == spec::segment_at(k as int),
+{
+    if k == 0 {
+        Segment::Es
+    } else if k == 1 {
+        Segment::Cs
+    } else if k == 2 {
+        Segment::Ss
+    } else if k == 3 {
+        Segment::Ds
+    } else if k == 4 {
+        Segment::Fs
+    } else if k == 5 {
+        Segment::Gs
+    } else if k == 6 {
+        Segment::Ldtr
+    } else {
+        Segment::Tr
+    }
+}
+
+/// Where a VP's record holds register `n`, by its TLFS name.
+fn locate(n: u32) -> (l: Loc)
+    ensures
+        l == loc(n as nat),
+        placed(l),
+{
+    if n == name::CR0.0 {
+        Loc::Cr0
     } else if n == name::CR4.0 {
-        Some(Reg::Cr4)
+        Loc::Cr4
+    } else if (name::RAX.0..=name::R15.0).contains(&n) {
+        Loc::Block(Reg::Gpr((n - name::RAX.0) as u8))
+    } else if n == name::RIP.0 {
+        Loc::Block(Reg::Rip)
+    } else if n == name::RFLAGS.0 {
+        Loc::Block(Reg::Rflags)
+    } else if n == name::CR2.0 {
+        Loc::Block(Reg::Cr2)
+    } else if n == name::CR3.0 {
+        Loc::Block(Reg::Cr3)
     } else if (name::DR0.0..=name::DR3.0).contains(&n) {
-        Some(Reg::Dr((n - name::DR0.0) as u8))
+        Loc::Block(Reg::Dr((n - name::DR0.0) as u8))
     } else if n == name::DR6.0 {
-        Some(Reg::Dr6)
+        Loc::Block(Reg::Dr6)
     } else if n == name::DR7.0 {
-        Some(Reg::Dr7)
+        Loc::Block(Reg::Dr7)
     } else if n == name::EFER.0 {
-        Some(Reg::Efer)
+        Loc::Block(Reg::Efer)
     } else if n == name::PAT.0 {
-        Some(Reg::Pat)
+        Loc::Block(Reg::Pat)
     } else if n == name::SYSENTER_CS.0 {
-        Some(Reg::SysenterCs)
+        Loc::Block(Reg::SysenterCs)
     } else if n == name::SYSENTER_EIP.0 {
-        Some(Reg::SysenterEip)
+        Loc::Block(Reg::SysenterEip)
     } else if n == name::SYSENTER_ESP.0 {
-        Some(Reg::SysenterEsp)
-    } else {
-        None
-    }
-}
-
-/// The index in the record's `msrs` (`switch::SWITCHED_MSRS`' order) of TLFS register `n`, if it's
-/// one of them.
-#[verifier::external_body]
-fn msr_index(n: u32) -> Option<usize> {
-    if n == name::STAR.0 {
-        Some(0)
+        Loc::Block(Reg::SysenterEsp)
+    } else if (name::ES.0..=name::TR.0).contains(&n) {
+        Loc::Segment(segment_at(n - name::ES.0))
+    } else if n == name::IDTR.0 {
+        Loc::Table(false)
+    } else if n == name::GDTR.0 {
+        Loc::Table(true)
+    } else if n == name::INTERRUPT_STATE.0 {
+        Loc::Interrupt
+    } else if n == name::STAR.0 {
+        Loc::Msr(0)
     } else if n == name::LSTAR.0 {
-        Some(1)
+        Loc::Msr(1)
     } else if n == name::CSTAR.0 {
-        Some(2)
+        Loc::Msr(2)
     } else if n == name::SFMASK.0 {
-        Some(3)
+        Loc::Msr(3)
     } else if n == name::KERNEL_GS_BASE.0 {
-        Some(4)
+        Loc::Msr(4)
     } else if n == name::TSC_AUX.0 {
-        Some(5)
+        Loc::Msr(5)
     } else if n == name::XSS.0 {
-        Some(6)
-    } else {
-        None
-    }
-}
-
-/// The index in the record's `mtrrs` of TLFS register `n`, if it's an MTRR.
-#[verifier::external_body]
-fn mtrr_index(n: u32) -> Option<usize> {
-    if n == name::MTRR_DEF_TYPE.0 {
-        Some(0)
-    } else if (name::MTRR_PHYS_BASE0.0..name::MTRR_PHYS_BASE0.0 + 8).contains(&n) {
-        Some(1 + (n - name::MTRR_PHYS_BASE0.0) as usize)
-    } else if (name::MTRR_PHYS_MASK0.0..name::MTRR_PHYS_MASK0.0 + 8).contains(&n) {
-        Some(9 + (n - name::MTRR_PHYS_MASK0.0) as usize)
+        Loc::Msr(6)
+    } else if n == name::MTRR_DEF_TYPE.0 {
+        Loc::Mtrr(0)
+    } else if (name::MTRR_PHYS_BASE0.0..=name::MTRR_PHYS_BASE0.0 + 7).contains(&n) {
+        Loc::Mtrr(1 + (n - name::MTRR_PHYS_BASE0.0) as usize)
+    } else if (name::MTRR_PHYS_MASK0.0..=name::MTRR_PHYS_MASK0.0 + 7).contains(&n) {
+        Loc::Mtrr(9 + (n - name::MTRR_PHYS_MASK0.0) as usize)
     } else if (name::MTRR_FIX64K_00000.0..=name::MTRR_FIX64K_00000.0 + 10).contains(&n) {
-        Some(17 + (n - name::MTRR_FIX64K_00000.0) as usize)
+        Loc::Mtrr(17 + (n - name::MTRR_FIX64K_00000.0) as usize)
+    } else if (name::XMM0.0..=name::XMM0.0 + 15).contains(&n) {
+        Loc::Xmm((n - name::XMM0.0) as usize)
+    } else if n == name::CR8.0 {
+        Loc::Cr8
+    } else if n == name::XFEM.0 {
+        Loc::Xcr0
+    } else if n == name::PENDING_INTERRUPTION.0 {
+        Loc::Pending
+    } else if n == name::PENDING_EVENT0.0 {
+        Loc::Event
     } else {
-        None
+        Loc::Zero
     }
 }
 
-/// A segment register's TLFS value: its base, limit, selector, and attributes.
-#[verifier::external_body]
-fn segment_value<B: ControlBlock>(block: &B, s: Segment) -> u128 {
-    let base = block.reg(Reg::Base(s)) as u128;
-    let limit = block.reg(Reg::Limit(s)) as u128;
-    let selector = block.reg(Reg::Selector(s)) as u128;
-    let attributes = block.reg(Reg::Attributes(s)) as u128;
-    base | (limit << 64) | (selector << 96) | (attributes << 112)
+/// The TLFS pending interruption of type `kind`, with `vector`, error code `error_code`, and
+/// instruction length `insn_len` (`spec::pending_bits`).
+fn pending_bits(kind: u64, vector: u8, error_code: Option<u32>, insn_len: u8) -> (v: u64)
+    ensures
+        v == spec::pending_bits(kind, vector, error_code, insn_len),
+{
+    let event = 1u64 | (kind << 1u64) | (((insn_len & 0xf) as u64) << 5u64) | ((vector as u64)
+        << 16u64);
+    match error_code {
+        Some(code) => event | 0x10u64 | ((code as u64) << 32u64),
+        None => event,
+    }
 }
 
-/// The TLFS pending-interruption value of the delivery `redo` that the VP's next entry makes first.
-#[verifier::external_body]
-fn pending_value(redo: Option<Injection>) -> u128 {
-    let (kind, vector, error_code) = match redo {
-        None => return 0,
-        Some(Injection::Interrupt { vector }) => (pending::EXTERNAL_INTERRUPT, vector, None),
-        Some(Injection::Nmi) => (pending::NMI, 2, None),
-        Some(Injection::Exception { vector, error_code }) => (
-            pending::EXCEPTION,
+/// The TLFS pending-interruption value of the delivery `redo` that the VP's next entry makes
+/// first (`spec::interruption`).
+fn pending_value(redo: Option<Injection>) -> (v: u64)
+    ensures
+        v == interruption(redo),
+{
+    match redo {
+        None => 0,
+        Some(Injection::Interrupt { vector }) => pending_bits(
+            pending::EXTERNAL_INTERRUPT as u64,
+            vector,
+            None,
+            0,
+        ),
+        Some(Injection::Nmi) => pending_bits(pending::NMI as u64, 2, None, 0),
+        Some(Injection::Exception { vector, error_code }) => pending_bits(
+            pending::EXCEPTION as u64,
             vector,
             error_code,
+            0,
         ),
-        Some(Injection::Software { vector, exception, .. }) => {
-            let kind = if exception {
-                pending::SOFTWARE_EXCEPTION
-            } else {
+        Some(Injection::Software { vector, insn_len, exception }) => {
+            let kind = if !exception {
                 pending::SOFTWARE_INTERRUPT
+            } else if vector == 1 {
+                pending::PRIVILEGED_SOFTWARE_EXCEPTION
+            } else {
+                pending::SOFTWARE_EXCEPTION
             };
-            (kind, vector, None)
+            pending_bits(kind as u64, vector, None, insn_len)
         },
-    };
-    let mut v = pending::PENDING | ((kind as u64) << pending::TYPE_SHIFT) | ((vector as u64)
-        << pending::VECTOR_SHIFT);
-    if let Some(code) = error_code {
-        v |= pending::DELIVER_ERROR_CODE | ((code as u64) << pending::ERROR_CODE_SHIFT);
     }
-    v as u128
 }
 
-/// The delivery that TLFS pending-interruption value `v` asks for, which `register_value_valid`
-/// allows.
-#[verifier::external_body]
-fn pending_of(v: u64) -> Option<Injection> {
-    if v & pending::PENDING == 0 {
-        return None;
-    }
-    let kind = ((v >> pending::TYPE_SHIFT) & 7) as u8;
-    let vector = (v >> pending::VECTOR_SHIFT) as u8;
-    let error_code = if v & pending::DELIVER_ERROR_CODE != 0 {
-        Some((v >> pending::ERROR_CODE_SHIFT) as u32)
-    } else {
+/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`).
+fn pending_of(v: u64) -> (r: Option<Injection>)
+    ensures
+        r == delivery(v),
+{
+    let kind = (v >> 1u64) & 7;
+    let vector = (v >> 16u64) as u8;
+    if v & 1 == 0 {
         None
-    };
-    if kind == pending::EXTERNAL_INTERRUPT {
+    } else if kind == pending::EXTERNAL_INTERRUPT as u64 {
         Some(Injection::Interrupt { vector })
-    } else if kind == pending::NMI {
+    } else if kind == pending::NMI as u64 {
         Some(Injection::Nmi)
-    } else if kind == pending::EXCEPTION {
+    } else if kind == pending::EXCEPTION as u64 {
+        let error_code = if v & 0x10 != 0 {
+            Some((v >> 32u64) as u32)
+        } else {
+            None
+        };
         Some(Injection::Exception { vector, error_code })
     } else {
         Some(
             Injection::Software {
                 vector,
-                insn_len: 0,
-                exception: kind != pending::SOFTWARE_INTERRUPT,
+                insn_len: ((v >> 5u64) & 0xf) as u8,
+                exception: kind != pending::SOFTWARE_INTERRUPT as u64,
             },
         )
     }
 }
 
-/// The value of TLFS register `n`, one that v0 knows but the TSC, of the VP whose record is
-/// `rec`, in the TLFS format. CR0 and CR4 read as the child reads them: the bits that hv owns from
-/// their shadows (`exits::OWNED_CR0`, `exits::OWNED_CR4`).
-#[verifier::external_body]
-pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> u128 {
-    if n == name::CR0.0 || n == name::CR4.0 {
-        let (cr0, cr4) = rec.block.cr_ownership();
-        let visible = if n == name::CR0.0 {
-            cr0.visible(rec.block.reg(Reg::Cr0))
-        } else {
-            cr4.visible(rec.block.reg(Reg::Cr4))
-        };
-        return visible as u128;
-    }
-    if let Some(r) = block_reg(n) {
-        return rec.block.reg(r) as u128;
-    }
-    if let Some(k) = msr_index(n) {
-        return rec.msrs[k] as u128;
-    }
-    if let Some(k) = mtrr_index(n) {
-        return rec.mtrrs[k] as u128;
-    }
-    if (name::ES.0..=name::TR.0).contains(&n) {
-        return segment_value(&rec.block, SEGMENTS[(n - name::ES.0) as usize]);
-    }
-    if n == name::IDTR.0 || n == name::GDTR.0 {
-        let (base, limit) = if n == name::IDTR.0 {
-            (Reg::IdtrBase, Reg::IdtrLimit)
-        } else {
-            (Reg::GdtrBase, Reg::GdtrLimit)
-        };
-        return ((rec.block.reg(limit) as u128) << 48) | ((rec.block.reg(base) as u128) << 64);
-    }
-    if (name::XMM0.0..name::XMM0.0 + 16).contains(&n) {
-        let area: &XsaveArea = ptr_ref(
-            M::exec_page::<XsaveArea>(rec.xsave),
-            Tracked(rec.xsave_perm.borrow()),
-        );
-        if area[512] & 2 == 0 {
-            return 0;
-        }
-        let off = 160 + 16 * (n - name::XMM0.0) as usize;
-        let mut v: u128 = 0;
-        let mut k: usize = 16;
-        while k > 0 {
-            k -= 1;
-            v = (v << 8) | area[off + k] as u128;
-        }
-        return v;
-    }
-    if n == name::CR8.0 {
-        return rec.cr8 as u128;
-    }
-    if n == name::XFEM.0 {
-        return rec.xcr0 as u128;
-    }
-    if n == name::PENDING_INTERRUPTION.0 {
-        return pending_value(rec.redo);
-    }
-    if n == name::INTERRUPT_STATE.0 {
-        let i = rec.block.interruptibility();
-        let shadow = if i.shadow {
-            interrupt_state::INTERRUPT_SHADOW
-        } else {
-            0
-        };
-        let nmi = if i.nmi_blocked {
-            interrupt_state::NMI_MASKED
-        } else {
-            0
-        };
-        return (shadow | nmi) as u128;
-    }
-    0
+/// The TLFS interrupt state for the interrupt shadow `shadow` and NMI blocking `nmi`
+/// (`spec::interrupt_bits`).
+fn interrupt_value(shadow: bool, nmi: bool) -> (v: u64)
+    ensures
+        v == interrupt_bits(shadow, nmi),
+{
+    (if shadow {
+        interrupt_state::INTERRUPT_SHADOW
+    } else {
+        0u64
+    }) | (if nmi {
+        interrupt_state::NMI_MASKED
+    } else {
+        0u64
+    })
 }
 
-/// Sets TLFS register `n`, one that v0 knows but the TSC, of the VP whose record is `rec`, to
-/// `value`, in the TLFS format, which the register may hold. The bits of CR0 and CR4 that hv owns
-/// go to their shadows, as a child's own MOV to CR0 does (`exits::mov_to_cr0`): the child runs
-/// with CD and NW clear and NE set, and with none of CR4's owned bits but VMXE, which VMX needs.
-#[verifier::external_body]
-pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32, value: u128) {
-    if n == name::CR0.0 {
-        let v = value as u64;
-        let (_, cr4) = rec.block.cr_ownership();
-        rec.block.set_reg(Reg::Cr0, (v & !CHILD_CR0) | CR0_NE);
-        rec.block.set_cr_ownership(Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }, cr4);
-    } else if n == name::CR4.0 {
-        let v = value as u64;
-        let (cr0, _) = rec.block.cr_ownership();
-        rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | CR4_VMXE);
-        rec.block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow: 0 });
-    } else if let Some(r) = block_reg(n) {
-        rec.block.set_reg(r, value as u64);
-    } else if let Some(k) = msr_index(n) {
-        rec.msrs[k] = value as u64;
-    } else if let Some(k) = mtrr_index(n) {
-        rec.mtrrs[k] = value as u64;
-    } else if (name::ES.0..=name::TR.0).contains(&n) {
-        let s = SEGMENTS[(n - name::ES.0) as usize];
-        rec.block.set_reg(Reg::Base(s), value as u64);
-        rec.block.set_reg(Reg::Limit(s), (value >> 64) as u32 as u64);
-        rec.block.set_reg(Reg::Selector(s), (value >> 96) as u16 as u64);
-        rec.block.set_reg(Reg::Attributes(s), (value >> 112) as u16 as u64);
-    } else if n == name::IDTR.0 || n == name::GDTR.0 {
-        let (base, limit) = if n == name::IDTR.0 {
-            (Reg::IdtrBase, Reg::IdtrLimit)
-        } else {
-            (Reg::GdtrBase, Reg::GdtrLimit)
-        };
-        rec.block.set_reg(limit, (value >> 48) as u16 as u64);
-        rec.block.set_reg(base, (value >> 64) as u64);
-    } else if (name::XMM0.0..name::XMM0.0 + 16).contains(&n) {
-        let area: &mut XsaveArea = ptr_mut_ref(
-            M::exec_page::<XsaveArea>(rec.xsave),
-            Tracked(rec.xsave_perm.borrow_mut()),
-        );
-        if area[512] & 2 == 0 {
-            let mut k: usize = 160;
-            while k < 416 {
-                area[k] = 0;
-                k += 1;
+/// The value of TLFS register `n` of the VP whose record is `rec`, in the TLFS format: zero for a
+/// name that v0 doesn't know or holds at zero. CR0 and CR4 read as the child reads them: the bits
+/// that hv owns from their shadows (`exits::OWNED_CR0`, `exits::OWNED_CR4`).
+pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> (v: u128)
+    requires
+        rec.areas::<M>(),
+    ensures
+        v as int == value(*rec, n as nat),
+{
+    match locate(n) {
+        Loc::Cr0 => {
+            let (cr0, _) = rec.block.cr_ownership();
+            cr0.visible(rec.block.reg(Reg::Cr0)) as u128
+        },
+        Loc::Cr4 => {
+            let (_, cr4) = rec.block.cr_ownership();
+            cr4.visible(rec.block.reg(Reg::Cr4)) as u128
+        },
+        Loc::Block(r) => rec.block.reg(r) as u128,
+        Loc::Segment(s) => {
+            let base = rec.block.reg(Reg::Base(s));
+            let limit = rec.block.reg(Reg::Limit(s));
+            let selector = rec.block.reg(Reg::Selector(s));
+            let attributes = rec.block.reg(Reg::Attributes(s));
+            (base as u128) | ((limit as u128) << 64u128) | ((selector as u128) << 96u128) | ((
+            attributes as u128) << 112u128)
+        },
+        Loc::Table(gdtr) => {
+            let (base, limit) = if gdtr {
+                (Reg::GdtrBase, Reg::GdtrLimit)
+            } else {
+                (Reg::IdtrBase, Reg::IdtrLimit)
+            };
+            ((rec.block.reg(limit) as u128) << 48u128) | ((rec.block.reg(base) as u128) << 64u128)
+        },
+        Loc::Interrupt => {
+            let i = rec.block.interruptibility();
+            interrupt_value(i.shadow, i.nmi_blocked) as u128
+        },
+        Loc::Msr(k) => rec.msrs[k] as u128,
+        Loc::Mtrr(k) => rec.mtrrs[k] as u128,
+        Loc::Xmm(k) => {
+            let area: &XsaveArea = ptr_ref(
+                M::exec_page::<XsaveArea>(rec.xsave),
+                Tracked(rec.xsave_perm.borrow()),
+            );
+            if read_u64(area, 512) & 2 == 0 {
+                0
+            } else {
+                read_u128(area, 160 + 16 * k)
             }
-            area[512] |= 2;
-        }
-        let off = 160 + 16 * (n - name::XMM0.0) as usize;
-        let mut k: usize = 0;
-        while k < 16 {
-            area[off + k] = (value >> (8 * k as u32)) as u8;
-            k += 1;
-        }
-    } else if n == name::CR8.0 {
-        rec.cr8 = value as u8;
-    } else if n == name::XFEM.0 {
-        rec.xcr0 = value as u64;
-    } else if n == name::PENDING_INTERRUPTION.0 {
-        rec.redo = pending_of(value as u64);
-    } else if n == name::INTERRUPT_STATE.0 {
-        let v = value as u64;
-        rec.block.set_blocking(
-            v & interrupt_state::INTERRUPT_SHADOW != 0,
-            v & interrupt_state::NMI_MASKED != 0,
-        );
+        },
+        Loc::Cr8 => rec.cr8 as u128,
+        Loc::Xcr0 => rec.xcr0 as u128,
+        Loc::Pending => pending_value(rec.redo) as u128,
+        Loc::Event => rec.event0,
+        Loc::Zero => 0,
     }
 }
 
-/// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
-/// `reset_value` gives it) but CR0 and CR4, which `Blocks::block` sets.
-#[verifier::external_body]
-fn reset<B: ControlBlock>(b: &mut B) {
+/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers are in
+/// their initial configuration, zeros, and this writes them so (`spec::sse_held`).
+fn hold_sse(area: &mut XsaveArea)
+    ensures
+        sse_held(old(area)@, final(area)@),
+{
+    let ghost before = area@;
+    if read_u64(area, 512) & 2 == 0 {
+        let mut j: usize = 160;
+        while j < 416
+            invariant
+                160 <= j <= 416,
+                area@.len() == 4096,
+                forall|i: int| 160 <= i < j ==> #[trigger] area@[i] == 0,
+                forall|i: int|
+                    0 <= i < 4096 && !(160 <= i < j) ==> #[trigger] area@[i] == before[i],
+            decreases 416 - j,
+        {
+            area[j] = 0;
+            j += 1;
+        }
+        let bv = area[512];
+        area[512] = bv | 2;
+        proof {
+            let b = before[512];
+            assert((b | 2) & 2 != 0 && (b | 2) & 0xfd == b & 0xfd) by (bit_vector);
+            lemma_sse_bit(area@, 512);
+        }
+    }
+}
+
+/// Sets XMM register `k` in the XSAVE area of the VP whose record is `rec` to `value`, with SSE's
+/// state in XSTATE_BV (`hold_sse`).
+fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usize, value: u128)
+    requires
+        old(rec).areas::<M>(),
+        k < 16,
+    ensures
+        moved(*old(rec), *final(rec), Loc::Xmm(k), value as int),
+{
+    let ghost before = area(*rec);
+    let area: &mut XsaveArea = ptr_mut_ref(
+        M::exec_page::<XsaveArea>(rec.xsave),
+        Tracked(rec.xsave_perm.borrow_mut()),
+    );
+    hold_sse(area);
+    let ghost cleared = area@;
+    let off = 160 + 16 * k;
+    write_u64(area, off, value as u64);
+    let ghost mid = area@;
+    write_u64(area, off + 8, (value >> 64u128) as u64);
+    proof {
+        lemma_xmm_written(before, cleared, mid, area@, k as int, value);
+    }
+}
+
+/// Sets CR0 of the VP whose record is `rec` to `v`: the bits that hv owns go to their shadow, as a
+/// child's own MOV to CR0 does (`exits::mov_to_cr0`), and the child runs with CD and NW clear and
+/// NE set.
+fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
+    ensures
+        moved(*old(rec), *final(rec), Loc::Cr0, v as int),
+{
+    let (_, cr4) = rec.block.cr_ownership();
+    rec.block.set_reg(Reg::Cr0, (v & !CHILD_CR0) | CR0_NE);
+    rec.block.set_cr_ownership(Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }, cr4);
+    proof {
+        lemma_cr0_written(v);
+    }
+}
+
+/// Sets CR4 of the VP whose record is `rec` to `v`, which sets none of the bits that hv owns:
+/// the child runs with VMXE, which VMX needs, and reads it clear.
+fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
+    requires
+        v & OWNED_CR4 == 0,
+    ensures
+        moved(*old(rec), *final(rec), Loc::Cr4, v as int),
+{
+    let (cr0, _) = rec.block.cr_ownership();
+    rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | CR4_VMXE);
+    rec.block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow: 0 });
+    proof {
+        lemma_cr4_written(v);
+    }
+}
+
+/// Sets the control block's register `r`, one of `Loc::Block`'s, of the VP whose record is `rec`
+/// to `v`, which it fits.
+fn write_block<B: ControlBlock>(rec: &mut Record<B>, r: Reg, v: u64)
+    requires
+        plain(r),
+        r.fits(v),
+    ensures
+        moved(*old(rec), *final(rec), Loc::Block(r), v as int),
+{
+    rec.block.set_reg(r, v);
+}
+
+/// Sets segment register `s` of the VP whose record is `rec` to `value`, in the TLFS format.
+fn write_segment<B: ControlBlock>(rec: &mut Record<B>, s: Segment, value: u128)
+    ensures
+        moved(*old(rec), *final(rec), Loc::Segment(s), value as int),
+{
+    proof {
+        lemma_segment_written(value);
+    }
+    rec.block.set_reg(Reg::Base(s), value as u64);
+    rec.block.set_reg(Reg::Limit(s), (value >> 64u128) as u32 as u64);
+    rec.block.set_reg(Reg::Selector(s), (value >> 96u128) as u16 as u64);
+    rec.block.set_reg(Reg::Attributes(s), (value >> 112u128) as u16 as u64);
+}
+
+/// Sets GDTR if `gdtr`, else IDTR, of the VP whose record is `rec` to `value`, in the TLFS format,
+/// whose padding is zero.
+fn write_table<B: ControlBlock>(rec: &mut Record<B>, gdtr: bool, value: u128)
+    requires
+        value % 0x1_0000_0000_0000 == 0,
+    ensures
+        moved(*old(rec), *final(rec), Loc::Table(gdtr), value as int),
+{
+    let (base, limit) = if gdtr {
+        (Reg::GdtrBase, Reg::GdtrLimit)
+    } else {
+        (Reg::IdtrBase, Reg::IdtrLimit)
+    };
+    proof {
+        lemma_table_written(value);
+    }
+    rec.block.set_reg(limit, (value >> 48u128) as u16 as u64);
+    rec.block.set_reg(base, (value >> 64u128) as u64);
+}
+
+/// Sets the interrupt state of the VP whose record is `rec` to `v`, below 4: its interrupt shadow
+/// and NMI blocking.
+fn write_interrupt<B: ControlBlock>(rec: &mut Record<B>, v: u64)
+    requires
+        v < 4,
+    ensures
+        moved(*old(rec), *final(rec), Loc::Interrupt, v as int),
+{
+    rec.block.set_blocking(
+        v & interrupt_state::INTERRUPT_SHADOW != 0,
+        v & interrupt_state::NMI_MASKED != 0,
+    );
+    proof {
+        lemma_interrupt_written(v);
+    }
+}
+
+/// Sets TLFS register `n` of the VP whose record is `rec` to `value`, in the TLFS format, which
+/// its place fits (`spec::fits`): nothing for a name that v0 doesn't know or holds at zero. The
+/// bits of CR0 and CR4 that hv owns go to their shadows (`write_cr0`, `write_cr4`).
+pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32, value: u128)
+    requires
+        old(rec).areas::<M>(),
+        fits(loc(n as nat), value as int),
+    ensures
+        final(rec).areas::<M>(),
+        written(*old(rec), *final(rec), n as nat, value as int),
+{
+    match locate(n) {
+        Loc::Cr0 => write_cr0(rec, value as u64),
+        Loc::Cr4 => write_cr4(rec, value as u64),
+        Loc::Block(r) => write_block(rec, r, value as u64),
+        Loc::Segment(s) => write_segment(rec, s, value),
+        Loc::Table(gdtr) => write_table(rec, gdtr, value),
+        Loc::Interrupt => write_interrupt(rec, value as u64),
+        Loc::Msr(k) => rec.msrs[k] = value as u64,
+        Loc::Mtrr(k) => rec.mtrrs[k] = value as u64,
+        Loc::Xmm(k) => write_xmm::<B, M>(rec, k, value),
+        Loc::Cr8 => rec.cr8 = value as u8,
+        Loc::Xcr0 => rec.xcr0 = value as u64,
+        Loc::Pending => {
+            rec.redo = pending_of(value as u64);
+            proof {
+                lemma_pending_round_trip(value as u64);
+            }
+        },
+        Loc::Event => rec.event0 = value,
+        Loc::Zero => {},
+    }
+}
+
+/// Sets segment register `s` of control block `b` to its reset state (`spec::reset_reg`).
+fn reset_segment<B: ControlBlock>(b: &mut B, s: Segment)
+    ensures
+        final(b).placement() == old(b).placement(),
+        final(b).guest() == (Guest { regs: final(b).guest().regs, ..old(b).guest() }),
+        segment_reset(final(b).guest(), s),
+        forall|r: Reg|
+            !(r == Reg::Base(s) || r == Reg::Limit(s) || r == Reg::Selector(s) || r
+                == Reg::Attributes(s)) ==> #[trigger] final(b).guest().reg(r) == old(b).guest().reg(
+                r,
+            ),
+{
+    let (base, selector, attributes) = match s {
+        Segment::Cs => (0xffff_0000, 0xf000, 0x9b),
+        Segment::Ldtr => (0, 0, 0x82),
+        Segment::Tr => (0, 0, 0x8b),
+        _ => (0, 0, 0x93),
+    };
+    b.set_reg(Reg::Base(s), base);
+    b.set_reg(Reg::Limit(s), 0xffff);
+    b.set_reg(Reg::Selector(s), selector);
+    b.set_reg(Reg::Attributes(s), attributes);
+}
+
+/// Sets the reset state of the registers of control block `b` that no loop of `reset` sets
+/// (`spec::misc`), and makes it active with no interrupt shadow or NMI blocking.
+fn reset_misc<B: ControlBlock>(b: &mut B)
+    ensures
+        final(b).placement() == old(b).placement(),
+        final(b).guest() == (Guest {
+            regs: final(b).guest().regs,
+            activity: Activity::Active,
+            shadow: false,
+            nmi_blocked: false,
+            ..old(b).guest()
+        }),
+        forall|r: Reg| #[trigger]
+            final(b).guest().reg(r) == if misc(r) {
+                reset_reg(r)
+            } else {
+                old(b).guest().reg(r)
+            },
+{
     b.set_reg(Reg::Rip, 0xfff0);
     b.set_reg(Reg::Rflags, 2);
+    b.set_reg(Reg::Cr2, 0);
+    b.set_reg(Reg::Cr3, 0);
     b.set_reg(Reg::Dr6, 0xffff_0ff0);
     b.set_reg(Reg::Dr7, 0x400);
+    b.set_reg(Reg::Efer, 0);
     b.set_reg(Reg::Pat, 0x0007_0406_0007_0406);
-    let segments = [
-        (Segment::Es, 0x93),
-        (Segment::Cs, 0x9b),
-        (Segment::Ss, 0x93),
-        (Segment::Ds, 0x93),
-        (Segment::Fs, 0x93),
-        (Segment::Gs, 0x93),
-        (Segment::Ldtr, 0x82),
-        (Segment::Tr, 0x8b),
-    ];
-    let mut k: usize = 0;
-    while k < 8 {
-        let (s, attributes) = segments[k];
-        b.set_reg(Reg::Limit(s), 0xffff);
-        b.set_reg(Reg::Attributes(s), attributes);
-        k += 1;
-    }
-    b.set_reg(Reg::Selector(Segment::Cs), 0xf000);
-    b.set_reg(Reg::Base(Segment::Cs), 0xffff_0000);
+    b.set_reg(Reg::SysenterCs, 0);
+    b.set_reg(Reg::SysenterEip, 0);
+    b.set_reg(Reg::SysenterEsp, 0);
+    b.set_reg(Reg::GdtrBase, 0);
     b.set_reg(Reg::GdtrLimit, 0xffff);
+    b.set_reg(Reg::IdtrBase, 0);
     b.set_reg(Reg::IdtrLimit, 0xffff);
+    b.set_blocking(false, false);
     b.set_activity(Activity::Active);
 }
 
+/// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
+/// `reset_value` gives it, `spec::reset_reg`): every register but CR0 and CR4, which `child_block`
+/// sets, active, and with no interrupt shadow or NMI blocking.
+fn reset<B: ControlBlock>(b: &mut B)
+    ensures
+        final(b).placement() == old(b).placement(),
+        final(b).guest() == (Guest {
+            regs: final(b).guest().regs,
+            activity: Activity::Active,
+            shadow: false,
+            nmi_blocked: false,
+            ..old(b).guest()
+        }),
+        forall|r: Reg| #[trigger] resettable(r) ==> final(b).guest().reg(r) == reset_reg(r),
+        final(b).guest().reg(Reg::Cr0) == old(b).guest().reg(Reg::Cr0),
+        final(b).guest().reg(Reg::Cr4) == old(b).guest().reg(Reg::Cr4),
+{
+    let ghost g = b.guest();
+    let mut k: u8 = 0;
+    while k < 16
+        invariant
+            k <= 16,
+            b.placement() == old(b).placement(),
+            b.guest() == (Guest { regs: b.guest().regs, ..g }),
+            forall|r: Reg| #[trigger]
+                b.guest().reg(r) == if r is Gpr && r->Gpr_0 < k {
+                    0
+                } else {
+                    g.reg(r)
+                },
+        decreases 16 - k,
+    {
+        let ghost before = b.guest();
+        b.set_reg(Reg::Gpr(k), 0);
+        proof {
+            assert forall|r: Reg| #[trigger]
+                b.guest().reg(r) == if r is Gpr && r->Gpr_0 < k + 1 {
+                    0
+                } else {
+                    g.reg(r)
+                } by {
+                assert(before.reg(r) == if r is Gpr && r->Gpr_0 < k {
+                    0
+                } else {
+                    g.reg(r)
+                });
+            }
+        }
+        k += 1;
+    }
+    let ghost g1 = b.guest();
+    let mut k: u8 = 0;
+    while k < 4
+        invariant
+            k <= 4,
+            b.placement() == old(b).placement(),
+            b.guest() == (Guest { regs: b.guest().regs, ..g }),
+            forall|r: Reg| #[trigger]
+                b.guest().reg(r) == if r is Dr && r->Dr_0 < k {
+                    0
+                } else {
+                    g1.reg(r)
+                },
+        decreases 4 - k,
+    {
+        let ghost before = b.guest();
+        b.set_reg(Reg::Dr(k), 0);
+        proof {
+            assert forall|r: Reg| #[trigger]
+                b.guest().reg(r) == if r is Dr && r->Dr_0 < k + 1 {
+                    0
+                } else {
+                    g1.reg(r)
+                } by {
+                assert(before.reg(r) == if r is Dr && r->Dr_0 < k {
+                    0
+                } else {
+                    g1.reg(r)
+                });
+            }
+        }
+        k += 1;
+    }
+    let ghost g2 = b.guest();
+    let mut k: u32 = 0;
+    while k < 8
+        invariant
+            k <= 8,
+            b.placement() == old(b).placement(),
+            b.guest() == (Guest { regs: b.guest().regs, ..g }),
+            forall|j: int| 0 <= j < k ==> #[trigger] segment_reset(b.guest(), spec::segment_at(j)),
+            forall|r: Reg| !segment_field(r) ==> #[trigger] b.guest().reg(r) == g2.reg(r),
+        decreases 8 - k,
+    {
+        let ghost before = b.guest();
+        let s = segment_at(k);
+        reset_segment(b, s);
+        proof {
+            lemma_segment_at(k as int);
+            assert forall|j: int| 0 <= j < k + 1 implies #[trigger] segment_reset(
+                b.guest(),
+                spec::segment_at(j),
+            ) by {
+                if j < k {
+                    let t = spec::segment_at(j);
+                    assert(segment_reset(before, t));
+                    assert(b.guest().reg(Reg::Base(t)) == before.reg(Reg::Base(t)));
+                    assert(b.guest().reg(Reg::Limit(t)) == before.reg(Reg::Limit(t)));
+                    assert(b.guest().reg(Reg::Selector(t)) == before.reg(Reg::Selector(t)));
+                    assert(b.guest().reg(Reg::Attributes(t)) == before.reg(Reg::Attributes(t)));
+                }
+            }
+            assert forall|r: Reg| !segment_field(r) implies #[trigger] b.guest().reg(r) == g2.reg(
+                r,
+            ) by {
+                assert(b.guest().reg(r) == before.reg(r));
+            }
+        }
+        k += 1;
+    }
+    let ghost g3 = b.guest();
+    proof {
+        lemma_segments_reset(g3);
+    }
+    reset_misc(b);
+    proof {
+        assert forall|r: Reg| #[trigger] resettable(r) implies b.guest().reg(r) == reset_reg(r) by {
+            assert(b.guest().reg(r) == if misc(r) {
+                reset_reg(r)
+            } else {
+                g3.reg(r)
+            });
+            if !misc(r) {
+                match r {
+                    Reg::Base(s) | Reg::Limit(s) | Reg::Selector(s) | Reg::Attributes(s) => {
+                        assert(segment_reset(g3, s));
+                    },
+                    _ => {
+                        assert(g3.reg(r) == g2.reg(r));
+                        assert(g2.reg(r) == g1.reg(r) || r is Dr);
+                        assert(g1.reg(r) == g.reg(r) || r is Gpr);
+                    },
+                }
+            }
+        }
+        assert(g3.reg(Reg::Cr0) == g2.reg(Reg::Cr0) && g2.reg(Reg::Cr0) == g1.reg(Reg::Cr0));
+        assert(g1.reg(Reg::Cr0) == g.reg(Reg::Cr0));
+        assert(g3.reg(Reg::Cr4) == g2.reg(Reg::Cr4) && g2.reg(Reg::Cr4) == g1.reg(Reg::Cr4));
+        assert(g1.reg(Reg::Cr4) == g.reg(Reg::Cr4));
+        assert(b.guest().reg(Reg::Cr0) == g3.reg(Reg::Cr0));
+        assert(b.guest().reg(Reg::Cr4) == g3.reg(Reg::Cr4));
+    }
+}
+
 /// The record of a new VP of the partition whose nested tables' root is at physical address
-/// `ept`: its control block in the frame at physical address `region`, from `Blocks::block`, in
+/// `ept`: its control block in the frame at physical address `region`, from `child_block`, in
 /// the reset state; its run page `run_page`; and its XSAVE area and CPUID table at physical
 /// addresses `xsave` and `cpuid`, which `xsave_perm` and `cpuid_perm` reach: the area in its
 /// reset state for x87 and SSE, and the table empty.
@@ -389,7 +753,6 @@ fn reset<B: ControlBlock>(b: &mut B) {
 /// # Safety
 ///
 /// `region` is a frame that the caller just took from hv's pool for the block.
-#[verifier::external_body]
 pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     region: u64,
     ept: u64,
@@ -409,6 +772,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.areas::<M>(),
         r.run_page == run_page,
         agrees(reset_vp(run_page), RESET_FEATURES, r),
+        table_ok(Map::empty(), r),
 {
     let Tracked(mut xsave_perm) = xsave_perm;
     ptr_mut_write(
@@ -426,13 +790,18 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     // SAFETY: the caller took `region` from hv's pool for the block.
     let mut block = unsafe { child_block::<B, M>(region, ept) };
     reset(&mut block);
-    Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm))
+    let r = Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm));
+    proof {
+        lemma_reset_record(r);
+        lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);
+        lemma_table_empty(r);
+    }
+    r
 }
 
 /// The value of register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec`
 /// and whose XSAVE components are `features`: its value in the view, or its reset value if the
 /// view doesn't hold it.
-#[verifier::external_body]
 pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &Record<B>,
     features: u64,
@@ -452,13 +821,15 @@ pub fn get<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         },
 {
     let _ = features;
+    proof {
+        lemma_agrees(vp, features, *rec);
+    }
     read::<B, M>(rec, n)
 }
 
 /// Sets register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec` and
 /// whose XSAVE components are `features`, to `value`, which it may hold. The record stays one
 /// that any CPU may load.
-#[verifier::external_body]
 pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -478,15 +849,29 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
     let _ = features;
+    let ghost before = *rec;
+    proof {
+        lemma_agrees(vp, features, before);
+        lemma_features_ok(vp.cpuid, features);
+        lemma_valid_fits(vp.cpuid, n as nat, value as int);
+    }
     write::<B, M>(rec, n, value);
+    let ghost mid = *rec;
     rec.last_cpu = None;
+    proof {
+        lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
+        lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+        if table_ok(vp.cpuid, before) {
+            lemma_table_kept(vp.cpuid, before, *rec);
+        }
+    }
 }
 
 /// Makes VP `vp`, whose record is `rec` and whose XSAVE components are `features`, active, as
 /// writing its internal activity state does. The record stays one that any CPU may load.
-#[verifier::external_body]
 pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &mut Record<B>,
     features: u64,
@@ -500,10 +885,21 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
     let _ = features;
+    proof {
+        lemma_agrees(vp, features, *rec);
+    }
     rec.block.set_activity(Activity::Active);
     rec.last_cpu = None;
+    proof {
+        lemma_agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *rec);
+        lemma_activated(*old(rec), *rec, features, vp.regs);
+        if table_ok(vp.cpuid, *old(rec)) {
+            lemma_table_kept(vp.cpuid, *old(rec), *rec);
+        }
+    }
 }
 
 } // verus!

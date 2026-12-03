@@ -465,6 +465,12 @@ pub trait RootEpt: Sized {
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
+    /// What each memory of the EPT, in the order of its writes, translates each guest frame to:
+    /// what a CPU that walks the EPT reads. Each change goes through memories that translate as the
+    /// view before or after it (hv-shootdown's `refinement::old_or_new`); splits and retypes keep
+    /// the view, so every memory that they write translates as it.
+    spec fn memories(&self) -> Seq<Map<Gfn, Mapping>>;
+
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
 
@@ -477,6 +483,15 @@ pub trait RootEpt: Sized {
 
     spec fn wf(&self) -> bool;
 
+    /// The EPT's last memory is the current one, which translates as the view does.
+    proof fn lemma_current(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.memories().len(),
+            self.memories().last() == self.view(),
+    ;
+
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
     fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
         requires
@@ -484,6 +499,12 @@ pub trait RootEpt: Sized {
             old(self).view().contains_key(frame as nat),
         ensures
             final(self).wf(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             match r {
                 Ok(()) => {
                     &&& final(self).view() == old(self).view().remove(frame as nat)
@@ -503,6 +524,12 @@ pub trait RootEpt: Sized {
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).view() == old(self).view().insert(
                 frame as nat,
                 Mapping { frame: frame as nat, perms: Perms::all() },
@@ -528,6 +555,12 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).view() == old(self).view(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).hidden() == old(self).hidden(),
             final(self).mtrrs() == old(self).mtrrs(),
             r is Ok ==> final(self).fits(*new),
@@ -544,6 +577,12 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).view() == old(self).view(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).hidden() == old(self).hidden(),
             final(self).mtrrs() == *new,
     ;
