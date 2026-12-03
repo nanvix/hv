@@ -383,6 +383,7 @@ dependencies = [
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
  "hv-paging",
  "hv-spec",
  "vstd",
