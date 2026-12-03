@@ -6,7 +6,8 @@
 //! VMCALL (VMRESUME). The CPUs share the guest's code page, an identity EPT that maps only that
 //! page, and empty I/O and MSR bitmaps, all in hv's image, and each CPU has a VMCS of its own, with
 //! the host state that the CPU took as it entered VMX operation. The bootstrap processor builds the
-//! shared pages before it runs the guest itself, and then starts the APs one at a time.
+//! shared pages before it starts the APs, which run the guest as they start, one at a time, and
+//! runs the guest itself once it's on hv's page tables.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -57,8 +58,9 @@ fn page(i: usize) -> u64 {
 
 /// Builds the guest's code page and its EPT: a 4-level walk that maps the code page to itself,
 /// readable, writable, executable, and write-back. The bitmaps stay empty, so nothing that the
-/// guest does exits but its CPUID and its VMCALL.
-fn build() {
+/// guest does exits but its CPUID and its VMCALL. The bootstrap processor calls this once, after
+/// `vmx::locate` and before it starts the APs.
+pub fn build() {
     let code = page(CODE);
     let entries = [
         (EPT_PML4, (code >> 39) & 0x1ff, page(EPT_PDPT) | 0x7),
@@ -82,9 +84,7 @@ pub fn run(cpu: &PerCpu) {
     let Some(vmx) = cpu.vmx() else {
         stop::fatal(|| error!("vmx: CPU {}: not in VMX operation", cpu.index));
     };
-    if cpu.index == 0 {
-        build();
-    } else if !BUILT.load(Ordering::Acquire) {
+    if !BUILT.load(Ordering::Acquire) {
         stop::fatal(|| error!("vmx: CPU {}: the guest isn't built", cpu.index));
     }
     let caps = vmx.caps();

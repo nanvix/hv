@@ -53,15 +53,16 @@ pub struct PerCpu {
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
     /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
-    /// once, before it comes online.
+    /// once, before another CPU reads it: an AP before it comes online, and the bootstrap
+    /// processor, whose state no AP reads, after it starts the APs.
     vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
     /// The CPU's descriptor tables and IST stacks, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
 }
 
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
-// tables, which only that CPU uses, and through its VMX state, which it sets once before it comes
-// online.
+// tables, which only that CPU uses, and through its VMX state, which it sets once before another
+// CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -78,10 +79,10 @@ impl PerCpu {
         }
     }
 
-    /// The CPU in VMX root operation, if it entered it. Another CPU reads this only once it has
-    /// seen the CPU online.
+    /// The CPU in VMX root operation, if it entered it. Another CPU reads an AP's only once it has
+    /// seen the AP online, and only the bootstrap processor reads its own.
     pub fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
-        // SAFETY: the CPU sets its VMX state before it comes online, and never again.
+        // SAFETY: the CPU sets its VMX state before another CPU reads it, and never again.
         unsafe { (*self.vmx.get()).as_ref() }
     }
 
@@ -89,9 +90,10 @@ impl PerCpu {
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, once, before it comes online.
+    /// The CPU that this data belongs to runs this, once, before another CPU reads its VMX state:
+    /// an AP does before it comes online, and no AP reads the bootstrap processor's.
     pub unsafe fn set_vmx(&self, vmx: hv_vmx::cpu::Cpu) {
-        // SAFETY: no other CPU reads the state before this CPU comes online.
+        // SAFETY: no other CPU reads the state yet.
         unsafe { *self.vmx.get() = Some(vmx) };
     }
 

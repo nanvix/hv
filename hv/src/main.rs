@@ -91,15 +91,14 @@ extern "C" fn main(boot_info: u64) -> ! {
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
-    // SAFETY: this is the bootstrap processor's data, and no AP runs yet.
-    unsafe { vmx::start_bsp(cpu, &boot) };
+    // Each AP enters VMX operation as it starts, which needs this.
+    vmx::locate(&boot);
     #[cfg(feature = "test-vmx")]
-    vmx_smoke::run(cpu);
+    vmx_smoke::build();
     cpu.online.store(true, Ordering::Release);
     // The trampoline runs on the entry page tables, which identity-map its page, and the APs stay
     // on them: hv starts the APs before it moves onto its own page tables.
     start_aps(&boot);
-    vmx::summarize(percpu::cpus());
     paging::enter(paging::build(&boot, &layout, &regions));
     info!("running on hv's page tables");
     summarize(&boot, &layout);
@@ -109,6 +108,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
+    // The bootstrap processor enters VMX operation on the page tables that it keeps, as each AP
+    // did, so that its host state holds their CR3.
+    // SAFETY: this is the bootstrap processor's data, and no AP reads it.
+    unsafe { vmx::start(cpu) };
+    #[cfg(feature = "test-vmx")]
+    vmx_smoke::run(cpu);
+    vmx::summarize(percpu::cpus());
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
