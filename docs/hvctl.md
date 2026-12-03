@@ -8,6 +8,10 @@ hvdrv tears the partition down. `hvctl`, `hv-testvmm`, and the service ship in t
 `hv-tools-tests` adds the `child-payload` scenario's payload, partition, and driver
 (`tests/scenarios/child-payload.toml`).
 
+`hv-tools` also sets the root's `transparent_hugepage/shmem_enabled` to `advise`, through a tmpfiles.d file. OpenVMM's
+guest RAM is a memfd that it advises for huge pages (`MADV_HUGEPAGE`), and the kernel gives a memfd 2 MiB folios only
+from `advise` on. hvdrv sends hv each of those folios as one large page, rather than 512 pages of 4 KiB.
+
 ## Commands
 
 All of them need root.

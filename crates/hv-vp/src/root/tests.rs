@@ -185,6 +185,7 @@ fn policy() -> Policy {
         }),
         pm1b: None,
         s5: Some((0, 0)),
+        smi: None,
     };
     let mut discovery = [Regs {
         eax: 0,
