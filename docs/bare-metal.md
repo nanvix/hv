@@ -193,9 +193,11 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
   development-only override; never set it on a test machine.
-- **Other VT-d limits:** an open chipset lock bit; a unit that can't drain reads and writes or that needs
-  write-buffer flushing (RWBF); a unit in caching mode, or without queued invalidation or 4-level second-stage
-  tables, or narrower than 30 bits of guest address (MGAW) ([boot](architecture/boot.md#vt-d-first)).
+- **Other VT-d limits:** an open chipset lock bit; a DMAR without units, a unit outside PCI segment 0 (v0 drives
+  segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
+  shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
+  in caching mode, or without queued invalidation or 4-level second-stage tables, or narrower than 30 bits of guest
+  address (MGAW); a processor without CLFLUSH ([boot](architecture/boot.md#vt-d-first)).
 - **Firmware's invalidation queue stays on.** When firmware leaves VT-d's queued invalidation running, hv waits until
   each unit has fetched its descriptors and turns the queue off. QEMU's unit keeps the queue on unless the last
   descriptor it fetched was an invalidation wait, and real units may too. hv then refuses to start rather than add a
