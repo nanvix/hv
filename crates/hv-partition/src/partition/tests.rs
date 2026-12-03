@@ -6,7 +6,7 @@ use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
 use crate::ports::Rights;
-use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space};
+use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space, ram};
 
 pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain>;
 
@@ -20,7 +20,7 @@ pub(super) fn table(capacity: usize, pool: u64) -> Table {
         region(0x100, 0x100, RegionKind::Hv),
         region(0x400, 0x400, RegionKind::Ram),
     ];
-    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16);
+    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), 16, ram());
     let deposits = 0x80..0x80 + pool;
     for frame in deposits.clone() {
         assert_eq!(frames.deposit(frame), Ok(()));
