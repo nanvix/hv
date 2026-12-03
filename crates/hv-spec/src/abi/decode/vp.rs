@@ -83,6 +83,90 @@ pub open spec fn assocs(p: Seq<u8>, n: nat) -> Regs
     }
 }
 
+/// The `RegisterAssoc` at index `k` after a 16-byte header holds a value that VP `v` may hold
+/// (`abi::value_valid`).
+pub open spec fn entry_valid(v: Vp, p: Seq<u8>, k: int) -> bool {
+    let off = 16 + 32 * k;
+    crate::abi::value_valid(v, le_u32(p, off) as nat, le_u128(p, off + 16) as int)
+}
+
+/// The registers that the first `n` `RegisterAssoc`s after a 16-byte header write to VP `v`, as
+/// `SET_VP_REGISTERS` takes them: in order, a later entry for a name replacing an earlier one, but
+/// a name keeps the first value written to it that `v` can't hold. hv checks every value before
+/// it writes any, so an invalid entry fails the call even if a later entry for its name is valid:
+/// the map's values are all valid exactly when every entry's is, and then the map is `assocs`'s
+/// (`lemma_written`).
+pub open spec fn written(v: Vp, p: Seq<u8>, n: nat) -> Regs
+    decreases n,
+{
+    if n == 0 {
+        Map::empty()
+    } else {
+        let regs = written(v, p, (n - 1) as nat);
+        let off = 16 + 32 * (n - 1);
+        let id = le_u32(p, off) as nat;
+        if regs.contains_key(id) && !crate::abi::value_valid(v, id, regs[id]) {
+            regs
+        } else {
+            regs.insert(id, le_u128(p, off + 16) as int)
+        }
+    }
+}
+
+/// The registers that `SET_VP_REGISTERS` writes hold valid values exactly when every entry does,
+/// and then they're the entries with later ones replacing earlier ones.
+pub proof fn lemma_written(v: Vp, p: Seq<u8>, n: nat)
+    ensures
+        crate::hypercall::vp::values_valid(v, written(v, p, n)) <==> forall|k: int|
+            0 <= k < n ==> #[trigger] entry_valid(v, p, k),
+        (forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k)) ==> written(v, p, n)
+            == assocs(p, n),
+    decreases n,
+{
+    reveal(crate::hypercall::vp::values_valid);
+    if n > 0 {
+        let m = (n - 1) as nat;
+        lemma_written(v, p, m);
+        let prev = written(v, p, m);
+        let off = 16 + 32 * (n - 1);
+        let id = le_u32(p, off) as nat;
+        let value = le_u128(p, off + 16) as int;
+        if prev.contains_key(id) && !crate::abi::value_valid(v, id, prev[id]) {
+            assert(!crate::hypercall::vp::values_valid(v, prev));
+            assert(!forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k));
+        } else {
+            let next = prev.insert(id, value);
+            assert(written(v, p, n) == next);
+            assert(entry_valid(v, p, m as int) == crate::abi::value_valid(v, id, value));
+            if crate::hypercall::vp::values_valid(v, next) {
+                assert forall|r: RegId| #[trigger]
+                    prev.contains_key(r) implies crate::abi::value_valid(v, r, prev[r]) by {
+                    if r != id {
+                        assert(next.contains_key(r) && next[r] == prev[r]);
+                    }
+                }
+                assert(next.contains_key(id) && next[id] == value);
+                assert(crate::abi::value_valid(v, id, value));
+            }
+            if crate::hypercall::vp::values_valid(v, prev) && crate::abi::value_valid(
+                v,
+                id,
+                value,
+            ) {
+                assert forall|r: RegId| #[trigger]
+                    next.contains_key(r) implies crate::abi::value_valid(v, r, next[r]) by {
+                    if r != id {
+                        assert(prev.contains_key(r) && next[r] == prev[r]);
+                    }
+                }
+            }
+            assert((forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(v, p, k)) <==> (
+            entry_valid(v, p, m as int) && forall|k: int|
+                0 <= k < m ==> #[trigger] entry_valid(v, p, k)));
+        }
+    }
+}
+
 /// The `RegisterAssoc` at `off` has zero reserved fields.
 pub open spec fn assoc_reserved_zero(p: Seq<u8>, off: int) -> bool {
     le_u32(p, off + 4) == 0 && le_u32(p, off + 8) == 0 && le_u32(p, off + 12) == 0
@@ -195,10 +279,16 @@ pub open spec fn fast_vp(i: Inputs) -> VpRef {
     VpRef { partition: i.rdx, index: i.r8 }
 }
 
+/// VP `v` has a run page: it exists, in a child. The root's VPs have none (`system`), so the
+/// calls on them read no run page, and fail as their validity says.
+pub open spec fn has_run_page(s: State, v: VpRef) -> bool {
+    s.is_child(v.partition) && s.has_vp(v)
+}
+
 /// The dirty registers of VP `v`'s register page, as the calls that read registers see them:
-/// none if `v` doesn't exist, and so has no run page.
+/// none if `v` has no run page.
 pub open spec fn vp_dirty(s: State, i: Inputs, v: VpRef) -> Regs {
-    if s.has_vp(v) {
+    if has_run_page(s, v) {
         dirty(i.registers)
     } else {
         Map::empty()
@@ -224,19 +314,69 @@ pub open spec fn taken(p: Seq<u8>, v: Vp) -> Regs {
     }
 }
 
-/// `taken` for VP `v`: none if `v` doesn't exist.
+/// `taken` for VP `v`: none if `v` has no run page.
 pub open spec fn vp_taken(s: State, i: Inputs, v: VpRef) -> Regs {
-    if s.has_vp(v) {
+    if has_run_page(s, v) {
         taken(i.registers, s.vp(v))
     } else {
         Map::empty()
     }
 }
 
-/// `DISPATCH_VP`, with the run page's inputs if the VP exists.
+/// The registers in `regs` whose values VP `v` can't hold (`abi::value_valid`).
+pub open spec fn invalid_in(v: Vp, regs: Regs) -> Set<RegId> {
+    regs.dom().filter(|id: RegId| !crate::abi::value_valid(v, id, regs[id]))
+}
+
+/// The registers that a call that sets VP `v`'s state writes: its own values, `high`, over what
+/// it takes from the register page, `low`, except that a register keeps a value of `low`'s that
+/// `v` can't hold. hv checks the dirty fields as `SET_VP_REGISTERS` checks its values, before it
+/// writes any, so an invalid dirty field fails the call even if the call sets that register: the
+/// map's values are all valid exactly when both `low`'s and `high`'s are (`lemma_merged`).
+pub open spec fn merged(v: Vp, low: Regs, high: Regs) -> Regs {
+    low.union_prefer_right(high.remove_keys(invalid_in(v, low)))
+}
+
+/// A call's merged registers hold valid values exactly when both the dirty fields that it takes
+/// and its own values do, and then they're its own values over the dirty fields.
+pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
+    ensures
+        crate::hypercall::vp::values_valid(v, merged(v, low, high)) <==> (
+        crate::hypercall::vp::values_valid(v, low) && crate::hypercall::vp::values_valid(v, high)),
+        crate::hypercall::vp::values_valid(v, low) ==> merged(v, low, high)
+            == low.union_prefer_right(high),
+{
+    reveal(crate::hypercall::vp::values_valid);
+    let m = merged(v, low, high);
+    if crate::hypercall::vp::values_valid(v, low) {
+        assert(invalid_in(v, low) =~= Set::empty());
+        assert(high.remove_keys(invalid_in(v, low)) =~= high);
+    }
+    if crate::hypercall::vp::values_valid(v, m) {
+        assert forall|id: RegId| #[trigger] low.contains_key(id) implies crate::abi::value_valid(
+            v,
+            id,
+            low[id],
+        ) by {
+            if !crate::abi::value_valid(v, id, low[id]) {
+                assert(invalid_in(v, low).contains(id));
+                assert(m.contains_key(id) && m[id] == low[id]);
+            }
+        }
+        assert forall|id: RegId| #[trigger] high.contains_key(id) implies crate::abi::value_valid(
+            v,
+            id,
+            high[id],
+        ) by {
+            assert(m.contains_key(id) && m[id] == high[id]);
+        }
+    }
+}
+
+/// `DISPATCH_VP`, with the run page's inputs if the VP has a run page.
 pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     let v = fast_vp(i);
-    if !s.has_vp(v) {
+    if !has_run_page(s, v) {
         simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None })
     } else {
         match injection(i.control) {
@@ -256,7 +396,7 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
     let count = le_u32(p, 12) as nat;
-    let run_wf = !s.has_vp(v) || dirty_wf(i.registers);
+    let run_wf = !has_run_page(s, v) || dirty_wf(i.registers);
     if code(i.rcx) == value(GET_VP_REGISTERS) {
         if count > GET_REGISTERS_MAX {
             invalid(i)
@@ -277,15 +417,13 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     } else if !run_wf {
         invalid(i)
     } else {
-        let regs = assocs(p, count);
+        let regs = written(s.vp(v), p, count);
         let activity = if regs.contains_key(reg(name::INTERNAL_ACTIVITY_STATE)) {
             Activity::Active
         } else {
             s.vp(v).activity
         };
-        simple(
-            Call::SetVpState { vp: v, regs: vp_taken(s, i, v).union_prefer_right(regs), activity },
-        )
+        simple(Call::SetVpState { vp: v, regs: merged(s.vp(v), vp_taken(s, i, v), regs), activity })
     }
 }
 
@@ -308,16 +446,20 @@ pub open spec fn xsave_call(s: State, i: Inputs) -> Hypercall {
         malformed(i.rcx, status::ACCESS_DENIED)
     } else if idle_child_vp(s, v) && pages * 4096 < xsave_size(s.vp(v)) {
         malformed(i.rcx, status::INSUFFICIENT_BUFFER)
-    } else if s.has_vp(v) && !dirty_wf(i.registers) {
+    } else if has_run_page(s, v) && !dirty_wf(i.registers) {
         invalid(i)
     } else if code(i.rcx) == value(GET_VP_STATE) {
         simple(Call::GetVpState { vp: v, ids: xsave_ids(s.vp(v)), dirty: vp_dirty(s, i, v) })
+    } else if !idle_child_vp(s, v) {
+        // hv holds the VP before it reads the state, so any other VP fails as the call's validity
+        // says, whatever the pages hold.
+        simple(Call::SetVpState { vp: v, regs: vp_taken(s, i, v), activity: s.vp(v).activity })
     } else {
         match xsave_regs(s.vp(v), i.state) {
             Some(regs) => simple(
                 Call::SetVpState {
                     vp: v,
-                    regs: vp_taken(s, i, v).union_prefer_right(regs),
+                    regs: merged(s.vp(v), vp_taken(s, i, v), regs),
                     activity: s.vp(v).activity,
                 },
             ),
