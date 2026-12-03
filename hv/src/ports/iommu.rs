@@ -12,13 +12,15 @@ use crate::vtd::Vtd;
 /// The root's identity domain on every VT-d unit.
 pub struct RootDomain {
     vtd: Vtd,
-    /// The first frame past those that the domain maps: the frame table's limit. No frame past
-    /// it is the root's RAM, so a deposit never hides one; the domain translates none of them.
+    /// The first frame past those that the domain maps: the identity domain's bound, the frame
+    /// table's limit capped by the units' address width (`vtd::bound`). The domain translates no
+    /// frame past it, so no device reaches one, and hiding or revealing one changes nothing.
     bound: u64,
 }
 
 impl RootDomain {
-    /// The domain of `vtd`, which maps the root's frames below `bound`.
+    /// The domain of `vtd`, which maps the root's frames below `bound`, the bound that `vtd::start`
+    /// gave it.
     pub fn new(vtd: Vtd, bound: u64) -> Self {
         RootDomain { vtd, bound }
     }
