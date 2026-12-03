@@ -304,3 +304,34 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     assert_eq!(block.vmcs.unchecked.exception_bitmap, (1 << 1) | (1 << 17));
     assert!(block.vmcs.check(&caps));
 }
+
+#[test]
+fn an_exits_state_takes_the_form_that_the_view_reads() {
+    let (_, mut block) = translated();
+    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
+    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
+    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
+    assert!(canonicalize(&mut block.vmcs.checked.guest));
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
+}
+
+#[test]
+fn a_state_that_the_view_cant_express_isnt_canonical() {
+    let cases: [fn(&mut VmcsGuest); 6] = [
+        |g| g.link_pointer = 0,
+        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
+        |g| g.interruptibility = 3,
+        |g| g.interruptibility = 1,
+        |g| g.interruptibility = 4,
+        // A pending debug exception in a transaction (RTM).
+        |g| g.pending_debug = 0x1_0000,
+        |g| g.gdtr_limit = 0x1_0000,
+    ];
+    for (i, change) in cases.into_iter().enumerate() {
+        let (_, mut block) = translated();
+        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+        change(&mut block.vmcs.checked.guest);
+        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+    }
+}
