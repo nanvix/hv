@@ -2,7 +2,7 @@
 # Licensed under the MIT License.
 
 # Builds the throwaway svm-probe and runs it under QEMU TCG with nested SVM, on the QEMU that
-# tools/versions.toml pins (docs/nested-probe.md). Usage: .\run.ps1 [-Cpu <model,flags>] [-NoBuild]
+# tools/versions.toml pins (docs/nested-svm-probe.md). Usage: .\run.ps1 [-Cpu <model,flags>] [-NoBuild]
 # [-QemuDir <dir>]
 [CmdletBinding()]
 param(
