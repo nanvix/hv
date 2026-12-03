@@ -126,10 +126,15 @@ fn get(p: Partition, property: Property) -> Call {
     Call::GetPartitionProperty { p, property }
 }
 
-/// From now on, the hides in the root's EPT fail if `ept`, and those in its IOMMU domain if
-/// `iommu`.
+/// From now on, the root's EPT fails its hides and splits if `ept`, and its IOMMU domain its hides
+/// if `iommu`.
 fn full(ept: bool, iommu: bool) -> Call {
     Call::RootMapsFull { ept, iommu }
+}
+
+/// The root writes MTRR value `mtrrs`, whose memory types cut a large page if `splits`.
+fn retype(mtrrs: u8, splits: bool) -> Call {
+    Call::RetypeRoot { mtrrs, splits }
 }
 
 /// The seeds, each with its file name.
@@ -404,6 +409,33 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             ]),
         ),
         (
+            "retype-root",
+            run(vec![
+                CreatePartition,
+                retype(0, false),
+                retype(7, true),
+                full(true, false),
+                retype(9, true),
+                retype(9, false),
+                full(false, false),
+                retype(9, true),
+            ]),
+        ),
+        (
+            "retype-after-a-failed-deposit",
+            Input {
+                boot_pool: 1,
+                ..run(vec![
+                    CreatePartition,
+                    full(true, false),
+                    reps(vec![deposit(0x400)]),
+                    full(false, false),
+                    retype(7, false),
+                    RootRam { frame: ram(0x400) },
+                ])
+            },
+        ),
+        (
             "root-ram",
             run(vec![
                 CreatePartition,
@@ -442,7 +474,7 @@ impl Input {
 }
 
 impl Call {
-    const VARIANTS: u64 = 9;
+    const VARIANTS: u64 = 10;
 
     fn encode(&self, out: &mut Encoder) {
         let variant = |out: &mut Encoder, index| out.variant(index, Self::VARIANTS);
@@ -488,6 +520,11 @@ impl Call {
             Call::RootRam { frame } => {
                 variant(out, 8);
                 frame.encode(out);
+            }
+            Call::RetypeRoot { mtrrs, splits } => {
+                variant(out, 9);
+                out.u8(*mtrrs);
+                out.bool(*splits);
             }
         }
     }
