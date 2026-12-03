@@ -25,9 +25,9 @@ use crate::{Device, Error, Ioctl, Result, RunPage};
 /// `&self` methods do; so only `&mut self` methods reference the run page, apart from
 /// [`Vp::immediate_exit`].
 pub struct Vp {
-    device: Arc<dyn Device>,
-    partition: PartitionId,
-    index: VpIndex,
+    pub(crate) device: Arc<dyn Device>,
+    pub(crate) partition: PartitionId,
+    pub(crate) index: VpIndex,
     run_page: NonNull<RunPage>,
 }
 

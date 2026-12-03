@@ -40,6 +40,10 @@ pub(crate) struct Vp {
     pub(crate) run_page: RunPagePtr,
     /// What the VP's next runs do, first to last.
     pub(crate) runs: VecDeque<Run>,
+    /// The runs that entered the VP.
+    pub(crate) dispatches: u64,
+    /// The runs that ended with an exit for the VMM.
+    pub(crate) vmm_exits: u64,
     /// The registers that libhv set, by name.
     pub(crate) registers: BTreeMap<u32, u128>,
     /// The XSAVE state.
@@ -74,6 +78,8 @@ impl Vp {
         Self {
             run_page,
             runs: VecDeque::new(),
+            dispatches: 0,
+            vmm_exits: 0,
             registers: BTreeMap::new(),
             xsave: vec![0; XSAVE_SIZE],
             running: Arc::default(),

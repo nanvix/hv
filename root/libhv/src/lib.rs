@@ -15,6 +15,7 @@
 //! test's fake. It builds with hv's toolchain and with OpenVMM's, because `virt_hv` links it.
 
 mod device;
+mod diag;
 mod error;
 mod exit;
 mod hvcall;
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use hv_abi::discovery::Features;
 
 pub use device::{Device, Ioctl, RunPage};
+pub use diag::LogChunk;
 pub use error::{Error, Result, status_name};
 pub use exit::Exit;
 pub use hv_abi;
