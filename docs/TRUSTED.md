@@ -115,6 +115,11 @@ check.
 | `hv_intrinsics::cr::read_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr0` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::write_cr0` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr0, r64` | Boot sets CR0.WP |
 | `hv_intrinsics::cr::read_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr2` | The page-fault scenario prints it |
+| `hv_intrinsics::cr::write_cr2` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr2, r64`, which configures nothing: CR2 only reports page faults | Review against SDM Vol. 3A §2.5 and Vol. 2B's MOV to control registers; `hv_vmx::run` switches the guests' CR2 through it |
+| `hv_intrinsics::dr::read_dr` | `crates/hv-intrinsics/src/dr.rs` | Executes `mov r64, drN` for DR0 to DR3 | Review against SDM Vol. 3B §20.2.1 and Vol. 2B's MOV to/from debug registers; `hv_vmx::run` saves the root's and a child's DR0 to DR3 through it |
+| `hv_intrinsics::dr::write_dr` | `crates/hv-intrinsics/src/dr.rs` | Executes `mov drN, r64` for DR0 to DR3, which takes any 64-bit value and arms nothing while DR7 enables no breakpoint, as after every VM exit (DR7 = 400H) | Review against SDM Vol. 3B §20.2.1, Vol. 3C §30.5.1, and Vol. 2B's MOV to/from debug registers; `hv_vmx::run` loads a child's DR0 to DR3 through it, and the root's back |
+| `hv_intrinsics::dr::read_dr6` | `crates/hv-intrinsics/src/dr.rs` | Executes `mov r64, dr6`; its ensures, that bits 63:32 read as 0, are the architecture's reserved bits | Review against SDM Vol. 3B §20.2.3; `hv_vmx::run` saves the root's and a child's DR6 through it |
+| `hv_intrinsics::dr::write_dr6` | `crates/hv-intrinsics/src/dr.rs` | Executes `mov dr6, r64`, which requires bits 63:32 clear (they'd raise #GP) | Review against SDM Vol. 3B §20.2.3 and Vol. 2B's MOV to/from debug registers; `hv_vmx::run` loads a child's DR6 through it, and the root's back |
 | `hv_intrinsics::cr::read_cr3` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr3` | Exception diagnostics print it |
 | `hv_intrinsics::cr::write_cr3` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov cr3, r64` | Boot switches to hv's page tables |
 | `hv_intrinsics::cr::read_cr4` | `crates/hv-intrinsics/src/cr.rs` | Executes `mov r64, cr4` | Boot enables SMEP and SMAP |

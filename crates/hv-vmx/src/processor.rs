@@ -204,7 +204,7 @@ impl Processor for Cpu {
         let saved = save(&block.vmcs);
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
-        let ran = unsafe { run::run(&self.caps, &mut block.vmcs) };
+        let ran = unsafe { run::run(&self.caps, &mut block.vmcs, &mut self.soft, block.child) };
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
