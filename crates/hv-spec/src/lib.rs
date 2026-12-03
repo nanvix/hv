@@ -30,5 +30,6 @@ pub mod hypercall;
 pub mod invariant;
 pub mod prim;
 pub mod state;
+pub mod system;
 #[cfg(verus_keep_ghost)]
 pub mod theorems;
