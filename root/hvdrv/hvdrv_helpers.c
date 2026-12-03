@@ -13,6 +13,7 @@
 unsigned long hvdrv_page_to_pfn(struct page *page);
 void *hvdrv_page_address(struct page *page);
 bool hvdrv_fatal_signal_pending(void);
+void hvdrv_cond_resched(void);
 void hvdrv_preempt_disable(void);
 void hvdrv_preempt_enable(void);
 void hvdrv_local_irq_disable(void);
@@ -33,6 +34,11 @@ void *hvdrv_page_address(struct page *page)
 bool hvdrv_fatal_signal_pending(void)
 {
 	return fatal_signal_pending(current);
+}
+
+void hvdrv_cond_resched(void)
+{
+	cond_resched();
 }
 
 void hvdrv_preempt_disable(void)
