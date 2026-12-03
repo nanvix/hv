@@ -3,8 +3,9 @@
 
 use vstd::prelude::*;
 
-use hv_spec::abi::decode::le_u64;
-use hv_spec::abi::xsave::{area_size, features, xcomp_bv};
+use hv_spec::abi::cpu_support;
+use hv_spec::abi::decode::{le_u32, le_u64};
+use hv_spec::abi::xsave::{area_size, features, has, xcomp_bv};
 use hv_spec::state::CpuidKey;
 
 use super::super::policy::Limits;
@@ -55,6 +56,20 @@ pub open spec fn reset_bytes(e: u64, area: Seq<u8>) -> bool {
     &&& forall|k: int|
         0 <= k < 4096 && k != 24 && k != 25 && k != 512 && !(520 <= k < 528) ==> #[trigger] area[k]
             == 0
+}
+
+/// The PKRU that XSAVE area `area` of components `e` holds (`xsave::pkru`): PKRU's state, the
+/// area's last component, if `e` has it and XSTATE_BV holds it (bit 9, in byte 513), and 0, its
+/// initial configuration, otherwise. A CPU that reports PKRU's component smaller than PKRU, which
+/// none does, reads as 0 too.
+pub open spec fn pkru_of(e: u64, area: Seq<u8>) -> u32 {
+    let size = cpu_support((0xd, 9)).0;
+    let end = area_size(e);
+    if has(e, 9) && area[513] & 2 != 0 && 4 <= size <= end {
+        le_u32(area, end - size)
+    } else {
+        0
+    }
 }
 
 } // verus!
