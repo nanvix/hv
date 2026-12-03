@@ -90,7 +90,10 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
     /// word for nothing else, even once it drops the unit. The unit reads what `mem` holds: it
     /// snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with `flush`.
     /// Dropping `mem` frees no frame that the unit may still fetch, as it may after a `Timeout`:
-    /// `VtdMem` frees none.
+    /// `VtdMem` frees none. `rta` is the root table of complete translation tables that the unit
+    /// reads as hv wrote them, and their frames hold those tables for as long as the unit may
+    /// walk them: `start` may point a unit that translates at them before it fails, and the unit
+    /// keeps walking them after the `Unit` is dropped.
     pub unsafe fn start(bus: B, haw_field: u8, mem: M, frame: u64, status: Status, rta: u64) -> (r:
         Result<Self, Error>)
         requires

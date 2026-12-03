@@ -9,10 +9,21 @@
 # given (default: this script's).
 set -euo pipefail
 dir=${1:-$(dirname "$(readlink -f "$0")")}
+# The 2 MiB huge pages that the large-page case maps.
+huge=/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages
+hugepages=$(cat "$huge")
 
+# Puts the installed hvdrv and the huge pages back, keeping the test's status.
 restore() {
+    local status=$?
     rmmod hvdrv 2>/dev/null || true
-    modprobe hvdrv
+    modprobe hvdrv || status=1
+    echo "$hugepages" >"$huge" || status=1
+    # The stress test takes CPUs offline and back.
+    for cpu in /sys/devices/system/cpu/cpu[1-9]*/online; do
+        echo 1 >"$cpu" 2>/dev/null || true
+    done
+    exit "$status"
 }
 trap restore EXIT
 
@@ -33,7 +44,15 @@ if [[ $node != 'character special file, mode 600, root:root' ]]; then
     echo "hvdrv test: /dev/hv isn't a root-only character device"
     exit 1
 fi
+# The large-page case maps 8 MiB of huge pages.
+echo 4 >"$huge"
+if (($(cat "$huge") < 4)); then
+    echo "hvdrv test: can't reserve 4 huge pages of 2 MiB"
+    exit 1
+fi
 "$dir/hvdrv-test"
+# The run loop under signals, migrations, timer interrupts, and CPU hotplug.
+"$dir/hvdrv-test" stress --fake "${HVDRV_STRESS_SECONDS:-10}"
 # Root without CAP_SYS_ADMIN can't open it.
 setpriv --inh-caps=-sys_admin --bounding-set=-sys_admin -- "$dir/hvdrv-test" no-open
 # An open file keeps the module loaded.

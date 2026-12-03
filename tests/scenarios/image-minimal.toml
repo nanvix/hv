@@ -1,0 +1,21 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The minimal direct-boot child's image (images/minimal, docs/linux-images.md) boots under plain
+# QEMU, without hv: QEMU's own firmware boots the kernel and initramfs from `cargo xtask images`
+# through the Linux boot protocol, on 2 CPUs. Its init checks that both CPUs are online, prints its
+# marker, and powers the machine off. virt_hv's first children boot this image
+# (docs/PLAN.md section 9.4, `linux-child`), so this checks it on its own.
+timeout-secs = 120
+shutdown = true
+smp = 2
+memory-mib = 256
+
+[kernel]
+image = "target/images/minimal/vmlinuz"
+initrd-image = "target/images/minimal/initramfs.img"
+cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.poweroff"
+
+[serial]
+# A panic resets the machine, which ends QEMU with status 0 too: the markers tell them apart.
+com1 = ["hv-minimal: kernel ", "cpus 0-1", "HV_MINIMAL_SHELL_READY", "reboot: Power down"]
