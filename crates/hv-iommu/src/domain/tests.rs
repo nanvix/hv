@@ -9,7 +9,8 @@ use hv_paging::table::Leaf;
 /// An empty domain in host pages, with at most `tables` of them, and pages of up to `max_leaf`
 /// levels.
 fn domain(tables: usize, max_leaf: u64) -> Domain<VtdMem, HostFrames> {
-    // SAFETY: the allocator's frames are host pages, at offset 0, that only the tables use.
+    // SAFETY: the allocator's frames are host pages, at offset 0, that only the tables use, and
+    // x86-64 hosts have `clflush`.
     let mem = unsafe { VtdMem::new(0, true) };
     Domain::new(mem, HostFrames::new(tables), max_leaf, 1 << 48).unwrap()
 }

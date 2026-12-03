@@ -19,7 +19,8 @@ fn entry(table: u64, i: u64) -> Entry128 {
 
 /// Memory for tables in host pages, which it reaches at their addresses.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables use.
+    // SAFETY: the tests' frames are host pages that only their tables use, and x86-64 hosts have
+    // `clflush`.
     unsafe { VtdMem::new(0, true) }
 }
 
