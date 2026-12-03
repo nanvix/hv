@@ -10,11 +10,13 @@ use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
 
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::{interrupt_state, register_name as name};
+use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, Owned, Reg, Segment};
 
 use crate::directory::Records;
+use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::{Record, XsaveArea};
 
 verus! {
@@ -180,9 +182,19 @@ fn pending_of(v: u64) -> Option<Injection> {
 }
 
 /// The value of TLFS register `n`, one that v0 knows but the TSC, of the VP whose record is
-/// `rec`, in the TLFS format.
+/// `rec`, in the TLFS format. CR0 and CR4 read as the child reads them: the bits that hv owns from
+/// their shadows (`exits::OWNED_CR0`, `exits::OWNED_CR4`).
 #[verifier::external_body]
 pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> u128 {
+    if n == name::CR0.0 || n == name::CR4.0 {
+        let (cr0, cr4) = rec.block.cr_ownership();
+        let visible = if n == name::CR0.0 {
+            cr0.visible(rec.block.reg(Reg::Cr0))
+        } else {
+            cr4.visible(rec.block.reg(Reg::Cr4))
+        };
+        return visible as u128;
+    }
     if let Some(r) = block_reg(n) {
         return rec.block.reg(r) as u128;
     }
@@ -247,10 +259,22 @@ pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> 
 }
 
 /// Sets TLFS register `n`, one that v0 knows but the TSC, of the VP whose record is `rec`, to
-/// `value`, in the TLFS format, which the register may hold.
+/// `value`, in the TLFS format, which the register may hold. The bits of CR0 and CR4 that hv owns
+/// go to their shadows, as a child's own MOV to CR0 does (`exits::mov_to_cr0`): the child runs
+/// with CD and NW clear and NE set, and with none of CR4's owned bits but VMXE, which VMX needs.
 #[verifier::external_body]
 pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32, value: u128) {
-    if let Some(r) = block_reg(n) {
+    if n == name::CR0.0 {
+        let v = value as u64;
+        let (_, cr4) = rec.block.cr_ownership();
+        rec.block.set_reg(Reg::Cr0, (v & !CHILD_CR0) | CR0_NE);
+        rec.block.set_cr_ownership(Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }, cr4);
+    } else if n == name::CR4.0 {
+        let v = value as u64;
+        let (cr0, _) = rec.block.cr_ownership();
+        rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | CR4_VMXE);
+        rec.block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow: 0 });
+    } else if let Some(r) = block_reg(n) {
         rec.block.set_reg(r, value as u64);
     } else if let Some(k) = msr_index(n) {
         rec.msrs[k] = value as u64;

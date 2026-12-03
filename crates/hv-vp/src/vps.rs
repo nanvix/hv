@@ -711,12 +711,24 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
 
     #[verifier::external_body]
     fn check(&self, p: u16, i: u32, n: u32, value: u128) -> (ok: bool) {
-        let _ = (p, i);
+        // The values that DispatchVp's `exits::loadable` refuses fail here first, so a dispatch
+        // never refuses what a call took.
+        let v = value as u64;
         if n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::TSC_DEADLINE.0 || n
-            == name::PENDING_EVENT1.0 {
+            == name::PENDING_EVENT1.0 || n == name::XSS.0 {
             value == 0
         } else if n == name::CR8.0 {
             value < 16
+        } else if n == name::CR0.0 || n == name::SFMASK.0 || n == name::TSC_AUX.0 {
+            value >> 32 == 0
+        } else if n == name::CR4.0 {
+            value >> 32 == 0 && !crate::exits::mov_to_cr4(v)
+        } else if n == name::XFEM.0 {
+            let host = M::cpuid(0xd, 0);
+            let supported = host[0] as u64 | (host[3] as u64) << 32;
+            value >> 64 == 0 && crate::exits::xsetbv(0, v, self.features(p, i), supported).is_some()
+        } else if n == name::LSTAR.0 || n == name::CSTAR.0 || n == name::KERNEL_GS_BASE.0 {
+            value >> 64 == 0 && (v >> 47 == 0 || v >> 47 == 0x1_ffff)
         } else {
             true
         }
