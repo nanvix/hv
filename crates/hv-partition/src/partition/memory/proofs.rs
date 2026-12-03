@@ -15,7 +15,7 @@ use hv_spec::state::{FrameState, State};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
-use super::super::spec::{counted, pool_moves};
+use super::super::spec::{counted, large_frames_reason, pool_moves, run_pages};
 use super::*;
 use crate::ports::spec::{large_base, large_pages, large_range, pool_of, retabled};
 
@@ -121,6 +121,55 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         )
     } by {
         assert(mid.frames@[f2] != pre.frames[f2]);
+    }
+}
+
+/// The frames of a large map from frame `f` on give the reason of the first of them that isn't the
+/// root's alone and in no VP's run page, the `k`-th: InUse if it's shared or in a run page, and
+/// Access otherwise.
+pub(super) proof fn lemma_large_frames_reason(s: State, f: Frame, k: nat)
+    requires
+        k < LARGE_PAGE_FRAMES,
+        forall|h: nat|
+            f <= h < f + k ==> #[trigger] s.frames.contains_key(h) && s.frames[h] is Root
+                && !s.in_run_page(h),
+        !(s.frames[f + k] is Root && !s.in_run_page(f + k)),
+    ensures
+        large_frames_reason(s.frames, run_pages(s), f, 0) == if s.frames[f + k] is Shared
+            || s.frames[f + k] is Root {
+            Reason::InUse
+        } else {
+            Reason::Access
+        },
+{
+    lemma_large_frames_skip(s, f, k);
+    reveal_with_fuel(large_frames_reason, 1);
+    assert(run_pages(s)(f + k) == s.in_run_page(f + k));
+}
+
+/// After `k` frames of a large map from frame `f` on that are the root's alone and in no VP's run
+/// page, the reason for the map's frames is the one from the `k`-th frame on.
+proof fn lemma_large_frames_skip(s: State, f: Frame, k: nat)
+    requires
+        k <= LARGE_PAGE_FRAMES,
+        forall|h: nat|
+            f <= h < f + k ==> #[trigger] s.frames.contains_key(h) && s.frames[h] is Root
+                && !s.in_run_page(h),
+    ensures
+        large_frames_reason(s.frames, run_pages(s), f, 0) == large_frames_reason(
+            s.frames,
+            run_pages(s),
+            f,
+            k,
+        ),
+    decreases k,
+{
+    if k > 0 {
+        let h = (f + (k - 1)) as nat;
+        lemma_large_frames_skip(s, f, (k - 1) as nat);
+        assert(s.frames.contains_key(h));
+        assert(run_pages(s)(h) == s.in_run_page(h));
+        reveal_with_fuel(large_frames_reason, 1);
     }
 }
 
