@@ -10,6 +10,7 @@ use vstd::prelude::*;
 pub mod build;
 #[cfg(verus_keep_ghost)]
 mod proofs;
+pub mod scan;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
