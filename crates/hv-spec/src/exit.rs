@@ -362,17 +362,35 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     State { cpus: s.cpus.insert(cpu, back.catch_up(ROOT, s.partitions[ROOT].ept_gen)), ..resumed }
 }
 
-/// hv injects a pending event into the VP that CPU `cpu` runs, once the VP can take it, as hv
-/// enters the VP or at an interrupt or NMI window (§4.6).
+/// hv injects a pending event into the VP that CPU `cpu` runs, as hv enters the VP or at an
+/// interrupt or NMI window (§4.6): of the pending events that the VP can take now, one that comes
+/// first in hv's order (`first`). The others stay pending.
 pub open spec fn inject(pre: State, post: State, cpu: CpuId, e: Event) -> bool {
     let v = pre.running(cpu);
     &&& pre.cpus.contains_key(cpu)
     &&& pre.vp(v).events.contains(e)
     &&& can_take(pre.vp(v).regs, pre.vp(v).activity, e)
+    &&& first(pre.vp(v), e)
     &&& post == pre.with_vp(
         v,
         Vp { regs: injected(pre.vp(v).regs, e), events: pre.vp(v).events.remove(e), ..pre.vp(v) },
     )
+}
+
+/// The order in which hv injects a VP's pending events, the ABI's: an NMI (vector 2) first, then
+/// the fixed interrupts by vector, the highest first.
+pub open spec fn rank(e: Event) -> nat {
+    if e.vector == 2 {
+        256
+    } else {
+        e.vector
+    }
+}
+
+/// No event pending at VP `vp` that it can take now outranks `e`.
+pub open spec fn first(vp: Vp, e: Event) -> bool {
+    forall|f: Event| #[trigger]
+        vp.events.contains(f) && can_take(vp.regs, vp.activity, f) ==> rank(f) <= rank(e)
 }
 
 } // verus!
