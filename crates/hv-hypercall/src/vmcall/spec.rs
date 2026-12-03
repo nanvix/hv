@@ -182,11 +182,11 @@ pub open spec fn dispatch(pre: State, rcx: u64, rdx: u64, r8: u64) -> bool {
         ) is None
 }
 
-/// The root exit loop's registers once it applies `ret`: RAX and RIP past the VMCALL for a
-/// completed call, RCX alone for a continued one.
-pub open spec fn applied(regs: Regs, ret: Return) -> Regs {
+/// The root exit loop's registers once it applies `ret` to the VMCALL of `len` bytes: RAX and RIP
+/// past the VMCALL for a completed call, RCX alone for a continued one.
+pub open spec fn applied(regs: Regs, ret: Return, len: nat) -> Regs {
     match ret {
-        Return::Complete { rax, .. } => abi::past_vmcall(regs).insert(
+        Return::Complete { rax, .. } => abi::past_vmcall(regs, len).insert(
             abi::reg(register_name::RAX),
             rax as int,
         ),
