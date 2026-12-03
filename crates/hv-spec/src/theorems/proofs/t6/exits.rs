@@ -1,0 +1,177 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! T6 for exits and injection: hv reads and writes only the state of the VP that exits, and that
+//! of the root VP, which is outside every child.
+use vstd::prelude::*;
+
+use super::*;
+use crate::exit::*;
+
+verus! {
+
+/// T6 for exits and injection.
+pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1: State, t2: State)
+    requires
+        inv(s1),
+        p != ROOT,
+        agree(s1, s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+        step is Exit || step is Inject,
+    ensures
+        agree(t1, t2, p),
+{
+    match step {
+        Step::Inject { cpu, event } => {
+            let v = s1.running(cpu);
+            let (u1, u2) = (s1.vp(v), s2.vp(v));
+            lemma_running(s1, cpu);
+            lemma_agree_vp(s1, s2, p, v);
+            lemma_agree_with_vp(
+                s1,
+                s2,
+                p,
+                v,
+                Vp { regs: injected(u1.regs, event), events: u1.events.remove(event), ..u1 },
+                Vp { regs: injected(u2.regs, event), events: u2.events.remove(event), ..u2 },
+            );
+        },
+        Step::Exit { cpu, exit, info } => {
+            let v = s1.running(cpu);
+            let (u1, u2) = (s1.vp(v), s2.vp(v));
+            lemma_running(s1, cpu);
+            lemma_agree_vp(s1, s2, p, v);
+            match exit {
+                Exit::Cpuid { leaf, subleaf } => {
+                    let r1 = cpuid_return(u1.regs, cpuid_result(s1, v, leaf, subleaf), info);
+                    let r2 = cpuid_return(u2.regs, cpuid_result(s2, v, leaf, subleaf), info);
+                    lemma_agree_regs(s1, s2, p, v, r1, r2);
+                },
+                Exit::Init => {
+                    let a = Activity::WaitForSipi;
+                    lemma_agree_with_vp(
+                        s1,
+                        s2,
+                        p,
+                        v,
+                        Vp { regs: init_state(u1.regs), activity: a, ..u1 },
+                        Vp { regs: init_state(u2.regs), activity: a, ..u2 },
+                    );
+                },
+                Exit::Sipi { vector } => {
+                    let a = Activity::Active;
+                    lemma_agree_with_vp(
+                        s1,
+                        s2,
+                        p,
+                        v,
+                        Vp { regs: sipi_state(u1.regs, vector), activity: a, ..u1 },
+                        Vp { regs: sipi_state(u2.regs, vector), activity: a, ..u2 },
+                    );
+                },
+                Exit::Mmio { .. }
+                | Exit::UnknownMsr { .. }
+                | Exit::ExternalInterrupt
+                | Exit::Nmi
+                | Exit::TripleFault
+                | Exit::PortIo { .. }
+                | Exit::Hlt
+                | Exit::Deliverable
+                | Exit::Yield => lemma_t6_to_root(s1, s2, p, cpu, exit, info),
+                Exit::Vmcall => if v.partition == ROOT {
+                    lemma_t6_handled(s1, s2, p, v, exit, info);
+                } else {
+                    lemma_t6_to_root(s1, s2, p, cpu, exit, info);
+                },
+                _ => lemma_t6_handled(s1, s2, p, v, exit, info),
+            }
+        },
+        _ => {},
+    }
+}
+
+/// An exit that hv handles keeps states agreeing: its effect on the VP depends only on the VP's
+/// own state, its CPUID view, and its partition's policy.
+pub proof fn lemma_t6_handled(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    v: VpRef,
+    exit: Exit,
+    info: ExitInfo,
+)
+    requires
+        agree(s1, s2, p),
+        s1.has_vp(v),
+    ensures
+        agree(handled(s1, v, exit, info), handled(s2, v, exit, info), p),
+{
+    lemma_agree_vp(s1, s2, p, v);
+    lemma_agree_part(s1, s2, p, v.partition);
+    let policy = s1.partitions[v.partition].policy;
+    let (c1, c2) = (cpuid_view(s1, v), cpuid_view(s2, v));
+    if v.partition == p {
+        assert(c1 =~= c2);
+    }
+    let r1 = handled_effect(exit, info, s1.vp(v).regs, c1, policy);
+    let r2 = handled_effect(exit, info, s2.vp(v).regs, c2, policy);
+    lemma_agree_regs(s1, s2, p, v, r1, r2);
+}
+
+/// A child's CPU returning to the root keeps states agreeing: hv saves the child's state from its
+/// own, and the root VP, which gets the exit message, is outside every child.
+pub proof fn lemma_t6_to_root(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    cpu: CpuId,
+    exit: Exit,
+    info: ExitInfo,
+)
+    requires
+        inv(s1),
+        p != ROOT,
+        agree(s1, s2, p),
+        s1.cpus.contains_key(cpu),
+        s1.running(cpu).partition != ROOT,
+    ensures
+        agree(to_root(s1, cpu, exit, info), to_root(s2, cpu, exit, info), p),
+{
+    let v = s1.running(cpu);
+    let r = VpRef { partition: ROOT, index: cpu };
+    let (u1, u2) = (s1.vp(v), s2.vp(v));
+    lemma_running(s1, cpu);
+    lemma_agree_vp(s1, s2, p, v);
+    assert(s1.partitions[ROOT].vps.contains_key(cpu));
+    lemma_agree_vp(s1, s2, p, r);
+    lemma_agree_part(s1, s2, p, ROOT);
+    let activity = if exit is TripleFault {
+        Activity::Shutdown
+    } else {
+        u1.activity
+    };
+    let (regs1, regs2) = if exit is Yield {
+        (u1.regs, u2.regs)
+    } else {
+        (saved(exit, u1.regs, info), saved(exit, u2.regs, info))
+    };
+    let (x1, x2) = (
+        Vp { run: RunState::Idle, activity, regs: regs1, ..u1 },
+        Vp { run: RunState::Idle, activity, regs: regs2, ..u2 },
+    );
+    lemma_agree_with_vp(s1, s2, p, v, x1, x2);
+    let (w1, w2) = (s1.with_vp(v, x1), s2.with_vp(v, x2));
+    let ret1 = dispatch_return(s1.vp(r).regs, v, exit, info, regs1);
+    let ret2 = dispatch_return(s2.vp(r).regs, v, exit, info, regs2);
+    lemma_agree_with_vp(w1, w2, p, r, Vp { regs: ret1, ..s1.vp(r) }, Vp { regs: ret2, ..s2.vp(r) });
+    lemma_agree_fields(
+        w1.with_vp(r, Vp { regs: ret1, ..s1.vp(r) }),
+        w2.with_vp(r, Vp { regs: ret2, ..s2.vp(r) }),
+        p,
+        to_root(s1, cpu, exit, info),
+        to_root(s2, cpu, exit, info),
+    );
+}
+
+} // verus!

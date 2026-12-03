@@ -7,8 +7,9 @@ extern crate std;
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::collections::{BTreeMap, BTreeSet};
 
+use hv_guest::memo::{Memo, walk};
 use hv_guest::regs::{Features, Regs};
-use hv_guest::translate::{Mapping, walk};
+use hv_guest::translate::Mapping;
 use hv_guest::translation::Fault;
 use hv_paging::mem::DirectRam;
 
@@ -44,12 +45,12 @@ fn words_are_read_where_the_space_maps_their_frame_readable() {
     let space = space(&[(3, 0x40, READ), (4, 0x41, write_only), (6, 1 << 40, READ)]);
     let ram = Words([(0x40_018, 7), (0x40_ff8, 9), (0x41_000, 8)].into());
     let mem = SpaceMemory::new(&space, ram);
-    assert_eq!(mem.read_u64(0x3018), Some(7));
-    assert_eq!(mem.read_u64(0x3ff8), Some(9));
-    assert_eq!(mem.read_u64(0x3020), Some(0));
+    assert_eq!(mem.read(0x3018), Some(7));
+    assert_eq!(mem.read(0x3ff8), Some(9));
+    assert_eq!(mem.read(0x3020), Some(0));
     // Without the read right, not mapped, and at a frame beyond 2^40.
     for gpa in [0x4000, 0x5000, 0x6000] {
-        assert_eq!(mem.read_u64(gpa), None);
+        assert_eq!(mem.read(gpa), None);
     }
     assert!(mem.mapped(0x4000) && mem.mapped(0x6000) && !mem.mapped(0x5000));
 }
@@ -66,8 +67,8 @@ fn hvs_direct_ram_serves_reads_through_the_space() {
     // SAFETY: the only frame that the space maps, 0x40, is the buffer.
     let ram = unsafe { DirectRam::new(base.wrapping_sub(0x40_000)) };
     let mem = SpaceMemory::new(&space, ram);
-    assert_eq!(mem.read_u64(0x3010), Some(0x55));
-    assert_eq!(mem.read_u64(0x3018), Some(0));
+    assert_eq!(mem.read(0x3010), Some(0x55));
+    assert_eq!(mem.read(0x3018), Some(0));
     // SAFETY: `alloc_zeroed` allocated the buffer with this layout.
     unsafe { dealloc(base as *mut u8, layout) };
 }
@@ -105,16 +106,20 @@ fn the_walker_reads_a_childs_page_tables_through_its_space() {
     let partial = space(&tables);
     let mem = SpaceMemory::new(&partial, Words(words.0.clone()));
     assert_eq!(
-        walk(&mem, &features, &regs, 0x5123),
+        walk(&mem, &mut Memo::new(), &features, &regs, 0x5123),
         Err(Fault::Unreadable(0x4028))
     );
     assert!(!mem.mapped(0x4028));
 
     let full = space(&[tables[0], tables[1], tables[2], (4, 0x14, READ)]);
     let mem = SpaceMemory::new(&full, words);
+    let mut memo = Memo::new();
     assert!(matches!(
-        walk(&mem, &features, &regs, 0x5123),
+        walk(&mem, &mut memo, &features, &regs, 0x5123),
         Ok(Mapping::Paged(t)) if t.page == 0x99_000
     ));
-    assert_eq!(walk(&mem, &features, &regs, 0x6000), Err(Fault::NotPresent));
+    assert_eq!(
+        walk(&mem, &mut memo, &features, &regs, 0x6000),
+        Err(Fault::NotPresent)
+    );
 }
