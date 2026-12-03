@@ -92,6 +92,95 @@ pub(super) proof fn lemma_sub_page(addr: nat, level: nat, j: int)
     }
 }
 
+/// Adding a frame that `s` doesn't hold to `s`, which holds no frame twice, adds it to its set,
+/// and still holds each frame once.
+pub(super) proof fn lemma_push_set(s: Seq<u64>, f: u64)
+    requires
+        s.no_duplicates(),
+        !s.to_set().contains(f),
+    ensures
+        s.push(f).no_duplicates(),
+        s.push(f).to_set() == s.to_set().insert(f),
+{
+    s.to_set_ensures();
+    let t = s.push(f);
+    assert forall|i: int, j: int| 0 <= i < t.len() && 0 <= j < t.len() && i != j implies t[i]
+        != t[j] by {
+        if i < s.len() && j < s.len() {
+            assert(s[i] != s[j]);
+        } else if i < s.len() {
+            assert(s.to_set().contains(s[i]));
+        } else {
+            assert(s.to_set().contains(s[j]));
+        }
+    }
+    t.to_set_ensures();
+    assert forall|x: u64| #[trigger] t.to_set().contains(x) == s.to_set().insert(f).contains(x) by {
+        if s.contains(x) {
+            let i = choose|i: int| 0 <= i < s.len() && s[i] == x;
+            assert(t[i] == x);
+        }
+        if t.contains(x) && x != f {
+            let i = choose|i: int| 0 <= i < t.len() && t[i] == x;
+            assert(s[i] == x);
+        }
+        assert(t[s.len() as int] == f);
+    }
+    assert(t.to_set() =~= s.to_set().insert(f));
+}
+
+/// Dropping the last frame of `s`, which holds no frame twice, takes it out of its set.
+pub(super) proof fn lemma_drop_last_set(s: Seq<u64>)
+    requires
+        s.len() > 0,
+        s.no_duplicates(),
+    ensures
+        s.drop_last().no_duplicates(),
+        s.to_set().contains(s.last()),
+        s.drop_last().to_set() == s.to_set().remove(s.last()),
+{
+    let d = s.drop_last();
+    assert(s =~= d.push(s.last()));
+    assert forall|i: int, j: int| 0 <= i < d.len() && 0 <= j < d.len() && i != j implies d[i]
+        != d[j] by {
+        assert(s[i] != s[j]);
+    }
+    d.to_set_ensures();
+    assert(!d.to_set().contains(s.last())) by {
+        if d.contains(s.last()) {
+            let j = choose|j: int| 0 <= j < d.len() && d[j] == s.last();
+            assert(s[j] == s[s.len() - 1]);
+        }
+    }
+    lemma_push_set(d, s.last());
+    assert(d.to_set() =~= s.to_set().remove(s.last()));
+}
+
+/// No frame in the set of `s`, none of whose frames `u` holds, is in `u`.
+pub(super) proof fn lemma_fresh_set(s: Seq<u64>, u: Set<u64>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> !u.contains(#[trigger] s[j]),
+    ensures
+        forall|x: u64| #[trigger] s.to_set().contains(x) ==> !u.contains(x),
+{
+    s.to_set_ensures();
+    assert forall|x: u64| #[trigger] s.to_set().contains(x) implies !u.contains(x) by {
+        let j = choose|j: int| 0 <= j < s.len() && s[j] == x;
+    }
+}
+
+/// Adding the set of `s`, none of whose frames `u` holds, to `u`, and taking it out again, gives
+/// `u` back.
+pub(super) proof fn lemma_disjoint_set(s: Seq<u64>, u: Set<u64>)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> !u.contains(#[trigger] s[j]),
+    ensures
+        u.union(s.to_set()).difference(s.to_set()) == u,
+{
+    lemma_fresh_set(s, u);
+    assert(u.union(s.to_set()).difference(s.to_set()) =~= u);
+}
+
 /// `with_index(va, level, i)` selects entry `i` at `level`, and the same entries as `va` at the
 /// other levels.
 proof fn lemma_with_index(va: u64, level: nat, i: u64, l: nat)
@@ -199,6 +288,46 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             ),
     {
         self.lemma_walk_wf_from(self.root, self.levels as nat, va);
+    }
+
+    /// The walk of `va` from table `t`, at `level`, finds the same in any memory that holds the
+    /// tree's frames with their entries, since it reads only those.
+    proof fn lemma_walk_supermap_from(&self, m: Map<u64, Seq<u64>>, t: u64, level: nat, va: u64)
+        requires
+            self.wf(),
+            self.has_node(t, level),
+            self.contents().submap_of(m),
+        ensures
+            walk::<F>(m, t, level, va) == walk::<F>(self.contents(), t, level, va),
+        decreases level,
+    {
+        if level > 0 {
+            let i = table_index(va, level) as int;
+            lemma_index(va, level);
+            self.lemma_entry(t, i);
+            assert(self.contents().dom().contains(t) && m.dom().contains(t));
+            assert(m[t] == self.contents()[t]);
+            if let Entry::Table { addr } = F::interp(self.contents()[t][i], level) {
+                self.lemma_walk_supermap_from(m, addr, (level - 1) as nat, va);
+            }
+        }
+    }
+
+    /// Every memory that holds the tree's frames with their entries translates each address as
+    /// the tree does, whatever else it holds: frames that the tree doesn't link, such as a table
+    /// that a change fills before it links it, or one that it unlinked.
+    pub proof fn lemma_walk_supermap(&self, m: Map<u64, Seq<u64>>)
+        requires
+            self.wf(),
+            self.contents().submap_of(m),
+        ensures
+            forall|va: u64| #[trigger]
+                walk::<F>(m, self.spec_root(), self.spec_levels() as nat, va) == self@(va),
+    {
+        assert forall|va: u64| #[trigger]
+            walk::<F>(m, self.spec_root(), self.spec_levels() as nat, va) == self@(va) by {
+            self.lemma_walk_supermap_from(m, self.root, self.levels as nat, va);
+        }
     }
 
     /// Every page in the view is one that the table can hold.
