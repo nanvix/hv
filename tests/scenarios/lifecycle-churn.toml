@@ -11,8 +11,8 @@
 # after a line that says what failed.
 #
 # This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and hvdrv (`hypercall-core`,
-# `hvdrv-module`), and the root image's hv-tools and hv-tools-tests. Until the root boots, the run
-# ends without the driver's exit value.
+# `hvdrv-module`), and the root image's hv-tools; child-payload's flat image comes on hv's ESP, built
+# from this tree. Until the root boots, the run ends without the driver's exit value.
 timeout-secs = 900
 debug-exit = 0x30
 vmx = true
@@ -24,6 +24,9 @@ qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
 [esp.files]
 'hv-test/driver.sh' = "tests/scenarios/lifecycle-churn/driver.sh"
 'hv-test/churn.toml' = "tests/scenarios/lifecycle-churn/churn.toml"
+
+[esp.payloads]
+'hv-test/child-payload.bin' = "child-payload"
 
 [root]
 disk = "target/images/root.raw"
