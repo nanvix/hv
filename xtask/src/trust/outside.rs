@@ -745,12 +745,14 @@ fn block_end(tokens: &[TokenTree], k: usize) -> Option<usize> {
 /// open as [`opens`] says, as no struct expression can be there. Braces where an expression
 /// starts, such as a block's or an `async` block's, a macro's arguments, and those after `!` or
 /// `-`, are an operand, and so is an expression with a block, as in `match match x { ... } { ... }`.
-/// A `let`'s pattern goes up to its `=`, as in `if let S { x } = s { ... }`. After a range's `..` or
-/// the `>` that closes generic arguments, as in `S::<u8> { ... }` and `x as Word<0> { ... }`, braces
-/// are the body. Generic arguments that never close were a comparison's `<`, which the scan reads
-/// again as one.
+/// A `let`'s pattern goes up to its `=`, as in `if let S { x } = s { ... }`, and the type that an
+/// `as` casts to ends where [`cast_end`] says, as in `f as fn() -> ! { ... }`. After a range's `..`,
+/// the `>` that closes generic arguments, as in `S::<u8> { ... }`, or a cast's type, braces are the
+/// body. Generic arguments that never close were a comparison's `<`, which the scan reads again as
+/// one.
 fn body_after(tokens: &[TokenTree], from: usize) -> Option<usize> {
-    // The depth of generic arguments, where they last closed, and where the outermost opened.
+    // The depth of generic arguments, where they or a cast's type last ended an operand, and where
+    // the outermost opened.
     let (mut depth, mut closed, mut opened) = (0usize, None, from);
     let mut j = from;
     while j < tokens.len() {
@@ -758,6 +760,12 @@ fn body_after(tokens: &[TokenTree], from: usize) -> Option<usize> {
         let operand = expression_start(tokens, j) && closed != Some(j - 1) && !range;
         if depth == 0 && is_ident(tokens, j, "let") {
             j = outside_generics(tokens, j + 1, |e| binding(tokens, e))? + 1;
+            continue;
+        }
+        if depth == 0 && is_ident(tokens, j, "as") {
+            let end = cast_end(tokens, j);
+            closed = Some(end - 1);
+            j = end;
             continue;
         }
         if depth == 0
@@ -868,6 +876,33 @@ fn cast(tokens: &[TokenTree], j: usize) -> bool {
         p -= 1;
     }
     p < j && p > 0 && is_ident(tokens, p - 1, "as")
+}
+
+/// Where the type that the `as` at `k` in `tokens` casts to ends: past references' and pointers'
+/// prefixes, lifetimes, path segments with their generic arguments, where every `<` opens them,
+/// tuples, arrays, and slices, and a function pointer's return type, the never type `!` among
+/// them, as in `f as fn() -> !`.
+fn cast_end(tokens: &[TokenTree], k: usize) -> usize {
+    let mut j = k + 1;
+    while let Some(token) = tokens.get(j) {
+        j = match token {
+            TokenTree::Ident(_) => j + 1,
+            TokenTree::Literal(_) if is_ident(tokens, j - 1, "extern") => j + 1,
+            TokenTree::Group(group) if group.delimiter() != Delimiter::Brace => j + 1,
+            TokenTree::Punct(punct) => match punct.as_char() {
+                '&' | '*' => j + 1,
+                '\'' => j + 2,
+                ':' if is_punct(tokens, j + 1, ':') => j + 2,
+                '-' if is_punct(tokens, j + 1, '>') => {
+                    j + 2 + usize::from(is_punct(tokens, j + 2, '!'))
+                }
+                '<' => outside_type_generics(tokens, j, |_| true).unwrap_or(tokens.len()),
+                _ => break,
+            },
+            _ => break,
+        };
+    }
+    j
 }
 
 /// Whether an expression may start at `j` in `tokens`: at their start, or after an operator, a
