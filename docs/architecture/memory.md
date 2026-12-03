@@ -41,6 +41,7 @@ validated BootInfo and the linker's symbols:
 | Part | Where | Mapping |
 |---|---|---|
 | Image | Its link addresses, from `0xffffffff80000000` | Code R X, constants R, data and bss R W; global. The boot stack comes last, above a guard page that the tables leave unmapped |
+| Stacks | A region below the image, from `0xffff_ffff_7000_0000`: a 256 KiB slot per CPU, with the CPU's own 128 KiB stack, which an AP runs on, and its three 16 KiB IST stacks, in frames from the boot pool | R W, not executable, global; WB. Each stack lies above a guard page that the tables leave unmapped |
 | Identity segments | The boot pool, which holds hv's heap and these tables, and the GOP framebuffer, at their physical addresses, so that the pointers that hv made on the entry tables stay valid; the IOMMU's register windows join them | R W, not executable, global; WB (PAT entry 0, as on the entry tables, so the framebuffer keeps the type that the MTRRs give it), UC for the IOMMU's registers |
 | Direct map | Physical address `pa` at `0xffff_8000_0000_0000 + pa`, for the first 64 TiB: RAM and the ACPI tables, without the image's frames | R W, not executable, not global; WB |
 
@@ -94,7 +95,11 @@ splits the large page around it down to 4 KiB, with tables from hv's own memory,
 unmaps its page, which leaves an absent entry, its slot, in the last table. A withdrawal reveals it: hv
 maps the page back into its slot, so it needs no memory and can't fail. Both keep the root EPT's invariant: a
 hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
-keeps its slot. Neither invalidates what processors cache; their callers do.
+keeps its slot. Neither invalidates what processors cache; their callers do. Every memory that hiding, revealing,
+splitting or retyping goes through translates each root frame as before or as after the call, memory types aside,
+as a child's calls do (below). Splits and retypes change no frame's translation. A hide that succeeds, and a reveal,
+change one frame's, in their last write; a hide that runs out of memory may have split pages already, but changes
+no frame's translation.
 
 The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
 variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
@@ -131,11 +136,18 @@ What's verified: the address space's view, guest frame to host frame and rights,
 says; no table but the root is ever empty between calls; a mapping that fails changes no table; and the pool's
 accounting changes only by the tables that come and go. Both forms of a large page translate every guest-physical
 address alike through hardware's walk, to the same host address with the same rights and memory type; only the
-size of what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). No call invalidates what
-processors cache: the partition's generation and the shootdown do (below).
+size of what a processor caches differs. Every call that changes a
+mapping, of a 4 KiB page or a large one, also goes through memories that each translate every guest-physical address
+as before or as after the call, so a processor that walks the EPT meanwhile finds only an address's old translation
+or its new one, even while a table-backed large page changes one entry at a time. The proofs consider each of those
+memories whole; a walk that reads its levels at different times finds the same, since a mapping only fills entries
+that were absent, and links each table that it adds once all of the table's entries are written, and the only
+links that the other calls change are those to tables that they emptied, which keep their frames untouched until
+the invalidation. No call invalidates what processors cache: the partition's generation and the shootdown do
+(below).
 
-A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
-`hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
+A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with a walk
+of the EPT that takes no lock and loads one entry per level. It answers as the EPT
 stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
 filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
 unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.
@@ -326,9 +338,15 @@ sequenceDiagram
   doesn't clear when the root deletes a partition or withdraws pages, because split tables stay, so hv must size
   its boot-time pool for the splits it allows (below).
 - Every frame that returns to the pool, from a deleted VP or partition, a pruned table, or any other metadata, is
-  zeroed before hv reuses it or the root withdraws it, and every page that a withdrawal returns is zero, a deposited
-  page that hv never used included (owner decision, 2026-12-02). hv zeroes or clears a page that the root deposited
-  only after the drain, because until then DMA through a stale IOTLB entry may still write it.
+  zeroed as it goes back on the pool's free list, and a withdrawal zeroes each page before the root gets it, so
+  every page that a withdrawal returns is zero, a deposited page that hv never used included (owner decision,
+  2026-12-02). A withdrawal comes long after the drain that ended the page's deposit, so no DMA still writes the
+  page. Nothing can still write a frame that goes back on the free list: a VP's VMCS, for instance, has been
+  cleared on the CPU that last loaded it. A CPU may still read a just-freed table, though, through a stale pointer
+  until the call's invalidation. hv zeroes a frame with aligned 8-byte stores, so that CPU reads each entry either
+  as it was or as not present, never torn: at worst it faults on a translation that the call already removed.
+- Taking a page from the pool doesn't zero it: a deposited page that hv never used still holds the root's old data.
+  So whatever takes a page for metadata initializes it.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
   sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.
@@ -364,10 +382,6 @@ sequenceDiagram
 ## Open points
 
 - The boot-time pool's share for split tables, and how hv sizes it at boot (`hv-early`, `hypercall-core`).
-- Guard pages for the IST and AP stacks: the IST stacks are statics in the image's bss, with no unmapped page
-  between them, so an overflow runs silently into the next one. The boot stack already sits above an unmapped
-  guard page; the builder can map the others the same way, each as a segment of its own (`hv-early`,
-  `smp-bringup`).
 
 Related: [root partition](root-partition.md), [partitions and the world switch](partitions-and-world-switch.md),
 [verification](verification.md).

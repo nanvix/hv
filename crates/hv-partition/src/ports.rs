@@ -12,6 +12,8 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
+use hv_shootdown::refinement::old_or_new;
+#[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
 
@@ -53,22 +55,38 @@ pub struct Rights {
 }
 
 /// A child's address space: the EPT that translates its guest frames to host frames, 4 KiB at a
-/// time or 2 MiB at a time in its large mappings, write-back with the child's PAT in effect.
+/// time or 2 MiB at a time in its large mappings, write-back. The child's PAT is in effect where
+/// the CPUs self-snoop; where they don't, the EPT ignores it, so that every access is write-back
+/// and the child can't make an incoherent alias of a frame that the root maps too (docs/abi.md,
+/// MapGpaPages).
 ///
 /// Its tables are pool frames that hold the child's metadata: they come from hv's pool as the
 /// address space grows, and go back to it when they empty, so an address space that maps nothing
-/// keeps only its root table. A large mapping is whole: nothing maps or unmaps part of it, so
-/// unmapping never needs memory. It never invalidates what CPUs cache: its callers do that once a
-/// change removes or narrows a translation, or unlinks a table, which only an unmap does.
+/// keeps only its root table, which stays the same for as long as the address space lives, so an
+/// EPT pointer that names it stays valid. A large mapping is whole: nothing maps or unmaps part of
+/// it, so unmapping never needs memory. It never invalidates what CPUs cache: its callers do that
+/// once a change removes or narrows a translation, or unlinks a table, which only an unmap does.
+///
+/// CPUs walk the EPT while a change writes it, so each change says what they may read meanwhile:
+/// every memory that its writes leave translates each guest frame as before the change or as
+/// after it (hv-shootdown's `refinement::old_or_new`). With the generations, that's what keeps
+/// what CPUs cache within what hv-spec allows (T4).
 pub trait AddressSpace: Sized {
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
+
+    /// What each memory of the EPT, in the order of its writes, translates each guest frame to:
+    /// what a CPU that walks the EPT reads.
+    spec fn memories(&self) -> Seq<Map<Gfn, Mapping>>;
 
     /// The first guest frames of its large mappings.
     spec fn large(&self) -> Set<Gfn>;
 
     /// The pool frames that hold its tables.
     spec fn tables(&self) -> Set<Frame>;
+
+    /// The pool frame that holds its root table, one of its tables.
+    spec fn root_table(&self) -> Frame;
 
     spec fn wf(&self) -> bool;
 
@@ -98,10 +116,14 @@ pub trait AddressSpace: Sized {
             },
     ;
 
-    /// The physical address of the root table, which the EPT pointer names.
-    fn root(&self) -> u64
+    /// The physical address of the root table, which the EPT pointer names: the address of the
+    /// root table's frame, which is one of the address space's tables.
+    fn root(&self) -> (r: u64)
         requires
             self.wf(),
+        ensures
+            r as nat == self.root_table() * 4096,
+            self.tables().contains(self.root_table()),
     ;
 
     /// Whether the address space translates no guest frame.
@@ -121,6 +143,16 @@ pub trait AddressSpace: Sized {
         ensures
             self.tables().len() == 1,
             self.large().is_empty(),
+    ;
+
+    /// The EPT's last memory is the current one, which translates as the view does: a CPU that
+    /// walks the EPT now reads it.
+    proof fn lemma_current(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.memories().len(),
+            self.memories().last() == self.view(),
     ;
 
     /// The frame that guest frame `gfn` translates to, and its rights, if it's mapped.
@@ -153,6 +185,14 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
+            old(self).tables() <= final(self).tables(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -184,6 +224,13 @@ pub trait AddressSpace: Sized {
             !old(self).large().contains(spec::large_base(gfn as nat)),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -203,6 +250,7 @@ pub trait AddressSpace: Sized {
                 },
                 None => !old(self).view().contains_key(gfn as nat),
             },
+            r is None ==> final(self).tables() == old(self).tables(),
     ;
 
     /// Gives guest frame `gfn`, which is mapped and isn't in a large mapping, the rights
@@ -215,6 +263,13 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().insert(
                 gfn as nat,
@@ -272,6 +327,14 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
+            old(self).tables() <= final(self).tables(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -305,6 +368,13 @@ pub trait AddressSpace: Sized {
             old(self).tables() <= spec::pool_of(old(frames)@, p as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -328,6 +398,7 @@ pub trait AddressSpace: Sized {
                     &&& !old(self).large().contains(gfn as nat)
                     &&& final(self).view() == old(self).view()
                     &&& final(self).large() == old(self).large()
+                    &&& final(self).tables() == old(self).tables()
                 },
             },
     ;
@@ -341,6 +412,13 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().union_prefer_right(
                 spec::large_pages(gfn as nat, old(self).view()[gfn as nat].frame, rights@),
@@ -385,6 +463,12 @@ pub trait RootEpt: Sized {
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
+    /// What each memory of the EPT, in the order of its writes, translates each guest frame to:
+    /// what a CPU that walks the EPT reads. Each change goes through memories that translate as the
+    /// view before or after it (hv-shootdown's `refinement::old_or_new`); splits and retypes keep
+    /// the view, so every memory that they write translates as it.
+    spec fn memories(&self) -> Seq<Map<Gfn, Mapping>>;
+
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
 
@@ -397,6 +481,15 @@ pub trait RootEpt: Sized {
 
     spec fn wf(&self) -> bool;
 
+    /// The EPT's last memory is the current one, which translates as the view does.
+    proof fn lemma_current(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.memories().len(),
+            self.memories().last() == self.view(),
+    ;
+
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
     fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
         requires
@@ -404,6 +497,12 @@ pub trait RootEpt: Sized {
             old(self).view().contains_key(frame as nat),
         ensures
             final(self).wf(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             match r {
                 Ok(()) => {
                     &&& final(self).view() == old(self).view().remove(frame as nat)
@@ -423,6 +522,12 @@ pub trait RootEpt: Sized {
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).view() == old(self).view().insert(
                 frame as nat,
                 Mapping { frame: frame as nat, perms: Perms::all() },
@@ -448,6 +553,12 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).view() == old(self).view(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).hidden() == old(self).hidden(),
             final(self).mtrrs() == old(self).mtrrs(),
             r is Ok ==> final(self).fits(*new),
@@ -464,6 +575,12 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).view() == old(self).view(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).hidden() == old(self).hidden(),
             final(self).mtrrs() == *new,
     ;
@@ -525,9 +642,11 @@ pub trait Iommu: Sized {
             final(self).stale() == old(self).stale().remove(frame as nat),
     ;
 
-    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and returns once each one has.
-    /// It fails if one doesn't in time, and the IOMMU is then left unusable: DMA to the hidden
-    /// frames may not have ended, so hv must never use them, and stops.
+    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and complete the DMA reads and
+    /// writes that it admitted through them, and returns once each one has: an IOTLB invalidation
+    /// with both drain hints, and a wait for it, on every unit. It fails if one doesn't in time,
+    /// and the IOMMU is then left unusable: DMA to the hidden frames may not have ended, so hv must
+    /// never use them, and stops.
     fn drain(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),

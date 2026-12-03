@@ -8,17 +8,35 @@ use std::io;
 
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
+use libhv::hv_abi::policy::{HANDLEABLE_MSRS, MsrRange};
 use libhv::uapi;
 
 use crate::fail;
 use crate::vp::{RunPagePtr, Vp};
 
-#[derive(Default)]
 pub(crate) struct Partition {
     pub(crate) finalized: bool,
     pub(crate) tsc_offset: u64,
+    pub(crate) msr_policy: Vec<MsrRange>,
     pub(crate) mappings: Vec<Mapping>,
     pub(crate) vps: BTreeMap<u32, Vp>,
+}
+
+impl Default for Partition {
+    /// A new child, whose MSR policy holds every MSR that hv can handle.
+    fn default() -> Self {
+        let msr = |msr| MsrRange {
+            first: msr,
+            last: msr,
+        };
+        Self {
+            finalized: false,
+            tsc_offset: 0,
+            msr_policy: HANDLEABLE_MSRS.map(msr).to_vec(),
+            mappings: Vec::new(),
+            vps: BTreeMap::new(),
+        }
+    }
 }
 
 /// A guest-physical range that maps the caller's memory.

@@ -17,10 +17,11 @@ protocol. No firmware code runs after the hand-off, and the root gets no UEFI ru
 
 hvloader reads its boot configuration from `\EFI\hv\hv.toml` on the ESP: the payloads to load, the root's command
 line, and hv's settings. Those are the serial port, the log level, the size of hv's reserved memory, the capacity of
-its deposit pool, and the most partitions that it holds, the root's included: by default COM1, `info`, 256 MiB, 1/64
-of the root's RAM frames, and 256 partitions, at most 16,384. Each partition's slot costs boot-time memory and
-shootdown state, so hvloader reserves 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed
-values, so a typo stops the boot instead of being ignored.
+its deposit pool, the most partitions that it holds, the root's included, and how long hv shows its panic screen
+before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
+most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
+21 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
+of being ignored.
 
 ## End-to-end sequence
 
@@ -34,17 +35,18 @@ sequenceDiagram
     participant A as hv on each AP
     participant R as Root Linux
     FW->>L: start from the ESP
-    Note over L: load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
+    Note over L: claim the persistent log region, at the address that a UEFI variable keeps<br/>load hv, the kernel, the initramfs, and the command line<br/>allocate hv memory, with two AP start-up pages below 1 MiB<br/>collect the memory map, RSDP, SMBIOS, and GOP mode<br/>build the entry page tables
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
+    Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>frame table, with the RMRR and ACPI regions reserved<br/>refuse to start if a lock bit is open
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
+    Note over B: the root's EPT<br/>the root kernel's boot setup, on the entry identity map
     Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good<br/>x2APIC mode and VMXON on the others
-    Note over B: x2APIC mode, VMXON, build the root partition
+    Note over B: x2APIC mode, VMXON, finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
     B->>R: enter root vCPU 0 at the Linux 64-bit entry point
@@ -75,8 +77,13 @@ explicitly instead, so a development-only `hv.toml` override, off by default and
 start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the root identity domain,
 which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
 and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
-writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: page
-tables, VMCSs.
+writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: the root's
+identity EPT, its own page tables, VMCSs. It writes the root's boot blocks after VT-d is up too, although they're in
+the root's RAM, which the root's devices can still reach: only the root relies on them, and the identity domain lets
+its devices reach all of its RAM anyway. What VT-d's bring-up needs comes before it: the frame table, the copy of
+the DMAR and the list of memory regions that it starts from, and hv's heap, which holds them. No later boot step
+turns root RAM into hv's frames, because the identity domain leaves out only the frames that are hv's when VT-d
+starts; at run time, a deposit hides each page from the domain itself.
 
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
@@ -114,7 +121,8 @@ changed table line back from the CPU caches.
 
 BootInfo is the only interface between the trusted loader and hv. It's defined by the boot protocol in the shared
 ABI crate, and carries:
-- hv's console settings from the boot configuration: the serial port and the log level;
+- hv's console settings from the boot configuration: the serial port, the log level, and how long hv shows its panic
+  screen before it resets the platform ([crash diagnostics](crash-diagnostics.md));
 - the firmware's UEFI memory map, unchanged, which verified hv code parses; the ACPI RSDP, SMBIOS, and the GOP
   framebuffer mode;
 - where the loader put hv, the root kernel, the initramfs, and the command line;
@@ -126,6 +134,9 @@ ABI crate, and carries:
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
   32-bit mode, so it must lie below 4 GiB. Both end by 0x9F000, below the top 1 KiB of the 640 KiB of base memory,
   which Linux reads when it looks for an MP table, and which the root couldn't read in hv's pages;
+- the persistent log region, 17 pages that keep hv's log across a warm reset, which the loader claims before anything
+  else, at the address that its UEFI variable keeps, or none if it couldn't claim them
+  ([crash diagnostics](crash-diagnostics.md));
 - the initial page tables (an identity map plus the hv image), which hv replaces during early boot.
 
 The loader enters hv on the bootstrap processor in 64-bit mode, at CPL 0 and with interrupts off. `RDI` holds the
@@ -369,6 +380,26 @@ flowchart LR
 | SMBIOS | The root finds the firmware's SMBIOS entry points as on a UEFI boot, in an EFI configuration table: hv's own EFI system table, without runtime or boot services, lists them and the root's RSDP. An EFI memory map that mirrors the e820 map comes with it, since Linux's KASLR prefers that map to e820 |
 | Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
 | Not provided | UEFI runtime services: the root has no efivars, and `efi=noruntime` keeps Linux from calling any |
+
+### Booting the root kernel
+
+hv sets the root kernel up at boot, and only if it runs a root: after VT-d is up and hv has built the root's EPT, and
+before it moves to its own page tables, while the entry identity map still reaches the ACPI tables and the payloads
+that hvloader loaded.
+
+1. It parses the root's bzImage, and narrows the memory map to the RAM that the root owns in the frame table, so
+   hv's memory and the RMRRs become reserved.
+2. It sizes the boot and firmware blocks for the longest e820 map that the reserved ranges can make. Each of them
+   splits one entry into three at most: the RMRRs (at most one per 24 bytes of the DMAR), the ACPI view, and the EFI
+   tables. The EFI memory map caps the map at 6,548 entries.
+3. It places the kernel, the initrd, and both blocks in the root's free RAM (the Placement row above), copies the
+   kernel's protected-mode code there, and copies the initrd if the kernel can't reach hvloader's copy.
+4. It builds the root's ACPI view in the firmware block, reserves the RMRRs, the view's pages, and hv's EFI tables
+   in the root's map, then writes the EFI tables and the boot block.
+5. Once the root partition is ready, the bootstrap processor's root vCPU starts in the entry state above.
+
+The view lists every CPU that hv gives the root, because the APs start later: an AP that fails to come up gets no
+root vCPU, and Linux gives up on it after its start-up timeout. If a step fails, hv logs why and runs no root.
 
 ## Design rationale
 

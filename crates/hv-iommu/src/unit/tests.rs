@@ -12,7 +12,9 @@ use crate::regs::{EPM, IM, PRS, SRTP, TE};
 /// table at 0x7000.
 fn start<'a>(sim: &'a Sim, word: &Word) -> Result<Unit<&'a Sim, Pages>, Error> {
     let (pages, frame) = Pages::one();
-    // SAFETY: the test builds no waits of its own.
+    // SAFETY: each test gives a fresh `word` to one unit and builds no waits of its own. The
+    // simulated unit reads the pages themselves, only while the test submits, so dropping them
+    // frees nothing it may fetch.
     unsafe { Unit::start(sim, QEMU_HAW_FIELD, pages, frame, word.status(), 0x7000) }
 }
 
@@ -69,7 +71,7 @@ fn waits_for_firmwares_queue() {
 fn drops_faults_recorded_before_the_takeover() {
     let sim = Sim::default();
     sim.record_fault(0x1000, 5 << 32);
-    sim.record_fault(0x2000, 5 << 32);
+    sim.record_fault(0x2000, 5 << 32 | 0x18);
     let word = Word::alloc();
     let mut unit = start(&sim, &word).unwrap();
     assert_eq!(sim.fsts.get(), 0);
@@ -106,7 +108,8 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     let word = Word::alloc();
     let start_with = |haw_field, rta| {
         let (pages, frame) = Pages::one();
-        // SAFETY: the test builds no waits of its own.
+        // SAFETY: the test builds no waits of its own, and every call is refused before the unit
+        // gets a queue, so no wait ever names `word`.
         unsafe { Unit::start(&sim, haw_field, pages, frame, word.status(), rta) }.err()
     };
     assert_eq!(

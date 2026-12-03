@@ -12,6 +12,7 @@ use crate::descriptor::Descriptor;
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
+mod sealed;
 #[cfg(test)]
 pub mod sim;
 #[cfg(verus_keep_ghost)]
@@ -82,7 +83,10 @@ pub const SLOTS: u64 = 256;
 pub const ENABLES: u32 = 0x96ff_ffff;
 
 /// Access to the 32- and 64-bit registers of a remapping unit, by byte offset.
-pub trait Bus {
+///
+/// The trait is sealed: only [`Mmio`] and the simulated unit of host tests implement it, since
+/// the trusted wrappers of [`Regs`] assume that a bus reaches a unit's registers.
+pub trait Bus: sealed::Sealed {
     fn read32(&self, offset: usize) -> u32;
 
     fn read64(&self, offset: usize) -> u64;
@@ -245,15 +249,18 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Reads the 128-bit fault-recording register at `offset`: its low and high halves
-    /// (§11.4.14).
+    /// (§11.4.14). It reads the high half, which holds F, first: the unit sets F once it has
+    /// filled the record, and leaves a record alone while F is set, so the low half that follows
+    /// a set F is the same fault's.
     #[verifier::external_body]
     pub fn fault_record(&self, offset: u64) -> (u64, u64)
         requires
-            offset % 16 == 0,
+            crate::fault::spec::record(self.hw().cap, offset),
             offset + 16 <= WINDOW,
     {
         let offset = offset as usize;
-        (self.bus.read64(offset), self.bus.read64(offset + 8))
+        let hi = self.bus.read64(offset + 8);
+        (self.bus.read64(offset), hi)
     }
 
     /// Clears the fault in the fault-recording register at `offset`: writes 1 to its F bit
@@ -261,7 +268,7 @@ impl<B: Bus> Regs<B> {
     #[verifier::external_body]
     pub fn clear_fault(&mut self, offset: u64)
         requires
-            offset % 16 == 0,
+            crate::fault::spec::record(old(self).hw().cap, offset),
             offset + 16 <= WINDOW,
         ensures
             final(self).hw() == old(self).hw(),
@@ -376,11 +383,22 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
-    /// tail up to `tail`. They must fit in the queue beside those it hasn't completed, and their
-    /// waits must write status words below 2^HAW. A fence first makes hv's earlier writes to
-    /// memory, queue and tables alike, visible to the unit.
+    /// tail up to `tail`, each one that the model decodes. They must fit in the queue beside
+    /// those it hasn't completed, and their waits must write status words below 2^HAW. A fence
+    /// first orders hv's earlier writes to memory, queue and tables alike, and their flushes,
+    /// before the write to IQT_REG.
+    ///
+    /// # Safety
+    ///
+    /// These registers turned queued invalidation on themselves (`set_qie`), with the queue that
+    /// `set_iqa` gave the unit: a queue that firmware left on may hold descriptors that the model
+    /// doesn't track. The unit reads what `queue` holds: it snoops, or `queue` flushed its writes
+    /// from the CPU caches, as `VtdMem` does with `flush`. Until the unit has completed the
+    /// descriptors, nothing changes their slots, and the frame stays the queue's. Every wait
+    /// among them writes a status word that `Status::new` set up for the waits submitted through
+    /// these registers alone, and hv uses the word for nothing else until the wait completes.
     #[verifier::external_body]
-    pub fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
+    pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
         requires
             old(self).hw().qie,
             old(self).hw().qies,
@@ -391,6 +409,14 @@ impl<B: Bus> Regs<B> {
                 old(self).hw(),
                 spec::queued(queue.contents()[old(self).hw().iqa], old(self).hw().tail, tail),
             ),
+            forall|i: int|
+                0 <= i < spec::slots(old(self).hw().tail, tail) ==> crate::descriptor::spec::decode(
+                    #[trigger] spec::queued(
+                        queue.contents()[old(self).hw().iqa],
+                        old(self).hw().tail,
+                        tail,
+                    )[i],
+                ) is Some,
         ensures
             final(self).hw() == (Hw {
                 tail,
@@ -413,7 +439,8 @@ impl<B: Bus> Regs<B> {
     ///
     /// # Safety
     ///
-    /// No wait names the word but those that hv submitted to this unit.
+    /// No wait names the word but those that hv submitted through these registers since
+    /// `Status::new` zeroed it, and nothing else writes it.
     #[verifier::external_body]
     pub unsafe fn wait_status(&mut self, status: &Status) -> (value: u32)
         ensures
@@ -440,7 +467,9 @@ impl Status {
     ///
     /// # Safety
     ///
-    /// The word lies in an hv frame, which no device and no partition can write.
+    /// `va` maps the word for as long as the status is used. The word lies in an hv frame that
+    /// no device and no partition can write, and only the completions of the waits that hv
+    /// submits from now on, all through one `Regs`, write it.
     #[verifier::external_body]
     pub unsafe fn new(va: usize, addr: u64) -> (status: Status)
         requires
@@ -468,12 +497,14 @@ impl Status {
     }
 }
 
-} // verus!
 /// The registers of a unit through memory-mapped I/O.
 pub struct Mmio {
     base: usize,
 }
 
+/// Its constructor and its offset check, which Verus skips, as it does the accesses below
+/// (docs/TRUSTED.md).
+#[verifier::external]
 impl Mmio {
     /// # Safety
     ///
@@ -482,27 +513,49 @@ impl Mmio {
     pub const unsafe fn new(base: usize) -> Self {
         Mmio { base }
     }
+
+    /// The address of the register of `size` bytes at `offset`.
+    ///
+    /// # Panics
+    ///
+    /// Unless the register is aligned to its size and lies in the first [`WINDOW`] bytes, the
+    /// ones that `new`'s caller mapped.
+    fn register(&self, offset: usize, size: usize) -> usize {
+        assert!(
+            offset.is_multiple_of(size) && offset <= WINDOW as usize - size,
+            "no {size}-byte VT-d register at {offset:#x}"
+        );
+        self.base + offset
+    }
 }
 
+impl sealed::Sealed for Mmio {
+
+}
+
+/// Volatile accesses to the unit's registers, which Verus can't model (docs/TRUSTED.md).
+#[verifier::external]
 impl Bus for Mmio {
     fn read32(&self, offset: usize) -> u32 {
-        // SAFETY: the unit's registers are mapped at `base` (see `new`), and hv's offsets name
-        // registers of that size within the first `WINDOW` bytes.
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u32) }
+        // SAFETY: `register` checked that the register is aligned and lies in the bytes that
+        // `new`'s caller mapped uncached for the unit.
+        unsafe { core::ptr::read_volatile(self.register(offset, 4) as *const u32) }
     }
 
     fn read64(&self, offset: usize) -> u64 {
         // SAFETY: as for `read32`.
-        unsafe { core::ptr::read_volatile((self.base + offset) as *const u64) }
+        unsafe { core::ptr::read_volatile(self.register(offset, 8) as *const u64) }
     }
 
     fn write32(&self, offset: usize, value: u32) {
         // SAFETY: as for `read32`; register writes change only the unit's state.
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u32, value) }
+        unsafe { core::ptr::write_volatile(self.register(offset, 4) as *mut u32, value) }
     }
 
     fn write64(&self, offset: usize, value: u64) {
         // SAFETY: as for `write32`.
-        unsafe { core::ptr::write_volatile((self.base + offset) as *mut u64, value) }
+        unsafe { core::ptr::write_volatile(self.register(offset, 8) as *mut u64, value) }
     }
 }
+
+} // verus!

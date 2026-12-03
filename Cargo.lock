@@ -278,6 +278,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -313,6 +321,7 @@ dependencies = [
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -333,6 +342,8 @@ dependencies = [
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
+ "hv-paging",
+ "hv-shootdown",
  "hv-spec",
  "vstd",
 ]
@@ -361,6 +372,16 @@ version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
  "vstd",
+]
+
+[[package]]
+name = "hv-testvmm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libhv",
+ "libhv-fake",
 ]
 
 [[package]]
@@ -399,6 +420,8 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "libhv",
+ "libhv-fake",
  "serde",
  "toml",
 ]

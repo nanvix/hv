@@ -4,8 +4,10 @@
 //! hv's calls that `HVCALL` makes, with their inputs and outputs in hv-abi's layouts.
 
 use hv_abi::diag::{HvStats, LogReadInput, PartitionStats, StatsInput, VpStats};
+use hv_abi::event::{AssertInterruptInput, TranslateGvaInput, TranslateGvaOutput};
 use hv_abi::hypercall::CallCode;
 use hv_abi::partition::{GetPropertyInput, PropertyOutput, SetPropertyInput};
+use hv_abi::policy::CpuidResult;
 use hvdrv_uapi as uapi;
 
 use crate::{Device, Error, Ioctl, Result};
@@ -37,6 +39,14 @@ unsafe impl Plain for HvStats {}
 unsafe impl Plain for PartitionStats {}
 // SAFETY: As above.
 unsafe impl Plain for VpStats {}
+// SAFETY: As above.
+unsafe impl Plain for CpuidResult {}
+// SAFETY: As above.
+unsafe impl Plain for AssertInterruptInput {}
+// SAFETY: As above.
+unsafe impl Plain for TranslateGvaInput {}
+// SAFETY: As above.
+unsafe impl Plain for TranslateGvaOutput {}
 
 /// The bytes of `value`.
 pub(crate) fn bytes<T: Plain>(value: &T) -> &[u8] {

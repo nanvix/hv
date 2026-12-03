@@ -20,6 +20,8 @@ mod hooks;
 )]
 mod hypercall;
 mod idt;
+#[cfg(not(feature = "test-root"))]
+mod linux;
 mod log;
 mod memory;
 mod nmi;
@@ -28,6 +30,7 @@ mod percpu;
 mod root;
 mod sipi;
 mod smp;
+mod stacks;
 mod stop;
 mod trampoline;
 mod tsc;
@@ -62,11 +65,11 @@ const CPUID_XSAVE: u32 = 1 << 26;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, hands the boot
 /// pool to the heap, lists the CPUs and calibrates the TSC from the ACPI tables, builds its frame
-/// table, brings VT-d up, builds the root's EPT, starts the pool that takes the root's deposits,
-/// moves to its own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that
-/// NMI kicks reach every CPU, logs the DMA faults that VT-d recorded, and shares what the root's
-/// vCPUs need. Then it runs the root's bootstrap vCPU, or stops while nothing loads the root
-/// kernel.
+/// table, brings VT-d up, builds the root's EPT, loads the root kernel into the root's RAM, starts
+/// the pool that takes the root's deposits, moves to its own page tables, logs a summary of the
+/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
+/// VT-d recorded, and shares what the root's vCPUs need. Then it runs the root's bootstrap vCPU from
+/// the kernel's entry point, or stops if hv runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
@@ -123,13 +126,18 @@ extern "C" fn main(boot_info: u64) -> ! {
     let ept = root::build(&table, &regions);
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table);
+    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
+    #[cfg(not(feature = "test-root"))]
+    let kernel = ept.and_then(|_| linux::load(&boot, &regions, &table));
     frames::start(table, boot.hv.deposit_limit);
-    paging::enter(paging::build(
-        &boot,
-        &layout,
-        &regions,
-        &vtd::segments(&dmar),
-    ));
+    let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
+        stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
+    };
+    let mut extra = vtd::segments(&dmar);
+    extra.extend_from_slice(&stacks);
+    paging::enter(paging::build(&boot, &layout, &regions, &extra));
+    // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
+    unsafe { percpu::adopt_stacks() };
     info!("running on hv's page tables");
     summarize(&boot, &layout);
     #[cfg(feature = "test-ud")]
@@ -141,10 +149,16 @@ extern "C" fn main(boot_info: u64) -> ! {
     if !apic::enable() {
         stop::fatal(|| error!("the processor has no x2APIC"));
     }
-    // SAFETY: this is the bootstrap processor's data, and no AP runs yet.
-    unsafe { vmx::start_bsp(cpu, &boot) };
+    // Every CPU's VMXON region needs this.
+    vmx::locate(&boot);
     #[cfg(feature = "test-vmx")]
+    vmx_smoke::build();
+    // The bootstrap processor enters VMX operation on hv's page tables, which it keeps, as each AP
+    // does once it has moved onto them, so that its host state holds their CR3.
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe { vmx::start(cpu) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data.
     unsafe {
         vmx_smoke::run(cpu)
     };
@@ -179,10 +193,17 @@ extern "C" fn main(boot_info: u64) -> ! {
             tsc_hz: tsc::hz(),
         },
     );
-    // The root kernel's loader gives the bootstrap processor's root vCPU its start state
-    // (linux-direct-boot); until then, only the test guest runs as the root.
+    // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
+    // guest's with test-root.
     #[cfg(feature = "test-root")]
     root::run(cpu, Some(&root::smoke::start));
+    #[cfg(not(feature = "test-root"))]
+    if let Some(entry) = kernel {
+        root::run(
+            cpu,
+            Some(&|block: &mut hv_vmx::block::Block| linux::start(block, &entry)),
+        );
+    }
     stop::done()
 }
 
@@ -294,6 +315,7 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
         ("memory map", layout.memory_map),
         ("kernel", layout.kernel),
         ("initrd", layout.initrd),
+        ("persistent log", layout.persistent_log),
     ];
     for (name, frames) in ranges {
         info!("{name}: frames {:#x}..{:#x}", frames.start, frames.end);

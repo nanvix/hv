@@ -179,6 +179,43 @@ pub open spec fn keeps_tables<F: Format>(
     }
 }
 
+/// Whether history `new` extends history `old` with memories that each hold the frames of `kept`
+/// with their entries, and then `last`. Hardware that walks the tables while they change from
+/// `kept` to `last` reads `kept`'s tables, as other frames that the memories gained aren't linked
+/// yet, until one write leaves `last`.
+pub open spec fn steps(
+    old: Seq<Map<u64, Seq<u64>>>,
+    new: Seq<Map<u64, Seq<u64>>>,
+    kept: Map<u64, Seq<u64>>,
+    last: Map<u64, Seq<u64>>,
+) -> bool {
+    &&& old.len() < new.len()
+    &&& new.subrange(0, old.len() as int) == old
+    &&& new.last() == last
+    &&& forall|k: int| old.len() <= k < new.len() - 1 ==> kept.submap_of(#[trigger] new[k])
+}
+
+/// Whether history `new` extends history `old` with memories that each translate every address,
+/// by a walk from `root` through `levels` levels, as `view` does, and then `last`. Hardware that
+/// walks the tables while they change into `last` finds what they translated before, until one
+/// write leaves `last`.
+pub open spec fn walk_steps<F: Format>(
+    old: Seq<Map<u64, Seq<u64>>>,
+    new: Seq<Map<u64, Seq<u64>>>,
+    root: u64,
+    levels: nat,
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    last: Map<u64, Seq<u64>>,
+) -> bool {
+    &&& old.len() < new.len()
+    &&& new.subrange(0, old.len() as int) == old
+    &&& new.last() == last
+    &&& forall|k: int, va: u64|
+        old.len() <= k < new.len() - 1 ==> #[trigger] walk::<F>(new[k], root, levels, va) == view(
+            va,
+        )
+}
+
 impl<F: Format, M: TableMem> View for PageTable<F, M> {
     type V = spec_fn(u64) -> Option<Leaf<F::Attrs>>;
 
@@ -192,6 +229,17 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// The frames that hold the tables, with their entries.
     pub open(super) spec fn contents(&self) -> Map<u64, Seq<u64>> {
         self.mem.contents()
+    }
+
+    /// What the memory held after each change so far, in order ([`TableMem::history`]).
+    pub open(super) spec fn history(&self) -> Seq<Map<u64, Seq<u64>>> {
+        self.mem.history()
+    }
+
+    /// Whether the history ends with what the memory holds now: its last memory is the current one.
+    pub open spec fn synced(&self) -> bool {
+        &&& 0 < self.history().len()
+        &&& self.history().last() == self.contents()
     }
 
     pub open(super) spec fn spec_root(&self) -> u64 {
