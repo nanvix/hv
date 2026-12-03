@@ -16,6 +16,8 @@ use alloc::vec::Vec;
 use hv_mm::frames::Frames;
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use crate::ports::spec::pool_of;
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
@@ -431,7 +433,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
 
     /// DeletePartition: child `p`, which maps nothing and has no VPs, goes away. Every CPU drops
     /// what it caches of `p`, so that `p`'s identifier and its EPT root can be reused (T4), and
-    /// `p`'s last tables return to the pool.
+    /// `p`'s last table, its EPT's root, returns to the pool: the call's work is bounded.
     pub fn delete_partition(&mut self, p: u64, pre: Ghost<State>) -> (r: (
         Result<(), Error>,
         Ghost<State>,
@@ -445,6 +447,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
                 Ok(()) => {
                     &&& valid(pre@, Call::DeletePartition { partition: p as nat })
                     &&& r.1@ == delete(pre@, p as nat)
+                    &&& pool_of(pre@.frames, p as nat).len() == 1
                 },
                 Err(e) => {
                     &&& !valid(pre@, Call::DeletePartition { partition: p as nat })
@@ -463,6 +466,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         };
         if !self.child_at(i).space.is_empty() {
             return (Err(Error::Invalid(Reason::InUse)), pre);
+        }
+        proof {
+            self.child(p as nat).space.lemma_empty();
+            assert(pool_of(pre@.frames, p as nat) == self.metadata(p as nat));
         }
         let ghost before = *self;
         let child = self.children[i].take().unwrap();
