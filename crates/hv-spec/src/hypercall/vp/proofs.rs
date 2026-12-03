@@ -21,6 +21,14 @@ pub proof fn lemma_create(s: State, v: VpRef, run_page: Set<Frame>)
     let t = create(s, v, run_page);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    // The new VP's run page is root-owned RAM (`run_page_valid`); the others keep theirs.
+    assert forall|w: VpRef, f: Frame|
+        t.has_vp(w) && #[trigger] t.vp(w).run_page.contains(f) implies t.frames.contains_key(f)
+        && t.frames[f] is Root by {
+        if w != v {
+            assert(s.vp(w).run_page.contains(f));
+        }
+    }
 }
 
 pub proof fn lemma_delete(s: State, v: VpRef)
@@ -33,9 +41,10 @@ pub proof fn lemma_delete(s: State, v: VpRef)
     let t = delete(s, v);
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
 }
 
-pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef)
+pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
     requires
         inv(s),
         s.cpus.contains_key(cpu),
@@ -43,14 +52,15 @@ pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef)
         idle_child_vp(s, v),
         s.partitions[v.partition].phase is Finalized,
     ensures
-        inv(dispatch(s, cpu, v)),
+        inv(dispatch(s, cpu, v, len)),
 {
-    let t = dispatch(s, cpu, v);
+    let t = dispatch(s, cpu, v, len);
     let p = v.partition;
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.partitions[p].vps.dom() =~= s.partitions[p].vps.dom());
     assert(t.cpus.dom() =~= s.cpus.dom());
     lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
     assert forall|c: CpuId, q: PartitionId|
         t.cpus.contains_key(c) implies #[trigger] t.cpus[c].flushed_gen(q) <= t.last_gen by {
         assert(s.cpus[c].flushed_gen(q) <= s.last_gen);
@@ -98,6 +108,7 @@ pub proof fn lemma_props_update(s: State, p: PartitionId, props: Map<nat, int>)
     let t = s.with_partition(p, Partition { props, ..s.partitions[p] });
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
     crate::hypercall::memory::proofs::lemma_children_kept(s, t);
 }
 
