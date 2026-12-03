@@ -183,7 +183,7 @@ impl Status {
     pub const NO_RESOURCES: Self = Self(0x001d);
     /// The call or option isn't available: see the features in the discovery leaves.
     pub const FEATURE_UNAVAILABLE: Self = Self(0x001e);
-    /// The output buffer is too small.
+    /// The output buffer is too small. `GET_VP_STATE` still reports the size that it needs.
     pub const INSUFFICIENT_BUFFER: Self = Self(0x0033);
     /// A CPUID entry sets a feature that hv doesn't support for children.
     pub const CPUID_FEATURE_VALIDATION_ERROR: Self = Self(0x003c);

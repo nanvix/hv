@@ -2,40 +2,12 @@
 // Licensed under the MIT License.
 
 use super::*;
-
-/// What nested VMX under QEMU/WHPX reports, the same on every CPU (docs/nested-probe.md).
-const NESTED: Raw = Raw {
-    cpuid_1_ecx: 0xf7fa_3223,
-    cpuid_7_ebx: 0x219c_27ab,
-    cpuid_7_1_eax: 0x0000_0810,
-    cpuid_80000001_edx: 0x2c10_0800,
-    cpuid_80000008_eax: 0x0000_3028,
-    tme_activate: 0,
-    basic: 0x01d8_1000_0000_0001,
-    controls: Controls {
-        pinbased: 0x0000_003f_0000_0016,
-        procbased: 0xf7f9_fffe_2401_e5f2,
-        exit: 0x103f_ffff_0003_6fff,
-        entry: 0x0010_f3ff_0000_11ff,
-    },
-    true_controls: Controls {
-        pinbased: 0x0000_003f_0000_0016,
-        procbased: 0xf7f9_fffe_2400_65f2,
-        exit: 0x103f_ffff_0003_6ffb,
-        entry: 0x0010_f3ff_0000_11fb,
-    },
-    procbased2: 0x0650_18ae_0000_0000,
-    ept_vpid_cap: 0x0000_0f01_06f3_4041,
-    misc: 0x60,
-    cr0_fixed0: 0x8000_0021,
-    cr0_fixed1: 0xffff_ffff,
-    cr4_fixed0: 0x2000,
-    cr4_fixed1: 0x00b7_2fff,
-};
+use crate::fixtures::NESTED;
 
 #[test]
 fn nested_vmx_has_what_hv_needs() {
     let caps = discover(&NESTED).unwrap();
+    assert_eq!(caps.revision(), 1);
     let vmx = caps.vmx();
     assert_eq!(vmx.pinbased, NESTED.true_controls.pinbased);
     assert_eq!(vmx.procbased, NESTED.true_controls.procbased);
@@ -74,6 +46,41 @@ fn five_level_paging_widths_are_supported() {
     };
     let caps = discover(&la57).unwrap();
     assert_eq!((caps.vmx().maxphyaddr, caps.vmx().linear_width), (52, 57));
+}
+
+#[test]
+fn only_an_enumerated_pschange_mc_no_counts() {
+    assert!(discover(&NESTED).unwrap().pschange_mc_no());
+    let cleared = Raw {
+        arch_capabilities: !(1 << 6),
+        ..NESTED
+    };
+    assert!(!discover(&cleared).unwrap().pschange_mc_no());
+    // Without CPUID.(EAX=07H,ECX=0):EDX[29], IA32_ARCH_CAPABILITIES doesn't exist, whatever was
+    // read for it.
+    let unenumerated = Raw {
+        cpuid_7_edx: NESTED.cpuid_7_edx & !(1 << 29),
+        ..NESTED
+    };
+    assert!(!discover(&unenumerated).unwrap().pschange_mc_no());
+}
+
+#[test]
+fn large_leaves_need_pschange_mc_no_on_every_cpu() {
+    let enumerated = discover(&NESTED).unwrap();
+    let cleared = discover(&Raw {
+        arch_capabilities: !(1 << 6),
+        ..NESTED
+    })
+    .unwrap();
+    let mut leaves = LargeLeaves::start();
+    assert!(leaves.allowed());
+    leaves.add(&enumerated);
+    assert!(leaves.allowed());
+    leaves.add(&cleared);
+    assert!(!leaves.allowed());
+    leaves.add(&enumerated);
+    assert!(!leaves.allowed());
 }
 
 type Case = (fn(&mut Raw), Missing);
