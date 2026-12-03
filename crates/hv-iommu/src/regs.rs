@@ -238,7 +238,7 @@ impl<B: Bus> Regs<B> {
     #[verifier::external_body]
     pub fn fault_record(&self, offset: u64) -> (u64, u64)
         requires
-            offset % 16 == 0,
+            crate::fault::spec::record(self.hw().cap, offset),
             offset + 16 <= WINDOW,
     {
         let offset = offset as usize;
@@ -251,7 +251,7 @@ impl<B: Bus> Regs<B> {
     #[verifier::external_body]
     pub fn clear_fault(&mut self, offset: u64)
         requires
-            offset % 16 == 0,
+            crate::fault::spec::record(old(self).hw().cap, offset),
             offset + 16 <= WINDOW,
         ensures
             final(self).hw() == old(self).hw(),
