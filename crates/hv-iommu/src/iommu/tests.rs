@@ -60,7 +60,8 @@ fn reports_each_units_faults_in_turn() {
         let mut queue = host_mem();
         queue.adopt(frame);
         let root = iommu.root();
-        // SAFETY: the test builds no waits of its own, and its memories flush every write.
+        // SAFETY: the test builds no waits of its own, and its memories, `VtdMem`s, flush every
+        // write and free nothing when dropped.
         let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
         iommu.add(unit.unwrap());
     }
