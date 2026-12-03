@@ -1,0 +1,184 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::*;
+
+extern crate std;
+use hv_paging::mem::DirectMem;
+use std::alloc::{self, Layout};
+use std::vec::Vec;
+
+const MAXPHYADDR: u64 = 39;
+
+const R: Rights = Rights {
+    read: true,
+    write: false,
+    execute: false,
+};
+const RW: Rights = Rights {
+    read: true,
+    write: true,
+    execute: false,
+};
+const RWX: Rights = Rights {
+    read: true,
+    write: true,
+    execute: true,
+};
+
+/// The guest frame whose walk leaves the root at its second entry.
+const FAR: u64 = 1 << 27;
+
+/// A pool of frames for tables, which hands them out and takes them back: a heap buffer that
+/// stands for the physical frames from `BASE` on.
+struct Pool {
+    buffer: *mut u8,
+    frames: u64,
+    free: Vec<u64>,
+}
+
+const BASE: u64 = 0x10_0000_0000;
+
+impl Pool {
+    fn new(frames: u64) -> Pool {
+        // SAFETY: the buffer has at least one frame.
+        let buffer = unsafe { alloc::alloc_zeroed(Pool::layout(frames)) };
+        assert!(!buffer.is_null());
+        let free = (0..frames).rev().map(|k| BASE + k * 0x1000).collect();
+        Pool {
+            buffer,
+            frames,
+            free,
+        }
+    }
+
+    fn layout(frames: u64) -> Layout {
+        Layout::from_size_align((frames.max(1) * 0x1000) as usize, 0x1000).unwrap()
+    }
+
+    fn child(&mut self, guest_pat: bool) -> Result<ChildEpt<DirectMem>, NoMemory> {
+        // SAFETY: the pool hands out only the buffer's frames, which the tables alone use.
+        let mem = unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) };
+        ChildEpt::new(mem, self, MAXPHYADDR, guest_pat)
+    }
+
+    /// The number of frames that tables hold.
+    fn used(&self) -> usize {
+        self.frames as usize - self.free.len()
+    }
+}
+
+impl FrameAlloc for Pool {
+    fn alloc(&mut self) -> Option<u64> {
+        self.free.pop()
+    }
+
+    fn release(&mut self, frame: u64) {
+        self.free.push(frame);
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        // SAFETY: `new` allocated the buffer with this layout.
+        unsafe { alloc::dealloc(self.buffer, Pool::layout(self.frames)) };
+    }
+}
+
+#[test]
+fn a_new_address_space_maps_nothing() {
+    let mut pool = Pool::new(1);
+    let ept = pool.child(true).unwrap();
+    assert_eq!((ept.root(), pool.used()), (BASE, 1));
+    assert!(ept.is_empty());
+    for gfn in [0, 1, MAX_GFN - 1, MAX_GFN, u64::MAX] {
+        assert_eq!(ept.lookup(gfn), None);
+    }
+    ept.destroy(&mut pool);
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn an_address_space_needs_a_root_table() {
+    let mut pool = Pool::new(0);
+    assert_eq!(pool.child(false).err(), Some(NoMemory));
+}
+
+#[test]
+fn map_translates_guest_frames_with_their_rights() {
+    let mut pool = Pool::new(7);
+    let mut ept = pool.child(true).unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    ept.map(&mut pool, 1, 0x5678, R).unwrap();
+    ept.map(&mut pool, MAX_GFN - 1, 9, RWX).unwrap();
+    assert_eq!(pool.used(), 7);
+    assert_eq!(ept.lookup(0), Some((0x1234, RW)));
+    assert_eq!(ept.lookup(1), Some((0x5678, R)));
+    assert_eq!(ept.lookup(2), None);
+    assert_eq!(ept.lookup(MAX_GFN - 1), Some((9, RWX)));
+    assert!(!ept.is_empty());
+}
+
+#[test]
+fn the_childs_pat_applies_only_if_the_processor_self_snoops() {
+    for guest_pat in [true, false] {
+        let mut pool = Pool::new(4);
+        let mut ept = pool.child(guest_pat).unwrap();
+        ept.map(&mut pool, 3, 0x42, RW).unwrap();
+        let leaf = ept.table.lookup(0x3fff).unwrap();
+        assert_eq!((leaf.addr, leaf.level), (0x42_000, 1));
+        assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, !guest_pat));
+    }
+}
+
+#[test]
+fn unmap_gives_back_the_tables_that_empty() {
+    let mut pool = Pool::new(7);
+    let mut ept = pool.child(true).unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    ept.map(&mut pool, 1, 0x5678, R).unwrap();
+    ept.map(&mut pool, FAR, 9, RWX).unwrap();
+    assert_eq!(ept.unmap(&mut pool, 0), Some(0x1234));
+    assert_eq!((ept.lookup(0), pool.used()), (None, 7));
+    assert_eq!(ept.unmap(&mut pool, 1), Some(0x5678));
+    assert_eq!(pool.used(), 4);
+    assert_eq!(ept.unmap(&mut pool, 1), None);
+    assert_eq!(ept.unmap(&mut pool, MAX_GFN), None);
+    assert_eq!(ept.lookup(FAR), Some((9, RWX)));
+    assert_eq!(ept.unmap(&mut pool, FAR), Some(9));
+    assert_eq!(pool.used(), 1);
+    assert!(ept.is_empty());
+    ept.destroy(&mut pool);
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn map_without_memory_changes_nothing() {
+    let mut pool = Pool::new(6);
+    let mut ept = pool.child(true).unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    assert_eq!(ept.map(&mut pool, FAR, 9, RW), Err(NoMemory));
+    assert_eq!((ept.lookup(FAR), pool.used()), (None, 4));
+    assert_eq!(ept.lookup(0), Some((0x1234, RW)));
+    let beyond = 1 << (MAXPHYADDR - 12);
+    assert_eq!(ept.map(&mut pool, 1, beyond, RW), Err(NoMemory));
+    assert_eq!((ept.lookup(1), pool.used()), (None, 4));
+    ept.map(&mut pool, 1, beyond - 1, RW).unwrap();
+    ept.unmap(&mut pool, 0).unwrap();
+    ept.unmap(&mut pool, 1).unwrap();
+    ept.map(&mut pool, FAR, 9, RW).unwrap();
+    assert_eq!(ept.lookup(FAR), Some((9, RW)));
+}
+
+#[test]
+fn protect_changes_only_the_rights() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child(false).unwrap();
+    ept.map(&mut pool, 5, 7, RWX).unwrap();
+    ept.map(&mut pool, 6, 8, RWX).unwrap();
+    ept.protect(5, R);
+    assert_eq!(ept.lookup(5), Some((7, R)));
+    assert_eq!(ept.lookup(6), Some((8, RWX)));
+    let leaf = ept.table.lookup(0x5000).unwrap();
+    assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, true));
+}

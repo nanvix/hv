@@ -8,12 +8,12 @@ Terms used across the [architecture pages](README.md). Add a term here when a pa
 | AP, BSP | Application processor; bootstrap processor (the CPU that runs firmware and the loader) |
 | BootInfo | The record that the loader hands to hv: memory map, ACPI and SMBIOS pointers, framebuffer mode, payloads |
 | Child partition | A partition that the root creates and manages; untrusted, and isolated from other children |
-| Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back |
+| Deposit, withdraw | The root gives pages to hv for metadata; the root takes unused ones back, zeroed |
 | DispatchVp | The hypercall that runs a child VP on the calling CPU until hv returns to the root: at an exit for the VMM, at a physical interrupt, or at one of hv's [bounds](partitions-and-world-switch.md#ending-a-dispatch) |
 | DMAR, DRHD, RMRR | The ACPI table that describes VT-d; one IOMMU unit; a firmware region that devices may DMA to |
-| EP4TA | A partition's EPT root, which tags every guest-physical and combined translation that a CPU caches for it |
 | EPT | Extended page tables: per-partition translation from guest-physical to host-physical addresses |
 | EPT generation | A partition's generation number, renewed when its mappings or rights are removed; each CPU compares it with the generation it last flushed, to flush lazily |
+| EPTRTA | A partition's EPT root, which tags every guest-physical and combined translation that a CPU caches for it (EP4TA in older editions of Intel's SDM) |
 | Exit message | What hv writes into the run page when an exit needs the VMM, in the TLFS intercept-message layout |
 | Frame ownership table | hv's record of the owner of every physical frame; the core verified invariant |
 | GPA, HPA, GVA | Guest-physical, host-physical, and guest-virtual addresses |
