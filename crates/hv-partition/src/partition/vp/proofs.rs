@@ -775,6 +775,13 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     let x = Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp };
     let post = set_state(lin, v, regs, activity, o);
     let written = pre.with_vp(v, x);
+    crate::partition::stats::proofs::lemma_counted_slot(before, p);
+    crate::partition::stats::proofs::lemma_counted_same(before.child(p), after.child(p));
+    crate::partition::stats::proofs::lemma_counted_update(
+        before.children@,
+        p as int,
+        after.children@[p as int],
+    );
     assert(pre.partitions[p] == before.child_view(p));
     assert(lin.vp(v) == vp);
     assert(lin.with_vp(v, x).partitions[p].vps =~= written.partitions[p].vps);
