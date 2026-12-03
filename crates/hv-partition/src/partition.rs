@@ -30,6 +30,7 @@ use hv_spec::system::init;
 #[cfg(verus_only)]
 use spec::pool_moves;
 
+pub mod memory;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -46,6 +47,9 @@ pub enum Reason {
     Partition,
     /// The child's phase doesn't allow the call.
     State,
+    /// An input doesn't fit the state: rights without read, or an unmapped guest frame to
+    /// protect.
+    Parameter,
     /// What the call would use is in use: the child to delete still maps guest frames or has VPs.
     InUse,
 }
@@ -86,6 +90,9 @@ pub struct Partitions<A, S> {
     /// The last generation that hv issued. Generations are never reused.
     generation: u64,
     cpus: S,
+    /// The invalidation that the reps of the current VMCALL execution leave for its end: the
+    /// partition whose CPUs must flush it, and the generation that they record.
+    pending: Option<(u16, u64)>,
 }
 
 /// The generation after `generation`. Generations never wrap: at one a nanosecond, 2^64 of them
@@ -124,7 +131,7 @@ impl<A: AddressSpace, S: Shootdown> Partitions<A, S> {
         {
             children.push(None);
         }
-        let table = Partitions { frames, children, generation: 0, cpus };
+        let table = Partitions { frames, children, generation: 0, cpus, pending: None };
         proof {
             assert forall|s: State|
                 #![trigger table.refines(s)]
