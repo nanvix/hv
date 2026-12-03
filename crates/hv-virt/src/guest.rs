@@ -2,14 +2,16 @@
 // Licensed under the MIT License.
 
 //! The guest state that a control block holds: registers, activity, and what blocks events.
-//! INIT and SIPI are hv-level signals on every platform, so hv never enters a VP that waits for
-//! a SIPI: it parks the CPU instead, and never depends on the CPU's wait-for-SIPI activity
-//! state, which nested VMX lacks (docs/nested-probe.md).
+//! INIT and SIPI are hv-level signals on every platform (`signal::ApSignal`), so hv never enters
+//! a VP that waits for a SIPI: it parks the CPU instead, and never depends on the CPU's
+//! wait-for-SIPI activity state, which nested VMX lacks (docs/nested-probe.md).
 
 use vstd::prelude::*;
 
 use crate::caps::Caps;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -111,6 +113,16 @@ impl Reg {
     }
 }
 
+/// The bits of CR0 or CR4 that hv owns (`mask`), and what the guest reads for them (`shadow`).
+/// The guest can't change owned bits: its writes that would change what it reads for them exit,
+/// and its other writes leave them (VMX: the guest/host mask and the read shadow; SVM: the
+/// register's read and write intercepts, with hv emulating the reads).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Owned {
+    pub mask: u64,
+    pub shadow: u64,
+}
+
 /// A VP's activity state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
@@ -146,6 +158,17 @@ impl Activity {
             _ => false,
         }
     }
+}
+
+/// The bits that a backend keeps set in a guest's actual CR0, CR4, and IA32_EFER, whatever the
+/// guest writes: CR0.NE and CR4.VMXE under VMX, which VMX operation fixes to 1 even with
+/// unrestricted guest, and IA32_EFER.SVME under SVM, which VMRUN needs. A guest's reset state
+/// holds them beside the architectural values (`spec::real_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fixed {
+    pub cr0: u64,
+    pub cr4: u64,
+    pub efer: u64,
 }
 
 } // verus!
