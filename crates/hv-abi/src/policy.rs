@@ -11,6 +11,12 @@
 //!   CPUID.(07H,0):ECX.OSPKE follows CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features
 //!   (EBX of subleaves 0 and 1) follow XCR0 and `IA32_XSS`. The hypervisor range, leaves
 //!   4000_0000h to 4FFF_FFFFh, is the VMM's, such as for the Hyper-V leaves of OpenVMM's emulator.
+//!   Elsewhere, an entry may set only the features that `GET_SUPPORTED_CPUID` reports: the bits
+//!   that [`feature_bits`] names, leaf 0Dh's XSAVE components, and leaf 8000_0008h's address
+//!   widths, which it may narrow but not widen. Its other bits are the VMM's: the vendor, the
+//!   signature, the topology and APIC IDs, the caches, and the brand. A new VP's table is empty,
+//!   so it reports no features, and hv checks register values against it: a VMM sets a VP's
+//!   CPUID before its registers.
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
 //!   policy, natively or through an exit to hv, and the others exit to the VMM. hv can handle
 //!   [`HANDLEABLE_MSRS`], whose state it switches, and a new child's policy holds all of them.
@@ -27,13 +33,15 @@ impl CallCode {
     pub const GET_SUPPORTED_CPUID: Self = Self(0x0401);
     /// [`VpCpuidHeader`], then `count` [`CpuidEntry`]s. Merges the entries into the CPUID table
     /// of a VP of a child in setup, all of them or none: each replaces the table's entry with its
-    /// leaf, subleaf, and flags. Fails with `INVALID_PARAMETER` (reserved bits, `count` above
-    /// [`SET_CPUID_MAX`], or two entries for the same leaf, subleaf, and flags),
-    /// `INVALID_PARTITION_ID` (not a child), `INVALID_PARTITION_STATE` (finalized),
-    /// `INVALID_VP_INDEX`, `CPUID_FEATURE_VALIDATION_ERROR` (an entry outside the hypervisor range
-    /// sets a feature that `GET_SUPPORTED_CPUID` reports clear),
-    /// `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` (the same for an XSAVE feature, in leaf 0Dh), or
-    /// `INSUFFICIENT_MEMORY`.
+    /// leaf, subleaf, and flags. If that changes the XSAVE components that the table enables, the
+    /// VP's XCR0 and XSAVE state, but XMM0 to XMM15, return to their reset values. Fails with
+    /// `INVALID_PARAMETER` (reserved bits, `count` above [`SET_CPUID_MAX`], or two entries for
+    /// the same leaf, subleaf, and flags), `INVALID_PARTITION_ID` (not a child),
+    /// `INVALID_PARTITION_STATE` (finalized), `INVALID_VP_INDEX`, `CPUID_FEATURE_VALIDATION_ERROR`
+    /// (an entry outside the hypervisor range sets a feature bit, as [`feature_bits`] names them,
+    /// that `GET_SUPPORTED_CPUID` reports clear, widens leaf 8000_0008h's address widths, or
+    /// doesn't name its subleaf in leaf 7), `CPUID_XSAVE_FEATURE_VALIDATION_ERROR` (the same for
+    /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives), or `INSUFFICIENT_MEMORY`.
     pub const SET_VP_CPUID: Self = Self(0x0402);
     /// [`MsrPolicyHeader`], then `count` [`MsrRange`]s. Replaces the MSR policy of a child in
     /// setup with the MSRs in the ranges. Fails with `INVALID_PARAMETER` (reserved bits, `count`
@@ -151,6 +159,56 @@ pub const HANDLEABLE_MSRS: [u32; 16] = [
     0xc000_0102, // IA32_KERNEL_GS_BASE
     0xc000_0103, // IA32_TSC_AUX
 ];
+
+/// Leaf 1's feature bits, by register (EAX, EBX, ECX, EDX): ECX's and EDX's, but OSXSAVE (ECX
+/// bit 27), which follows CR4, and the hypervisor bit (ECX bit 31), which the VMM sets for its
+/// children. EAX and EBX hold the signature, the brand index, the CLFLUSH line size, and the
+/// topology.
+pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, !(1 << 27 | 1 << 31), u32::MAX];
+
+/// Leaf 7's feature bits in subleaf 0: EBX's, ECX's, and EDX's, but OSPKE (ECX bit 4), which
+/// follows CR4. EAX holds the highest subleaf.
+pub const LEAF_7_0_FEATURES: [u32; 4] = [0, u32::MAX, !(1 << 4), u32::MAX];
+
+/// Leaf 7's feature bits in its other subleaves: every bit.
+pub const LEAF_7_N_FEATURES: [u32; 4] = [u32::MAX; 4];
+
+/// Leaf 8000_0001h's feature bits: ECX's and EDX's.
+pub const LEAF_8000_0001_FEATURES: [u32; 4] = [0, 0, u32::MAX, u32::MAX];
+
+/// Leaf 8000_0007h's feature bits: EDX's, such as the invariant TSC.
+pub const LEAF_8000_0007_FEATURES: [u32; 4] = [0, 0, 0, u32::MAX];
+
+/// Leaf 8000_0008h's feature bits: EBX's. EAX's physical and linear address widths, in bits 7:0
+/// and 15:8, aren't features, but an entry can't widen them beyond what `GET_SUPPORTED_CPUID`
+/// reports.
+pub const LEAF_8000_0008_FEATURES: [u32; 4] = [0, u32::MAX, 0, 0];
+
+/// The XSAVE components that a child may enable, by bit: x87, SSE, AVX, the AVX-512 opmask,
+/// ZMM_Hi256, and Hi16_ZMM, and PKRU, all of them user components. An entry for leaf 0Dh names
+/// its subleaf. Subleaf 0's EAX enables only these components, among those that
+/// `GET_SUPPORTED_CPUID` reports, and its EDX none. Subleaf 1 reports only the XSAVE
+/// instructions that `GET_SUPPORTED_CPUID` reports, without XFD, and no supervisor component
+/// (ECX and EDX zero). The subleaf of each of these components is the CPU's, as
+/// `GET_SUPPORTED_CPUID` reports it, and every other subleaf is zeros.
+pub const XSAVE_COMPONENTS: u64 = 0x2e7;
+
+/// The feature bits of CPUID leaf `leaf` and subleaf `subleaf`, by register (EAX, EBX, ECX, EDX).
+/// `SET_VP_CPUID` refuses an entry that sets one that `GET_SUPPORTED_CPUID` reports clear for the
+/// entry's subleaf, or for subleaf 0 if the entry answers every subleaf, which an entry for leaf 7
+/// can't. The leaves that the constants above don't list have none, leaf 0Dh included, which
+/// [`XSAVE_COMPONENTS`] covers.
+pub const fn feature_bits(leaf: u32, subleaf: u32) -> [u32; 4] {
+    match leaf {
+        0x1 => LEAF_1_FEATURES,
+        0x7 if subleaf == 0 => LEAF_7_0_FEATURES,
+        0x7 => LEAF_7_N_FEATURES,
+        0x8000_0001 => LEAF_8000_0001_FEATURES,
+        0x8000_0007 => LEAF_8000_0007_FEATURES,
+        0x8000_0008 => LEAF_8000_0008_FEATURES,
+        _ => [0; 4],
+    }
+}
 
 const _: () = {
     assert!(size_of::<SupportedCpuidHeader>() == 8);
