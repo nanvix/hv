@@ -70,8 +70,11 @@ fn children_get_the_free_slots_in_order_until_the_table_is_full() {
     assert_eq!(create(&mut t), Ok(1));
     assert_eq!(create(&mut t), Ok(2));
     assert_eq!(create(&mut t), Ok(3));
-    assert_eq!(create(&mut t), Err(Error::InsufficientMemory));
+    // The table holds its cap of partitions, the root's included: a deposit wouldn't help.
+    assert_eq!(create(&mut t), Err(Error::Invalid(Reason::NoResources)));
     assert_eq!(t.cpus.last, 3);
+    assert_eq!(delete(&mut t, 2), Ok(()));
+    assert_eq!(create(&mut t), Ok(2));
 }
 
 #[test]
@@ -185,6 +188,18 @@ fn the_vp_directory_follows_the_children_phases() {
     assert_eq!(delete(&mut t, 1), Ok(()));
     assert!(!t.vps.phases.contains_key(&1));
     assert_eq!(t.vps.phases.len(), 1);
+}
+
+#[test]
+fn delete_refuses_a_child_that_still_has_vps() {
+    let mut t = table(4, 1);
+    assert_eq!(create(&mut t), Ok(1));
+    // A VP straight into the directory, as CreateVp makes one.
+    t.vps.run_pages.insert((1, 0), [0x30, 0x31]);
+    assert_eq!(delete(&mut t, 1), Err(Error::Invalid(Reason::InUse)));
+    assert!(t.cpus.flushes.is_empty());
+    assert!(t.ept(1).is_some());
+    assert_eq!(t.vps.phases[&1], Phase::Setup);
 }
 
 #[test]
