@@ -136,6 +136,18 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
         assert(s.domains[e.domain].map.contains_key(e.gfn));
         assert(s.aspace(s.domains[e.domain].owner).contains_key(e.gfn));
     }
+    // A domain that stays has an owner that stays, with the same address space.
+    assert forall|d: DomainId, g: Gfn|
+        #![trigger t.domains[d].map.contains_key(g)]
+        t.domains.contains_key(d) && t.domains[d].map.contains_key(g) implies {
+        let a = t.aspace(t.domains[d].owner);
+        &&& a.contains_key(g)
+        &&& a[g].frame == t.domains[d].map[g].frame
+        &&& t.domains[d].map[g].perms.within(a[g].perms)
+    } by {
+        assert(s.domains[d].map.contains_key(g));
+        assert(t.aspace(t.domains[d].owner) == s.aspace(s.domains[d].owner));
+    }
 }
 
 /// Configuring a child in setup (its properties, its policy, or its phase, as SetProperty,

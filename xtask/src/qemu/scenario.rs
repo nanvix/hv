@@ -40,6 +40,19 @@ pub struct Scenario {
     pub usb: Option<Usb>,
     #[serde(default)]
     pub serial: Serial,
+    /// A check of the display, once COM1 holds a marker.
+    pub screen: Option<Screen>,
+}
+
+/// A check of the display: once `hv.log` holds `after`, xtask has QEMU dump the screen, and the
+/// share `at_least` of its pixels or more must be exactly `color`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Screen {
+    pub after: String,
+    /// A 24-bit RGB value.
+    pub color: u32,
+    pub at_least: f64,
 }
 
 /// The text that each serial log must contain, in order, for the scenario to pass.
@@ -67,17 +80,24 @@ pub struct Esp {
     pub kernels: BTreeMap<String, String>,
 }
 
-/// A bare-metal package whose ELF QEMU's `-kernel` boots through its PVH note, under QEMU's own
-/// firmware (SeaBIOS).
+/// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF,
+/// through its PVH note, or a Linux kernel image, through the Linux boot protocol.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Kernel {
-    pub package: String,
-    /// The command line, which QEMU passes in the PVH start info.
+    /// The bare-metal package.
+    pub package: Option<String>,
+    /// A kernel image, relative to the repository root, such as the minimal child's
+    /// `target/images/minimal/vmlinuz` from `cargo xtask images`.
+    pub image: Option<String>,
+    /// The command line, which QEMU passes in the PVH start info or the Linux boot parameters.
     pub cmdline: Option<String>,
     /// A bare-metal package whose flat image QEMU passes as the initrd, the PVH start info's
     /// first module.
     pub initrd: Option<String>,
+    /// An initrd, relative to the repository root, such as the minimal child's
+    /// `target/images/minimal/initramfs.img`.
+    pub initrd_image: Option<String>,
 }
 
 /// A root disk, as `cargo xtask images` builds it: QEMU attaches it, and hv boots its kernel and
@@ -167,6 +187,24 @@ impl Scenario {
             (None, false) => bail!("a scenario needs debug-exit, or shutdown = true"),
         }
         let esp = &scenario.esp;
+        if let Some(kernel) = &scenario.kernel {
+            ensure!(
+                kernel.package.is_some() != kernel.image.is_some(),
+                "[kernel] boots a bare-metal package or a kernel image: it needs package or image, \
+                 not both"
+            );
+            ensure!(
+                kernel.initrd.is_none() || kernel.initrd_image.is_none(),
+                "[kernel] passes one initrd: initrd (a package) or initrd-image, not both"
+            );
+            // Such a scenario builds no bare-metal package, so it builds no hv either.
+            ensure!(
+                kernel.package.is_some()
+                    || kernel.initrd.is_some()
+                    || scenario.hv_features.is_empty(),
+                "hv-features: a [kernel] scenario that names no package builds no hv"
+            );
+        }
         ensure!(
             scenario.kernel.is_none()
                 || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
@@ -193,6 +231,17 @@ impl Scenario {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
                 "hv-features: {feature:?} isn't the name of one of hv's cargo features"
+            );
+        }
+        if let Some(screen) = &scenario.screen {
+            ensure!(!screen.after.is_empty(), "[screen] after can't be empty");
+            ensure!(
+                screen.color <= 0xff_ffff,
+                "[screen] color is a 24-bit RGB value"
+            );
+            ensure!(
+                screen.at_least > 0.0 && screen.at_least <= 1.0,
+                "[screen] at-least is a share of the pixels, above 0 and at most 1"
             );
         }
         scenario.hv_features.sort();
