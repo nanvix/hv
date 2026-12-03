@@ -36,11 +36,11 @@ root is trusted by its children anyway.
 ```mermaid
 stateDiagram-v2
     direction LR
-    [*] --> Configuring: create
-    Configuring --> Configuring: properties, memory, VPs, policies
-    Configuring --> Finalized: finalize
+    [*] --> Setup: create
+    Setup --> Setup: properties, memory, VPs, policies
+    Setup --> Finalized: finalize
     Finalized --> Finalized: dispatch VPs, change mappings, delete VPs
-    Configuring --> [*]: delete, once it has no mappings and no VPs
+    Setup --> [*]: delete, once it has no mappings and no VPs
     Finalized --> [*]: delete, once it has no mappings and no VPs
 ```
 
@@ -48,7 +48,8 @@ A partition is deleted only once it's empty: `DeletePartition` fails with `OBJEC
 has a GPA mapping or a VP. So the root first unmaps the child's memory, through the [unmap protocol](memory.md), and
 deletes its VPs, each of which must be idle. Then it deletes the partition, whose remaining metadata pages go back
 to hv's pool, and withdraws what it deposited ([teardown](hypercall-interface.md#tearing-down-a-child)). Every step
-is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state.
+is a bounded call, and hv has no "deleting" state. ABI v0 fixes which calls are valid in which state, and a call
+that the partition's state doesn't allow fails with `INVALID_PARTITION_STATE` ([ABI](../abi.md#calls)).
 
 ## The run loop
 
@@ -244,7 +245,6 @@ The root's VMCS on each CPU never moves.
 
 ## Open points
 
-- Which partition calls are valid in which lifecycle state (`hv-abi-v0`).
 - The order in which features leave the mask, as their switch obligations land (`world-switch` and later).
 
 Related: [memory](memory.md), [exits and interrupts](exits-and-interrupts.md), [verification](verification.md).
