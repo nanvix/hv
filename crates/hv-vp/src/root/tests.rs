@@ -483,8 +483,9 @@ fn a_completed_instruction_raises_the_single_step_trap_unless_btf_is_set() {
 
 #[test]
 fn a_completed_instruction_clears_rf() {
-    // A CPUID that runs again after an instruction breakpoint's #DB, with RF set, completes with RF
-    // clear, so that the next instruction's breakpoint isn't suppressed.
+    // `complete` clears RF whatever the exit saved: an EPT violation outside event delivery saves
+    // RF set (SDM Vol. 3C §28.3.3), and an instruction that hv emulates after one mustn't suppress
+    // the next instruction's breakpoint.
     let mut cpu = Cpu::default();
     let mut block = root();
     block.set_reg(Reg::Rflags, 0x1_0246);

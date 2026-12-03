@@ -25,6 +25,7 @@ use hv_virt::exit::{CrOp, Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::reflect::RFLAGS_RF;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -103,10 +104,6 @@ pub enum Next {
     /// and NMI windows, external interrupts, and the timer.
     Other,
 }
-
-/// RFLAGS.RF (bit 16), which suppresses an instruction breakpoint at the instruction that the
-/// processor restarts, and which it clears once an instruction completes (SDM Vol. 3A §17.3.1.1).
-pub const RFLAGS_RF: u64 = 1 << 16;
 
 /// Completes the root's instruction of `len` bytes: RIP moves past it, which wraps at 32 bits
 /// outside 64-bit mode; the blocking by STI or MOV SS that it was under is over; the single-step
