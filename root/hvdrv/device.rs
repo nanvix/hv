@@ -35,6 +35,7 @@ use crate::{
         vp::{StateType, VpIndex},
     },
     hypercall::{self, Pages},
+    memory::GuestMemory,
     partition::Partition,
     passthrough::{self, Names},
     run::Marks,
@@ -198,7 +199,7 @@ impl HvFile {
         let pages = Pages::new()?;
         pages.write(0, &CreatePartitionInput { flags: 0 })?;
         // The partition's own allocations come first, so that once hv creates it, hvdrv tracks it.
-        let regions = KBox::pin_init(new_mutex!(KVec::new()), GFP_KERNEL)?;
+        let memory = KBox::pin_init(new_mutex!(GuestMemory::new()?), GFP_KERNEL)?;
         let vps = KBox::pin_init(new_mutex!(KVec::new()), GFP_KERNEL)?;
         let deposits = &self.device.deposits;
         let deposited = AtomicUsize::new(0);
@@ -216,7 +217,7 @@ impl HvFile {
                 id: output.partition,
                 deposited,
                 deposits: deposits.clone(),
-                regions,
+                memory,
                 vps,
             },
             GFP_KERNEL,
@@ -258,7 +259,7 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let (status, _) = hypercall::fast(CallCode::FINALIZE_PARTITION, partition.id.0, 0);
         arg.status = status.0;
-        reply(writer, &arg, Ok(status))
+        reply_status(writer, &arg, Ok(status))
     }
 
     fn map_gpa(&self, user: UserSlice) -> Result {
@@ -275,7 +276,7 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let result = partition.map(first, address, count, access);
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply(writer, &arg, result)
+        reply_status(writer, &arg, result)
     }
 
     fn unmap_gpa(&self, user: UserSlice) -> Result {
@@ -288,7 +289,7 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let result = partition.unmap(first, count as u64);
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply(writer, &arg, result)
+        reply_status(writer, &arg, result)
     }
 
     fn create_vp(&self, user: UserSlice) -> Result {
@@ -318,7 +319,7 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let result = partition.delete_vp(VpIndex(arg.vp));
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply(writer, &arg, result)
+        reply_status(writer, &arg, result)
     }
 
     fn run_vp(&self, user: UserSlice) -> Result {
@@ -330,7 +331,7 @@ impl HvFile {
         let partition = self.partition(arg.partition)?;
         let result = partition.run_vp(VpIndex(arg.vp), &self.device.marks);
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply(writer, &arg, result)
+        reply_status(writer, &arg, result)
     }
 
     /// `GET_VP_STATE`, or `SET_VP_STATE` with `set`.
@@ -350,7 +351,12 @@ impl HvFile {
         }
         let result = result.map(|(status, _)| status);
         arg.status = result.as_ref().map_or(0, |status| status.0);
-        reply(writer, &arg, result)
+        // Only GET_VP_STATE has an output besides the status: the size.
+        if set {
+            reply_status(writer, &arg, result)
+        } else {
+            reply(writer, &arg, result)
+        }
     }
 
     fn hvcall(&self, user: UserSlice) -> Result {
@@ -387,7 +393,7 @@ impl HvFile {
             let output = UserSlice::new(UserPtr::from_addr(arg.output as usize), output_size);
             pages.copy_out(&mut output.writer(), output_size)?;
         }
-        reply(writer, &arg, Ok(status))
+        reply_status(writer, &arg, Ok(status))
     }
 
     /// One of the file's partitions, which the caller holds until its call returns.
@@ -434,5 +440,15 @@ fn reply<T: AsBytes>(mut writer: UserSliceWriter, arg: &T, result: Result<Status
     match result? {
         Status::SUCCESS => Ok(()),
         status => Err(hypercall::errno(status)),
+    }
+}
+
+/// [`reply`] for an ioctl whose argument has no output but `status`, which `ioctl` zeroed: it
+/// writes the argument back only when a hypercall failed, so that a call that took effect can't
+/// fail for an argument in read-only memory.
+fn reply_status<T: AsBytes>(writer: UserSliceWriter, arg: &T, result: Result<Status>) -> Result {
+    match result? {
+        Status::SUCCESS => Ok(()),
+        status => reply(writer, arg, Ok(status)),
     }
 }

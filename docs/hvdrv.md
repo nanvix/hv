@@ -152,7 +152,9 @@ call, and copies the start of its output page back. The calls that pass root fra
 zero otherwise, so the errno is only a summary. `DELETE_PARTITION` is the exception: once the partition is out of the
 file's reach, the teardown runs when the file's last call that uses the partition returns, so it can finish after
 the ioctl does. A teardown can fail only if hv breaks its ABI; hvdrv then logs the failure, and keeps whatever hv
-might still use (pinned memory, run pages, deposits) instead of freeing it. The errnos:
+might still use (pinned memory, run pages, deposits) instead of freeing it. hvdrv zeroes `status` first, and writes
+back an argument that has no other output only when a call fails, so a call that took effect doesn't fail for an
+argument in read-only memory. The errnos:
 
 | errno | Cause |
 |---|---|
