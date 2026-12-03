@@ -58,6 +58,7 @@ pub fn run<H: DiagCalls>(h: &H, pre: Ghost<State>, rcx: u64, input: &Page, outpu
             hv_spec::abi::decode::le_u64(input@, 0),
             old(output)@,
             final(output)@,
+            r.1 as nat,
         ),
 {
     let bytes = Ghost(Output::Bytes { bytes: Seq::empty() });
