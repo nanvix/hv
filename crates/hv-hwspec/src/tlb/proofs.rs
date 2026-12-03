@@ -395,6 +395,41 @@ pub proof fn lemma_clean_is_fresh(mem: PhysMem, caps: EptCaps, tlb: TlbState, ep
 {
 }
 
+/// A walk for `gpa` that agrees with a walk for `seen` in the entries down to `d`, which a walk
+/// for `seen` reaches, reaches whatever the walk for `gpa` reaches below `d`.
+proof fn lemma_reaches_through(
+    mem: PhysMem,
+    caps: EptCaps,
+    seen: GuestPhysAddr,
+    gpa: GuestPhysAddr,
+    level: nat,
+    table: PhysAddr,
+    perms: Perms,
+    d: GuestPhysCached,
+    c: GuestPhysCached,
+)
+    requires
+        ept_walk_reaches(mem, caps, seen, level, table, perms, d),
+        level <= 5,
+        d.prefix == gpa >> level_shift(d.level),
+        !ept_is_leaf(d.entry, d.level),
+        ept_walk_reaches(mem, caps, gpa, (d.level - 1) as nat, d.entry & mask(51, 12), d.perms, c),
+    ensures
+        ept_walk_reaches(mem, caps, gpa, level, table, perms, c),
+    decreases level,
+{
+    lemma_reaches(mem, caps, seen, level, table, perms, d);
+    lemma_reaches(mem, caps, gpa, (d.level - 1) as nat, d.entry & mask(51, 12), d.perms, c);
+    lemma_prefix_above(seen, gpa, d.level, level);
+    assert(entry_addr(table, gpa, level) == entry_addr(table, seen, level));
+    if level > d.level {
+        let entry = mem(entry_addr(table, seen, level));
+        let next = entry & mask(51, 12);
+        let perms = perms.and(ept_entry_perms(entry));
+        lemma_reaches_through(mem, caps, seen, gpa, (level - 1) as nat, next, perms, d, c);
+    }
+}
+
 /// With a fresh cache, every translation that a processor running with `eptp` may use is the
 /// walk's.
 pub proof fn lemma_fresh_translation(
@@ -432,6 +467,149 @@ pub proof fn lemma_fresh_translation(
                 d,
             );
         lemma_fresh_cached_mapping(mem, caps, eptp, seen, gpa, d);
+    }
+}
+
+/// With a fresh cache, a processor running with `eptp` may cache only guest-physical mappings
+/// that a walk from the root reaches.
+proof fn lemma_fresh_fill_reaches(
+    mem: PhysMem,
+    caps: EptCaps,
+    tlb: TlbState,
+    eptp: u64,
+    c: GuestPhysCached,
+)
+    requires
+        ept_levels(eptp) == 4 || ept_levels(eptp) == 5,
+        tlb_fresh(mem, caps, tlb, eptp),
+        ept_may_cache(mem, caps, tlb.guest_phys, eptp, c),
+    ensures
+        root_reaches(mem, caps, eptp, c),
+{
+    let levels = ept_levels(eptp);
+    if !exists|gpa: GuestPhysAddr|
+        (levels == 5 || gpa & mask(51, 48) == 0) && #[trigger] ept_walk_reaches(
+            mem,
+            caps,
+            gpa,
+            levels,
+            eptp,
+            Perms::all(),
+            c,
+        ) {
+        // The fill resumed a walk below a cached entry `d`.
+        let (gpa, d) = choose|gpa: GuestPhysAddr, d: GuestPhysCached|
+            #![trigger tlb.guest_phys.contains(d), usable_for(d, eptp, gpa)]
+            tlb.guest_phys.contains(d) && usable_for(d, eptp, gpa) && !ept_is_leaf(d.entry, d.level)
+                && ept_walk_reaches(
+                mem,
+                caps,
+                gpa,
+                (d.level - 1) as nat,
+                d.entry & mask(51, 12),
+                d.perms,
+                c,
+            );
+        assert(root_reaches(mem, caps, eptp, d));
+        let seen = choose|seen: GuestPhysAddr|
+            (levels == 5 || seen & mask(51, 48) == 0) && #[trigger] ept_walk_reaches(
+                mem,
+                caps,
+                seen,
+                levels,
+                eptp,
+                Perms::all(),
+                d,
+            );
+        lemma_reaches_through(mem, caps, seen, gpa, levels, eptp, Perms::all(), d, c);
+        lemma_reaches(mem, caps, seen, levels, eptp, Perms::all(), d);
+        if levels == 4 {
+            lemma_prefix_above(seen, gpa, d.level, 4);
+            assert(mask(51, 48) == (u64::MAX >> 12u64) & (u64::MAX << 48u64));
+            assert(gpa & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0) by (bit_vector)
+                requires
+                    seen >> 39u64 == gpa >> 39u64,
+                    seen & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0,
+            ;
+        }
+    }
+}
+
+/// A fill by a processor running with `ctx` keeps the cache fresh for `eptp`, unless the
+/// processor runs with the same EPTRTA but another EPT pointer: it caches mappings that walks of
+/// memory, or walks resumed below fresh cached mappings, reach.
+pub proof fn lemma_fill_keeps_fresh(
+    mem: PhysMem,
+    caps: EptCaps,
+    ctx: TlbContext,
+    pre: TlbState,
+    post: TlbState,
+    eptp: u64,
+)
+    requires
+        ept_levels(eptp) == 4 || ept_levels(eptp) == 5,
+        ctx.eptp == eptp || eptrta(ctx.eptp) != eptrta(eptp),
+        tlb_fresh(mem, caps, pre, eptp),
+        tlb_fill(mem, caps, ctx, pre, post),
+    ensures
+        tlb_fresh(mem, caps, post, eptp),
+{
+    if exists|c: GuestPhysCached| #[trigger]
+        ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == (TlbState {
+            guest_phys: pre.guest_phys.insert(c),
+            ..pre
+        }) {
+        let c = choose|c: GuestPhysCached| #[trigger]
+            ept_may_cache(mem, caps, pre.guest_phys, ctx.eptp, c) && post == TlbState {
+                guest_phys: pre.guest_phys.insert(c),
+                ..pre
+            };
+        if c.eptrta == eptrta(eptp) {
+            lemma_fresh_fill_reaches(mem, caps, pre, eptp, c);
+        }
+        assert forall|e: GuestPhysCached| #[trigger]
+            post.guest_phys.contains(e) && e.eptrta == eptrta(eptp) implies root_reaches(
+            mem,
+            caps,
+            eptp,
+            e,
+        ) by {
+            if e != c {
+                assert(pre.guest_phys.contains(e));
+            }
+        }
+    } else {
+        let c = choose|c: CombinedCached| #[trigger]
+            combined_may_cache(mem, caps, pre, ctx, c) && post == TlbState {
+                combined: pre.combined.insert(c),
+                ..pre
+            };
+        if c.eptrta == eptrta(eptp) {
+            let (gpa, t) = choose|gpa: GuestPhysAddr, t: EptTranslation| #[trigger]
+                ept_may_translate(
+                    mem,
+                    caps,
+                    pre.guest_phys,
+                    ctx.eptp,
+                    gpa,
+                    EptResult::Translated(t),
+                ) && frame_number(c.frame) == frame_number(ept_phys_addr(t, gpa)) && c.perms.within(
+                    t.perms,
+                );
+            lemma_fresh_translation(mem, caps, pre, eptp, gpa, EptResult::Translated(t));
+            assert(ept_walk(mem, caps, eptp, gpa) == EptResult::Translated(t));
+        }
+        assert forall|e: CombinedCached| #[trigger]
+            post.combined.contains(e) && e.eptrta == eptrta(eptp) implies walk_covers(
+            mem,
+            caps,
+            eptp,
+            e,
+        ) by {
+            if e != c {
+                assert(pre.combined.contains(e));
+            }
+        }
     }
 }
 

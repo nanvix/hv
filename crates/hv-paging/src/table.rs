@@ -125,7 +125,7 @@ fn clear<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64)
 
 /// Sets entry `j` of the table at `frame`, a table at `level`, to map the page at `addr` plus `j`
 /// pages of the size that entries at `level` map, with `attrs`: the pages that cover the page at
-/// `addr` one level up.
+/// `addr` one level up. Every memory that it goes through holds the other frames as they were.
 fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, attrs: F::Attrs)
     requires
         old(mem).inv(),
@@ -148,8 +148,16 @@ fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, 
                 addr: (addr + j * page_size(level as nat)) as u64,
                 attrs,
             }),
+        final(mem).history().len() == old(mem).history().len() + 512,
+        final(mem).history().subrange(0, old(mem).history().len() as int) == old(mem).history(),
+        final(mem).history().last() == final(mem).contents(),
+        forall|k: int|
+            old(mem).history().len() <= k < final(mem).history().len() ==> old(
+                mem,
+            ).contents().remove(frame).submap_of(#[trigger] final(mem).history()[k]),
 {
     let ghost before = mem.contents();
+    let ghost start = mem.history();
     let size: u64 = if level == 1 {
         0x1000
     } else {
@@ -177,6 +185,14 @@ fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, 
                     addr: (addr + k * size) as u64,
                     attrs,
                 }),
+            start == old(mem).history(),
+            mem.history().len() == start.len() + j,
+            forall|k: int| 0 <= k < start.len() ==> #[trigger] mem.history()[k] == start[k],
+            j > 0 ==> mem.history().last() == mem.contents(),
+            forall|k: int|
+                start.len() <= k < mem.history().len() ==> before.remove(frame).submap_of(
+                    #[trigger] mem.history()[k],
+                ),
         decreases 512 - j,
     {
         proof {
@@ -185,6 +201,9 @@ fn fill<F: Format, M: TableMem>(mem: &mut M, frame: u64, level: u64, addr: u64, 
         let page = F::encode(Entry::Page { addr: addr + j * size, attrs }, level);
         mem.write(frame, j, page);
         j += 1;
+    }
+    proof {
+        assert(mem.history().subrange(0, start.len() as int) =~= start);
     }
 }
 
@@ -302,6 +321,82 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 Entry::Table { addr } => {
                     table = addr;
                     level -= 1;
+                },
+            }
+        }
+    }
+
+    /// Whether some address in the page at `level` that holds `va` maps a page. The table is
+    /// pruned, so that's whether the walk of `va` meets an entry that isn't absent by `level`: it
+    /// reads one entry per level at most.
+    pub fn maps_any(&self, va: u64, level: u64) -> (r: bool)
+        requires
+            self.wf(),
+            self.pruned(),
+            1 <= level <= self.spec_levels(),
+        ensures
+            r == exists|v: u64|
+                spec::same_page(v, va, level as nat, self.spec_levels() as nat) && #[trigger] self@(
+                    v,
+                ) is Some,
+    {
+        let mut table = self.root;
+        let mut l = self.levels;
+        loop
+            invariant
+                self.wf(),
+                self.pruned(),
+                1 <= level <= l <= self.levels,
+                self.has_node(table, l as nat),
+                spec::visits::<F>(self.contents(), self.root, self.levels as nat, va, table),
+            decreases l,
+        {
+            let i = index(va, l);
+            let entry = self.mem.read(table, i);
+            proof {
+                self.lemma_entry(table, i as int);
+            }
+            match F::decode(entry, l) {
+                Entry::Absent => {
+                    proof {
+                        assert forall|v: u64|
+                            spec::same_page(
+                                v,
+                                va,
+                                level as nat,
+                                self.levels as nat,
+                            ) implies #[trigger] self@(v) is None by {
+                            self.lemma_uses(va, table, v);
+                            assert(spec::same_page(v, va, l as nat, self.levels as nat));
+                            self.lemma_walk_visits(self.root, self.levels as nat, v, table);
+                        }
+                    }
+                    return false;
+                },
+                Entry::Page { .. } => {
+                    proof {
+                        self.lemma_walk_visits(self.root, self.levels as nat, va, table);
+                        assert(spec::same_page(va, va, level as nat, self.levels as nat));
+                        assert(self@(va) is Some);
+                    }
+                    return true;
+                },
+                Entry::Table { addr } => {
+                    if l == level {
+                        proof {
+                            assert(self.node_ok(addr));
+                            let v = self.lemma_some_page(addr);
+                            self.lemma_visits_parent(self.root, self.levels as nat, v, addr);
+                            self.lemma_uses(va, table, v);
+                            assert(self@(v) is Some);
+                        }
+                        return true;
+                    }
+                    proof {
+                        self.lemma_visits_next(self.root, self.levels as nat, va, table, addr);
+                    }
+                    table = addr;
+                    l -= 1;
                 },
             }
         }
@@ -657,6 +752,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ),
+            final(self).history() == old(self).history().push(final(self).contents()),
     {
         let ghost s = choose|s: u64| self.slot_at(va, level as nat, s);
         let mut table = self.root;
@@ -802,6 +898,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ),
+            final(self).history() == old(self).history().push(final(self).contents()),
     {
         let table = self.table_of(va, level);
         let i = index(va, level);
@@ -873,6 +970,7 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ),
+            final(self).history() == old(self).history().push(final(self).contents()),
     {
         proof {
             self.lemma_keeps(self.contents());
@@ -964,6 +1062,13 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                     old(self).spec_levels() as nat,
                     v,
                 ),
+            r is Ok ==> spec::steps(
+                old(self).history(),
+                final(self).history(),
+                old(self).contents(),
+                final(self).contents(),
+            ),
+            r is Err ==> final(self).history() == old(self).history(),
     {
         proof {
             self.lemma_keeps(self.contents());
@@ -990,7 +1095,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
             }
             self.mem.adopt(child);
             let ghost allocated = self.mem.contents();
+            let ghost adopted = self.mem.history();
             fill::<F, M>(&mut self.mem, child, level - 1, addr, attrs);
+            let ghost filled = self.mem.history();
             let link = F::encode(Entry::Table { addr: child }, level);
             self.mem.write(table, i, link);
             self.nodes = Ghost(
@@ -1040,6 +1147,24 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 }
                 assert(pre.keeps_links(self.contents()));
                 pre.lemma_keeps(self.contents());
+                // Until the link, every memory holds the tables as they were, and the frame that
+                // they don't link yet: adopted, then filled.
+                let n = pre.history().len();
+                assert(allocated.remove(child) =~= pre.contents());
+                assert forall|k: int|
+                    n <= k < self.history().len() - 1 implies pre.contents().submap_of(
+                    #[trigger] self.history()[k],
+                ) by {
+                    assert(self.history()[k] == filled[k]);
+                    if k == n {
+                        assert(filled[k] == adopted[k]);
+                    }
+                }
+                assert forall|k: int| 0 <= k < n implies #[trigger] self.history()[k]
+                    == pre.history()[k] by {
+                    assert(filled[k] == adopted[k]);
+                }
+                assert(self.history().subrange(0, n as int) =~= pre.history());
             }
         }
         Ok(())
