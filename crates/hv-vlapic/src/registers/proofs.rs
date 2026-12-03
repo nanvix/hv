@@ -6,7 +6,7 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::apic::logical_id;
+use hv_hwspec::apic::{icr_vector, logical_id};
 use hv_hwspec::bits::*;
 use hv_hwspec::lapic::access::LVT_MASK;
 use hv_hwspec::lapic::regs::{Lvt, lvt_status_bits, lvt_writable_bits};
@@ -49,6 +49,16 @@ pub proof fn lemma_u32_wide(x: u32)
         (x as u64) >> 32u64 == 0,
 {
     assert((x as u64) >> 32u64 == 0) by (bit_vector);
+}
+
+/// The ICR's vector, bits 7:0, as a mask and as a byte.
+pub proof fn lemma_vector(icr: u64)
+    ensures
+        icr_vector(icr) == icr & 0xff,
+        (icr & 0xff) as u8 == icr as u8,
+{
+    assert(mask(7, 0) == 0xff) by (compute);
+    assert((icr & 0xff) >> 0u64 == icr & 0xff && (icr & 0xff) as u8 == icr as u8) by (bit_vector);
 }
 
 /// The fields that a write of `value` sets, computed from `value` as the model computes them

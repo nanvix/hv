@@ -8,16 +8,23 @@
 use vstd::prelude::*;
 
 use crate::fixed::Fixed;
+use crate::ipi::{Delivery, Dest, delivery_mode};
 use crate::regs::{Lvt, Reg, VERSION};
 
 #[cfg(verus_only)]
 use crate::fixed::spec::power_up_state;
 #[cfg(verus_only)]
+use crate::ipi::spec::dest_matches;
+#[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::Lapic;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::access::{
     Apic, LVT_MASK, lvt_index, masked_lvt, read_allows, reserved_access_allows, write_allows,
 };
+#[cfg(verus_only)]
+use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::regs::{
     lvt_status_bits, lvt_writable_bits, rdmsr_faults, writable, wrmsr_faults, x2apic_reg, xapic_reg,
@@ -136,6 +143,59 @@ impl Registers {
         };
         assert(r@.lvt =~= Seq::new(7, |_i: int| LVT_MASK));
         r
+    }
+
+    /// What the IPI send path needs of this vLAPIC: its IDs, its LDR and DFR, and whether it's
+    /// software-enabled.
+    pub fn dest(&self) -> (r: Dest)
+        ensures
+            dest_matches(r, self@),
+    {
+        Dest {
+            x2apic_id: self.x2apic_id,
+            xapic_id: self.xapic_id,
+            ldr: self.ldr,
+            dfr: self.dfr,
+            enabled: self.fixed.software_enabled(),
+        }
+    }
+
+    /// Records the errors that sending the IPI with ICR value `icr`, in x2APIC mode (if `x2apic`)
+    /// or in xAPIC mode, detects: a send-illegal-vector error for a fixed or lowest-priority IPI
+    /// with vector 0 to 15. The vLAPIC sends lowest-priority IPIs, so the IPI goes out.
+    pub fn send(&mut self, icr: u64, x2apic: bool)
+        ensures
+            send_allows(old(self)@.ints.errors, icr, x2apic, true, final(self)@.ints.errors),
+            final(self)@ == (Apic {
+                ints: Lapic { errors: final(self)@.ints.errors, ..old(self)@.ints },
+                ..old(self)@
+            }),
+    {
+        proof {
+            lemma_vector(icr);
+        }
+        let mode = delivery_mode(icr, x2apic);
+        if matches!(mode, Some(Delivery::Fixed) | Some(Delivery::LowestPriority)) && icr & 0xff
+            < 16 {
+            self.fixed.record_error(0x20);
+        }
+    }
+
+    /// Takes the IPI with ICR value `icr`, in x2APIC mode (if `x2apic`) or in xAPIC mode, as one of
+    /// its receivers: a fixed or lowest-priority IPI as an edge-triggered fixed interrupt with the
+    /// ICR's vector. The other delivery modes leave the registers as they are, for the VP to act
+    /// on.
+    pub fn accept(&mut self, icr: u64, x2apic: bool)
+        ensures
+            receive_allows(old(self)@, final(self)@, icr, x2apic),
+    {
+        proof {
+            lemma_vector(icr);
+        }
+        let mode = delivery_mode(icr, x2apic);
+        if matches!(mode, Some(Delivery::Fixed) | Some(Delivery::LowestPriority)) {
+            self.fixed.receive(icr as u8, false);
+        }
     }
 
     /// What reading `r` returns, in x2APIC mode (if `x2apic`) or in xAPIC mode. An x2APIC ICR read
