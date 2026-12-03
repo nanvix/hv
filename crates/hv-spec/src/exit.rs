@@ -4,6 +4,13 @@
 //! VM exits (§4.6, and the root's intercepts of §4.3) and event injection.
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use hv_abi_verus::register::register_name;
+#[cfg(verus_only)]
+use vstd::arithmetic::power2::pow2;
+
+#[cfg(verus_only)]
+use crate::abi::{field, reg, reg_value, segment, table};
 use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
@@ -73,7 +80,8 @@ pub enum Exit {
     /// root's ICR writes, and parks APs itself instead of relying on the wait-for-SIPI activity
     /// state, which nested VMX lacks.
     Init,
-    /// SIPI, at a root VP that waits for one, also delivered by hv's ICR emulation.
+    /// SIPI, at a root VP that waits for one, also delivered by hv's ICR emulation. Its vector is
+    /// the ICR's 8-bit vector field.
     Sipi { vector: nat },
     /// A physical interrupt while a child runs: the CPU returns to the root, which takes the
     /// interrupt when it re-enables interrupts (§4.4).
@@ -205,16 +213,81 @@ pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: Ex
     arbitrary::<spec_fn(Regs, (nat, nat, nat, nat), ExitInfo) -> Regs>()(regs, result, info)
 }
 
-/// A VP's state after INIT, which resets most of it (§4.2).
+/// A VP's state after INIT (§4.2), on a processor whose signature (CPUID.01H:EAX) is
+/// `signature`: the architectural INIT state of SDM Vol. 3A Table 12-1, as hv-hwspec's `init`
+/// models it and hv-vp sets it. EDX holds the signature, and the other general registers 0; RIP
+/// is FFF0H and RFLAGS 2; CR0 has ET and keeps CD and NW, and has NE too, since VMX operation
+/// fixes it to 1 and the root sees it; CR2, CR3, CR4, and CR8 are 0; DR0 to DR3 are 0, DR6
+/// FFFF_0FF0H, and DR7 400H; IA32_EFER is 0; CS is F000H with base FFFF_0000H, the other segment
+/// registers 0 with base 0, all with limit FFFFH, attributes 93H for the code and data segments,
+/// 82H for LDTR, and 8BH for TR; GDTR and IDTR have base 0 and limit FFFFH; and nothing is
+/// pending or blocked. Everything else is kept: the XMM and other XSAVE state, XCR0, the other
+/// MSRs, the MTRRs, and the TSC. INIT also clears MPX's state, which the root never has, since
+/// its CPUID view hides MPX.
 #[verifier::opaque]
-pub open spec fn init_state(regs: Regs) -> Regs {
-    arbitrary::<spec_fn(Regs) -> Regs>()(regs)
+pub open spec fn init_state(regs: Regs, signature: nat) -> Regs {
+    use register_name::*;
+    let cr0 = reg_value(regs, reg(CR0)) as nat;
+    let data = |attributes: nat| segment(0, 0xffff, 0, attributes);
+    regs.union_prefer_right(
+        map![
+            reg(RAX) => 0,
+            reg(RCX) => 0,
+            reg(RDX) => signature as int,
+            reg(RBX) => 0,
+            reg(RSP) => 0,
+            reg(RBP) => 0,
+            reg(RSI) => 0,
+            reg(RDI) => 0,
+            reg(R8) => 0,
+            reg(R9) => 0,
+            reg(R10) => 0,
+            reg(R11) => 0,
+            reg(R12) => 0,
+            reg(R13) => 0,
+            reg(R14) => 0,
+            reg(R15) => 0,
+            reg(RIP) => 0xfff0,
+            reg(RFLAGS) => 2,
+            reg(CR0) => (0x30 + field(cr0, 29, 4) * pow2(29)) as int,
+            reg(CR2) => 0,
+            reg(CR3) => 0,
+            reg(CR4) => 0,
+            reg(CR8) => 0,
+            reg(DR0) => 0,
+            reg(DR1) => 0,
+            reg(DR2) => 0,
+            reg(DR3) => 0,
+            reg(DR6) => 0xffff_0ff0,
+            reg(DR7) => 0x400,
+            reg(EFER) => 0,
+            reg(CS) => segment(0xffff_0000, 0xffff, 0xf000, 0x93),
+            reg(SS) => data(0x93),
+            reg(DS) => data(0x93),
+            reg(ES) => data(0x93),
+            reg(FS) => data(0x93),
+            reg(GS) => data(0x93),
+            reg(LDTR) => data(0x82),
+            reg(TR) => data(0x8b),
+            reg(GDTR) => table(0, 0xffff),
+            reg(IDTR) => table(0, 0xffff),
+            reg(PENDING_INTERRUPTION) => 0,
+            reg(INTERRUPT_STATE) => 0,
+            reg(PENDING_EVENT0) => 0,
+            reg(PENDING_EVENT1) => 0,
+        ],
+    )
 }
 
-/// A VP's state after a SIPI with `vector`: real mode, at the vector's page.
+/// A VP's state after a SIPI with `vector`, which reaches it while it waits for one: real mode at
+/// physical address `vector << 12`, with CS selector `vector << 8`, CS base `vector << 12`, the
+/// limit and attributes that INIT gave CS, and IP 0.
 #[verifier::opaque]
 pub open spec fn sipi_state(regs: Regs, vector: nat) -> Regs {
-    arbitrary::<spec_fn(Regs, nat) -> Regs>()(regs, vector)
+    regs.insert(
+        reg(register_name::CS),
+        segment(vector * 0x1000, 0xffff, vector * 0x100, 0x93),
+    ).insert(reg(register_name::RIP), 0)
 }
 
 /// Whether a VP with registers `regs` and activity `activity` can take event `e` now: an
@@ -233,9 +306,10 @@ pub open spec fn injected(regs: Regs, e: Event) -> Regs {
 }
 
 /// The root VP's state as DispatchVp returns: its own state, with the call's result and its
-/// outcome (`abi::dispatch_return`). The exit message of child VP `vp`, from `exit` and what the
-/// VMCS reports about it, `info`, names the VP and may carry its state `child`, since the root is
-/// the VMM (§4.3, §4.6); it goes to the run page, root memory, which the model leaves out.
+/// outcome, and RIP past its VMCALL, `len` bytes long (`abi::dispatch_return`). The exit message of
+/// child VP `vp`, from `exit` and what the VMCS reports about it, `info`, names the VP and may carry
+/// its state `child`, since the root is the VMM (§4.3, §4.6); it goes to the run page, root memory,
+/// which the model leaves out.
 #[verifier::opaque]
 pub open spec fn dispatch_return(
     root: Regs,
@@ -245,7 +319,7 @@ pub open spec fn dispatch_return(
     child: Regs,
     len: nat,
 ) -> Regs {
-    crate::abi::dispatch_return(root, exit)
+    crate::abi::dispatch_return(root, exit, len)
 }
 
 /// The VP that CPU `cpu` runs takes `exit`, which the VMCS reports with `info`.
@@ -270,7 +344,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& post == pre.with_vp(
                 v,
                 Vp {
-                    regs: init_state(pre.vp(v).regs),
+                    regs: init_state(pre.vp(v).regs, root_cpuid(cpu, 1, 0).0),
                     activity: Activity::WaitForSipi,
                     ..pre.vp(v)
                 },
@@ -278,6 +352,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         },
         Exit::Sipi { vector } => {
             &&& v.partition == ROOT
+            &&& vector < 0x100
             &&& pre.vp(v).activity is WaitForSipi
             &&& post == pre.with_vp(
                 v,
