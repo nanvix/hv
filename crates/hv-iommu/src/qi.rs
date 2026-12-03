@@ -70,6 +70,8 @@ impl<M: TableMem> Queue<M> {
 ///
 /// No wait names `status`'s word but the queue's own. The unit reads what `mem` holds: it
 /// snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with `flush`.
+/// Dropping `mem` frees no frame that the unit may still fetch, as it may after a `Timeout`:
+/// `VtdMem` frees none.
 pub unsafe fn enable<B: Bus, M: TableMem>(
     regs: &mut Regs<B>,
     mem: M,
@@ -123,6 +125,9 @@ pub unsafe fn enable<B: Bus, M: TableMem>(
 
 /// Submits the invalidations `descs`, then a wait, and waits until the unit has completed them
 /// all. `Timeout` also reports a queue that has used up its waits' data, after 2^32 - 2 requests.
+/// A `Timeout` may leave descriptors pending, which the unit may still fetch: the queue's `wf`
+/// no longer holds, so no request follows, and `enable`'s caller vouched that dropping the
+/// queue's memory frees none of its frames.
 ///
 /// # Safety
 ///
