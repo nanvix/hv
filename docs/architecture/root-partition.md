@@ -145,12 +145,12 @@ limitation.
   combined with PAT WC gives WC, so write-combining framebuffers work.
 - The root's MTRR reads and writes go to one copy for the whole root, not one per vCPU, because Linux programs the
   same MTRRs on every CPU and the identity EPT has one set of memory types. The partition table keeps it with the
-  root's EPT, under its lock. The root sees at most 16 variable ranges. Each write retypes the root's memory in two
-  steps ([memory](memory.md#the-roots-ept)), each followed by an acknowledged invalidation of the root's translations
-  on every CPU that runs the root, as an unmap's is ([memory](memory.md#unmap-and-tlb-shootdown)): first the large
-  pages that the new types cut are split, then the types change (orchestrator, 2026-12-02). Every write takes both
-  invalidations, even one that changes nothing, as hv-spec's step for it does. An invalid write gets #GP, and so
-  does one for which hv's memory can't hold the split tables; no type changes then:
+  root's EPT, under hv's lock. The root sees at most 16 variable ranges. Each write retypes the root's memory in two
+  steps ([memory](memory.md#the-roots-ept)), each followed by an acknowledged invalidation of the root's
+  translations, as for a deposit ([NMI policy](#the-nmi-policy-mailboxes-and-kicks)): first the large pages that the
+  new types cut are split, then the types change (orchestrator, 2026-12-02). Every write takes both invalidations,
+  even one that changes nothing, as hv-spec's step for it does. An invalid write gets #GP, and so does one for which
+  hv's memory can't hold the split tables; no type changes then:
 
 ```mermaid
 sequenceDiagram
@@ -158,7 +158,7 @@ sequenceDiagram
     participant H as hv on that CPU
     participant O as Other CPUs that run the root
     R->>H: MTRR write exit
-    Note over H: take the partition table's lock
+    Note over H: take hv's lock
     Note over H: split the large pages that the new types cut,<br/>keeping every frame's type
     H->>O: new root EPT generation, NMI kick
     O-->>H: INVEPT, ack
