@@ -5,8 +5,9 @@
 //! runs for the root's VMCALLs, on arguments that the root chooses, over the port doubles.
 //!
 //! A run builds a partition table as hv does at boot, with a pool that holds some of the root's
-//! RAM frames, and then makes calls as VMCALL executions do: a partition call on its own, or a run
-//! of memory and pool reps that `end_reps` ends. hv-spec gives the calls' outcomes as specification
+//! RAM frames, and then makes calls as VMCALL executions do: a partition call on its own, or one
+//! execution of a rep call, whose reps, of one memory or pool call with one header, run in order
+//! until one fails, and `end_reps` ends. hv-spec gives the calls' outcomes as specification
 //! functions, which have no executable form, so a run checks that no call panics, that no port is
 //! called outside its specification (the doubles assert it), and a few outcomes that the calls'
 //! documentation states: a successful map, unmap, or protect, of a 4 KiB page or a large one, is
@@ -92,9 +93,10 @@ enum Call {
         p: Partition,
         gfn: Gfn,
     },
-    /// The reps of a memory or pool call, and whether the IOTLB drain that ends them times out.
+    /// One execution of a rep call of the memory and pool calls: hv runs its reps in order until one
+    /// fails, then ends them; and whether the IOTLB drain that ends them times out.
     Reps {
-        reps: Vec<Rep>,
+        call: RepCall,
         drain_times_out: bool,
     },
     /// From now on, the root's EPT fails its hides and splits, its IOMMU domain its hides, or both,
@@ -115,32 +117,38 @@ enum Call {
     },
 }
 
-/// A rep of a memory or pool call. With `large`, a map, unmap, or protect works on the large page
-/// from guest frame `gfn` on.
+/// A rep call of the memory and pool calls, as the root's VMCALL gives it: one call, with its
+/// header and its elements (docs/abi.md, "Forms"). Rep `i` of a map, unmap, or protect works on
+/// guest frame `first + i`, or with `large` on the large page from guest frame `first + 512 * i`
+/// on; each rep of a map or a deposit takes its root frame from the elements.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
-enum Rep {
+enum RepCall {
     MapGpaPages {
         p: Partition,
-        gfn: Gfn,
-        frame: Frame,
+        first: Gfn,
         rights: u8,
         large: bool,
+        frames: Vec<Frame>,
     },
     UnmapGpaPages {
         p: Partition,
-        gfn: Gfn,
+        first: Gfn,
         large: bool,
+        count: u8,
     },
     ProtectGpaPages {
         p: Partition,
-        gfn: Gfn,
+        first: Gfn,
         rights: u8,
         large: bool,
+        count: u8,
     },
     DepositMemory {
-        frame: Frame,
+        frames: Vec<Frame>,
     },
-    WithdrawMemory,
+    WithdrawMemory {
+        count: u8,
+    },
 }
 
 /// A partition identifier.
@@ -341,11 +349,11 @@ fn execute(table: &mut Table, handles: &Handles, call: Call) -> bool {
             let _ = table.query_gpa(p.id(), gfn.value());
         }
         Call::Reps {
-            reps,
+            call,
             drain_times_out,
         } => {
-            for rep in reps {
-                execute_rep(table, rep);
+            if !execute_reps(table, call) {
+                return true;
             }
             handles.stuck.set(drain_times_out);
             // A drain that times out stops hv: DMA to the deposited frames may not have ended.
@@ -383,54 +391,118 @@ fn execute(table: &mut Table, handles: &Handles, call: Call) -> bool {
     true
 }
 
-/// Executes `rep`, one rep of a VMCALL execution.
-fn execute_rep(table: &mut Table, rep: Rep) {
-    match rep {
-        Rep::MapGpaPages {
+/// The guest frames that hv-hypercall accepts in a rep call's header: `first + span` may not pass
+/// 2^52.
+const GFN_RANGE: u64 = 1 << 52;
+
+/// The guest frames of the `count` reps of a map, unmap, or protect from guest frame `first` on, a
+/// large page each with `large`, or `None` if there are none or they pass `GFN_RANGE`, which
+/// hv-hypercall refuses before the first rep.
+fn gfns(first: u64, count: usize, large: bool) -> Option<impl Iterator<Item = u64>> {
+    let step = if large { LARGE_PAGE } else { 1 };
+    let span = step.checked_mul(count as u64)?;
+    let fits = count > 0 && first <= GFN_RANGE.checked_sub(span)?;
+    fits.then(|| (0..count as u64).map(move |i| first + i * step))
+}
+
+/// Runs the reps of `call`, one execution of a rep call, in order until one fails, as hv's
+/// dispatch does, and returns whether it ran any: hv-hypercall refuses a call with no reps or whose
+/// guest frames pass `GFN_RANGE` before the first. After each successful map, unmap, or protect,
+/// a query sees what it did.
+fn execute_reps(table: &mut Table, call: RepCall) -> bool {
+    match call {
+        RepCall::MapGpaPages {
             p,
-            gfn,
-            frame,
+            first,
             rights: bits,
             large,
+            frames,
         } => {
-            let (p, gfn, frame, rights) = (p.id(), gfn.value(), frame.value(), rights(bits));
-            let mapped = table.map_gpa(p, gfn, frame, rights, large, Ghost::assume_new());
-            if mapped.0.is_ok() {
+            let (p, rights) = (p.id(), rights(bits));
+            let Some(gfns) = gfns(first.value(), frames.len(), large) else {
+                return false;
+            };
+            for (gfn, frame) in gfns.zip(frames) {
+                let frame = frame.value();
+                let mapped = table.map_gpa(p, gfn, frame, rights, large, Ghost::assume_new());
+                if mapped.0.is_err() {
+                    break;
+                }
                 for i in pages(large) {
                     let mapping = Ok(Some((frame + i, rights)));
                     assert_eq!(table.query_gpa(p, gfn + i), mapping);
                 }
             }
         }
-        Rep::UnmapGpaPages { p, gfn, large } => {
-            let (p, gfn) = (p.id(), gfn.value());
-            let unmapped = table.unmap_gpa(p, gfn, large, Ghost::assume_new());
-            if unmapped.0.is_ok() {
+        RepCall::UnmapGpaPages {
+            p,
+            first,
+            large,
+            count,
+        } => {
+            let p = p.id();
+            let Some(gfns) = gfns(first.value(), usize::from(count), large) else {
+                return false;
+            };
+            for gfn in gfns {
+                if table
+                    .unmap_gpa(p, gfn, large, Ghost::assume_new())
+                    .0
+                    .is_err()
+                {
+                    break;
+                }
                 for i in pages(large) {
                     assert_eq!(table.query_gpa(p, gfn + i), Ok(None));
                 }
             }
         }
-        Rep::ProtectGpaPages {
+        RepCall::ProtectGpaPages {
             p,
-            gfn,
+            first,
             rights: bits,
             large,
+            count,
         } => {
-            let (p, gfn, rights) = (p.id(), gfn.value(), rights(bits));
-            let protected = table.protect_gpa(p, gfn, rights, large, Ghost::assume_new());
-            if protected.0.is_ok() {
+            let (p, rights) = (p.id(), rights(bits));
+            let Some(gfns) = gfns(first.value(), usize::from(count), large) else {
+                return false;
+            };
+            for gfn in gfns {
+                let protected = table.protect_gpa(p, gfn, rights, large, Ghost::assume_new());
+                if protected.0.is_err() {
+                    break;
+                }
                 for i in pages(large) {
                     let mapping = table.query_gpa(p, gfn + i);
                     assert!(matches!(mapping, Ok(Some((_, now))) if now == rights));
                 }
             }
         }
-        Rep::DepositMemory { frame } => {
-            let _ = table.deposit_memory(frame.value(), Ghost::assume_new());
+        RepCall::DepositMemory { frames } => {
+            if frames.is_empty() {
+                return false;
+            }
+            for frame in frames {
+                if table
+                    .deposit_memory(frame.value(), Ghost::assume_new())
+                    .0
+                    .is_err()
+                {
+                    break;
+                }
+            }
         }
-        Rep::WithdrawMemory => {
-            let _ = table.withdraw_memory(Ghost::assume_new());
+        RepCall::WithdrawMemory { count } => {
+            if count == 0 {
+                return false;
+            }
+            for _ in 0..count {
+                if table.withdraw_memory(Ghost::assume_new()).0.is_err() {
+                    break;
+                }
+            }
         }
     }
+    true
 }
