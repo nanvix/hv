@@ -62,7 +62,11 @@ enum Cmd {
         follow: bool,
     },
     /// Print hv's counters
-    Stats,
+    Stats {
+        /// Print hv's VM exits by basic exit reason instead, the root's and the children's
+        #[arg(long)]
+        exits: bool,
+    },
     /// Replace hvctl with the partition's VMM, as hv-partition@<NAME>.service does
     Exec { name: String },
 }
@@ -88,7 +92,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Create { manifest, start } => create(dir, &manifest, start),
         Cmd::Start { name } => {
             Manifest::load(dir, &name)?;
-            service(&name, "start")
+            start_service(&name)
         }
         Cmd::Stop { name } => service(&name, "stop"),
         Cmd::Pause { name } => service(&name, "freeze"),
@@ -96,7 +100,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Destroy { name } => destroy(dir, &name),
         Cmd::Console { name } => console(&name),
         Cmd::Log { follow } => diag::log(&Hv::open()?, &mut io::stdout().lock(), follow),
-        Cmd::Stats => diag::stats(&Hv::open()?, &mut io::stdout().lock()),
+        Cmd::Stats { exits: false } => diag::stats(&Hv::open()?, &mut io::stdout().lock()),
+        Cmd::Stats { exits: true } => diag::exit_stats(&Hv::open()?, &mut io::stdout().lock()),
         Cmd::Exec { name } => exec(dir, &name),
     }
 }
@@ -155,9 +160,23 @@ fn create(dir: &Path, path: &Path, start: bool) -> Result<()> {
         systemctl(&["enable", &unit(name)])?;
     }
     if start {
-        systemctl(&["start", &unit(name)])?;
+        start_service(name)?;
     }
     Ok(())
+}
+
+/// Starts the partition `name`'s service. Once it's stopped or failed, its VMM will create a new
+/// partition, so hv must hold fewer children than the most it can: hvctl says so here, rather than
+/// start a VMM that fails.
+fn start_service(name: &str) -> Result<()> {
+    let states = systemd::states(&[name.to_owned()])?;
+    if states
+        .iter()
+        .all(|state| matches!(state.state, "stopped" | "failed"))
+    {
+        diag::room(&Hv::open()?)?;
+    }
+    systemctl(&["start", &unit(name)])
 }
 
 /// Writes `text` to `installed` whole, unless `installed` exists: a new temporary file in the same
