@@ -4,14 +4,127 @@
 use vstd::arithmetic::power::pow;
 use vstd::prelude::*;
 
+use hv_partition::ports::spec::cpuid_of;
+use hv_partition::ports::vps::CpuidEntry;
 use hv_spec::abi::decode::le_u64;
-use hv_spec::abi::reset_value;
-use hv_spec::abi::xsave::{XSAVE_REST, area_size, le_value, rest, xcomp_byte, xmm_byte};
+use hv_spec::abi::xsave::{
+    CHILD_XSTATE, LAST_COMPONENT, XSAVE_REST, align64, area_end, area_size, features, has,
+    le_value, rest, table_result, xcomp_byte, xmm_byte,
+};
+use hv_spec::abi::{cpu_support, host_cpuid, reset_value};
+use hv_spec::state::CpuidKey;
 
 use super::RESET_FEATURES;
 use super::spec::reset_bytes;
 
 verus! {
+
+/// A VP's XSAVE components are among those that a child may enable.
+pub proof fn lemma_features_within(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>)
+    ensures
+        features(cpuid) & !0x2e7u64 == 0,
+{
+    let x = table_result(cpuid, 0xd, 0).0 as u64;
+    assert(((3u64 | x) & 0x2e7u64) & !0x2e7u64 == 0) by (bit_vector);
+}
+
+/// Rounding `n` up with a mask, `m & !63` for `m` = `n + 63`, as `xsave::area_size` does, gives
+/// `align64`.
+pub proof fn lemma_align64(n: u64, m: u64)
+    requires
+        n < 0x1_0000_0000,
+        m == n + 63,
+    ensures
+        m & !63u64 == align64(n as nat),
+        m & !63u64 <= m,
+{
+    assert(n % 64 == n & 63) by (bit_vector);
+    assert(n & 63 == 0 ==> m & !63u64 == n) by (bit_vector)
+        requires
+            n < 0x1_0000_0000,
+            m == n + 63,
+    ;
+    assert(n & 63 != 0 ==> m & !63u64 == n + 64 - (n & 63)) by (bit_vector)
+        requires
+            n < 0x1_0000_0000,
+            m == n + 63,
+    ;
+    assert(m & !63u64 <= m) by (bit_vector);
+}
+
+/// A compacted area's end only grows as its components from `c` on are laid out.
+pub proof fn lemma_area_end_grows(e: u64, c: nat, end: nat)
+    ensures
+        area_end(e, c, end) >= end,
+    decreases LAST_COMPONENT + 1 - c,
+{
+    if c <= LAST_COMPONENT {
+        let (size, _, flags, _) = cpu_support((0xd, c));
+        let start = if flags as u64 & 2 != 0 {
+            align64(end)
+        } else {
+            end
+        };
+        if has(e, c) {
+            lemma_area_end_grows(e, c + 1, start + size);
+        } else {
+            lemma_area_end_grows(e, c + 1, end);
+        }
+    }
+}
+
+/// What `cpu_support` reports for XSAVE component `c`, which a child may enable: the CPU's
+/// results `r` (`Blocks::cpuid`).
+pub proof fn lemma_component(c: nat, r: [u32; 4])
+    requires
+        2 <= c <= LAST_COMPONENT,
+        has(CHILD_XSTATE, c),
+        host_cpuid((0xd, c)) == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
+    ensures
+        cpu_support((0xd, c)) == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
+{
+    reveal(cpu_support);
+}
+
+/// The key of entry `k` of CPUID entries `s`, which no later entry has, gives the entry's results.
+pub proof fn lemma_cpuid_of_last(s: Seq<CpuidEntry>, k: int)
+    requires
+        0 <= k < s.len(),
+        forall|j: int| k < j < s.len() ==> #[trigger] s[j]@.0 != s[k]@.0,
+    ensures
+        cpuid_of(s).contains_key(s[k]@.0),
+        cpuid_of(s)[s[k]@.0] == s[k]@.1,
+    decreases s.len(),
+{
+    let rest = s.drop_last();
+    assert(s.last() == s[s.len() - 1]);
+    if k < s.len() - 1 {
+        assert(s[s.len() - 1]@.0 != s[k]@.0);
+        assert(rest[k] == s[k]);
+        assert forall|j: int| k < j < rest.len() implies #[trigger] rest[j]@.0 != rest[k]@.0 by {
+            assert(rest[j] == s[j]);
+        }
+        lemma_cpuid_of_last(rest, k);
+    }
+}
+
+/// A key that none of CPUID entries `s` has has no results.
+pub proof fn lemma_cpuid_of_absent(s: Seq<CpuidEntry>, key: CpuidKey)
+    requires
+        forall|j: int| 0 <= j < s.len() ==> #[trigger] s[j]@.0 != key,
+    ensures
+        !cpuid_of(s).contains_key(key),
+    decreases s.len(),
+{
+    if s.len() > 0 {
+        let rest = s.drop_last();
+        assert(s.last() == s[s.len() - 1]);
+        assert forall|j: int| 0 <= j < rest.len() implies #[trigger] rest[j]@.0 != key by {
+            assert(rest[j] == s[j]);
+        }
+        lemma_cpuid_of_absent(rest, key);
+    }
+}
 
 /// The rest of an XSAVE area's state (`xsave::XSAVE_REST`) depends on none of its XMM registers'
 /// bytes, nor on SSE's bit of XSTATE_BV.

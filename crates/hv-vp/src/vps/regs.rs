@@ -42,7 +42,7 @@ use proofs::*;
 use spec::*;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(super) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 

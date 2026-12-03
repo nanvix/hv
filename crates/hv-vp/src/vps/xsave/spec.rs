@@ -45,4 +45,17 @@ pub open spec fn reset_bytes(e: u64, area: Seq<u8>) -> bool {
             == 0
 }
 
+/// The CPUID key of leaf 0Dh's entry for subleaf 0 if `exact`, or else for every subleaf: the
+/// entries that a table's XSAVE components come from (`xsave::features`).
+pub open spec fn key_0d(exact: bool) -> CpuidKey {
+    CpuidKey {
+        leaf: 0xd,
+        subleaf: if exact {
+            Some(0)
+        } else {
+            None
+        },
+    }
+}
+
 } // verus!

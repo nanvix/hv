@@ -9,6 +9,8 @@ use vstd::prelude::*;
 use hv_hypercall::page::Page;
 use hv_partition::ports::HostRam;
 use hv_partition::root::cr::{actual_cr0, actual_cr4};
+#[cfg(verus_only)]
+use hv_spec::abi;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::CHILD_EXCEPTIONS;
@@ -82,7 +84,15 @@ pub trait Blocks<B: ControlBlock> {
 
     /// CPUID leaf `leaf`, subleaf `subleaf`, on this CPU: EAX, EBX, ECX, and EDX. hv's CPUs report
     /// the same XSAVE layout.
-    fn cpuid(leaf: u32, subleaf: u32) -> [u32; 4];
+    fn cpuid(leaf: u32, subleaf: u32) -> (r: [u32; 4])
+        ensures
+            abi::host_cpuid((leaf as nat, subleaf as nat)) == (
+                r[0] as nat,
+                r[1] as nat,
+                r[2] as nat,
+                r[3] as nat,
+            ),
+    ;
 
     /// The host's TSC, now.
     fn tsc() -> u64;
