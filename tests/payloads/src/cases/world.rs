@@ -15,7 +15,8 @@
 //!   reserved bit set, or one that VM entry refuses in real mode, leaves every dirty field dirty
 //!   and hv's copy of the registers as it was;
 //! - the VP's read of a guest page that its partition doesn't map exits to the VMM with the
-//!   page's address, once hv's walk of the partition's EPT finds that the access is denied;
+//!   page's address, once hv's walk of the partition's EPT finds that the access is denied, and a
+//!   write to a page that it maps read-only exits as a GPA intercept instead;
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself.
 
@@ -41,24 +42,26 @@ static POOL: Frames<32> = Frames::new();
 struct Page([u8; PAGE_SIZE]);
 
 /// The root pages that the case shares with hv and the child: the VP's run page, then the child's
-/// low page and its reset page.
-struct Shared(UnsafeCell<[Page; 4]>);
+/// low page, its reset page, and a page that it may only read.
+struct Shared(UnsafeCell<[Page; 5]>);
 
 // SAFETY: only the BSP's cases use the pages, one call at a time.
 unsafe impl Sync for Shared {}
 
-static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 4]));
+static SHARED: Shared = Shared(UnsafeCell::new([const { Page([0; PAGE_SIZE]) }; 5]));
 
 /// The pages of [`SHARED`].
 const CONTROL: usize = 0;
 const REGISTERS: usize = 1;
 const LOW: usize = 2;
 const RESET: usize = 3;
+const READ_ONLY: usize = 4;
 
-/// The guest pages of the low page, which holds the real-mode IVT and the stack, and of the reset
-/// page, which holds the code.
+/// The guest pages of the low page, which holds the real-mode IVT and the stack, of the reset
+/// page, which holds the code, and of the page that the child may only read.
 const LOW_PAGE: u64 = 0;
 const RESET_PAGE: u64 = 0xf_ffff;
+const READ_ONLY_PAGE: u64 = 0x10;
 /// The code at F000:F000, the reset page's first byte: `mov al, 42h; out E9h, al; jmp $`.
 const CODE: [u8; 6] = [0xb0, 0x42, 0xe6, 0xe9, 0xeb, 0xfe];
 /// The port that the code writes, the byte that it writes, and the IPs of the `out` and the spin.
@@ -111,6 +114,16 @@ const RESET_VECTOR: (usize, [u8; 3]) = (0xff0, [0xe9, 0x0d, 0xf0]);
 const UNMAPPED_IP: u64 = 0xf400;
 const UNMAPPED_OFFSET: u64 = 0x2000;
 const UNMAPPED_CODE: (usize, [u8; 6]) = (0x400, [0x2e, 0xa0, 0x00, 0x20, 0xeb, 0xfe]);
+/// The code at F000:F500: `mov ax, 1000h; mov ds, ax; mov byte [0], 1; jmp $`, a write to the
+/// read-only page's first byte, at [`READ_ONLY_STORE_IP`].
+const READ_ONLY_IP: u64 = 0xf500;
+const READ_ONLY_STORE_IP: u64 = 0xf505;
+const READ_ONLY_CODE: (usize, [u8; 12]) = (
+    0x500,
+    [
+        0xb8, 0x00, 0x10, 0x8e, 0xd8, 0xc6, 0x06, 0x00, 0x00, 0x01, 0xeb, 0xfe,
+    ],
+);
 /// The stack pointer that the #DB loop starts with: the low page's top.
 const STACK: u64 = 0x1000;
 /// RFLAGS with TF, and its reserved bit 1.
@@ -273,6 +286,7 @@ pub fn run(h: &mut Harness) {
         reserved_flags(h, child);
         refused_takes_nothing(h, child);
         unmapped(h, child);
+        read_only(h, child);
         pred_cmd(h, child);
         db_loop(h, child);
     }
@@ -307,6 +321,7 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
     write(RESET, XSTATE_CODE);
     write(RESET, PRED_CMD_CODE);
     write(RESET, UNMAPPED_CODE);
+    write(RESET, READ_ONLY_CODE);
     write(RESET, RESET_VECTOR);
     let input = [child, 0, frame(CONTROL), frame(REGISTERS)];
     // SAFETY: CreateVp makes the run page's frames the VP's, which the case only reads and
@@ -316,11 +331,16 @@ fn setup(h: &mut Harness) -> (Option<u64>, bool) {
         "CreateVp creates VP 0 in its reset state, with its run page",
         created == Status::SUCCESS,
     );
-    let mapped = [(LOW_PAGE, LOW), (RESET_PAGE, RESET)]
-        .into_iter()
-        .all(|(page, i)| map(child, page, frame(i)) == Status::SUCCESS);
+    let all = Access::READ.0 | Access::WRITE.0 | Access::EXECUTE.0;
+    let mapped = [
+        (LOW_PAGE, LOW, all),
+        (RESET_PAGE, RESET, all),
+        (READ_ONLY_PAGE, READ_ONLY, Access::READ.0),
+    ]
+    .into_iter()
+    .all(|(page, i, rights)| map(child, page, frame(i), rights) == Status::SUCCESS);
     h.check(
-        "MapGpaPages maps the child's low page and reset page",
+        "MapGpaPages maps the child's low page, reset page, and read-only page",
         mapped,
     );
     let finalized = status(fast(CallCode::FINALIZE_PARTITION, child, 0));
@@ -687,6 +707,41 @@ fn unmapped(h: &mut Harness, child: u64) {
     }
 }
 
+/// A VP's write to a page that its partition maps read-only exits to the VMM with a GPA_INTERCEPT
+/// message for the page: hv's walk of the partition's EPT finds the page, whose rights deny the
+/// write.
+fn read_only(h: &mut Harness, child: u64) {
+    set_rip(READ_ONLY_IP);
+    let outcome = dispatch(child);
+    let message = control().message;
+    // SAFETY: the payload holds at least a MemoryIntercept, which is plain data.
+    let memory = unsafe {
+        message
+            .payload
+            .as_ptr()
+            .cast::<MemoryIntercept>()
+            .read_unaligned()
+    };
+    let what = "a VP's write to a read-only page exits to the VMM with GPA_INTERCEPT";
+    if outcome == Ok(DispatchOutcome::EXIT)
+        && message.header.kind == MessageType::GPA_INTERCEPT
+        && memory.header.access_type == AccessType::WRITE
+        && memory.header.rip == READ_ONLY_STORE_IP
+        && memory.gpa == READ_ONLY_PAGE << 12
+    {
+        h.check(what, true);
+    } else {
+        let kind = message.header.kind.0;
+        h.check(
+            format_args!(
+                "{what} (got {outcome:?}, message {kind:#x}, GPA {:#x}, RIP {:#x})",
+                memory.gpa, memory.header.rip
+            ),
+            false,
+        );
+    }
+}
+
 /// A DispatchVp that fails the entry checks takes none of the VMM's register-page fields: with a
 /// dirty RAX and a dirty RFLAGS that sets VM, which VM entry refuses in real mode, the call fails
 /// with INVALID_REGISTER_VALUE, both fields stay dirty, and hv's copy of RAX shows once the VMM
@@ -912,7 +967,7 @@ fn db_loop(h: &mut Harness, child: u64) {
 fn teardown(h: &mut Harness, child: u64) {
     let deleted = status(fast(CallCode::DELETE_VP, child, 0));
     h.check("DeleteVp deletes the idle VP", deleted == Status::SUCCESS);
-    let unmapped = [LOW_PAGE, RESET_PAGE]
+    let unmapped = [LOW_PAGE, RESET_PAGE, READ_ONLY_PAGE]
         .into_iter()
         .all(|page| unmap(child, page) == Status::SUCCESS);
     h.check("UnmapGpaPages unmaps the child's pages", unmapped);
@@ -946,12 +1001,12 @@ fn status(regs: Result<Regs, catch::Exception>) -> Status {
 
 /// MapGpaPages of root frame `frame` at guest page `page` of `child`, readable, writable, and
 /// executable.
-fn map(child: u64, page: u64, frame: u64) -> Status {
+/// MapGpaPages of root frame `frame` at guest page `page` of `child`, with rights `rights`.
+fn map(child: u64, page: u64, frame: u64, rights: u64) -> Status {
     let Some(control) = Control::rep(CallCode::MAP_GPA_PAGES, 1) else {
         return hypercall::RAISED;
     };
-    let rights = Access::READ.0 | Access::WRITE.0 | Access::EXECUTE.0;
-    // SAFETY: the case gives the child its own two pages, which it writes only before it maps
+    // SAFETY: the case gives the child its own pages, which it writes only before it maps
     // them.
     status(unsafe { hypercall::paged(control, [child, page, rights, frame]) })
 }

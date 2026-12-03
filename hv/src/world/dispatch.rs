@@ -116,6 +116,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         enabled: 0,
         run_page: [0; 2],
         nested_root: 0,
+        mapped: false,
         windows: Windows {
             interrupt: false,
             class: 0,
@@ -249,6 +250,8 @@ struct Child<'a> {
     run_page: [u64; 2],
     /// The root of the partition's EPT, which the VP's control block holds.
     nested_root: u64,
+    /// The last EPT violation that wasn't spurious hit a page that the partition maps.
+    mapped: bool,
     windows: Windows,
     /// The event that the run page asks hv to inject, which `took` asserts.
     event: Option<Injection>,
@@ -366,7 +369,12 @@ impl Child<'_> {
                 access: rights,
                 ..
             } => message(
-                MessageType::UNMAPPED_GPA,
+                // A mapped page whose rights deny the access, or none (docs/abi.md).
+                if self.mapped {
+                    MessageType::GPA_INTERCEPT
+                } else {
+                    MessageType::UNMAPPED_GPA
+                },
                 MemoryIntercept {
                     header: self.header(0, access_of(rights), interrupted),
                     cache_type: 0,
@@ -667,9 +675,19 @@ impl Host<Block> for Child<'_> {
             write: access.write,
             execute: access.execute,
         };
-        // The walk ends before this CPU's next entry refreshes its generation
-        // (`shootdown::enter`), so no table that it reaches leaves the pool meanwhile.
-        ept::allows(&space::direct_load(), self.nested_root, gpa, access)
+        const ANY: ept::Rights = ept::Rights {
+            read: false,
+            write: false,
+            execute: false,
+        };
+        // The walks end before this CPU's next entry refreshes its generation
+        // (`shootdown::enter`), so no table that they reach leaves the pool meanwhile.
+        let load = space::direct_load();
+        if ept::allows(&load, self.nested_root, gpa, access) {
+            return true;
+        }
+        self.mapped = ept::allows(&load, self.nested_root, gpa, ANY);
+        false
     }
 
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
