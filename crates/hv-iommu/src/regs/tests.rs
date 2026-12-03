@@ -39,10 +39,12 @@ fn submits_to_the_invalidation_queue() {
 
 #[test]
 fn turns_off_what_firmware_left_on() {
+    // Firmware's last request ended with a wait, which the unit fetched.
     let sim = Sim {
         gsts: Cell::new(QIE | IRE),
         head: Cell::new(5),
         tail: Cell::new(5),
+        last_wait: Cell::new(true),
         ..Sim::default()
     };
     let mut regs = Regs::new(&sim);
@@ -63,10 +65,25 @@ fn keeps_a_queue_with_descriptors_to_fetch() {
         gsts: Cell::new(QIE),
         head: Cell::new(3),
         tail: Cell::new(5),
+        last_wait: Cell::new(true),
         ..Sim::default()
     };
     let mut regs = Regs::new(&sim);
     assert_eq!(regs.queue_ends(), (3 << 4, 5 << 4));
+    regs.clear_qie();
+    assert_eq!(regs.status() & QIE, QIE);
+}
+
+#[test]
+fn keeps_a_queue_whose_last_descriptor_isnt_a_wait() {
+    let sim = Sim {
+        gsts: Cell::new(QIE),
+        head: Cell::new(5),
+        tail: Cell::new(5),
+        ..Sim::default()
+    };
+    let mut regs = Regs::new(&sim);
+    assert_eq!(regs.queue_ends(), (5 << 4, 5 << 4));
     regs.clear_qie();
     assert_eq!(regs.status() & QIE, QIE);
 }
