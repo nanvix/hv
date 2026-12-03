@@ -119,20 +119,6 @@ pub open spec fn ran(pre: Guest, post: Guest) -> bool {
     &&& post.vp_tag == pre.vp_tag
 }
 
-impl View for Activity {
-    type V = hv_spec::state::Activity;
-
-    /// hv-spec's activity: a halted VP is active there, since halting is the guest's own
-    /// business until an event wakes it.
-    open spec fn view(&self) -> hv_spec::state::Activity {
-        match self {
-            Activity::Active | Activity::Halted => hv_spec::state::Activity::Active,
-            Activity::WaitForSipi => hv_spec::state::Activity::WaitForSipi,
-            Activity::Shutdown => hv_spec::state::Activity::Shutdown,
-        }
-    }
-}
-
 /// Segment register `s` of guest `g` has base `base`, limit `limit`, and attributes `attributes`.
 pub open spec fn has_segment(g: Guest, s: Segment, base: u64, limit: u64, attributes: u64) -> bool {
     &&& g.reg(Reg::Base(s)) == base && g.reg(Reg::Limit(s)) == limit
@@ -166,6 +152,20 @@ pub open spec fn real_mode(g: Guest, fixed: Fixed) -> bool {
     &&& has_segment(g, Segment::Tr, 0, 0xffff, 0x8b) && g.reg(Reg::Selector(Segment::Tr)) == 0
     &&& g.reg(Reg::GdtrBase) == 0 && g.reg(Reg::GdtrLimit) == 0xffff
     &&& g.reg(Reg::IdtrBase) == 0 && g.reg(Reg::IdtrLimit) == 0xffff
+}
+
+impl View for Activity {
+    type V = hv_spec::state::Activity;
+
+    /// hv-spec's activity: a halted VP is active there, since halting is the guest's own
+    /// business until an event wakes it.
+    open spec fn view(&self) -> hv_spec::state::Activity {
+        match self {
+            Activity::Active | Activity::Halted => hv_spec::state::Activity::Active,
+            Activity::WaitForSipi => hv_spec::state::Activity::WaitForSipi,
+            Activity::Shutdown => hv_spec::state::Activity::Shutdown,
+        }
+    }
 }
 
 } // verus!
