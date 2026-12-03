@@ -1,12 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
 use hv_spec::state::{Domain, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
+use crate::ports::MAX_GFN;
 use crate::ports::spec::pool_of;
 
 verus! {
@@ -55,6 +57,48 @@ pub open spec fn pends(pending: Option<u16>, p: PartitionId) -> bool {
     match pending {
         Some(q) => q as nat == p,
         None => false,
+    }
+}
+
+/// Frame `f` is RAM that the root reaches: its own, or shared with a child.
+pub open spec fn root_ram(s: State, f: Frame) -> bool {
+    s.frames.contains_key(f) && (s.frames[f] is Root || s.frames[f] is Shared)
+}
+
+/// What `reason` says about a map rep of guest frame `g` of child `p` to frame `f` with rights
+/// `perms`, a large page from there on if `large`, that isn't valid in `s`.
+pub open spec fn map_refused(
+    s: State,
+    p: PartitionId,
+    g: Gfn,
+    f: Frame,
+    perms: Perms,
+    large: bool,
+    reason: Reason,
+) -> bool {
+    match reason {
+        Reason::Partition => !s.is_child(p),
+        Reason::Parameter => if large {
+            !perms.wf() || g % LARGE_PAGE_FRAMES != 0 || f % LARGE_PAGE_FRAMES != 0 || g
+                + LARGE_PAGE_FRAMES > MAX_GFN as nat
+        } else {
+            !perms.wf() || g >= MAX_GFN as nat
+        },
+        Reason::InUse => if large {
+            ||| s.is_child(p) && exists|x: Gfn|
+                in_page(g, x) && #[trigger] s.aspace(p).contains_key(x)
+            ||| exists|h: Frame|
+                in_page(f, h) && #[trigger] s.frames.contains_key(h) && s.frames[h] is Shared
+        } else {
+            ||| s.is_child(p) && s.aspace(p).contains_key(g)
+            ||| s.frames.contains_key(f) && s.frames[f] is Shared
+        },
+        Reason::Access => if large {
+            exists|h: Frame| in_page(f, h) && !#[trigger] root_ram(s, h)
+        } else {
+            !root_ram(s, f)
+        },
+        _ => false,
     }
 }
 
