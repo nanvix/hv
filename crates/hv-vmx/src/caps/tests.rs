@@ -83,6 +83,24 @@ fn large_leaves_need_pschange_mc_no_on_every_cpu() {
     assert!(!leaves.allowed());
 }
 
+#[test]
+fn large_leaves_need_2_mib_ept_pages_on_every_cpu() {
+    // Nested VMX under WHPX supports 2-MByte EPT pages (IA32_VMX_EPT_VPID_CAP[16]); without them a
+    // 2 MiB leaf is an EPT misconfiguration, even where PSCHANGE_MC_NO is enumerated.
+    let with = discover(&NESTED).unwrap();
+    let without = discover(&Raw {
+        ept_vpid_cap: NESTED.ept_vpid_cap & !(1 << 16),
+        ..NESTED
+    })
+    .unwrap();
+    assert!(with.large_leaf());
+    assert!(without.pschange_mc_no() && !without.large_leaf());
+    let mut leaves = LargeLeaves::start();
+    leaves.add(&with);
+    leaves.add(&without);
+    assert!(!leaves.allowed());
+}
+
 type Case = (fn(&mut Raw), Missing);
 
 #[test]
