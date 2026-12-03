@@ -101,7 +101,9 @@ Actions usage", until a maintainer turns them back on, so hv's repository runs t
 rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes from the fork's `hv/main`, then
 clippy (`-D warnings`), rustdoc, and the tests of `virt_hv` alone, with OpenVMM's toolchain and `--locked`. A
 `virt_hv` pull request's body links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its
-pull requests if its workflows come back.
+pull requests if its workflows come back. The run executes the commit's build scripts and tests on `main`'s ref, in
+`main`'s cache scope, so the job has no cache step, and so it can't write cache entries that hv's CI would restore;
+dispatch it only on commits that the fleet wrote and that you've read.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus and verusfmt are the Linux releases that
@@ -110,8 +112,7 @@ pull requests if its workflows come back.
 - Each job has its own cargo cache, keyed on `rust-toolchain.toml` and `Cargo.lock`; Verus and verusfmt are cached
   by digest. Pull requests start from `main`'s caches, and only runs on `main` save cargo caches: a pull request's
   own entries, one per job, would fill the repository's 10 GB of caches, and GitHub would evict `main`'s, the
-  `kernel-hv` RPMs among them. `virt_hv` caches only OpenVMM's downloads, keyed on the fork's `Cargo.lock`, for the
-  same reason.
+  `kernel-hv` RPMs among them. `virt_hv` has no cache: it runs another repository's code in `main`'s scope.
 - The workflows get a read-only token and no secrets, and every action is pinned by commit SHA.
 
 ## Reproducing CI locally
