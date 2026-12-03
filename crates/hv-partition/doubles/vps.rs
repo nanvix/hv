@@ -11,9 +11,11 @@ extern crate std;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use super::*;
-use crate::partition::Phase;
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_mm::frames::Frames;
+use hv_partition::partition::Phase;
+use hv_partition::ports::NoMemory;
+use hv_partition::ports::vps::*;
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and its child's EPT root.
@@ -206,6 +208,17 @@ impl Vps for Directory {
 
     fn tsc(&self) -> u64 {
         self.tsc
+    }
+
+    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64) {
+        assert!(self.exists(p, i) && flags < 16);
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        // The double maps the first 4096 guest-virtual pages 0x100 pages up.
+        if gva_page < 0x1000 {
+            (0, gva_page + 0x100)
+        } else {
+            (1, 0)
+        }
     }
 
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {

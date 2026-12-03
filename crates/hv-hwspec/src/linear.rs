@@ -20,6 +20,9 @@ use crate::paging32::*;
 #[cfg(verus_only)]
 use crate::pkeys::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// The processor features that translation depends on (§5.1.4).
