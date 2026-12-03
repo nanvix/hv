@@ -101,9 +101,9 @@ impl Local {
     /// identifiers and the last generation issued, `last`. The CPU reads, runs, and caches
     /// translations of partition identifiers only. Its flushes are at generations that were
     /// issued, and that the partitions have had. It caches translations of a partition under the
-    /// generation that it flushed for the partition or a later one. While it runs a partition, it
-    /// accounts for every translation of the partition that it caches as it runs, under the
-    /// generation that it flushed.
+    /// generation that it last flushed for the partition, since a flush drops the partition's
+    /// pairs. While it runs a partition, it accounts for every translation of the partition that it
+    /// caches as it runs, under that generation.
     pub open spec fn ok(self, gens: Map<nat, nat>, last: nat) -> bool {
         &&& match self.phase {
             Phase::Checked { p, g } => gens.contains_key(p) && self.flushed_gen(p) <= g <= gens[p],
@@ -116,7 +116,7 @@ impl Local {
             self.flushed.contains_key(p) ==> self.flushed[p] <= last && (gens.contains_key(p)
                 ==> self.flushed[p] <= gens[p])
         &&& forall|e: (nat, nat)| #[trigger]
-            self.tlb.contains(e) ==> gens.contains_key(e.0) && self.flushed_gen(e.0) <= e.1
+            self.tlb.contains(e) ==> gens.contains_key(e.0) && e.1 == self.flushed_gen(e.0) && e.1
                 <= gens[e.0]
     }
 }

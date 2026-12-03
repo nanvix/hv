@@ -2,10 +2,14 @@
 # Builds a fuzz target from fuzz/ with cargo-fuzz and runs it, or minimizes an input that it
 # failed on (`cargo xtask fuzz`). docker/README.md has the contract.
 #
-#   fuzz.sh run <target> <seconds>              fuzz for <seconds>; failing inputs go to
+#   fuzz.sh run <target> <seconds> [flag...] -- [seed...]
+#                                               fuzz for <seconds>, with libFuzzer's <flag>s, from
+#                                               fuzz/corpus/<target>/ and the <seed> files, paths
+#                                               from the repository's root; failing inputs go to
 #                                               /out/fuzz/<target>/
-#   fuzz.sh tmin <target> <artifact> <seconds>  minimize <artifact>, a file under /out/fuzz/<target>/,
-#                                               for <seconds>
+#   fuzz.sh tmin <target> <artifact> <seconds> [flag...]
+#                                               minimize <artifact>, a file under /out/fuzz/<target>/,
+#                                               for <seconds>, with the same <flag>s
 set -euo pipefail
 source /src/docker/scripts/lib.sh
 
@@ -37,23 +41,46 @@ mkdir -p "$out"
 case $mode in
 run)
     seconds=$3
+    shift 3
+    # The flags that fuzz/Cargo.toml's [package.metadata.flags] gives the target, then, after a
+    # `--`, the files that its [package.metadata.seeds] names.
+    flags=()
+    while (($#)) && [[ $1 != -- ]]; do
+        flags+=("$1")
+        shift
+    done
+    if (($#)); then
+        shift
+    fi
     # The corpus grows in the cache volume. libFuzzer also reads the seeds in fuzz/corpus/<target>/
-    # in place, and writes what it adds to the first directory only.
+    # in place, and the others from a copy, since it takes directories; it writes what it adds to
+    # the first directory only.
     corpus="/cache/fuzz/corpus/$target"
     mkdir -p "$corpus"
-    seeds=()
+    dirs=("$corpus")
     if [[ -d /src/fuzz/corpus/$target ]]; then
-        seeds=("/src/fuzz/corpus/$target")
+        dirs+=("/src/fuzz/corpus/$target")
+    fi
+    if (($#)); then
+        seeds="/cache/fuzz/seeds/$target"
+        rm -rf "$seeds"
+        mkdir -p "$seeds"
+        for seed in "$@"; do
+            cp "/src/$seed" "$seeds/${seed//\//-}"
+        done
+        dirs+=("$seeds")
     fi
     "$binary" -artifact_prefix="$out/" -max_total_time="$seconds" -timeout=10 \
-        -print_final_stats=1 "$corpus" "${seeds[@]}"
+        -print_final_stats=1 "${flags[@]}" "${dirs[@]}"
     ;;
 tmin)
     artifact=$3
     seconds=$4
+    # The same flags as the runs', so that the input fails the same way.
+    flags=("${@:5}")
     minimized="$out/minimized-$(basename "$artifact")"
     "$binary" -minimize_crash=1 -max_total_time="$seconds" -exact_artifact_path="$minimized" \
-        "$artifact"
+        "${flags[@]}" "$artifact"
     echo "the minimized input is $minimized"
     ;;
 *)
