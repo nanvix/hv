@@ -36,11 +36,13 @@ fn starts_a_unit_that_firmware_left_off() {
 
 #[test]
 fn takes_over_a_unit_that_firmware_left_on() {
+    // Firmware's last request ended with a wait, which the unit fetched.
     let sim = Sim {
         gsts: Cell::new(TE | SRTP | QIE | IRE),
         rta: Cell::new(0x5000),
         head: Cell::new(9),
         tail: Cell::new(9),
+        last_wait: Cell::new(true),
         ..Sim::default()
     };
     let word = Word::alloc();
@@ -65,6 +67,21 @@ fn waits_for_firmwares_queue() {
     let word = Word::alloc();
     assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
     assert!(sim.commands.borrow().is_empty());
+}
+
+#[test]
+fn stops_when_firmwares_queue_stays_on() {
+    // Firmware's last descriptor wasn't a wait, so the unit keeps its queue on.
+    let sim = Sim {
+        gsts: Cell::new(QIE),
+        head: Cell::new(9),
+        tail: Cell::new(9),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    assert_eq!(*sim.commands.borrow(), [0]);
+    assert_eq!(sim.gsts.get(), QIE);
 }
 
 #[test]
@@ -120,4 +137,32 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     // The queue and the status word, in host memory, lie above 2^12.
     assert_eq!(start_with(11, 0), Some(Error::AddressWidth));
     assert!(sim.commands.borrow().is_empty());
+}
+
+#[test]
+fn refuses_requests_after_a_timeout() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    sim.stuck.set(true);
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Err(Timeout));
+    sim.stuck.set(false);
+    let tail = sim.tail.get();
+    // The first request may still be pending, so the queue takes no more.
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Err(Timeout));
+    assert_eq!(sim.tail.get(), tail);
+    assert_eq!(sim.completed.borrow().len(), 3);
+}
+
+#[test]
+fn refuses_what_isnt_an_invalidation() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    let tail = sim.tail.get();
+    assert_eq!(unit.invalidate(&[wait(word.addr(), 9)]), Err(Timeout));
+    let many = [iotlb_global(); SLOTS as usize - 1];
+    assert_eq!(unit.invalidate(&many), Err(Timeout));
+    assert_eq!(sim.tail.get(), tail);
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Ok(()));
 }
