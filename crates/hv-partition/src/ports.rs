@@ -165,12 +165,14 @@ pub trait AddressSpace: Sized {
     ;
 
     /// The EPT's last memory is the current one, which translates as the view does: a CPU that
-    /// walks the EPT now reads it.
+    /// walks the EPT now reads it. Each memory is what one memory of the history translates, so a
+    /// generation that begins at the last memory begins at the history's last.
     proof fn lemma_current(&self)
         requires
             self.wf(),
         ensures
             0 < self.memories().len(),
+            self.memories().len() == self.history().len(),
             self.memories().last() == self.view(),
     ;
 
@@ -634,12 +636,14 @@ pub trait RootEpt: Sized {
 
     spec fn wf(&self) -> bool;
 
-    /// The EPT's last memory is the current one, which translates as the view does.
+    /// The EPT's last memory is the current one, which translates as the view does. Each memory is
+    /// what one memory of the history translates.
     proof fn lemma_current(&self)
         requires
             self.wf(),
         ensures
             0 < self.memories().len(),
+            self.memories().len() == self.history().len(),
             self.memories().last() == self.view(),
     ;
 
