@@ -58,7 +58,9 @@ pub open spec fn holds(a: Map<Gfn, Mapping>, g: Gfn, mapping: Mapping) -> bool {
 
 /// Whether memories `new` extend `old` with memories whose every translation is one that address
 /// space `before` or `after` holds: what a CPU may read from the EPT while a call changes the
-/// address space from `before` to `after`.
+/// address space from `before` to `after`. It's opaque, so that the contracts that state it don't
+/// burden their callers' proofs; the lemmas below reveal it.
+#[verifier::opaque]
 pub open spec fn old_or_new(
     old: Memories,
     new: Memories,
@@ -78,7 +80,8 @@ pub open spec fn old_or_new(
 /// Whether every translation that memories `mems` hold from index `from` on is one that partition
 /// `p`'s address space held in a generation from `t` to `g`: they're in `since(h, p, t, g)`. That's
 /// what a CPU that flushed `p` at `t` may cache of `p`, if generation `t` came once hv had
-/// written the memories before `from`.
+/// written the memories before `from`. It's opaque, as `old_or_new` is.
+#[verifier::opaque]
 pub open spec fn covered(
     mems: Memories,
     from: int,
