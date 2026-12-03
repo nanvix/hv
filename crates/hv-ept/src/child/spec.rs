@@ -14,15 +14,15 @@ use hv_paging::table::Leaf;
 verus! {
 
 /// The attributes of a child's page with `rights`: write-back, with IPAT set unless the child's
-/// PAT applies.
-pub open spec fn attrs(rights: Rights, guest_pat: bool) -> Attrs {
+/// PAT applies, and marked if the page belongs to a large page.
+pub open spec fn attrs(rights: Rights, guest_pat: bool, mark: bool) -> Attrs {
     Attrs {
         read: rights.read,
         write: rights.write,
         execute: rights.execute,
         memtype: 6,
         ipat: !guest_pat,
-        mark: false,
+        mark,
     }
 }
 
@@ -53,18 +53,32 @@ pub open spec fn large_pages(base: nat, frame: nat, rights: Rights) -> Map<nat, 
 }
 
 /// The page that maps `gpa` in the EPT of an address space that translates `pages`, by large
-/// pages from the guest frames `large` and by 4 KiB pages elsewhere.
-pub open spec fn leaf(pages: Map<nat, Page>, large: Set<nat>, guest_pat: bool, gpa: u64) -> Option<
-    Leaf<Attrs>,
-> {
+/// pages from the guest frames `large` and by 4 KiB pages elsewhere. A large page is one 2 MiB
+/// leaf if `large_leaves`, and otherwise 512 4 KiB leaves, which one table holds; either way, its
+/// leaves are marked, with its rights.
+pub open spec fn leaf(
+    pages: Map<nat, Page>,
+    large: Set<nat>,
+    large_leaves: bool,
+    guest_pat: bool,
+    gpa: u64,
+) -> Option<Leaf<Attrs>> {
     let g = gfn(gpa);
     let b = large_base(g);
-    if large.contains(b) {
+    if large.contains(b) && large_leaves {
         Some(
             Leaf {
                 addr: (pages[b].frame * 0x1000) as u64,
                 level: 2,
-                attrs: attrs(pages[b].rights, guest_pat),
+                attrs: attrs(pages[b].rights, guest_pat, true),
+            },
+        )
+    } else if large.contains(b) {
+        Some(
+            Leaf {
+                addr: (pages[g].frame * 0x1000) as u64,
+                level: 1,
+                attrs: attrs(pages[b].rights, guest_pat, true),
             },
         )
     } else if pages.contains_key(g) {
@@ -72,7 +86,7 @@ pub open spec fn leaf(pages: Map<nat, Page>, large: Set<nat>, guest_pat: bool, g
             Leaf {
                 addr: (pages[g].frame * 0x1000) as u64,
                 level: 1,
-                attrs: attrs(pages[g].rights, guest_pat),
+                attrs: attrs(pages[g].rights, guest_pat, false),
             },
         )
     } else {
@@ -111,11 +125,18 @@ impl<M: TableMem> ChildEpt<M> {
         self.guest_pat
     }
 
-    /// `self` has the same root table, bound on host frames, and memory types as `other`.
+    /// Whether a large page is one 2 MiB leaf, rather than a table of 512 4 KiB leaves.
+    pub open(super) spec fn spec_large_leaves(&self) -> bool {
+        self.large_leaves
+    }
+
+    /// `self` has the same root table, bound on host frames, memory types, and large pages' form
+    /// as `other`.
     pub open spec fn same(&self, other: &Self) -> bool {
         &&& self.spec_root() == other.spec_root()
         &&& self.max_frame() == other.max_frame()
         &&& self.spec_guest_pat() == other.spec_guest_pat()
+        &&& self.spec_large_leaves() == other.spec_large_leaves()
     }
 
     /// The invariant: the tables are a pruned 4-level EPT with 4 KiB and 2 MiB pages, below
@@ -153,6 +174,7 @@ impl<M: TableMem> ChildEpt<M> {
             gpa < GPA_END ==> #[trigger] self.table@(gpa) == leaf(
                 self.pages@,
                 self.large@,
+                self.large_leaves,
                 self.guest_pat,
                 gpa,
             )
