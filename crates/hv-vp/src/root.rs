@@ -149,11 +149,25 @@ fn stepped(pending: u64, steps: bool) -> (v: u64)
     (pending & 0xf) | step
 }
 
-fn gp() -> (n: Next)
+/// #GP for the root VP of `block`: with error code 0, except in real mode, where exceptions push no
+/// error code and VM entry refuses to deliver one (`spec::gp_injection`).
+pub fn gp_injection<B: ControlBlock>(block: &B) -> (i: Injection)
     ensures
-        n == spec::gp(),
+        i == spec::gp_injection(block.guest()),
 {
-    Next::Enter { raise: Some(Injection::Exception { vector: 13, error_code: Some(0) }) }
+    let error_code = if block.reg(Reg::Cr0) & 1 == 0 {
+        None
+    } else {
+        Some(0)
+    };
+    Injection::Exception { vector: 13, error_code }
+}
+
+fn gp<B: ControlBlock>(block: &B) -> (n: Next)
+    ensures
+        n == spec::gp(block.guest()),
+{
+    Next::Enter { raise: Some(gp_injection(block)) }
 }
 
 fn ud() -> (n: Next)
@@ -258,14 +272,14 @@ pub fn handle<B: ControlBlock, P: Platform>(
                     complete(block, len);
                     (Next::Enter { raise: None }, none)
                 },
-                _ => (gp(), none),
+                _ => (gp(block), none),
             }
         },
         Exit::CrAccess { cr, op } => match op {
             CrOp::Write { gpr } => if cr == 0 && gpr < 16 {
                 (mov_to_cr0(block, len, gpr), none)
             } else if cr == 4 {
-                (gp(), none)
+                (gp(block), none)
             } else {
                 (Next::Reset, none)
             },
@@ -330,7 +344,7 @@ fn mov_to_cr0<B: ControlBlock>(block: &mut B, len: u8, gpr: u8) -> (n: Next)
         tr_16bit: tr == 1 || tr == 3,
     };
     match cr::cr0_write(s, value) {
-        Cr0Write::Gp => gp(),
+        Cr0Write::Gp => gp(block),
         Cr0Write::Unsupported => Next::Reset,
         Cr0Write::Write { cr0, efer } => {
             complete(block, len);
@@ -384,7 +398,7 @@ fn decided<B: ControlBlock, P: Platform>(
             (Next::Enter { raise: None }, none)
         },
         Effect::Reset => (Next::Reset, none),
-        _ => (gp(), none),
+        _ => (gp(block), none),
     }
 }
 
@@ -441,12 +455,12 @@ fn handle_msr<B: ControlBlock, P: Platform>(
                 complete(block, len);
                 (Next::Enter { raise: None }, observed)
             } else {
-                (gp(), observed)
+                (gp(block), observed)
             }
         },
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, none),
         msr::Outcome::Icr => (Next::Icr(edx_eax(block)), none),
-        msr::Outcome::Gp => (gp(), none),
+        msr::Outcome::Gp => (gp(block), none),
     }
 }
 
@@ -488,7 +502,7 @@ fn handle_io<B: ControlBlock, P: Platform>(
     };
     let out = io::handle(port, size, value, string, &policy.io);
     if matches!(out, io::Outcome::Gp) {
-        return (gp(), none);
+        return (gp(block), none);
     }
     if string {
         return (Next::Other, none);
@@ -516,7 +530,7 @@ fn handle_io<B: ControlBlock, P: Platform>(
                 Ghost(Observed { native: none@.native, taken: false, input }),
             )
         },
-        io::Outcome::Gp => (gp(), none),
+        io::Outcome::Gp => (gp(block), none),
     }
 }
 
