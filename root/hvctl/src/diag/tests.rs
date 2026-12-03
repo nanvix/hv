@@ -3,11 +3,11 @@
 
 use std::io::{self, Write};
 
-use libhv::hv_abi::diag::{ExitCounts, ExitStats, LOG_READ_MAX};
+use libhv::hv_abi::diag::{ExitCounts, ExitStats, FrameStats, LOG_READ_MAX};
 use libhv::{Hv, uapi};
 use libhv_fake::FakeHv;
 
-use super::{exit_stats, log, room, stats};
+use super::{exit_stats, frame_stats, log, room, stats};
 
 #[test]
 fn log_writes_the_whole_log_across_reads() {
@@ -157,4 +157,31 @@ fn exit_stats_writes_the_reasons_that_vps_exited_for() {
         vec!["100", "1", "2"],
     ];
     assert_eq!(rows, expected);
+}
+
+#[test]
+fn frame_stats_writes_hvs_census() {
+    let fake = FakeHv::new();
+    fake.set_frame_stats(FrameStats {
+        frames: 1000,
+        hv: 100,
+        root: 600,
+        shared: 50,
+        pool_free: 40,
+        pool_used: 10,
+        reserved: 200,
+    });
+    let mut out = Vec::new();
+    frame_stats(&Hv::with_device(fake), &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let expected = [
+        "frames         1000",
+        "hv             100",
+        "root           600",
+        "shared         50",
+        "pool_free      40",
+        "pool_used      10",
+        "reserved       200",
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), expected);
 }
