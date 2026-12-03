@@ -71,17 +71,20 @@ pub open spec fn simple_wrote(
 
 /// hv's output buffer went from `before` to `after` with LogRead's output for a read of hv's log
 /// `log` from stream position `position`: the header (the next position, the bytes lost, and the
-/// length) and then the bytes read, as `handler::spec::log_read` says.
+/// length) and then the bytes read, as `handler::spec::log_read` says. hv copies `length` bytes of
+/// it to the root's output page: the header and the bytes read.
 pub open spec fn log_output(
     log: (Seq<u8>, u64),
     position: u64,
     before: Seq<u8>,
     after: Seq<u8>,
+    length: nat,
 ) -> bool {
     exists|read: Seq<u8>, r: (u64, u64, usize)|
         {
             &&& #[trigger] log_read(log, position, before, 24, read, r)
             &&& after == le_bytes(r.0) + le_bytes(r.1) + le_bytes(r.2 as u64) + read.skip(24)
+            &&& length == 24 + r.2
         }
 }
 
