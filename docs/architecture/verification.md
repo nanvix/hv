@@ -115,6 +115,10 @@ Each protocol is a state machine whose global state is split into tokens, held b
 atomic operation can move tokens only as the machine allows, so the protocol's invariant holds in every
 interleaving. The ghost TLB records which translations each CPU and IOMMU may have cached, and the hardware models
 say how each invalidation removes them. T4 follows from the shootdown protocol's invariant and the tag-reuse rule.
+The protocol's ghost TLB refines hv-spec's CPUs: each of its pairs, a partition and the generation that the CPU
+had flushed for it, stands for every translation that the partition's EPT held from that generation to its current
+one, so with no unmap or retirement in progress, the protocol's invariant gives hv-spec's invariant for the CPUs'
+caches.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
@@ -134,9 +138,38 @@ EPT root (EPTRTA), which tags every guest-physical and combined translation, kee
 - No `assume` or `admit` on `main`.
 - Every `external_body`, `assume_specification`, `#[verifier::external]` item, and external type specification has a
   TRUSTED.md entry, and so does every other trusted item. The trust report inventories them in CI, so the trusted
-  base doesn't grow without review.
+  base doesn't grow without review and approval ([below](#growing-the-trusted-base)).
 - Per-crate rlimit budgets and proof-stability checks.
 - Verus is pinned to one release and bumped weekly, through a dedicated PR.
+
+## Growing the trusted base
+
+The trusted base grows only by explicit approval. A PR that adds a trusted item, or widens what an entry trusts,
+records the approval in its description, and it doesn't merge before then ([TRUSTED.md](../TRUSTED.md#policy)). Who
+approves depends on what the change adds (owner decision, 2026-12-02):
+
+```mermaid
+flowchart TD
+    PR["A PR adds a trusted item,<br/>or widens what an entry trusts"] --> K{"What does it add?"}
+    K -- "a routine kind of trust" --> ORC["The orchestrator approves,<br/>as the owner delegated"]
+    K -- "a new kind of assumption" --> OWN["The owner approves"]
+    ORC --> REC["The PR records the approval,<br/>and only then merges"]
+    OWN --> REC
+    REC --> DIG["The owner's daily digest lists<br/>the entries added on main"]
+```
+
+- **Routine:** assembly entry and exit paths, and trampolines; thin wrappers for hardware access, such as MSRs, port
+  I/O, control registers, VMX and SVM instructions, atomic physical-memory accesses, and MMIO; hv wiring that only
+  connects verified components; boot glue and the linker layout; specifications that make plain-data types usable
+  in verified code; and test-only items. Each covers something that review and tests check directly, such as an
+  instruction, a layout, wiring between verified parts, or a test, and verified code still makes every isolation
+  decision.
+- **New kinds of assumption:** a new axiom, or a specification assumed for a library function; a new or changed
+  hardware model; and trusted code that makes an isolation or security decision by itself. The proofs build on
+  these: a wrong axiom or model can make a theorem vacuous or false without any check failing, and a decision made
+  in trusted code lies outside the theorems altogether. So the owner reviews each one.
+- **Widened entries** are judged by what they add, since entries widen as hv's wiring grows: a widening is routine
+  if the trust it adds is of a routine kind, and goes to the owner otherwise.
 
 ## Design rationale
 
