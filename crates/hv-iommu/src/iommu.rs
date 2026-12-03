@@ -147,15 +147,24 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             iommu.mapped() == domain.mapped(),
             iommu.hidden() == domain.hidden(),
             iommu.stale() == Set::<nat>::empty(),
+            iommu.spec_root() == tables.spec_root(),
+            iommu.limit() == limit@,
+            iommu.max_leaf() == domain.spec_max_leaf(),
     {
         Iommu { tables, domain, units: Vec::new(), limit, stale: Ghost(Set::empty()) }
     }
 
     /// The root table, which every unit must translate with.
     pub fn root(&self) -> (root: u64)
+        requires
+            self.wf(),
         ensures
             root == self.spec_root(),
+            root & 0xfff == 0,
     {
+        proof {
+            self.tables.lemma_root(self.limit@);
+        }
         self.tables.root()
     }
 
@@ -172,6 +181,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).limit() == old(self).limit(),
+            final(self).max_leaf() == old(self).max_leaf(),
     {
         self.units.push(unit);
     }
@@ -383,6 +395,7 @@ pub open spec fn drained<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>)
     &&& decode(post.hw().submitted[n]) == Some(
         Desc::Iotlb(IotlbInvalidation::Domain { did: ROOT_DID }, drain_all()),
     )
+    &&& decode(post.hw().submitted[n + 1]) matches Some(Desc::Wait { .. })
 }
 
 } // verus!
