@@ -195,7 +195,10 @@ back at its next entry. hv switches the rest that a child can reach in software:
 the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`,
 `TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
-below. The proof checks the split against the hardware model of VM transitions (T6).
+below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that each
+register that a child reaches, while the child runs, holds its VP's value in hv-spec's model, read from the VP's
+record as GetVpRegisters reads it. The model leaves out `SPEC_CTRL` and `DEBUGCTL`, which the ABI doesn't name, so
+those two hold the VP's own values from its record.
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
