@@ -1,19 +1,8 @@
 use super::*;
+use crate::madt::{Madt, MadtEntry};
 use crate::rsdt::Rsdt;
-use crate::testing::{fix_checksum, table as new_table};
+use crate::testing::{Memory, fix_checksum, table as new_table};
 use crate::xsdt::Xsdt;
-
-/// Tables at their physical addresses, each in an ACPI region of its own.
-struct Memory(Vec<(u64, Vec<u8>)>);
-
-impl AcpiMemory for Memory {
-    fn bytes_at(&self, address: u64) -> Option<&[u8]> {
-        self.0.iter().find_map(|(base, bytes)| {
-            let off = usize::try_from(address.checked_sub(*base)?).ok()?;
-            (off < bytes.len()).then(|| &bytes[off..])
-        })
-    }
-}
 
 #[test]
 fn finds_a_table_anywhere_in_a_region() {
@@ -49,15 +38,17 @@ fn rejects_tables_that_leave_their_region_or_dont_sum_to_zero() {
 
 const MADT_COPY: u64 = 0x9000;
 
-/// A FACP, a MADT, a DMAR, and an HPET table, and the addresses where they are.
+/// A FACP, a MADT, a DMAR, and an HPET table, and the addresses where they are. The FADT has the
+/// ACPI 1.0 size, and no DSDT or FACS.
 fn tables() -> (Vec<(u64, Vec<u8>)>, [u64; 4]) {
     let addresses = [0x1000, 0x2000, 0x3000, 0x4000];
-    let tables = [b"FACP", b"APIC", b"DMAR", b"HPET"]
-        .into_iter()
-        .zip(addresses)
-        .map(|(signature, address)| (address, new_table(signature, 1, &[0; 8])))
-        .collect();
-    (tables, addresses)
+    let tables = [
+        new_table(b"FACP", 1, &[0; crate::fadt::MIN_LEN - HEADER_LEN]),
+        new_table(b"APIC", 1, &[0; 8]),
+        new_table(b"DMAR", 1, &[0; 8]),
+        new_table(b"HPET", 1, &[0; 8]),
+    ];
+    (addresses.into_iter().zip(tables).collect(), addresses)
 }
 
 #[test]
@@ -163,4 +154,71 @@ fn finds_a_table_by_signature_in_the_xsdt_or_the_rsdt() {
         assert_eq!(find(&memory, &rsdp, b"HPET"), Ok(&memory.0[3].1[..]));
         assert_eq!(find(&memory, &rsdp, b"SSDT"), Err(Error::Missing));
     }
+}
+
+const BASE: u64 = 0x10_0000;
+
+/// The view's bytes from the table at `address` on.
+fn at(out: &[u8], view: RootView, address: u64) -> &[u8] {
+    &out[usize::try_from(address - BASE).unwrap()..view.len]
+}
+
+#[test]
+fn the_view_hides_the_dmar_and_the_parked_processors() {
+    for revision in [0, 2] {
+        let memory = firmware(revision);
+        let max = usize::try_from(max_len(&memory, RSDP).unwrap()).unwrap();
+        let mut out = vec![0; max];
+        let view = build(&memory, RSDP, &[2, 0], &mut out, BASE).unwrap();
+        assert!(view.len <= max);
+        assert_eq!(view.rsdp, BASE);
+        let rsdp = Rsdp::parse(at(&out, view, view.rsdp)).unwrap();
+        assert_eq!(u64::from(rsdp.rsdt_address), view.rsdt);
+        assert_eq!(rsdp.xsdt_address, (revision >= 2).then_some(view.xsdt));
+        let listed = vec![0x1000, view.madt, 0x4000];
+        let rsdt = Rsdt::parse(at(&out, view, view.rsdt)).unwrap();
+        assert_eq!(rsdt.entries().collect::<Vec<_>>(), listed);
+        if revision >= 2 {
+            let xsdt = Xsdt::parse(at(&out, view, view.xsdt)).unwrap();
+            assert_eq!(xsdt.entries().collect::<Vec<_>>(), listed);
+        }
+        let madt = Madt::parse(at(&out, view, view.madt)).unwrap();
+        let apic_id = |e| match e {
+            MadtEntry::LocalApic { apic_id, .. } => apic_id,
+            _ => panic!("expected only processors"),
+        };
+        assert_eq!(madt.entries().map(apic_id).collect::<Vec<_>>(), [0, 2]);
+    }
+}
+
+#[test]
+fn the_view_needs_a_madt_and_room_below_4_gib() {
+    let mut out = vec![0; 0x200];
+    let mut without_madt = firmware(2);
+    without_madt.0[1].1 = new_table(b"SSDT", 1, &[0; 8]);
+    let cases = [
+        (firmware(2), 0x80, BASE, Error::Space),
+        (firmware(2), 0x200, 0x1_0000_0000 - 0x100, Error::Space),
+        (Memory(vec![]), 0x200, BASE, Error::Address),
+        (without_madt, 0x200, BASE, Error::Missing),
+    ];
+    for (memory, len, base, error) in cases {
+        assert_eq!(
+            build(&memory, RSDP, &[0], &mut out[..len], base),
+            Err(error)
+        );
+    }
+}
+
+#[test]
+fn the_view_refuses_root_vcpus_that_device_interrupts_cant_reach() {
+    let memory = firmware(2);
+    let mut out = vec![0; 0x200];
+    for apic_ids in [&[0, 255][..], &[u32::MAX]] {
+        assert_eq!(
+            build(&memory, RSDP, apic_ids, &mut out, BASE),
+            Err(Error::ApicId)
+        );
+    }
+    assert!(build(&memory, RSDP, &[0, APIC_ID_LIMIT - 1], &mut out, BASE).is_ok());
 }
