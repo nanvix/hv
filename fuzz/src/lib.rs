@@ -7,3 +7,8 @@
 pub mod acpi;
 pub mod ports;
 pub mod walker;
+
+/// What hv-partition's VP-directory double (`ports::vps_mock`) names as `crate::partition`.
+pub mod partition {
+    pub use hv_partition::partition::Phase;
+}
