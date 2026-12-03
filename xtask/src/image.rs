@@ -120,7 +120,9 @@ const RSA_BITS: usize = 1024;
 /// key of `kind` that the root's sshd takes (RFC 4253, RFC 5656, RFC 8709, and OpenSSH's
 /// PROTOCOL.u2f): Ed25519's 32-byte key; RSA's exponent and a modulus of at least [`RSA_BITS`];
 /// ECDSA's curve, the one that the type names, and its uncompressed point; and, for security keys,
-/// the application too.
+/// the application too. It checks the structure that ssh-keygen writes, not the keys' mathematics,
+/// such as whether an ECDSA point is on its curve: only a crafted key fails that, and sshd then
+/// refuses it at login.
 fn public_key(kind: &str, fields: &[&[u8]]) -> bool {
     // An uncompressed point on the curve: 0x04, then both coordinates.
     let point = |curve: &[u8], point: &[u8]| {
@@ -150,7 +152,7 @@ fn public_key(kind: &str, fields: &[&[u8]]) -> bool {
         }
         ("ssh-rsa", [exponent, modulus]) => bits(exponent) > 1 && bits(modulus) >= RSA_BITS,
         ("ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521", [curve, q]) => {
-            kind.ends_with(&*String::from_utf8_lossy(curve)) && point(curve, q)
+            kind.strip_prefix("ecdsa-sha2-").map(str::as_bytes) == Some(*curve) && point(curve, q)
         }
         ("sk-ecdsa-sha2-nistp256@openssh.com", [curve, q, application]) => {
             *curve == b"nistp256" && point(curve, q) && !application.is_empty()
@@ -164,8 +166,11 @@ fn public_key(kind: &str, fields: &[&[u8]]) -> bool {
 /// a key of its type that sshd can use ([`public_key`]). It refuses a private key, whose file sits
 /// next to the `.pub` one.
 fn public_keys(text: &str) -> Result<String> {
+    // A PEM block's header, such as OpenSSH's "-----BEGIN OPENSSH PRIVATE KEY-----".
+    let private =
+        |line: &str| line.starts_with("-----BEGIN ") && line.ends_with("PRIVATE KEY-----");
     ensure!(
-        !text.contains("PRIVATE KEY"),
+        !text.lines().any(|line| private(line.trim())),
         "this is a private key: pass its .pub file"
     );
     let mut keys = String::new();

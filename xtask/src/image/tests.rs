@@ -98,11 +98,14 @@ fn ssh_keys_are_public_openssh_keys_that_sshd_takes() {
         AAAAC3NzaC1lZDI1NTE5AAAAIHyiQKw+t6oQc7bRv5X4rUqzti68kcGjpC1aFMlV6Zef lab@host";
     let ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDc2Q53TfKYa\
         QtXbqsWHxCF20pl5fv5nVEVLfIsKJPN8AHBO53YBpP5WbfAZLaU4469Zip+JBZQsN9HMy8L+cm0=";
-    let text = format!("# the lab's keys\n{ed25519}\r\n\n  {ecdsa}  \n");
+    let text = format!(
+        "# the lab's keys; keep each PRIVATE KEY on its client\n{ed25519}\r\n\n  {ecdsa}  \n"
+    );
     assert_eq!(public_keys(&text).unwrap(), format!("{ed25519}\n{ecdsa}\n"));
     let error = |text: &str| public_keys(text).unwrap_err().to_string();
     let private = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n";
     assert!(error(private).contains("private key"), "{}", error(private));
+    assert!(error("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n").contains("private key"));
     assert!(error("\n# none\n").contains("no public key"));
     assert!(error(&format!("{ed25519}\nssh-rsa\n")).contains("line 2"));
     let blob = ed25519.split(' ').nth(1).unwrap();
@@ -134,6 +137,7 @@ fn base64_decodes_padded_text_only() {
 #[test]
 fn keys_hold_their_types_fields() {
     let ed25519 = [7; 32];
+    // Points of the right size and form, not on their curves: public_key checks only the structure.
     let point = |size: usize| [vec![4], vec![1; 2 * size]].concat();
     let (p256, p384) = (point(32), point(48));
     assert!(public_key("ssh-ed25519", &[&ed25519]));
