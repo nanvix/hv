@@ -108,11 +108,14 @@ type when they come back.
 
 ## Children's address spaces
 
-Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, one 4 KiB
-page each, with the rights that the mapping call gives (always including read). Every page is write-back. The
-child's PAT combines with that type only on processors that self-snoop; elsewhere IPAT is set and every access
-is write-back, because a child's uncached alias of the root's write-back mapping wouldn't stay coherent
-([ABI](../abi.md), "Memory").
+Each child has its own 4-level EPT, which translates its guest frames, below 256 TiB, to host frames, with the
+rights that the mapping call gives (always including read). A mapping is either one 4 KiB page or, with the
+large-page flag, a large page: 512 guest frames from a multiple of 512 to as many contiguous host frames from a
+multiple of 512, as one 2 MiB leaf. A large page is one whole mapping. It's protected and unmapped whole, never
+split, so unmapping it needs no memory, and a 4 KiB unmap or protect can't touch a frame inside it. Every page
+is write-back. The child's PAT combines with that type only on processors that self-snoop; elsewhere IPAT is set
+and every access is write-back, because a child's uncached alias of the root's write-back mapping wouldn't stay
+coherent ([ABI](../abi.md), "Memory").
 
 The tables are child metadata in hv's pool: a mapping takes the tables that it needs from the pool, and an
 unmapping, or a mapping that runs out of pool frames, gives back the tables that it leaves empty. So an address
@@ -208,12 +211,13 @@ sequenceDiagram
   machine check that can lock it up. A CPU is affected unless it enumerates PSCHANGE_MC_NO, bit 6 of
   `IA32_ARCH_CAPABILITIES`; one without that MSR (CPUID.(7,0):EDX[29] clear) counts as affected. There, hv backs
   each large mapping with one table of 512 4 KiB EPT entries, each with the mapping's rights, instead of a 2 MiB
-  leaf, so no child translation is larger than 4 KiB; elsewhere it uses the 2 MiB leaf. Both backings give the same
-  view, and the mapping stays one whole unit to the ABI, so only TLB reach changes. Unmapping a table-backed mapping
-  frees its table, so unmapping still never needs memory, but a large map on an affected CPU may need a pool frame
-  for the table, and fails with `INSUFFICIENT_MEMORY` without one, as any map that needs metadata does. The root's
-  identity EPT keeps its large pages on every CPU, since the root is trusted for availability
-  ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
+  leaf, so no child translation is larger than 4 KiB; elsewhere it uses the 2 MiB leaf. hv uses the table, too,
+  where a CPU's EPT has no 2-MByte pages (`IA32_VMX_EPT_VPID_CAP` bit 16), since a 2 MiB leaf is an EPT
+  misconfiguration there. Both backings give the same view, and the mapping stays one whole unit to the ABI, so
+  only TLB reach changes. Unmapping a table-backed mapping frees its table, so unmapping still never needs memory,
+  but a table-backed large map may need a pool frame for the table, and fails with `INSUFFICIENT_MEMORY` without
+  one, as any map that needs metadata does. The root's identity EPT keeps its large pages on affected CPUs, since the
+  root is trusted for availability ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
 
 ## Unmap and TLB shootdown
 
@@ -307,9 +311,15 @@ sequenceDiagram
   doesn't clear when the root deletes a partition or withdraws pages, because split tables stay, so hv must size
   its boot-time pool for the splits it allows (below).
 - Every frame that returns to the pool, from a deleted VP or partition, a pruned table, or any other metadata, is
-  zeroed before hv reuses it or the root withdraws it, and every page that a withdrawal returns is zero, a deposited
-  page that hv never used included (owner decision, 2026-12-02). hv zeroes or clears a page that the root deposited
-  only after the drain, because until then DMA through a stale IOTLB entry may still write it.
+  zeroed as it goes back on the pool's free list, and a withdrawal zeroes each page before the root gets it, so
+  every page that a withdrawal returns is zero, a deposited page that hv never used included (owner decision,
+  2026-12-02). A withdrawal comes long after the drain that ended the page's deposit, so no DMA still writes the
+  page. Nothing can still write a frame that goes back on the free list: a VP's VMCS, for instance, has been
+  cleared on the CPU that last loaded it. A CPU may still read a just-freed table, though, through a stale pointer
+  until the call's invalidation. hv zeroes a frame with aligned 8-byte stores, so that CPU reads each entry either
+  as it was or as not present, never torn: at worst it faults on a translation that the call already removed.
+- Taking a page from the pool doesn't zero it: a deposited page that hv never used still holds the root's old data.
+  So whatever takes a page for metadata initializes it.
 - Children's metadata comes only from deposits. hv's boot-time pool backs hv's own heap, which holds the frame
   table, the pool's free list, the root's metadata, and a fixed slot for each partition up to the cap that `hv.toml`
   sets ([boot](boot.md)): its entry in the partition table and the VP directory, and its shootdown state.

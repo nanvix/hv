@@ -182,3 +182,93 @@ fn protect_changes_only_the_rights() {
     let leaf = ept.table.lookup(0x5000).unwrap();
     assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, true));
 }
+
+#[test]
+fn a_large_page_maps_512_frames_with_one_leaf() {
+    let mut pool = Pool::new(3);
+    let mut ept = pool.child(true).unwrap();
+    ept.map_large(&mut pool, 512, 0x400, RW).unwrap();
+    assert_eq!(pool.used(), 3);
+    assert_eq!(ept.lookup(512), Some((0x400, RW)));
+    assert_eq!(ept.lookup(1023), Some((0x5ff, RW)));
+    assert_eq!((ept.lookup(511), ept.lookup(1024)), (None, None));
+    assert_eq!(ept.large_base(700), Some(512));
+    assert_eq!(
+        (ept.large_base(511), ept.large_base(u64::MAX)),
+        (None, None)
+    );
+    let leaf = ept.table.lookup(0x23_4567).unwrap();
+    assert_eq!((leaf.addr, leaf.level), (0x40_0000, 2));
+    assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, false));
+}
+
+#[test]
+fn unmap_large_removes_the_whole_page_and_its_tables() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child(true).unwrap();
+    ept.map(&mut pool, 0, 0x1234, RW).unwrap();
+    ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
+    assert_eq!(pool.used(), 4);
+    assert_eq!(
+        (ept.unmap_large(&mut pool, 0), ept.lookup(0)),
+        (None, Some((0x1234, RW)))
+    );
+    assert_eq!(ept.unmap_large(&mut pool, 513), None);
+    assert_eq!(ept.unmap_large(&mut pool, 512), Some(0x400));
+    assert_eq!(
+        (ept.lookup(600), ept.large_base(600), pool.used()),
+        (None, None, 4)
+    );
+    assert_eq!(ept.unmap_large(&mut pool, 512), None);
+    ept.unmap(&mut pool, 0).unwrap();
+    assert_eq!(pool.used(), 1);
+    ept.map_large(&mut pool, FAR, 0x800, R).unwrap();
+    assert_eq!(ept.unmap_large(&mut pool, FAR), Some(0x800));
+    assert!(ept.is_empty());
+    ept.destroy(&mut pool);
+    assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn protect_large_changes_only_the_rights() {
+    let mut pool = Pool::new(3);
+    let mut ept = pool.child(true).unwrap();
+    ept.map_large(&mut pool, 0, 0x200, RWX).unwrap();
+    ept.protect_large(0, R);
+    assert_eq!(ept.lookup(3), Some((0x203, R)));
+    assert_eq!((ept.large_base(3), pool.used()), (Some(0), 3));
+}
+
+#[test]
+fn map_large_without_memory_changes_nothing() {
+    let mut pool = Pool::new(2);
+    let mut ept = pool.child(true).unwrap();
+    assert_eq!(ept.map_large(&mut pool, 0, 0x200, RW), Err(NoMemory));
+    assert_eq!(
+        (ept.lookup(0), ept.large_base(0), pool.used()),
+        (None, None, 1)
+    );
+    let last = (1 << (MAXPHYADDR - 12)) - 512;
+    let mut pool = Pool::new(3);
+    let mut ept = pool.child(true).unwrap();
+    assert_eq!(ept.map_large(&mut pool, 0, last + 512, RW), Err(NoMemory));
+    assert_eq!(
+        (ept.lookup(0), ept.large_base(0), pool.used()),
+        (None, None, 1)
+    );
+    ept.map_large(&mut pool, 0, last, RW).unwrap();
+    assert_eq!(ept.lookup(511), Some((last + 511, RW)));
+}
+
+#[test]
+fn maps_any_says_whether_a_large_pages_frames_are_mapped() {
+    let mut pool = Pool::new(4);
+    let mut ept = pool.child(true).unwrap();
+    assert!(!ept.maps_any(0));
+    ept.map(&mut pool, 700, 0x1234, RW).unwrap();
+    ept.map_large(&mut pool, 1024, 0x400, R).unwrap();
+    assert!(ept.maps_any(512) && ept.maps_any(1024));
+    assert!(!ept.maps_any(0) && !ept.maps_any(1536) && !ept.maps_any(MAX_GFN));
+    ept.unmap(&mut pool, 700).unwrap();
+    assert!(!ept.maps_any(512) && ept.maps_any(1024));
+}
