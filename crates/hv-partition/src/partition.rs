@@ -11,6 +11,15 @@
 //! refines its hv-spec transition. Identifiers and EPT roots are the tags under which CPUs cache a
 //! child's translations, so DeletePartition has every CPU drop what it caches of the child before
 //! either can be reused (T4).
+//!
+//! What hv picks in a call on a child's behalf depends only on the child's own state, the call's
+//! inputs, and hv's allocation state (T6): CreatePartition gives the lowest free identifier
+//! (`spec::lowest_unused`), and a refused map names the first of its checks that fails
+//! (`spec::map_reason`). The pool, the identifier table, the frame table, and the frames of the
+//! VPs' run pages, which also decide when a call fails with InsufficientMemory or InUse, are
+//! resource channels that the root's calls drive. Through them, the root's calls on one
+//! partition's behalf can change the outcomes of its calls on another's. They carry only the
+//! root's decisions, never register state, and they lie outside T6, like timing.
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
@@ -48,7 +57,7 @@ pub mod memory;
 mod o1;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 pub mod retype;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -314,7 +323,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.wf(),
         ensures
             match slot {
-                Some(i) => 0 < i < self.children@.len() && !self.live(i as nat),
+                Some(i) => {
+                    &&& 0 < i < self.children@.len()
+                    &&& !self.live(i as nat)
+                    &&& forall|p: nat| 0 < p < i ==> #[trigger] self.live(p)
+                },
                 None => forall|p: nat| 0 < p < self.children@.len() ==> #[trigger] self.live(p),
             },
     {
@@ -346,6 +359,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Ok(id) => {
                     &&& valid(pre@, Call::CreatePartition)
                     &&& output(pre@, Call::CreatePartition, Output::Partition { id: id as nat })
+                    &&& spec::lowest_unused(pre@.partitions.dom(), id as nat)
                     &&& pool_moves(create(pre@, id as nat), r.1@)
                 },
                 Err(e) => {
@@ -369,6 +383,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         };
         proof {
             proofs::lemma_room(*self, pre@, id as nat);
+            proofs::lemma_lowest(*self, pre@, id as nat);
         }
         let ghost before = *self;
         let space = match A::new(&mut self.frames, id as u16) {
