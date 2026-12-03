@@ -100,19 +100,25 @@ version of the interface adds ioctls, and `GET_INFO` reports the version.
 **Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.
 It deposits 64 pages at a time, which the VMM's memory cgroup pays for. A deposit that fails with
-`INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead. hv's pool is shared by all the partitions, and hv picks
-the frames that it gives back, so hvdrv accounts for its deposits globally: it tracks every page that it deposited,
-and how many it deposited for each partition. A teardown withdraws up to that many, and stops early when hv has no
-free pool frame left (`NO_RESOURCES`), because other partitions' metadata holds them; hvdrv keeps tracking the rest,
-which later teardowns withdraw along with their own, and it withdraws everything left when it unloads. It zeroes each
-page that it withdraws before it frees it, since the page may hold a child's state.
+`INSUFFICIENT_MEMORY` fails the ioctl with `ENOMEM` instead, and so does a call that is still where it was after 4
+deposits in a row: hv's ABI doesn't promise that deposits end a call's `INSUFFICIENT_MEMORY`, and more deposits would
+only fill its pool. hv's pool is shared by all the partitions, and hv picks the frames that it gives back, so hvdrv
+accounts for its deposits globally: it tracks every page that it deposited, and how many it deposited for each
+partition. A teardown withdraws up to that many, and stops early when hv has no free pool frame left
+(`NO_RESOURCES`), because other partitions' metadata holds them; hvdrv keeps tracking the rest, which later
+teardowns withdraw along with their own, and it withdraws everything left when it unloads. It zeroes each page that
+it withdraws before it frees it, since the page may hold a child's state.
 
 **Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM` and for writing, whatever the guest's rights, so
 the memory must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux refuses to pin a shared
 mapping of a regular file for writing for the long term. hvdrv maps it with batched `MapGpaPages` calls, as a large
 page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
-and 4 KiB pages elsewhere. A mapping can't overlap another (`EEXIST`). A `MAP_GPA` that fails leaves nothing of its
+and 4 KiB pages elsewhere. Between batches, hvdrv lets other work run on its CPU, as a kernel that only preempts
+voluntarily needs, and a fatal signal stops a long `MAP_GPA` (`EINTR`). A batch of large pages is a single one, which
+covers about as many guest pages as a batch of 4 KiB pages: hv's work in a call grows with the guest pages it
+covers, and the CPU can't reschedule until the call returns. A mapping can't overlap another (`EEXIST`).
+A `MAP_GPA` that fails leaves nothing of its
 range mapped or pinned: hvdrv unmaps what its earlier batches mapped, which can't fail, and unpins the memory. So the
 caller can retry the same call. `UNMAP_GPA` takes a range that covers whole mappings, and holes, as OpenVMM unmaps:
 it unmaps each mapping inside the range, its aligned 2 MiB pieces as large pages, which clears them however they're
@@ -147,9 +153,11 @@ state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`
 hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
 hvdrv copies the caller's input into its own input page, zeroes the rest of the page, checks that the partition that
 the input names first is one of the file's (the reads of properties and counters may also name the root), makes the
-call, and copies the start of its output page back. The calls that pass root frames, or that hvdrv must track
-(deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own ioctls, and hv's
-`QueryGpaPages` and `ProtectGpaPages` aren't available.
+call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
+CPUID) claim the VP that the input names next, as `RUN_VP` does: it must be the partition's (`ENOENT`), and they fail
+with `EBUSY` while a thread runs it. `ASSERT_INTERRUPT` works on a running VP too. The calls that pass root frames,
+or that hvdrv must track (deposits, maps, VPs and their state, dispatch, and partition lifetimes), have their own
+ioctls, and hv's `QueryGpaPages` and `ProtectGpaPages` aren't available.
 
 **Errors.** An ioctl that makes hypercalls writes the status of the one that failed to its argument's `status`, and
 zero otherwise, so the errno is only a summary. `DELETE_PARTITION` is the exception: once the partition is out of the
@@ -167,7 +175,7 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 | `ENOENT` | A partition or VP that isn't the file's, or `INVALID_PARTITION_ID` |
 | `EEXIST` | A mapping that overlaps another, or `OBJECT_IN_USE` |
 | `EBUSY` | `INVALID_PARTITION_STATE` or `INVALID_VP_STATE`: the partition's phase, or a VP that's running or shut down |
-| `ENOMEM` | No kernel memory, or a deposit that hv refused (`INSUFFICIENT_MEMORY`) |
+| `ENOMEM` | No kernel memory, a deposit that hv refused, or a call that deposits don't help (`INSUFFICIENT_MEMORY`) |
 | `EFAULT` | A bad user pointer, or memory that Linux can't pin |
 | `EACCES` | `ACCESS_DENIED` |
 | `EINTR` | `RUN_VP` stopped by `immediate_exit` or a signal; a long `MAP_GPA` stopped by a fatal signal |
