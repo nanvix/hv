@@ -22,7 +22,7 @@ QEMU gets two serial ports, each written to its own log file: hv's (COM1) and th
 stateDiagram-v2
     direction LR
     [*] --> HvConsole: hv draws a text console
-    HvConsole --> RootOwned: hv starts the root
+    HvConsole --> RootOwned: hv starts the root (in review)
     HvConsole --> PanicScreen: hv hits a fatal error
     RootOwned --> PanicScreen: hv hits a fatal error
     PanicScreen --> [*]: QEMU ends the run at once, or else the panic delay, then a platform reset
