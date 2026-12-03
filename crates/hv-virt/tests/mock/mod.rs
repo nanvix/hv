@@ -154,6 +154,7 @@ impl Block {
             Exit::Monitor => x.monitor,
             Exit::Pause => x.pause,
             Exit::Wbinvd => x.wbinvd,
+            Exit::Rdpmc => x.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
@@ -348,6 +349,7 @@ impl Processor for Cpu {
         assert!(block.valid(), "enter an invalid block");
         assert!(block.activity.enterable(self.caps));
         assert!(self.caps.allows(block.intercepts));
+        assert!(block.intercepts.nmi, "enter a block without NMI exits");
         assert!(
             !block.child || block.intercepts.child_safe(),
             "enter a child's block without the child's intercepts"
@@ -357,6 +359,16 @@ impl Processor for Cpu {
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        assert!(well_formed(&run.exit), "a malformed exit");
+        if !self.cached.contains(&block.nested_root) {
+            self.cached.push(block.nested_root);
+        }
+        if run.exit.exit == Exit::Gated {
+            return ExitInfo {
+                interrupted: block.injection.take(),
+                ..run.exit
+            };
+        }
         block.entered.push(block.activity);
         block.injected.extend(block.injection.take());
         block.activity = Activity::Active;
@@ -375,10 +387,6 @@ impl Processor for Cpu {
             );
         }
         assert!(block.valid(), "a run that leaves the block invalid");
-        assert!(well_formed(&run.exit), "a malformed exit");
-        if !self.cached.contains(&block.nested_root) {
-            self.cached.push(block.nested_root);
-        }
         block.launched = true;
         run.exit
     }

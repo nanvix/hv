@@ -7,14 +7,17 @@
 //! A pool frame is out of the root's reach, and its devices': the root's EPT and its identity
 //! device domain hide it. A deposit removes translations, so the root gets the next generation,
 //! and the reps of a VMCALL execution leave the invalidation of the root, on every CPU that runs
-//! it, and the drain of the IOTLBs for `end_reps`. The table is locked for the whole execution,
-//! and every call that takes pool frames holds that lock, so no frame that a rep deposited is
-//! used before both are done; if the drain fails, hv stops. Withdrawing a frame reveals it again,
-//! which needs no memory, and adds translations, which needs no invalidation.
+//! it, and the drain of the IOTLBs for `end_reps`; if the drain fails, hv stops. No frame that a
+//! rep deposited holds metadata before both are done (`pool_hidden`): a rep that takes pool frames
+//! carries out the pending invalidation first, and takes none while a drain is pending.
+//! Withdrawing a frame reveals it again, which needs no memory, and adds translations, which needs
+//! no invalidation.
 
 use hv_mm::table::Owner;
 
 use super::*;
+#[cfg(verus_only)]
+use hv_shootdown::refinement::proofs::lemma_old_or_new_chain;
 #[cfg(verus_only)]
 use hv_spec::hypercall::memory::{deposit, withdraw};
 #[cfg(verus_only)]
@@ -95,16 +98,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         if self.root.ept.hide(frame).is_err() {
             proof {
-                super::proofs::lemma_caches_kept(before, *self);
+                super::proofs::lemma_quarantine_kept(before, *self);
+                super::coverage::lemma_covers_root_same(before, *self);
+                super::pool_side::lemma_hidden_same(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
         }
+        let ghost hidden = *self;
         if self.root.iommu.hide(frame).is_err() {
             self.root.ept.reveal(frame);
             proof {
                 assert(self.root.ept.view() =~= before.root.ept.view());
-                super::proofs::lemma_caches_kept(before, *self);
+                lemma_old_or_new_chain(
+                    before.root.ept.memories(),
+                    hidden.root.ept.memories(),
+                    self.root.ept.memories(),
+                    before.root.ept.view(),
+                    hidden.root.ept.view(),
+                    self.root.ept.view(),
+                );
+                super::proofs::lemma_quarantine_kept(before, *self);
+                super::coverage::lemma_covers_root_same(before, *self);
+                super::pool_side::lemma_hidden_same(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -115,7 +131,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proof {
                 assert(self.root.ept.view() =~= before.root.ept.view());
                 assert(self.root.iommu.view() =~= before.root.iommu.view());
-                super::proofs::lemma_caches_kept(before, *self);
+                lemma_old_or_new_chain(
+                    before.root.ept.memories(),
+                    hidden.root.ept.memories(),
+                    self.root.ept.memories(),
+                    before.root.ept.view(),
+                    hidden.root.ept.view(),
+                    self.root.ept.view(),
+                );
+                super::proofs::lemma_quarantine_kept(before, *self);
+                super::coverage::lemma_covers_root_same(before, *self);
+                super::pool_side::lemma_hidden_same(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -123,9 +149,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.root.drain = true;
         let ghost mid = *self;
         self.pend(0);
+        // The root's new generation starts at its EPT's current memory, which no longer
+        // translates the frame.
+        self.history = Ghost(
+            self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
+        );
+        self.from = Ghost(
+            started(
+                self.from@,
+                ROOT,
+                before.generation(ROOT) + 1,
+                self.generation(ROOT),
+                (self.root.ept.memories().len() - 1) as nat,
+            ),
+        );
         proof {
             super::proofs::lemma_pended(mid.quarantine@, mid.pending, 0, *self);
-            super::coverage::lemma_covers_kept(before, *self);
+            super::coverage::lemma_covers_root_bump(before, *self);
+            super::pool_side::lemma_hidden_deposited(before, *self, frame as nat);
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
         }
         (Ok(()), Ghost(deposit(pre@, frame as nat)))
@@ -179,11 +220,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         };
         proof {
             assert(before.frames@[frame as nat] is HvPool);
+            assert(!pre@.frames[frame as nat].root_accessible());
+            assert(!before.root.ept.view().contains_key(frame as nat));
         }
         self.root.ept.reveal(frame);
         self.root.iommu.reveal(frame);
+        // Revealing the frame grows the root's address space within its generation.
+        self.history = Ghost(
+            self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
+        );
         proof {
-            super::proofs::lemma_caches_kept(before, *self);
+            super::proofs::lemma_quarantine_kept(before, *self);
+            super::coverage::lemma_covers_root_grow(before, *self);
+            super::pool_side::lemma_hidden_withdrawn(before, *self, frame as nat);
             proofs::lemma_withdrawn(before, *self, pre@, frame as nat);
         }
         (Ok(frame), Ghost(withdraw(pre@, frame as nat)))
