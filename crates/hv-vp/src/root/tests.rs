@@ -14,7 +14,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 
-use super::{Next, Platform, Policy, handle};
+use super::{Next, Platform, Policy, complete, handle};
 
 /// A control block that only records the guest state.
 struct Block {
@@ -400,6 +400,52 @@ fn instructions() {
         Next::Hypercall
     );
     assert_eq!(run(&mut block, Exit::Nmi, 0, &mut cpu), Next::Other);
+}
+
+#[test]
+fn a_completed_instruction_raises_the_single_step_trap_unless_btf_is_set() {
+    let mut cpu = Cpu::default();
+    // RFLAGS.TF, with B1 still pending from a MOV SS before the CPUID.
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x346);
+    block.set_reg(Reg::PendingDebug, 0x2);
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::PendingDebug), 0x12);
+    // A HLT halts with the trap pending, as VM entry in the HLT state needs it.
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x346);
+    assert_eq!(run(&mut block, Exit::Hlt, 1, &mut cpu), ENTER);
+    assert_eq!(
+        (block.activity, block.reg(Reg::PendingDebug)),
+        (Activity::Halted, 0x10)
+    );
+    // The caller completes an ICR write the same way.
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x346);
+    block.set_reg(Reg::Gpr(0), 0x4500);
+    assert_eq!(
+        run(&mut block, msr_exit(0x830, true), 2, &mut cpu),
+        Next::Icr(0x4500)
+    );
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
+    complete(&mut block, 2);
+    assert_eq!(block.reg(Reg::PendingDebug), 0x10);
+    // IA32_DEBUGCTL.BTF keeps single steps for branches: neither the CPUID nor the HLT raises one,
+    // and VM entry in the HLT state needs none pending.
+    let mut block = root();
+    block.set_reg(Reg::Rflags, 0x346);
+    block.set_reg(Reg::DebugCtl, 0x2);
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
+    assert_eq!(run(&mut block, Exit::Hlt, 1, &mut cpu), ENTER);
+    assert_eq!(
+        (block.activity, block.reg(Reg::PendingDebug)),
+        (Activity::Halted, 0)
+    );
+    // Without RFLAGS.TF, nothing is pending.
+    let mut block = root();
+    assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
 }
 
 /// An AP's vCPU after the root's SIPI: real mode at 9D00:0000, with INIT's CR0 (CD, NW, ET, and

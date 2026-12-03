@@ -35,8 +35,9 @@ pub open spec fn default_msrs() -> Set<nat> {
     handleable_msrs()
 }
 
-/// The MSRs that hv can handle for a child, the ones whose state it switches: hv-abi's
-/// `policy::HANDLEABLE_MSRS` (`proofs::lemma_handleable_msrs`).
+/// The MSRs that hv can handle for a child: the ones whose state it switches, and
+/// `IA32_PRED_CMD`, a command MSR that it emulates. They're hv-abi's `policy::HANDLEABLE_MSRS`
+/// (`proofs::lemma_handleable_msrs`).
 #[verifier::opaque]
 pub open spec fn handleable_msrs() -> Set<nat> {
     HANDLEABLE_MSRS@.map_values(|m: u32| m as nat).to_set()
