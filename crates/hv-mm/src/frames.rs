@@ -51,7 +51,9 @@ pub struct Frames {
 impl Frames {
     /// Starts run time with the table that hv's boot steps built, where every frame is still
     /// hv's, the root's, or reserved, and an empty pool that can hold `capacity` frames and zeroes
-    /// them through `memory`, which reaches every RAM frame and holds none yet.
+    /// them through `memory`. The memory holds no frame yet, and needn't reach one before the pool
+    /// first zeroes a frame, when a frame is released or withdrawn: hv passes its direct map, which
+    /// reaches every RAM frame once its processors run on hv's page tables.
     pub fn new(table: FrameTable, capacity: usize, memory: DirectMem) -> (frames: Frames)
         requires
             table.wf(),
