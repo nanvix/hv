@@ -171,7 +171,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
 
 /// Whether status `code` says why simple call `call` isn't valid in `s`
 /// (`hypercall::explains`). `GetSupportedCpuid`, `LogRead`, and the hv-wide `Stats` (hv's
-/// counters and its exits') are always valid.
+/// counters, its exits', and its frame census) are always valid.
 pub open spec fn call_explains(s: State, call: Call, code: nat) -> bool {
     match call {
         Call::Stats { scope } => match scope {
@@ -179,6 +179,7 @@ pub open spec fn call_explains(s: State, call: Call, code: nat) -> bool {
             StatsScope::Partition { partition } => not_child(s, partition, code),
             StatsScope::Vp { vp: v } => not_child(s, v.partition, code) || no_vp(s, v, code),
             StatsScope::Exits => false,
+            StatsScope::Frames => false,
         },
         _ => partition_explains(s, call, code) || vp_explains(s, call, code),
     }

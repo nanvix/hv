@@ -72,6 +72,8 @@ pub enum StatsScope {
     Vp { vp: VpRef },
     /// hv's VM exits, by reason.
     Exits,
+    /// The census of the frames that hv's frame table covers.
+    Frames,
 }
 
 /// One rep of a rep call: an element of the call's list, with the inputs that its header gives
@@ -310,6 +312,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             StatsScope::Partition { partition } => s.is_child(partition),
             StatsScope::Vp { vp } => s.is_child(vp.partition) && s.has_vp(vp),
             StatsScope::Exits => true,
+            StatsScope::Frames => true,
         },
     }
 }
