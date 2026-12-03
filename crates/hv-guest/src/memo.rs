@@ -248,10 +248,10 @@ pub fn walk<R: RawReader>(
     }
 }
 
-} // verus!
-
 impl Default for Memo {
     fn default() -> Self {
         Self::new()
     }
 }
+
+} // verus!
