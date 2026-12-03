@@ -6,7 +6,7 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use hv_abi_verus::event::{translate_flags as check, translate_result as code};
-use hv_guest::memory::GpaReader;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 
 use super::*;
@@ -28,8 +28,8 @@ impl Memory {
     }
 }
 
-impl GpaReader for Memory {
-    fn read_u64(&self, gpa: u64) -> Option<u64> {
+impl RawReader for Memory {
+    fn read(&self, gpa: u64) -> Option<u64> {
         assert_eq!(gpa & 7, 0);
         let frame = gpa >> 12;
         (self.mapped.contains(&frame) && !self.unreadable.contains(&frame))
