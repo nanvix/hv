@@ -14,7 +14,7 @@
 //! it in CI.
 use vstd::prelude::*;
 
-use crate::env::{caches_settle, pool_moves};
+use crate::env::{pool_moves, runs_settle};
 use crate::hypercall::*;
 use crate::invariant::*;
 use crate::prim::*;
@@ -144,17 +144,17 @@ pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
 /// T6, CPU-state isolation: a child can't observe another partition's register state, across
 /// world switches or otherwise. Take two states that differ only in the registers of VPs outside
 /// child `p`: after the same step, they still differ only there, so no transition computes
-/// anything that `p` sees, its own registers included, from those registers. A step includes the
-/// choices that the hardware and hv make, such as the registers that a guest's execution leaves
-/// and the event that hv injects, so T6 compares runs that agree on them. That those choices
-/// don't depend on other partitions' registers is the implementation's part: world-switch proves
-/// it for guest execution against hv-hwspec's register file (VM transitions switch every
-/// register, so a guest runs on its own), and for hv's own choices (the event to inject, the
-/// frame or identifier to pick, when to stop a rep call) it's an obligation on the handlers that
-/// make them. (The root, as every child's VMM, reads child state by design, through GetVpState
-/// and exit messages.) The model covers architectural state; against microarchitectural
-/// channels, SMT stays off unless enabled explicitly (`Platform::smt`), so partitions never run
-/// at once on two threads of one core.
+/// anything that `p` sees, its own registers included, from those registers. Every step of the
+/// model satisfies it (`proofs::t6::lemma_t6`). A step includes the choices that the hardware and
+/// hv make, such as the registers that a guest's execution leaves and the event that hv injects,
+/// so T6 compares runs that agree on them. That those choices don't depend on other partitions'
+/// registers is the implementation's part: world-switch proves it for guest execution against
+/// hv-hwspec's register file (VM transitions switch every register, so a guest runs on its own),
+/// and for hv's own choices (the event to inject, the frame or identifier to pick, when to stop a
+/// rep call) it's an obligation on the handlers that make them. (The root, as every child's VMM,
+/// reads child state by design, through GetVpState and exit messages.) The model covers
+/// architectural state; against microarchitectural channels, SMT stays off unless enabled
+/// explicitly (`Platform::smt`), so partitions never run at once on two threads of one core.
 pub open spec fn t6_cpu_state_isolation(
     p: PartitionId,
     s1: State,
@@ -170,28 +170,40 @@ pub open spec fn t6_cpu_state_isolation(
 
 /// T7, hypercall functional correctness: hv's hypercall handlers implement `hypercall`, the
 /// semantics of the ABI (hv-abi-v0 adds its encoding as the `abi` module), up to the pool frames
-/// that they take for metadata and return while they run, and up to the caches of the other
-/// CPUs, which keep running meanwhile. hypercall-core proves it by refinement: with `abs` mapping
-/// hv's concrete state to this model, every VMCALL that hv handles (`handles`: on `cpu`, from
-/// concrete state `c1` to `c2`, with `outcome`) is a `hypercall` transition between the abstract
-/// states, one execution of a simple call or of a prefix of a rep call, followed by pool moves (a
-/// run of PoolTake and PoolRelease steps, `env::proofs::lemma_pool_moves_run`) and by the caches
-/// settling (`env::caches_settle`). The model's step flushes exactly the CPUs that run a
-/// partition whose translations it invalidates. hv's shootdown instead batches a call's
-/// invalidations and waits for them once, while the other CPUs keep caching and flushing
-/// translations, so the caches that hv returns with needn't be the model's. They're as safe as
-/// T4 requires, though: hv's shootdown protocol proves that.
+/// that they take for metadata and return while they run, and up to what the other CPUs do
+/// meanwhile. hypercall-core proves it by refinement: with `abs` mapping hv's concrete state to
+/// this model, every VMCALL that hv handles (`handles`: on `cpu`, from concrete state `c1` to
+/// `c2`, with `outcome`) is a `hypercall` transition, one execution of a simple call or of a
+/// prefix of a rep call. It goes from the state `lin` at its linearization point, followed by
+/// pool moves (a run of PoolTake and PoolRelease steps, `env::proofs::lemma_pool_moves_run`).
+/// Before and after it, the other CPUs run (`env::runs_settle`): they dispatch, run, and stop
+/// child VPs, their root VPs run, and the caches settle, while the call's lock keeps the
+/// partitions' structure and the frames. So `handles` spans a call that holds hv's lock from `c1`
+/// to `c2`. A call that doesn't hold it throughout, DispatchVp and a call that fails before taking
+/// it, has `handles` span only its linearization point: `c2` is the state right after it, which
+/// `abs` maps with the call's results already in the calling root VP's registers, since that VP
+/// sees them only when hv returns to it. Another CPU's locked call is then a step of its own,
+/// before or after. The model's step flushes exactly the CPUs that run a partition whose
+/// translations it invalidates. hv's shootdown instead batches a call's invalidations and waits
+/// for them once, so the caches that hv returns with needn't be the model's. They're as safe as T4
+/// requires, though: hv's shootdown protocol proves that (`env::caches_settle` is the special case
+/// where only the caches change).
 pub open spec fn t7_hypercall_correctness<C>(
     abs: spec_fn(C) -> State,
     handles: spec_fn(C, CpuId, Hypercall, Outcome, C) -> bool,
 ) -> bool {
     forall|c1: C, cpu: CpuId, call: Hypercall, outcome: Outcome, c2: C| #[trigger]
-        handles(c1, cpu, call, outcome, c2) && inv(abs(c1)) ==> exists|mid: State, settled: State|
-            #![trigger pool_moves(mid, settled)]
+        handles(c1, cpu, call, outcome, c2) && inv(abs(c1)) ==> exists|
+            lin: State,
+            mid: State,
+            settled: State,
+        |
+            #![trigger runs_settle(abs(c1), lin, cpu), pool_moves(mid, settled)]
             {
-                &&& hypercall(abs(c1), mid, cpu, call, outcome)
+                &&& runs_settle(abs(c1), lin, cpu)
+                &&& hypercall(lin, mid, cpu, call, outcome)
                 &&& pool_moves(mid, settled)
-                &&& caches_settle(settled, abs(c2))
+                &&& runs_settle(settled, abs(c2), cpu)
             }
 }
 
