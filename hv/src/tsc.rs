@@ -21,6 +21,13 @@ const MEASUREMENT_US: u64 = 10_000;
 /// few seconds at the TSC rates of current processors.
 const MEASUREMENT_LIMIT_TICKS: u64 = 1 << 34;
 
+/// The slowest TSC that hv assumes, in Hz. Processors with VT-x and EPT run theirs at their base
+/// frequency, which is higher.
+const MIN_TSC_HZ: u64 = 500_000_000;
+
+/// How many times a measurement starts over after a gap between two reads of its timer.
+const ATTEMPTS: usize = 8;
+
 /// How many times a sample reads the reference timer.
 const SAMPLE_READS: usize = 8;
 
@@ -127,7 +134,12 @@ fn measure_pm_timer((port, extended): (u16, bool)) -> Option<u64> {
     let read = || u64::from(unsafe { port::read_u32(port) });
     let elapsed =
         |start: u64, now: u64| u64::from(pm_timer_elapsed(start as u32, now as u32, extended));
-    measure(read, elapsed, PM_TIMER_HZ)
+    let mask = if extended {
+        u64::from(u32::MAX)
+    } else {
+        0xff_ffff
+    };
+    measure(read, elapsed, PM_TIMER_HZ, mask)
 }
 
 /// The address of the HPET's registers that `hpet` describes, if they're in memory, 64-bit
@@ -166,36 +178,124 @@ fn measure_hpet(base: u64) -> Option<u64> {
         };
     }
     let elapsed = |start: u64, now: u64| now.wrapping_sub(start) & mask;
-    measure(|| register(HPET_COUNTER), elapsed, hz)
+    measure(|| register(HPET_COUNTER), elapsed, hz, mask)
 }
 
-/// Measures the TSC against a reference timer that `read` reads and that counts `hz` ticks a
-/// second, where `elapsed(start, now)` is how far it advanced from `start` to `now`.
-fn measure(read: impl Fn() -> u64, elapsed: impl Fn(u64, u64) -> u64, hz: u64) -> Option<u64> {
+/// How a measurement ended.
+enum Attempt {
+    /// The TSC's ticks, and the reference timer's, over the measurement.
+    Done(u64, u64),
+    /// Two reads of the reference timer may have been far enough apart for its counter to wrap
+    /// between them.
+    Gap,
+    /// The reference timer didn't advance enough.
+    Stuck,
+}
+
+/// Measures the TSC against a reference timer that `read` reads, that counts `hz` ticks a second,
+/// and whose counter wraps past `mask`, where `elapsed(then, now)` is how far it advanced from
+/// `then` to `now` if it didn't wrap all the way round. The timer's ticks add up read by read, so
+/// the measurement stays right however long it takes, unless two reads are a whole counter period
+/// apart, as when the host pauses this vCPU between them. The TSC reads around each timer read
+/// bound when it happened: with a TSC of at least [`MIN_TSC_HZ`], two timer reads are less than a
+/// counter period apart if the TSC read after the second is fewer than `gap` ticks past the one
+/// before the first. Otherwise, the measurement starts over, at most [`ATTEMPTS`] times.
+fn measure(
+    read: impl Fn() -> u64,
+    elapsed: impl Fn(u64, u64) -> u64,
+    hz: u64,
+    mask: u64,
+) -> Option<u64> {
     let target = hz * MEASUREMENT_US / 1_000_000;
-    let (start, tsc_start) = sample(&read);
-    while elapsed(start, read()) < target {
-        if cpu::read_tsc_ordered().wrapping_sub(tsc_start) > MEASUREMENT_LIMIT_TICKS {
-            return None;
+    let period = u128::from(mask) + 1;
+    let gap = u64::try_from(period * u128::from(MIN_TSC_HZ) / u128::from(hz)).unwrap_or(u64::MAX);
+    for _ in 0..ATTEMPTS {
+        match attempt(&read, &elapsed, target, gap) {
+            Attempt::Done(tsc_ticks, ticks) => return from_reference(tsc_ticks, ticks, hz),
+            Attempt::Gap => {}
+            Attempt::Stuck => return None,
         }
     }
-    let (end, tsc_end) = sample(&read);
-    from_reference(tsc_end.wrapping_sub(tsc_start), elapsed(start, end), hz)
+    None
 }
 
-/// A reading of the timer that `read` reads, with the TSC at that moment. Of [`SAMPLE_READS`]
-/// timer reads, each between two TSC reads in program order, the one with the closest pair counts,
-/// and the TSC is the middle of that pair: one slow read, such as a VM exit that the host
-/// delays, doesn't skew the measurement.
-fn sample(read: impl Fn() -> u64) -> (u64, u64) {
-    let mut best = (0, 0, u64::MAX);
-    for _ in 0..SAMPLE_READS {
+/// One measurement over at least `target` ticks of the reference timer, with [`measure`]'s `read`,
+/// `elapsed`, and `gap`.
+fn attempt(
+    read: &impl Fn() -> u64,
+    elapsed: &impl Fn(u64, u64) -> u64,
+    target: u64,
+    gap: u64,
+) -> Attempt {
+    let start = sample(read);
+    let (mut last, mut ticks) = (start, 0);
+    while ticks < target {
+        if last.after.wrapping_sub(start.before) > MEASUREMENT_LIMIT_TICKS {
+            return Attempt::Stuck;
+        }
+        // The TSC read after the last timer read is also the last one before this timer read.
+        let count = read();
+        let now = Reading {
+            count,
+            before: last.after,
+            after: cpu::read_tsc_ordered(),
+        };
+        if now.after.wrapping_sub(last.before) >= gap {
+            return Attempt::Gap;
+        }
+        ticks = elapsed(last.count, now.count).saturating_add(ticks);
+        last = now;
+    }
+    let end = sample(read);
+    if end.after.wrapping_sub(last.before) >= gap {
+        return Attempt::Gap;
+    }
+    Attempt::Done(
+        end.tsc().wrapping_sub(start.tsc()),
+        elapsed(last.count, end.count).saturating_add(ticks),
+    )
+}
+
+/// A read of a reference timer: the count it gave, and the TSC reads just before and just after
+/// it in program order, which bound when it happened.
+#[derive(Clone, Copy)]
+struct Reading {
+    count: u64,
+    before: u64,
+    after: u64,
+}
+
+impl Reading {
+    /// How many TSC ticks the bounds are apart.
+    fn width(&self) -> u64 {
+        self.after.wrapping_sub(self.before)
+    }
+
+    /// The TSC at the read: the middle of its bounds.
+    fn tsc(&self) -> u64 {
+        self.before.wrapping_add(self.width() / 2)
+    }
+}
+
+/// A read of the timer that `read` reads: of [`SAMPLE_READS`] reads, the one with the closest
+/// bounds, so that one slow read, such as a VM exit that the host delays, doesn't skew the
+/// measurement.
+fn sample(read: impl Fn() -> u64) -> Reading {
+    let take = || {
         let before = cpu::read_tsc_ordered();
         let count = read();
-        let width = cpu::read_tsc_ordered().wrapping_sub(before);
-        if width < best.2 {
-            best = (count, before.wrapping_add(width / 2), width);
+        Reading {
+            count,
+            before,
+            after: cpu::read_tsc_ordered(),
+        }
+    };
+    let mut best = take();
+    for _ in 1..SAMPLE_READS {
+        let reading = take();
+        if reading.width() < best.width() {
+            best = reading;
         }
     }
-    (best.0, best.1)
+    best
 }
