@@ -5,7 +5,8 @@ Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-har
 A child partition is an address space (its EPT), a set of VPs, its policies (a CPUID policy for each VP and an MSR
 policy for the partition), and one TSC offset, which all its VPs share. The root sets it as a partition property,
 or by writing any VP's TSC register: hv then moves the offset so that this VP's TSC reads as the value written, and
-every other VP's TSC moves with it, as in Hyper-V.
+every other VP's TSC moves with it, as in Hyper-V. A VP that runs meanwhile reads the new offset from its next entry,
+since hv loads the partition's offset before each one.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model
@@ -120,6 +121,9 @@ and DR6's conditions for a #DB. The event then reads as not pending, and the pen
 delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
 (`INVALID_REGISTER_VALUE`), before it takes the run page's inputs.
 
+A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
+intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
+
 ## VP run ownership
 
 `DispatchVp` doesn't take hv's lock ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)),
@@ -138,6 +142,9 @@ stateDiagram-v2
     Held --> Idle: the call is done, or the checks fail
     Held --> Running: the checks pass, on CPU c
     Running --> Idle: return to the root, after VMCLEAR on CPU c
+    Running --> Shut: a triple fault, after VMCLEAR on CPU c, through the call's lock
+    Held --> Running: a dispatch finds it shut down
+    Shut --> Held: the call that keeps its token holds it
     Held --> [*]: DeleteVp
 ```
 
@@ -147,6 +154,11 @@ stateDiagram-v2
   whose dispatch then fails. A call that finds the VP held waits for the dispatch's checks, and a dispatch that finds
   it held waits for the call; both are bounded. A dispatch, or a call that needs an idle VP, fails if it finds the VP
   running.
+- A VP that a triple fault shut down parks as `Shut`, behind a token: the dispatch hands the VP back still claimed as
+  running on its CPU, and DispatchVp's glue parks it shut through the partition calls, under their lock, which keep
+  the token. A dispatch refuses a `Shut` VP, and only the call that keeps its token holds it again, for the state
+  that it parked, as when the VMM writes its activity state to make it active again. So while a call holds the
+  lock, a shut-down VP's state changes only by that call, apart from the events that `AssertInterrupt` adds.
 - `AssertInterrupt` needs no owner, so it works whatever the VP's state ([ABI](../abi.md#calls)): a VP's pending
   events live in the directory, outside the state that an owner holds, where any CPU adds one atomically, and hv
   injects it at a later entry, once the VP can take it.
