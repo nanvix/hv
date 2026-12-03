@@ -4,17 +4,33 @@
 //! Doubles of the ports for host tests: an address space whose translations are a map, with a
 //! pool frame for its root and one for each run of 512 guest frames that it maps, the root's
 //! identity maps as the frames that they hid, and CPUs and IOMMUs that record the invalidations
-//! they're asked for.
+//! they're asked for; and memory for the pool to zero frames in.
 
 extern crate std;
 
+use hv_paging::mem::DirectMem;
+use std::alloc::{Layout, alloc_zeroed};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use super::*;
 
+/// Memory that a pool zeroes the frames it frees or hands back through: a buffer that holds RAM
+/// frames 0..0x100, the only ones that the tests deposit, at their address plus its base. The
+/// tests never free it.
+pub fn ram() -> DirectMem {
+    let layout = Layout::from_size_align(0x10_0000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) };
+    assert!(!base.is_null());
+    // SAFETY: a pool adopts only frames that the tests deposited, RAM below 0x100, which the
+    // buffer holds at their address plus its base, and nothing else uses them meanwhile.
+    unsafe { DirectMem::new(base as u64) }
+}
+
 pub struct Space {
+    /// The frame of the root table, which `root` gives the address of.
     pub root: u64,
     pub translations: BTreeMap<u64, (u64, Rights)>,
     /// The table frame of each run of 512 guest frames that has translations.
@@ -45,7 +61,7 @@ impl AddressSpace for Space {
     }
 
     fn root(&self) -> u64 {
-        self.root
+        self.root << 12
     }
 
     fn is_empty(&self) -> bool {
@@ -95,7 +111,8 @@ impl AddressSpace for Space {
 
     fn maps_any(&self, gfn: u64) -> bool {
         assert!(gfn.is_multiple_of(LARGE_PAGE));
-        Self::run(gfn).any(|g| self.translations.contains_key(&g))
+        // Nothing maps a guest frame from MAX_GFN on, and the run past it may not fit in a u64.
+        gfn < MAX_GFN && Self::run(gfn).any(|g| self.translations.contains_key(&g))
     }
 
     fn map_large(
@@ -199,7 +216,8 @@ impl RootEpt for RootMap {
     }
 }
 
-/// The root's identity domain, which counts its drains. While `stuck` is set, drains time out.
+/// The root's identity domain, which counts its drains and records no faults. While `stuck` is
+/// set, drains time out.
 #[derive(Default)]
 pub struct Domain {
     pub map: RootMap,
@@ -208,6 +226,8 @@ pub struct Domain {
 }
 
 impl Iommu for Domain {
+    type Fault = u64;
+
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
     }
@@ -222,6 +242,10 @@ impl Iommu for Domain {
         }
         self.drains += 1;
         Ok(())
+    }
+
+    fn next_fault(&mut self) -> Option<u64> {
+        None
     }
 }
 

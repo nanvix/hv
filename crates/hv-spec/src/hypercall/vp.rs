@@ -12,11 +12,11 @@ pub mod proofs;
 
 verus! {
 
-/// Whether hv can enter a VP with `regs` and `activity`: the VM-entry checks pass (T8). DispatchVp
-/// requires it. world-switch defines it, against hv-hwspec's VM-entry checks.
-#[verifier::opaque]
-pub open spec fn state_valid(regs: Regs, activity: Activity) -> bool {
-    arbitrary::<spec_fn(Regs, Activity) -> bool>()(regs, activity)
+/// Whether hv can enter a VP with `regs` and `activity` on `platform`: the VM-entry checks pass
+/// (T8), as the platform's CPUs and hv's controls decide (`Platform::enterable`). DispatchVp
+/// requires it.
+pub open spec fn state_valid(platform: Platform, regs: Regs, activity: Activity) -> bool {
+    platform.enterable.contains((regs, activity))
 }
 
 /// Whether hv accepts each value in `regs` for VP `v` on its own: no reserved bits set, and only
@@ -50,6 +50,26 @@ pub open spec fn tsc_register() -> RegId {
 #[verifier::opaque]
 pub open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
     crate::exit::hypervisor_leaf(key.leaf) || crate::abi::features_supported(key, result)
+}
+
+/// The registers that a SetVpCpuid from CPUID table `old` to table `new` resets: the VP state
+/// whose layout or validity the table sets, which the old values don't fit once it changes. That's
+/// the XSAVE area but its XMM registers, whose layout the XSAVE components that the table enables
+/// fix (`abi::xsave`), and XCR0 (XFEM), which may enable only those components: its reset value,
+/// x87 alone, is valid under every table.
+#[verifier::opaque]
+pub open spec fn cpuid_reset_regs(
+    old: Map<CpuidKey, (nat, nat, nat, nat)>,
+    new: Map<CpuidKey, (nat, nat, nat, nat)>,
+) -> Set<RegId> {
+    if crate::abi::xsave::features(old) == crate::abi::xsave::features(new) {
+        Set::empty()
+    } else {
+        set![
+            crate::abi::xsave::XSAVE_REST,
+            crate::abi::reg(hv_abi_verus::register::register_name::XFEM)
+        ]
+    }
 }
 
 /// `v` is an idle VP of a child.
@@ -92,10 +112,11 @@ pub open spec fn delete(s: State, v: VpRef) -> State {
 }
 
 /// DispatchVp (§4.4): the root VP on `cpu` hands the CPU to child VP `v`, which runs there
-/// until an exit returns the CPU to the root. Entering, the CPU flushes `v`'s partition if its
+/// until an exit returns the CPU to the root. The CPU keeps the length of the root VP's VMCALL,
+/// `len`, so that the root resumes past it then. Entering, the CPU flushes `v`'s partition if its
 /// flushed generation is behind (§4.5).
-pub open spec fn dispatch(s: State, cpu: CpuId, v: VpRef) -> State {
-    let entered = Cpu { mode: CpuMode::Child { vp: v }, ..s.cpus[cpu] };
+pub open spec fn dispatch(s: State, cpu: CpuId, v: VpRef, len: nat) -> State {
+    let entered = Cpu { mode: CpuMode::Child { vp: v, vmcall_len: len }, ..s.cpus[cpu] };
     State {
         cpus: s.cpus.insert(cpu, entered.catch_up(v.partition, s.partitions[v.partition].ept_gen)),
         ..s.with_vp(v, Vp { run: RunState::Running { cpu }, ..s.vp(v) })
@@ -148,13 +169,16 @@ pub open spec fn set_state(
     }
 }
 
-/// The VMM sets CPUID results of VP `v`, merged into its table.
+/// The VMM sets CPUID results of VP `v`, merged into its table. The registers that the change
+/// resets (`cpuid_reset_regs`) leave the VP's map, so they hold their reset values again.
 pub open spec fn set_cpuid(
     s: State,
     v: VpRef,
     entries: Map<CpuidKey, (nat, nat, nat, nat)>,
 ) -> State {
-    s.with_vp(v, Vp { cpuid: s.vp(v).cpuid.union_prefer_right(entries), ..s.vp(v) })
+    let cpuid = s.vp(v).cpuid.union_prefer_right(entries);
+    let regs = s.vp(v).regs.remove_keys(cpuid_reset_regs(s.vp(v).cpuid, cpuid));
+    s.with_vp(v, Vp { cpuid, regs, ..s.vp(v) })
 }
 
 /// The VMM asserts an interrupt for a child's VP, or injects an event such as an NMI (stage A,

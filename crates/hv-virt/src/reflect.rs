@@ -27,6 +27,11 @@ verus! {
 /// 1, and BLD (bit 11) and RTM (bit 16), which are active low.
 pub const DR6_ACTIVE_LOW: u64 = 0xffff_0ff0;
 
+/// The DR6 bits that every #DB sets unless it reports their condition: `DR6_ACTIVE_LOW` but BLD,
+/// which other debug exceptions leave as it was, so that a bus lock's report stays until software
+/// sets the bit again (SDM Vol. 3B, "Debug Status Register (DR6)").
+pub const DR6_SET: u64 = 0xffff_07f0;
+
 /// The conditions that a #DB's payload can report, active high: B0 to B3 (bits 3:0), BLD (11),
 /// BD (13), BS (14), BT (15), and RTM (16).
 pub const DEBUG_CONDITIONS: u64 = 0x1_e80f;
@@ -72,10 +77,11 @@ pub enum Reflection {
 }
 
 /// DR6 once the CPU delivers a #DB with conditions `payload` to a guest whose DR6 is `dr6`: B0 to
-/// B3 report this #DB's breakpoints only, the other conditions accumulate, and the bits that no
-/// condition sets read as fixed (bit 12 as 0).
+/// B3 report this #DB's breakpoints only, BLD stays as it was unless this #DB reports a bus lock,
+/// the other conditions accumulate, and the bits that no condition sets read as fixed (bit 12 as
+/// 0).
 pub open spec fn spec_debug_status(dr6: u64, payload: u64) -> u64 {
-    (((dr6 & !0xfu64) | DR6_ACTIVE_LOW | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
+    (((dr6 & !0xfu64) | DR6_SET | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
 }
 
 #[verifier::when_used_as_spec(spec_debug_status)]
@@ -83,7 +89,7 @@ pub fn debug_status(dr6: u64, payload: u64) -> (r: u64)
     ensures
         r == debug_status(dr6, payload),
 {
-    (((dr6 & !0xfu64) | DR6_ACTIVE_LOW | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
+    (((dr6 & !0xfu64) | DR6_SET | payload) ^ (payload & DR6_ACTIVE_LOW)) & !0x1000u64
 }
 
 /// Delivering exception `vector` sets RF in the RFLAGS image that it pushes: every fault does,
@@ -102,7 +108,8 @@ pub fn sets_rf(vector: u8) -> (r: bool)
 }
 
 /// What hv injects to reflect intercepted exception `e`, whose instruction is `insn_len` bytes
-/// long, and the guest state that the delivery records, from the state `before`.
+/// long, and the guest state that the delivery records, from the state `before`. The root's
+/// machine check is #MC, an abort with no error code, whose delivery records nothing.
 pub open spec fn spec_reflect(e: Exit, insn_len: u8, before: Recorded) -> (Injection, Recorded) {
     match e {
         Exit::Exception { vector, error_code, payload, software } => {
@@ -135,6 +142,7 @@ pub open spec fn spec_reflect(e: Exit, insn_len: u8, before: Recorded) -> (Injec
                 (Injection::Exception { vector, error_code }, Recorded { rflags, dr6, dr7, cr2 })
             }
         },
+        Exit::MachineCheck => (Injection::Exception { vector: 18, error_code: None }, before),
         _ => (Injection::Nmi, before),
     }
 }
@@ -142,7 +150,7 @@ pub open spec fn spec_reflect(e: Exit, insn_len: u8, before: Recorded) -> (Injec
 #[verifier::when_used_as_spec(spec_reflect)]
 pub fn reflect(e: Exit, insn_len: u8, before: Recorded) -> (r: (Injection, Recorded))
     requires
-        e is Exception,
+        e is Exception || e is MachineCheck,
     ensures
         r == reflect(e, insn_len, before),
 {
@@ -177,6 +185,7 @@ pub fn reflect(e: Exit, insn_len: u8, before: Recorded) -> (r: (Injection, Recor
                 (Injection::Exception { vector, error_code }, Recorded { rflags, dr6, dr7, cr2 })
             }
         },
+        Exit::MachineCheck => (Injection::Exception { vector: 18, error_code: None }, before),
         _ => (Injection::Nmi, before),
     }
 }
@@ -209,15 +218,29 @@ pub fn doubles(first: u8, second: u8) -> (r: bool)
     (contributory(first) || first == 14) && (contributory(second) || first == 14 && second == 14)
 }
 
+/// Exception `second`, raised while the CPU delivers exception `first`, shuts the guest down:
+/// `first` is a double fault, or both are machine checks (SDM Vol. 3B, IA32_MCG_STATUS.MCIP).
+pub open spec fn spec_shuts_down(first: u8, second: u8) -> bool {
+    first == 8 || first == 18 && second == 18
+}
+
+#[verifier::when_used_as_spec(spec_shuts_down)]
+pub fn shuts_down(first: u8, second: u8) -> (r: bool)
+    ensures
+        r == shuts_down(first, second),
+{
+    first == 8 || first == 18 && second == 18
+}
+
 /// How exception `vector`, which hv reflects, combines with `interrupted`, the delivery that its
 /// exit interrupted, as the CPU handles an exception that arises while it delivers another event
-/// (SDM Vol. 3A, "Conditions for Generating a Double Fault"). During a double fault's delivery,
-/// the guest shuts down; a pair that `doubles` gives a double fault; otherwise the new exception
-/// goes first. Then an interrupted exception or software event is dropped, as KVM does, since its
+/// (SDM Vol. 3A, "Conditions for Generating a Double Fault"). A pair that `shuts_down` shuts the
+/// guest down; a pair that `doubles` gives a double fault; otherwise the new exception goes
+/// first. Then an interrupted exception or software event is dropped, as KVM does, since its
 /// instruction runs again, and an NMI or external interrupt is delivered after the new exception.
 pub open spec fn spec_combine(interrupted: Option<Injection>, vector: u8) -> Combined {
     match interrupted {
-        Some(Injection::Exception { vector: first, .. }) => if first == 8 {
+        Some(Injection::Exception { vector: first, .. }) => if shuts_down(first, vector) {
             Combined::Shutdown
         } else if doubles(first, vector) {
             Combined::Double
@@ -237,7 +260,7 @@ pub fn combine(interrupted: Option<Injection>, vector: u8) -> (c: Combined)
         c == combine(interrupted, vector),
 {
     match interrupted {
-        Some(Injection::Exception { vector: first, .. }) => if first == 8 {
+        Some(Injection::Exception { vector: first, .. }) => if shuts_down(first, vector) {
             Combined::Shutdown
         } else if doubles(first, vector) {
             Combined::Double
@@ -252,15 +275,17 @@ pub fn combine(interrupted: Option<Injection>, vector: u8) -> (c: Combined)
 }
 
 /// What hv does once it intercepts exception exit `info` of a VP of the root (`root`) or a
-/// child, whose state that a delivery records is `before`: the exception's reflection (`reflect`),
-/// combined with the delivery that the exit interrupted (`combine`). A double fault records
-/// nothing of the exceptions that it replaces. After an exit that interrupted a delivery, as
-/// every exit of an exception-delivery loop does, hv returns a child's CPU to the root
-/// (`to_root`); at the root, it enters the root again, which only delays the root itself.
+/// child, or takes the root's machine check, whose state that a delivery records is `before`: the
+/// exception's reflection (`reflect`), combined with the delivery that the exit interrupted
+/// (`combine`). A double fault records nothing of the exceptions that it replaces. After an exit
+/// that interrupted a delivery, as every exit of an exception-delivery loop does, hv returns a
+/// child's CPU to the root (`to_root`); at the root, it enters the root again, which only delays
+/// the root itself.
 pub open spec fn spec_reflection(info: ExitInfo, before: Recorded, root: bool) -> Reflection {
     let reflected = reflect(info.exit, info.insn_len, before);
     let vector = match info.exit {
         Exit::Exception { vector, .. } => vector,
+        Exit::MachineCheck => 18,
         _ => 0,
     };
     let to_root = !root && info.interrupted is Some;
@@ -284,13 +309,14 @@ pub open spec fn spec_reflection(info: ExitInfo, before: Recorded, root: bool) -
 #[verifier::when_used_as_spec(spec_reflection)]
 pub fn reflection(info: ExitInfo, before: Recorded, root: bool) -> (r: Reflection)
     requires
-        info.exit is Exception,
+        info.exit is Exception || info.exit is MachineCheck,
     ensures
         r == reflection(info, before, root),
 {
     let reflected = reflect(info.exit, info.insn_len, before);
     let vector = match info.exit {
         Exit::Exception { vector, .. } => vector,
+        Exit::MachineCheck => 18,
         _ => 0,
     };
     let to_root = !root && info.interrupted.is_some();

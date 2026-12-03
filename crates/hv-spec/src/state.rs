@@ -144,8 +144,9 @@ pub struct IrqRoute {
 pub enum CpuMode {
     /// Its root VP: root VP `c` on CPU `c`.
     Root,
-    /// A child VP, dispatched by the CPU's root VP.
-    Child { vp: VpRef },
+    /// A child VP, which the CPU's root VP dispatched with a VMCALL `vmcall_len` bytes long. hv
+    /// completes that VMCALL once the VP exits to the root, so the root VP resumes past it.
+    Child { vp: VpRef, vmcall_len: nat },
 }
 
 /// A translation that a CPU may have cached for a partition. It's cached under the partition's
@@ -189,6 +190,20 @@ pub struct Platform {
     /// The TSC's frequency, in Hz, which hv calibrates at boot (from CPUID leaves 15h and 16h, or
     /// by counting TSC ticks against the PM timer or the HPET) and reports in its discovery leaves.
     pub tsc_frequency: nat,
+    /// The most partitions that hv hosts at once, the root's included, so at most one less child
+    /// (an owner decision). hv.toml sets it, 256 by default and at most 16,384, hv-mm's limit; hv
+    /// reports it in its discovery leaves.
+    pub partition_cap: nat,
+    /// The VP states that the platform's CPUs, with hv's controls, can enter: whether a VP with
+    /// those registers and that activity passes the VM-entry checks (T8). DispatchVp enters a VP
+    /// only in such a state (`hypercall::vp::state_valid`). It depends on the CPUs' capabilities
+    /// and hv's controls, both fixed at boot. The model leaves it open: the refinement's
+    /// abstraction gives it as the backend's acceptance (world-switch), so this model stays free of
+    /// any one virtualization architecture. Acceptance is a function of the registers and the
+    /// activity because the backend keeps every other input of the checks in a canonical form
+    /// (an orchestrator decision); in v0 it also refuses 32-bit PAE paging mode, whose page-
+    /// directory pointers no register holds.
+    pub enterable: Set<(Regs, Activity)>,
 }
 
 /// The abstract state of the system.

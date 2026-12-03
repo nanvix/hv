@@ -30,9 +30,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// The root's MTRRs take values `new`, and the root's frames, the hidden ones included, their
     /// memory types; returns whether a type changed. Every call invalidates the root twice, as
     /// hv-spec's `retyped` does, whatever its outcome:
-    /// - First, the large pages that the new types cut are split, keeping their types. If any
-    ///   was, every CPU that runs the root drops the large translations before a type changes;
-    ///   no CPU may hold a large translation and a smaller one of another type for one frame.
+    /// - First, the large pages that the new types cut are split, keeping their types, and every
+    ///   CPU that runs the root drops its large translations before a type changes; no CPU may
+    ///   hold a large translation and a smaller one of another type for one frame. It does so
+    ///   even when this call split nothing: a deposit that failed may have split pages without an
+    ///   invalidation, so CPUs may still cache large translations that the new types cut.
     /// - Then the types change, and every CPU that runs the root flushes them before this
     ///   returns. The other CPUs flush them when they next enter the root.
     ///
@@ -55,16 +57,62 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost before = *self;
         let split = self.root.ept.split_mtrrs(new);
         self.cpus.bump(0);
-        if let Ok(true) = split {
+        if split.is_ok() {
             self.cpus.wait(0);
+        }
+        // Each of the root's two generations starts at its EPT's memory when it comes; neither
+        // half changes the root's translations.
+
+        self.history = Ghost(
+            self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
+        );
+        self.from = Ghost(
+            started(
+                self.from@,
+                ROOT,
+                before.generation(ROOT) + 1,
+                self.generation(ROOT),
+                (self.root.ept.memories().len() - 1) as nat,
+            ),
+        );
+        let ghost mid = *self;
+        proof {
+            super::coverage::lemma_covers_root_bump(before, mid);
         }
         let r = match split {
             Ok(_) => Ok(self.root.ept.retype_mtrrs(new)),
             Err(e) => Err(e),
         };
+        let ghost typed = *self;
+        proof {
+            if split is Ok {
+                super::coverage::lemma_covers_root_same(mid, typed);
+            } else {
+                super::coverage::lemma_covers_kept(mid, typed);
+            }
+        }
         self.cpus.bump(0);
         self.cpus.wait(0);
+        self.history = Ghost(
+            self.history@.insert((ROOT, self.generation(ROOT)), self.root.ept.view()),
+        );
+        self.from = Ghost(
+            started(
+                self.from@,
+                ROOT,
+                typed.generation(ROOT) + 1,
+                self.generation(ROOT),
+                (self.root.ept.memories().len() - 1) as nat,
+            ),
+        );
         proof {
+            super::coverage::lemma_unwritten(
+                self.root.ept.memories(),
+                typed.root.ept.view(),
+                self.root.ept.view(),
+            );
+            super::coverage::lemma_covers_root_bump(typed, *self);
+            super::proofs::lemma_quarantine_kept(before, *self);
             proofs::lemma_retyped(before, *self, pre);
         }
         (r, Ghost(retyped(pre)))

@@ -12,7 +12,7 @@
 #[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-use hv_virt::exit::{CrOp, Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo, Linear};
 use hv_virt::nested::Rights;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 use vstd::prelude::*;
@@ -26,8 +26,8 @@ mod tests;
 verus! {
 
 /// What `raw` reports about the exit of `block`'s guest, decoded with the guest state that the
-/// exit saved in `block`: the exit, the length of the instruction that caused it, and the event
-/// whose delivery it interrupted (§30.2.4).
+/// exit saved in `block`: the exit, the length of the instruction that caused it, the event
+/// whose delivery it interrupted (§30.2.4), and the exit reason, as hv's exit statistics count it.
 ///
 /// The exit interrupted an event delivery exactly when the IDT-vectoring information is valid
 /// (bit 31), and then `interrupted` is that event. A valid entry that the decoder can't decode
@@ -40,6 +40,8 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         info.interrupted is Some ==> raw.idt_vectoring_info & 0x8000_0000 != 0,
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
+        info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
+        info.reason == raw.reason,
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -55,6 +57,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
             0
         },
         interrupted,
+        reason: raw.reason,
     }
 }
 
@@ -65,6 +68,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
 fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
     ensures
         r is Some ==> info & 0x8000_0000 != 0,
+        r == Some(Injection::Nmi) ==> run::nmi_cut_short(info),
 {
     if info & 0x8000_0000 == 0 {
         return None;
@@ -102,7 +106,8 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         !(e is Gated),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
-    // A failed VM entry (bit 31) runs no guest.
+    // A failed VM entry (bit 31) runs no guest. `Processor::enter` reports one that a machine check
+    // failed (basic reason 41) as `Exit::MachineCheck` without decoding it.
     if raw.reason & 0x8000_0000 != 0 {
         return unsupported;
     }
@@ -131,7 +136,14 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
         48 => {
             let q = raw.qualification;
             let access = Rights { read: q & 1 != 0, write: q & 2 != 0, execute: q & 4 != 0 };
-            Exit::NestedFault { gpa: raw.guest_physical, access }
+            // Bit 7: the guest-linear address is valid. Bit 8, defined only with it: the access
+            // was to that address's translation, not to a paging-structure entry (Table 30-7).
+            let linear = if q & 0x80 != 0 {
+                Some(Linear { addr: raw.guest_linear, translated: q & 0x100 != 0 })
+            } else {
+                None
+            };
+            Exit::NestedFault { gpa: raw.guest_physical, access, linear }
         },
         49 => Exit::NestedMisconfig { gpa: raw.guest_physical },
         54 => when(c.proc2 & 0x40 != 0, Exit::Wbinvd, unsupported),
@@ -158,11 +170,11 @@ fn when(on: bool, e: Exit, otherwise: Exit) -> (r: Exit)
 
 /// An exit for an exception or an NMI (basic reason 0), by its interruption information
 /// (§30.2.2): an NMI if NMI exiting is on, and a hardware or software exception if the
-/// exception bitmap has its vector. The exit leaves out what delivering the exception records
-/// (§30.2.1, Table 30-1), which its qualification holds instead: a hardware #DB carries the debug
-/// conditions, which DR6 lacks, and a #PF the faulting address, which CR2 lacks. A software
-/// exception, INT1 (type 5) or INT3 and INTO (type 6), exits on the instruction itself, with
-/// neither an error code nor a payload.
+/// exception bitmap has its vector, a machine check (#MC, vector 18) as `Exit::MachineCheck`.
+/// The exit leaves out what delivering the exception records (§30.2.1, Table 30-1), which its
+/// qualification holds instead: a hardware #DB carries the debug conditions, which DR6 lacks, and
+/// a #PF the faulting address, which CR2 lacks. A software exception, INT1 (type 5) or INT3 and
+/// INTO (type 6), exits on the instruction itself, with neither an error code nor a payload.
 fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
@@ -189,6 +201,8 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     } else if vector >= 32 || block.vmcs.unchecked.exception_bitmap & (1u32 << (vector as u8))
         == 0 {
         unsupported
+    } else if kind == 3 && vector == 18 {
+        Exit::MachineCheck
     } else if kind == 3 {
         let q = raw.qualification;
         let payload = if vector == 1 {
