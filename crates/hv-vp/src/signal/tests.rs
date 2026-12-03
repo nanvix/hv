@@ -76,11 +76,21 @@ impl ControlBlock for Block {
 
     fn set_filter(&mut self, _: &()) {}
 
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        (Owned { mask: 0, shadow: 0 }, Owned { mask: 0, shadow: 0 })
+    }
+
     fn set_cr_ownership(&mut self, _: Owned, _: Owned) {}
 
     fn set_timer(&mut self, _: Option<u64>) {}
 
+    fn nested_root(&self) -> u64 {
+        0
+    }
+
     fn set_translation(&mut self, _: u64, _: u64) {}
+
+    fn set_tsc_offset(&mut self, _: u64) {}
 }
 
 /// A root vCPU in 64-bit mode, here with caching disabled (CR0.CD and NW), NMIs blocked, and an
