@@ -13,8 +13,8 @@ One VMM process in the root drives it. Its VPs run only when the root dispatches
 Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `DispatchVp` hypercall, through
 `hvdrv`, on its current CPU. hv runs the VP on that CPU until an exit needs the root.
 - Linux schedules the VP threads. Dedicated cores come from `isolcpus` and affinity, and overcommit comes from the
-  Linux scheduler. SMT is off by default; with the explicit SMT opt-in, isolation between siblings comes from core
-  scheduling.
+  Linux scheduler. SMT is off; an explicit opt-in to it comes later (`perf-hardening`), and then isolation between
+  siblings comes from core scheduling.
 - hv has no scheduler and no run queues.
 - Any physical interrupt ends the dispatch. While a child runs, external-interrupt exiting is on and
   acknowledge-on-exit is off, so the interrupt stays pending, and the root takes it natively once it re-enables
