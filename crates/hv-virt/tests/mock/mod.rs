@@ -360,10 +360,19 @@ impl Processor for Cpu {
             };
         }
         block.entered.push(block.activity);
-        block.injected.extend(block.injection.take());
+        let injected = block.injection.take();
+        block.injected.extend(injected);
         block.activity = Activity::Active;
         for (r, v) in run.writes {
             block.set_reg(r, v);
+        }
+        // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
+        // blocking when an exit cut the delivery short.
+        if injected == Some(Injection::Nmi) {
+            block.nmi_blocked = true;
+        }
+        if run.exit.interrupted == Some(Injection::Nmi) {
+            block.nmi_blocked = false;
         }
         block.launched = true;
         run.exit
