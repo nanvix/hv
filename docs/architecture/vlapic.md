@@ -9,20 +9,19 @@ what is proven about it, and the choices it makes where the SDM leaves room.
 
 ## Stage A and stage B
 
-- **Stage A** (M5, `openvmm-virt-hv`): OpenVMM's user-mode LAPIC (`virt_support_apic`) emulates every child APIC
-  in the VMM. The child's APIC accesses are forwarded exits, and the VMM picks the event that hv injects at each
-  dispatch ([exits and interrupts](exits-and-interrupts.md#child-interrupts-stage-a)). hv keeps no APIC state for
-  children.
+- **Stage A** (M5, `openvmm-virt-hv`): OpenVMM's user-mode LAPIC emulates every child APIC in the VMM. The
+  child's APIC accesses are forwarded exits, and the VMM picks the event that hv injects at each dispatch
+  ([exits and interrupts](exits-and-interrupts.md#child-interrupts-stage-a)). hv keeps no APIC state for children.
 - **Stage B** (M6, `vlapic-hv`): hv keeps each child VP's APIC. hv handles the child's APIC accesses, its IPIs
   between the partition's VPs, its EOIs, and its timers itself, without a round trip to the VMM. The VMM keeps
   the IOAPIC, the PIC, and the device models, and asserts their interrupts into the vLAPIC.
 
-**Moving a child from stage A to stage B** goes through OpenVMM's APIC offload, the mode in which a backend's
-hypervisor keeps the APIC, as `virt_mshv` does. hv announces the vLAPIC in its discovery leaf (`4000_0002h`, EAX
-bit 0, clear in v0). The VMM then picks stage B for a partition when it creates it, and the partition keeps its
-stage for its lifetime. In stage B, `virt_hv` routes its device interrupts, MSIs and IOAPIC routes, into hv with
-`AssertInterrupt` instead of its user-mode APIC. It saves and restores each VP's APIC as the VP state's APIC
-component. APIC accesses no longer reach the VMM.
+**Moving a child from stage A to stage B** is planned through OpenVMM's APIC offload, the mode in which a
+backend's hypervisor keeps the APIC, as OpenVMM's MSHV backend does. hv will announce the vLAPIC in its discovery
+leaves, clear in v0 ([ABI](../abi.md)), and `virt_hv` will pick the stage for each partition when it creates it,
+from what hv reports. A partition then keeps its stage for its lifetime. In stage B, `virt_hv` will route its
+device interrupts into hv with `AssertInterrupt` instead of its user-mode APIC, and save and restore each VP's
+APIC with the VP's state, and APIC accesses will no longer reach the VMM. Today `virt_hv` does stage A only.
 
 ## State, inputs, and outputs
 
@@ -126,8 +125,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 
 ## Open points
 
-- How the VMM picks stage B for a partition, the VP state's APIC component, what `AssertInterrupt` means in
-  stage B, and the PIC's ExtINT path (`vlapic-hv`).
+- The stage B contract between hv and `virt_hv`: how a partition starts in stage B, the APIC in a VP's saved state,
+  what `AssertInterrupt` means in stage B, and the PIC's ExtINT path (`vlapic-hv`).
 - The timer path without the VMX preemption timer, which nested VMX doesn't offer (`vlapic-hv`).
 - The hv-ctl device contract (`vlapic-hv`).
 - APICv and posted interrupts, the APIC-access page and APIC-write exits, and the verified MOV decoder that backs
