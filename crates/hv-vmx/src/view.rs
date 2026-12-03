@@ -51,16 +51,19 @@ pub fn in_mode(c: &VmcsControls, efer: u64) -> (r: VmcsControls)
     }
 }
 
-/// The access rights of a segment with attributes `a`: unusable if it isn't present.
+/// The access rights of a segment with attributes `a`: unusable if it isn't present, and with no
+/// bit above the unusable bit.
 pub fn access_rights(a: u64) -> (ar: u32)
     requires
         a <= 0xffff,
     ensures
         spec::attributes(ar) == a,
+        ar < 0x2_0000,
 {
     let a = a as u32;
     if a & 0x80 == 0 {
-        assert((a | 0x1_0000) & 0x1_0000 != 0 && (a | 0x1_0000) & 0xff7f == a) by (bit_vector)
+        assert((a | 0x1_0000) & 0x1_0000 != 0 && (a | 0x1_0000) & 0xff7f == a && (a | 0x1_0000)
+            < 0x2_0000) by (bit_vector)
             requires
                 a <= 0xffff && a & 0x80 == 0,
         ;
@@ -180,19 +183,20 @@ pub fn injection_fields(i: Option<Injection>) -> (f: (u32, u32, u32))
 }
 
 /// The interruptibility state `intr` with hv-virt's shadow `shadow` and NMI blocking
-/// `nmi_blocked`. A shadow keeps the kind of blocking that `intr` has; a new one is blocking by
-/// STI where RFLAGS.IF (`interrupts`) allows it (§29.3.1.5), and by MOV SS otherwise.
+/// `nmi_blocked`. A shadow by MOV SS stays one; any other shadow is by STI where RFLAGS.IF
+/// (`interrupts`) allows it (§29.3.1.5), and by MOV SS otherwise, which blocks at least as much.
+/// The kind is then a function of the shadow, IF, and the kind that the processor last saved.
+/// The other bits stay as they were.
 pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) -> (r: u32)
     ensures
         spec::shadow(r) == shadow,
         spec::nmi_blocked(r) == nmi_blocked,
+        r & !0xb == intr & !0xb,
+        shadow && !interrupts ==> r & 1 == 0,
 {
-    assert(intr & 3 <= 3) by (bit_vector);
     let kind: u32 = if !shadow {
         0
-    } else if intr & 3 != 0 {
-        intr & 3
-    } else if interrupts {
+    } else if intr & 2 == 0 && interrupts {
         1
     } else {
         2
@@ -203,9 +207,10 @@ pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) ->
         0
     };
     assert((((intr & !0xb) | kind | nmi) & 3 != 0) == (kind != 0) && (((intr & !0xb) | kind | nmi)
-        & 8 != 0) == (nmi != 0)) by (bit_vector)
+        & 8 != 0) == (nmi != 0) && ((intr & !0xb) | kind | nmi) & !0xb == intr & !0xb && (kind != 1
+        ==> ((intr & !0xb) | kind | nmi) & 1 == 0)) by (bit_vector)
         requires
-            kind <= 3,
+            kind <= 2,
             nmi == 0 || nmi == 8,
     ;
     (intr & !0xb) | kind | nmi
@@ -213,12 +218,14 @@ pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) ->
 
 /// The pin-based, primary, and secondary processor-based controls `pin`, `proc1`, and `proc2`
 /// with the exits in `x` turned on and the others off (`spec::intercepts`). NMI exiting comes with
-/// virtual NMIs (pin-based bit 5), which need it; the window exits stay as they were.
+/// virtual NMIs (pin-based bit 5), which need it; the window exits stay as they were, and so do
+/// "activate secondary controls" (primary bit 31) and "unrestricted guest" (secondary bit 7).
 pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r: (u32, u32, u32))
     ensures
         spec::intercepts(r.0, r.1, r.2, x.exceptions) == x,
         spec::interrupt_window(r.1) == spec::interrupt_window(proc1),
         spec::nmi_window(r.1) == spec::nmi_window(proc1),
+        r.1 & 0x8000_0000 == proc1 & 0x8000_0000 && r.2 & 0x80 == proc2 & 0x80,
 {
     let e: u32 = if x.external_interrupt {
         1
@@ -282,6 +289,7 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
         &&& (proc1_new & 0x2000_0000 != 0) == (mo != 0)
         &&& (proc1_new & 0x4000_0000 != 0) == (p != 0)
         &&& proc1_new & 4 == proc1 & 4 && proc1_new & 0x40_0000 == proc1 & 0x40_0000
+        &&& proc1_new & 0x8000_0000 == proc1 & 0x8000_0000
     }) by (bit_vector)
         requires
             proc1_new == (proc1 & !0x6018_0c80) | h | m | r | c8 | mo | p,
@@ -292,12 +300,110 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
             mo == 0 || mo == 0x2000_0000,
             p == 0 || p == 0x4000_0000,
     ;
-    assert((proc2_new & 0x40 != 0) == (w != 0)) by (bit_vector)
+    assert((proc2_new & 0x40 != 0) == (w != 0) && proc2_new & 0x80 == proc2 & 0x80) by (bit_vector)
         requires
             proc2_new == (proc2 & !0x40) | w,
             w == 0 || w == 0x40,
     ;
     (pin_new, proc1_new, proc2_new)
+}
+
+/// The ABI's pending debug exceptions in pending-debug-exceptions field `pending`
+/// (`spec::pending_debug`).
+pub fn pending_debug(pending: u64) -> (v: u64)
+    ensures
+        v == spec::pending_debug(pending),
+        v < 0x20,
+{
+    assert((pending & 0xf) | (pending >> 14 & 1) << 4 < 0x20) by (bit_vector);
+    (pending & 0xf) | (pending >> 14 & 1) << 4
+}
+
+/// The breakpoints that DR7 value `dr7` enables (`spec::enabled_breakpoints`).
+pub fn enabled_breakpoints(dr7: u64) -> (m: u64)
+    ensures
+        m == spec::enabled_breakpoints(dr7),
+{
+    let b0: u64 = if dr7 & 3 != 0 {
+        1
+    } else {
+        0
+    };
+    let b1: u64 = if dr7 & 0xc != 0 {
+        2
+    } else {
+        0
+    };
+    let b2: u64 = if dr7 & 0x30 != 0 {
+        4
+    } else {
+        0
+    };
+    let b3: u64 = if dr7 & 0xc0 != 0 {
+        8
+    } else {
+        0
+    };
+    b0 | b1 | b2 | b3
+}
+
+/// The pending-debug-exceptions field for the ABI's pending debug exceptions `v`, which fit it,
+/// under DR7 value `dr7`: B0 to B3, BS for SingleStep, and the enabled-breakpoint bit (12) iff
+/// DR7 enables one of the breakpoints, which VM entry needs to deliver them (§27.7.3).
+pub fn pending_field(v: u64, dr7: u64) -> (pending: u64)
+    requires
+        v < 0x20,
+    ensures
+        spec::pending_debug(pending) == v,
+        pending & !0x400f == 0 || pending & !0x400f == 0x1000,
+        pending & 0x1000 == 0 ==> pending & !0x400f == 0,
+        pending & 0x1000 != 0 <==> v & spec::enabled_breakpoints(dr7) != 0,
+{
+    let b: u64 = if v & enabled_breakpoints(dr7) != 0 {
+        0x1000
+    } else {
+        0
+    };
+    let pending = (v & 0xf) | (v >> 4 & 1) << 14 | b;
+    assert({
+        &&& ((pending & 0xf) | (pending >> 14 & 1) << 4) == v
+        &&& pending & !0x400f == b
+        &&& (pending & 0x1000 != 0) == (b != 0)
+    }) by (bit_vector)
+        requires
+            v < 0x20,
+            b == 0 || b == 0x1000,
+            pending == (v & 0xf) | (v >> 4 & 1) << 14 | b,
+    ;
+    pending
+}
+
+/// Pending-debug-exceptions field `pending` under a new DR7 value `dr7`: its enabled-breakpoint
+/// bit (12) set iff DR7 enables one of its breakpoints, or kept with a pending RTM debug
+/// exception (bit 16), which needs it (§29.3.1.5). The rest stays.
+pub fn breakpoints_under(pending: u64, dr7: u64) -> (r: u64)
+    ensures
+        spec::pending_debug(r) == spec::pending_debug(pending),
+        r & !0x1000 == pending & !0x1000,
+        pending & !0x400f == 0 && r & 0x1000 == 0 ==> r & !0x400f == 0,
+{
+    if pending & enabled_breakpoints(dr7) != 0 || pending & 0x1_0000 != 0 {
+        assert({
+            &&& ((pending | 0x1000) & 0xf) | ((pending | 0x1000) >> 14 & 1) << 4 == (pending & 0xf)
+                | (pending >> 14 & 1) << 4
+            &&& (pending | 0x1000) & !0x1000 == pending & !0x1000 && (pending | 0x1000) & 0x1000
+                != 0
+        }) by (bit_vector);
+        pending | 0x1000
+    } else {
+        assert({
+            &&& ((pending & !0x1000) & 0xf) | ((pending & !0x1000) >> 14 & 1) << 4 == (pending
+                & 0xf) | (pending >> 14 & 1) << 4
+            &&& (pending & !0x1000) & !0x1000 == pending & !0x1000
+            &&& pending & !0x400f == 0 ==> (pending & !0x1000) & !0x400f == 0
+        }) by (bit_vector);
+        pending & !0x1000
+    }
 }
 
 /// The primary processor-based controls `proc1` with interrupt-window and NMI-window exiting as
@@ -307,6 +413,7 @@ pub fn window_controls(proc1: u32, interrupt_window: bool, nmi_window: bool) -> 
         spec::interrupt_window(r) == interrupt_window,
         spec::nmi_window(r) == nmi_window,
         spec::intercepts(0, r, 0, 0) == spec::intercepts(0, proc1, 0, 0),
+        r & 0x8000_0000 == proc1 & 0x8000_0000,
 {
     let i: u32 = if interrupt_window {
         4
@@ -324,6 +431,7 @@ pub fn window_controls(proc1: u32, interrupt_window: bool, nmi_window: bool) -> 
         &&& r & 0x80 == proc1 & 0x80 && r & 0x400 == proc1 & 0x400 && r & 0x800 == proc1 & 0x800
         &&& r & 0x18_0000 == proc1 & 0x18_0000
         &&& r & 0x2000_0000 == proc1 & 0x2000_0000 && r & 0x4000_0000 == proc1 & 0x4000_0000
+        &&& r & 0x8000_0000 == proc1 & 0x8000_0000
     }) by (bit_vector)
         requires
             r == (proc1 & !0x40_0004) | i | n,
