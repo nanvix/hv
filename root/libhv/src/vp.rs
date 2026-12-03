@@ -83,16 +83,18 @@ impl Vp {
     /// [`DispatchOutcome::Cancelled`] without running the VP. Any thread or signal handler may set
     /// it at any time; hvdrv never clears it, so the VMM clears it before it dispatches again.
     pub fn immediate_exit(&self) -> &AtomicU8 {
-        // SAFETY: The run page stays mapped while the VP lives, and while the VP is shared, only
-        // atomics access `immediate_exit`, a byte, which is `AtomicU8`'s layout.
+        // SAFETY: The device keeps the run page mapped while the VP lives, and while the VP is
+        // shared, only atomics access `immediate_exit` (the device's too, as `Device` requires),
+        // a byte, which is `AtomicU8`'s layout.
         unsafe { AtomicU8::from_ptr(&raw mut (*self.run_page.as_ptr()).control.immediate_exit) }
     }
 
     /// The run page. When a dispatch ends with an exit, it holds the exit's message and the VP's
     /// registers; the VMM completes the exit there, and requests injections and windows.
     pub fn run_page(&mut self) -> &mut RunPage {
-        // SAFETY: The run page stays mapped while the VP lives, and hv writes it only during the
-        // `&self` methods, which `&mut self` excludes.
+        // SAFETY: The device keeps the run page mapped while the VP lives, and writes it only
+        // during the VP's ioctls (`Device`), which the `&self` methods make: `&mut self` excludes
+        // them.
         unsafe { self.run_page.as_mut() }
     }
 
@@ -205,6 +207,12 @@ impl Vp {
         // SAFETY: hvdrv writes up to the buffer's size, and reading state changes none.
         let result = unsafe { self.device.ioctl(Ioctl::GetVpState(&mut arg)) };
         Error::check("GET_VP_STATE", result, arg.status)?;
+        // hvdrv lends hv whole pages, so hv takes a buffer that falls short of the state by less
+        // than a page, and hvdrv then copies only what the buffer holds.
+        if arg.size > buffer.len() as u64 {
+            let short = Err(io::ErrorKind::StorageFull.into());
+            Error::check("GET_VP_STATE", short, Status::INSUFFICIENT_BUFFER.0)?;
+        }
         Ok(arg.size as usize)
     }
 
