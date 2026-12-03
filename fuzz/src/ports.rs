@@ -18,7 +18,13 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 // What hv-partition's doubles take from its `ports` and `ports::vps` modules, through
-// `use super::*`.
+// `use super::*`. A glob import from another crate brings only public items, so the names that
+// those modules import for themselves, and that the doubles use or may use, are imported here as
+// well, vstd's prelude among them.
+#[allow(unused_imports)]
+use hv_abi_verus::diag::VpStats;
+#[allow(unused_imports)]
+use hv_hypercall::page::Page;
 #[allow(unused_imports)]
 use hv_mm::frames::Frames;
 use hv_paging::mem::DirectMem;
@@ -26,6 +32,8 @@ use hv_paging::mem::DirectMem;
 use hv_partition::ports::vps::*;
 #[allow(unused_imports)]
 use hv_partition::ports::*;
+#[allow(unused_imports)]
+use vstd::prelude::*;
 
 pub use mock::{Cpus, Space};
 pub use vps_mock::Directory;

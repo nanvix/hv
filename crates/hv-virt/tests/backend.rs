@@ -13,7 +13,7 @@ use hv_virt::event::{Injection, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflection};
@@ -31,6 +31,8 @@ fn caps(halt_state: bool) -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        rdpmc: false,
+        cr8: false,
         exceptions: 0,
     };
     let forced = Intercepts {
@@ -45,6 +47,8 @@ fn caps(halt_state: bool) -> Caps {
             external_interrupt: true,
             nmi: true,
             pause: true,
+            rdpmc: true,
+            cr8: true,
             exceptions: u32::MAX,
             ..forced
         },
@@ -60,12 +64,37 @@ fn caps(halt_state: bool) -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: 46,
+        max_vp_tag: 0xffff,
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB and #AC exit.
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), #DB, #AC, RDPMC, and
+/// CR8 accesses exit, and hv owns the child's bits of CR0 and CR4.
 fn child(id: u64) -> Block {
-    Block::for_child(id, caps(true).forced.for_child())
+    let mut block = Block::for_child(id, caps(true).forced.for_child());
+    block.set_cr_ownership(
+        Owned {
+            mask: CHILD_CR0,
+            shadow: 0,
+        },
+        Owned {
+            mask: CHILD_CR4,
+            shadow: 0,
+        },
+    );
+    block
+}
+
+/// A root VP's block: the forced exits, and NMIs, which hv owns.
+fn root_block(id: u64, caps: Caps) -> Block {
+    Block::new(
+        id,
+        Intercepts {
+            nmi: true,
+            ..caps.forced
+        },
+    )
 }
 
 #[derive(Debug, PartialEq)]
@@ -257,7 +286,7 @@ fn the_filter_and_cr_ownership_decide_which_accesses_exit() {
     assert!(filter.port_io(0x3f6, 4) && !filter.port_io(0x3f0, 4));
     assert!(filter.port_io(0xffff, 2), "port I/O that wraps exits");
     let mut cpu = Cpu::new(0, caps(true));
-    let mut root = Block::new(0x1000, caps(true).forced);
+    let mut root = root_block(0x1000, caps(true));
     root.set_filter(&filter);
     let vmxe = Owned {
         mask: 1 << 13,
@@ -314,7 +343,7 @@ fn a_block_moves_to_another_cpu_once_cleared() {
 }
 
 #[test]
-fn hv_handles_cpuid_and_forwards_port_io() {
+fn hv_handles_cpuid_and_cr8_and_forwards_port_io() {
     let mut cpu = Cpu::new(0, caps(true));
     let mut vp = child(0x1000);
     vp.set_reg(Reg::Rip, 0x1000);
@@ -332,16 +361,21 @@ fn hv_handles_cpuid_and_forwards_port_io() {
         payload: 0,
         software: false,
     };
+    let cr8 = Exit::CrAccess {
+        cr: 8,
+        op: CrOp::Write { gpr: 0 },
+    };
     cpu.script([
         Run::exit(Exit::Cpuid, 2),
         Run::exit(ac, 0),
+        Run::exit(cr8, 4),
         Run::exit(io, 1),
     ]);
     assert_eq!(
         run(&mut cpu, &mut vp, &mut Pending::default(), false),
         stop(io, 1)
     );
-    assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1002));
+    assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1006));
     assert_eq!(
         vp.injected,
         [Injection::Exception {
@@ -496,7 +530,7 @@ fn hv_returns_a_child_to_the_root_after_a_run_of_handled_exits() {
     );
     // The root has no other partition to return to.
     let mut cpu = Cpu::new(1, caps(true));
-    let mut root = Block::new(0x2000, caps(true).forced);
+    let mut root = root_block(0x2000, caps(true));
     cpu.load(&mut root);
     cpu.script(cpuids());
     cpu.script([Run::exit(Exit::Hypercall, 3)]);
@@ -528,7 +562,7 @@ fn a_gated_entry_runs_nothing_and_keeps_the_injection_for_later() {
     );
     // At the root, hv serves its mailbox and enters again.
     let mut cpu = Cpu::new(1, caps(true));
-    let mut root = Block::new(0x2000, caps(true).forced);
+    let mut root = root_block(0x2000, caps(true));
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Gated, 0), Run::exit(Exit::Hypercall, 3)]);
     assert_eq!(
@@ -578,7 +612,7 @@ fn hv_enters_only_blocks_that_pass_the_check() {
 #[test]
 fn a_dropped_exit_resumes_the_guest() {
     let mut cpu = Cpu::new(0, caps(true));
-    let mut root = Block::new(0x1000, caps(true).forced);
+    let mut root = root_block(0x1000, caps(true));
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Init, 0), Run::exit(Exit::Hypercall, 3)]);
     assert_eq!(
@@ -590,7 +624,7 @@ fn a_dropped_exit_resumes_the_guest() {
 #[test]
 fn a_halted_root_resumes_halted_where_the_backend_can() {
     let mut cpu = Cpu::new(0, caps(true));
-    let mut root = Block::new(0x1000, caps(true).forced);
+    let mut root = root_block(0x1000, caps(true));
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Hlt, 1), Run::exit(Exit::Hypercall, 3)]);
     assert_eq!(
@@ -600,7 +634,7 @@ fn a_halted_root_resumes_halted_where_the_backend_can() {
     assert_eq!(root.entered, [Activity::Active, Activity::Halted]);
 
     let mut cpu = Cpu::new(0, caps(false));
-    let mut root = Block::new(0x1000, caps(false).forced);
+    let mut root = root_block(0x1000, caps(false));
     cpu.load(&mut root);
     cpu.script([Run::exit(Exit::Hlt, 1)]);
     assert_eq!(
@@ -613,7 +647,7 @@ fn a_halted_root_resumes_halted_where_the_backend_can() {
 #[test]
 fn a_vp_that_waits_in_hv_keeps_its_delivery_to_redo() {
     let mut cpu = Cpu::new(0, caps(false));
-    let mut root = Block::new(0x1000, caps(false).forced);
+    let mut root = root_block(0x1000, caps(false));
     root.set_reg(Reg::Rflags, IF | 2);
     cpu.load(&mut root);
     let delivery = Injection::Interrupt { vector: 0x30 };

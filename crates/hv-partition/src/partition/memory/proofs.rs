@@ -15,7 +15,7 @@ use hv_spec::state::{FrameState, State};
 use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
-use super::super::spec::{large_frames_reason, pool_moves, run_pages};
+use super::super::spec::{counted, large_frames_reason, pool_moves, run_pages};
 use super::*;
 use crate::ports::spec::{large_base, large_pages, large_range, pool_of, retabled};
 
@@ -46,6 +46,7 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -190,6 +191,71 @@ pub(super) proof fn lemma_newer<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
     assert(pre.partitions[p] == t.child_view(p));
 }
 
+/// Protecting child `p`'s large mapping from guest frame `g` on with rights `perms`, which leaves
+/// its translations `view`, maps the same guest frames: the large page's are mapped already.
+pub(super) proof fn lemma_large_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+    p: PartitionId,
+    g: Gfn,
+    perms: Perms,
+    view: Map<Gfn, Mapping>,
+)
+    requires
+        t.refines_reps(s),
+        inv(s),
+        t.live(p),
+        t.child(p).space.large().contains(g),
+        view == t.child(p).space.view().union_prefer_right(
+            large_pages(g, t.child(p).space.view()[g].frame, perms),
+        ),
+    ensures
+        view.dom() == t.child(p).space.view().dom(),
+{
+    assert(s.partitions[p] == t.child_view(p));
+    assert(s.is_child(p) && s.partitions[p].large.contains(g));
+    lemma_large(s.aspace(p), g);
+    assert forall|x: Gfn| large_range(g).contains(x) implies #[trigger] t.child(
+        p,
+    ).space.view().contains_key(x) by {
+        assert(in_page(g, x));
+        assert(s.aspace(p).contains_key(x));
+    }
+    assert(view.dom() =~= t.child(p).space.view().dom());
+}
+
+/// Unmapping child `p`'s large mapping from guest frame `g` on unmaps the large page's 512 guest
+/// frames, which are all mapped.
+pub(super) proof fn lemma_large_unmapped_len<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(t: Partitions<A, S, E, I, V>, s: State, p: PartitionId, g: Gfn)
+    requires
+        t.refines_reps(s),
+        inv(s),
+        t.live(p),
+        t.child(p).space.large().contains(g),
+    ensures
+        t.child(p).space.view().remove_keys(large_range(g)).len() + LARGE_PAGE_FRAMES == t.child(
+            p,
+        ).space.view().len(),
+{
+    let (view, range) = (t.child(p).space.view(), large_range(g));
+    assert(s.partitions[p] == t.child_view(p));
+    assert(s.is_child(p) && s.partitions[p].large.contains(g));
+    lemma_large(s.aspace(p), g);
+    assert forall|x: Gfn| range.contains(x) implies #[trigger] view.contains_key(x) by {
+        assert(in_page(g, x));
+        assert(s.aspace(p).contains_key(x));
+    }
+    assert(view.remove_keys(range).dom() =~= view.dom().difference(range));
+    assert(view.dom().intersect(range) =~= range);
+    vstd::set_lib::lemma_set_difference_len(view.dom(), range);
+}
+
 /// A map rep with the large-page flag, which maps the large page from guest frame `g` of child
 /// `p` to the frames from `f` on, which were the root's alone, refines hv-spec's `map_large`:
 /// the frames are shared with `p`, and `p`'s tables changed only by taking pool frames.
@@ -214,6 +280,7 @@ pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -364,6 +431,7 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.pending == before.pending,
         after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -408,6 +476,7 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.pending == before.pending,
         after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -459,6 +528,7 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.pending == before.pending,
         after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -558,6 +628,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -661,6 +732,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -738,6 +810,7 @@ pub(super) proof fn lemma_protected_large<
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,
@@ -972,6 +1045,7 @@ pub(super) proof fn lemma_unmapped_large<
         mid.pending == before.pending,
         mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
+        counted(mid.children@),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
         mid.child(p).tsc_offset == before.child(p).tsc_offset,

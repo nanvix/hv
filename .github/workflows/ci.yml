@@ -66,12 +66,16 @@ jobs:
       - if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         uses: $/.github/actions/setup-verus
         id: verus
+      - if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        uses: $/.github/actions/setup-actionlint
+        id: actionlint
       - name: lint
         id: lint
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         run: cargo xtask lint $AFFECTED
         env:
           HV_VERUSFMT_DIR: ${{ steps.verus.outputs.verusfmt-dir }}
+          HV_ACTIONLINT_DIR: ${{ steps.actionlint.outputs.actionlint-dir }}
 
       - name: build
         id: build
