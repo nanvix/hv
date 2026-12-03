@@ -77,6 +77,19 @@ What's verified:
 - The trusted part is `hv_paging::mem::DirectMem`, which reads and writes the tables' frames through raw
   pointers ([trusted base](../TRUSTED.md)).
 
+## The root's EPT
+
+The root's EPT is an identity map, built at boot with `hv_ept::root::build` from runs of frames: every frame
+that the root may reach, each run with the EPT memory type that the host's physical-type map gives it. Each
+frame maps at its own guest-physical address, readable, writable, and executable, with IPAT clear, so the
+root's PAT combines with the EPT memory type as it would with MTRRs. The tables are 4-level, below 256 TiB, and
+use 1 GiB and 2 MiB pages wherever the processor and the runs allow.
+
+What's verified: `check` accepts exactly the runs that `build` can map (aligned, sorted, disjoint, below
+MAXPHYADDR and 256 TiB, with a memory type that EPT defines), and `build` returns tables whose view maps
+exactly the runs' frames onto themselves (`hv_ept::root::spec::identity`). Through hv-hwspec's EPT walk,
+hardware translates as the view says (`hv_paging::ept::proofs::lemma_walk`).
+
 ## The frame ownership table
 
 The table covers all RAM, and every frame is in exactly one state. It's the core verified invariant.

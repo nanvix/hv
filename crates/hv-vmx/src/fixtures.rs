@@ -3,7 +3,51 @@
 
 //! Test fixtures.
 
+use hv_hwspec::vmx::host::VmcsHost;
+
 use crate::caps::{Controls, Raw};
+use crate::vmcs::Choice;
+
+/// A host state like hv's: long mode with SMEP, SMAP, and VMXE; GDT selectors with RPL 0; and
+/// higher-half bases.
+pub fn host() -> VmcsHost {
+    VmcsHost {
+        cr0: 0x8005_0033,
+        cr3: 0x0010_0000,
+        cr4: 0x0030_26b0,
+        rip: 0xffff_ffff_8000_1000,
+        cs: 0x08,
+        ss: 0x10,
+        ds: 0x10,
+        es: 0x10,
+        fs: 0,
+        gs: 0,
+        tr: 0x28,
+        fs_base: 0,
+        gs_base: 0xffff_ffff_8010_0000,
+        tr_base: 0xffff_ffff_8020_0000,
+        gdtr_base: 0xffff_ffff_8020_1000,
+        idtr_base: 0xffff_ffff_8020_2000,
+        sysenter_esp: 0,
+        sysenter_eip: 0,
+        pat: 0x0007_0406_0007_0406,
+        efer: 0xd01,
+    }
+}
+
+/// The root's choice of controls: a write-back 4-level EPT, VPID 1, and bitmaps below 4 GiB.
+pub fn root_choice() -> Choice {
+    Choice {
+        external_interrupts: false,
+        idle_exits: false,
+        ia32e: false,
+        eptp: 0x0020_001e,
+        vpid: 1,
+        io_bitmap_a: 0x0030_0000,
+        io_bitmap_b: 0x0030_1000,
+        msr_bitmap: 0x0030_2000,
+    }
+}
 
 /// What nested VMX under QEMU/WHPX reports, the same on every CPU (docs/nested-probe.md).
 pub const NESTED: Raw = Raw {
