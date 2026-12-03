@@ -215,6 +215,9 @@ level as it gets there, and it caches paging-structure entries that later walks 
 - An unmap's memories only lose frames, so a table that it drops stays out of every later memory, unwritten, while
   the partition table keeps it free until the unmap's invalidation.
 
+The cache model takes two facts about physical memory as hypotheses, which [composition](../composition.md) argues
+under "TLB fills": an EPT's tables in memory hold its current memory, and a dropped table reads as not present.
+
 In review: a CPU's pair stands for a flush that came once its generation had begun (O2), so what the CPU uses lies
 within what its pairs stand for. T4's assembly in the partition table puts these facts together with the coverage
 of every partition's EPT and the protocol's invariant.
