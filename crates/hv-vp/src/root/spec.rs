@@ -204,13 +204,22 @@ pub open spec fn io_step(
     }
 }
 
-/// What `hv_partition::root::exits::decide` says about exit `e`, applied to the guest.
-pub open spec fn decided(g: Guest, len: u8, e: exits::Exit) -> (Guest, Next) {
+/// What `hv_partition::root::exits::decide` says about exit `e`, applied to the guest, where the
+/// backend enters a vCPU in the HLT activity state if `halt_state`: HLT halts the vCPU there, and
+/// otherwise leaves it active, past the HLT.
+pub open spec fn decided(g: Guest, len: u8, e: exits::Exit, halt_state: bool) -> (Guest, Next) {
     match exits::spec_decide(e) {
         Effect::Ud => (faulted(g), ud()),
         Effect::Wbinvd => done(g, len),
         Effect::Halt => (
-            Guest { activity: Activity::Halted, ..completed(g, len) },
+            Guest {
+                activity: if halt_state {
+                    Activity::Halted
+                } else {
+                    Activity::Active
+                },
+                ..completed(g, len)
+            },
             Next::Enter { raise: None },
         ),
         Effect::Reset => (g, Next::Reset),
@@ -301,13 +310,13 @@ pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Gues
             },
             _ => (g, Next::Reset),
         },
-        Exit::Invd => decided(g, len, exits::Exit::Invd),
-        Exit::Getsec => decided(g, len, exits::Exit::Getsec),
-        Exit::VirtInstruction => decided(g, len, exits::Exit::Vmx),
-        Exit::Hlt => decided(g, len, exits::Exit::Hlt),
-        Exit::Monitor => decided(g, len, exits::Exit::Monitor),
-        Exit::Mwait => decided(g, len, exits::Exit::Mwait),
-        Exit::TripleFault => decided(g, len, exits::Exit::TripleFault),
+        Exit::Invd => decided(g, len, exits::Exit::Invd, p.halt_state),
+        Exit::Getsec => decided(g, len, exits::Exit::Getsec, p.halt_state),
+        Exit::VirtInstruction => decided(g, len, exits::Exit::Vmx, p.halt_state),
+        Exit::Hlt => decided(g, len, exits::Exit::Hlt, p.halt_state),
+        Exit::Monitor => decided(g, len, exits::Exit::Monitor, p.halt_state),
+        Exit::Mwait => decided(g, len, exits::Exit::Mwait, p.halt_state),
+        Exit::TripleFault => decided(g, len, exits::Exit::TripleFault, p.halt_state),
         Exit::Wbinvd | Exit::Pause => done(g, len),
         Exit::Hypercall => (g, Next::Hypercall),
         Exit::NestedFault { .. }
