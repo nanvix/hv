@@ -7,7 +7,8 @@
 //! run-owner protocol (`directory`), their records (`record`), their runs (`child`), the
 //! decisions behind those of their exits that reach past their registers (`exits`),
 //! DispatchVp's hold, run, and park of one (`dispatch`), the state that hv switches between
-//! partitions (`switch`), and the speculation mitigations that it applies then (`mitigation`).
+//! partitions (`switch`), the speculation mitigations that it applies then (`mitigation`), and
+//! the partition table's port to the children's VPs (`vps`).
 
 #![no_std]
 
@@ -26,3 +27,4 @@ pub mod record;
 pub mod root;
 pub mod signal;
 pub mod switch;
+pub mod vps;
