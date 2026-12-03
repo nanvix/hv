@@ -28,6 +28,7 @@ fn caps(halt_state: bool) -> Caps {
         monitor: false,
         pause: false,
         wbinvd: false,
+        exceptions: 0,
     };
     let forced = Intercepts {
         hlt: true,
@@ -41,6 +42,7 @@ fn caps(halt_state: bool) -> Caps {
             external_interrupt: true,
             nmi: true,
             pause: true,
+            exceptions: u32::MAX,
             ..forced
         },
         time_bound: TimeBound::ExternalInterrupt,
@@ -58,16 +60,9 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4).
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB and #AC exit.
 fn child(id: u64) -> Block {
-    Block::new(
-        id,
-        Intercepts {
-            external_interrupt: true,
-            nmi: true,
-            ..caps(true).forced
-        },
-    )
+    Block::for_child(id, caps(true).forced.for_child())
 }
 
 #[derive(Debug, PartialEq)]
@@ -82,9 +77,10 @@ enum Stop {
 }
 
 /// hv's loop on `cpu` for the VP of `block`, which is current there: it plans the VP's events,
-/// checks the block, enters it, and handles the exits that hv handles itself, until one needs
-/// more. `interrupt` is the VP's pending interrupt, and `interrupted` a delivery that an earlier
-/// exit interrupted.
+/// checks the block, enters it, and handles the exits that hv handles itself, reflecting the
+/// exceptions that it intercepts, until one needs more. `interrupt` is the VP's pending interrupt,
+/// and `interrupted` the delivery to redo first: one that an earlier exit interrupted, or an
+/// exception that hv reflects.
 fn run<P: Processor>(
     cpu: &mut P,
     block: &mut P::Block,
@@ -114,7 +110,16 @@ fn run<P: Processor>(
         interrupted = info.interrupted.or(held);
         match route(info.exit, root, false) {
             Disposition::Deliver | Disposition::Drop => {}
-            Disposition::Handle => complete(block, info),
+            Disposition::Handle => match info.exit {
+                // Combining an exception with the delivery that it cut short is beyond this loop,
+                // so `complete` rejects that case.
+                Exit::Exception {
+                    vector, error_code, ..
+                } if interrupted.is_none() => {
+                    interrupted = Some(Injection::Exception { vector, error_code });
+                }
+                _ => complete(block, info),
+            },
             Disposition::ToRoot if info.exit == Exit::Hlt => {
                 skip(block, info.insn_len);
                 return Stop::Exit(ExitInfo {
@@ -257,9 +262,24 @@ fn hv_handles_cpuid_and_forwards_port_io() {
         string: false,
         rep: false,
     };
-    cpu.script([Run::exit(Exit::Cpuid, 2), Run::exit(io, 1)]);
+    let ac = Exit::Exception {
+        vector: 17,
+        error_code: Some(0),
+    };
+    cpu.script([
+        Run::exit(Exit::Cpuid, 2),
+        Run::exit(ac, 0),
+        Run::exit(io, 1),
+    ]);
     assert_eq!(run(&mut cpu, &mut vp, &mut None, None, false), stop(io, 1));
     assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1002));
+    assert_eq!(
+        vp.injected,
+        [Injection::Exception {
+            vector: 17,
+            error_code: Some(0)
+        }]
+    );
 }
 
 #[test]
