@@ -25,6 +25,7 @@ pub(in crate::partition) proof fn lemma_counted<
         after.root == before.root,
         after.cpus == before.cpus,
         after.pending == before.pending,
+        after.vps == before.vps,
         after.children@.len() == before.children@.len(),
         forall|q: int|
             0 <= q < before.children@.len() ==> (#[trigger] after.children@[q] is Some
@@ -53,6 +54,10 @@ pub(in crate::partition) proof fn lemma_counted<
     }
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+        assert(after.live(q) == before.live(q));
     }
     assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
         assert(pool_of(before.frames@, q) == before.metadata(q));
