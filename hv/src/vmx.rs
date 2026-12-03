@@ -63,14 +63,14 @@ pub fn locate(boot: &BootInfo) {
 }
 
 /// Enters VMX root operation on this CPU, whose data is `cpu`, and records it there. Each CPU
-/// does so on the page tables that it keeps, whose CR3 its host state holds: an AP as it starts,
-/// and the bootstrap processor once it's on hv's page tables.
+/// does so on hv's page tables, which it keeps, so that its host state holds their CR3: an AP as
+/// it starts, once it has moved onto them, and the bootstrap processor before it starts the APs.
 ///
 /// # Safety
 ///
 /// `cpu` is the data of the CPU that runs this, which calls it once, at CPL 0 in 64-bit mode, on
-/// the page tables that it keeps, after the bootstrap processor's `locate`: an AP before it comes
-/// online, and the bootstrap processor, whose VMX state no AP reads, after it starts the APs.
+/// the page tables that it keeps, after the bootstrap processor's `locate`, and before it comes
+/// online.
 pub unsafe fn start(cpu: &PerCpu) {
     let regions = &raw mut REGIONS;
     // SAFETY: only this CPU uses its region, and only here and while it's in VMX operation.
@@ -85,8 +85,8 @@ pub unsafe fn start(cpu: &PerCpu) {
                 cpu.index,
                 vmx.caps().revision()
             );
-            // SAFETY: this is the CPU's own data, which no other CPU reads yet: an AP isn't online,
-            // and no AP reads the bootstrap processor's.
+            // SAFETY: this is the CPU's own data, which no other CPU reads before the CPU comes
+            // online, and it isn't online yet.
             unsafe { cpu.set_vmx(vmx) };
         }
         Err(unusable) => error!("vmx: CPU {}: unusable: {unusable:?}", cpu.index),
