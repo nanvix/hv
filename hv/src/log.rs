@@ -142,14 +142,14 @@ fn gop(framebuffer: &Framebuffer, identity_end: u64) -> Option<Gop> {
 /// handed one over. If the region's header checks out, hv first logs the last lines of the previous
 /// boot's log there. Then it starts the region over for this boot, copies the records logged so
 /// far, and mirrors every later record there. The bootstrap processor calls this before it starts
-/// the other CPUs.
-pub fn start_persistent(frames: Frames) {
+/// the other CPUs. Returns this boot's number in the region, if there's one.
+pub fn start_persistent(frames: Frames) -> Option<u64> {
     if frames.start == frames.end {
         write(
             LogLevel::INFO,
             format_args!("persistent log: none, so the log stays in memory only"),
         );
-        return;
+        return None;
     }
     let phys = frames.start * PAGE_SIZE;
     // SAFETY: validation made the region hv's RAM, which `virt` maps, and found it large enough;
@@ -202,6 +202,7 @@ pub fn start_persistent(frames: Frames) {
         BUSY.store(false, Ordering::Release);
     }
     record.unlock();
+    Some(boot)
 }
 
 /// Logs the last lines of the previous boot's log, which `region` holds, as records of this boot.
