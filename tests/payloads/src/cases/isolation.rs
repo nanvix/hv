@@ -12,7 +12,7 @@
 //! - a page that one child maps can't be mapped into another, which doesn't see it;
 //! - a map that names one root page in two reps maps it once, and keeps the first rep;
 //! - after all of that, a new child gets a VP and a mapping, and once the children are gone hv's
-//!   pool gives back every page that the case deposited.
+//!   pool gives back exactly the pages that the case deposited, each once.
 
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::memory::{Access, WITHDRAW_MAX_REPS};
@@ -84,13 +84,13 @@ pub fn run(h: &mut Harness) {
         && fast(CallCode::DELETE_PARTITION, second, 0) == Status::SUCCESS;
     h.check("DeletePartition deletes both children", deleted);
     fresh(h);
-    let (status, withdrawn) = withdraw_all();
+    let (status, withdrawn, exact) = withdraw_all();
     h.check(
         format_args!(
-            "WithdrawMemory gives back every page that the case deposited ({withdrawn} of \
+            "WithdrawMemory gives back exactly the pages that the case deposited ({withdrawn} of \
              {POOL_PAGES}, then {status:?})"
         ),
-        status == Status::NO_RESOURCES && withdrawn == POOL_PAGES,
+        status == Status::NO_RESOURCES && exact,
     );
 }
 
@@ -328,16 +328,27 @@ fn status(regs: Result<Regs, Exception>) -> Status {
     hypercall::outcome(regs).0
 }
 
-/// Withdraws hv's pool page by page until it's empty: the status that ended it, NO_RESOURCES unless
-/// a call failed otherwise, and how many pages came back.
-fn withdraw_all() -> (Status, usize) {
+/// Withdraws hv's pool until it's empty: the status that ended it, NO_RESOURCES unless a call
+/// failed otherwise, how many pages came back, and whether they're exactly [`POOL`]'s pages, each
+/// once, the last call's included.
+fn withdraw_all() -> (Status, usize, bool) {
+    let mut back = [false; POOL_PAGES];
+    let mut exact = true;
     let mut withdrawn = 0;
     // The pool holds the case's pages, in calls of up to 512.
     for _ in 0..=POOL_PAGES / usize::from(WITHDRAW_MAX_REPS) + 1 {
-        match hypercall::withdraw(WITHDRAW_MAX_REPS) {
-            (Status::SUCCESS, reps) => withdrawn += usize::from(reps),
-            (status, reps) => return (status, withdrawn + usize::from(reps)),
+        let (status, reps) = hypercall::withdraw(WITHDRAW_MAX_REPS);
+        for i in 0..usize::from(reps) {
+            let frame = hypercall::output(i);
+            match (0..POOL_PAGES).find(|&k| POOL.frame(k) == frame) {
+                Some(k) if !back[k] => back[k] = true,
+                _ => exact = false,
+            }
+        }
+        withdrawn += usize::from(reps);
+        if status != Status::SUCCESS {
+            return (status, withdrawn, exact && back.iter().all(|&back| back));
         }
     }
-    (Status::SUCCESS, withdrawn)
+    (Status::SUCCESS, withdrawn, false)
 }

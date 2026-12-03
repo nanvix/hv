@@ -40,8 +40,8 @@ The `isolation` case checks what keeps the partitions apart (`child-tests`): the
 the root, children and VPs that don't exist, and a VP that exists; CreateVp refuses run pages that
 aren't root RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, or one
 page twice), and a run page can't be mapped or deposited; a page that one child maps stays out of
-another; and after that a new child still gets a VP and a mapping, and hv's pool gives every page
-back.
+another; and after that a new child still gets a VP and a mapping, and hv's pool gives back exactly
+the deposited pages.
 
 ## Command line
 
