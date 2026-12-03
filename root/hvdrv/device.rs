@@ -4,7 +4,7 @@
 //! `/dev/hv`: the misc device that hvdrv registers under hv, and the files that open it
 //! (docs/hvdrv.md, "The /dev/hv interface").
 
-use core::mem::offset_of;
+use core::{mem::offset_of, sync::atomic::AtomicUsize};
 
 use kernel::{
     bindings, c_str, container_of,
@@ -22,12 +22,15 @@ use kernel::{
 };
 
 use crate::{
+    deposits::Deposits,
     discovery::Hv,
     hv_abi::{
         hypercall::{CallCode, Status},
+        memory::Access,
         partition::{CreatePartitionInput, CreatePartitionOutput, PartitionId},
     },
     hypercall::{self, Pages},
+    memory::GuestMemory,
     partition::Partition,
     passthrough::{self, Names},
     uapi,
@@ -37,6 +40,7 @@ use crate::{
 #[pin_data(PinnedDrop)]
 pub(crate) struct Device {
     hv: Hv,
+    deposits: Arc<Deposits>,
     /// The kernel crate's file operations for [`HvFile`], with this module as their owner, so that
     /// each open file holds a reference to the module. The kernel crate's own registration leaves
     /// the owner unset, and the module could then be unloaded while a file is open.
@@ -48,7 +52,7 @@ pub(crate) struct Device {
 }
 
 // SAFETY: After registration, only the kernel's misc core, which serializes its accesses, uses the
-// misc device and its file operations; files only read `hv`.
+// misc device and its file operations; files only read `hv`, and `deposits` is thread-safe.
 unsafe impl Send for Device {}
 // SAFETY: As for `Send`.
 unsafe impl Sync for Device {}
@@ -64,6 +68,7 @@ impl Device {
         };
         try_pin_init!(&this in Self {
             hv,
+            deposits: Deposits::new()?,
             fops: Opaque::new(fops),
             misc <- Opaque::try_ffi_init(move |misc: *mut bindings::miscdevice| {
                 // SAFETY: `fops` is initialized, and it's pinned until the device is dropped,
@@ -122,19 +127,27 @@ impl MiscDevice for HvFile {
     fn ioctl(me: Pin<&Self>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
         // An ioctl's status stays zero unless one of its hypercalls fails (`uapi`), even when
         // hvdrv fails before it writes the argument back.
-        if let Some(offset) = status_offset(cmd) {
-            let status = UserPtr::from_addr(arg.wrapping_add(offset));
-            UserSlice::new(status, size_of::<u16>())
-                .writer()
-                .write(&0u16)?;
-        }
+        write_status(cmd, arg, Status::SUCCESS)?;
         let user = UserSlice::new(UserPtr::from_addr(arg), _IOC_SIZE(cmd));
+        // An argument with no output but its status gets a failed call's status alone, which
+        // reaches a caller whose argument is partly read-only: a call that took effect, or failed,
+        // ends the same way for it.
+        let status_only = |result: Result<Status>| -> Result {
+            match result? {
+                Status::SUCCESS => Ok(()),
+                status => {
+                    write_status(cmd, arg, status)?;
+                    Err(hypercall::errno(status))
+                }
+            }
+        };
         match cmd {
             uapi::GET_INFO => me.info(user.writer()),
             uapi::CREATE_PARTITION => me.create_partition(user),
             uapi::DELETE_PARTITION => me.delete_partition(user.reader()),
-            uapi::FINALIZE_PARTITION => me.finalize_partition(user),
-            uapi::HVCALL => me.hvcall(user),
+            uapi::FINALIZE_PARTITION => status_only(me.finalize_partition(user.reader())),
+            uapi::MAP_GPA => status_only(me.map_gpa(user.reader())),
+            uapi::HVCALL => status_only(me.hvcall(user.reader())),
             _ => Err(ENOTTY),
         }?;
         Ok(0)
@@ -150,7 +163,7 @@ impl HvFile {
             features: hv.features.0,
             max_vps: hv.max_vps,
             gpa_width: hv.gpa_width,
-            reserved: 0,
+            max_partitions: hv.max_partitions,
             tsc_frequency: hv.tsc_frequency,
         })
     }
@@ -163,17 +176,25 @@ impl HvFile {
         }
         let pages = Pages::new()?;
         pages.write(0, &CreatePartitionInput { flags: 0 })?;
-        let status = pages.simple(CallCode::CREATE_PARTITION);
+        // The partition's own allocations come first, so that once hv creates it, hvdrv tracks it.
+        let memory = KBox::pin_init(new_mutex!(GuestMemory::new()?), GFP_KERNEL)?;
+        let deposits = &self.device.deposits;
+        let deposited = AtomicUsize::new(0);
+        let status = deposits.call(&deposited, || pages.simple(CallCode::CREATE_PARTITION));
         arg.partition = 0;
         arg.status = status.0;
         if status != Status::SUCCESS {
-            return reply(writer, &arg, status);
+            deposits.reclaim(deposited.into_inner());
+            return reply(writer, &arg, Ok(status));
         }
         let output: CreatePartitionOutput = pages.read(0)?;
         // From here on, dropping the partition deletes it again.
         let partition = Arc::new(
             Partition {
                 id: output.partition,
+                deposited,
+                deposits: deposits.clone(),
+                memory,
             },
             GFP_KERNEL,
         )?;
@@ -182,7 +203,7 @@ impl HvFile {
         // the caller can't. This call holds it too until then, so that hv can't give its ID to a
         // new partition meanwhile, even if a DELETE_PARTITION drops the file's reference.
         self.partitions.lock().push(partition.clone(), GFP_KERNEL)?;
-        let replied = reply(writer, &arg, status);
+        let replied = reply(writer, &arg, Ok(status));
         if replied.is_err() {
             let mut partitions = self.partitions.lock();
             let index = partitions.iter().position(|p| p.id.0 == arg.partition);
@@ -197,27 +218,40 @@ impl HvFile {
         let id: u64 = reader.read()?;
         let mut partitions = self.partitions.lock();
         let index = partitions.iter().position(|p| p.id.0 == id).ok_or(ENOENT)?;
+        let partition = partitions.remove(index)?;
+        drop(partitions);
         // The partition is out of the file's reach, and its teardown runs once the last call that
         // uses it returns: maybe this one, when it drops its reference.
-        drop(partitions.remove(index)?);
+        drop(partition);
         Ok(())
     }
 
-    fn finalize_partition(&self, user: UserSlice) -> Result {
-        let (mut reader, writer) = user.reader_writer();
-        let mut arg: uapi::Partition = reader.read()?;
+    fn finalize_partition(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::Partition = reader.read()?;
         if arg.reserved != [0; 3] {
             return Err(EINVAL);
         }
         let partition = self.partition(arg.partition)?;
         let (status, _) = hypercall::fast(CallCode::FINALIZE_PARTITION, partition.id.0, 0);
-        arg.status = status.0;
-        reply(writer, &arg, status)
+        Ok(status)
     }
 
-    fn hvcall(&self, user: UserSlice) -> Result {
-        let (mut reader, writer) = user.reader_writer();
-        let mut arg: uapi::Hvcall = reader.read()?;
+    fn map_gpa(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::MapGpa = reader.read()?;
+        let (first, count) = pages(arg.guest_address, arg.size)?;
+        let access = Access(arg.access.into());
+        let address = usize::try_from(arg.user_address)?;
+        let aligned =
+            address.is_multiple_of(PAGE_SIZE) && address.checked_add(count * PAGE_SIZE).is_some();
+        if arg.reserved != 0 || !access.is_valid() || !aligned {
+            return Err(EINVAL);
+        }
+        let partition = self.partition(arg.partition)?;
+        partition.map(first, address, count, access)
+    }
+
+    fn hvcall(&self, mut reader: UserSliceReader) -> Result<Status> {
+        let arg: uapi::Hvcall = reader.read()?;
         let code = CallCode(arg.code);
         let names = passthrough::names(code).ok_or(EINVAL)?;
         let (input_size, output_size) = (arg.input_size as usize, arg.output_size as usize);
@@ -232,20 +266,26 @@ impl HvFile {
         pages.copy_in(&mut input.reader(), input_size)?;
         // hv reads hvdrv's copy of the input, so the partition that it names can't change after
         // this check; the call holds the partition until it returns.
-        let _partition = match names {
+        let partition = match names {
             Names::Nothing => None,
             names => match pages.read_input::<u64>(0)? {
                 id if id == PartitionId::ROOT.0 && names == Names::PartitionOrRoot => None,
                 id => Some(self.partition(id)?),
             },
         };
-        let status = pages.simple(code);
-        arg.status = status.0;
+        // Only calls on a child need metadata, which its deposits hold.
+        let status = match &partition {
+            Some(partition) => {
+                let call = || pages.simple(code);
+                partition.deposits.call(&partition.deposited, call)
+            }
+            None => pages.simple(code),
+        };
         if status == Status::SUCCESS {
             let output = UserSlice::new(UserPtr::from_addr(output), output_size);
             pages.copy_out(&mut output.writer(), output_size)?;
         }
-        reply(writer, &arg, status)
+        Ok(status)
     }
 
     /// One of the file's partitions, which the caller holds until its call returns.
@@ -256,22 +296,49 @@ impl HvFile {
     }
 }
 
+/// The guest pages of the `size` bytes from guest-physical `address`: the first, and how many.
+fn pages(address: u64, size: u64) -> Result<(u64, usize)> {
+    let page = PAGE_SIZE as u64;
+    if !address.is_multiple_of(page)
+        || !size.is_multiple_of(page)
+        || size == 0
+        || address.checked_add(size).is_none()
+    {
+        return Err(EINVAL);
+    }
+    Ok((address / page, usize::try_from(size / page)?))
+}
+
 /// Where the argument of ioctl `cmd`, one that hvdrv answers, holds the status of the hypercall
 /// that failed, if it does.
 fn status_offset(cmd: u32) -> Option<usize> {
     Some(match cmd {
         uapi::CREATE_PARTITION => offset_of!(uapi::CreatePartition, status),
         uapi::FINALIZE_PARTITION => offset_of!(uapi::Partition, status),
+        uapi::MAP_GPA => offset_of!(uapi::MapGpa, status),
         uapi::HVCALL => offset_of!(uapi::Hvcall, status),
         _ => return None,
     })
 }
 
-/// Writes an ioctl's argument back, with the `status` of the hypercall that it made, and fails as
-/// that status does.
-fn reply<T: AsBytes>(mut writer: UserSliceWriter, arg: &T, status: Status) -> Result {
+/// Writes `status` to the status field of ioctl `cmd`'s argument at `arg`, if it has one: that
+/// field alone.
+fn write_status(cmd: u32, arg: usize, status: Status) -> Result {
+    let Some(offset) = status_offset(cmd) else {
+        return Ok(());
+    };
+    let field = UserPtr::from_addr(arg.wrapping_add(offset));
+    UserSlice::new(field, size_of::<u16>())
+        .writer()
+        .write(&status.0)
+}
+
+/// Writes back the argument of an ioctl that has outputs, and fails as `result` does: with the
+/// errno of the status of the hypercall that failed, or with the error that stopped the ioctl
+/// first.
+fn reply<T: AsBytes>(mut writer: UserSliceWriter, arg: &T, result: Result<Status>) -> Result {
     writer.write(arg)?;
-    match status {
+    match result? {
         Status::SUCCESS => Ok(()),
         status => Err(hypercall::errno(status)),
     }
