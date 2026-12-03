@@ -1,0 +1,49 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A minimal Linux child boots under hv (docs/PLAN.md section 9.4, `linux-child`). hv boots the Azure
+# Linux root, as in root-azurelinux, and the root's command line starts child-linux/driver.sh from
+# hv's ESP once the root has booted. The driver checks /dev/hv and OpenVMM, then creates and starts
+# the minimal child (images/minimal, on the ESP) through hvctl. The partition's service runs
+# OpenVMM with hv's backend (`--hypervisor hv`), on one VP. The child checks its CPU, prints its
+# shell marker, and powers off, which ends OpenVMM. The driver relays the child's console to the
+# root's (COM2), and ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f") after a
+# line that says what failed.
+#
+# This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and hvdrv (`hypercall-core`,
+# `hvdrv-module`), the root image's openvmm-hv package, and OpenVMM's hv backend with its run loop
+# (`openvmm-virt-hv`). Until the root boots, the run ends without the driver's exit value; after
+# that, the driver fails at the first of the others that's missing, and says which.
+timeout-secs = 600
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-linux/driver.sh"
+'hv-test/minimal.toml' = "tests/scenarios/child-linux/minimal.toml"
+'child/vmlinuz' = "target/images/minimal/vmlinuz"
+'child/initramfs.img' = "target/images/minimal/initramfs.img"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+partitions = 16
+# systemd boots to multi-user.target, and its kernel-command-line unit starts the driver as a unit
+# of its own. printk.devkmsg=on lets the driver relay every line of the child's console through the
+# kernel log, which /dev/kmsg's rate limit would thin out.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-linux'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-linux: the root booted",
+    "hv-test: child-linux: /dev/hv is there",
+    "hv-test: child-linux: started minimal",
+    "minimal: hv-minimal: kernel ",
+    "minimal: HV_MINIMAL_SHELL_READY",
+    "hv-test: child-linux: passed",
+]
