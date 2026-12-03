@@ -50,13 +50,14 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 },
                 Exit::Init => {
                     let a = Activity::WaitForSipi;
+                    let signature = root_cpuid(cpu, 1, 0).0;
                     lemma_agree_with_vp(
                         s1,
                         s2,
                         p,
                         v,
-                        Vp { regs: init_state(u1.regs), activity: a, ..u1 },
-                        Vp { regs: init_state(u2.regs), activity: a, ..u2 },
+                        Vp { regs: init_state(u1.regs, signature), activity: a, ..u1 },
+                        Vp { regs: init_state(u2.regs, signature), activity: a, ..u2 },
                     );
                 },
                 Exit::Sipi { vector } => {
@@ -162,8 +163,11 @@ pub proof fn lemma_t6_to_root(
     );
     lemma_agree_with_vp(s1, s2, p, v, x1, x2);
     let (w1, w2) = (s1.with_vp(v, x1), s2.with_vp(v, x2));
-    let ret1 = dispatch_return(s1.vp(r).regs, v, exit, info, regs1);
-    let ret2 = dispatch_return(s2.vp(r).regs, v, exit, info, regs2);
+    // The CPUs agree, so both root VPs resume past a VMCALL of the same length.
+    let len = s1.cpus[cpu].mode->vmcall_len;
+    assert(s2.cpus[cpu].mode->vmcall_len == len);
+    let ret1 = dispatch_return(s1.vp(r).regs, v, exit, info, regs1, len);
+    let ret2 = dispatch_return(s2.vp(r).regs, v, exit, info, regs2, len);
     lemma_agree_with_vp(w1, w2, p, r, Vp { regs: ret1, ..s1.vp(r) }, Vp { regs: ret2, ..s2.vp(r) });
     lemma_agree_fields(
         w1.with_vp(r, Vp { regs: ret1, ..s1.vp(r) }),
