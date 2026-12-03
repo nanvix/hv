@@ -62,9 +62,9 @@ pub fn run<H: DiagCalls>(h: &H, pre: Ghost<State>, rcx: u64, input: &Page, outpu
         ),
 {
     if control::code(rcx) == call_code::LOG_READ.0 {
-        log_read(h, pre, rcx, input, output)
+        log_read(h, pre, Ghost(rcx), input, output)
     } else {
-        stats(h, pre, rcx, input, output)
+        stats(h, pre, Ghost(rcx), input, output)
     }
 }
 
@@ -72,8 +72,8 @@ pub fn run<H: DiagCalls>(h: &H, pre: Ghost<State>, rcx: u64, input: &Page, outpu
 /// header, from the stream position that the input names.
 fn log_read<H: DiagCalls>(
     h: &H,
-    pre: Ghost<State>,
-    rcx: u64,
+    Ghost(pre): Ghost<State>,
+    Ghost(rcx): Ghost<u64>,
     input: &Page,
     output: &mut Page,
 ) -> (r: (Status, usize, Ghost<Output>))
@@ -84,9 +84,9 @@ fn log_read<H: DiagCalls>(
         r.1 <= PAGE_SIZE,
         forall|i: Inputs|
             i.rcx == rcx && i.page == input@ ==> {
-                &&& crate::call::spec::simple_ran(pre@, pre@, #[trigger] decode(i), r.0, r.2@)
+                &&& crate::call::spec::simple_ran(pre, pre, #[trigger] decode(i), r.0, r.2@)
                 &&& crate::call::spec::simple_wrote(
-                    pre@,
+                    pre,
                     i,
                     decode(i),
                     r.0,
@@ -112,18 +112,20 @@ fn log_read<H: DiagCalls>(
         let header = crate::page::spec::le_bytes(next) + crate::page::spec::le_bytes(lost)
             + crate::page::spec::le_bytes(length as u64);
         assert(output@ =~= header + read.skip(24));
-        hv_spec::env::proofs::lemma_pool_moves_refl(pre@);
+        hv_spec::env::proofs::lemma_pool_moves_refl(pre);
     }
     (status::SUCCESS, LOG_HEADER + length, Ghost(Output::Bytes { bytes: Seq::empty() }))
 }
 
 /// Runs Stats with hv's copy of the input page `input`: writes the counters of the scope that the
 /// input names to the start of `output`.
-fn stats<H: DiagCalls>(h: &H, pre: Ghost<State>, rcx: u64, input: &Page, output: &mut Page) -> (r: (
-    Status,
-    usize,
-    Ghost<Output>,
-))
+fn stats<H: DiagCalls>(
+    h: &H,
+    pre: Ghost<State>,
+    Ghost(rcx): Ghost<u64>,
+    input: &Page,
+    output: &mut Page,
+) -> (r: (Status, usize, Ghost<Output>))
     requires
         h.refines(pre@),
         inv(pre@),
