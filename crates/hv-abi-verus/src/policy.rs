@@ -19,7 +19,7 @@ pub const SET_CPUID_MAX: u32 = 127;
 
 pub const MSR_POLICY_MAX: u32 = 510;
 
-pub const HANDLEABLE_MSRS: [u32; 16] = [
+pub const HANDLEABLE_MSRS: [u32; 17] = [
     0x174,
     0x175,
     0x176,
@@ -36,6 +36,7 @@ pub const HANDLEABLE_MSRS: [u32; 16] = [
     0xc000_0101,
     0xc000_0102,
     0xc000_0103,
+    0x49,
 ];
 
 pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];
@@ -51,6 +52,20 @@ pub const LEAF_8000_0007_FEATURES: [u32; 4] = [0, 0, 0, 0xffff_ffff];
 pub const LEAF_8000_0008_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0, 0];
 
 pub const XSAVE_COMPONENTS: u64 = 0x2e7;
+
+pub const LEAF_1_OFFERED: [u32; 4] = [0, 0, 0x76fa_3203, 0x1f8b_fbff];
+
+pub const LEAF_7_0_OFFERED: [u32; 4] = [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c];
+
+pub const LEAF_7_1_OFFERED: [u32; 4] = [0x0480_1cf0, 0, 0, 0x4430];
+
+pub const LEAF_7_2_OFFERED: [u32; 4] = [0, 0, 0, 0x3f];
+
+pub const LEAF_8000_0001_OFFERED: [u32; 4] = [0, 0, 0x121, 0x2c10_0800];
+
+pub const LEAF_8000_0007_OFFERED: [u32; 4] = [0, 0, 0, 0x100];
+
+pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x200, 0, 0];
 
 } // verus!
 
@@ -80,6 +95,22 @@ const _: () = {
         (
             LEAF_8000_0008_FEATURES,
             hv_abi::policy::LEAF_8000_0008_FEATURES,
+        ),
+        (LEAF_1_OFFERED, hv_abi::policy::LEAF_1_OFFERED),
+        (LEAF_7_0_OFFERED, hv_abi::policy::LEAF_7_0_OFFERED),
+        (LEAF_7_1_OFFERED, hv_abi::policy::LEAF_7_1_OFFERED),
+        (LEAF_7_2_OFFERED, hv_abi::policy::LEAF_7_2_OFFERED),
+        (
+            LEAF_8000_0001_OFFERED,
+            hv_abi::policy::LEAF_8000_0001_OFFERED,
+        ),
+        (
+            LEAF_8000_0007_OFFERED,
+            hv_abi::policy::LEAF_8000_0007_OFFERED,
+        ),
+        (
+            LEAF_8000_0008_OFFERED,
+            hv_abi::policy::LEAF_8000_0008_OFFERED,
         ),
     ];
     let mut leaf = 0;
