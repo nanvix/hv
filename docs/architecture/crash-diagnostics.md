@@ -34,6 +34,18 @@ warm reboot.
   allocation could clear the previous log. It never clears the region itself. If the address isn't free,
   because the firmware's own allocations moved, hvloader takes a new region and records it, and the previous
   boot's log is lost.
+- **Low memory.** A new region goes as low as it fits above 64 MiB. While it boots, before hvloader runs
+  again, firmware allocates from the top of memory down, and it may also write to low memory that its memory
+  map later lists as free: OVMF decompresses its firmware volumes below 32 MiB. Under OVMF, regions near the
+  top of memory and at 23.5 MiB were overwritten by the next boot's firmware, while ones at 32 and 64 MiB kept
+  the previous boot's log across warm resets.
+- **The variable.** `HvPersistentLog`, under hv's vendor GUID `5e36b7e0-4cab-400b-9fdd-97002e8dd456`, holds the
+  region's physical address as 8 little-endian bytes, with the attributes `NON_VOLATILE` and
+  `BOOTSERVICE_ACCESS` only. hvloader uses the address only if the variable has exactly those attributes and
+  size, and the address names a page other than page 0 from which the region ends below the CPU's
+  physical-address limit; otherwise it ignores the variable, takes a new region, and saves its address. Without
+  variable storage, or without room in it, the boot goes on, and only the next boot's view of this boot's log is
+  lost.
 - **hv's memory.** BootInfo hands the region to hv as one of hv's ranges, so validation and the frame table make
   it hv's ([memory](memory.md)): the root's memory map, its EPT, and its VT-d domain leave it out, and it never
   joins the deposit pool, so nothing ever zeroes it.
@@ -41,12 +53,16 @@ warm reboot.
   number, and a checksum. The ring has the log ring's semantics: it holds the last 64 KiB of the stream of record
   text, and counts every byte written.
 - **Writes that reach memory.** Every record that goes to the log ring also goes to the region, and hv writes the
-  cache lines that it touched back to memory at once. So a reset that hv doesn't see, such as a platform
-  watchdog, the reset button, or a triple fault, still leaves every record logged before it.
+  cache lines that it touched back to memory at once, with `clflush`, which every x86-64 processor has in
+  practice, although CPUID may say otherwise (hv then warns, and leaves the lines to the caches). So a reset
+  that hv doesn't see, such as a platform watchdog, the reset button, or a triple fault, still leaves every
+  record logged before it.
 - **The next boot.** Once BootInfo is valid, hv checks the region's header. If the header is valid, hv logs the
-  last lines of the previous boot's log as records marked as coming from it: they reach the serial console and
-  the log ring, so `hvctl log` shows them too. hv then starts the region over for the new boot, and copies the
-  records logged so far.
+  last lines of the previous boot's log, within its last 4 KiB, as records marked `previous boot:`, each at the
+  level that the previous boot logged it at, so that `log` in `hv.toml` filters them as it filters this boot's:
+  they reach the serial console and the log ring, so `hvctl log` shows them too. Lines that already carry the
+  mark, the boot before's, aren't logged again. hv then starts the region over for the new boot, numbered one
+  past the previous one, and copies the records logged so far.
 
 ```mermaid
 sequenceDiagram
@@ -68,12 +84,15 @@ sequenceDiagram
 ```
 
 hv treats the previous boot's bytes as untrusted data: it checks the header's magic, version, size, and
-checksum, bounds what it reads by the ring's size whatever the ring's counter says, and logs only printable text.
+checksum, bounds what it reads by the ring's size whatever the ring's counter says, and logs only printable
+ASCII: it splits the text at line breaks, and verified code turns every other byte that isn't printable ASCII
+into `?`, so no line from the region can pass for one of this boot's records.
 
 **Limits.** RAM survives a warm reset, not a power cycle. Firmware that clears memory at reset, as some memory
 tests and memory-overwrite requests do, or that reuses the region's pages before hvloader runs, loses the
 previous log. A probe on QEMU with OVMF, under WHPX and under TCG, kept every page that the next boot's firmware
-and hvloader didn't reuse.
+and hvloader didn't reuse, and with the region at 64 MiB, each boot after a fatal error logged the previous
+boot's report.
 
 ## The panic screen
 

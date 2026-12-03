@@ -90,12 +90,12 @@ whatever they turn out to be.
 |---|---|---|
 | T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, now and later | Frame ownership, the EPT manager, the GPA map and unmap calls |
 | T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame | Frame ownership, the EPT manager, the VT-d driver, deposits, root construction |
-| T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the root ACPI view, the intercept policy |
-| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, mailboxes and kicks, the unmap and deposit protocols, IOTLB invalidation, EPT and VPID tag reuse |
+| T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the frame table's `Reserved` frames, the intercept policy |
+| T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, the TLB shootdown protocol for unmaps and deposits (kicks only bound its waits), IOTLB invalidation, EPT and VPID tag reuse |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
 | T6 | CPU-state isolation: no partition observes another's register state across world switches | The abstract model's steps, the world-switch state model, the switch obligations, the CPUID/MSR policy |
-| T7 | Hypercall functional correctness against the ABI specification | The hypercall dispatcher and every call handler |
-| T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow |
+| T7 | Hypercall functional correctness against the ABI specification | The abstract model's ABI semantics, the hypercall dispatcher, and every call handler |
+| T8 | VM-entry validity: hv only enters guests with VMCS states that pass the modeled checks | The typed VMCS shadow, and the entry checks that the backend runs before every entry |
 | T9 | Panic and UB freedom across hv | Every verified component |
 | T10 | Child confinement: a child reaches only frames it owns or `Shared(Root, itself)` | Frame ownership, the EPT manager, the GPA map calls |
 
@@ -116,6 +116,12 @@ should a check fail, it puts back the state from before the entry and reports an
 child's VP and resets the platform at the root. Wherever hv changes guest state, for example to emulate an
 instruction or inject an event, it checks the result the same way, and never enters with state that fails them. hv
 leaves every VMX control that the models don't cover turned off.
+
+hv-vmx states T8 for hv (`hv_vmx::run`'s `lemma_t8`). Its entries are the VMCS states that the VMX backend's run
+function executes VMLAUNCH or VMRESUME with: the fields that it writes to the current VMCS, decoded as VM entry
+reads them, over whatever the VMCS held in the fields that it doesn't write. Every VMCS, the root's, a child's, or an
+AP's after INIT and SIPI, reaches the processor through that function. That only it executes those instructions,
+and that the VMCS field encodings are the SDM's, are review facts.
 
 ## Verified and trusted
 
