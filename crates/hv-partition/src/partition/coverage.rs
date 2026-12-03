@@ -15,12 +15,34 @@ use hv_shootdown::refinement::proofs::{
 };
 use hv_shootdown::refinement::{covered, old_or_new};
 use hv_spec::prim::*;
+use hv_spec::state::State;
 use vstd::prelude::*;
 
 use super::spec::*;
 use super::*;
 
 verus! {
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I> {
+    /// What a CPU that flushed child `p` at generation `t` may have read of `p`'s EPT since is
+    /// covered: from the memory at which `t` began, the memories hold only translations that `p`'s
+    /// address space held in a generation from `t` to `p`'s current one (T4, hv-shootdown's
+    /// `covered`). At `p`'s generation, the history holds `p`'s address space in `s`.
+    pub proof fn lemma_covered(&self, s: State, p: PartitionId, t: nat)
+        requires
+            self.refines_reps(s),
+            s.is_child(p),
+            t <= s.partitions[p].ept_gen,
+        ensures
+            0 <= self.start(p, t),
+            self.generation(p) == s.partitions[p].ept_gen,
+            self.history()[(p, self.generation(p))] == s.aspace(p),
+            covered(self.memories(p), self.start(p, t), self.history(), p, t, self.generation(p)),
+    {
+        assert(s.partitions.contains_key(p) && p != ROOT);
+        assert(s.partitions[p] == self.child_view(p));
+    }
+}
 
 /// A table whose children keep their address spaces and generations, and some of which may go
 /// away, keeps the coverage of their EPTs.

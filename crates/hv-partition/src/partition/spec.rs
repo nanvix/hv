@@ -255,6 +255,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu> Partitions<A, S, E, I>
         (self.from@)(p, t) as int
     }
 
+    /// What each child's address space held at each of its generations (hv-shootdown's
+    /// `History`).
+    pub open(super) spec fn history(&self) -> Map<(PartitionId, nat), Map<Gfn, Mapping>> {
+        self.history@
+    }
+
+    /// The memories of child `p`'s EPT, in the order of hv's writes (hv-shootdown's `Memories`).
+    pub open(super) spec fn memories(&self, p: PartitionId) -> Seq<Map<Gfn, Mapping>> {
+        self.child(p).space.memories()
+    }
+
     /// The history holds each child's address space at its generation, and from the memory at
     /// which each generation up to the child's began, the memories of its EPT hold only
     /// translations that the child's address space held from that generation on
