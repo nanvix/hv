@@ -10,6 +10,7 @@
 //! physical interrupt or an NMI, when its entry gate held the entry back, after it reflects an
 //! exception whose exit interrupted another delivery, and after `HANDLED_LIMIT` exits in a row
 //! that it handled itself. So a run ends within `HANDLED_LIMIT` entries, whatever the child does.
+//! A machine check stops hv instead (`Stop::MachineCheck`).
 //! Every event that hv was about to deliver stays pending across the return: a delivery to redo in
 //! the record, or an asserted event in the host's set. The VMM gets the windows that it asked
 //! for, once hv's own events are in, and never sees a nested fault that the partition's tables no
@@ -46,6 +47,10 @@ pub enum Stop {
     /// The child's nested tables are malformed, which hv's proofs rule out: hv resets the
     /// platform.
     Reset,
+    /// A machine check, at an exit or during an entry (`Exit::MachineCheck`), which every child
+    /// intercepts: hv stops, through its fatal path (docs/architecture/crash-diagnostics.md,
+    /// "Machine checks").
+    MachineCheck,
 }
 
 /// The events asserted for a VP that wait for it: an NMI, and the highest pending external
@@ -79,8 +84,8 @@ pub enum Handled {
 
 /// What a child's run needs from hv besides the processor: the VP's asserted events and the
 /// windows that its VMM asked for, the CPU's translations of its partition, hv's cross-CPU
-/// requests, and the handlers of the exits that hv handles itself, which follow the partition's
-/// and the VP's policies.
+/// requests, the handlers of the exits that hv handles itself, which follow the partition's and
+/// the VP's policies, and where hv's exit statistics and watchdog learn of each entry and exit.
 pub trait Host<B: ControlBlock> {
     /// The events asserted for the VP that wait for it.
     fn events(&mut self) -> Events;
@@ -97,6 +102,14 @@ pub trait Host<B: ControlBlock> {
     /// Before an entry, makes the CPU's cached translations of the VP's partition current, as the
     /// shootdown protocol requires. False if the partition is closing.
     fn refresh(&mut self) -> bool;
+
+    /// Right before each entry, as the CPU goes back to the partition: for hv's watchdog.
+    fn entering(&mut self);
+
+    /// After each exit that reached the processor, with its raw reason (`ExitInfo::reason`), as
+    /// the CPU comes back to hv for the partition: for hv's exit statistics and its watchdog. An
+    /// entry that the gate held back (`Exit::Gated`) never left hv.
+    fn exited(&mut self, reason: u32);
 
     /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
     /// for the root.
@@ -257,11 +270,13 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             };
             return (Stop::Invalid, handled);
         }
+        host.entering();
         let info = cpu.enter(&mut rec.block);
         if let Exit::Gated = info.exit {
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
             return (Stop::Interrupted, handled);
         }
+        host.exited(info.reason);
         let vmm_window = match info.exit {
             Exit::InterruptWindow => interrupt_window && !mine.interrupt_window,
             Exit::NmiWindow => windows.nmi && !mine.nmi_window,
@@ -334,6 +349,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     },
                 },
                 Disposition::Reset => {
+                    if let Exit::MachineCheck = info.exit {
+                        return (Stop::MachineCheck, handled);
+                    }
                     return (Stop::Reset, handled);
                 },
                 Disposition::Deliver | Disposition::Drop => {},
