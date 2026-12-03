@@ -156,6 +156,7 @@ impl Vps for Directory {
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
         self.regs.remove(&(p, i));
+        self.halted.remove(&(p, i));
         self.events.remove(&(p, i));
         if let Some(record) = self.records.remove(&(p, i)) {
             for frame in record.frames {
