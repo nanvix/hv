@@ -24,10 +24,10 @@ verus! {
 /// A map rep that maps guest frame `g` of child `p` to frame `f`, which was the root's alone,
 /// refines hv-spec's map: the frame is shared with `p`, and `p`'s tables changed only by taking
 /// pool frames.
-pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -44,6 +44,7 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
+        mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
@@ -66,6 +67,7 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.root == mid.root,
         after.cpus == mid.cpus,
         after.pending == mid.pending,
+        after.vps == mid.vps,
         moved(
             mid.frames@,
             after.frames@,
@@ -121,8 +123,8 @@ pub(super) proof fn lemma_mapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
 }
 
 /// No frame is a VP's run page: the children have no VPs yet, and v0's root VPs have none.
-pub(super) proof fn lemma_no_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_no_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
     s: State,
 )
     requires
@@ -145,10 +147,10 @@ pub(super) proof fn lemma_no_run_pages<A: AddressSpace, S: Shootdown, E: RootEpt
 /// A map rep with the large-page flag, which maps the large page from guest frame `g` of child
 /// `p` to the frames from `f` on, which were the root's alone, refines hv-spec's `map_large`:
 /// the frames are shared with `p`, and `p`'s tables changed only by taking pool frames.
-pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -164,6 +166,7 @@ pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
+        mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
@@ -185,6 +188,7 @@ pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt
         after.root == mid.root,
         after.cpus == mid.cpus,
         after.pending == mid.pending,
+        after.vps == mid.vps,
         after.frames@.dom() == mid.frames@.dom(),
         forall|h: Frame|
             #![trigger after.frames@[h]]
@@ -252,15 +256,16 @@ pub(super) proof fn lemma_mapped_large<A: AddressSpace, S: Shootdown, E: RootEpt
 
 /// Once the pending invalidation and drain are done, the table refines what it refined between
 /// reps.
-pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     s: State,
 )
     requires
         before.refines_reps(s),
         after.frames == before.frames,
         after.children == before.children,
+        after.vps == before.vps,
         after.cpus.last() == before.cpus.last(),
         forall|q: nat| #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
         forall|q: nat| !#[trigger] after.cpus.pending(q),
@@ -292,9 +297,9 @@ pub(super) proof fn lemma_ended<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
 
 /// An unmap rep that skips guest frame `g` of child `p`, which isn't mapped, changes only which
 /// pool frames hold `p`'s tables.
-pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -308,6 +313,7 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.root == before.root,
         after.cpus == before.cpus,
         after.pending == before.pending,
+        after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
@@ -337,9 +343,9 @@ pub(super) proof fn lemma_skipped<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
 
 /// A rep that changes only which pool frames hold child `p`'s tables, such as a map rep that ran
 /// out of memory, refines a state that differs from `pre` only by those pool frames.
-pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
 )
@@ -350,6 +356,7 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.root == before.root,
         after.cpus == before.cpus,
         after.pending == before.pending,
+        after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
@@ -386,9 +393,9 @@ pub(super) proof fn lemma_pool_only<A: AddressSpace, S: Shootdown, E: RootEpt, I
 /// When child `p`'s tables change from `before`'s to `after`'s, and no other child's do, the
 /// table stays well formed, and only pool frames of `p` move between the free pool and `p`'s
 /// metadata.
-pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
 )
@@ -399,8 +406,10 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.root == before.root,
         after.cpus == before.cpus,
         after.pending == before.pending,
+        after.vps == before.vps,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
         after.live(p),
+        after.child(p).phase == before.child(p).phase,
         after.child(p).space.wf(),
         retabled(
             before.frames@,
@@ -418,6 +427,9 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
     assert(pool_of(before.frames@, p) == from);
     lemma_retabled_hides(before, after, p, from, to);
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+    }
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -457,10 +469,10 @@ pub(super) proof fn lemma_retabled<A: AddressSpace, S: Shootdown, E: RootEpt, I:
 /// An unmap rep that unmaps guest frame `g` of child `p` refines hv-spec's unmap: the frame is the
 /// root's alone again, `p` has the next generation, the CPUs that run `p` flush once the pending
 /// invalidation is done, and `p`'s tables changed only by returning to the pool.
-pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -476,6 +488,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
+        mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
@@ -494,6 +507,7 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.children == mid.children,
         after.root == mid.root,
         after.pending == Some(p as u16),
+        after.vps == mid.vps,
         after.cpus.last() == mid.cpus.last() + 1,
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
@@ -556,10 +570,10 @@ pub(super) proof fn lemma_unmapped<A: AddressSpace, S: Shootdown, E: RootEpt, I:
 /// A protect rep that gives mapped guest frame `g` of child `p` rights `perms` refines hv-spec's
 /// protect: `p` has the next generation, and the CPUs that run `p` flush once the pending
 /// invalidation is done.
-pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -576,6 +590,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
+        mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
@@ -591,6 +606,7 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.children == mid.children,
         after.root == mid.root,
         after.pending == Some(p as u16),
+        after.vps == mid.vps,
         after.cpus.last() == mid.cpus.last() + 1,
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
@@ -625,10 +641,16 @@ pub(super) proof fn lemma_protected<A: AddressSpace, S: Shootdown, E: RootEpt, I
 /// A protect rep with the large-page flag, which gives the large mapping from guest frame `g` of
 /// child `p` rights `perms`, refines hv-spec's `protect_large`: `p` has the next generation, and
 /// the CPUs that run `p` flush once the pending invalidation is done.
-pub(super) proof fn lemma_protected_large<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_protected_large<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -644,6 +666,7 @@ pub(super) proof fn lemma_protected_large<A: AddressSpace, S: Shootdown, E: Root
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
+        mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
@@ -658,6 +681,7 @@ pub(super) proof fn lemma_protected_large<A: AddressSpace, S: Shootdown, E: Root
         after.children == mid.children,
         after.root == mid.root,
         after.pending == Some(p as u16),
+        after.vps == mid.vps,
         after.cpus.last() == mid.cpus.last() + 1,
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
@@ -702,8 +726,8 @@ pub(super) proof fn lemma_protected_large<A: AddressSpace, S: Shootdown, E: Root
 
 /// When no guest frame of the large page from `g` is mapped in child `p`'s address space, a
 /// large unmap there skips.
-pub(super) proof fn lemma_maps_none<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_maps_none<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -725,8 +749,8 @@ pub(super) proof fn lemma_maps_none<A: AddressSpace, S: Shootdown, E: RootEpt, I
 
 /// What a large unmap in child `p` starts from: each of `p`'s translations is to a frame shared
 /// with `p`, `p`'s tables are its pool frames, and the large page from `g` on fits below 2^64.
-pub(super) proof fn lemma_unmap_facts<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    t: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_unmap_facts<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -764,8 +788,8 @@ pub(super) proof fn lemma_unmap_facts<A: AddressSpace, S: Shootdown, E: RootEpt,
 
 /// Unmapping the large mapping from guest frame `g` of child `p`, whose first frame is `first`,
 /// leaves its 512 frames shared with `p`, below the frames' limit `limit`.
-pub(super) proof fn lemma_large_frames<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_large_frames<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -812,8 +836,8 @@ pub(super) proof fn lemma_large_frames<A: AddressSpace, S: Shootdown, E: RootEpt
 
 /// The 512 frames from `first` on, of the large mapping from guest frame `g` of child `p`, are
 /// exactly the frames that hv-spec's large unmap there frees.
-pub(super) proof fn lemma_large_freed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_large_freed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -849,10 +873,16 @@ pub(super) proof fn lemma_large_freed<A: AddressSpace, S: Shootdown, E: RootEpt,
 /// A large unmap rep that clears the large page from guest frame `g` of child `p`, which maps
 /// something, refines hv-spec's `unmap_large`: the frames in `freed` are the root's alone again,
 /// `p` has the next generation, and `p`'s tables changed only by returning to the pool.
-pub(super) proof fn lemma_unmapped_large<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu>(
-    before: Partitions<A, S, E, I>,
-    mid: Partitions<A, S, E, I>,
-    after: Partitions<A, S, E, I>,
+pub(super) proof fn lemma_unmapped_large<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(
+    before: Partitions<A, S, E, I, V>,
+    mid: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
     pre: State,
     p: PartitionId,
     g: Gfn,
@@ -869,6 +899,7 @@ pub(super) proof fn lemma_unmapped_large<A: AddressSpace, S: Shootdown, E: RootE
         mid.root == before.root,
         mid.cpus == before.cpus,
         mid.pending == before.pending,
+        mid.vps == before.vps,
         mid.children@ == before.children@.update(p as int, mid.children@[p as int]),
         mid.live(p),
         mid.child(p).phase == before.child(p).phase,
@@ -893,6 +924,7 @@ pub(super) proof fn lemma_unmapped_large<A: AddressSpace, S: Shootdown, E: RootE
         after.children == mid.children,
         after.root == mid.root,
         after.pending == Some(p as u16),
+        after.vps == mid.vps,
         after.cpus.last() == mid.cpus.last() + 1,
         after.cpus.generation(p) == Some(after.cpus.last()),
         forall|q: nat| q != p ==> #[trigger] after.cpus.generation(q) == mid.cpus.generation(q),
