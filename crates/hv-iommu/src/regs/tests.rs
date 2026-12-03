@@ -82,7 +82,7 @@ fn keeps_a_queue_whose_last_descriptor_isnt_a_wait() {
         tail: Cell::new(5),
         ..Sim::default()
     };
-    let mut regs = Regs::new(&sim);
+    let mut regs = Regs::new(&sim, QEMU_HAW);
     assert_eq!(regs.queue_ends(), (5 << 4, 5 << 4));
     regs.clear_qie();
     assert_eq!(regs.status() & QIE, QIE);
