@@ -3,15 +3,23 @@
 
 //! A fake of hvdrv's `/dev/hv`, and of hv behind it, for the tests of libhv and of its users. It
 //! implements libhv's [`Device`] in memory, as hvdrv and hv behave (docs/hvdrv.md, docs/abi.md),
-//! and the tests set what it reports and which request fails.
+//! and the tests set what it reports, which request fails, and what the VPs' runs do.
 
+mod partition;
+mod vp;
+
+use std::collections::BTreeMap;
 use std::io;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use libhv::hv_abi::hypercall::Status;
 use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
+
+pub use partition::Mapping;
+pub use vp::{Payload, RunView, message};
 
 /// The fake device. Its clones share their state, so a test keeps one to look into what libhv
 /// did with another.
@@ -24,6 +32,11 @@ struct State {
     info: uapi::Info,
     /// How the next request fails, if the test asked for that.
     failure: Option<(io::ErrorKind, Status)>,
+    partitions: BTreeMap<u64, partition::Partition>,
+    next_partition: u64,
+    /// The VPs' run pages, by their `mmap` offsets.
+    run_pages: BTreeMap<u64, vp::RunPagePtr>,
+    mapped_run_pages: usize,
 }
 
 impl FakeHv {
@@ -39,6 +52,10 @@ impl FakeHv {
         let state = State {
             info,
             failure: None,
+            partitions: BTreeMap::new(),
+            next_partition: 1,
+            run_pages: BTreeMap::new(),
+            mapped_run_pages: 0,
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -54,6 +71,45 @@ impl FakeHv {
         self.state().failure = Some((kind, status));
     }
 
+    /// The device's partitions.
+    pub fn partitions(&self) -> Vec<u64> {
+        self.state().partitions.keys().copied().collect()
+    }
+
+    pub fn is_finalized(&self, partition: u64) -> bool {
+        self.state().partitions[&partition].finalized
+    }
+
+    /// The partition's memory, by guest-physical address.
+    pub fn mappings(&self, partition: u64) -> Vec<Mapping> {
+        self.state().partitions[&partition].mappings.clone()
+    }
+
+    /// The partition's VPs.
+    pub fn vps(&self, partition: u64) -> Vec<u32> {
+        self.state().partitions[&partition]
+            .vps
+            .keys()
+            .copied()
+            .collect()
+    }
+
+    /// How many run pages are mapped.
+    pub fn mapped_run_pages(&self) -> usize {
+        self.state().mapped_run_pages
+    }
+
+    /// Makes a run of the VP, after the ones scripted before, do `run`: change the run page as
+    /// hv does when the VP exits. A run that nothing scripts is cancelled, as a signal would.
+    pub fn on_run(&self, partition: u64, vp: u32, run: impl FnOnce(RunView<'_>) + Send + 'static) {
+        let mut state = self.state();
+        let vp = state
+            .partitions
+            .get_mut(&partition)
+            .and_then(|p| p.vps.get_mut(&vp));
+        vp.expect("no such VP").runs.push_back(Box::new(run));
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         let poisoned = "a test panicked with the fake's state locked";
         self.state.lock().expect(poisoned)
@@ -64,6 +120,48 @@ impl Default for FakeHv {
     fn default() -> Self {
         Self::new()
     }
+}
+
+impl State {
+    /// The partition, if it's the device's.
+    fn partition(&mut self, partition: u64) -> io::Result<&mut partition::Partition> {
+        let missing = io::ErrorKind::NotFound;
+        self.partitions.get_mut(&partition).ok_or(missing.into())
+    }
+
+    fn map_gpa(&mut self, arg: &mut uapi::MapGpa) -> io::Result<()> {
+        // Overlapping memory stands for frames that another mapping, of any partition, holds.
+        let (address, end) = (arg.user_address, arg.user_address.saturating_add(arg.size));
+        let mapped = (self.partitions.values())
+            .flat_map(|partition| &partition.mappings)
+            .any(|m| m.user_address < end && address < m.user_address + m.size);
+        let gpa_width = self.info.gpa_width;
+        self.partition(arg.partition)?.map(arg, gpa_width, mapped)
+    }
+
+    fn create_vp(&mut self, arg: &mut uapi::CreateVp) -> io::Result<()> {
+        let (max_vps, run_page) = (self.info.max_vps, vp::RunPagePtr::new());
+        self.partition(arg.partition)?
+            .create_vp(arg, max_vps, run_page)?;
+        arg.run_page_offset = (self.run_pages.len() * uapi::RUN_PAGE_SIZE) as u64;
+        self.run_pages.insert(arg.run_page_offset, run_page);
+        Ok(())
+    }
+
+    /// Removes the VP, unless a thread runs it: hvdrv refuses to delete it then.
+    fn delete_vp(&mut self, arg: &uapi::Vp) -> io::Result<Option<vp::Vp>> {
+        let partition = self.partition(arg.partition)?;
+        if partition.vp(arg.vp)?.is_running() {
+            return Err(io::ErrorKind::ResourceBusy.into());
+        }
+        Ok(partition.vps.remove(&arg.vp))
+    }
+}
+
+/// Fails a request with hv's `status`, and with hvdrv's `kind`.
+fn fail(arg_status: &mut u16, kind: io::ErrorKind, status: Status) -> io::Result<()> {
+    *arg_status = status.0;
+    Err(kind.into())
 }
 
 /// The `status` field of `ioctl`'s argument, if it has one.
@@ -81,25 +179,90 @@ fn status<'a>(ioctl: &'a mut Ioctl<'_>) -> Option<&'a mut u16> {
     }
 }
 
-impl Device for FakeHv {
+/// `RUN_VP`: does the VP's next run, without the state's lock, so that the run may use the fake.
+fn run_vp(mut state: MutexGuard<'_, State>, arg: &mut uapi::Vp) -> io::Result<()> {
+    let partition = state.partition(arg.partition)?;
+    if !partition.finalized {
+        let busy = io::ErrorKind::ResourceBusy;
+        return fail(&mut arg.status, busy, Status::INVALID_PARTITION_STATE);
+    }
+    let vp = partition.vp(arg.vp)?;
+    let _claim = vp.claim()?;
+    let page = vp.run_page.0.as_ptr();
+    // SAFETY: The run page stays allocated, and libhv accesses `immediate_exit` atomically.
+    let immediate_exit = unsafe { AtomicU8::from_ptr(&raw mut (*page).control.immediate_exit) };
+    if immediate_exit.load(Ordering::Relaxed) != 0 {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    let run = vp.runs.pop_front();
+    drop(state);
+    let run = run.ok_or(io::ErrorKind::Interrupted)?;
+    // SAFETY: The run page stays allocated. The claim keeps other runs off it until this one
+    // ends, and during the request libhv references only `immediate_exit`, which the view leaves
+    // out.
+    let view = unsafe {
+        RunView {
+            message: &mut (*page).control.message,
+            registers: &mut (*page).registers,
+        }
+    };
+    run(view);
+    Ok(())
+}
+
+// SAFETY: The fake's run pages are allocated, zeroed, and never freed, and each VP has its own.
+// The fake writes one only during a `RUN_VP` of its VP, which reads `immediate_exit` atomically,
+// and its requests access only the memory that their arguments name.
+unsafe impl Device for FakeHv {
     unsafe fn ioctl(&self, mut ioctl: Ioctl<'_>) -> io::Result<()> {
         let mut state = self.state();
-        if let Some((kind, failed)) = state.failure.take() {
-            if let Some(status) = status(&mut ioctl) {
-                *status = failed.0;
-            }
+        let failure = state.failure.take();
+        // hvdrv writes the status of the hypercall that failed, and zero otherwise.
+        if let Some(status) = status(&mut ioctl) {
+            *status = failure.map_or(0, |(_, failed)| failed.0);
+        }
+        if let Some((kind, _)) = failure {
             return Err(kind.into());
         }
         match ioctl {
             Ioctl::GetInfo(info) => *info = state.info,
+            Ioctl::CreatePartition(arg) => {
+                arg.partition = state.next_partition;
+                state.next_partition += 1;
+                (state.partitions).insert(arg.partition, partition::Partition::default());
+            }
+            // A VP or a partition takes its scripted runs along, which may own libhv's objects,
+            // whose destructors make requests: the state's lock goes first.
+            Ioctl::DeletePartition(partition) => {
+                state.partition(*partition)?;
+                let removed = state.partitions.remove(partition);
+                drop(state);
+                drop(removed);
+            }
+            Ioctl::FinalizePartition(arg) => state.partition(arg.partition)?.finalize(arg)?,
+            Ioctl::MapGpa(arg) => state.map_gpa(arg)?,
+            Ioctl::UnmapGpa(arg) => state.partition(arg.partition)?.unmap(arg)?,
+            Ioctl::CreateVp(arg) => state.create_vp(arg)?,
+            Ioctl::DeleteVp(arg) => {
+                let removed = state.delete_vp(arg)?;
+                drop(state);
+                drop(removed);
+            }
+            Ioctl::RunVp(arg) => return run_vp(state, arg),
             _ => return Err(io::ErrorKind::Unsupported.into()),
         }
         Ok(())
     }
 
-    fn map_run_page(&self, _: u64) -> io::Result<NonNull<RunPage>> {
-        Err(io::ErrorKind::Unsupported.into())
+    fn map_run_page(&self, offset: u64) -> io::Result<NonNull<RunPage>> {
+        let mut state = self.state();
+        let invalid = io::Error::from(io::ErrorKind::InvalidInput);
+        let page = *state.run_pages.get(&offset).ok_or(invalid)?;
+        state.mapped_run_pages += 1;
+        Ok(page.0)
     }
 
-    unsafe fn unmap_run_page(&self, _: NonNull<RunPage>) {}
+    unsafe fn unmap_run_page(&self, _: NonNull<RunPage>) {
+        self.state().mapped_run_pages -= 1;
+    }
 }

@@ -10,7 +10,7 @@
 //! doesn't check live beside them.
 
 use hv_hwspec::vmx::controls::VmcsControls;
-use hv_hwspec::vmx::entry::Vmcs as Checked;
+pub use hv_hwspec::vmx::entry::Vmcs as Checked;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use vstd::prelude::*;
 
@@ -39,6 +39,9 @@ pub struct Unchecked {
     pub cr0_read_shadow: u64,
     pub cr4_mask: u64,
     pub cr4_read_shadow: u64,
+    /// What the guest's reads of the time-stamp counter add to it, with "use TSC offsetting"
+    /// (§27.6.5).
+    pub tsc_offset: u64,
 }
 
 /// hv's copy of a VMCS.
