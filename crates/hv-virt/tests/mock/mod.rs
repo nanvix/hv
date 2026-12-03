@@ -159,6 +159,7 @@ impl Block {
             Exit::Wbinvd => x.wbinvd,
             Exit::Rdpmc => x.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
+            Exit::MachineCheck { entry } => entry || x.exceptions & (1 << 18) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer.is_some(),
