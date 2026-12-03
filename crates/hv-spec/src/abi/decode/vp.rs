@@ -88,25 +88,32 @@ pub open spec fn assoc_reserved_zero(p: Seq<u8>, off: int) -> bool {
     le_u32(p, off + 4) == 0 && le_u32(p, off + 8) == 0 && le_u32(p, off + 12) == 0
 }
 
-/// The model's names of the XSAVE components that VP `v`'s CPUID table enables, in XCR0 or
-/// `IA32_XSS`. world-switch defines them.
+/// The model's names of VP `v`'s XSAVE state (`abi::xsave`): XMM0 to XMM15, which the register
+/// calls reach too, and `XSAVE_REST`, everything else of the area of the components that `v`'s
+/// CPUID table enables.
 #[verifier::opaque]
 pub open spec fn xsave_ids(v: Vp) -> Set<RegId> {
-    arbitrary::<spec_fn(Vp) -> Set<RegId>>()(v)
+    Set::<nat>::range(xmm(0), xmm(16)).insert(xsave::XSAVE_REST)
 }
 
-/// The size, in bytes, of VP `v`'s XSAVE state in the compacted format, as CPUID leaf 0Dh sizes
-/// it. world-switch defines it.
+/// The size, in bytes, of VP `v`'s XSAVE state: the compacted area of the components that `v`'s
+/// CPUID table enables, with the CPU's sizes and alignments for them (`abi::xsave`).
 #[verifier::opaque]
 pub open spec fn xsave_size(v: Vp) -> nat {
-    arbitrary::<spec_fn(Vp) -> nat>()(v)
+    xsave::area_size(xsave::features(v.cpuid))
 }
 
-/// The components that XSAVE state `state` gives VP `v`, or `None` if it is malformed or enables
-/// a feature that `v`'s CPUID table doesn't. world-switch defines it.
+/// The registers that XSAVE state `state` gives VP `v`, or `None` if XRSTORS wouldn't take it as
+/// an area of the components that `v`'s CPUID table enables (`abi::xsave`): its XMM registers,
+/// and `XSAVE_REST`, the rest of it.
 #[verifier::opaque]
 pub open spec fn xsave_regs(v: Vp, state: Seq<u8>) -> Option<Regs> {
-    arbitrary::<spec_fn(Vp, Seq<u8>) -> Option<Regs>>()(v, state)
+    let e = xsave::features(v.cpuid);
+    if xsave::area_valid(e, state) {
+        Some(xsave::xmms(state).insert(xsave::XSAVE_REST, xsave::rest(e, state) as int))
+    } else {
+        None
+    }
 }
 
 /// The model's name for XMM register `n`.
