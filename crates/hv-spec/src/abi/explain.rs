@@ -139,7 +139,7 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
             ||| is(code, status::INVALID_REGISTER_VALUE) && child_vp(s, v) && !(values_valid(
                 s.vp(v),
                 dirty,
-            ) && state_valid(merged, s.vp(v).activity))
+            ) && state_valid(s.platform, merged, s.vp(v).activity))
         },
         Call::SetVpState { vp: v, regs, activity: _ } => {
             ||| not_idle_child_vp(s, v, code)

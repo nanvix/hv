@@ -18,6 +18,8 @@ unsafe extern "C" {
 unsafe extern "C" {
     /// `fatal_signal_pending(current)`.
     pub(crate) fn hvdrv_fatal_signal_pending() -> bool;
+    /// `cond_resched()`.
+    pub(crate) fn hvdrv_cond_resched();
     pub(crate) fn hvdrv_preempt_disable();
     pub(crate) fn hvdrv_preempt_enable();
     pub(crate) fn hvdrv_local_irq_disable();

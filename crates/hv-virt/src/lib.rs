@@ -11,14 +11,18 @@
 
 #![no_std]
 
-// The specs and proofs use hv-spec, and plain builds erase them.
+// The specs and proofs use hv-spec and hv-hwspec, and plain builds erase them.
+use hv_hwspec as _;
 use hv_spec as _;
 
 pub mod block;
 pub mod caps;
 pub mod event;
 pub mod exit;
+pub mod filter;
 pub mod flush;
 pub mod guest;
 pub mod nested;
 pub mod processor;
+pub mod reflect;
+pub mod signal;

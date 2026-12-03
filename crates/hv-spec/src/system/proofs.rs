@@ -78,6 +78,7 @@ pub proof fn lemma_init_exists()
             cores: map![cpu => core],
             tsc_frequency: 1_000_000_000,
             partition_cap: 256,
+            enterable: Set::empty(),
         },
     };
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
