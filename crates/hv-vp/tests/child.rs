@@ -465,19 +465,21 @@ fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
     dir
 }
 
-/// Dispatches VP 0 of `dir` on `cpu` with TSC offset 0x1000.
+/// Dispatches VP 0 of `dir` on `cpu`, in a partition with TSC offset 0x1000.
 fn go(
     cpu: &mut Cpu,
     binding: &mut Binding,
     dir: &Directory<Record<Block>, Heap>,
 ) -> Result<Stop, Refusal> {
-    let mut hv = Hv::default();
+    let mut hv = Hv {
+        offset: 0x1000,
+        ..Hv::default()
+    };
     dispatch(
         cpu,
         binding,
         dir.slot(0, 0),
         0,
-        0x1000,
         &mut hv,
         Ghost::assume_new(),
     )
