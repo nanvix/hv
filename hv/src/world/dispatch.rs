@@ -24,7 +24,7 @@ use hv_abi::message::{
 };
 use hv_abi::policy::HANDLEABLE_MSRS;
 use hv_abi::register::{InterruptState, PendingInterruption, RegisterName, SegmentRegister};
-use hv_abi::run_page::{ControlPage, REGISTER_PAGE_VERSION, RegisterPage};
+use hv_abi::run_page::{ControlPage, RegisterPage};
 use hv_abi::vp::{DispatchOutcome, VpIndex};
 use hv_ept::child as ept;
 use hv_hwspec::cr::CrState;
@@ -48,7 +48,7 @@ use hv_vp::record::Record;
 use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, IA32_XSS, SWITCHED_MSRS};
 use hv_vp::vps::policy;
-use hv_vp::vps::regs;
+use hv_vp::vps::{page, regs};
 use vstd::prelude::Ghost;
 
 use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave};
@@ -170,7 +170,8 @@ struct Saved {
     msrs: [u64; 7],
 }
 
-/// A VP's registers as its run ended: the register page's, in its formats.
+/// A VP's registers as its run ended, in the register page's formats: the ones that its exit
+/// messages carry.
 #[derive(Clone, Copy)]
 struct Snapshot {
     gp: [u64; 16],
@@ -179,12 +180,8 @@ struct Snapshot {
     xmm: [u128; 6],
     segments: [SegmentRegister; 6],
     cr0: u64,
-    cr3: u64,
-    cr4: u64,
     cr8: u64,
     efer: u64,
-    dr7: u64,
-    pending: u64,
     interrupt_state: u64,
 }
 
@@ -203,12 +200,8 @@ impl Snapshot {
         xmm: [0; 6],
         segments: [NO_SEGMENT; 6],
         cr0: 0,
-        cr3: 0,
-        cr4: 0,
         cr8: 0,
         efer: 0,
-        dr7: 0,
-        pending: 0,
         interrupt_state: 0,
     };
 
@@ -231,12 +224,8 @@ impl Snapshot {
             xmm: core::array::from_fn(|k| read(RegisterName::XMM0, k)),
             segments: core::array::from_fn(segment),
             cr0: read(RegisterName::CR0, 0) as u64,
-            cr3: read(RegisterName::CR3, 0) as u64,
-            cr4: read(RegisterName::CR4, 0) as u64,
             cr8: read(RegisterName::CR8, 0) as u64,
             efer: read(RegisterName::EFER, 0) as u64,
-            dr7: read(RegisterName::DR7, 0) as u64,
-            pending: read(RegisterName::PENDING_INTERRUPTION, 0) as u64,
             interrupt_state: read(RegisterName::INTERRUPT_STATE, 0) as u64,
         }
     }
@@ -613,8 +602,9 @@ impl Host<Block> for Child<'_> {
         }
         mitigation::ibpb();
         self.snapshot = Snapshot::of(rec);
-        // SAFETY: the run page is root RAM, which the VP keeps while it exists.
-        unsafe { write_registers(self.registers(), &self.snapshot) };
+        // SAFETY: the VP's run page is the root's RAM: CreateVp checked it, and the partition
+        // table keeps it the root's while the VP exists.
+        unsafe { page::rewrite::<Block, Frames>(rec) };
     }
 
     fn events(&mut self) -> Events {
@@ -930,34 +920,4 @@ unsafe fn read_dirty(page: *const RegisterPage, dirty: u32) -> Inputs {
         }
     }
     Inputs { fields, len: n }
-}
-
-/// Rewrites register page `page` with the registers in `s`, with no field dirty.
-///
-/// # Safety
-///
-/// `page` is a VP's register page, which hv's direct map reaches.
-unsafe fn write_registers(page: *mut RegisterPage, s: &Snapshot) {
-    // SAFETY: as the caller guarantees.
-    unsafe {
-        addr_of_mut!((*page).version).write_volatile(REGISTER_PAGE_VERSION);
-        addr_of_mut!((*page).is_valid).write_volatile(1);
-        addr_of_mut!((*page).vtl).write_volatile(0);
-        addr_of_mut!((*page).dirty).write_volatile(0);
-        addr_of_mut!((*page).gp).write_volatile(s.gp);
-        addr_of_mut!((*page).rip).write_volatile(s.rip);
-        addr_of_mut!((*page).rflags).write_volatile(s.rflags);
-        addr_of_mut!((*page).reserved).write_volatile(0);
-        addr_of_mut!((*page).xmm).write_volatile(s.xmm);
-        addr_of_mut!((*page).segments).write_volatile(s.segments);
-        addr_of_mut!((*page).cr0).write_volatile(s.cr0);
-        addr_of_mut!((*page).cr3).write_volatile(s.cr3);
-        addr_of_mut!((*page).cr4).write_volatile(s.cr4);
-        addr_of_mut!((*page).cr8).write_volatile(s.cr8);
-        addr_of_mut!((*page).efer).write_volatile(s.efer);
-        addr_of_mut!((*page).dr7).write_volatile(s.dr7);
-        addr_of_mut!((*page).pending_interruption).write_volatile(PendingInterruption(s.pending));
-        addr_of_mut!((*page).interrupt_state).write_volatile(InterruptState(s.interrupt_state));
-        addr_of_mut!((*page).emulation_hints).write_volatile(0);
-    }
 }
