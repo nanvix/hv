@@ -5,13 +5,26 @@
 
 use vstd::prelude::*;
 
-use hv_hwspec::lapic::access::{Apic, LVT_MASK};
+use hv_hwspec::lapic::access::{self, Apic, LVT_MASK};
 
 use crate::regs::VERSION;
 
-use super::Registers;
+use super::{Effect, Registers};
 
 verus! {
+
+impl View for Effect {
+    type V = access::Effect;
+
+    open spec fn view(&self) -> access::Effect {
+        match *self {
+            Effect::None => access::Effect::None,
+            Effect::EoiBroadcast(vector) => access::Effect::EoiBroadcast(vector),
+            Effect::Ipi(icr) => access::Effect::Ipi(icr),
+            Effect::Timer(r, value) => access::Effect::Timer(r@, value),
+        }
+    }
+}
 
 impl View for Registers {
     type V = Apic;

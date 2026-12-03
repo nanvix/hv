@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Registers, logical_id};
+use super::{Effect, Registers, logical_id};
 use crate::regs::{Lvt, Reg, VERSION};
 
 #[test]
@@ -24,4 +24,54 @@ fn logical_ids_hold_cluster_and_bit() {
     assert_eq!(logical_id(0), 1);
     assert_eq!(logical_id(0x123), 0x0012_0008);
     assert_eq!(logical_id(0xf_ffff), 0xffff_8000);
+}
+
+#[test]
+fn x2apic_writes() {
+    let mut r = Registers::power_up(1);
+    assert_eq!(r.write(Reg::Svr, true, 0x1ff), Effect::None);
+    assert_eq!(r.write(Reg::Tpr, true, 0x45), Effect::None);
+    assert_eq!(r.read(Reg::Tpr, true), 0x45);
+    // A SELF IPI requests its vector; an illegal one records both errors, which an ESR write
+    // latches.
+    assert_eq!(r.write(Reg::SelfIpi, true, 0x40), Effect::None);
+    assert_eq!(r.read(Reg::Irr(2), true), 1);
+    assert_eq!(r.write(Reg::SelfIpi, true, 0x5), Effect::None);
+    assert_eq!(r.write(Reg::Esr, true, 0), Effect::None);
+    assert_eq!(r.read(Reg::Esr, true), 0x60);
+    // An ICR write sends its IPI; the DCR goes to the timer.
+    assert_eq!(
+        r.write(Reg::Icr, true, 0x2_0000_10fe),
+        Effect::Ipi(0x2_0000_10fe)
+    );
+    assert_eq!(r.read(Reg::Icr, true), 0x2_0000_10fe);
+    assert_eq!(r.write(Reg::Dcr, true, 0xb), Effect::Timer(Reg::Dcr, 0xb));
+}
+
+#[test]
+fn xapic_writes() {
+    let mut r = Registers::power_up(3);
+    let lint0 = Reg::Lvt(Lvt::Lint0);
+    // While software-disabled, LVT writes keep the mask; disabling masks every entry again.
+    assert_eq!(r.write(lint0, false, 0x700), Effect::None);
+    assert_eq!(r.read(lint0, false), 0x1_0700);
+    assert_eq!(r.write(Reg::Svr, false, 0x1ff), Effect::None);
+    assert_eq!(r.write(lint0, false, 0x700), Effect::None);
+    assert_eq!(r.read(lint0, false), 0x700);
+    assert_eq!(r.write(Reg::Svr, false, 0xff), Effect::None);
+    assert_eq!(r.read(lint0, false), 0x1_0700);
+    // The ICR's high half, then its low half, which sends the IPI.
+    assert_eq!(r.write(Reg::IcrHigh, false, 0x0300_0000), Effect::None);
+    assert_eq!(
+        r.write(Reg::Icr, false, 0x10fe),
+        Effect::Ipi(0x0300_0000_0000_00fe)
+    );
+    assert_eq!(r.read(Reg::Icr, false), 0xfe);
+    // ID writes are ignored, and the LDR and DFR keep their writable bits.
+    assert_eq!(r.write(Reg::Id, false, 0x0700_0000), Effect::None);
+    assert_eq!(r.read(Reg::Id, false), 0x0300_0000);
+    assert_eq!(r.write(Reg::Ldr, false, 0x01ff_ffff), Effect::None);
+    assert_eq!(r.read(Reg::Ldr, false), 0x0100_0000);
+    assert_eq!(r.write(Reg::Dfr, false, 0x0fff_ffff), Effect::None);
+    assert_eq!(r.read(Reg::Dfr, false), 0x0fff_ffff);
 }
