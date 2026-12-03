@@ -196,6 +196,14 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
 - **Other VT-d limits:** an open chipset lock bit; a unit that can't drain reads and writes or that needs
   write-buffer flushing (RWBF); a unit in caching mode, or without queued invalidation or 4-level second-stage
   tables, or narrower than 30 bits of guest address (MGAW) ([boot](architecture/boot.md#vt-d-first)).
+- **Firmware's invalidation queue stays on.** When firmware leaves VT-d's queued invalidation running, hv waits until
+  each unit has fetched its descriptors and turns the queue off. QEMU's unit keeps the queue on unless the last
+  descriptor it fetched was an invalidation wait, and real units may too. hv then refuses to start rather than add a
+  wait of its own to firmware's queue (provisional decision, 2026-12-03). The symptom is `hv refuses to start: VT-d
+  unit N keeps firmware's invalidation queue on; its last descriptor, at 0x…, has type T, not a wait (0x5)`, or
+  `… it hasn't fetched the descriptors from H up to T` if the unit never fetches them. **Revisit on the test
+  machine:** if real firmware trips this, record the log, and ask the owner about option (b), hv appending its own
+  wait to firmware's queue before turning it off.
 - **Invalid ACPI tables.** Every table in the root's view (each that the RSDT or XSDT lists, and the FADT's DSDT
   and FACS) must lie whole in one of the memory map's ACPI regions, with a valid checksum if it has one. In v0, hv
   stops the boot rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must
@@ -210,7 +218,7 @@ A refusal is a finding: record the log in the table below, and ask the owner bef
 |---|---|---|
 | hvloader starts from USB | Loader output on the firmware's console | |
 | hv starts | hv's banner and the BootInfo summary on the GOP console | |
-| VT-d | DMAR parsed, RMRRs reserved, the chipset and firmware lock bits closed, every unit meeting hv's [VT-d requirements](architecture/boot.md#vt-d-first) (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over | |
+| VT-d | DMAR parsed, RMRRs reserved, the chipset and firmware lock bits closed, every unit meeting hv's [VT-d requirements](architecture/boot.md#vt-d-first) (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over (if hv refuses because firmware's invalidation queue stays on, see [what hv refuses](#what-hv-refuses-on-bare-metal): revisit option (b) with the owner) | |
 | SMP and VMX | One hardware thread per core online in hv, and every sibling started once, then parked; VMX on each online thread; the `IA32_FEATURE_CONTROL` and TXT checks pass | |
 | The root boots | Azure Linux reaches `multi-user.target` with every root vCPU online | |
 | Root devices | Display (or the efifb/simpledrm fallback), USB, and network (or USB Ethernet) | |
