@@ -292,7 +292,7 @@ proof fn lemma_owned_crs<B: ControlBlock>(rec: Record<B>)
 }
 
 /// A segment register's TLFS name is where the record holds it.
-proof fn lemma_segment_name(s: Segment)
+pub proof fn lemma_segment_name(s: Segment)
     ensures
         loc(segment_name(s)) == Loc::Segment(s),
 {
