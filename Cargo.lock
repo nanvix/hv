@@ -215,10 +215,13 @@ name = "hv"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-acpi",
  "hv-boot",
  "hv-console",
  "hv-intrinsics",
+ "hv-paging",
  "hv-smp",
+ "hv-vmx",
 ]
 
 [[package]]
@@ -257,6 +260,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-ept"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-paging",
+ "vstd",
+]
+
+[[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -280,6 +300,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-iommu"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-paging",
+ "vstd",
+]
+
+[[package]]
+name = "hv-mm"
+version = "0.1.0"
+dependencies = [
+ "hv-paging",
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-paging"
 version = "0.1.0"
 dependencies = [
@@ -291,6 +329,10 @@ dependencies = [
 name = "hv-partition"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
+ "hv-mm",
+ "hv-paging",
+ "hv-spec",
  "vstd",
 ]
 
@@ -298,6 +340,7 @@ dependencies = [
 name = "hv-shootdown"
 version = "0.1.0"
 dependencies = [
+ "hv-spec",
  "verus_state_machines_macros",
  "vstd",
 ]
@@ -320,7 +363,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-testvmm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libhv",
+ "libhv-fake",
+]
+
+[[package]]
+name = "hv-virt"
+version = "0.1.0"
+dependencies = [
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-vmx"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-intrinsics",
+ "vstd",
+]
+
+[[package]]
+name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
@@ -334,9 +404,15 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "libhv",
+ "libhv-fake",
  "serde",
  "toml",
 ]
+
+[[package]]
+name = "hvdrv-uapi"
+version = "0.1.0"
 
 [[package]]
 name = "hvloader"
@@ -392,6 +468,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
+name = "libhv"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+ "hvdrv-uapi",
+ "libc",
+ "libhv-fake",
+]
+
+[[package]]
+name = "libhv-fake"
+version = "0.1.0"
+dependencies = [
+ "libhv",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -412,6 +505,9 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "payloads"
 version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
 
 [[package]]
 name = "proc-macro2"
