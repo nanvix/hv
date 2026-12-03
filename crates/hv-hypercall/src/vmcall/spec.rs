@@ -8,6 +8,7 @@ use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name;
 use hv_spec::abi;
+use hv_spec::abi::encode::{output_page, rep_element};
 use hv_spec::env::pool_moves;
 use hv_spec::hypercall::rep::{after_reps, rep_needs_memory, rep_valid, reps_succeed};
 use hv_spec::hypercall::{
@@ -99,15 +100,42 @@ pub open spec fn encodes(ret: Return, rcx: u64, outcome: Outcome) -> bool {
     }
 }
 
+/// hv's output buffer `page` holds hv-spec's encoding of the outputs of hypercall `hc`, decoded
+/// from inputs `i` in state `s`, which ran with `outcome`, where hv copies the buffer to the root's
+/// output page (`abi::encode`): a successful simple call's output at the start, and each completed
+/// rep's withdrawn frame or translation at 8 times the rep's index.
+pub open spec fn wrote(
+    s: State,
+    i: abi::decode::Inputs,
+    hc: Hypercall,
+    outcome: Outcome,
+    page: Seq<u8>,
+) -> bool {
+    match hc {
+        Hypercall::Simple { call } => outcome.status == Some(Status::Success) ==> {
+            let bytes = output_page(s, i, call, outcome.out[0]);
+            page.take(bytes.len() as int) =~= bytes
+        },
+        Hypercall::Rep { reps: _, start } => forall|k: int|
+            0 <= k < outcome.out.len() && (outcome.out[k] is Frame || outcome.out[k] is Mapping)
+                ==> page.subrange(8 * (start + k), 8 * (start + k) + 8) == rep_element(
+                #[trigger] outcome.out[k],
+            ),
+        Hypercall::Malformed { .. } => true,
+    }
+}
+
 /// The root's VMCALL with registers `regs` ran from `pre`, leaving `post`, with `page` as hv's copy
-/// of its input page, and hv returns `ret`: with the run-page and state-page bytes that the call's
-/// own component copied, if any, the call ran as hv-spec decodes it, to a state `mid` that `post`
-/// is up to the pool moves of the components, and `ret` encodes its outcome.
+/// of its input page and `out_page` as its output buffer, and hv returns `ret`: with the run-page
+/// and state-page bytes that the call's own component copied, if any, the call ran as hv-spec
+/// decodes it, to a state `mid` that `post` is up to the pool moves of the components, `out_page`
+/// holds its outputs as hv-spec encodes them, and `ret` encodes its outcome.
 pub open spec fn handled(
     pre: State,
     post: State,
     regs: VmcallRegs,
     page: Seq<u8>,
+    out_page: Seq<u8>,
     ret: Return,
 ) -> bool {
     exists|i: abi::decode::Inputs, outcome: Outcome, mid: State|
@@ -115,6 +143,7 @@ pub open spec fn handled(
             &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8 && i.page == page
             &&& #[trigger] ran(pre, mid, abi::decode::decode(pre, i), outcome)
             &&& pool_moves(mid, post)
+            &&& wrote(pre, i, abi::decode::decode(pre, i), outcome, out_page)
             &&& encodes(ret, regs.rcx, outcome)
         }
 }
