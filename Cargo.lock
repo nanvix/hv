@@ -285,6 +285,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-hypercall"
+version = "0.1.0"
+dependencies = [
+ "hv-abi-verus",
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-intrinsics"
 version = "0.1.0"
 dependencies = [
@@ -324,6 +333,7 @@ dependencies = [
  "hv-hwspec",
  "hv-mm",
  "hv-paging",
+ "hv-shootdown",
  "hv-spec",
  "vstd",
 ]
@@ -368,6 +378,7 @@ dependencies = [
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -388,6 +399,8 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-partition",
+ "hv-virt",
  "vstd",
 ]
 
