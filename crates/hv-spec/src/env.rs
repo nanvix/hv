@@ -167,10 +167,10 @@ pub open spec fn caches_settle(pre: State, post: State) -> bool {
 /// decision). Meanwhile they dispatch idle child VPs, run them and their root VPs, take exits,
 /// inject events, and cache and flush translations, and devices and IPIs make interrupts
 /// pending. So only the VPs' run states, registers, activities, and pending events, the CPUs,
-/// and the IOTLBs change. `cpu` keeps its mode, and its root VP, which is in the call, keeps its
-/// run state, registers, and activity. The invariant holds of `actual`, as the implementation's
-/// protocols prove of the state at the call's linearization point. Settling caches is a special
-/// case (`proofs::lemma_caches_settle_runs`).
+/// and the IOTLBs change, and only for VPs that can run (`vps_run`). `cpu` keeps its mode, and
+/// its root VP, which is in the call, keeps its run state, registers, and activity. The invariant
+/// holds of `actual`, as the implementation's protocols prove of the state at the call's
+/// linearization point. Settling caches is a special case (`proofs::lemma_caches_settle_runs`).
 pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     let r = VpRef { partition: ROOT, index: cpu };
     &&& actual == State {
@@ -192,7 +192,9 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
 }
 
 /// Partition `b` is `a` with only its VPs' run states, registers, activities, and pending events
-/// changed.
+/// changed, and only if they can run: in a partition being set up, no VP runs, since DispatchVp
+/// needs a finalized partition and the calls that change its VPs take hv's lock, so its VPs stay
+/// as they are. (v0 assigns no devices to children, so no device interrupt reaches them either.)
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
     &&& b == Partition { vps: b.vps, ..a }
     &&& b.vps.dom() == a.vps.dom()
@@ -205,6 +207,7 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
             events: b.vps[i].events,
             ..a.vps[i]
         }
+    &&& a.phase is Setup ==> b.vps == a.vps
 }
 
 } // verus!
