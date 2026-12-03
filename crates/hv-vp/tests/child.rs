@@ -386,6 +386,14 @@ fn the_vmm_gets_the_window_it_asked_for_once_cr8_allows_it() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     rec.cr8 = 3;
     assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+    assert!(!rec.block.interrupt_window, "CR8 at the class: no window");
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 2;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
+    assert!(
+        rec.block.interrupt_window,
+        "CR8 below the class: the window"
+    );
 }
 
 #[test]
