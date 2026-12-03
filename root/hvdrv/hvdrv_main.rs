@@ -26,11 +26,14 @@ mod uapi;
 mod cpu;
 
 mod bytes;
+mod deposits;
 mod device;
 mod discovery;
 mod helpers;
 mod hypercall;
+mod memory;
 mod partition;
+mod passthrough;
 
 module! {
     type: HvDrv,
