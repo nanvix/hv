@@ -336,9 +336,10 @@ pub open spec fn saved(exit: Exit, regs: Regs, info: ExitInfo) -> Regs {
 }
 
 /// The child VP on `cpu` stops, and the CPU returns to its root VP, which resumes from
-/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), and a triple
-/// fault shuts the VP down. Entering the root, the CPU flushes the root's translations if its
-/// flushed generation is behind, since a deposit may have run meanwhile.
+/// DispatchVp with the exit message (§4.4, §4.6). hv saves the VP's state (`saved`), except after
+/// a yield, which keeps the state that the handled exit left, and a triple fault shuts the VP
+/// down. Entering the root, the CPU flushes the root's translations if its flushed generation is
+/// behind, since a deposit may have run meanwhile.
 pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> State {
     let v = s.running(cpu);
     let r = VpRef { partition: ROOT, index: cpu };
@@ -347,7 +348,11 @@ pub open spec fn to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo) -> St
     } else {
         s.vp(v).activity
     };
-    let regs = saved(exit, s.vp(v).regs, info);
+    let regs = if exit is Yield {
+        s.vp(v).regs
+    } else {
+        saved(exit, s.vp(v).regs, info)
+    };
     let stopped = s.with_vp(v, Vp { run: RunState::Idle, activity, regs, ..s.vp(v) });
     let resumed = stopped.with_vp(
         r,
