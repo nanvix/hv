@@ -32,6 +32,7 @@ pub mod abi;
 pub mod env;
 pub mod exit;
 pub mod hypercall;
+pub mod intercepts;
 #[cfg(verus_keep_ghost)]
 pub mod invariant;
 pub mod prim;

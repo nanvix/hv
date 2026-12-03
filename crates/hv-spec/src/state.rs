@@ -5,6 +5,7 @@
 //! spaces, device domains, interrupt routes, the per-CPU invalidation state, and the platform.
 use vstd::prelude::*;
 
+use crate::intercepts::RootIntercepts;
 use crate::prim::*;
 
 #[cfg(verus_keep_ghost)]
@@ -180,7 +181,9 @@ pub struct Cpu {
 pub struct Platform {
     /// The chipset and firmware lock bits are closed. hv refuses to start otherwise, so the root
     /// can't use the devices and MMIO it owns to change how memory decodes or to bypass the
-    /// IOMMUs.
+    /// IOMMUs. The root keeps what those lock bits fix: PCI configuration (ports CF8h and CFCh, and
+    /// ECAM), the SMI command port, and the chipset's decode registers, such as TOLUD, TOUUD, the
+    /// remap range, TSEG, and the VT-d BAR.
     pub locked: bool,
     /// SMT is on, which takes an explicit opt-in. It's off by default: hv then starts every sibling
     /// thread once and parks it, so only one hardware thread per core runs partitions.
@@ -204,6 +207,10 @@ pub struct Platform {
     /// (an orchestrator decision); in v0 it also refuses 32-bit PAE paging mode, whose page-
     /// directory pointers no register holds.
     pub enterable: Set<(Regs, Activity)>,
+    /// The root's intercepts, which hv sets at boot: which of the root's accesses run natively,
+    /// and what hv does with the others. They keep the root from reaching past its address space
+    /// and its domains through the processor and the platform (`intercepts::confines`, T3).
+    pub root_intercepts: RootIntercepts,
 }
 
 /// The abstract state of the system.
