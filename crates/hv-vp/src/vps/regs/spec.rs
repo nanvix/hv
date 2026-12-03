@@ -253,14 +253,17 @@ pub open spec fn misc(r: Reg) -> bool {
 }
 
 /// Record `r` is in the reset state, as `regs::build` makes a new VP's: its control block's
-/// registers at their reset values, CR0 and CR4 reading as theirs, no interrupt shadow or NMI
-/// blocking, nothing pending, CR8 0, XCR0 x87's alone, the MSRs and MTRRs that it keeps 0, and its
+/// registers at their reset values, CR0 and CR4 reading as theirs and holding them with the bits
+/// that VMX operation fixes (`blocks::vmx_fixed`), active with no interrupt shadow, NMI blocking, or
+/// injection, nothing pending, CR8 0, XCR0 x87's alone, the MSRs and MTRRs that it keeps 0, and its
 /// XSAVE area in its reset state for x87 and SSE.
 pub open spec fn reset_record<B: ControlBlock>(r: Record<B>) -> bool {
     let g = r.block.guest();
     &&& forall|x: Reg| #[trigger] resettable(x) ==> g.reg(x) == reset_reg(x)
     &&& g.cr0_owned.visible(g.reg(Reg::Cr0)) == RESET_CR0
     &&& g.cr4_owned.visible(g.reg(Reg::Cr4)) == 0
+    &&& g.reg(Reg::Cr0) == 0x30 && g.reg(Reg::Cr4) == 0x2000
+    &&& g.activity == hv_virt::guest::Activity::Active && g.injection is None
     &&& !g.shadow && !g.nmi_blocked
     &&& r.redo is None && r.event0 == 0 && r.cr8 == 0 && r.xcr0 == 1
     &&& forall|k: int| 0 <= k < 7 ==> #[trigger] r.msrs[k] == 0

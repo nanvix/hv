@@ -26,9 +26,11 @@ use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 #[cfg(verus_only)]
-use hv_virt::guest::spec::Guest;
+use hv_virt::guest::spec::{Guest, real_mode};
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
+#[cfg(verus_only)]
+use super::blocks::vmx_fixed;
 use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::value_valid;
@@ -779,6 +781,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.run_page == run_page,
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
+        real_mode(r.block.guest(), vmx_fixed()),
 {
     let Tracked(mut xsave_perm) = xsave_perm;
     ptr_mut_write(
@@ -799,6 +802,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     let r = Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm));
     proof {
         lemma_reset_record(r);
+        lemma_reset_real_mode(r);
         lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);
         lemma_table_empty(r);
     }

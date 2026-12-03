@@ -7,6 +7,8 @@
 use vstd::prelude::*;
 
 use hv_hypercall::page::Page;
+#[cfg(verus_only)]
+use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_partition::root::cr::{actual_cr0, actual_cr4};
 #[cfg(verus_only)]
 use hv_spec::abi;
@@ -16,9 +18,10 @@ use hv_virt::caps::CHILD_EXCEPTIONS;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
 use hv_virt::caps::Intercepts;
-#[cfg(verus_only)]
-use hv_virt::guest::CHILD_CR4;
+use hv_virt::event::Plan;
 use hv_virt::guest::{CHILD_CR0, Owned, Reg};
+#[cfg(verus_only)]
+use hv_virt::guest::{CHILD_CR4, Fixed};
 
 use crate::dispatch::CHILD_VPID;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -27,6 +30,12 @@ verus! {
 
 /// CR0 as a VP reads it at reset: CD, NW, and ET (SDM Vol. 3A, Table 10-1).
 pub const RESET_CR0: u64 = 0x6000_0010;
+
+/// The bits that VMX operation keeps set in a VP's actual CR0, CR4, and IA32_EFER (hv-virt's
+/// `Fixed`): CR0.NE and CR4.VMXE, which `actual_cr0` and `actual_cr4` add.
+pub open spec fn vmx_fixed() -> Fixed {
+    Fixed { cr0: CR0_NE, cr4: CR4_VMXE, efer: 0 }
+}
 
 /// The intercepts that hv runs a child's VP with, where hv's CPUs force the exits `forced` on:
 /// those, NMIs, and the exits that every child needs (`Intercepts::for_child`).
@@ -101,9 +110,9 @@ pub trait Blocks<B: ControlBlock> {
 /// A child VP's control block in the frame at physical address `region`, inactive and never
 /// launched, for the partition whose nested tables' root is at physical address `ept`: with the
 /// intercepts that a child can't turn off, which hv's CPUs allow, hv owning the child's bits of CR0
-/// and CR4, CR0 and CR4 as a VP reads them at reset, and the children's shared filter and VP tag,
-/// on top of what hv's glue provides (`Blocks::fresh`, `Blocks::forced`). The port sets the rest of
-/// the reset state.
+/// and CR4, CR0 and CR4 as a VP reads them at reset, nothing to inject, and the children's shared
+/// filter and VP tag, on top of what hv's glue provides (`Blocks::fresh`, `Blocks::forced`). The
+/// port sets the rest of the reset state.
 ///
 /// # Safety
 ///
@@ -121,11 +130,14 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) 
         b.guest().vp_tag == CHILD_VPID,
         b.guest().cr0_owned.visible(b.guest().reg(Reg::Cr0)) == RESET_CR0,
         b.guest().cr4_owned.visible(b.guest().reg(Reg::Cr4)) == 0,
+        b.guest().reg(Reg::Cr0) == 0x30 && b.guest().reg(Reg::Cr4) == 0x2000,
+        b.guest().injection is None,
 {
     // SAFETY: as the caller guarantees.
     let mut b = unsafe { K::fresh(region) };
     b.set_translation(ept, CHILD_VPID);
     b.set_intercepts(Intercepts { nmi: true, ..K::forced() }.for_child());
+    b.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
     b.set_cr_ownership(
         Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 },
         Owned { mask: OWNED_CR4, shadow: 0 },
@@ -141,6 +153,9 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) 
         assert((Owned { mask: OWNED_CR4, shadow: 0 }).visible(
             hv_partition::root::cr::spec::actual_cr4(0),
         ) == 0) by (compute_only);
+        assert(hv_partition::root::cr::spec::actual_cr0(RESET_CR0 & !CHILD_CR0) == 0x30)
+            by (compute_only);
+        assert(hv_partition::root::cr::spec::actual_cr4(0) == 0x2000) by (compute_only);
     }
     b
 }

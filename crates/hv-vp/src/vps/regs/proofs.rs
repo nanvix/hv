@@ -18,9 +18,10 @@ use hv_spec::abi::xsave::{XSAVE_REST, area_size};
 use hv_spec::abi::{reg_value, register_value_valid, reset_value, segment, table};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::spec::Guest;
+use hv_virt::guest::spec::{Guest, real_mode};
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 
+use super::super::blocks::vmx_fixed;
 use super::super::policy::value_valid;
 use super::super::xsave::RESET_FEATURES;
 use super::super::xsave::proofs::{lemma_reset_rest, lemma_rest_kept};
@@ -754,6 +755,41 @@ pub proof fn lemma_reset_record<B: ControlBlock>(r: Record<B>)
         }
     }
     lemma_reset_rest(area(r));
+}
+
+/// Segment register `s` of a new VP's control block is in its reset state.
+proof fn lemma_reset_segment<B: ControlBlock>(r: Record<B>, s: Segment)
+    requires
+        reset_record(r),
+    ensures
+        segment_reset(r.block.guest(), s),
+{
+    assert(resettable(Reg::Base(s)) && resettable(Reg::Limit(s)));
+    assert(resettable(Reg::Selector(s)) && resettable(Reg::Attributes(s)));
+}
+
+/// A new VP's control block is in real mode as RESET leaves a processor (hv-virt's `real_mode`),
+/// with the bits that VMX operation keeps set: VM entry accepts it (hv-vmx's `vmcs::spec::
+/// real_mode`).
+pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
+    requires
+        reset_record(r),
+    ensures
+        real_mode(r.block.guest(), vmx_fixed()),
+{
+    assert(resettable(Reg::Rip) && resettable(Reg::Rflags) && resettable(Reg::Cr3));
+    assert(resettable(Reg::Dr7) && resettable(Reg::Efer));
+    assert(resettable(Reg::GdtrBase) && resettable(Reg::GdtrLimit));
+    assert(resettable(Reg::IdtrBase) && resettable(Reg::IdtrLimit));
+    lemma_reset_segment(r, Segment::Cs);
+    lemma_reset_segment(r, Segment::Ss);
+    lemma_reset_segment(r, Segment::Ds);
+    lemma_reset_segment(r, Segment::Es);
+    lemma_reset_segment(r, Segment::Fs);
+    lemma_reset_segment(r, Segment::Gs);
+    lemma_reset_segment(r, Segment::Ldtr);
+    lemma_reset_segment(r, Segment::Tr);
+    assert(0x30u64 & !0x6000_0000u64 == 0x10u64 | CR0_NE && CR4_VMXE == 0x2000) by (compute);
 }
 
 } // verus!
