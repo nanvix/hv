@@ -23,7 +23,9 @@ verus! {
 /// The number of bytes that the ring keeps.
 pub const CAPACITY: usize = 0x1_0000;
 
-/// The log ring.
+/// The log ring. Its layout is fixed (`repr(C)`), because the persistent log region holds one, which
+/// the next boot reads.
+#[repr(C)]
 pub struct LogRing {
     /// The byte at stream position `p`, for each of the last [`CAPACITY`] positions, is
     /// `bytes[p % CAPACITY]`.
@@ -53,6 +55,16 @@ impl LogRing {
             written == self.spec_written(),
     {
         self.written
+    }
+
+    /// Starts a new stream: the ring keeps nothing, whatever its bytes hold.
+    pub fn clear(&mut self)
+        ensures
+            final(self)@ == Seq::<u8>::empty(),
+            final(self).written() == 0,
+    {
+        self.written = 0;
+        assert(self@ =~= Seq::<u8>::empty());
     }
 
     /// Appends `data` to the stream, unless the stream's length would overflow (after 16 EiB).
@@ -162,3 +174,5 @@ impl LogRing {
 }
 
 } // verus!
+// The persistent log region finds the ring's count right after its bytes.
+const _: () = assert!(size_of::<LogRing>() == CAPACITY + size_of::<u64>());
