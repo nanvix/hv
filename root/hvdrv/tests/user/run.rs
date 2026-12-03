@@ -10,6 +10,7 @@ use std::{
     fs::File,
     io,
     mem::offset_of,
+    process,
     sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
@@ -162,8 +163,13 @@ pub(crate) fn interruptions(file: &File) -> Outcome {
                 }
                 Ok(run.is_finished())
             });
-            // A run that doesn't stop otherwise stops for `immediate_exit`.
+            // A run that doesn't stop otherwise stops for `immediate_exit`. One that doesn't stop even
+            // then would hang the join, and the scope's, so the test ends here instead.
             page.write(IMMEDIATE_EXIT, 1u8);
+            if wait("stopping for immediate_exit", || Ok(run.is_finished())).is_err() {
+                println!("FAIL interruptions: the run doesn't stop, after {stop}");
+                process::exit(1);
+            }
             let (result, status) = run.join().map_err(|_| "the run panicked")?;
             page.write(IMMEDIATE_EXIT, 0u8);
             checks.and(stopped)?;
