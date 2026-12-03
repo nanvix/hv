@@ -1,3 +1,6 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
 use super::{assembly, references, string};
 
 /// The uses that [`references`] finds in `source`: line, name, and whether it's assembly's.

@@ -14,7 +14,10 @@ use super::outside::{ITEMS, cfg_test, end, is_punct, unraw};
 
 /// The restricted names, each with the theorem whose review fact confines it. T8's is that only
 /// hv-vmx's checked path executes VMWRITE, VMLAUNCH, and VMRESUME: hv-intrinsics' wrappers of the
-/// same names execute them, VMLAUNCH and VMRESUME in the entry trampoline, `vm_enter`.
+/// same names execute them, VMLAUNCH and VMRESUME in the entry trampoline, `vm_enter`. A function
+/// in a listed file that executes or calls one of these, directly or not, is restricted too, and
+/// belongs here, unless it's private to the file and runs only on the listed paths, or it's the
+/// checked path's entry (docs/TRUSTED.md, "Policy").
 const RESTRICTED: [(&str, &str); 4] = [
     ("vm_enter", "T8"),
     ("vmlaunch", "T8"),
@@ -87,9 +90,8 @@ fn walk(tokens: TokenStream, assembly: bool, found: &mut Vec<Reference>) {
         match &tokens[i] {
             TokenTree::Group(group) => {
                 // The arguments of `asm!`, or of `core::arch::asm!`.
-                let invoked = i >= 2
-                    && is_punct(&tokens, i - 1, '!')
-                    && matches!(&tokens[i - 2], TokenTree::Ident(name) if ASSEMBLY.contains(&unraw(&name.to_string()).as_str()));
+                let invoked =
+                    i >= 2 && is_punct(&tokens, i - 1, '!') && assembly_macro(&tokens[i - 2]);
                 walk(group.stream(), assembly || invoked, found);
             }
             TokenTree::Ident(ident) => {
@@ -138,9 +140,7 @@ fn test_item(tokens: &[TokenTree], i: usize) -> Option<usize> {
     while matches!(
         text(k).as_str(),
         "pub" | "unsafe" | "async" | "default" | "extern"
-    ) || (k > start
-        && text(k - 1) == "pub"
-        && matches!(tokens.get(k), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis))
+    ) || (k > start && text(k - 1) == "pub" && is_group(tokens, k, Delimiter::Parenthesis))
         || (k > start
             && text(k - 1) == "extern"
             && matches!(tokens.get(k), Some(TokenTree::Literal(_))))
@@ -150,8 +150,7 @@ fn test_item(tokens: &[TokenTree], i: usize) -> Option<usize> {
     let keyword = text(k);
     let const_fn =
         keyword == "const" && matches!(text(k + 1).as_str(), "fn" | "unsafe" | "async" | "extern");
-    let inline_const = keyword == "const"
-        && matches!(tokens.get(k + 1), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace);
+    let inline_const = keyword == "const" && is_group(tokens, k + 1, Delimiter::Brace);
     let declares = const_fn
         || (!inline_const && ITEMS.contains(&keyword.as_str()))
         || (start..k).any(|q| text(q) == "extern");
@@ -167,6 +166,19 @@ fn test_item(tokens: &[TokenTree], i: usize) -> Option<usize> {
                 ),
         )
     })
+}
+
+/// Whether `token` names a macro whose string literals are assembly ([`ASSEMBLY`]).
+fn assembly_macro(token: &TokenTree) -> bool {
+    let TokenTree::Ident(name) = token else {
+        return false;
+    };
+    ASSEMBLY.contains(&unraw(&name.to_string()).as_str())
+}
+
+/// Whether the token at `j` in `tokens` is a group with `delimiter`.
+fn is_group(tokens: &[TokenTree], j: usize, delimiter: Delimiter) -> bool {
+    matches!(tokens.get(j), Some(TokenTree::Group(group)) if group.delimiter() == delimiter)
 }
 
 /// The restricted names among the words of `text`, its runs of letters, digits, and underscores,
