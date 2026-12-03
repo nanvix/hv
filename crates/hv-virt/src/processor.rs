@@ -41,7 +41,8 @@ pub trait Processor {
 
     /// An entry of `block` on this CPU passes the backend's entry checks (T8; VMX: hv-hwspec's
     /// `vm_entry_checks_pass` for the CPU's capabilities, with VMLAUNCH or VMRESUME as the block's
-    /// launch state says).
+    /// launch state says). No operation changes it for a block that it leaves alone, so a block
+    /// checked once stays checked until something changes it.
     spec fn valid(&self, block: &Self::Block) -> bool;
 
     fn capabilities(&self) -> (caps: Caps)
@@ -73,6 +74,7 @@ pub trait Processor {
                 ..old(block).placement()
             }),
             final(self).valid(final(block)) == old(self).valid(old(block)),
+            forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
     ;
 
     /// Makes `block` inactive, with its state in memory, so that another CPU can load it (VMX:
@@ -96,6 +98,7 @@ pub trait Processor {
                 ..old(block).placement()
             }),
             final(self).valid(final(block)) == old(self).valid(old(block)),
+            forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
     ;
 
     /// Enters the guest of the current block and runs it until it exits (VMX: VMLAUNCH, or
@@ -120,12 +123,12 @@ pub trait Processor {
             final(block).placement() == (Placement { launched: true, ..old(block).placement() }),
             ran(old(block).guest(), final(block).guest()),
             final(self).valid(final(block)),
+            forall|b: Self::Block| #[trigger] final(self).valid(&b) == old(self).valid(&b),
             info.wf(),
             old(block).guest().allows_exit(info.exit),
     ;
 
-    /// Drops the translations that `f` names (VMX: INVEPT or INVVPID; SVM: ASID flushes). Every
-    /// block that passed the entry checks still passes them: a flush changes no entry condition.
+    /// Drops the translations that `f` names (VMX: INVEPT or INVVPID; SVM: ASID flushes).
     fn flush(&mut self, f: Flush)
         ensures
             final(self).cpu() == old(self).cpu(),
