@@ -320,7 +320,8 @@ impl Iommu for Domain {
     }
 }
 
-/// The VP directory: the phase of each slot that holds a child.
+/// The VP directory: the phase of each slot that holds a child. The partition and memory calls
+/// create no VPs, so no child has any, and no frame is in a VP's run page.
 #[derive(Default)]
 pub struct Directory {
     phases: BTreeMap<u16, Phase>,
@@ -338,6 +339,14 @@ impl Vps for Directory {
 
     fn close(&mut self, p: u16) {
         assert!(self.phases.remove(&p).is_some());
+    }
+
+    fn is_empty(&self, _p: u16) -> bool {
+        true
+    }
+
+    fn in_run_page(&self, _frame: u64) -> bool {
+        false
     }
 }
 
