@@ -110,6 +110,15 @@ pub proof fn lemma_same_large(gpa: u64, gfn: u64)
     }
 }
 
+/// A table at level 1 selects the entry of an address's guest frame among the 512 of its large
+/// page.
+pub proof fn lemma_index_1(gpa: u64)
+    ensures
+        table_index(gpa, 1) == spec::gfn(gpa) % 512,
+{
+    assert((gpa >> 12u64) & 0x1ff == (gpa / 0x1000) % 512) by (bit_vector);
+}
+
 /// The walk of `va` in a 4-level table selects the same entries as that of its low 48 bits.
 proof fn lemma_low_page(va: u64)
     ensures
