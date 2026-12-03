@@ -8,7 +8,8 @@
 //!
 //! With `--fake`, it runs against the fake hv, whose VPs spin while their RAX is `SPIN`. Without
 //! it, it runs against hv, whose VPs spin on a `jmp $` at the reset vector: interrupts and hv's
-//! own bounds end their dispatches.
+//! own bounds end their dispatches. `--no-hotplug` leaves CPU hotplug out, and `--pin` keeps VP
+//! `i`'s thread on CPU `i` instead of migrating the threads; with both, no VP changes CPUs.
 
 use std::{
     ffi::c_int,
@@ -64,9 +65,19 @@ struct Runs {
     failures: AtomicU64,
 }
 
-/// Runs the stress test for `seconds`, against the fake hv if `fake`, and with CPU hotplug unless
-/// `no_hotplug`.
-pub(crate) fn stress(fake: bool, no_hotplug: bool, seconds: u64) -> Outcome {
+/// How the stress test runs.
+pub(crate) struct Options {
+    /// Against the fake hv, not hv.
+    pub(crate) fake: bool,
+    /// With CPU hotplug.
+    pub(crate) hotplug: bool,
+    /// With VP `i`'s thread on CPU `i`, and no migrations.
+    pub(crate) pin: bool,
+    pub(crate) seconds: u64,
+}
+
+/// Runs the stress test as `options` say.
+pub(crate) fn stress(options: &Options) -> Outcome {
     let file = open().map_err(|e| format!("open: {e}"))?;
     let mut info = uapi::Info::default();
     call(&file, uapi::GET_INFO, &mut info).map_err(|e| format!("GET_INFO: {e}"))?;
@@ -79,7 +90,7 @@ pub(crate) fn stress(fake: bool, no_hotplug: bool, seconds: u64) -> Outcome {
         result.map_err(|e| format!("CREATE_VP {vp}: {e}"))?;
         pages.push(run_page(&file, offset)?);
     }
-    let _guest = guest(&file, id, &pages, fake)?;
+    let _guest = guest(&file, id, &pages, options.fake)?;
     finalize(&file, id)
         .0
         .map_err(|e| format!("FINALIZE_PARTITION: {e}"))?;
@@ -90,15 +101,21 @@ pub(crate) fn stress(fake: bool, no_hotplug: bool, seconds: u64) -> Outcome {
     let hotplug_failures = thread::scope(|scope| {
         for (vp, runs) in (0..vps).zip(&runs) {
             let (file, stop) = (&file, &stop);
-            scope.spawn(move || run(file, id, vp, runs, stop));
+            // There are no more VPs than CPUs.
+            let cpu = options.pin.then_some(vp as usize);
+            scope.spawn(move || run(file, id, vp, cpu, runs, stop));
         }
         scope.spawn(|| signals(&runs, &stop));
-        scope.spawn(|| migrations(&runs, &stop, cpus));
+        if !options.pin {
+            scope.spawn(|| migrations(&runs, &stop, cpus));
+        }
         for _ in 0..cpus {
             scope.spawn(|| timers(&stop));
         }
-        let hotplug = (!no_hotplug).then(|| scope.spawn(|| hotplug(&stop, cpus)));
-        thread::sleep(Duration::from_secs(seconds));
+        let hotplug = options
+            .hotplug
+            .then(|| scope.spawn(|| hotplug(&stop, cpus)));
+        thread::sleep(Duration::from_secs(options.seconds));
         stop.store(true, Ordering::Release);
         for page in &pages {
             page.write(IMMEDIATE_EXIT, 1u8);
@@ -164,13 +181,20 @@ fn guest(
     Ok(Some(memory))
 }
 
-/// Runs VP `vp` until `stop`: every run must end for a signal or `immediate_exit`, or exit to the
-/// VMM, which a spinning VP doesn't.
-fn run(file: &File, partition: u64, vp: u32, runs: &Runs, stop: &AtomicBool) {
+/// Runs VP `vp` until `stop`, on `cpu` if there's one: every run must end for a signal or
+/// `immediate_exit`, or exit to the VMM, which a spinning VP doesn't.
+fn run(file: &File, partition: u64, vp: u32, cpu: Option<usize>, runs: &Runs, stop: &AtomicBool) {
     // SAFETY: Neither call has preconditions.
     unsafe {
         runs.tid.store(gettid(), Ordering::Release);
         runs.pthread.store(pthread_self(), Ordering::Release);
+    }
+    if let Some(cpu) = cpu {
+        if let Err(error) = pin(0, cpu) {
+            println!("stress: VP {vp}: can't pin its thread to CPU {cpu}: {error}");
+            runs.failures.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
     }
     while !stop.load(Ordering::Acquire) {
         let mut arg = uapi::Vp {
@@ -210,14 +234,22 @@ fn migrations(runs: &[Runs], stop: &AtomicBool, cpus: usize) {
     let mut turn = 0;
     while !stop.load(Ordering::Acquire) {
         let tid = runs[turn % runs.len()].tid.load(Ordering::Acquire);
-        let mut mask = [0u64; 16];
-        mask[(turn % cpus) / 64] |= 1 << ((turn % cpus) % 64);
         // A CPU that hotplug took offline refuses the thread, which stays where it is.
-        // SAFETY: The mask is as large as the size says.
-        unsafe { sched_setaffinity(tid, size_of_val(&mask), mask.as_ptr()) };
+        let _ = pin(tid, turn % cpus);
         turn += 1;
         thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// Moves thread `tid` (the calling thread for 0) to `cpu`, and keeps it there.
+fn pin(tid: c_int, cpu: usize) -> io::Result<()> {
+    let mut mask = [0u64; 16];
+    mask[cpu / 64] |= 1 << (cpu % 64);
+    // SAFETY: The mask is as large as the size says.
+    if unsafe { sched_setaffinity(tid, size_of_val(&mask), mask.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Sleeps for 50 µs at a time: each wakeup is a timer interrupt on the thread's CPU.
