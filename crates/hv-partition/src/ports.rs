@@ -63,7 +63,7 @@ pub struct Rights {
 /// keeps only its root table, which stays the same for as long as the address space lives, so an
 /// EPT pointer that names it stays valid. A large mapping is whole: nothing maps or unmaps part of
 /// it, so unmapping never needs memory. It never invalidates what CPUs cache: its callers do that
-/// once a change removes or narrows a translation.
+/// once a change removes or narrows a translation, or unlinks a table, which only an unmap does.
 pub trait AddressSpace: Sized {
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
@@ -149,8 +149,9 @@ pub trait AddressSpace: Sized {
     ;
 
     /// Maps guest frame `gfn` of child `p`, which isn't mapped, to frame `frame` with rights
-    /// `rights`, which are readable. The tables it adds come from the pool; when it fails, the
-    /// translations are unchanged.
+    /// `rights`, which are readable. The tables it adds come from the pool. When it fails, the
+    /// translations and the tables are unchanged: it links no table that it would have to unlink
+    /// again, which a CPU could still reach through what it caches, with no invalidation to follow.
     fn map(&mut self, frames: &mut Frames, p: u16, gfn: u64, frame: u64, rights: Rights) -> (r:
         Result<(), NoMemory>)
         requires
@@ -177,7 +178,9 @@ pub trait AddressSpace: Sized {
                 gfn as nat,
                 Mapping { frame: frame as nat, perms: rights@ },
             ),
-            r is Err ==> final(self).view() == old(self).view(),
+            r is Err ==> final(self).view() == old(self).view() && final(self).tables() == old(
+                self,
+            ).tables(),
             final(self).large() == old(self).large(),
     ;
 
@@ -261,7 +264,8 @@ pub trait AddressSpace: Sized {
     /// Maps the large page of child `p` from guest frame `gfn` on, none of whose guest frames is
     /// mapped, to the frames from `frame` on with rights `rights`, which are readable, as one
     /// whole: a 2 MiB leaf, or a table of 512 4 KiB entries (`LARGE_PAGE`). Both are multiples of
-    /// 512. The tables it adds come from the pool; when it fails, the translations are unchanged.
+    /// 512. The tables it adds come from the pool. When it fails, the translations and the tables
+    /// are unchanged, as for `map`.
     fn map_large(
         &mut self,
         frames: &mut Frames,
@@ -301,6 +305,7 @@ pub trait AddressSpace: Sized {
             r is Err ==> {
                 &&& final(self).view() == old(self).view()
                 &&& final(self).large() == old(self).large()
+                &&& final(self).tables() == old(self).tables()
             },
     ;
 
@@ -453,7 +458,10 @@ pub trait RootEpt: Sized {
     /// Splits the large pages that the memory types of MTRR values `new` cut, keeping every
     /// translation and its memory type, and returns whether it split any. The tables come from
     /// hv's own memory. When there aren't enough, it fails with the translations, their types and
-    /// the MTRR values as they were; pages that it split may stay split.
+    /// the MTRR values as they were; pages that it split may stay split. When it returns that it
+    /// split none, every page already fit the new types. CPUs may still cache large translations
+    /// that an earlier split cut, such as a hide's that failed, so that's no reason to skip the
+    /// invalidation before a retype. The memory types follow the MTRR values, which it keeps.
     fn split_mtrrs(&mut self, new: &Self::Mtrrs) -> (r: Result<bool, NoMemory>)
         requires
             old(self).wf(),
@@ -463,6 +471,7 @@ pub trait RootEpt: Sized {
             final(self).hidden() == old(self).hidden(),
             final(self).mtrrs() == old(self).mtrrs(),
             r is Ok ==> final(self).fits(*new),
+            r == Ok::<bool, NoMemory>(false) ==> old(self).fits(*new),
     ;
 
     /// Gives the root's frames, the hidden ones included, the memory types of MTRR values `new`,
@@ -484,8 +493,12 @@ pub trait RootEpt: Sized {
 /// The root's identity device domain, which every device uses: the identity map, with DMA rights,
 /// over the frames that the root may access (§4.2). As in the root's EPT, a deposit hides the
 /// frame, a withdrawal reveals it, and only hiding needs memory. The IOTLBs may keep caching a
-/// hidden frame's translation until a drain.
+/// hidden frame's translation until a drain. The IOMMUs record the DMA that the domain refuses,
+/// which hv collects as faults.
 pub trait Iommu: Sized {
+    /// A DMA that an IOMMU refused, as it recorded it.
+    type Fault;
+
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
@@ -533,9 +546,11 @@ pub trait Iommu: Sized {
             final(self).stale() == old(self).stale().remove(frame as nat),
     ;
 
-    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and returns once each one has.
-    /// It fails if one doesn't in time, and the IOMMU is then left unusable: DMA to the hidden
-    /// frames may not have ended, so hv must never use them, and stops.
+    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and complete the DMA reads and
+    /// writes that it admitted through them, and returns once each one has: an IOTLB invalidation
+    /// with both drain hints, and a wait for it, on every unit. It fails if one doesn't in time,
+    /// and the IOMMU is then left unusable: DMA to the hidden frames may not have ended, so hv must
+    /// never use them, and stops.
     fn drain(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
@@ -543,6 +558,18 @@ pub trait Iommu: Sized {
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
             r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
+    ;
+
+    /// Takes one fault that an IOMMU recorded, if any, and clears its record. The domain doesn't
+    /// change.
+    fn next_fault(&mut self) -> (fault: Option<Self::Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
     ;
 }
 
