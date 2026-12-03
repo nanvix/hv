@@ -10,10 +10,10 @@ the contracts down at the ABI level, and [root-side software](root-software.md) 
 other components.
 
 The backend lands in steps. On the fork's `hv/main`, OpenVMM selects it, and it creates partitions and their VPs,
-with their CPUID, reaches VP state, maps guest memory, runs VPs with their kicks, completes plain port I/O, and
-answers MSR exits. The instruction emulator and the user-mode APIC are in review, and the Hyper-V interface comes
-after them. The sections below describe the design. Until a handler lands, its exit ends the run with an error that
-names it.
+with their CPUID, reaches VP state, maps guest memory, runs VPs with their kicks, completes plain port I/O,
+emulates string port I/O and MMIO, and answers MSR exits. The user-mode APIC is in review, and the Hyper-V
+interface comes after it. The sections below describe the design. Until a handler lands, its exit ends the run with
+an error that names it.
 
 ## Components
 
