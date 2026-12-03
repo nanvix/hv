@@ -9,9 +9,9 @@
 //!   the child can read itself.
 //! - **The walker never writes guest memory.** It doesn't set accessed or dirty flags: the
 //!   processor sets them when the child's own accesses go through a translation, and hv-hwspec
-//!   proves that such updates never change a translation. `TranslateGva` sets them only on request
-//!   (as the TLFS's `SET_PAGE_TABLE_BITS` flag does), which the VMM can do itself, since it walks
-//!   guest page tables in user mode.
+//!   proves that such updates never change a translation. `TranslateGva` doesn't set them either:
+//!   v0 rejects the TLFS flag that asks for it (`docs/abi.md`), and a VMM that needs them set can
+//!   set them itself, since it walks guest page tables in user mode.
 //! - **Results are the model's**: every walk returns what hv-hwspec's model of its paging mode
 //!   gives, unless an entry that the walk reads can't be read, which a hardware walk would turn
 //!   into an EPT violation.
