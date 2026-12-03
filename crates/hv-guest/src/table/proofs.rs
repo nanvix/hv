@@ -6,7 +6,7 @@
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::bits::*;
 use hv_hwspec::paging::is_leaf;
-use hv_hwspec::table::entry_addr;
+use hv_hwspec::table::{entry_addr, table_index};
 use vstd::prelude::*;
 
 use super::spec::walk_from_reads;
@@ -62,6 +62,131 @@ pub(crate) proof fn lemma_reads_descend(
                 gpa,
             ) ==> walk_from_reads(mem, reserved, la, level, table, gpa),
 {
+}
+
+/// Every word that a walk from `level` reads is 8-byte aligned.
+pub(crate) proof fn lemma_reads_aligned(
+    mem: PhysMem,
+    reserved: spec_fn(u64, nat) -> bool,
+    la: u64,
+    level: nat,
+    table: u64,
+    gpa: u64,
+)
+    requires
+        walk_from_reads(mem, reserved, la, level, table, gpa),
+    ensures
+        gpa & 7 == 0,
+    decreases level,
+{
+    let addr = entry_addr(table, la, level);
+    if addr == gpa {
+        lemma_entry_aligned(table, table_index(la, level));
+    } else {
+        lemma_reads_aligned(mem, reserved, la, (level - 1) as nat, mem(addr) & mask(51, 12), gpa);
+    }
+}
+
+/// A walk that read the word at `x` as 0 stopped there, since it goes on only past present
+/// entries. So where `x` then holds anything, and every other word is as it was, the walk still
+/// reads every word that it read.
+pub(crate) proof fn lemma_reads_grow(
+    m1: PhysMem,
+    m2: PhysMem,
+    reserved: spec_fn(u64, nat) -> bool,
+    la: u64,
+    level: nat,
+    table: u64,
+    x: u64,
+    gpa: u64,
+)
+    requires
+        walk_from_reads(m1, reserved, la, level, table, gpa),
+        m1(x) == 0,
+        forall|a: u64| a != x ==> #[trigger] m2(a) == m1(a),
+    ensures
+        walk_from_reads(m2, reserved, la, level, table, gpa),
+    decreases level,
+{
+    let addr = entry_addr(table, la, level);
+    if addr != gpa {
+        if addr == x {
+            assert(0u64 & (1u64 << 0u64) == 0u64) by (bit_vector);
+        }
+        assert(m2(addr) == m1(addr));
+        lemma_reads_grow(m1, m2, reserved, la, (level - 1) as nat, m1(addr) & mask(51, 12), x, gpa);
+    }
+}
+
+/// The words that the walk from `level` reads: one per level, until the walk stops.
+pub(crate) open spec fn walk_from_set(
+    mem: PhysMem,
+    reserved: spec_fn(u64, nat) -> bool,
+    la: u64,
+    level: nat,
+    table: u64,
+) -> Set<u64>
+    decreases level,
+{
+    if level == 0 {
+        Set::empty()
+    } else {
+        let addr = entry_addr(table, la, level);
+        let entry = mem(addr);
+        let below = if bit(entry, 0) && !reserved(entry, level) && !is_leaf(entry, level) {
+            walk_from_set(mem, reserved, la, (level - 1) as nat, entry & mask(51, 12))
+        } else {
+            Set::empty()
+        };
+        below.insert(addr)
+    }
+}
+
+/// The walk from `level` reads at most `level` words: those of `walk_from_set`.
+pub(crate) proof fn lemma_walk_from_set(
+    mem: PhysMem,
+    reserved: spec_fn(u64, nat) -> bool,
+    la: u64,
+    level: nat,
+    table: u64,
+)
+    ensures
+        walk_from_set(mem, reserved, la, level, table).len() <= level,
+        forall|gpa: u64| #[trigger]
+            walk_from_reads(mem, reserved, la, level, table, gpa) ==> walk_from_set(
+                mem,
+                reserved,
+                la,
+                level,
+                table,
+            ).contains(gpa),
+    decreases level,
+{
+    broadcast use vstd::set::lemma_set_empty_len;
+    broadcast use vstd::set::group_set_lemmas;
+
+    if level > 0 {
+        let addr = entry_addr(table, la, level);
+        let entry = mem(addr);
+        let next = entry & mask(51, 12);
+        lemma_walk_from_set(mem, reserved, la, (level - 1) as nat, next);
+        let below = if bit(entry, 0) && !reserved(entry, level) && !is_leaf(entry, level) {
+            walk_from_set(mem, reserved, la, (level - 1) as nat, next)
+        } else {
+            Set::empty()
+        };
+        assert(walk_from_set(mem, reserved, la, level, table) == below.insert(addr));
+        vstd::set::lemma_set_insert_len(below, addr);
+        assert forall|gpa: u64| #[trigger]
+            walk_from_reads(mem, reserved, la, level, table, gpa) implies below.insert(
+            addr,
+        ).contains(gpa) by {
+            if addr != gpa {
+                assert(walk_from_reads(mem, reserved, la, (level - 1) as nat, next, gpa));
+                assert(below.contains(gpa));
+            }
+        }
+    }
 }
 
 } // verus!
