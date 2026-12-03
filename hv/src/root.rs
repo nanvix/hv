@@ -317,13 +317,6 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             signal::Next::Reset => reset(index, "INIT at the bootstrap processor's vCPU"),
         }
         local.nmi |= NMIS[index].swap(false, Ordering::SeqCst);
-        // A halted vCPU enters in the HLT activity state where the CPUs offer it, or else as
-        // active, past its HLT, and the root's idle loop halts again: hv-vmx offers no HLT state
-        // under a hypervisor, whose nested VMX may fail entries in it (docs/nested-probe.md,
-        // fallback 4).
-        if block.activity() == Activity::Halted && !caps.halt_state {
-            block.set_activity(Activity::Active);
-        }
         let plan = event::plan(interrupted, local.nmi, held, block.interruptibility());
         if interrupted.is_none() {
             match plan.inject {
