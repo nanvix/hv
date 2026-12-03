@@ -20,7 +20,7 @@ fn reads_the_information_of_the_device() {
         features: Features::APIC.0,
         max_vps: 64,
         gpa_width: 46,
-        reserved: 0,
+        max_partitions: 0,
         tsc_frequency: 2_500_000_000,
     });
     let hv = Hv::with_device(fake);

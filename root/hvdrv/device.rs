@@ -112,7 +112,7 @@ impl HvFile {
             features: hv.features.0,
             max_vps: hv.max_vps,
             gpa_width: hv.gpa_width,
-            reserved: 0,
+            max_partitions: hv.max_partitions,
             tsc_frequency: hv.tsc_frequency,
         })?;
         Ok(0)

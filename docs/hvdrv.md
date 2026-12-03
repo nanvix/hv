@@ -82,7 +82,7 @@ at a time.
 
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
-| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report | None |
+| `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version and features, the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
 | `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |

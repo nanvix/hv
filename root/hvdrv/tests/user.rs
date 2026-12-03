@@ -33,7 +33,7 @@ const FAKE_INFO: uapi::Info = uapi::Info {
     features: 0,
     max_vps: 8,
     gpa_width: 40,
-    reserved: 0,
+    max_partitions: 9,
     tsc_frequency: 1_000_000_000,
 };
 
