@@ -16,6 +16,8 @@ use hv_hwspec::paging32::{self, Paging32Mode};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +38,13 @@ pub fn walk<M: GpaReader>(
             mem,
             r,
             paging32::walk32(mem.mem(), Paging32Mode { pse, pse36, maxphyaddr }, cr3, la),
+        ),
+        r matches Err(Fault::Unreadable(gpa)) ==> spec::walk_reads(
+            mem.mem(),
+            Paging32Mode { pse, pse36, maxphyaddr },
+            cr3,
+            la,
+            gpa,
         ),
 {
     let pde_addr = (cr3 & mask(31, 12)) | (bits(la, 31, 22) << 2);
