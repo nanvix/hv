@@ -80,9 +80,11 @@ run.
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
   change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally, and CI
   fails until it's committed.
-- hv-partition's port doubles (`src/ports/mock.rs` and `src/ports/vps/mock.rs`) are the targets' too: `fuzz/` compiles
-  them, so a port change that updates them keeps it building. Only the root's identity maps, whose failures a run turns
-  on and off, have doubles of their own, in `fuzz/src/ports.rs`.
+- hv-partition's port doubles (`crates/hv-partition/doubles/`) are the targets' too: its host tests and `fuzz/` compile
+  the same files, so a port change that updates them keeps both building. The doubles name hv-partition as
+  `hv_partition`, use only its public items, and import every other name themselves, never through `super`, so what
+  builds in one builds in the other. Only the root's identity maps, whose failures a run turns on and off, have
+  doubles of their own, in `fuzz/src/ports.rs`.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.

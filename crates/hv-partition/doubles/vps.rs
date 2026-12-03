@@ -11,8 +11,10 @@ extern crate std;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use super::*;
-use crate::partition::Phase;
+use hv_mm::frames::Frames;
+use hv_partition::partition::Phase;
+use hv_partition::ports::NoMemory;
+use hv_partition::ports::vps::*;
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and its child's EPT root.
