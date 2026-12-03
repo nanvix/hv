@@ -5,7 +5,7 @@
 //! its run page, which the VMM maps.
 
 use core::{
-    mem::ManuallyDrop,
+    mem::{self, ManuallyDrop, offset_of},
     sync::atomic::{AtomicU8, Ordering},
 };
 
@@ -17,9 +17,11 @@ use kernel::{
 };
 
 use crate::{
+    helpers,
     hv_abi::{
         hypercall::{CallCode, Status},
         partition::PartitionId,
+        run_page::ControlPage,
         vp::{CreateVpInput, VpIndex},
     },
     hypercall::{self, Pages},
@@ -34,6 +36,9 @@ const IDLE: u8 = 1;
 /// A thread runs the VP, or deletes it.
 const BUSY: u8 = 2;
 
+/// The offset of `immediate_exit` in the control page.
+const IMMEDIATE_EXIT: usize = offset_of!(ControlPage, immediate_exit);
+
 /// A VP of a partition's, and its run page: the two pages that hv's `CreateVp` registers.
 pub(crate) struct Vp {
     pub(crate) index: VpIndex,
@@ -46,16 +51,48 @@ pub(crate) struct Vp {
 }
 
 impl Vp {
+    /// Claims the VP for the calling thread, which runs it or deletes it: fails with `EBUSY` while
+    /// another thread has it, and with `ENOENT` once hv deleted it.
+    pub(crate) fn claim(&self) -> Result<Claim<'_>> {
+        match self
+            .state
+            .compare_exchange(IDLE, BUSY, Ordering::Acquire, Ordering::Relaxed)
+        {
+            Ok(_) => Ok(Claim(self)),
+            Err(OFF) => Err(ENOENT),
+            Err(_) => Err(EBUSY),
+        }
+    }
+
     /// Deletes the VP from `partition`, unless a thread runs it (`EBUSY`). Returns the status of
     /// `DeleteVp`.
     fn delete(&self, partition: PartitionId) -> Result<Status> {
-        self.state
-            .compare_exchange(IDLE, BUSY, Ordering::Acquire, Ordering::Relaxed)
-            .map_err(|_| EBUSY)?;
-        let (status, _) = hypercall::fast(CallCode::DELETE_VP, partition.0, self.index.0.into());
-        let state = if status == Status::SUCCESS { OFF } else { IDLE };
-        self.state.store(state, Ordering::Release);
+        let claim = self.claim()?;
+        let status = self.delete_claimed(partition);
+        if status == Status::SUCCESS {
+            mem::forget(claim);
+        }
         Ok(status)
+    }
+
+    /// Deletes the VP, which the calling thread has claimed, from `partition`: the VP is off once hv
+    /// deleted it, and stays claimed if hv refused. Returns the status of `DeleteVp`.
+    fn delete_claimed(&self, partition: PartitionId) -> Status {
+        let (status, _) = hypercall::fast(CallCode::DELETE_VP, partition.0, self.index.0.into());
+        if status == Status::SUCCESS {
+            self.state.store(OFF, Ordering::Release);
+        }
+        status
+    }
+
+    /// The run page's `immediate_exit`, which the VMM sets to stop a run.
+    pub(crate) fn immediate_exit(&self) -> bool {
+        // SAFETY: The control page is a page of the kernel's.
+        let control = unsafe { helpers::hvdrv_page_address(self.run_page[0].as_ptr()) };
+        // SAFETY: The byte is in the control page, which the VMM writes at any time: hvdrv reads
+        // it atomically.
+        let flag = unsafe { &*control.cast::<AtomicU8>().add(IMMEDIATE_EXIT) };
+        flag.load(Ordering::Relaxed) != 0
     }
 
     /// Maps the run page into `vma`, which must be shared, as large as the run page, and not
@@ -90,10 +127,55 @@ impl Drop for Vp {
     }
 }
 
+/// A thread's claim on a VP, which it runs or deletes: the VP is idle again when it goes.
+pub(crate) struct Claim<'a>(&'a Vp);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.state.store(IDLE, Ordering::Release);
+    }
+}
+
+/// A VP that `CREATE_VP` created, which stays claimed for it until its caller learns the run
+/// page's offset: no thread runs or deletes the VP before then. Dropping it lets them.
+pub(crate) struct Created<'a> {
+    partition: &'a Partition,
+    vp: Arc<Vp>,
+}
+
+impl Created<'_> {
+    /// Deletes the VP again, for a caller that can't learn its run page's offset. Returns the
+    /// status of `DeleteVp`; if hv refused, the VP stays, and goes to the partition as if created.
+    pub(crate) fn undo(self) -> Status {
+        let mut vps = self.partition.vps.lock();
+        let status = self.vp.delete_claimed(self.partition.id);
+        let position = vps.iter().position(|vp| vp.offset == self.vp.offset);
+        if let (Status::SUCCESS, Some(position)) = (status, position) {
+            let _ = vps.remove(position);
+        }
+        status
+    }
+}
+
+impl Drop for Created<'_> {
+    fn drop(&mut self) {
+        // Unless `undo` deleted it, the creation's claim goes, and the VP is the partition's.
+        let _ = self
+            .vp
+            .state
+            .compare_exchange(BUSY, IDLE, Ordering::Release, Ordering::Relaxed);
+    }
+}
+
 impl Partition {
     /// `CREATE_VP`: creates VP `index`, with a new run page that the VMM maps at `offset` pages.
-    /// Returns the status of `CreateVp`.
-    pub(crate) fn create_vp(&self, index: VpIndex, offset: u64) -> Result<Status> {
+    /// Returns the status of `CreateVp`, and the VP if hv created it, which stays claimed until
+    /// the creation goes.
+    pub(crate) fn create_vp(
+        &self,
+        index: VpIndex,
+        offset: u64,
+    ) -> Result<(Status, Option<Created<'_>>)> {
         let page = || Page::alloc_page(GFP_KERNEL_ACCOUNT | __GFP_ZERO);
         let vp = Vp {
             index,
@@ -116,28 +198,24 @@ impl Partition {
         let status = self
             .deposits
             .call(&self.deposited, || call.simple(CallCode::CREATE_VP));
-        if status == Status::SUCCESS {
-            vp.state.store(IDLE, Ordering::Release);
-            vps.push(vp, GFP_KERNEL)?;
+        if status != Status::SUCCESS {
+            return Ok((status, None));
         }
-        Ok(status)
+        // Claimed for its creator, until its caller learns where the run page is.
+        vp.state.store(BUSY, Ordering::Release);
+        vps.push(vp.clone(), GFP_KERNEL)?;
+        let created = Created {
+            partition: self,
+            vp,
+        };
+        Ok((status, Some(created)))
     }
 
     /// `DELETE_VP`: deletes VP `index`, unless a thread runs it (`EBUSY`). Returns the status of
     /// `DeleteVp`.
     pub(crate) fn delete_vp(&self, index: VpIndex) -> Result<Status> {
-        self.delete_vp_where(|vp| vp.index == index)
-    }
-
-    /// Deletes the VP whose run page is at `offset` pages, which `CREATE_VP` created, if it's still
-    /// there: no other VP ever gets that offset, so this never deletes one that replaced it.
-    pub(crate) fn delete_vp_at(&self, offset: u64) -> Result<Status> {
-        self.delete_vp_where(|vp| vp.offset == offset)
-    }
-
-    fn delete_vp_where(&self, which: impl Fn(&Vp) -> bool) -> Result<Status> {
         let mut vps = self.vps.lock();
-        let position = vps.iter().position(|vp| which(vp)).ok_or(ENOENT)?;
+        let position = vps.iter().position(|vp| vp.index == index).ok_or(ENOENT)?;
         let status = vps[position].delete(self.id)?;
         if status == Status::SUCCESS {
             vps.remove(position)?;
@@ -168,5 +246,11 @@ impl Partition {
     pub(crate) fn vp_at(&self, offset: u64) -> Option<Arc<Vp>> {
         let vps = self.vps.lock();
         vps.iter().find(|vp| vp.offset == offset).cloned()
+    }
+
+    /// VP `index`, if the partition has it.
+    pub(crate) fn vp(&self, index: VpIndex) -> Option<Arc<Vp>> {
+        let vps = self.vps.lock();
+        vps.iter().find(|vp| vp.index == index).cloned()
     }
 }

@@ -11,7 +11,7 @@ use crate::child::{MAX_GFN, Page, Rights};
 use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
-use hv_paging::table::spec::{low, translates};
+use hv_paging::table::spec::{disciplined, growing, low, translates};
 use hv_paging::table::{Leaf, PageTable};
 
 verus! {
@@ -212,6 +212,25 @@ impl<M: TableMem> RootEpt<M> {
     /// What each memory in the history translates each guest frame to.
     pub open spec fn memories(&self) -> Seq<Map<nat, Page>> {
         self.history().map_values(|m: Map<u64, Seq<u64>>| translations(m, self.table().spec_root()))
+    }
+
+    /// Whether the history extends `old`'s, and the memories that the tables went through since
+    /// `old`'s current one follow one another as hardware that walks the tables meanwhile needs
+    /// (T4's O1): see `hv_paging::table::spec::disciplined`. They also only gain frames
+    /// (`growing`), since the root never gives a table up, so its changes drop none.
+    pub open spec fn steps_from(&self, old: &Self) -> bool {
+        &&& old.history().len() <= self.history().len()
+        &&& forall|k: int|
+            0 <= k < old.history().len() ==> #[trigger] self.history()[k] == old.history()[k]
+        &&& disciplined::<Ept>(
+            self.history(),
+            old.history().len() - 1,
+            self.table().spec_root(),
+            4,
+            self.table().spec_max_leaf() as nat,
+            self.table().spec_max_phys(),
+        )
+        &&& growing(self.history(), old.history().len() - 1)
     }
 
     /// The pages of the root, by guest frame: each frame that it reaches, onto itself, with every

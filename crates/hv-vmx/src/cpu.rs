@@ -14,6 +14,8 @@ use hv_virt::caps as virt;
 use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
+use crate::offer;
+use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
 verus! {
@@ -50,6 +52,9 @@ pub enum Unusable {
     Vmxon(VmFail),
     /// INVEPT failed right after VMXON, so the processor left VMX operation again.
     Invept(VmFail),
+    /// The processor's host state fails the VM-entry checks, so the processor left VMX operation
+    /// again.
+    Host,
 }
 
 /// The selectors and bases of the processor's current GDT, IDT, and TSS, which VM exits load
@@ -205,6 +210,18 @@ pub unsafe fn enable(region: u64) -> Result<(), Unusable> {
 #[repr(C, align(4096))]
 pub struct Region(pub [u32; 1024]);
 
+/// Stops this processor for good: hv found it in a state that its contracts rule out, such as a
+/// VMX instruction that failed although its operands are sound.
+#[verifier::exec_allows_no_decreases_clause]
+pub(crate) fn stall()
+    ensures
+        false,
+{
+    loop {
+        hv_intrinsics::cpu::halt();
+    }
+}
+
 /// A processor in VMX root operation (`enter`), with the host state that its VMCSs return to. It's
 /// hv-virt's `Processor` for VMX (`processor`).
 pub struct Cpu {
@@ -223,6 +240,14 @@ pub struct Cpu {
 }
 
 impl Cpu {
+    /// Every `Cpu` keeps `processor::spec::cpu_ok`: hv's requirements, capabilities for hv-virt
+    /// within its own offer (`share`), and host state that passes the VM-entry checks (`enter`,
+    /// `rehost`).
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        crate::processor::spec::cpu_ok(self.caps@, self.shared, self.host)
+    }
+
     /// The processor's VMX capabilities.
     pub fn caps(&self) -> &Caps {
         &self.caps
@@ -244,16 +269,36 @@ impl Cpu {
     }
 
     /// Takes the processor's host state again (`host_state`), with `tables`: hv calls this when
-    /// it changes CR3 or its descriptor tables.
+    /// it changes CR3 or its descriptor tables. A host state that fails the VM-entry checks would
+    /// have every exit return into it, so the processor stops there instead.
     pub fn rehost(&mut self, tables: &HostTables) {
-        self.host = host_state(tables);
+        proof {
+            use_type_invariant(&*self);
+        }
+        let host = host_state(tables);
+        if !host_ok(&self.caps, &host) {
+            stall();
+        }
+        self.host = host;
         self.host_sysenter_cs = host_sysenter_cs();
     }
 
     /// Narrows the capabilities that hv-virt sees to `shared`, the ones that every CPU shares
-    /// (`offer::meet`), before any guest runs here.
+    /// (`offer::meet`), before any guest runs here. They meet the processor's own offer, which
+    /// leaves the ones that every CPU shares as they are.
     pub fn share(&mut self, shared: virt::Caps) {
-        self.shared = shared;
+        proof {
+            use_type_invariant(&*self);
+            use_type_invariant(&self.caps);
+        }
+        let own = self.caps.offer();
+        let met = offer::meet(&shared, &own);
+        proof {
+            assert forall|x: virt::Intercepts| #[trigger] met.allows(x) implies own.allows(x) by {
+                offer::proofs::lemma_meet_allows(shared, own, x);
+            }
+        }
+        self.shared = met;
     }
 }
 
@@ -318,18 +363,49 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
         return Err(Unusable::Invept(failed));
     }
     let shared = caps.offer();
+    let host = host_state(tables);
+    if !host_ok(&caps, &host) {
+        // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
+        let _ = unsafe { vmx::vmxoff() };
+        return Err(Unusable::Host);
+    }
+    proof {
+        use_type_invariant(&caps);
+    }
     Ok(
         Cpu {
             caps,
             vmxon: pa,
             index,
-            host: host_state(tables),
+            host,
             host_sysenter_cs: host_sysenter_cs(),
             shared,
             current: None,
             tags: Ghost(Set::empty()),
         },
     )
+}
+
+/// Whether host state `h` passes the VM-entry checks on a processor with capabilities `caps`
+/// with the controls that hv's entries use there, whatever the block (`processor::spec::host_ok`):
+/// the host checks read only the exit controls, which hv's entries take from the processor and
+/// hv alone (`vmcs::adopt`).
+fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
+    ensures
+        ok == crate::processor::spec::host_ok(caps@, *h),
+{
+    let choice = Choice {
+        external_interrupts: false,
+        idle_exits: false,
+        ia32e: false,
+        eptp: 0,
+        vpid: 0,
+        io_bitmap_a: 0,
+        io_bitmap_b: 0,
+        msr_bitmap: 0,
+    };
+    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0);
+    crate::checks::host::host_state_ok(caps, &c, h)
 }
 
 /// This processor's host state for a VMCS: its control registers, the tables in `tables`, the MSRs
