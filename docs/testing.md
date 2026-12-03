@@ -17,8 +17,9 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
-`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every
-`external_body`, `assume_specification`, `assume`, and `admit`, to compare against [TRUSTED.md](TRUSTED.md).
+`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every `external_body`,
+`assume_specification`, `#[verifier::external]` item, and external type specification, plus any `assume` or `admit`,
+to compare against [TRUSTED.md](TRUSTED.md).
 
 ## QEMU scenarios
 
@@ -26,7 +27,8 @@ Each scenario is defined in `tests/scenarios/<name>.toml`: the QEMU arguments, t
 timeout, and the expected exit code. `cargo xtask qemu <name>` builds the ESP image, attaches the root disk, runs
 QEMU (with WHPX, or with TCG for a scenario that doesn't need VT-x), captures both serial ports (hv on COM1, the
 root on COM2), and maps the result to pass or fail. A test ends a run by writing a value to the `isa-debug-exit`
-port, and QEMU exits with `(value << 1) | 1`.
+port, and QEMU exits with `(value << 1) | 1`. Hooks that make hv itself fail on purpose, such as an invalid-opcode
+fault or a page fault in hv, are cargo features that scenarios enable and normal builds leave off.
 
 CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
 OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
@@ -37,6 +39,7 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
 | `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
+| `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
 | `root-azurelinux` | `root-linux-boot` | Azure Linux 4 reaches `multi-user.target` under hv with all CPUs online; from M4 on, `hvdrv` also loads |
 | `root-dma-isolation` | `root-linux-boot` | A device DMA aimed at an hv frame is blocked and reported by hv's VT-d fault handler |
 | `child-payload` | `libhv-hvctl` | `hvctl` runs a flat test payload through `hv-testvmm`; it prints and exits cleanly |

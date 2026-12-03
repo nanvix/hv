@@ -1,0 +1,102 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use std::io::{self, Write};
+
+use libhv::Hv;
+use libhv::hv_abi::diag::LOG_READ_MAX;
+use libhv_fake::FakeHv;
+
+use super::{log, stats};
+
+#[test]
+fn log_writes_the_whole_log_across_reads() {
+    let fake = FakeHv::new();
+    // Longer than one LOG_READ returns.
+    let text: String = (0..5000)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    fake.log(&text);
+    let mut out = Vec::new();
+    log(&Hv::with_device(fake), &mut out, false).unwrap();
+    assert_eq!(out, text.as_bytes());
+}
+
+#[test]
+fn log_marks_what_hv_overwrote() {
+    let fake = FakeHv::new();
+    fake.log("hv: one\nhv: two\n");
+    fake.overwrite_log(8);
+    let mut out = Vec::new();
+    log(&Hv::with_device(fake), &mut out, false).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(
+        text,
+        "[hvctl: hv overwrote 8 bytes of its log here]\nhv: two\n"
+    );
+}
+
+#[test]
+fn log_puts_the_mark_on_a_line_of_its_own() {
+    /// hvctl's output, which makes hv's ring overwrite bytes once hvctl has written a read.
+    struct Out {
+        overwrite: Option<FakeHv>,
+        text: Vec<u8>,
+    }
+    impl Write for Out {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.text.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if let Some(fake) = self.overwrite.take() {
+                fake.overwrite_log(LOG_READ_MAX as u64 + 8);
+            }
+            Ok(())
+        }
+    }
+    let fake = FakeHv::new();
+    // The first read ends after the second record's first byte.
+    let first = format!("{}\n", "x".repeat(LOG_READ_MAX as usize - 2));
+    fake.log(&first);
+    fake.log("hv: split record\n");
+    let mut out = Out {
+        overwrite: Some(fake.clone()),
+        text: Vec::new(),
+    };
+    log(&Hv::with_device(fake), &mut out, false).unwrap();
+    let text = String::from_utf8(out.text).unwrap();
+    let mark = "[hvctl: hv overwrote 8 bytes of its log here]";
+    assert_eq!(text, format!("{first}h\n{mark}\n record\n"));
+}
+
+#[test]
+fn log_stops_quietly_at_a_closed_pipe() {
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let fake = FakeHv::new();
+    fake.log("hv: started\n");
+    log(&Hv::with_device(fake), &mut Closed, true).unwrap();
+}
+
+#[test]
+fn stats_writes_hvs_counters() {
+    let fake = FakeHv::new();
+    fake.log("hv: started\n");
+    let hv = Hv::with_device(fake);
+    let _partition = hv.create_partition().unwrap();
+    let mut out = Vec::new();
+    stats(&hv, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(
+        text,
+        "partitions  1\npool_frames 0\npool_free   0\nlog_bytes   12\n"
+    );
+}
