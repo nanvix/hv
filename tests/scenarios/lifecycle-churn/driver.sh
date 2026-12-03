@@ -121,7 +121,7 @@ say "/dev/hv is there"
 children=$(counter partitions)
 held=$(metadata)
 [[ -n $children ]] || fail "hvctl stats shows no partitions counter"
-say "before: $children partitions, $held pool frames hold metadata"
+say "before: $children partitions; $(counter pool_frames) pool frames, $held of them hold metadata"
 
 for ((cycle = 1; cycle <= cycles; cycle++)); do
     hvctl create "$esp/$name.toml" >/dev/null || fail "cycle $cycle: hvctl create failed"
@@ -129,6 +129,12 @@ for ((cycle = 1; cycle <= cycles; cycle++)); do
     hvctl start "$name" || fail "cycle $cycle: hvctl start failed"
     run=$(systemctl show --property InvocationID --value "$unit")
     retry "cycle $cycle's first tick" printed "child-payload: tick 1 of"
+    # While the child runs, hv holds it, and pool frames hold its metadata: the counters see it.
+    running=$(counter partitions)
+    using=$(metadata)
+    ((running == children + 1)) ||
+        fail "cycle $cycle: hv holds $running partitions while the child runs, not $((children + 1))"
+    ((using > held)) || fail "cycle $cycle: no pool frame holds the running child's metadata"
     if ((cycle % 2)); then
         hvctl stop "$name" || fail "cycle $cycle: hvctl stop failed"
         is stopped || fail "cycle $cycle: hvctl stop left the partition $(state)"
@@ -152,7 +158,7 @@ for ((cycle = 1; cycle <= cycles; cycle++)); do
     done
     [[ $now == "$children" ]] || fail "cycle $cycle: hv holds $now partitions, not $children"
     [[ $used == "$held" ]] || fail "cycle $cycle: $used pool frames hold metadata, not $held"
-    say "cycle $cycle of $cycles: $how, then destroyed; $now partitions, $used pool frames hold metadata"
+    say "cycle $cycle of $cycles: $how, then destroyed; $using pool frames held its metadata, $used now"
 done
 
 say passed
