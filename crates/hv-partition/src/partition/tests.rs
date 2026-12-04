@@ -13,8 +13,14 @@ pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
 /// 0x100..0x200, whose pool holds the root's deposits of frames 0x80.. up to `pool` of them, which
-/// the root's identity maps hid.
+/// the root's identity maps hid. The root's EPT root table is hv's frame 0x100.
 pub(super) fn table(capacity: usize, pool: u64) -> Table {
+    build(capacity, pool, 0x100 << 12).unwrap()
+}
+
+/// The table that `table` builds, with the root's EPT root table at address `root`, if `new` takes
+/// it.
+fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
         region(0, 0x100, RegionKind::Ram),
@@ -28,6 +34,7 @@ pub(super) fn table(capacity: usize, pool: u64) -> Table {
     }
     let ept = RootMap {
         hidden: deposits.clone().collect(),
+        root,
         ..RootMap::default()
     };
     let iommu = Domain {
@@ -49,6 +56,16 @@ pub(super) fn table(capacity: usize, pool: u64) -> Table {
 
 fn create(t: &mut Table) -> Result<u64, Error> {
     t.create_partition(Ghost::assume_new()).0
+}
+
+#[test]
+fn the_table_takes_only_a_root_ept_whose_root_table_is_hvs() {
+    // CPUs tag what they cache with the EPT root, so no child's EPT may share the root's: a root
+    // table in the root's RAM, or beyond the frame table, could be deposited or isn't known.
+    assert!(build(4, 4, 0x100 << 12).is_some());
+    assert!(build(4, 4, 0x10 << 12).is_none());
+    assert!(build(4, 4, 0x80 << 12).is_none());
+    assert!(build(4, 4, (1 << 24) << 12).is_none());
 }
 
 fn finalize(t: &mut Table, p: u64) -> Result<(), Error> {
