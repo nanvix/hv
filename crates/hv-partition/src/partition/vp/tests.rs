@@ -659,10 +659,20 @@ fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
         set_vp_state(&mut t, 1, 0, 1, &format, &[]),
         Err(Error::Invalid(Reason::Parameter))
     );
-    let mut mxcsr = state.clone();
-    mxcsr[27] = 1;
+    // XRSTORS doesn't take an area with a reserved MXCSR bit, a component that the VP can't enable,
+    // or a reserved header byte set, whatever the values.
+    for (at, byte) in [(27, 1), (512, 0x0a), (528, 1)] {
+        let mut format = state.clone();
+        format[at] = byte;
+        assert_eq!(
+            set_vp_state(&mut t, 1, 0, 1, &format, &[]),
+            Err(Error::Invalid(Reason::Parameter))
+        );
+    }
+    let mut xmm = state.clone();
+    xmm[176..192].copy_from_slice(&INVALID.to_le_bytes());
     assert_eq!(
-        set_vp_state(&mut t, 1, 0, 1, &mxcsr, &[]),
+        set_vp_state(&mut t, 1, 0, 1, &xmm, &[]),
         Err(Error::Invalid(Reason::RegisterValue))
     );
     // The register page's fields that the call takes must be valid, even those that the state
@@ -686,6 +696,15 @@ fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
     );
     assert_eq!(regs[&RAX], 1);
     assert_eq!(t.vps.states[&(1, 0)], state);
+    // An area without SSE's state gives zero XMM registers and MXCSR's initial value, whatever its
+    // bytes for them hold, so GetVpState then reads the reset area.
+    let mut absent = state.clone();
+    absent[512] = 0;
+    absent[24..28].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(set_vp_state(&mut t, 1, 0, 1, &absent, &[]), Ok(()));
+    let (r, _, first) = get_vp_state(&mut t, 1, 0, 1, &[]);
+    assert_eq!(r, Ok(()));
+    assert_eq!(first[..STATE_SIZE], reset_state()[..]);
 }
 
 #[test]
