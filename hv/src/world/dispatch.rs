@@ -127,6 +127,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
             msrs: [0; 7],
         },
         snapshot: Snapshot::ZERO,
+        outcome: DispatchOutcome::INTERRUPTED,
     };
     // SAFETY: only this CPU's run loop uses its binding, one dispatch at a time.
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
@@ -140,18 +141,16 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         park_shut(partition, vp, claim);
     }
     match outcome {
-        Ok(stop) => Ok(host.end(stop)),
-        Err(refusal) => {
-            host.refused();
-            Err(match refusal {
-                Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
-                Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
-                Refusal::Slot(Observed::Running { .. } | Observed::Shutdown)
-                | Refusal::Shutdown => Status::INVALID_VP_STATE,
-                Refusal::Inputs => host.bad,
-                Refusal::Invalid => Status::INVALID_REGISTER_VALUE,
-            })
-        }
+        Ok(_) => Ok(host.outcome),
+        Err(refusal) => Err(match refusal {
+            Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
+            Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
+            Refusal::Slot(Observed::Running { .. } | Observed::Shutdown) | Refusal::Shutdown => {
+                Status::INVALID_VP_STATE
+            }
+            Refusal::Inputs => host.bad,
+            Refusal::Invalid => Status::INVALID_REGISTER_VALUE,
+        }),
     }
 }
 
@@ -255,6 +254,8 @@ struct Child<'a> {
     taken: bool,
     root: Saved,
     snapshot: Snapshot,
+    /// DispatchVp's outcome of a run, which `ended` writes.
+    outcome: DispatchOutcome,
 }
 
 impl Child<'_> {
@@ -271,10 +272,11 @@ impl Child<'_> {
         self.xsave.host & CHILD_XSTATE
     }
 
-    /// Ends a dispatch that hv refused after `prepare` took the injection: it's pending now.
-    fn refused(&self) {
+    /// Clears the run page's injection once `prepare` took it: it's pending in hv now.
+    fn clear_injection(&self) {
         if self.taken {
-            // SAFETY: the run page is root RAM, which the VP keeps while it exists.
+            // SAFETY: the run page is root RAM, which the VP keeps while it exists, and the
+            // dispatch still holds the VP (`Host::refused`, `Host::ended`).
             unsafe {
                 addr_of_mut!((*self.control()).injection).write_volatile(PendingInterruption(0))
             };
@@ -284,7 +286,7 @@ impl Child<'_> {
     /// Ends the dispatch that stopped for `stop`: writes the exit message, if the VMM gets one,
     /// and returns the outcome.
     fn end(&self, stop: Stop) -> DispatchOutcome {
-        self.refused();
+        self.clear_injection();
         let message = match stop {
             Stop::Interrupted => return DispatchOutcome::INTERRUPTED,
             Stop::Reset => stop::fatal(|| error!("world: a child's nested tables are malformed")),
@@ -312,7 +314,7 @@ impl Child<'_> {
                 self.header(0, AccessType::READ, false),
             ),
         };
-        // SAFETY: as in `refused`.
+        // SAFETY: as in `clear_injection`.
         unsafe { addr_of_mut!((*self.control()).message).write_volatile(message) };
         DispatchOutcome::EXIT
     }
@@ -490,8 +492,10 @@ impl Child<'_> {
 
     /// The VP's CPUID results for `leaf` and `subleaf`: its table's entry for the subleaf, else
     /// for the leaf, else zeros, with OSXSAVE and OSPKE following CR4, whose bits hv doesn't own,
-    /// and the XSAVE sizes of leaf 0Dh from the CPU, which has the VP's XCR0 and IA32_XSS in place.
+    /// and leaf 0Dh's XSAVE sizes from the CPU, which has the VP's XCR0 and IA32_XSS in place:
+    /// subleaf 0's EBX, and subleaf 1's where its EAX reports XSAVEC or XSAVES (docs/abi.md).
     fn cpuid(&self, rec: &Record<Block>, leaf: u32, subleaf: u32) -> [u32; 4] {
+        const XSAVEC_OR_XSAVES: u32 = (1 << 1) | (1 << 3);
         let table = memory::virt(rec.cpuid).cast::<CpuidEntry>();
         let mut found = None;
         for k in 0..(rec.cpuid_len as usize).min(CPUID_ENTRIES) {
@@ -510,7 +514,8 @@ impl Child<'_> {
         match (leaf, subleaf) {
             (1, _) => r[2] = (r[2] & !(1 << 27)) | (((cr4 >> 18) as u32 & 1) << 27),
             (7, 0) => r[2] = (r[2] & !(1 << 4)) | (((cr4 >> 22) as u32 & 1) << 4),
-            (0xd, 0 | 1) => r[1] = cpu::cpuid(0xd, subleaf).ebx,
+            (0xd, 0) => r[1] = cpu::cpuid(0xd, 0).ebx,
+            (0xd, 1) if r[0] & XSAVEC_OR_XSAVES != 0 => r[1] = cpu::cpuid(0xd, 1).ebx,
             _ => {}
         }
         r
@@ -524,6 +529,21 @@ impl Child<'_> {
 
 impl Host<Block> for Child<'_> {
     fn prepare(&mut self, rec: &mut Record<Block>) -> bool {
+        // `run` checked the partition before the dispatch held the VP, so the partition may have
+        // been deleted and its identifier reused meanwhile. Now the held VP keeps the partition, so
+        // its phase and MSR policy are read again.
+        let partition = u64::from(self.partition);
+        match self.vps.phase(partition) {
+            Phase::Finalized => self.policy = self.vps.msrs(partition),
+            Phase::None => {
+                self.bad = Status::INVALID_PARTITION_ID;
+                return false;
+            }
+            Phase::Setup => {
+                self.bad = Status::INVALID_PARTITION_STATE;
+                return false;
+            }
+        }
         self.run_page = rec.run_page;
         let (control, registers) = (self.control(), self.registers());
         // SAFETY: the run page is root RAM, which the VP keeps while it exists and hv's direct
@@ -633,6 +653,14 @@ impl Host<Block> for Child<'_> {
         // SAFETY: the VP's run page is the root's RAM: CreateVp checked it, and the partition
         // table keeps it the root's while the VP exists.
         unsafe { page::rewrite::<Block, Frames>(rec) };
+    }
+
+    fn refused(&mut self) {
+        self.clear_injection();
+    }
+
+    fn ended(&mut self, stop: Stop) {
+        self.outcome = self.end(stop);
     }
 
     fn events(&mut self) -> Events {

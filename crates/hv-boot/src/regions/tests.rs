@@ -23,6 +23,7 @@ fn sorts_the_descriptors_as_ovmf_lists_them_with_4_gib() {
     let mut out = [EMPTY; 8];
     assert_eq!(sort(&map, DESCRIPTOR_SIZE, 5, &mut out), Some(5));
     let reserved = Kind::Firmware(FirmwareKind::Reserved);
+    let mmio = Kind::Firmware(FirmwareKind::Mmio);
     let expected = [
         Region {
             start: 0,
@@ -42,7 +43,7 @@ fn sorts_the_descriptors_as_ovmf_lists_them_with_4_gib() {
         Region {
             start: 0xf_fc00,
             pages: 0x400,
-            kind: reserved,
+            kind: mmio,
         },
         Region {
             start: 0x10_0000,

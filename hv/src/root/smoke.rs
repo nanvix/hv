@@ -9,13 +9,15 @@
 //! the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the program's page, notes its x2APIC
 //! ID, and switches to long mode as Linux's trampoline does: protected mode, then CR4.PAE,
 //! IA32_EFER.LME, and CR0.PG, under page tables that hv writes beside the program. hv emulates the
-//! CR0 writes that switch modes. The vCPU then counts itself in and halts in 64-bit mode with
+//! CR0 writes that switch modes. The vCPU then sets CR2 and the debug registers, which no VM
+//! transition switches, so hv does in software; counts itself in; and halts in 64-bit mode with
 //! interrupts off, as Linux leaves a CPU that it took offline. Once all have, the bootstrap
 //! processor's vCPU brings each AP back as Linux's CPU hotplug does, with INIT, INIT de-assert,
 //! SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the restart page, the page below
 //! the program's. Each AP's vCPU restarts there in real mode, checks that INIT reset its registers,
-//! and counts itself in again. Once all have, the bootstrap processor's vCPU ends the run through
-//! QEMU's isa-debug-exit with 0x20, or with 0x21 if a check failed.
+//! CR2 and the debug registers among them, and counts itself in again. Once all have, the bootstrap
+//! processor's vCPU ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if a check
+//! failed.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -194,12 +196,22 @@ global_asm!(
     "or eax, 1 << 31",
     "mov cr0, eax",
     "jmp fword ptr [edi + {far64}]",
-    // And here in 64-bit mode: it counts itself in, and halts with interrupts off, with the
-    // marker in EBX.
+    // And here in 64-bit mode: it sets CR2 and the debug registers, which INIT resets, with no
+    // breakpoint enabled; counts itself in; and halts with interrupts off, with the marker in EBX.
     ".code64",
     ".global hv_root_smoke_code64",
     "hv_root_smoke_code64:",
     "mov edi, edi",
+    "mov eax, {marker}",
+    "mov cr2, rax",
+    "mov dr0, rax",
+    "mov dr1, rax",
+    "mov dr2, rax",
+    "mov dr3, rax",
+    "mov eax, {dr6_set}",
+    "mov dr6, rax",
+    "mov eax, {dr7_set}",
+    "mov dr7, rax",
     "mov ebx, {marker}",
     "lock inc word ptr [rdi + {count}]",
     "2:",
@@ -216,9 +228,9 @@ global_asm!(
     ".global hv_root_smoke_end",
     "hv_root_smoke_end:",
     ".code16",
-    // An AP's vCPU restarts here, in the restart page: it checks that INIT cleared EBX and left the
-    // processor's signature in EDX, counts itself in again, in the program's page above, and
-    // halts.
+    // An AP's vCPU restarts here, in the restart page: it checks that INIT cleared EBX, left the
+    // processor's signature in EDX, cleared CR2 and DR0 to DR3, and reset DR6 and DR7; counts
+    // itself in again, in the program's page above; and halts.
     ".global hv_root_smoke_restart_start",
     "hv_root_smoke_restart_start:",
     "cli",
@@ -228,6 +240,22 @@ global_asm!(
     "mov eax, 1",
     "cpuid",
     "cmp eax, esi",
+    "jne 4f",
+    "mov eax, cr2",
+    "mov ecx, dr0",
+    "or eax, ecx",
+    "mov ecx, dr1",
+    "or eax, ecx",
+    "mov ecx, dr2",
+    "or eax, ecx",
+    "mov ecx, dr3",
+    "or eax, ecx",
+    "jnz 4f",
+    "mov eax, dr6",
+    "cmp eax, {dr6_init}",
+    "jne 4f",
+    "mov eax, dr7",
+    "cmp eax, {dr7_init}",
     "jne 4f",
     "mov ax, cs",
     "add ax, {page}",
@@ -252,6 +280,12 @@ global_asm!(
     ids = const IDS,
     ids_bits = const IDS_BITS,
     marker = const MARKER,
+    // DR6 with B0 set, and DR7 with the reserved bit 10 and LE and GE but no breakpoint enabled;
+    // and both as INIT leaves them (SDM Vol. 3A Table 12-1).
+    dr6_set = const 0xffff_0ff1u32,
+    dr7_set = const 0x700u32,
+    dr6_init = const 0xffff_0ff0u32,
+    dr7_init = const 0x400u32,
     gdtr = const GDTR,
     far32 = const FAR32,
     far64 = const FAR64,
