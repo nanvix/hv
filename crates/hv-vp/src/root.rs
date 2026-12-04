@@ -24,7 +24,7 @@ use hv_virt::event::Injection;
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 #[cfg(verus_keep_ghost)]
 use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::reflect::RFLAGS_RF;
 
 #[cfg(verus_keep_ghost)]
@@ -399,8 +399,11 @@ fn mov_to_cr0<B: ControlBlock>(block: &mut B, len: u8, gpr: u8) -> (n: Next)
         Cr0Write::Unsupported => Next::Reset,
         Cr0Write::Write { cr0, efer } => {
             complete(block, len);
-            block.set_reg(Reg::Cr0, cr0);
+            block.set_reg(Reg::Cr0, cr::cr0_runs(cr0));
             block.set_reg(Reg::Efer, efer);
+            // The root reads its own PE, NW, and PG from the shadow, and runs with NW clear.
+            let (owned, cr4) = block.cr_ownership();
+            block.set_cr_ownership(Owned { shadow: cr::cr0_shadow(cr0, cr0), ..owned }, cr4);
             if (cr0 ^ old) & CR0_PG != 0 {
                 Next::Flush
             } else {

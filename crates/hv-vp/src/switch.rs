@@ -7,15 +7,16 @@
 //!
 //! A child reaches some registers without an exit. Every VM entry and exit switches part of them,
 //! and with hv's child controls, also DR7, IA32_DEBUGCTL, IA32_PAT, and IA32_EFER. The backend
-//! switches IA32_SPEC_CTRL at every entry and exit. hv saves the rest when a run ends and loads
-//! the next partition's before it enters it: the general registers other than RSP, CR2, DR0 to
-//! DR3 and DR6, XCR0 and the XSAVE components that a child may use, and the MSRs below, which the
-//! child's MSR filter lets it access natively, or which its instructions use. The child's other
-//! registers stay out of its reach: accesses to CR8 and to the MSRs that its filter covers exit,
-//! hv owns CR0.CD and CR0.NW, so the child reads them from its shadow, and CET, PT, LBR, the PMU,
-//! PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay hidden.
-//! `spec::switched` states the obligation, and `proofs::lemma_switched` proves that every register
-//! that a child reaches meets it.
+//! switches IA32_SPEC_CTRL at every entry and exit, and CR2, DR0 to DR3, and DR6, which no VM
+//! transition switches, between the root and a child and between children (hv-vmx's `run`). hv
+//! saves the rest when a run ends and loads the next partition's before it enters it: the general
+//! registers other than RSP, XCR0 and the XSAVE components that a child may use, and the MSRs
+//! below, which the child's MSR filter lets it access natively, or which its instructions use. The
+//! child's other registers stay out of its reach: accesses to CR8 and to the MSRs that its filter
+//! covers exit, hv owns CR0.CD and CR0.NW, so the child reads them from its shadow, and CET, PT,
+//! LBR, the PMU, PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay
+//! hidden. `spec::switched` states the obligation, and `proofs::lemma_switched` proves that every
+//! register that a child reaches meets it.
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
