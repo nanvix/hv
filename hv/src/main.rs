@@ -217,7 +217,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-hang")]
     hooks::watch();
     root::share(
-        ept.as_ref().map(root::RootSpace::root),
+        ept.as_ref().map(hv_partition::ports::RootEpt::root),
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
