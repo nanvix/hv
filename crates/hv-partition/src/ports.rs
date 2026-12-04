@@ -1006,7 +1006,28 @@ pub trait Iommu: Sized {
     /// `kept_by`).
     spec fn kept_by(&self, new: &Self) -> bool;
 
+    /// How many drains have succeeded: hv-iommu's ghost count, which only `drain` changes.
+    spec fn drains(&self) -> nat;
+
     spec fn wf(&self) -> bool;
+
+    /// A domain keeps itself (hv-iommu's `lemma_kept_by_refl`).
+    proof fn lemma_kept_by_refl(&self)
+        requires
+            self.wf(),
+        ensures
+            self.kept_by(self),
+    ;
+
+    /// A domain that `mid` keeps, and that keeps `mid` in turn, is kept (hv-iommu's
+    /// `lemma_kept_by_trans`).
+    proof fn lemma_kept_by_trans(&self, mid: &Self, new: &Self)
+        requires
+            self.kept_by(mid),
+            mid.kept_by(new),
+        ensures
+            self.kept_by(new),
+    ;
 
     /// The tables' memory holds exactly their frames, which are among the reserve's (T4's O1).
     proof fn lemma_tables(&self)
@@ -1155,6 +1176,7 @@ pub trait Iommu: Sized {
             final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             old(self).kept_by(final(self)),
+            final(self).drains() == old(self).drains(),
             final(self).did() == old(self).did(),
             final(self).units() == old(self).units(),
             forall|i: nat|
@@ -1184,6 +1206,7 @@ pub trait Iommu: Sized {
             final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             old(self).kept_by(final(self)),
+            final(self).drains() == old(self).drains(),
             final(self).did() == old(self).did(),
             final(self).units() == old(self).units(),
             forall|i: nat|
@@ -1202,7 +1225,8 @@ pub trait Iommu: Sized {
     /// writes that it admitted through them, and returns once each one has: an IOTLB invalidation
     /// with both drain hints, and a wait for it, on every unit. It fails if one doesn't in time,
     /// and the IOMMU is then left unusable: DMA to the hidden frames may not have ended, so hv must
-    /// never use them, and stops.
+    /// never use them, and stops. Either way, the IOMMUs and the domain's tables stay, and only a
+    /// drain that succeeds counts.
     fn drain(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
@@ -1210,16 +1234,21 @@ pub trait Iommu: Sized {
             final(self).reserve() == old(self).reserve(),
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
-            r is Ok ==> {
-                &&& final(self).wf()
-                &&& final(self).stale().is_empty()
-                &&& final(self).did() == old(self).did()
-                &&& final(self).units() == old(self).units()
-                &&& forall|i: nat|
-                    i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
-                        self,
-                    ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i)
+            final(self).memory() == old(self).memory(),
+            old(self).kept_by(final(self)),
+            final(self).did() == old(self).did(),
+            final(self).units() == old(self).units(),
+            forall|i: nat|
+                i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                    self,
+                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
+            final(self).drains() == old(self).drains() + if r is Ok {
+                1nat
+            } else {
+                0nat
             },
+            r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
+            r is Err ==> final(self).stale() == old(self).stale(),
     ;
 
     /// Takes one fault that an IOMMU recorded, if any, and clears its record. The domain doesn't
@@ -1233,6 +1262,9 @@ pub trait Iommu: Sized {
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
+            final(self).memory() == old(self).memory(),
+            old(self).kept_by(final(self)),
+            final(self).drains() == old(self).drains(),
             final(self).did() == old(self).did(),
             final(self).units() == old(self).units(),
             forall|i: nat|
