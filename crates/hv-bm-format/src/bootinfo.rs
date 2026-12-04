@@ -303,7 +303,7 @@ impl<'a> Record<'a> {
     }
 
     /// The entries of `tag`'s section, if the record has it and its payload holds a whole number
-    /// of them.
+    /// of them: a payload that ends in part of an entry gives none.
     pub fn entries<E: Entry>(&self, tag: Tag) -> Option<Entries<'a, E>> {
         let payload = self.section(tag)?;
         payload.len().is_multiple_of(E::SIZE).then(|| Entries {
@@ -312,7 +312,23 @@ impl<'a> Record<'a> {
         })
     }
 
-    /// [`Tag::BOOT_INFO`]'s section: the BootInfo record's physical address, and the record.
+    /// [`Tag::CPUID`]'s entry for `leaf` and `subleaf`, if the record has it.
+    pub fn cpuid(&self, leaf: u32, subleaf: u32) -> Option<Cpuid> {
+        let mut entries = self.entries::<Cpuid>(Tag::CPUID)?;
+        entries.find(|entry| (entry.leaf, entry.subleaf) == (leaf, subleaf))
+    }
+
+    /// The value of the register `index` in `space` that `tag`'s section of [`Reading`]s holds,
+    /// if it holds one.
+    pub fn reading(&self, tag: Tag, space: u32, index: u32) -> Option<u64> {
+        let mut readings = self.entries::<Reading>(tag)?;
+        let reading = readings.find(|reading| (reading.space, reading.index) == (space, index))?;
+        Some(reading.value)
+    }
+
+    /// [`Tag::BOOT_INFO`]'s section: the BootInfo record's physical address, and the record. It's
+    /// `None` if the record's size isn't this build's BootInfo's; [`Record::section`] still gives
+    /// the bytes, whose version field says which layout they have.
     pub fn boot_info(&self) -> Option<(u64, BootInfo)> {
         let payload = self.section(Tag::BOOT_INFO)?;
         if payload.len() != size_of::<u64>() + size_of::<BootInfo>() {

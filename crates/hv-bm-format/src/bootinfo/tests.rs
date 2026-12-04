@@ -203,9 +203,14 @@ fn reads_back_each_section_and_skips_later_tags() {
     assert_eq!(record.section(Tag::DMAR), Some(&b"DMAR"[..]));
     let cpuid: Vec<Cpuid> = record.entries(Tag::CPUID).unwrap().collect();
     assert_eq!(cpuid, [CPUID]);
+    assert_eq!(record.cpuid(0x8000_0008, 0), Some(CPUID));
+    assert_eq!(record.cpuid(0x8000_0008, 1), None);
     assert!(record.entries::<Reading>(Tag::VMX).is_none());
     let locks: Vec<Reading> = record.entries(Tag::LOCKS).unwrap().collect();
     assert_eq!(locks, LOCKS);
+    assert_eq!(record.reading(Tag::LOCKS, Reading::MSR, 0xfe), Some(0xd0a));
+    assert_eq!(record.reading(Tag::LOCKS, Reading::HOST_BRIDGE, 0xfe), None);
+    assert_eq!(record.reading(Tag::VMX, Reading::MSR, 0xfe), None);
     assert_eq!(record.section(Tag::CMDLINE), Some(&b"ro\0"[..]));
     let units: Vec<VtdUnit> = record.entries(Tag::VTD).unwrap().collect();
     assert_eq!(units, [UNIT]);
