@@ -542,6 +542,13 @@ impl Processor for Cpu {
         // the VMCS keeps its launch state, and what the exit saved is stale but for the exit
         // reason (§29.8).
 
+        proof {
+            // The processor's own state that `valid` and `controls_ok` read is as it was on every
+            // path: the entry changed only its tags and its soft registers' state.
+            assert forall|b: Block| #[trigger] self.spec_valid(&b) == old(self).spec_valid(&b) by {}
+            assert forall|b: Block| #[trigger]
+                self.spec_controls_ok(&b) == old(self).spec_controls_ok(&b) by {}
+        }
         let checked_out = match ran {
             Ok(exit) => exit.reason == 0x8000_0029,
             Err(_) => false,
