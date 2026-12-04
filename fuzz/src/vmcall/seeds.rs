@@ -9,11 +9,16 @@
 //! the tests check that it decodes into these inputs and is up to date.
 
 use hv_abi_verus::diag::StatsScope;
+use hv_abi_verus::event::interrupt_type::NMI;
 use hv_abi_verus::hypercall::CallCode as C;
 use hv_abi_verus::memory::{Access, GpaPagesHeader};
+use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
+use hv_abi_verus::register::register_name::RIP;
+use hv_abi_verus::vp::state_type::XSAVE;
 use hv_partition::partition::TSC_OFFSET;
 
 use super::{Code, Control, Faults, Input, Privilege, Register, Vmcall};
+use crate::doubles::vps::HIDDEN_LEAF;
 use crate::encode::Encoder;
 use crate::partitions::Frame;
 
@@ -86,9 +91,15 @@ fn stats(partition: u64, scope: StatsScope) -> Vmcall {
     simple(C::STATS, &[partition, u64::from(scope.0) << 32])
 }
 
+/// An input page's 8-byte word that holds two 32-bit fields: `low`, then `high`.
+fn pair(low: u32, high: u32) -> u64 {
+    u64::from(low) | (u64::from(high) << 32)
+}
+
 /// The seeds, by name.
 pub fn seeds() -> Vec<(&'static str, Input)> {
     let create = || simple(C::CREATE_PARTITION, &[]);
+    let (ss, rip) = (SUBLEAF_SIGNIFICANT, u64::from(RIP.0));
     let deposit = |frames: &[u64]| {
         let input: Vec<u64> = [0].iter().chain(frames).copied().collect();
         reps(C::DEPOSIT_MEMORY, frames.len() as u16, 0, &input)
@@ -238,16 +249,49 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             "vp-calls",
             run(vec![
                 create(),
-                simple(C::CREATE_VP, &[CHILD, 0]),
-                simple(C::GET_VP_REGISTERS, &[CHILD, 0]),
-                simple(C::SET_VP_REGISTERS, &[CHILD, 0]),
-                simple(C::GET_VP_STATE, &[CHILD, 0]),
-                simple(C::SET_VP_STATE, &[CHILD, 0]),
-                simple(C::TRANSLATE_GVA, &[CHILD, 0]),
-                simple(C::ASSERT_INTERRUPT, &[CHILD, 0]),
-                simple(C::GET_SUPPORTED_CPUID, &[]),
-                simple(C::SET_VP_CPUID, &[CHILD, 0]),
-                simple(C::SET_MSR_POLICY, &[CHILD]),
+                // The policy calls, and a hypercall policy that reads its codes from an MSR
+                // policy's ranges, which hv has no fast path to take.
+                simple(C::SET_MSR_POLICY, &[CHILD, 0]),
+                simple(C::SET_HYPERCALL_POLICY, &[CHILD, 0]),
+                simple(
+                    C::SET_HYPERCALL_POLICY,
+                    &[CHILD, 2, pair(0x174, 0x176), pair(0xc000_0080, 0xc000_0080)],
+                ),
+                // VP 0, with its run page in root frames 30h and 31h.
+                simple(C::CREATE_VP, &[CHILD, 0, 0x30, 0x31]),
+                // A CPUID entry for a leaf that hv hides, then one for each of leaf 7's first two
+                // subleaves.
+                simple(
+                    C::SET_VP_CPUID,
+                    &[CHILD, pair(0, 1), HIDDEN_LEAF.into(), 0, 0, 0],
+                ),
+                simple(
+                    C::SET_VP_CPUID,
+                    &[
+                        CHILD,
+                        pair(0, 2),
+                        7,
+                        ss.into(),
+                        0,
+                        0,
+                        pair(7, 1),
+                        pair(ss, 5),
+                        0,
+                        0,
+                    ],
+                ),
+                simple(C::ASSERT_INTERRUPT, &[CHILD, pair(0, NMI.0), 0]),
+                simple(C::SET_VP_REGISTERS, &[CHILD, pair(0, 1), rip, 0, 0x1000, 0]),
+                simple(C::GET_VP_REGISTERS, &[CHILD, pair(0, 1), rip]),
+                // GetVpState reports the state's size even without pages to hold it, then writes
+                // it to root frame 40h, from which SetVpState takes it back.
+                simple(C::GET_VP_STATE, &[CHILD, pair(0, XSAVE.0), 0]),
+                simple(C::GET_VP_STATE, &[CHILD, pair(0, XSAVE.0), 1, 0x40]),
+                simple(C::SET_VP_STATE, &[CHILD, pair(0, XSAVE.0), 1, 0x40]),
+                simple(C::TRANSLATE_GVA, &[CHILD, 0, 0, 5]),
+                simple(C::GET_SUPPORTED_CPUID, &[1, 7]),
+                stats(CHILD, StatsScope::VP),
+                fast(C::DELETE_VP, 1, 0),
                 fast(C::DELETE_VP, 1, 0),
             ]),
         ),
