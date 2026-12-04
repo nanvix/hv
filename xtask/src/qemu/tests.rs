@@ -51,6 +51,8 @@ fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
         Some(r"\EFI\hv\initramfs.img")
     );
     assert_eq!(config.root.cmdline, cmdline);
+    assert!(config.hv.unsafe_vtd_without_catch_all);
+    assert!(config.hv.unsafe_unlocked_platform);
     assert!(hv_toml("console=ttyS1\nquiet").is_err());
 }
 

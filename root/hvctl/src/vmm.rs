@@ -83,8 +83,6 @@ fn openvmm(manifest: &Manifest, boot: Vec<OsString>) -> Vec<OsString> {
     // with 0 when the guest powers off, and with RESET_STATUS or CRASH_STATUS when it resets or
     // triple-faults.
     let common = [
-        "--hypervisor",
-        "hv",
         "--processors",
         &processors,
         "--memory",
@@ -96,8 +94,13 @@ fn openvmm(manifest: &Manifest, boot: Vec<OsString>) -> Vec<OsString> {
         "--guest-crash-action",
         &crash,
     ];
+    // `args` may name the hv backend itself, to give it options (docs/hvctl.md).
+    let backend: &[&str] = match manifest.hypervisor() {
+        Ok(Some(_)) => &[],
+        _ => &["--hypervisor", "hv"],
+    };
     // The guest's COM1 goes to the journal, through the service's stderr.
-    let mut args: Vec<OsString> = (common.iter().chain(&["--com1", "stderr"]))
+    let mut args: Vec<OsString> = (backend.iter().chain(&common).chain(&["--com1", "stderr"]))
         .map(OsString::from)
         .collect();
     args.extend(boot);
