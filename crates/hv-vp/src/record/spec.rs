@@ -3,18 +3,30 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::register::interrupt_state;
+use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::TSC;
+use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::reg_value;
 use hv_spec::abi::xsave::XSAVE_REST;
-use hv_spec::state::{Event, RunState, Vp};
+use hv_spec::prim::Regs;
+use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
+use hv_virt::guest::spec::GuestState;
+use hv_virt::guest::{Activity as Run, CHILD_CR0, Reg, Segment};
+use hv_virt::processor::Processor;
 
 use super::*;
 use crate::directory::Records;
-use crate::vps::regs::spec::{agrees, held, lemma_agrees, names, value};
+use crate::exits::OWNED_CR4;
+use crate::vps::regs::Loc;
+use crate::vps::regs::spec::{
+    agrees, held, lemma_agrees, name_of, names, plain, segment_index, value,
+};
 
 verus! {
 
@@ -103,6 +115,115 @@ pub proof fn lemma_view<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
         assert(names().contains(n));
     }
     assert(names().contains(XSAVE_REST));
+}
+
+/// The TLFS value of segment register `s` in registers `regs`: its base in bits 63:0, its limit in
+/// bits 95:64, its selector in bits 111:96, and its attributes in bits 127:112
+/// (`vps::regs::spec::segment_bits`).
+pub open spec fn segment_value(regs: Regs, s: Segment) -> u128 {
+    reg_value(regs, (name::ES.0 + segment_index(s)) as nat) as u128
+}
+
+/// The TLFS value of the GDTR (`gdtr`), or of the IDTR, in registers `regs`: its limit in bits
+/// 63:48, and its base in bits 127:64 (`vps::regs::spec::table_bits`).
+pub open spec fn table_value(regs: Regs, gdtr: bool) -> u128 {
+    reg_value(
+        regs,
+        if gdtr {
+            name::GDTR.0 as nat
+        } else {
+            name::IDTR.0 as nat
+        },
+    ) as u128
+}
+
+/// Register `r` of a child's VP whose registers, as hv-spec's model has them, are `regs`, as hv
+/// holds it in the VP's control block (`vps::regs::write`):
+/// - the registers that the block holds as they are (`vps::regs::spec::plain`) read as `regs`
+///   has them;
+/// - CR0 and CR4, which `regs` has as the VP sees them, with the bits that hv owns as hv sets
+///   them: CR0's CD and NW clear and NE set, and CR4's VMXE set and its other owned bits clear;
+/// - the segment and descriptor-table registers' fields, from their TLFS values;
+/// - IA32_DEBUGCTL, which no write to a child's registers reaches, 0, as are the registers that
+///   don't exist.
+pub open spec fn reg_of(regs: Regs, r: Reg) -> u64 {
+    match r {
+        Reg::Cr0 => (reg_value(regs, name::CR0.0 as nat) as u64 & !CHILD_CR0) | CR0_NE,
+        Reg::Cr4 => (reg_value(regs, name::CR4.0 as nat) as u64 & !OWNED_CR4) | CR4_VMXE,
+        Reg::DebugCtl => 0,
+        Reg::Base(s) => segment_value(regs, s) as u64,
+        Reg::Limit(s) => ((segment_value(regs, s) >> 64u128) as u32) as u64,
+        Reg::Selector(s) => ((segment_value(regs, s) >> 96u128) as u16) as u64,
+        Reg::Attributes(s) => ((segment_value(regs, s) >> 112u128) as u16) as u64,
+        Reg::GdtrBase => (table_value(regs, true) >> 64u128) as u64,
+        Reg::GdtrLimit => ((table_value(regs, true) >> 48u128) as u16) as u64,
+        Reg::IdtrBase => (table_value(regs, false) >> 64u128) as u64,
+        Reg::IdtrLimit => ((table_value(regs, false) >> 48u128) as u16) as u64,
+        _ => if plain(r) {
+            reg_value(regs, name_of(Loc::Block(r))) as u64
+        } else {
+            0
+        },
+    }
+}
+
+/// The activity that hv holds in a child's VP's control block for hv-spec's `activity`. hv-spec
+/// has no halted VP: the view shows a halted VP as active, so this gives back a record's activity
+/// only where it isn't halted (`determined`).
+pub open spec fn run_of(activity: Activity) -> Run {
+    match activity {
+        Activity::Active => Run::Active,
+        Activity::WaitForSipi => Run::WaitForSipi,
+        Activity::Shutdown => Run::Shutdown,
+    }
+}
+
+/// The state that a child's VP whose registers and activity, as hv-spec's model has them, are
+/// `regs` and `activity` enters with (`Processor::accepts`): its registers as hv holds them
+/// (`reg_of`), and the interrupt shadow and NMI blocking that its interrupt-state register holds.
+pub open spec fn state_of(regs: Regs, activity: Activity) -> GuestState {
+    let interrupt = reg_value(regs, name::INTERRUPT_STATE.0 as nat) as u64;
+    GuestState {
+        reg: |r: Reg| reg_of(regs, r),
+        activity: run_of(activity),
+        shadow: interrupt & interrupt_state::INTERRUPT_SHADOW != 0,
+        nmi_blocked: interrupt & interrupt_state::NMI_MASKED != 0,
+    }
+}
+
+/// The registers and activities that hv can enter a child's VP with on CPUs whose entry
+/// capabilities are `caps`: those whose state the backend's entry checks accept, but 32-bit PAE
+/// paging, which v0 refuses (`dispatch::pae_paging`). It's hv-spec's `Platform::enterable`, the
+/// set that DispatchVp's `state_valid` reads (T8), as the refinement instantiates it. The set is
+/// infinite, as the checks leave most registers' values free.
+pub open spec fn enterable<P: Processor>(caps: P::EntryCaps) -> ISet<(Regs, Activity)> {
+    ISet::new(
+        |p: (Regs, Activity)| P::accepts(caps, state_of(p.0, p.1)) && !state_of(p.0, p.1).pae(),
+    )
+}
+
+/// What DispatchVp's check of a record needs of it to decide exactly what hv-spec's `state_valid`
+/// decides of the record's view (`proofs::lemma_refused`), on CPUs with capabilities `caps`: its
+/// control block is canonical, with no injection planned and controls that every such CPU
+/// accepts, NMI exits among them (`Processor::lemma_valid_splits`, `lemma_controls_ok`), and its
+/// view determines its guest state (`determined`).
+pub open spec fn checkable<B: ControlBlock>(rec: Record<B>, caps: Caps) -> bool {
+    &&& rec.block.canonical()
+    &&& rec.block.guest().injection is None
+    &&& controls_wf(&rec.block, caps)
+    &&& determined(rec)
+}
+
+/// A record's view determines its guest state (`proofs::lemma_state_of`): CR0's and CR4's bits
+/// that hv owns are as hv sets them, IA32_DEBUGCTL is 0, the VP isn't halted, and the registers
+/// that don't exist read 0.
+pub open spec fn determined<B: ControlBlock>(rec: Record<B>) -> bool {
+    let g = rec.block.guest();
+    &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | CR0_NE
+    &&& g.reg(Reg::Cr4) == (g.cr4_owned.visible(g.reg(Reg::Cr4)) & !OWNED_CR4) | CR4_VMXE
+    &&& g.reg(Reg::DebugCtl) == 0
+    &&& g.activity != Run::Halted
+    &&& forall|r: Reg| !r.wf() ==> #[trigger] g.reg(r) == 0
 }
 
 } // verus!
