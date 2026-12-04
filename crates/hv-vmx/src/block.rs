@@ -97,7 +97,11 @@ impl Block {
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
             b.is_canonical(),
             forall|c: virt::Caps| #[trigger]
-                b.filter_ok(c) == spec::filter_frames_ok(filter.pa(), c.phys_width),
+                b.filter_ok(c) == spec::filter_frames_ok(
+                    filter.io_pa(),
+                    filter.msr_pa(),
+                    c.phys_width,
+                ),
     {
         let (io, msr) = (filter.io_pa(), filter.msr_pa());
         let choice = Choice {
@@ -740,10 +744,10 @@ impl ControlBlock for Block {
         crate::filter::spec::covered(msr)
     }
 
-    /// The bitmaps' three frames, from `Filter::pa`, are 4-KByte aligned and lie below
-    /// 2^`caps.phys_width`.
+    /// The bitmaps' three frames, the I/O bitmaps' two from `Filter::io_pa` and the MSR bitmap's at
+    /// `Filter::msr_pa`, are 4-KByte aligned and lie below 2^`caps.phys_width`.
     open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
-        spec::filter_frames_ok(filter.pa(), caps.phys_width)
+        spec::filter_frames_ok(filter.io_pa(), filter.msr_pa(), caps.phys_width)
     }
 
     /// The bitmaps that the controls name do (`Block::bitmaps_ok`).
