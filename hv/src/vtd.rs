@@ -208,19 +208,11 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
     };
     // SAFETY: as for the queues. Every unit's status word is its own queue's, in the boot pool,
     // which hv never takes back, so nothing else uses the word even if VT-d doesn't come up. The
-    // tables that the units walk take their frames from `PoolFrames`, which hands each frame out
-    // once and never takes one back, so they keep them even if VT-d doesn't come up.
-    let started = unsafe {
-        boot::start(
-            units,
-            dmar.haw,
-            domain,
-            VtdMem::new(0, true),
-            &mut PoolFrames,
-            &keep,
-            bound,
-        )
-    };
+    // tables that the units walk take their frames from the domain's `PoolFrames`, which hands
+    // each frame out once and never takes one back, so they keep them even if VT-d doesn't come
+    // up or the `Iommu` is dropped.
+    let started =
+        unsafe { boot::start(units, dmar.haw, domain, VtdMem::new(0, true), &keep, bound) };
     match started {
         Ok(iommu) => {
             info!(
