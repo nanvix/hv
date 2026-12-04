@@ -18,17 +18,21 @@
 //! - hardware's writes, guests' and devices' (`lemma_system_writes`);
 //! - an IOMMU's fill of its caches (`lemma_system_unit_fill`) or eviction from them
 //!   (`lemma_system_unit_evict`).
+//!
+//! It holds at the run loop's start, where no CPU caches anything (`lemma_system_start`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::EptCaps;
 use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
-use hv_hwspec::tlb::{TlbContext, TlbState, tlb_evicts, tlb_fill};
+use hv_hwspec::tlb::{CombinedCached, GuestPhysCached, TlbContext, TlbState, tlb_evicts, tlb_fill};
 use hv_paging::ept::cache::dropped;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::State;
+use hv_spec::system::init;
+use hv_spec::system::proofs::lemma_init;
 use vstd::prelude::*;
 
 use super::memory::hardware_wrote;
@@ -273,6 +277,73 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.system_ok(st, s, tlbs, ctxs, pm, with_unit(caches, i, cache), caps, eptp),
     {
         self.lemma_unit_evict(pm, caches, i, cache);
+    }
+
+    /// Partition `p`'s EPT is `settled` while its current generation begins at its last memory,
+    /// as the root's does in the table that `new` builds.
+    pub(in crate::partition) proof fn lemma_settled_fresh(&self, p: PartitionId)
+        requires
+            self.ept_history(p).len() - 1 <= self.start(p, self.generation(p)),
+        ensures
+            self.settled(p),
+    {
+    }
+
+    /// The machine at the run loop's start, where no CPU caches anything, is between calls
+    /// (`system_ok`): the table that `new` built refines `st`, an initial state of hv-spec, which
+    /// has no child, and the root's EPT is `settled`, which `new` gives. No CPU is in a partition
+    /// or holds a pair in the shootdown protocol's state `s`. The protocol's state, the EPT
+    /// pointers `eptp`, and `memory_ok` are boot's to give.
+    pub proof fn lemma_system_start(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+    )
+        requires
+            self.refines(st),
+            init(st),
+            protocol_ok(s),
+            self.agrees(s),
+            self.settled(ROOT),
+            forall|c: CpuId| #[trigger] st.cpus.contains_key(c) ==> s.local.contains_key(c),
+            forall|c: CpuId| #[trigger]
+                s.local.contains_key(c) ==> {
+                    &&& !(s.local[c].phase is Inside)
+                    &&& s.local[c].tlb == Set::<(nat, nat)>::empty()
+                    &&& tlbs(c).guest_phys == Set::<GuestPhysCached>::empty()
+                    &&& tlbs(c).combined == Set::<CombinedCached>::empty()
+                },
+            self.eptps_ok(eptp, caps),
+            self.memory_ok(pm, caches),
+        ensures
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+    {
+        lemma_init(st);
+        // hv-spec's initial state has the root alone, so the table has no child.
+        assert forall|p: PartitionId| #[trigger] self.ept_partition(p) implies self.settled(p) by {
+            if p != ROOT {
+                assert(st.partitions.contains_key(p) <==> self.live(p));
+                assert(!st.partitions.contains_key(p));
+            }
+        }
+        // No CPU holds a pair or caches anything.
+        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok(
+            s.local[c],
+            s.gens,
+            tlbs(c),
+            self.dead(),
+            caps,
+            eptp,
+        ) by {
+            let l = s.local[c];
+            assert forall|p: PartitionId, t: nat| !#[trigger] l.tlb.contains((p, t)) by {}
+        }
     }
 }
 

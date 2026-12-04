@@ -239,7 +239,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
     /// generations, on a platform without the enlightenments' fast paths, which hv doesn't have
-    /// yet: its discovery leaf for them reads as zeros. It refuses an EPT whose root table isn't
+    /// yet: its discovery leaf for them reads as zeros. The root's generation begins at its EPT's
+    /// last memory, so its EPT is `settled`. It refuses an EPT whose root table isn't
     /// one of hv's frames: no partition's EPT may share it, since CPUs tag what they cache with it
     /// (T4). It also refuses an EPT or a domain whose reserve, where its tables come from, the boot
     /// pool in hv, holds a frame that isn't in hv's own memory: no guest or device may write a
@@ -277,6 +278,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
                     && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
                     == 0 ==> table->0.refines(s),
+            table is Some ==> table->0.settled(ROOT),
     {
         let root_table = ept.root() / 4096;
         proof {
@@ -368,6 +370,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 o1::drops::lemma_drops_new(table);
                 proofs::lemma_new(table, s);
             }
+            // The root's generation begins at its EPT's last memory.
+            table.lemma_settled_fresh(ROOT);
         }
         Some(table)
     }
