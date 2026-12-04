@@ -158,7 +158,9 @@ pub unsafe fn run(cpu: &PerCpu) {
     }
     let mitigations = supported();
     // SAFETY: `supported` turns on only what CPUID enumerates, with the CPU's own IA32_SPEC_CTRL,
-    // and nothing else in hv writes the MSR.
+    // and nothing else in hv writes the MSR. No NMI reaches this CPU while it runs the smoke's
+    // guests, so hv's NMI handler never runs with a guest's IA32_SPEC_CTRL here: the bootstrap
+    // processor sends its NMI kicks only once every CPU has run them.
     unsafe { vmx.set_mitigations(mitigations) };
     info!("vmx: CPU {}: mitigations {mitigations:?}", cpu.index);
     run_vmcs(cpu.index, vmx);
