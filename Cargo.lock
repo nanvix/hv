@@ -222,6 +222,7 @@ dependencies = [
  "hv-acpi",
  "hv-boot",
  "hv-console",
+ "hv-ept",
  "hv-intrinsics",
  "hv-iommu",
  "hv-mm",
@@ -373,6 +374,7 @@ name = "hv-spec"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-hwspec",
  "vstd",
 ]
 

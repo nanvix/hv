@@ -5,6 +5,11 @@ between them, the invariants they maintain, and the trust boundaries. They follo
 [PLAN.md](../PLAN.md) (§1, §2, §4, §6–§8), and must stay consistent with it. Terms are defined in the
 [glossary](glossary.md).
 
+These pages and the [threat model](../threat-model.md) describe the approved design, which lands on `main` in steps:
+[theorem coverage](../theorem-coverage.md) tracks what's on `main`, and [composition](../composition.md) what's
+proved of how its pieces fit together. Where a page claims a protection that `main` doesn't enforce yet, such as a
+refusal at boot, it marks it as planned.
+
 ## Scope
 
 hv is an x86-64 type-1 hypervisor, written in Rust and verified with Verus. It boots through UEFI on bare metal

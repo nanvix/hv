@@ -17,21 +17,37 @@
 //! in setup, and while the lock holder holds it.
 
 use hv_abi_verus::diag::VpStats;
+#[cfg(verus_only)]
+use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
+use hv_spec::abi;
 #[cfg(verus_only)]
-use hv_spec::prim::{Frame, VpRef};
+use hv_spec::abi::decode::vp::{known_register, xsave_regs, xsave_size};
+#[cfg(verus_only)]
+use hv_spec::abi::encode::xsave_state;
+#[cfg(verus_only)]
+use hv_spec::hypercall::partition::handleable_msrs;
+#[cfg(verus_only)]
+use hv_spec::hypercall::supported_cpuid;
+#[cfg(verus_only)]
+use hv_spec::hypercall::translate;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers};
+#[cfg(verus_only)]
+use hv_spec::prim::{Frame, RegId, VpRef};
 #[cfg(verus_only)]
 use hv_spec::state::{Activity, CpuidKey, Event, IrqSource, Phase, RunState, Vp};
 use vstd::prelude::*;
 
-use super::NoMemory;
 #[cfg(verus_only)]
-use super::spec::{cpuid_of, msr_set, pool_of, retabled};
+use super::spec::{cpuid_of, msr_set, pool_of, retabled, root_page};
+use super::{AddressSpace, NoMemory};
+#[cfg(verus_only)]
+use crate::partition::vp::spec::regs_of;
 
 verus! {
 
@@ -131,6 +147,21 @@ pub trait Vps: Sized {
     spec fn value_valid(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>, name: nat, value: int) -> bool;
 
     spec fn wf(&self) -> bool;
+
+    /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,
+    /// and its reset values, its value checks, the MSRs that hv can handle, and the CPUID results
+    /// that hv accepts and can virtualize are hv-abi's.
+    proof fn lemma_abi()
+        ensures
+            forall|n: nat| known_register(n) ==> #[trigger] Self::known(n),
+            forall|n: nat| #[trigger] Self::reset_value(n) == abi::reset_value(n),
+            forall|v: Vp, n: nat, value: int| #[trigger]
+                Self::value_valid(v.cpuid, n, value) == abi::value_valid(v, n, value),
+            Self::handleable() == handleable_msrs(),
+            forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
+                Self::cpuid_allowed(key, result) == cpuid_allowed(key, result),
+            forall|q: (nat, nat)| #[trigger] Self::supported(q) == supported_cpuid(q),
+    ;
 
     /// Slot `p`, which holds no child, holds a new child in setup.
     fn open(&mut self, p: u16)
@@ -431,22 +462,115 @@ pub trait Vps: Sized {
             },
     ;
 
-    /// The host's TSC, now.
-    fn tsc(&self) -> u64;
+    /// The size, in bytes, of VP `i` of child `p`'s XSAVE state (hv-spec's `xsave_size`), which
+    /// its CPUID table fixes. It fits a page, as the VP's XSAVE area does.
+    fn state_size(&self, p: u16, i: u32) -> (n: u64)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+        ensures
+            n as nat == xsave_size(self.vps(p as nat)[i as nat]),
+            n <= PAGE_SIZE,
+    ;
 
-    /// Translates guest-virtual page `gva_page` as an access with the checks `flags` (TLFS's
-    /// validate read, write, and execute, and privilege exempt) by VP `i` of child `p`, which is
-    /// still, would in the VP's state: the walk's result code (hv-abi's `TranslateResult`) and, if
-    /// it succeeds, the guest-physical page. The walk reads the VP's guest page tables through the
-    /// child's EPT and changes nothing, not even their accessed and dirty bits.
-    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64)
+    /// Copies root page `page`, by page number, which is the root's RAM, into `out`. The root may
+    /// write the page at any time, so the copy may hold any bytes, and the call that made it acts
+    /// on the copy alone.
+    fn read_root(&self, frames: &Frames, page: u64, out: &mut Page)
+        requires
+            root_page(frames@, page as nat),
+    ;
+
+    /// Writes the XSAVE state of VP `i` of child `p`, which is still, with the registers `dirty`,
+    /// by name and value, in place of its own, to the start of root page `page`, by page number,
+    /// which is the root's RAM: hv-spec's `xsave_state`, which the page holds. It returns the
+    /// bytes that it wrote.
+    fn write_state(&self, frames: &Frames, p: u16, i: u32, dirty: &[(u32, u128)], page: u64) -> (r:
+        Ghost<Seq<u8>>)
         requires
             self.wf(),
             self.vps(p as nat).contains_key(i as nat),
             self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
+            root_page(frames@, page as nat),
+        ensures
+            ({
+                let vp = self.vps(p as nat)[i as nat];
+                r@ == xsave_state(vp, vp.regs.union_prefer_right(regs_of(dirty@)))
+            }),
+    ;
+
+    /// Whether VP `i` of child `p`, which is still, can take XSAVE state `state` as its own: XRSTORS
+    /// would take it as an area of the components that the VP's CPUID table enables (hv-spec's
+    /// `xsave_regs`).
+    fn takes_state(&self, p: u16, i: u32, state: &Page) -> (ok: bool)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+        ensures
+            ok == xsave_regs(self.vps(p as nat)[i as nat], state@) is Some,
+    ;
+
+    /// Whether VP `i` of child `p`, which is still and can take XSAVE state `state`, may hold each
+    /// register that the state gives.
+    fn state_valid(&self, p: u16, i: u32, state: &Page) -> (ok: bool)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            xsave_regs(self.vps(p as nat)[i as nat], state@) is Some,
+        ensures
+            ({
+                let vp = self.vps(p as nat)[i as nat];
+                let regs = xsave_regs(vp, state@)->Some_0;
+                ok == forall|n: RegId| #[trigger]
+                    regs.contains_key(n) ==> Self::value_valid(vp.cpuid, n, regs[n])
+            }),
+    ;
+
+    /// The host's TSC, now.
+    fn tsc(&self) -> u64;
+
+    /// Translates guest-virtual page `gva_page` as an access with the checks `flags` (TLFS's
+    /// validate read, write, and execute, and privilege exempt) by VP `i` of child `p`, which is
+    /// still, would in the VP's state, with the register page's dirty fields `dirty` in place of
+    /// the VP's own: the walk's result code (hv-abi's `TranslateResult`) and, if it succeeds, the
+    /// guest-physical page. The walk reads the VP's guest page tables through `space`, the child's
+    /// address space, and changes nothing, not even their accessed and dirty bits. The result is
+    /// hv-spec's `translate::vp_gva` through the words that the walk read.
+    fn translate<A: AddressSpace>(
+        &self,
+        space: &A,
+        p: u16,
+        i: u32,
+        dirty: &[(u32, u128)],
+        gva_page: u64,
+        flags: u64,
+    ) -> (r: (u32, u64))
+        requires
+            self.wf(),
+            space.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
             flags < 16,
+        ensures
+            exists|memory: Map<nat, nat>| #[trigger]
+                translate::vp_gva(
+                    space.view(),
+                    self.vps(p as nat)[i as nat],
+                    gva_page as nat,
+                    flags as nat,
+                    regs_of(dirty@),
+                    memory,
+                ) == (r.0 as nat, r.1 as nat),
     ;
 
     /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.
@@ -524,6 +648,41 @@ pub trait Vps: Sized {
                 final(self).vps(p as nat) == old(self).vps(p as nat).insert(
                     i as nat,
                     Vp { activity: Activity::Active, ..vp },
+                )
+            }),
+            forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).held() == old(self).held(),
+    ;
+
+    /// Sets the XSAVE state of VP `i` of child `p`, which is still, to `state`, which it can take,
+    /// with registers that it may hold: those that hv-spec's `xsave_regs` gives.
+    fn set_state(&mut self, p: u16, i: u32, state: &Page)
+        requires
+            old(self).wf(),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).phase(p as nat) == Some(Phase::Setup) || old(self).held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            xsave_regs(old(self).vps(p as nat)[i as nat], state@) is Some,
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                let regs = xsave_regs(vp, state@)->Some_0;
+                forall|n: RegId| #[trigger]
+                    regs.contains_key(n) ==> Self::value_valid(vp.cpuid, n, regs[n])
+            }),
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).wf(),
+            ({
+                let vp = old(self).vps(p as nat)[i as nat];
+                let regs = xsave_regs(vp, state@)->Some_0;
+                final(self).vps(p as nat) == old(self).vps(p as nat).insert(
+                    i as nat,
+                    Vp { regs: vp.regs.union_prefer_right(regs), ..vp },
                 )
             }),
             forall|q: nat| q != p ==> #[trigger] final(self).vps(q) == old(self).vps(q),
