@@ -21,7 +21,7 @@ verus! {
 
 impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
     /// What `c` keeps of `b`, which keeps this domain's tables, it keeps of this domain.
-    pub(super) proof fn lemma_kept_trans(&self, b: &Self, c: &Self)
+    pub(crate) proof fn lemma_kept_trans(&self, b: &Self, c: &Self)
         requires
             self.kept_by(b),
             b.kept_by(c),
