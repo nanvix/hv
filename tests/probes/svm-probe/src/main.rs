@@ -13,6 +13,7 @@
 #![no_main]
 
 mod guest;
+mod idt;
 mod probes;
 #[path = "../../verus-spike/probe/src/pvh.rs"]
 mod pvh;

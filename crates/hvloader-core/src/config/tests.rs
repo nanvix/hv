@@ -163,13 +163,13 @@ fn bounds_the_partitions_and_reserves_for_them() {
             "`hv.partitions` must be an integer from 1 to 16384",
         );
     }
-    // 256 partitions take 5376 KiB, and 3 take 63 KiB, which rounds up to 16 pages.
+    // 256 partitions take 12800 KiB, and 3 take 150 KiB, which rounds up to 38 pages.
     assert_eq!(
         parse(MINIMAL).unwrap().hv.reserve(),
-        (256 << 20) + (5376 << 10)
+        (256 << 20) + (12800 << 10)
     );
     let config = with_hv("reserve_mib = 64\npartitions = 3");
-    assert_eq!(config.reserve(), (64 << 20) + 16 * 4096);
+    assert_eq!(config.reserve(), (64 << 20) + 38 * 4096);
 }
 
 #[test]

@@ -34,9 +34,14 @@ const IBPB: u64 = 1 << 0;
 /// has IBPB and whether it may run children.
 struct Enumeration {
     known: AtomicBool,
+    vendor: [AtomicU32; 3],
+    leaf1_eax: AtomicU32,
     leaf7_edx: AtomicU32,
     leaf7_2_edx: AtomicU32,
     arch_capabilities: AtomicU64,
+    leaf8000_0008_ebx: AtomicU32,
+    leaf8000_0021_eax: AtomicU32,
+    leaf8000_0021_ecx: AtomicU32,
     ibpb: AtomicBool,
     children: AtomicBool,
 }
@@ -44,9 +49,14 @@ struct Enumeration {
 static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
     Enumeration {
         known: AtomicBool::new(false),
+        vendor: [const { AtomicU32::new(0) }; 3],
+        leaf1_eax: AtomicU32::new(0),
         leaf7_edx: AtomicU32::new(0),
         leaf7_2_edx: AtomicU32::new(0),
         arch_capabilities: AtomicU64::new(0),
+        leaf8000_0008_ebx: AtomicU32::new(0),
+        leaf8000_0021_eax: AtomicU32::new(0),
+        leaf8000_0021_ecx: AtomicU32::new(0),
         ibpb: AtomicBool::new(false),
         children: AtomicBool::new(false),
     }
@@ -63,11 +73,15 @@ const PUBLISHED: u8 = 1 << 7;
 /// controls of IA32_SPEC_CTRL are the bootstrap processor's run children.
 static BOOT: AtomicU32 = AtomicU32::new(0);
 
-/// Records what the CPU that runs this, whose data is `cpu`, enumerates for its mitigations: CPUID
-/// leaf 7's EDX for subleaves 0 and 2, and IA32_ARCH_CAPABILITIES where CPUID lists it, each read
-/// only where the CPU has it. The CPU calls this before it comes online.
+/// Records what the CPU that runs this, whose data is `cpu`, enumerates for its mitigations:
+/// CPUID's vendor and leaf 1's EAX, with the CPU's family, leaf 7's EDX for subleaves 0 and 2,
+/// IA32_ARCH_CAPABILITIES where CPUID lists it, and leaves 80000008H's EBX and 80000021H's EAX and
+/// ECX, where AMD enumerates IBPB, IA32_SPEC_CTRL, Automatic IBRS, and the vulnerabilities that
+/// don't affect the CPU, each read only where the CPU has it. The CPU calls this before it comes
+/// online.
 pub fn enumerate(cpu: &PerCpu) {
-    let (leaf7_eax, leaf7_edx) = if cpu::cpuid(0, 0).eax >= 7 {
+    let leaf0 = cpu::cpuid(0, 0);
+    let (leaf7_eax, leaf7_edx) = if leaf0.eax >= 7 {
         let leaf7 = cpu::cpuid(7, 0);
         (leaf7.eax, leaf7.edx)
     } else {
@@ -84,11 +98,33 @@ pub fn enumerate(cpu: &PerCpu) {
     } else {
         0
     };
+    let extended = cpu::cpuid(0x8000_0000, 0).eax;
+    let leaf8000_0008_ebx = if extended >= 0x8000_0008 {
+        cpu::cpuid(0x8000_0008, 0).ebx
+    } else {
+        0
+    };
+    let (leaf8000_0021_eax, leaf8000_0021_ecx) = if extended >= 0x8000_0021 {
+        let leaf = cpu::cpuid(0x8000_0021, 0);
+        (leaf.eax, leaf.ecx)
+    } else {
+        (0, 0)
+    };
     let e = &ENUMERATIONS[cpu.index as usize];
+    for (word, value) in e.vendor.iter().zip([leaf0.ebx, leaf0.edx, leaf0.ecx]) {
+        word.store(value, Ordering::Relaxed);
+    }
+    e.leaf1_eax.store(cpu::cpuid(1, 0).eax, Ordering::Relaxed);
     e.leaf7_edx.store(leaf7_edx, Ordering::Relaxed);
     e.leaf7_2_edx.store(leaf7_2_edx, Ordering::Relaxed);
     e.arch_capabilities
         .store(arch_capabilities, Ordering::Relaxed);
+    e.leaf8000_0008_ebx
+        .store(leaf8000_0008_ebx, Ordering::Relaxed);
+    e.leaf8000_0021_eax
+        .store(leaf8000_0021_eax, Ordering::Relaxed);
+    e.leaf8000_0021_ecx
+        .store(leaf8000_0021_ecx, Ordering::Relaxed);
     e.known.store(true, Ordering::Release);
 }
 
@@ -100,9 +136,14 @@ fn enumerated(index: usize) -> Enumerated {
         stop::fatal(|| error!("mitigations: CPU {index} is online but didn't enumerate"));
     }
     Enumerated {
+        vendor: e.vendor.each_ref().map(|word| word.load(Ordering::Relaxed)),
+        leaf1_eax: e.leaf1_eax.load(Ordering::Relaxed),
         leaf7_edx: e.leaf7_edx.load(Ordering::Relaxed),
         leaf7_2_edx: e.leaf7_2_edx.load(Ordering::Relaxed),
         arch_capabilities: e.arch_capabilities.load(Ordering::Relaxed),
+        leaf8000_0008_ebx: e.leaf8000_0008_ebx.load(Ordering::Relaxed),
+        leaf8000_0021_eax: e.leaf8000_0021_eax.load(Ordering::Relaxed),
+        leaf8000_0021_ecx: e.leaf8000_0021_ecx.load(Ordering::Relaxed),
     }
 }
 
@@ -113,9 +154,14 @@ fn enumerated(index: usize) -> Enumerated {
 /// CPU enters a guest.
 pub fn share() {
     let mut cpus = [Enumerated {
+        vendor: [0; 3],
+        leaf1_eax: 0,
         leaf7_edx: 0,
         leaf7_2_edx: 0,
         arch_capabilities: 0,
+        leaf8000_0008_ebx: 0,
+        leaf8000_0021_eax: 0,
+        leaf8000_0021_ecx: 0,
     }; MAX_CPUS];
     let mut n = 0;
     for cpu in percpu::cpus()

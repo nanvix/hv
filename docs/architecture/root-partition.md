@@ -12,8 +12,8 @@ This page describes the contracts it runs under; how hv builds it is on the [boo
 - The root is **confined** by hv. It can never reach hv's memory, from the CPU (EPT) or by device DMA (VT-d), and
   every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start unless firmware closed
   the host bridge's registers that could remap memory or move the IOMMU's registers, so the root can't reprogram the
-  platform around hv; until its table of host-bridge families lands, it refuses every real host bridge
-  ([boot](boot.md#vt-d-first), [threat model](../threat-model.md#residual-risks-and-known-limitations)).
+  platform around hv. It checks them on the Intel Core lines that its table of host bridges lists, and refuses every
+  other host bridge ([boot](boot.md#vt-d-first)).
 - A root failure is a platform failure. When the root triple-faults, or touches memory that its identity EPT leaves
   out, hv's frames or the IOMMU's registers, hv panics and resets the platform explicitly (owner decision,
   2026-12-02; [rationale](#design-rationale)). The reset is explicit because under QEMU/WHPX, a triple fault of hv
