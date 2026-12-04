@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about nested walks: a walk depends only on the entries that it reads, and the bits of
-//! EXITINFO1 that the model describes.
+//! Lemmas about nested walks: a walk depends only on the entries that it reads, and it writes
+//! nothing to tables whose entries already set the accessed and dirty bits that it would set; and
+//! the bits of EXITINFO1 that the model describes.
 
 use vstd::prelude::*;
 
@@ -90,6 +91,49 @@ pub proof fn lemma_npt_walk_from_frame(
             assert(npt_walk_reads(m1, caps, gpa, lvl, t, addr, at));
         }
         lemma_npt_walk_from_frame(m1, m2, caps, gpa, below, next, p.and(npt_entry_perms(caps, e)));
+    }
+}
+
+/// Nested walks write nothing to tables whose present entries already set the accessed bit, and
+/// whose entries that map pages also set the dirty bit, as hv's nested tables do.
+pub proof fn lemma_npt_preset_unwritten(
+    before: PhysMem,
+    after: PhysMem,
+    caps: NptCaps,
+    ncr3: u64,
+    gpa: GuestPhysAddr,
+)
+    requires
+        npt_walk_writes(before, after, caps, ncr3, gpa),
+        forall|a: PhysAddr, at: nat| #[trigger]
+            npt_walk_reads(before, caps, gpa, npt_levels(caps), ncr3, a, at) && npt_present(
+                before(a),
+            ) ==> before(a) & 0x20 != 0 && (npt_is_leaf(before(a), at) ==> before(a) & 0x40 != 0),
+    ensures
+        forall|a: PhysAddr| #![trigger after(a)] after(a) == before(a),
+{
+    assert forall|a: PhysAddr| #![trigger after(a)] after(a) == before(a) by {
+        if after(a) != before(a) {
+            let at = choose|at: nat| #[trigger]
+                npt_walk_reads(before, caps, gpa, npt_levels(caps), ncr3, a, at) && npt_ad_update(
+                    before(a),
+                    at,
+                    after(a),
+                );
+            let (b, f) = (before(a), after(a));
+            let set: u64 = if npt_is_leaf(b, at) {
+                0x60
+            } else {
+                0x20
+            };
+            assert(npt_present(b));
+            assert(b & set == set) by {
+                assert(b & 0x20 != 0 && b & 0x40 != 0 ==> b & 0x60u64 == 0x60u64) by (bit_vector);
+                assert(b & 0x20 != 0 ==> b & 0x20u64 == 0x20u64) by (bit_vector);
+            }
+            assert(f & !set == b & !set && b & set & !f == 0 && b & set == set ==> f == b)
+                by (bit_vector);
+        }
     }
 }
 

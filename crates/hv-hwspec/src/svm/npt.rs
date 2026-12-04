@@ -2,9 +2,9 @@
 // Licensed under the MIT License.
 
 //! Nested paging's translation of guest-physical addresses (APM Vol. 2 §15.25): the nested walk
-//! through the tables that N_CR3 locates, in the host's long-mode paging format (§5.3, §5.4), and
-//! the nested page faults that exit with #VMEXIT(NPF) (§15.25.7). The accessed and dirty bits that
-//! walks set aren't modeled.
+//! through the tables that N_CR3 locates, in the host's long-mode paging format (§5.3, §5.4); the
+//! accessed and dirty bits that it sets; and the nested page faults that exit with #VMEXIT(NPF)
+//! (§15.25.7).
 //!
 //! The model covers nested paging as `svm::vmrun::vmcb_modeled` enables it: the guest-mode execute
 //! trap, supervisor shadow-stack checks, read-only guest page tables, paging-write, verify
@@ -264,6 +264,41 @@ pub open spec fn npt_walk_reads(
         addr,
         at,
     )))
+}
+
+/// Whether the processor may change the nested page-table entry `before`, which a nested walk
+/// read at `level`, into `after` (§5.4.1, §5.4.2, §15.25.5): only if it's present, and then only
+/// by setting the accessed bit (5), and in an entry that maps a page, the dirty bit (6). It never
+/// clears them. A nested walk for a guest page-table entry sets both in the leaf.
+pub open spec fn npt_ad_update(before: u64, level: nat, after: u64) -> bool {
+    let set: u64 = if npt_is_leaf(before, level) {
+        0x60
+    } else {
+        0x20
+    };
+    &&& npt_present(before) || after == before
+    &&& after & !set == before & !set
+    &&& before & set & !after == 0
+}
+
+/// Whether nested walks of `gpa` through the tables that `ncr3` locates may change memory `before`
+/// into `after`: only in the entries that the walk reads, as `npt_ad_update` allows. The processor
+/// may walk at any time, speculatively too (§5.4.2).
+pub open spec fn npt_walk_writes(
+    before: PhysMem,
+    after: PhysMem,
+    caps: NptCaps,
+    ncr3: u64,
+    gpa: GuestPhysAddr,
+) -> bool {
+    forall|a: PhysAddr|
+        #![trigger after(a)]
+        after(a) != before(a) ==> exists|at: nat| #[trigger]
+            npt_walk_reads(before, caps, gpa, npt_levels(caps), ncr3, a, at) && npt_ad_update(
+                before(a),
+                at,
+                after(a),
+            )
 }
 
 } // verus!
