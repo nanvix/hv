@@ -19,7 +19,8 @@ mod gdt;
     feature = "test-crash",
     feature = "test-hang",
     feature = "test-mce",
-    feature = "test-dma"
+    feature = "test-dma",
+    feature = "test-takeover"
 ))]
 mod hooks;
 mod idt;
@@ -127,6 +128,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    #[cfg(feature = "test-takeover")]
+    hooks::takeover::retake(&mut vtd, &dmar, &table, layout.pool);
     #[cfg(feature = "test-dma")]
     hooks::dma::probe(&mut vtd, &table, layout.pool);
     frames::start(table, boot.hv.deposit_limit);
