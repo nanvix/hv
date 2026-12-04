@@ -534,7 +534,7 @@ impl Processor for Cpu {
         let saved = save(&block.vmcs);
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
-        let ran = unsafe { run::run(&self.caps, &mut block.vmcs) };
+        let ran = unsafe { run::run(&self.caps, &mut block.vmcs, &mut self.soft, block.child) };
         if matches!(ran, Err(run::NotRun::Failed(_))) {
             // A VMX instruction failed although the shadow passed the checks, which leaves the
             // VMCS's launch state unknown: the processor stops there.

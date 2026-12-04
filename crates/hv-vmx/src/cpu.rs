@@ -15,6 +15,7 @@ use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
 use crate::offer;
+use crate::run::SoftSwitch;
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
@@ -237,6 +238,8 @@ pub struct Cpu {
     pub(crate) current: Option<u64>,
     /// The EPT roots under which the processor may cache translations (`Processor::cached`).
     pub(crate) tags: Ghost<Set<u64>>,
+    /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
+    pub(crate) soft: SoftSwitch,
 }
 
 impl Cpu {
@@ -382,6 +385,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             shared,
             current: None,
             tags: Ghost(Set::empty()),
+            soft: SoftSwitch::new(),
         },
     )
 }
