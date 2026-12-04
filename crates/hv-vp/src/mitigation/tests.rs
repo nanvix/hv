@@ -418,7 +418,10 @@ fn tsa_goes_by_the_bits_of_the_variants_that_affect_the_family() {
             leaf8000_0021_ecx: AMD_TSA_NO,
             ..cpu
         };
-        assert!(!unaffected.choose().verw, "family {family:#x} with them all");
+        assert!(
+            !unaffected.choose().verw,
+            "family {family:#x} with them all"
+        );
         for bit in [1 << 1, 1 << 2] {
             let partly = Enumerated {
                 leaf8000_0021_ecx: AMD_TSA_NO & !bit,

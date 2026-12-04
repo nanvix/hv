@@ -394,7 +394,7 @@ impl Enumerated {
             } else {
                 AMD_TSA_NO
             };
-            0x19 <= family && family <= 0x1a && self.leaf8000_0021_ecx & no != no
+            (0x19..=0x1a).contains(&family) && self.leaf8000_0021_ecx & no != no
         } else {
             (self.leaf7_edx & MD_CLEAR != 0 && buffers) || (caps & FB_CLEAR != 0 && mmio) || (caps
                 & RFDS_CLEAR != 0 && caps & RFDS_NO == 0)
@@ -407,9 +407,9 @@ impl Enumerated {
             Bhi::Clear
         };
         let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0;
-        let retbleed = amd && 0x15 <= family && family <= 0x18 && self.leaf8000_0008_ebx
-            & AMD_BTC_NO == 0;
-        let srso = amd && 0x17 <= family && family <= 0x1a && self.leaf8000_0021_eax & AMD_SRSO_NO
+        let retbleed = amd && (0x15..=0x18).contains(&family) && self.leaf8000_0008_ebx & AMD_BTC_NO
+            == 0;
+        let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
             == 0;
         let reduce = srso && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0;
         Mitigations {
