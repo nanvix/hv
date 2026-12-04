@@ -143,17 +143,17 @@ enum Access {
 
 /// What the root's CPUID view depends on besides the CPU's results (`cpuid::Config`).
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-struct Config {
-    hide_monitor: bool,
-    rdtscp: bool,
-    invpcid: bool,
-    xsaves: bool,
-    user_wait: bool,
-    topology: [u16; 6],
+pub(crate) struct Config {
+    pub(crate) hide_monitor: bool,
+    pub(crate) rdtscp: bool,
+    pub(crate) invpcid: bool,
+    pub(crate) xsaves: bool,
+    pub(crate) user_wait: bool,
+    pub(crate) topology: [u16; 6],
 }
 
 impl Config {
-    fn cpuid(self) -> cpuid::Config {
+    pub(crate) fn cpuid(self) -> cpuid::Config {
         cpuid::Config {
             hide_monitor: self.hide_monitor,
             rdtscp: self.rdtscp,
