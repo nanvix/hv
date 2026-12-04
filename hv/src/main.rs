@@ -191,7 +191,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::dma::probe(&mut vtd, &table, layout.pool);
     // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
     #[cfg(not(feature = "test-root"))]
-    let kernel = ept.and_then(|_| linux::load(&boot, &regions, &table));
+    let kernel = ept
+        .as_ref()
+        .and_then(|_| linux::load(&boot, &regions, &table));
     frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
@@ -273,7 +275,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-shootdown")]
     shootdown_smoke::run();
     root::share(
-        ept,
+        ept.as_ref().map(hv_partition::ports::RootEpt::root),
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
