@@ -214,7 +214,7 @@ sequenceDiagram
 | Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open`, the table's `known` (#1264), and `smrr_range` and `smrr_covers` (#1265) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
 | ACPI | `hv_acpi`'s RSDP, MADT, FADT, HPET and DMAR parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
 | CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
-| hv's address space | `hv_paging::hv`'s builder | Describes hv's image by parts at its link addresses, each with its own rights and the page below the boot stack left out; the boot pool, the persistent log and the framebuffer at their identity addresses; and RAM and the ACPI tables in the direct map, which leaves out the image, so nothing maps hv's code writable. Maps the CPUs' stacks above guard pages, then loads CR3. Writes hv's PAT, whose entries 0 to 3 keep their power-up types and whose entries 4 and 5 hold WC and WP for NPT's leaves (#1343); hv's own mappings use only entries 0 and 3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario; hv-paging's test that hv's mappings use only PAT entries 0 and 3, and exception-gp, which reads the PAT back |
+| hv's address space | `hv_paging::hv`'s builder | Describes hv's image by parts at its link addresses, each with its own rights and the page below the boot stack left out; the boot pool, the persistent log and the framebuffer at their identity addresses; and RAM and the ACPI tables in the direct map, which leaves out the image, so nothing maps hv's code writable. Maps the CPUs' stacks above guard pages. Each CPU, the APs included, writes hv's PAT as it loads CR3 (`enter`): entries 0 to 3 keep their power-up types, and entries 4 and 5 hold WC and WP for NPT's leaves (#1343); hv's own mappings use only entries 0 and 3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario; hv-paging's test that hv's mappings use only PAT entries 0 and 3, and exception-gp, which reads the PAT back |
 | x2APIC | `hv_smp::x2apic`'s ICR encodings | x2APIC mode before the first IPI | TRUSTED: x2APIC driver; boot-smoke |
 | VMX bring-up | `hv_vmx::cpu::enter`: discovery against hv-hwspec's capabilities, IA32_FEATURE_CONTROL, the CR0 and CR4 fixed bits, VMXON | On hv's page tables, which each CPU keeps, so its host state holds their CR3; the bootstrap processor before the APs; each CPU's own VMXON region, set before the CPU comes online | TRUSTED: VMX bring-up; vmx-smoke |
 | APs | `hv_smp::x2apic` | INIT and two SIPIs at the SDM's delays; one AP at a time on the trampoline; `online` published with Release and read with Acquire | TRUSTED: AP startup; smp-smoke, and svm-smoke in CI, which boots four CPUs with AMD-V under TCG (#1345) |
@@ -435,11 +435,11 @@ the root's identity domain (#678), the partition table's shootdown port over hv-
 the VP records' state, the slots' events, and the partitions' MSR policy (#1298), hv's directory of the children's VPs
 over its pool's frames (`hv/src/world.rs`, #1299), the children's filter (#1302), the VP port's first layers, with
 #810's control block, built and verified on two trusted primitives (#821), the policy (#845, #847, #857, #858), the
-register layers (#865 to #907), and TranslateGva's walk over the child's memory (#1290, #1294, #1297, #1300), and the
-glue's side of Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and
-`Table::census` (#1123, #679). In review:
-- the ports: the walk's tests (#1301), and the rest of the VP directory's port implementation: the register page, the
-  port's state, its proofs, and its implementation (#1310 to #1314); the blocks glue comes with the VP port;
+register layers (#865 to #907), TranslateGva's walk over the child's memory, with its tests (#1290, #1294, #1297,
+#1300, #1301), and the port's register page and state (#1310, #1311), and the glue's side of Stats' exits and frames
+scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679). In review:
+- the ports: the rest of the VP directory's port implementation, its frame helpers and proofs, and its implementation
+  (#1312 to #1314); the blocks glue comes with the VP port;
 - DispatchVp (#774) and the MTRR arm (#758);
 - #749, which implements `Table::census` over `Partitions::census`.
 
