@@ -6,6 +6,9 @@
 //! as `run` last wrote or read them.
 //! - The stable controls: the control fields that `run` writes but those of `spec::entry_writes`,
 //!   which change from entry to entry or across an exit (`Stable`).
+//! - Field by field, the controls of `spec::entry_writes` that keep their value across an exit,
+//!   and the XSS-exiting bitmap, as `run` last wrote each (`Recent`). The VM-entry controls, the
+//!   EPT pointer, and the VM-entry interruption information don't (`hv_intrinsics::vmx::volatile`).
 //! - The host state, with host IA32_SYSENTER_CS (`HostKey`).
 //! - The guest state that `run` reads back after an exit: its segment registers
 //!   (`GuestSegments`), and the rest but the VMCS link pointer, which an exit doesn't save
@@ -13,9 +16,9 @@
 //!
 //! A copy holds only while the model has every field of its group with the copy's value
 //! (`Known::inv`), so a group that equals its copy is in the VMCS already. Every control and
-//! host-state field survives an entry (`hv_intrinsics::vmx::survives`), so the first two copies do
-//! too. A guest-state field doesn't, so an entry drops the guest copies, and the reads after its
-//! exit make them again.
+//! host-state field that the copies hold survives an entry (`hv_intrinsics::vmx::survives`), so
+//! those copies do too. A guest-state field doesn't, so an entry drops the guest copies, and the
+//! reads after its exit make them again.
 
 use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::Held;
@@ -29,7 +32,6 @@ verus! {
 #[derive(Clone, Copy)]
 pub struct Stable {
     pub pin: u32,
-    pub proc1: u32,
     pub proc2: u32,
     pub exit: u32,
     pub cr3_target_count: u32,
@@ -50,6 +52,50 @@ pub struct Stable {
     pub cr4_read_shadow: u64,
     /// Written only with "use TSC scaling" (secondary bit 25).
     pub tsc_multiplier: u64,
+}
+
+/// The control fields that `run` writes at every entry, but skips where the VMCS holds them
+/// already, as `run` last wrote them, each while it's known: the primary processor-based controls,
+/// which the interrupt and NMI windows change, the error code and instruction length of the event
+/// that the entry injects, and the XSS-exiting bitmap.
+#[derive(Clone, Copy)]
+pub struct Recent {
+    pub proc1: Option<u32>,
+    pub error_code: Option<u32>,
+    pub length: Option<u32>,
+    pub xss: Option<u64>,
+}
+
+impl Recent {
+    /// None of the fields known.
+    pub fn none() -> (r: Recent)
+        ensures
+            r.proc1 is None && r.error_code is None && r.length is None && r.xss is None,
+    {
+        Recent { proc1: None, error_code: None, length: None, xss: None }
+    }
+}
+
+/// Whether `copy` is `value`.
+pub(super) fn same_u32(copy: Option<u32>, value: u32) -> (r: bool)
+    ensures
+        r ==> copy == Some(value),
+{
+    match copy {
+        Some(c) => c == value,
+        None => false,
+    }
+}
+
+/// Whether `copy` is `value`.
+pub(super) fn same_u64(copy: Option<u64>, value: u64) -> (r: bool)
+    ensures
+        r ==> copy == Some(value),
+{
+    match copy {
+        Some(c) => c == value,
+        None => false,
+    }
 }
 
 /// The host-state fields of a shadow, with host IA32_SYSENTER_CS, as `run` writes them.
@@ -135,6 +181,7 @@ pub struct GuestSegments {
 pub struct Known {
     pub(super) model: Held,
     pub(super) stable: Option<Stable>,
+    pub(super) recent: Recent,
     pub(super) host: Option<HostKey>,
     pub(super) regs: Option<GuestRegs>,
     pub(super) segments: Option<GuestSegments>,
@@ -208,7 +255,6 @@ pub fn stable(v: &Vmcs) -> (s: Stable)
     let (c, u) = (&v.checked.controls, &v.unchecked);
     Stable {
         pin: c.pin,
-        proc1: c.proc1,
         proc2: c.proc2,
         exit: c.exit,
         cr3_target_count: c.cr3_target_count,
@@ -236,16 +282,15 @@ fn same_stable(a: &Stable, b: &Stable) -> (r: bool)
     ensures
         r == (*a == *b),
 {
-    a.pin == b.pin && a.proc1 == b.proc1 && a.proc2 == b.proc2 && a.exit == b.exit
-        && a.cr3_target_count == b.cr3_target_count && a.io_bitmap_a == b.io_bitmap_a
-        && a.io_bitmap_b == b.io_bitmap_b && a.msr_bitmap == b.msr_bitmap && a.tsc_offset
-        == b.tsc_offset && a.vpid == b.vpid && a.exit_msr_store_count == b.exit_msr_store_count
-        && a.exit_msr_load_count == b.exit_msr_load_count && a.entry_msr_load_count
-        == b.entry_msr_load_count && a.exception_bitmap == b.exception_bitmap
-        && a.pf_error_code_mask == b.pf_error_code_mask && a.pf_error_code_match
-        == b.pf_error_code_match && a.cr0_mask == b.cr0_mask && a.cr0_read_shadow
-        == b.cr0_read_shadow && a.cr4_mask == b.cr4_mask && a.cr4_read_shadow == b.cr4_read_shadow
-        && a.tsc_multiplier == b.tsc_multiplier
+    a.pin == b.pin && a.proc2 == b.proc2 && a.exit == b.exit && a.cr3_target_count
+        == b.cr3_target_count && a.io_bitmap_a == b.io_bitmap_a && a.io_bitmap_b == b.io_bitmap_b
+        && a.msr_bitmap == b.msr_bitmap && a.tsc_offset == b.tsc_offset && a.vpid == b.vpid
+        && a.exit_msr_store_count == b.exit_msr_store_count && a.exit_msr_load_count
+        == b.exit_msr_load_count && a.entry_msr_load_count == b.entry_msr_load_count
+        && a.exception_bitmap == b.exception_bitmap && a.pf_error_code_mask == b.pf_error_code_mask
+        && a.pf_error_code_match == b.pf_error_code_match && a.cr0_mask == b.cr0_mask
+        && a.cr0_read_shadow == b.cr0_read_shadow && a.cr4_mask == b.cr4_mask && a.cr4_read_shadow
+        == b.cr4_read_shadow && a.tsc_multiplier == b.tsc_multiplier
 }
 
 /// Shadow `v`'s host-state fields.
@@ -303,7 +348,14 @@ impl Known {
         ensures
             k.fields() == Map::<u32, u64>::empty(),
     {
-        Known { model: Held::unknown(), stable: None, host: None, regs: None, segments: None }
+        Known {
+            model: Held::unknown(),
+            stable: None,
+            recent: Recent::none(),
+            host: None,
+            regs: None,
+            segments: None,
+        }
     }
 
     /// Whether the VMCS holds host-state fields `k` (`spec::host_known`).
@@ -339,6 +391,7 @@ impl Known {
         ensures
             final(self).fields() == old(self).fields(),
             final(self).stable is None,
+            final(self).recent == old(self).recent,
             final(self).host == old(self).host,
     {
         proof {
@@ -459,6 +512,92 @@ impl Known {
             use_type_invariant(&*self);
         }
         self.segments = None;
+    }
+
+    /// Takes the primary processor-based controls, and the injection's error code and instruction
+    /// length, out of `recent`, before `run` writes them: the VMCS holds each that's known.
+    pub(super) fn take_entry_recent(&mut self) -> (r: Recent)
+        ensures
+            final(self).fields() == old(self).fields(),
+            r == old(self).recent,
+            final(self).recent == (Recent {
+                proc1: None,
+                error_code: None,
+                length: None,
+                ..old(self).recent
+            }),
+            super::spec::recent_known(old(self).fields(), r),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let r = self.recent;
+        self.recent = Recent { proc1: None, error_code: None, length: None, ..r };
+        r
+    }
+
+    /// Keeps `proc1`, `error_code`, and `length` as the primary processor-based controls and the
+    /// injection's error code and instruction length, which the VMCS holds.
+    pub(super) fn remember_entry_recent(&mut self, proc1: u32, error_code: u32, length: u32)
+        requires
+            super::spec::has(old(self).fields(), crate::vmcs::field::PROC_CONTROLS, proc1 as u64),
+            super::spec::has(
+                old(self).fields(),
+                crate::vmcs::field::ENTRY_EXCEPTION_ERROR_CODE,
+                error_code as u64,
+            ),
+            super::spec::has(
+                old(self).fields(),
+                crate::vmcs::field::ENTRY_INSTRUCTION_LENGTH,
+                length as u64,
+            ),
+        ensures
+            final(self).fields() == old(self).fields(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let r = self.recent;
+        self.recent = Recent {
+            proc1: Some(proc1),
+            error_code: Some(error_code),
+            length: Some(length),
+            ..r
+        };
+    }
+
+    /// Takes the XSS-exiting bitmap out of `recent`, before `run` writes it: the VMCS holds it, if
+    /// it's known.
+    pub(super) fn take_xss(&mut self) -> (r: Option<u64>)
+        ensures
+            final(self).fields() == old(self).fields(),
+            final(self).recent == (Recent { xss: None, ..old(self).recent }),
+            r == old(self).recent.xss,
+            r matches Some(x) ==> super::spec::has(
+                old(self).fields(),
+                crate::vmcs::field::XSS_EXIT_BITMAP,
+                x,
+            ),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let r = self.recent.xss;
+        self.recent = Recent { xss: None, ..self.recent };
+        r
+    }
+
+    /// Keeps `x` as the XSS-exiting bitmap, which the VMCS holds.
+    pub(super) fn remember_xss(&mut self, x: u64)
+        requires
+            super::spec::has(old(self).fields(), crate::vmcs::field::XSS_EXIT_BITMAP, x),
+        ensures
+            final(self).fields() == old(self).fields(),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.recent = Recent { xss: Some(x), ..self.recent };
     }
 }
 

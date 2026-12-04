@@ -18,13 +18,13 @@ use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
-use super::known::{GuestRegs, GuestSegments, HostKey, Known, Stable};
+use super::known::{GuestRegs, GuestSegments, HostKey, Known, Recent, Stable};
 use super::spec::{
-    Entry, control_writes, entered, entry, entry_writes, guest_writes, host_key, host_known,
-    host_of, host_writes, made, passes, ran, regs_key, regs_known, regs_known_b, regs_known_c,
-    regs_known_d, regs_writes_a, regs_writes_b, regs_writes_c, regs_writes_d, segment_writes,
-    segments_key, segments_known, segments_of, segments_writes, stable_key, stable_known,
-    stable_of, writes,
+    Entry, control_writes, entered, entry, entry_writes, guest_writes, has, host_key, host_known,
+    host_of, host_writes, made, passes, ran, recent_apart, recent_known, regs_key, regs_known,
+    regs_known_b, regs_known_c, regs_known_d, regs_writes_a, regs_writes_b, regs_writes_c,
+    regs_writes_d, segment_writes, segments_key, segments_known, segments_of, segments_writes,
+    stable_key, stable_known, stable_of, writes,
 };
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Unchecked, Vmcs, field};
@@ -336,10 +336,22 @@ pub proof fn lemma_controls_known(w: Map<u32, u64>, v: Vmcs)
     assert(control_writes(w, v) =~= entry_writes(w, v));
 }
 
-/// After `v`'s control writes, the VMCS holds `v`'s stable control fields.
+/// After `v`'s control writes, the VMCS holds `v`'s stable control fields, and the fields of
+/// `entry_writes` that `Known::recent` keeps.
 pub proof fn lemma_controls_written(w: Map<u32, u64>, v: Vmcs)
     ensures
         stable_known(control_writes(w, v), stable_of(v)),
+        has(control_writes(w, v), field::PROC_CONTROLS, v.checked.controls.proc1 as u64),
+        has(
+            control_writes(w, v),
+            field::ENTRY_EXCEPTION_ERROR_CODE,
+            v.checked.controls.event_error_code as u64,
+        ),
+        has(
+            control_writes(w, v),
+            field::ENTRY_INSTRUCTION_LENGTH,
+            v.checked.controls.entry_instruction_length as u64,
+        ),
 {
     reveal(control_writes);
 }
@@ -360,6 +372,21 @@ pub proof fn lemma_stable_insert(m: Map<u32, u64>, e: u32, x: u64)
 {
 }
 
+/// Each field that `recent` knows survives an entry (`vmx::survives`).
+pub proof fn lemma_recent_kept(m: Map<u32, u64>)
+    ensures
+        forall|r: Recent| #[trigger] recent_known(m, r) ==> recent_known(vmx::kept(m), r),
+{
+}
+
+/// A write to a field that `recent` doesn't know keeps what it knows.
+pub proof fn lemma_recent_insert(m: Map<u32, u64>, e: u32, x: u64)
+    ensures
+        forall|r: Recent| #[trigger]
+            recent_known(m, r) && recent_apart(r, e) ==> recent_known(m.insert(e, x), r),
+{
+}
+
 /// A read that the model records returns the model's value for a field that the model has, so it
 /// keeps every copy.
 pub proof fn lemma_read_keeps(m: Map<u32, u64>, e: u32, v: u64)
@@ -367,6 +394,7 @@ pub proof fn lemma_read_keeps(m: Map<u32, u64>, e: u32, v: u64)
         m.contains_key(e) ==> v == m[e],
     ensures
         forall|s: Stable| #[trigger] stable_known(m, s) ==> stable_known(m.insert(e, v), s),
+        forall|r: Recent| #[trigger] recent_known(m, r) ==> recent_known(m.insert(e, v), r),
         forall|k: HostKey| #[trigger] host_known(m, k) ==> host_known(m.insert(e, v), k),
         forall|r: GuestRegs| #[trigger] regs_known(m, r) ==> regs_known(m.insert(e, v), r),
         forall|s: GuestSegments| #[trigger]
