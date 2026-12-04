@@ -7,7 +7,9 @@
 //! - `bootinfo`: BootInfo's magic and version, its validation with the memory map and the root's
 //!   command line, and the sort of the memory map's regions;
 //! - `dmar-present`, `dmar-table`, `dmar-units`, `dmar-unit-count`, and `dmar-unit-window`: the
-//!   DMAR, its remapping units, and their registers.
+//!   DMAR, its remapping units, and their registers;
+//! - `frame-table`: the frame table, over the physical addresses that CPUID gives, capped at the
+//!   root EPT's width, which VMX discovery takes from the record's VMX readings.
 //!
 //! The record of a native boot has no BootInfo, so only the DMAR's checks decide there. The
 //! replay takes BootInfo's word for hv's link address and image size, and the record's DMAR for
@@ -18,19 +20,25 @@ use std::fmt;
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, PAGE_SIZE, UnsafeSettings};
 use hv_acpi::dmar::{Dmar, RemappingStructure};
-use hv_bm_format::bootinfo::{Cpuid, Record, Tag};
-use hv_boot::info::{self, IDENTITY_MIN, LOWER_HALF_END};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag};
+use hv_boot::info::{self, IDENTITY_MIN, LOWER_HALF_END, Layout};
 use hv_boot::map::Kind;
 use hv_boot::regions::{self, Region};
 use hv_iommu::drhd::{self, Drhd};
+use hv_mm::table::FrameTable;
 use hv_mm::table::dmar::{Rmrr, Unit, register_bytes};
 use hv_mm::table::platform;
+use hv_vmx::caps::{Controls, Raw, discover};
 
 /// The longest memory map or command line that hv reads (`validation.rs`'s `MAX_BYTES`).
 const MAX_BYTES: u64 = 1 << 32;
 
 /// The most VT-d units that hv drives (`vtd.rs`'s `MAX_UNITS`).
 const MAX_UNITS: usize = (PAGE_SIZE / 4) as usize;
+
+/// The widest guest-physical addresses, in bits, that the root's 4-level EPT translates
+/// (`hv_ept::root::GPA_END`).
+const EPT_BITS: u64 = 48;
 
 /// What the replay found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,6 +47,8 @@ pub struct Replay {
     pub checks: Vec<Check>,
     /// What the replay took on trust, or left out, because the record doesn't show it.
     pub notes: Vec<String>,
+    /// The frame table's census, if hv builds its frame table.
+    pub census: Option<Census>,
 }
 
 /// One of hv's boot checks, as the replay made it.
@@ -64,12 +74,32 @@ pub enum Verdict {
     Unknown,
 }
 
+/// How many of the frame table's frames each owner holds when hv boots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Census {
+    /// The frames below the physical-address limit, which the table covers.
+    pub frames: u64,
+    /// The frames that have codes: the first 4 GiB, and the memory map's RAM and hv's regions.
+    pub span: u64,
+    pub hv: u64,
+    pub root: u64,
+    pub reserved: u64,
+}
+
 /// Why a check doesn't pass.
 enum Fail {
     /// hv refuses: the line that it logs, if any, and what the check found.
     Refuse(Option<String>, Option<String>),
     /// The replay can't tell, for this reason.
     Unknown(String),
+}
+
+/// What BootInfo's check gives the later checks.
+struct Boot {
+    layout: Layout,
+    regions: Vec<Region>,
+    /// CPUID 80000008H:EAX.
+    address_sizes: u32,
 }
 
 /// What hv takes from the DMAR (`vtd::Dmar`).
@@ -96,7 +126,17 @@ pub fn replay(record: &Record<'_>) -> Replay {
     // The DMAR's checks read BootInfo's settings and entry identity map, which hv reads once it
     // has validated BootInfo.
     let info = record.boot_info().map(|(_, info)| info);
-    replay.dmar(record, info.as_ref());
+    let dmar = replay.dmar(record, info.as_ref());
+    if replay.stopped() {
+        return replay;
+    }
+    let table = match (boot, dmar) {
+        (Some(boot), Some(dmar)) => frame_table(record, &boot, &dmar),
+        _ => Err(Fail::Unknown(
+            "it needs BootInfo's layout and the DMAR, which earlier checks didn't give".into(),
+        )),
+    };
+    replay.census = replay.add("frame-table", table);
     replay
 }
 
@@ -191,7 +231,7 @@ impl Replay {
 /// BootInfo's check: hv's `main` checks its magic and version before its log starts, then
 /// validates it (`validation::validate`), with the memory map and the command line that the
 /// record holds where hv reads them, and sorts the map's regions (`validation::regions`).
-fn boot(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
+fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
     let Some((address, info)) = record.boot_info() else {
         // After the address: the magic, a `u64`, then the version, a `u32`.
         let version = (record.section(Tag::BOOT_INFO))
@@ -224,7 +264,7 @@ fn boot(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
     let cmdline = read(cmdline.base, length, readable, recorded, "command line")?;
     let limit = platform::frame_limit(address_sizes);
     let image = (info.entry.image_virt, info.hv.image.size);
-    info::validate(&info, address, map_bytes, cmdline, limit, image.0, image.1)
+    let layout = info::validate(&info, address, map_bytes, cmdline, limit, image.0, image.1)
         .map_err(|reason| Fail::Refuse(Some(format!("BootInfo is invalid: {reason:?}")), None))?;
     let size = map.descriptor_size;
     let empty = Region {
@@ -237,8 +277,14 @@ fn boot(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
         let line = "the memory map has more regions than descriptors";
         return Err(Fail::Refuse(Some(line.into()), None));
     };
+    regions.truncate(count);
     let detail = format!("BootInfo at {address:#x}: {count} regions, frame limit {limit:#x}");
-    Ok(((), Some(detail)))
+    let boot = Boot {
+        layout,
+        regions,
+        address_sizes,
+    };
+    Ok((boot, Some(detail)))
 }
 
 /// The units' registers' check (`vtd::parse`): they lie on the entry identity map, which ends at
@@ -264,6 +310,41 @@ fn windows(windows: &[Unit], identity_end: Option<u64>) -> Result<(), Fail> {
     Ok(())
 }
 
+/// The frame table that `frames::table` builds, over the frames that CPUID 80000008H:EAX gives,
+/// capped at the root EPT's width (`root::ept_width`).
+fn frame_table(
+    record: &Record<'_>,
+    boot: &Boot,
+    dmar: &Remapping,
+) -> Result<(Census, Option<String>), Fail> {
+    let address_sizes = boot.address_sizes;
+    let (address_sizes, ept) = match discover(&raw(record)?) {
+        Ok(vmx) => {
+            let width = vmx.offer().phys_width.min(EPT_BITS) as u32;
+            let capped = (address_sizes & !0xff) | (address_sizes & 0xff).min(width);
+            (capped, format!("root EPT: {width}-bit addresses"))
+        }
+        Err(missing) => (
+            address_sizes,
+            format!("root EPT: none, VMX lacks {missing:?}"),
+        ),
+    };
+    let (regions, layout) = (&boot.regions, &boot.layout);
+    let (rmrrs, units) = (&dmar.rmrrs, &dmar.windows);
+    let table = FrameTable::from_platform(regions, layout, address_sizes, rmrrs, units)
+        .map_err(|refusal| refuses(refusal.to_string()))?;
+    let (frames, hv, root) = (table.frames(), table.hv_count(), table.root_count());
+    let detail = format!("{ept}; frame table: {frames:#x} frames, {hv:#x} of them hv's");
+    let census = Census {
+        frames,
+        span: table.span(),
+        hv,
+        root,
+        reserved: frames - hv - root,
+    };
+    Ok((census, Some(detail)))
+}
+
 /// What hv reads of the `len` bytes at `base` (`validation.rs`'s `bytes`): nothing unless they all
 /// lie below `readable`, and otherwise the bytes that the record holds, `recorded`, which must be
 /// as many.
@@ -283,6 +364,67 @@ fn read<'a>(
             "the record doesn't hold the {what} that BootInfo locates, {len:#x} bytes"
         ))),
     }
+}
+
+/// What VMX discovery reads (`hv_vmx::cpu::read_raw`), from the record's CPUID leaves and VMX
+/// readings, under the same conditions: a leaf above the processor's maximum, and an MSR that
+/// nothing enumerates, read as 0. hvloader reads only the enumerated MSRs, so a missing reading
+/// reads as 0 too.
+fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
+    let max_leaf = cpuid(record, 0, 0)?.eax;
+    let max_extended = cpuid(record, 0x8000_0000, 0)?.eax;
+    let enumerated = |present: bool, leaf: u32, subleaf: u32| {
+        if present {
+            cpuid(record, leaf, subleaf)
+        } else {
+            Ok(Cpuid::default())
+        }
+    };
+    let cpuid_1_ecx = cpuid(record, 1, 0)?.ecx;
+    let leaf7 = enumerated(max_leaf >= 7, 7, 0)?;
+    let cpuid_7_1_eax = enumerated(max_leaf >= 7 && leaf7.eax >= 1, 7, 1)?.eax;
+    let cpuid_80000001_edx = enumerated(max_extended >= 0x8000_0001, 0x8000_0001, 0)?.edx;
+    let cpuid_80000008_eax = enumerated(max_extended >= 0x8000_0008, 0x8000_0008, 0)?.eax;
+    let msr = |present: bool, index: u32| {
+        let reading = record.reading(Tag::VMX, Reading::MSR, index);
+        reading.filter(|_| present).unwrap_or(0)
+    };
+    let vmx = cpuid_1_ecx & 0x20 != 0;
+    let basic = msr(vmx, 0x480);
+    let controls = Controls {
+        pinbased: msr(vmx, 0x481),
+        procbased: msr(vmx, 0x482),
+        exit: msr(vmx, 0x483),
+        entry: msr(vmx, 0x484),
+    };
+    let has_true = basic & (1 << 55) != 0;
+    let true_controls = Controls {
+        pinbased: msr(has_true, 0x48d),
+        procbased: msr(has_true, 0x48e),
+        exit: msr(has_true, 0x48f),
+        entry: msr(has_true, 0x490),
+    };
+    let procbased2 = msr(controls.procbased & (1 << 63) != 0, 0x48b);
+    Ok(Raw {
+        cpuid_1_ecx,
+        cpuid_7_ebx: leaf7.ebx,
+        cpuid_7_edx: leaf7.edx,
+        cpuid_7_1_eax,
+        cpuid_80000001_edx,
+        cpuid_80000008_eax,
+        tme_activate: msr(leaf7.ecx & 0x2000 != 0, 0x982),
+        arch_capabilities: msr(leaf7.edx & 0x2000_0000 != 0, 0x10a),
+        basic,
+        controls,
+        true_controls,
+        procbased2,
+        ept_vpid_cap: msr(procbased2 & 0x22_0000_0000 != 0, 0x48c),
+        misc: msr(vmx, 0x485),
+        cr0_fixed0: msr(vmx, 0x486),
+        cr0_fixed1: msr(vmx, 0x487),
+        cr4_fixed0: msr(vmx, 0x488),
+        cr4_fixed1: msr(vmx, 0x489),
+    })
 }
 
 /// The record's CPUID entry for `leaf` and `subleaf`.
@@ -333,6 +475,20 @@ impl fmt::Display for Replay {
             for line in [&check.message, &check.detail].into_iter().flatten() {
                 writeln!(f, "  {line}")?;
             }
+        }
+        if let Some(census) = &self.census {
+            let Census {
+                frames,
+                span,
+                hv,
+                root,
+                reserved,
+            } = census;
+            writeln!(
+                f,
+                "census: {frames:#x} frames, {span:#x} of them with codes: {hv:#x} hv's, {root:#x} \
+                 the root's, {reserved:#x} reserved"
+            )?;
         }
         Ok(())
     }
