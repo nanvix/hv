@@ -22,7 +22,7 @@ const NONE: Intercepts = Intercepts {
 };
 
 #[test]
-fn the_offer_forces_machine_checks_alone() {
+fn the_offer_forces_machine_checks_and_leaves_out_ts() {
     let offer = discover(&NPT).unwrap().offer();
     // #MC, exception vector 18.
     let mc = Intercepts {
@@ -30,6 +30,7 @@ fn the_offer_forces_machine_checks_alone() {
         ..NONE
     };
     assert_eq!(offer.forced, mc);
+    // Every exception but #TS, vector 10.
     let all = Intercepts {
         external_interrupt: true,
         nmi: true,
@@ -40,12 +41,17 @@ fn the_offer_forces_machine_checks_alone() {
         wbinvd: true,
         rdpmc: true,
         cr8: true,
-        exceptions: u32::MAX,
+        exceptions: !(1 << 10),
     };
     assert_eq!(offer.available, all);
-    // Every child's intercepts include #MC, and a block without it isn't allowed.
+    // Every child's intercepts include #MC, and a block without it isn't allowed, nor one with #TS.
     assert_eq!(CHILD_EXCEPTIONS & mc.exceptions, mc.exceptions);
-    assert!(offer.allows(NONE.for_child()) && !offer.allows(NONE));
+    let child = NONE.for_child();
+    let ts = Intercepts {
+        exceptions: child.exceptions | (1 << 10),
+        ..child
+    };
+    assert!(offer.allows(child) && !offer.allows(NONE) && !offer.allows(ts));
 }
 
 #[test]
