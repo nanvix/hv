@@ -402,7 +402,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   The root's INIT and SIPI delivered through the latches, and the gated entry window that applies every acknowledged
   request (#398, #575), root-vmx. The trust report checks that only hv-intrinsics' VMX wrappers and hv-vmx's `run`
   name VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline, as identifiers or in assembly, TRUSTED.md's restricted
-  names, and that the code that it checks comes from no source that it doesn't read (#1102), xtask-build-test.
+  names, and that the code that it checks comes from no source that it doesn't read (#1102), xtask-build-test. A
+  test checks each VMCS field encoding in `vmcs::field` against a second transcription of the SDM's (#1110),
+  xtask-build-test.
 - **In review.**
   - The rest of hv-vmx's backend for hv-virt: the entry split's adoption for VMX (the stack under #423: adopted
     controls, canonical exit states, `accepts` and its proofs, and the CPU's invariant), #423's `Processor`
@@ -423,14 +425,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and the register's VMCS mapping (#974, #998), vmx-enable.
   - The single-step trap after an instruction that hv completes: since no setter sets it (#969, #998), hv-vp's
     completion sets it when TF is set and BTF is clear, for the root and children alike (#1008, world-switch).
-  - The field encodings as a check, xtask-build-test: a test checks each VMCS field encoding against a second
-    transcription of the SDM's (#1110).
 - **Open.**
-  - Review facts that connect the proofs to the hardware: the field encodings match the SDM's (vmx-enable), as a
-    cross-check against Linux's `enum vmcs_field` confirmed on 2026-12-03, and once #1110 lands, the table row that
-    each encoding later added to `vmcs::field` needs in its test, which has no coverage check. Review also covers
-    what the trust report can't see: instruction bytes that assembly encodes as raw bytes, and an assembly macro
-    that a macro's metavariable names.
+  - Review facts that connect the proofs to the hardware: the field encodings match the SDM's (vmx-enable), which
+    #1110's second transcription and a cross-check against Linux's `enum vmcs_field` (2026-12-03) back, and each
+    encoding later added to `vmcs::field` needs its row in #1110's test, which has no coverage check. Review also
+    covers what the trust report can't see: instruction bytes that assembly encodes as raw bytes, and an assembly
+    macro that a macro's metavariable names.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions
