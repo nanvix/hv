@@ -9,10 +9,9 @@
 //! Once the boot steps that read the table are done with it, it moves into run time's frames,
 //! with the pool that the root deposits frames into for hv's metadata.
 
-use hv_abi::boot::PAGE_SIZE;
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
-use hv_mm::frames;
+use hv_mm::frames::{self, PoolSize};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectMem;
@@ -20,9 +19,6 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 
 use crate::log::{error, info};
 use crate::{memory, root, stop, validation, vtd};
-
-/// By default, the pool can hold a 64th of the root's RAM (`HvMemory::deposit_limit`).
-const DEFAULT_SHARE: u64 = 64;
 
 /// Run time's frames: the frame table and the deposit pool, which [`start`] builds. They're handed
 /// over once, to the partition manager, whose lock then serializes every change to them.
@@ -57,13 +53,10 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
 /// free list doesn't fit in what is left of the boot pool.
 pub fn start(table: FrameTable, deposit_limit: u64) {
     let root = table.count(Owner::Root, table.frames());
-    let capacity = match deposit_limit {
-        0 => root / DEFAULT_SHARE,
-        limit => (limit / PAGE_SIZE).min(root),
-    };
-    // The free list holds a frame number for each frame of capacity, after the padding that
-    // aligning it may take.
-    let needed = capacity * size_of::<u64>() as u64 + align_of::<u64>() as u64 - 1;
+    let PoolSize {
+        capacity,
+        bytes: needed,
+    } = frames::pool_size(root, deposit_limit);
     let available = memory::available();
     if needed > available {
         stop::fatal(|| {

@@ -29,9 +29,6 @@ use crate::{memory, stop};
 /// The most units that hv drives: their status words share a frame.
 const MAX_UNITS: usize = (PAGE_SIZE / 4) as usize;
 
-/// The widest addresses, in bits, that the identity domain's 4-level tables translate.
-const DOMAIN_BITS: u64 = 48;
-
 /// The most fault reports that `log_faults` takes at a time: a device that keeps faulting keeps
 /// the units reporting.
 const MAX_REPORTS: usize = 64;
@@ -163,29 +160,12 @@ pub fn segments(dmar: &Dmar) -> Vec<Segment> {
         .collect()
 }
 
-/// The first frame past those that the identity domain over `dmar`'s units maps, the lowest of:
-/// - the frame table `table`'s limit;
-/// - the first frame past the widest addresses that both the units (the DMAR's host address
-///   width) and the domain's 4-level tables translate;
-/// - the first frame past the memory that the platform describes: the table's span (the first
-///   4 GiB and the memory map's RAM and hv regions) and the RMRRs.
-///
-/// The domain maps every frame below it except hv's, and no frame past it, so its tables grow with
-/// the memory that the platform describes, not with the address width. A device's DMA above that
-/// memory, such as peer-to-peer DMA to another device's high BAR, faults.
+/// The first frame past those that the identity domain over `dmar`'s units maps, which hv-mm's
+/// verified `FrameTable::domain_bound` takes from `table`, hv's frame table, and the DMAR's host
+/// address width and RMRRs: the domain maps every frame below it except hv's, and no frame past
+/// it.
 pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
-    let bits = (u64::from(dmar.haw) + 1).min(DOMAIN_BITS);
-    // `FrameTable::from_platform` refused every RMRR that touches no frame.
-    let described = dmar
-        .rmrrs
-        .iter()
-        .filter_map(Rmrr::frames)
-        .map(|frames| frames.start + frames.pages)
-        .fold(table.span(), u64::max);
-    table
-        .frames()
-        .min(1 << bits.saturating_sub(12))
-        .min(described)
+    table.domain_bound(dmar.haw, &dmar.rmrrs)
 }
 
 /// Brings up every unit that `dmar` describes, translating with the root identity domain over

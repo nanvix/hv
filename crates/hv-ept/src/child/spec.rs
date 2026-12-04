@@ -9,24 +9,18 @@ use super::*;
 use crate::root::GPA_END;
 use hv_hwspec::addr::frame_number;
 use hv_hwspec::ept::{EptTranslation, ept_phys_addr};
-use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::MAX_PHYS;
+use hv_paging::nested::{MemType, Nested};
 use hv_paging::table::Leaf;
 use hv_paging::table::spec::{disciplined, walk};
 
 verus! {
 
-/// The attributes of a child's page with `rights`: write-back, with IPAT set unless the child's
-/// PAT applies, and marked if the page belongs to a large page.
-pub open spec fn attrs(rights: Rights, guest_pat: bool, mark: bool) -> Attrs {
-    Attrs {
-        read: rights.read,
-        write: rights.write,
-        execute: rights.execute,
-        memtype: 6,
-        ipat: !guest_pat,
-        mark,
-    }
+/// The attributes of a child's page with `rights` in format `F`: write-back, with the child's PAT
+/// combining with it if `guest_pat` (EPT: IPAT clear), and marked if the page belongs to a large
+/// page.
+pub open spec fn attrs<F: Nested>(rights: Rights, guest_pat: bool, mark: bool) -> F::Attrs {
+    F::page(rights, MemType::WriteBack, guest_pat, mark)
 }
 
 /// The number of 4 KiB frames below 2^`maxphyaddr`.
@@ -55,17 +49,17 @@ pub open spec fn large_pages(base: nat, frame: nat, rights: Rights) -> Map<nat, 
     Map::new(large_range(base), |g: nat| Page { frame: (frame + g - base) as nat, rights })
 }
 
-/// The page that maps `gpa` in the EPT of an address space that translates `pages`, by large
-/// pages from the guest frames `large` and by 4 KiB pages elsewhere. A large page is one 2 MiB
-/// leaf if `large_leaves`, and otherwise 512 4 KiB leaves, which one table holds; either way, its
-/// leaves are marked, with its rights.
-pub open spec fn leaf(
+/// The page that maps `gpa` in the tables, of format `F`, of an address space that translates
+/// `pages`, by large pages from the guest frames `large` and by 4 KiB pages elsewhere. A large page
+/// is one 2 MiB leaf if `large_leaves`, and otherwise 512 4 KiB leaves, which one table holds;
+/// either way, its leaves are marked, with its rights.
+pub open spec fn leaf<F: Nested>(
     pages: Map<nat, Page>,
     large: Set<nat>,
     large_leaves: bool,
     guest_pat: bool,
     gpa: u64,
-) -> Option<Leaf<Attrs>> {
+) -> Option<Leaf<F::Attrs>> {
     let g = gfn(gpa);
     let b = large_base(g);
     if large.contains(b) && large_leaves {
@@ -73,7 +67,7 @@ pub open spec fn leaf(
             Leaf {
                 addr: (pages[b].frame * 0x1000) as u64,
                 level: 2,
-                attrs: attrs(pages[b].rights, guest_pat, true),
+                attrs: attrs::<F>(pages[b].rights, guest_pat, true),
             },
         )
     } else if large.contains(b) {
@@ -81,7 +75,7 @@ pub open spec fn leaf(
             Leaf {
                 addr: (pages[g].frame * 0x1000) as u64,
                 level: 1,
-                attrs: attrs(pages[b].rights, guest_pat, true),
+                attrs: attrs::<F>(pages[b].rights, guest_pat, true),
             },
         )
     } else if pages.contains_key(g) {
@@ -89,7 +83,7 @@ pub open spec fn leaf(
             Leaf {
                 addr: (pages[g].frame * 0x1000) as u64,
                 level: 1,
-                attrs: attrs(pages[g].rights, guest_pat, false),
+                attrs: attrs::<F>(pages[g].rights, guest_pat, false),
             },
         )
     } else {
@@ -98,27 +92,27 @@ pub open spec fn leaf(
 }
 
 /// Whether history `new` extends history `old` with memories that each translate every
-/// guest-physical address below `GPA_END`, by a walk from `root`, as `before` or as `after` does:
-/// hardware that walks the tables while they change finds either an address's old translation or
-/// its new one.
-pub open spec fn old_or_new(
+/// guest-physical address below `GPA_END`, by a walk from `root` of tables of format `F`, as
+/// `before` or as `after` does: hardware that walks the tables while they change finds either an
+/// address's old translation or its new one.
+pub open spec fn old_or_new<F: Nested>(
     old: Seq<Map<u64, Seq<u64>>>,
     new: Seq<Map<u64, Seq<u64>>>,
     root: u64,
-    before: spec_fn(u64) -> Option<Leaf<Attrs>>,
-    after: spec_fn(u64) -> Option<Leaf<Attrs>>,
+    before: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    after: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
 ) -> bool {
     &&& old.len() <= new.len()
     &&& forall|k: int| 0 <= k < old.len() ==> #[trigger] new[k] == old[k]
     &&& forall|k: int, gpa: u64|
-        old.len() <= k < new.len() && gpa < GPA_END ==> #[trigger] walk::<Ept>(new[k], root, 4, gpa)
-            == before(gpa) || walk::<Ept>(new[k], root, 4, gpa) == after(gpa)
+        old.len() <= k < new.len() && gpa < GPA_END ==> #[trigger] walk::<F>(new[k], root, 4, gpa)
+            == before(gpa) || walk::<F>(new[k], root, 4, gpa) == after(gpa)
 }
 
-/// The page that `leaf`, which the walk of guest frame `g`'s address finds, maps `g` to: the host
-/// frame of `g` in the leaf's page, with the leaf's rights. A 2 MiB leaf covers 512 frames and a
-/// 1 GiB one 0x4_0000, which the root's EPT may have.
-pub open spec fn page_of(leaf: Leaf<Attrs>, g: nat) -> Page {
+/// The page that `leaf`, which the walk of guest frame `g`'s address finds in tables of format
+/// `F`, maps `g` to: the host frame of `g` in the leaf's page, with the leaf's rights. A 2 MiB leaf
+/// covers 512 frames and a 1 GiB one 0x4_0000, which the root's tables may have.
+pub open spec fn page_of<F: Nested>(leaf: Leaf<F::Attrs>, g: nat) -> Page {
     Page {
         frame: (leaf.addr / 0x1000) as nat + (if leaf.level == 2 {
             g % 512
@@ -127,11 +121,7 @@ pub open spec fn page_of(leaf: Leaf<Attrs>, g: nat) -> Page {
         } else {
             0
         }),
-        rights: Rights {
-            read: leaf.attrs.read,
-            write: leaf.attrs.write,
-            execute: leaf.attrs.execute,
-        },
+        rights: F::rights(leaf.attrs),
     }
 }
 
@@ -144,14 +134,14 @@ pub open spec fn cached_page(t: EptTranslation, gpa: u64) -> Page {
     }
 }
 
-/// What memory `m` of a child's EPT translates each guest frame below `MAX_GFN` to, by a walk from
-/// `root`: what a processor that walks that memory may cache.
-pub open spec fn translations(m: Map<u64, Seq<u64>>, root: u64) -> Map<nat, Page> {
+/// What memory `m` of a child's tables, of format `F`, translates each guest frame below `MAX_GFN`
+/// to, by a walk from `root`: what a processor that walks that memory may cache.
+pub open spec fn translations<F: Nested>(m: Map<u64, Seq<u64>>, root: u64) -> Map<nat, Page> {
     Map::new(
         Set::<nat>::range(0, MAX_GFN as nat).filter(
-            |g: nat| walk::<Ept>(m, root, 4, (g * 0x1000) as u64) is Some,
+            |g: nat| walk::<F>(m, root, 4, (g * 0x1000) as u64) is Some,
         ),
-        |g: nat| page_of(walk::<Ept>(m, root, 4, (g * 0x1000) as u64)->0, g),
+        |g: nat| page_of::<F>(walk::<F>(m, root, 4, (g * 0x1000) as u64)->0, g),
     )
 }
 
@@ -170,16 +160,22 @@ pub open spec fn old_or_new_pages(
             && new[k][g] == before[g]) || (after.contains_key(g) && new[k][g] == after[g])
 }
 
-impl<M: TableMem> ChildEpt<M> {
+impl<F: Nested, M: TableMem> Child<F, M> {
     /// The translations, by guest frame, those of the large pages included.
     pub open(super) spec fn view(&self) -> Map<nat, Page> {
         self.pages@
     }
 
     /// The page that maps each guest-physical address below `GPA_END`.
-    pub open spec fn leaves(&self) -> spec_fn(u64) -> Option<Leaf<Attrs>> {
+    pub open spec fn leaves(&self) -> spec_fn(u64) -> Option<Leaf<F::Attrs>> {
         |gpa: u64|
-            leaf(self.view(), self.large(), self.spec_large_leaves(), self.spec_guest_pat(), gpa)
+            leaf::<F>(
+                self.view(),
+                self.large(),
+                self.spec_large_leaves(),
+                self.spec_guest_pat(),
+                gpa,
+            )
     }
 
     /// What the memory that holds the tables held after each change so far.
@@ -189,7 +185,7 @@ impl<M: TableMem> ChildEpt<M> {
 
     /// What each memory in the history translates each guest frame to.
     pub open spec fn memories(&self) -> Seq<Map<nat, Page>> {
-        self.history().map_values(|m: Map<u64, Seq<u64>>| translations(m, self.spec_root()))
+        self.history().map_values(|m: Map<u64, Seq<u64>>| translations::<F>(m, self.spec_root()))
     }
 
     /// The first guest frames of the large pages.
@@ -224,7 +220,7 @@ impl<M: TableMem> ChildEpt<M> {
         &&& old.history().len() <= self.history().len()
         &&& forall|k: int|
             0 <= k < old.history().len() ==> #[trigger] self.history()[k] == old.history()[k]
-        &&& disciplined::<Ept>(
+        &&& disciplined::<F>(
             self.history(),
             old.history().len() - 1,
             self.spec_root(),
@@ -253,11 +249,12 @@ impl<M: TableMem> ChildEpt<M> {
         &&& self.spec_large_leaves() == other.spec_large_leaves()
     }
 
-    /// The invariant: the tables are a pruned 4-level EPT with 4 KiB and 2 MiB pages, below
-    /// 2^MAXPHYADDR. A large page starts at a multiple of 512 guest frames, and maps them to as
-    /// many contiguous host frames from a multiple of 512, with its rights. Every guest-physical
-    /// address below `GPA_END` maps to the host frame of its large page or of its guest frame,
-    /// with its rights, or nowhere if the frame isn't mapped.
+    /// The invariant: the tables are pruned 4-level tables of format `F` with 4 KiB and 2 MiB
+    /// pages, below 2^MAXPHYADDR, whose pages' types override the child's PAT only if the format
+    /// can express that. A large page starts at a multiple of 512 guest frames, and maps them to
+    /// as many contiguous host frames from a multiple of 512, with its rights. Every
+    /// guest-physical address below `GPA_END` maps to the host frame of its large page or of its
+    /// guest frame, with its rights, or nowhere if the frame isn't mapped.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.table.wf()
         &&& self.table.pruned()
@@ -265,6 +262,7 @@ impl<M: TableMem> ChildEpt<M> {
         &&& self.table.spec_levels() == 4
         &&& self.table.spec_max_leaf() == 2
         &&& self.table.spec_max_phys() <= MAX_PHYS
+        &&& self.guest_pat || F::overrides_pat()
         &&& forall|g: nat| #[trigger]
             self.pages@.contains_key(g) ==> {
                 &&& g < MAX_GFN
@@ -286,7 +284,7 @@ impl<M: TableMem> ChildEpt<M> {
                 }
             }
         &&& forall|gpa: u64|
-            gpa < GPA_END ==> #[trigger] self.table@(gpa) == leaf(
+            gpa < GPA_END ==> #[trigger] self.table@(gpa) == leaf::<F>(
                 self.pages@,
                 self.large@,
                 self.large_leaves,
