@@ -5,7 +5,7 @@
 //! verified against hv-hwspec's local-APIC models, that hv drives from a child's APIC
 //! accesses, its VMM's interrupts, IPIs within the partition, and timers. So far: sets of
 //! interrupt vectors, the fixed interrupts' priorities, dispatch, and EOIs, the register
-//! interface's decoding, register reads and writes, and the IPI send path's receivers.
+//! interface's decoding, register reads and writes, and the IPI send path.
 
 #![no_std]
 
