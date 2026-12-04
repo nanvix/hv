@@ -2,9 +2,17 @@
 // Licensed under the MIT License.
 
 //! Bringing VT-d up at boot (docs/architecture/boot.md, "VT-d first"). hv builds the identity
-//! domain over every frame below a bound except the frames that it keeps.
+//! domain over every frame below a bound except the frames that it keeps, then the root and
+//! context tables, which send every requester there, and then takes every unit over with them.
+//! The domain uses the largest pages that every unit supports.
 
+use crate::caps::Caps;
 use crate::domain::Domain;
+use crate::iommu::{self, Iommu};
+use crate::regs::{Bus, CAP, ECAP, Status, VER};
+use crate::tables::Tables;
+use crate::unit::{self, Unit};
+use alloc::vec::Vec;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use vstd::prelude::*;
 
@@ -20,14 +28,37 @@ pub struct Frames {
     pub end: u64,
 }
 
+/// What hv gives a unit to take it over: the bus that reaches its registers, an empty memory
+/// and a frame for its invalidation queue, and the status word that its waits write.
+pub struct Resources<B: Bus, M: TableMem> {
+    pub bus: B,
+    pub mem: M,
+    pub frame: u64,
+    pub status: Status,
+}
+
 /// Why hv couldn't bring VT-d up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    /// There is no unit.
+    NoUnit,
+    /// The host address width isn't 12 to 52 bits.
+    AddressWidth,
     /// The bound lies beyond what the domain can map, or the frames that hv keeps aren't sorted,
     /// disjoint, nonempty ranges below it.
     Ranges,
+    /// A queue frame isn't 4-KByte-aligned, or a status word isn't 4-byte-aligned.
+    Resources,
     /// The allocators ran out of frames for tables.
     OutOfMemory,
+    /// hv couldn't take a unit over.
+    Unit(unit::Error),
+    /// A unit lacks the domain's page sizes, or the domain lies beyond the host address width.
+    Unfit,
+    /// A unit translates DMA addresses narrower than the frames below the bound: its maximum
+    /// guest address width (CAP_REG.MGAW), at most 48 bits through 4-level tables, doesn't cover
+    /// them, so devices couldn't reach every frame that the domain maps.
+    GuestWidth,
 }
 
 /// Whether frame `f` lies in one of the ranges `keep`.
@@ -43,6 +74,215 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
     &&& forall|j: int, k: int|
         #![trigger keep[j], keep[k]]
         0 <= j < k < keep.len() ==> keep[j].end <= keep[k].start
+}
+
+/// Brings VT-d up on the units that `units` reach, on a platform whose DMAR reports
+/// `haw_field`, the host address width minus one. hv maps, in the empty `domain`, every frame
+/// below `bound` that no range of `keep` holds, each to itself (`map_identity`); the domain
+/// should use the largest pages that every unit supports (`largest_pages`). It builds the root
+/// and context tables in `tables_mem`, with frames from `tables_alloc`. Then it takes every
+/// unit over, so that each translates with them. It checks every unit first (`check_units`), so
+/// that it takes none over if one doesn't fit.
+///
+/// # Safety
+///
+/// `Status::new` set each unit's status word up for the waits of the unit's own queue alone,
+/// and hv uses it for nothing else, even if VT-d doesn't come up. Every unit reads what the
+/// memories hold, each unit's `mem`, `tables_mem`, and the domain's: it snoops, or they flush
+/// their writes from the CPU caches, as `VtdMem` does with `flush`. Dropping a unit's `mem`
+/// frees no frame that the unit may still fetch: `VtdMem` frees none. The tables that the units
+/// walk, in `tables_mem` and in the domain's memory, keep their frames for as long as a unit may
+/// walk them, even if VT-d doesn't come up or the `Iommu` is dropped: neither allocator hands
+/// such a frame out again.
+pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
+    units: Vec<Resources<B, M>>,
+    haw_field: u8,
+    domain: Domain<M, A>,
+    tables_mem: M,
+    tables_alloc: &mut T,
+    keep: &[Frames],
+    bound: u64,
+) -> (r: Result<Iommu<B, M, A>, Error>)
+    requires
+        domain.wf(),
+        domain.mapped() == Set::<nat>::empty(),
+        domain.hidden() == Set::<nat>::empty(),
+        tables_mem.inv(),
+        tables_mem.contents().dom() == Set::<u64>::empty(),
+        old(tables_alloc).inv(),
+        forall|i: int|
+            #![trigger units@[i]]
+            0 <= i < units@.len() ==> {
+                &&& units@[i].mem.inv()
+                &&& units@[i].mem.contents().dom() == Set::<u64>::empty()
+            },
+    ensures
+        r matches Ok(iommu) ==> {
+            &&& iommu.wf()
+            &&& iommu.units().len() == units@.len()
+            &&& iommu.hidden() == Set::<nat>::empty()
+            &&& iommu.stale() == Set::<nat>::empty()
+            &&& forall|f: nat| #[trigger]
+                iommu.mapped().contains(f) <==> f < bound && !kept(keep@, f)
+        },
+{
+    let mut units = units;
+    let n = units.len();
+    if n == 0 {
+        return Err(Error::NoUnit);
+    }
+    if haw_field < 11 {
+        return Err(Error::AddressWidth);
+    }
+    if haw_field > 51 {
+        return Err(Error::AddressWidth);
+    }
+    let limit = 1u64 << (haw_field as u64 + 1);
+    if domain.max_phys() > limit {
+        return Err(Error::Unfit);
+    }
+    let max_leaf = domain.max_leaf();
+    check_units(units.as_slice(), haw_field, limit, max_leaf, bound)?;
+    let mut domain = domain;
+    map_identity(&mut domain, keep, bound)?;
+    let slptp = domain.root();
+    proof {
+        domain.lemma_root();
+        assert(slptp & 0xfff == 0) by (bit_vector)
+            requires
+                slptp % 0x1000 == 0,
+        ;
+    }
+    let tables = match Tables::new(tables_mem, tables_alloc, slptp, limit) {
+        Ok(tables) => tables,
+        Err(_) => return Err(Error::OutOfMemory),
+    };
+    let mut iommu = Iommu::new(tables, domain, Ghost(limit));
+    let root = iommu.root();
+    let mut i: usize = 0;
+    while i < n
+        invariant
+            iommu.wf(),
+            iommu.units().len() == i,
+            units@.len() == n - i,
+            iommu.hidden() == Set::<nat>::empty(),
+            iommu.stale() == Set::<nat>::empty(),
+            iommu.spec_root() == root,
+            root & 0xfff == 0,
+            iommu.limit() == limit,
+            iommu.max_leaf() == max_leaf,
+            forall|f: nat| #[trigger] iommu.mapped().contains(f) <==> f < bound && !kept(keep@, f),
+            forall|j: int|
+                #![trigger units@[j]]
+                0 <= j < units@.len() ==> {
+                    &&& units@[j].mem.inv()
+                    &&& units@[j].mem.contents().dom() == Set::<u64>::empty()
+                },
+        decreases n - i,
+    {
+        let ghost prev = units@;
+        let res = units.pop().unwrap();
+        proof {
+            assert(res == prev[prev.len() - 1]);
+            assert forall|j: int| 0 <= j < units@.len() implies #[trigger] units@[j]
+                == prev[j] by {}
+        }
+        let bus = res.bus;
+        let mut mem = res.mem;
+        let frame = res.frame;
+        let status = res.status;
+        if frame & 0xfff != 0 || status.addr() & 3 != 0 {
+            return Err(Error::Resources);
+        }
+        proof {
+            assert(frame % 0x1000 == 0) by (bit_vector)
+                requires
+                    frame & 0xfff == 0,
+            ;
+        }
+        mem.adopt(frame);
+        // SAFETY: the caller vouches that `Status::new` set the unit's status word up for its
+        // own queue alone, and that hv uses it for nothing else; that the unit reads what `mem`
+        // holds; and that dropping `mem` frees nothing the unit may fetch. `root` is the root of
+        // the complete tables that `iommu` holds, which the unit reads as hv wrote them, and
+        // whose frames the caller vouches stay theirs for as long as the unit may walk them.
+        let unit = match unsafe { Unit::start(bus, haw_field, mem, frame, status, root) } {
+            Ok(unit) => unit,
+            Err(e) => return Err(Error::Unit(e)),
+        };
+        if !iommu::check_fits(&unit.caps(), limit, max_leaf) {
+            return Err(Error::Unfit);
+        }
+        iommu.add(unit);
+        i += 1;
+    }
+    Ok(iommu)
+}
+
+/// Checks, before hv takes any unit over, each unit that `units` reach, on a platform whose DMAR
+/// reports `haw_field`: it supports the domain's tables below `limit` and its pages of up to
+/// `max_leaf` levels (`iommu::fits`), and it translates DMA to every frame below `bound`, which
+/// its maximum guest address width, at most 48 bits through 4-level tables, covers. `start`
+/// checks each unit's capabilities again once it has taken the unit over.
+fn check_units<B: Bus, M: TableMem>(
+    units: &[Resources<B, M>],
+    haw_field: u8,
+    limit: u64,
+    max_leaf: u64,
+    bound: u64,
+) -> (r: Result<(), Error>) {
+    let mut i: usize = 0;
+    while i < units.len()
+        invariant
+            i <= units.len(),
+        decreases units.len() - i,
+    {
+        let bus = &units[i].bus;
+        let caps = Caps::new(haw_field, bus.read32(VER), bus.read64(CAP), bus.read64(ECAP));
+        if !iommu::check_fits(&caps, limit, max_leaf) {
+            return Err(Error::Unfit);
+        }
+        let width = if caps.mgaw < 48 {
+            caps.mgaw
+        } else {
+            48
+        };
+        if width < 12 || bound > 1u64 << (width - 12) {
+            return Err(Error::GuestWidth);
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+/// The levels of the largest pages that every unit that `units` reach supports, for the
+/// identity domain: 3 with 1-GByte pages, 2 with 2-MByte pages, and 1 with neither.
+pub fn largest_pages<B: Bus, M: TableMem>(units: &[Resources<B, M>], haw_field: u8) -> (max_leaf:
+    u64)
+    ensures
+        1 <= max_leaf <= 3,
+{
+    let mut page_2m = true;
+    let mut page_1g = true;
+    let mut i: usize = 0;
+    while i < units.len()
+        invariant
+            i <= units.len(),
+        decreases units.len() - i,
+    {
+        let bus = &units[i].bus;
+        let caps = Caps::new(haw_field, bus.read32(VER), bus.read64(CAP), bus.read64(ECAP));
+        page_2m = page_2m && caps.page_2m;
+        page_1g = page_1g && caps.page_1g;
+        i += 1;
+    }
+    if !page_2m {
+        1
+    } else if !page_1g {
+        2
+    } else {
+        3
+    }
 }
 
 /// Maps, in the empty `domain`, every frame below `bound` that no range of `keep` holds, each

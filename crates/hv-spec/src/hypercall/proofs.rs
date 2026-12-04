@@ -41,6 +41,7 @@ pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: na
         Call::DeletePartition { partition } => partition::proofs::lemma_delete(s, partition),
         Call::SetProperty { partition, prop: _, value: _ }
         | Call::SetMsrPolicy { partition, msrs: _ }
+        | Call::SetHypercallPolicy { partition, codes: _ }
         | Call::FinalizePartition { partition } => partition::proofs::lemma_configure(
             s,
             partition,
