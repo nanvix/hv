@@ -25,6 +25,7 @@ verus! {
 
 /// A set of interrupt vectors. Its view holds one flag per vector, as hv-hwspec's local-APIC
 /// model holds a vector register.
+#[derive(Clone, Copy)]
 pub struct VectorSet {
     words: [u64; 4],
 }
