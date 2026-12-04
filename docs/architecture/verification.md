@@ -78,11 +78,29 @@ flowchart LR
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
 the boot preconditions: hv refuses to start while a chipset or firmware lock bit is open, and SMT is off unless
-enabled explicitly. Every step also satisfies T6: two states that differ only in the registers of VPs outside a
-child still differ only there after the same step, so no transition hands a child another partition's registers.
-Operations that later todos design, such as the register effects of exits, VP-state
-validation, and the ABI's encoding, are placeholders: functions about which nothing is known, so the proofs hold
-whatever they turn out to be.
+enabled explicitly.
+
+T6 is stated over what a child observes, its view (owner decision, 2026-12-03): its VPs' architectural state,
+activities, run states, and pending events; the frames that it reaches; the CPUs that run its VPs; its interrupt
+routes; the rest of what's its own, such as its CPUID and MSR policies, its run pages, and its device domains, but not
+its EPT generation; and the platform. Three facts, each proven for every state and step of the model, make it up:
+- from two states that a child can't tell apart, the same step leads to two states that it can't tell apart;
+- a step that the child takes no part in, such as one of another partition's VPs, leaves its view as it was;
+- what hv returns to the child's VMM, for a call on the child's behalf, doesn't depend on other partitions'
+  registers.
+
+So two runs that start from states that a child can't tell apart, and take the same steps that it takes part in, end
+in states that it can't tell apart, whatever other partitions do meanwhile. The model's first statement, over every
+partition's registers, still holds of the model, but it left hv an obligation that no hypervisor can meet: whether hv
+injects an event into a VP depends on that VP's registers. That the hardware's and hv's choices in a child's own
+steps depend only on its view and the step's inputs, apart from the resource channels and timing that T6 leaves out
+([below](#what-the-proofs-dont-cover)), is the implementation's part: the world switch's split of the registers for
+guest execution, and lemmas in the crates that make hv's own choices, such as the event to inject, or where a rep
+call stops, which also depends on hv's time bound.
+
+A few operations are still placeholders, functions about which nothing is known, so the proofs hold whatever they
+turn out to be: the register effects of the exits that hv handles itself, of an injection, and of saving a VP at an
+exit, and what CPUID reports on hv's CPUs, with their XSAVE layout.
 
 **hv's execution and the model.** hv-spec also states the end-to-end obligation that ties hv itself to the model:
 every state that hv starts in abstracts to an initial state, and each of hv's transitions, from a state whose
@@ -99,7 +117,7 @@ its shootdown has finished. [Composition](../composition.md) says how hv's execu
 |---|---|---|
 | T1 | Child memory isolation: no frame is reachable by two children. Child-to-child sharing is excluded, now and later | Frame ownership, the EPT manager, the GPA map and unmap calls |
 | T2 | hv integrity: no EPT or IOMMU mapping ever reaches an hv-owned frame | Frame ownership, the EPT manager, the VT-d driver, deposits, root construction |
-| T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames | Identity EPT and VT-d domain construction, the frame table's `Reserved` frames, the intercept policy |
+| T3 | Root confinement: the root reaches only root-owned or shared frames, permitted MMIO, and the root-accessible firmware regions (ACPI, RMRR), never `Hv` or `HvPool` frames, and its intercepts keep it from reaching past its EPT and domains through the processor and the platform | Identity EPT and VT-d domain construction, the frame table's `Reserved` frames, the intercept policy, which the model's platform requires to confine the root |
 | T4 | Unmap/TLB safety: after an unmap returns, no CPU or IOTLB can use a stale translation, and EPT and VPID tags are reused only after every CPU has invalidated them | EPT generations, the TLB shootdown protocol for unmaps and deposits (kicks only bound its waits), IOTLB invalidation, EPT and VPID tag reuse |
 | T5 | Interrupt isolation: a VP only receives interrupts from its own partition, its VMM, or its assigned devices | Event injection, the vLAPIC, the interrupt calls |
 | T6 | CPU-state isolation: no partition observes another's register state across world switches | The abstract model's steps, the world-switch state model, the switch obligations, the CPUID/MSR policy |
@@ -128,7 +146,7 @@ child's VP and resets the platform at the root. Wherever hv changes guest state,
 instruction or inject an event, it checks the result the same way, and never enters with state that fails them. hv
 leaves every VMX control that the models don't cover turned off.
 
-hv-vmx states T8 for hv (`hv_vmx::run`'s `lemma_t8`). Its entries are the VMCS states that the VMX backend's run
+hv-vmx states T8 for hv itself. Its entries are the VMCS states that the VMX backend's run
 function executes VMLAUNCH or VMRESUME with: the fields that it writes to the current VMCS, decoded as VM entry
 reads them, over whatever the VMCS held in the fields that it doesn't write. Every VMCS, the root's, a child's, or an
 AP's after INIT and SIPI, reaches the processor through that function. That only it executes those instructions,
@@ -202,11 +220,11 @@ hides a frame and takes a new generation once the EPT's writes are done, a withd
 generation, and a retype keeps the translations through both of its generations.
 What a CPU really caches meets that (T4's O1 and O2). Hardware walks hv's tables while hv changes them, reading each
 level as it gets there, and it caches paging-structure entries that later walks resume from.
-- The page-table engine says what each change does to the walks (`disciplined`): every memory's walks read only
+- The page-table engine says what each change does to the walks: every memory's walks read only
   well-formed entries. Each write keeps every table that a walk reads, linked by the same entry, or drops a table
   that maps nothing, which the next change gives up.
-- Its model of a processor's cache, against the hardware model's TLB, keeps `tlb_ok` through fills, evictions,
-  INVEPT, and hv's changes:
+- Its model of a processor's cache, against the hardware model's TLB, keeps a cache invariant through fills,
+  evictions, INVEPT, and hv's changes:
   - every cached mapping was read from a memory since the processor's flush;
   - every cached link is still on a walk of the current memory, or reaches a dropped table, which reads as not
     present.
@@ -219,6 +237,8 @@ level as it gets there, and it caches paging-structure entries that later walks 
 
 The cache model takes two facts about physical memory as hypotheses, which [composition](../composition.md) argues
 under "TLB fills": an EPT's tables in memory hold its current memory, and a dropped table reads as not present.
+A write to a frame that holds none of those tables keeps both, and a proof that guests' writes between calls reach
+none of them, since the tables lie in hv's frames, is in review.
 
 The table's invariant also keeps the pool frames that hold metadata out of reach of what the root's CPUs and devices
 may still cache (T4's pool side). It records the root's generation at its last invalidation, which every CPU that
@@ -226,16 +246,17 @@ runs the root has flushed, and no memory of the root's EPT from where that gener
 translates to such a frame; no IOTLB caches one either. So a call takes pool frames for metadata only once the
 root's invalidation is done and no drain is pending: a map rep carries out the pending invalidation first, and fails
 for lack of memory while a deposit's drain is pending, which hv's dispatcher never lets happen.
-The partition table assembles T4 between calls (`lemma_t4` in hv-partition): from any state of the shootdown
-protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the ones
-that the table's lock holds, with hv-spec's CPUs the protocol's and each CPU reading a partition's EPT only from
-the memories from the one at which a generation that it flushed began, hv-spec's invariant for the CPUs' caches
-holds, and what each CPU really caches is within what hv-spec's CPU caches.
-The cache model discharges that last hypothesis (#971, with the steps in review in #986). A CPU's pair is at its
-last flush of the partition (O2). For each live pair, one that's current or whose partition the CPU runs or may
-enter without a flush, each step of the CPU, of the protocol, and of hv's calls keeps what the CPU really caches
-within `tlb_ok` from the memory at which the pair's generation began. A CPU whose pair went stale flushes the
-partition before it runs it again, so the tables that an unmap's wait releases meanwhile don't matter to it.
+The partition table assembles T4 between calls: from any state of the shootdown
+protocol whose invariant holds, and whose identifiers' operations, generations, and last generation are the
+table's, which only its calls change, under its lock (CPUs read the generations without it), with hv-spec's CPUs
+the protocol's and each CPU reading a partition's EPT only from the memories from the one at which a generation
+that it flushed began, hv-spec's invariant for the CPUs' caches holds, and what each CPU really caches is within
+what hv-spec's CPU caches.
+The cache model discharges that last hypothesis. A CPU's pair is at its last flush of the partition (O2). For each
+live pair, one that's current or whose partition the CPU runs or may enter without a flush, each step of the CPU, of
+the protocol, and of hv's calls keeps what the CPU really caches within the cache invariant from the memory at which
+the pair's generation began. A CPU whose pair went stale flushes the partition before it runs it again, so the
+tables that an unmap's wait releases meanwhile don't matter to it.
 For VPIDs, the rule holds trivially: all children share one VPID, which never passes to another owner, and the
 EPT root (EPTRTA), which tags every guest-physical and combined translation, keeps partitions apart
 ([world switch](partitions-and-world-switch.md#vmcs-migration)).
@@ -252,6 +273,10 @@ memory meanwhile holds the old tables unchanged, and then one write links it.
 
 - Microarchitectural side channels. The speculation mitigations are applied and tested, but not proven: T6 is about
   architectural state.
+- Resource channels that the root's calls drive: hv's deposit pool, its partition identifiers, the frame table, and
+  the frames of VPs' run pages. Through them, the root's calls on one partition's behalf can change the outcomes of
+  its calls on another's. They carry only the root's decisions, never register state, and T6 leaves them out, as it
+  does timing.
 - Hardware behavior beyond the models, errata, firmware, and SMM.
 - Whether the lock bits that hv checks cover every register that could remap memory or move the IOMMU: the
   [threat model](../threat-model.md) assumes they do.
