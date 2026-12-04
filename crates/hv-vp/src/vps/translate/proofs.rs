@@ -54,6 +54,14 @@ pub(super) proof fn lemma_beyond<G: ChildMemory>(
 {
 }
 
+/// The registers select PAE paging exactly when CR0.PG and CR4.PAE are set and IA32_EFER.LME is
+/// clear.
+pub(super) proof fn lemma_pae(vp: VpRegs)
+    ensures
+        vp.pae() == (vp.cr0 & CR0_PG != 0 && vp.cr4 & CR4_PAE != 0 && vp.efer & EFER_LME == 0),
+{
+}
+
 /// Whether a PDPTE is present: bit 0.
 pub(super) proof fn lemma_present(e: u64)
     ensures
@@ -436,6 +444,71 @@ pub(super) proof fn lemma_walked<G: ChildMemory>(
             }
         },
     }
+}
+
+/// `translate_gva`'s result for VP `vp`, whose record `rec` holds its registers and XSAVE state of
+/// components `features`, with the register page's dirty fields `dirty` in place and the record's
+/// PKRU, `pkru`, is hv-spec's `translate::vp_gva` through the words that the walk read.
+pub(crate) proof fn lemma_translated<B: ControlBlock, G: ChildMemory>(
+    mem: &G,
+    vp: Vp,
+    rec: Record<B>,
+    features: u64,
+    pkru: u32,
+    dirty: Seq<(u32, u128)>,
+    gva_page: u64,
+    flags: u64,
+    r: (u32, u64),
+)
+    requires
+        holds(rec, features, vp.regs),
+        features == xsave::features(vp.cpuid),
+        xsave::area_size(features) <= 4096,
+        area(rec).len() == 4096,
+        pkru == pkru_of(features, area(rec)),
+        exists|memory: Map<nat, nat>| #[trigger]
+            translate::walk(
+                translate::features(),
+                mem.aspace(),
+                spec::vp_regs(rec, pkru, dirty).linear(),
+                spec::vp_regs(rec, pkru, dirty).ss,
+                spec::vp_regs(rec, pkru, dirty).rflags,
+                gva_page as nat,
+                flags as nat,
+                memory,
+            ) == (r.0 as nat, r.1 as nat),
+    ensures
+        exists|memory: Map<nat, nat>| #[trigger]
+            translate::vp_gva(
+                mem.aspace(),
+                vp,
+                gva_page as nat,
+                flags as nat,
+                regs_of(dirty),
+                memory,
+            ) == (r.0 as nat, r.1 as nat),
+{
+    lemma_pkru(vp, features, rec);
+    lemma_vp_regs(vp, rec, features, pkru, dirty);
+    let memory = choose|memory: Map<nat, nat>| #[trigger]
+        translate::walk(
+            translate::features(),
+            mem.aspace(),
+            spec::vp_regs(rec, pkru, dirty).linear(),
+            spec::vp_regs(rec, pkru, dirty).ss,
+            spec::vp_regs(rec, pkru, dirty).rflags,
+            gva_page as nat,
+            flags as nat,
+            memory,
+        ) == (r.0 as nat, r.1 as nat);
+    assert(translate::vp_gva(
+        mem.aspace(),
+        vp,
+        gva_page as nat,
+        flags as nat,
+        regs_of(dirty),
+        memory,
+    ) == (r.0 as nat, r.1 as nat));
 }
 
 } // verus!
