@@ -2,17 +2,16 @@
 // Licensed under the MIT License.
 
 //! The platform's lock bits at boot (docs/architecture/boot.md, "VT-d first"). hv reads the host
-//! bridge's PCI IDs and, if hv-boot knows its datasheet family, the family's locks. It refuses to
-//! start if firmware left one open, or if it doesn't know the host bridge, unless hv.toml's
+//! bridge's PCI IDs and, if hv-boot's table knows the host bridge, its locks. It refuses to start
+//! if firmware left one open, or if it doesn't know the host bridge, unless hv.toml's
 //! development-only override lets it. A lock MSR that the processor doesn't have counts as open.
 
 use alloc::vec::Vec;
 use core::fmt;
 
 use hv_abi::boot::UnsafeSettings;
-use hv_boot::locks::{
-    self, CONFIG_ADDRESS, CONFIG_DATA, IA_UNTRUSTED, MSR_BIOS_DONE, Name, Register,
-};
+use hv_boot::locks::table::{self, LOCKS};
+use hv_boot::locks::{self, CONFIG_ADDRESS, CONFIG_DATA, Name, Register};
 use hv_intrinsics::{msr, port};
 
 use crate::log::{error, info, warning};
@@ -32,7 +31,7 @@ pub fn check(unsafe_settings: UnsafeSettings) {
     }
     let ids = config(0);
     let (vendor, device) = (ids as u16, (ids >> 16) as u16);
-    let Some(family) = locks::family(vendor, device) else {
+    if !table::known(vendor, device) {
         if !unlocked {
             stop::fatal(|| {
                 error!(
@@ -43,24 +42,16 @@ pub fn check(unsafe_settings: UnsafeSettings) {
         }
         info!("platform locks: host bridge {vendor:04x}:{device:04x} unknown, so not checked");
         return;
-    };
-    // SAFETY: hv runs on its IDT, so a RDMSR of an MSR that the processor doesn't have returns
-    // `None`, and reading MSR_BIOS_DONE changes nothing.
-    let untrusted = family.ia_untrusted
-        && unsafe { msr::try_read(MSR_BIOS_DONE) }.is_some_and(|value| value & IA_UNTRUSTED != 0);
-    let values: Vec<Option<u64>> = family
-        .locks
-        .iter()
-        .map(|lock| read(lock.register))
-        .collect();
-    let Some(open) = locks::first_open(&family.locks, &values, untrusted) else {
+    }
+    let values: Vec<Option<u64>> = LOCKS.iter().map(|lock| read(lock.register)).collect();
+    let Some(open) = locks::first_open(&LOCKS, &values) else {
         info!(
             "platform locks: host bridge {vendor:04x}:{device:04x}, all {} closed",
-            family.locks.len()
+            LOCKS.len()
         );
         return;
     };
-    let lock = family.locks[open];
+    let lock = LOCKS[open];
     let reading = Reading(lock.register, values[open]);
     if !unlocked {
         stop::fatal(|| {
@@ -119,10 +110,12 @@ impl fmt::Display for Reading {
 /// A lock's register and field, by their names in the datasheets.
 fn name(name: Name) -> &'static str {
     match name {
-        Name::Ggc => "GGC.GGCLOCK",
+        Name::BiosDone => "MSR_BIOS_DONE's IA_UNTRUSTED on every thread",
+        Name::Ggc => "GGC.GGCLCK",
         Name::Pavpc => "PAVPC.PAVPLCK",
         Name::Dpr => "DPR.LOCK",
         Name::MesegMask => "MESEG_MASK.MELCK",
+        Name::Pam0 => "PAM0.LOCK",
         Name::RemapBase => "REMAPBASE.LOCK",
         Name::RemapLimit => "REMAPLIMIT.LOCK",
         Name::Tom => "TOM.LOCK",
