@@ -110,8 +110,9 @@ fn hides_nothing_when_it_runs_out_of_tables() {
 
 #[test]
 fn takes_the_context_tables_from_its_allocator() {
-    // SAFETY: the allocator's frames are host pages, at offset 0, that only the tables use.
-    let mem = || unsafe { VtdMem::new(0, true) };
+    // SAFETY: the allocator's frames are host pages, at offset 0, that only the tables use, and
+    // the memory flushes only where CPUID reports `clflush`.
+    let mem = || unsafe { VtdMem::new(0, host_clflush()) };
     // The domain's root, then the context and root tables.
     let mut d = domain(3, 3);
     let tables = d.context_tables(mem(), u64::MAX).unwrap();
