@@ -41,10 +41,15 @@ const X2APIC_DFR: u32 = 0x80e;
 #[cfg(feature = "test-gp")]
 const IA32_SYSENTER_CS: u32 = 0x174;
 
+/// IA32_PAT, which hv's paging set to `hv_paging::hv::PAT` before the hook runs. Neither half of
+/// that value is 0, so a read that lost either would show.
+#[cfg(feature = "test-gp")]
+const IA32_PAT: u32 = 0x277;
+
 /// Raises #GP with a WRMSR to the x2APIC ID register through `msr::try_write`, whose #GP hv
 /// recovers from, then rewrites IA32_SYSENTER_CS with its own value through it, and logs whether
 /// the first write was refused and the second taken. Then does the same with `msr::try_read`: a
-/// RDMSR of the DFR's x2APIC MSR, and one of IA32_SYSENTER_CS.
+/// RDMSR of the DFR's x2APIC MSR, and one of IA32_PAT.
 #[cfg(feature = "test-gp")]
 pub fn recover_general_protection() {
     // SAFETY: the processor refuses the write, which changes nothing, and hv runs on its IDT.
@@ -56,9 +61,9 @@ pub fn recover_general_protection() {
     info!("try_write: x2APIC ID refused: {refused}, IA32_SYSENTER_CS taken: {taken}");
     // SAFETY: the processor refuses the read, and hv runs on its IDT.
     let refused = unsafe { msr::try_read(X2APIC_DFR) }.is_none();
-    // SAFETY: as above, IA32_SYSENTER_CS reads without side effects.
-    let read = unsafe { msr::try_read(IA32_SYSENTER_CS) } == Some(sysenter_cs);
-    info!("try_read: x2APIC DFR refused: {refused}, IA32_SYSENTER_CS read: {read}");
+    // SAFETY: IA32_PAT reads without side effects.
+    let read = unsafe { msr::try_read(IA32_PAT) } == Some(hv_paging::hv::PAT);
+    info!("try_read: x2APIC DFR refused: {refused}, IA32_PAT read: {read}");
 }
 
 /// Raises #UD.

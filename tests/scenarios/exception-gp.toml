@@ -20,5 +20,5 @@ hv-features = ["test-gp"]
 com1 = [
     "hv: BootInfo v",
     "hv: try_write: x2APIC ID refused: true, IA32_SYSENTER_CS taken: true",
-    "hv: try_read: x2APIC DFR refused: true, IA32_SYSENTER_CS read: true",
+    "hv: try_read: x2APIC DFR refused: true, IA32_PAT read: true",
 ]
