@@ -14,10 +14,11 @@
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
 //! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
 //! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
-//! INIT does, as the processor would. The NMIs that reach a vCPU while it waits for its SIPI are
-//! dropped (`Parked`). A delivery that the event plan holds back waits across entries until the
-//! vCPU can take it, and an NMI or external interrupt that a delivery going first displaces is
-//! owed again (`keep`, `first`).
+//! INIT does, as the processor would. hv owns CR0.NW too, which the root's CPU never has: the
+//! root reads its own NW from the read shadow. The NMIs that reach a vCPU while it waits for its
+//! SIPI are dropped (`Parked`). A delivery that the event plan holds back waits across entries
+//! until the vCPU can take it, and an NMI or external interrupt that a delivery going first
+//! displaces is owed again (`keep`, `first`).
 //!
 //! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
 //! it: an INIT or SIPI latched for the vCPU, or an NMI that the root is owed. Whoever brings the
@@ -39,7 +40,7 @@ use hv_ept::root::RootEpt;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
 use hv_paging::mem::DirectMem;
-use hv_partition::root::cr::{CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
+use hv_partition::root::cr::{CR0_NW, CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
 use hv_partition::root::mtrr::{Mtrrs, Write};
 use hv_partition::root::{io, msr};
 use hv_smp::lock::{TicketLock, Unconstrained};
@@ -353,7 +354,6 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     }
     vmx.load(&mut block);
     let mut interrupted: Option<Injection> = None;
-    let mut shadow = 0;
     // An external interrupt that the vCPU is owed: one whose delivery a machine check or another
     // delivery that went first displaced, until the vCPU can take it (`reassert`).
     let mut held: Option<u8> = None;
@@ -409,12 +409,12 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             None
         };
         block.set_plan(plan);
-        // The read shadow of the CR0 bits that hv owns follows the vCPU's own, which INIT, the
-        // boot loader, and hv's emulated writes change.
-        let owned = cr0_shadow(block.reg(Reg::Cr0));
-        if owned != shadow {
+        // The read shadow of PE and PG follows the vCPU's own, which INIT, the boot loader, and
+        // hv's emulated writes change; its NW is the root's own, which only the dispatcher sets.
+        let (cr0, _) = block.cr_ownership();
+        let owned = cr0_shadow(block.reg(Reg::Cr0), cr0.shadow);
+        if owned != cr0.shadow {
             block.set_cr_ownership(cr0_owned(owned), cr4_owned());
-            shadow = owned;
         }
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
@@ -516,15 +516,15 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     block
 }
 
-/// CR0's cache-disable (CD) and not-write-through (NW) bits.
+/// CR0's cache-disable bit (CD).
 const CR0_CD: u64 = 1 << 30;
-const CR0_NW: u64 = 1 << 29;
 
 /// Gives this CPU's CR0 the cache-disable bit (CD) of the root vCPU's, after a CR0 write that
 /// exited, which the dispatcher applied to the vCPU's state only: VM entry and VM exit leave
 /// CR0.CD and CR0.NW as they are (SDM Vol. 3C, 27.3.2.1 and 28.5.1), so the CPU's are the ones
-/// that the root runs with, as after its own MOV to CR0. NW stays clear: with CD, it stops the
-/// caches' coherency (SDM Vol. 3A, table 12-5), on which hv's state that other CPUs share relies.
+/// that the root runs with, as after its own MOV to CR0. NW stays clear, as hv keeps it
+/// (`hv_partition::root::cr`): with CD, it stops the caches' coherency (SDM Vol. 3A, table 12-5),
+/// on which hv's state that other CPUs share relies.
 fn cache_disable(block: &Block) {
     let cr0 = cr::read_cr0();
     let wanted = (cr0 & !(CR0_CD | CR0_NW)) | (block.reg(Reg::Cr0) & CR0_CD);
@@ -535,8 +535,8 @@ fn cache_disable(block: &Block) {
     }
 }
 
-/// hv's CR0 bits in the root, PE and PG, with read shadow `shadow`: the vCPU's own, so that only
-/// its writes that toggle one exit (`hv_partition::root::cr`).
+/// hv's CR0 bits in the root, PE, NW, and PG, with read shadow `shadow`: the vCPU's own, so that
+/// only its writes that change one exit (`hv_partition::root::cr`).
 fn cr0_owned(shadow: u64) -> Owned {
     Owned {
         mask: CR0_OWNED,
