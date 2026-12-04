@@ -72,6 +72,11 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
 
   INVLPGB and TLBSYNC stay disabled in every VMCB, so they raise #UD in a guest: a guest's broadcast invalidation
   must never reach other CPUs' ASIDs.
+
+  The backend offers every exception's intercept but #TS's. A #TS exit leaves its error code undefined, and its
+  saved RIP may be the faulting instruction's or the new task's first (§15.12.11), so #TS isn't among the
+  intercepts that a block can ask for. A #DF exit leaves its error code undefined too (§15.12.9), but #DF always
+  pushes 0, so the backend reports 0.
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
   fallback. A block with that intercept, a child's, runs with virtual interrupt masking (V_INTR_MASKING), and hv
   enters it with interrupts enabled under GIF=0, so neither the guest's IF nor its CR8 can hold off the interrupt
@@ -84,6 +89,9 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   native wherever the CPU has them. IA32_XSS bounds them to a child's own state, as on VMX, but the VMCB doesn't
   hold it, so hv switches it in software. AMD has no user-wait instructions, and its MONITORX and MWAITX share
   MONITOR's and MWAIT's intercepts and stay hidden.
+- **CET:** the VMCB holds S_CET, SSP, and ISST_ADDR, but the APM's VMRUN and #VMEXIT don't say what becomes of
+  them or of the host's. So in v0, until a model of CET under SVM exists, the backend hides CET from every guest,
+  the root included (CPUID 7.0's ECX bit 7 and EDX bit 20, and IA32_XSS's CET bits), and hv owns CR4.CET.
 
 ### Control blocks
 
@@ -187,7 +195,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, on wherever #DB is intercepted; the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
 | VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, and RDPRU | Virtualization instruction | hv injects #UD; RDPRU joins them as an instruction that hv hides (#1362) |
-| INIT, SHUTDOWN | Native INIT, triple fault | — |
+| INIT, SHUTDOWN | Native INIT, triple fault | SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
 | SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
 | Anything else, VMEXIT_INVALID | Unsupported | T8 rules out VMEXIT_INVALID |
 
@@ -352,7 +360,8 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   fresh ASIDs on its CPU, at their next VMRUN: a partition's flush, the ASIDs that ran under its nested root; a VP's,
   its ASID. A retired ASID's translations stay in the TLB, but no VMRUN uses it until the CPU has flushed every ASID
   (TLB_CONTROL 1). That happens when the CPU runs out of ASIDs, which starts a new generation, and for a flush of
-  everything.
+  everything. A CPU hands out at most 255 ASIDs per generation, whatever its ASID count, so a small table records
+  exactly what each one stands for; the cost is a flush of every ASID per 255 fresh ones.
 - **The deferral is sound** only because nothing runs in a guest ASID before the CPU's next VMRUN. The backend's
   flush states and proves it, so a later path into a guest can't break it silently. hv's own translations aren't in
   a guest ASID and are flushed as today.
@@ -458,7 +467,9 @@ their owners' agreement:
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
   SVM it's the VMCB's save area, without the state that VMLOAD and VMSAVE move. That part becomes a function of the
-  backend.
+  backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386), which Linux avoids by
+  not using XSAVES there, so a child's switch on those CPUs, which uses XSAVES today, avoids it there or runs no
+  children there.
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
   policy use VMX's CR-exit model. The SVM backend reports a CR write as an exit exactly when VMX would, so those
   proofs carry over once they rest on the interface's statement of that condition rather than on VMX's model.
@@ -484,6 +495,20 @@ their owners' agreement:
   hv's MSR policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for each AMD MSR
   that Linux uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to
   writes. A child's accesses there go to its VMM, as for any MSR that its policy doesn't cover.
+- **T3's statement under SVM, abstract-spec, with hwspec and acpi-root-view** (orchestrator, 2026-12-04,
+  provisional): hv-spec's platform records the backend, and T3's confinement of the root gains AMD's conjuncts
+  under SVM:
+  - hv owns EFER.SVME, as it owns CR4.VMXE on VMX;
+  - the SVM instructions raise #UD for the root, and VMMCALL is its hypercall at CPL 0, with #UD above it, as
+    VMCALL is on VMX;
+  - the AMD MSRs that the root's writes never reach (sealed): VM_CR, VM_HSAVE_PA, the SVM lock key, SMM's base,
+    address, mask, and control, the memory layout (SYSCFG, the top-of-memory registers, the I/O range registers,
+    and the configuration-space base), the microcode loader, CPUID's override registers, the TSC ratio, and SEV's;
+  - the AMD MSR bits that the root never changes (pinned): HWCR's SMM lock and its MCA-status write enable, and the
+    controls that the mitigations gate sets.
+
+  hwspec checks the list against the APM, abstract-spec states it, and acpi-root-view describes the root's AMD
+  policy and proves that it keeps the list, before the root runs under SVM.
 - **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
   hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
@@ -496,7 +521,15 @@ their owners' agreement:
     VMRUN on the CPUs that TSA affects. VERW clears that state only with microcode that has AMD's fix, so what hv
     does on an affected CPU without it, refusing to run children there or running them exposed, follows the
     mitigations' rule for missing microcode, which covers every measure here that needs microcode and is still
-    open.
+    open;
+  - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
+    unless the CPU says it always is;
+  - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
+    quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
+    FPDSS (Zen1), and Zen2's op-cache isolation.
+
+  The controls that these set at each CPU's start stay set: the root's MSR policy pins them ([T3's
+  statement](#cross-line-items)).
 
   As on VMX, the parts that run at each exit protect hv from children, and indirect-branch protection and the
   IA32_SPEC_CTRL switch cover every guest, so the gate holds the root too. The world switch's page lists the
