@@ -25,6 +25,8 @@ mod gdt;
     feature = "test-takeover"
 ))]
 mod hooks;
+#[allow(dead_code, reason = "the hypercall hookup (#749) uses it")]
+mod hypercall;
 mod idt;
 #[cfg(not(feature = "test-root"))]
 mod linux;
