@@ -349,8 +349,11 @@ impl Processor for Cpu {
                 old(block).vmcs.checked.guest.efer,
             );
         }
+        // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
+        let mut reason: u32 = 0;
         let decoded = match ran {
             Ok(exit) => {
+                reason = exit.reason;
                 let info = exits::decode(&exit, block);
                 let ghost decoded = *block;
                 if crate::block::canonicalize(&mut block.vmcs.checked.guest) && self.passes(block) {
@@ -377,7 +380,12 @@ impl Processor for Cpu {
         if !self.passes(block) {
             stall();
         }
-        ExitInfo { exit: Exit::Unsupported { reason: u32::MAX }, insn_len: 0, interrupted: None }
+        ExitInfo {
+            exit: Exit::Unsupported { reason: u32::MAX },
+            insn_len: 0,
+            interrupted: None,
+            reason,
+        }
     }
 
     /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't

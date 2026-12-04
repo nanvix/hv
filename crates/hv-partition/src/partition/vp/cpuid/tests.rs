@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 
 use super::*;
+use crate::doubles::vps::HIDDEN_LEAF;
 use crate::partition::tests::{Table, table};
-use crate::ports::vps::mock::HIDDEN_LEAF;
 
 /// An entry for leaf `leaf`, for subleaf `subleaf` if there's one, whose EAX is `eax`.
 fn entry(leaf: u32, subleaf: Option<u32>, eax: u32) -> CpuidEntry {
