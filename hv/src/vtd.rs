@@ -157,11 +157,12 @@ pub fn segments(dmar: &Dmar) -> Vec<Segment> {
 /// memory, such as peer-to-peer DMA to another device's high BAR, faults.
 pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
     let bits = (u64::from(dmar.haw) + 1).min(DOMAIN_BITS);
-    // `parse` checked that no RMRR passes the end of the address space.
+    // `FrameTable::from_platform` refused every RMRR that touches no frame.
     let described = dmar
-        .reserved
+        .rmrrs
         .iter()
-        .map(|&(base, size)| (base + size).div_ceil(PAGE_SIZE))
+        .filter_map(Rmrr::frames)
+        .map(|frames| frames.start + frames.pages)
         .fold(table.span(), u64::max);
     table
         .frames()
