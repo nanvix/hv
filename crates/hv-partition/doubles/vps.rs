@@ -250,8 +250,8 @@ impl Vps for Directory {
     fn park_shut(&mut self, p: u16, i: u32, _: ()) {
         assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
         assert!(self.exists(p, i) && self.held.is_none());
-        // The dispatch that kept the VP ends.
-        self.running.remove(&(p, i));
+        // The dispatch that kept the VP, which ran it until now, ends.
+        assert!(self.running.remove(&(p, i)).is_some());
     }
 
     fn copy_registers(&self, p: u16, i: u32, page: &mut Page) {
