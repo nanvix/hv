@@ -236,10 +236,12 @@ level as it gets there, and it caches paging-structure entries that later walks 
 - An unmap's memories only lose frames, so a table that it drops stays out of every later memory, unwritten, while
   the partition table keeps it free until the unmap's invalidation.
 
-The cache model takes two facts about physical memory as hypotheses, which [composition](../composition.md) argues
-under "TLB fills": an EPT's tables in memory hold its current memory, and a dropped table reads as not present.
-A write to a frame that holds none of those tables keeps both, and a proof that guests' writes between calls reach
-none of them, since the tables lie in hv's frames, is in review.
+The cache model takes two facts about physical memory as hypotheses: an EPT's tables in memory hold its current
+memory, and a dropped table reads as not present. A write to a frame that holds none of those tables keeps both, and
+every table lies in hv's own memory, which neither a guest nor a device can write (T2). So proofs show that guests'
+and devices' writes between calls keep both facts, and keep the IOMMUs' tables and caches within bounds too.
+[Composition](../composition.md) argues the rest, under "TLB fills": that every change of physical memory is a write
+that a model allows, the writes during a call, and devices' writes while hv is partway through a hide or a reveal.
 
 The table's invariant also keeps the pool frames that hold metadata out of reach of what the root's CPUs and devices
 may still cache (T4's pool side). It records the root's generation at its last invalidation, which every CPU that
