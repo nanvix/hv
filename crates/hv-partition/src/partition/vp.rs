@@ -44,6 +44,7 @@ mod proofs;
 pub mod regs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+mod state;
 #[cfg(test)]
 mod tests;
 
