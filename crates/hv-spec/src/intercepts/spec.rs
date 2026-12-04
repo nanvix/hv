@@ -137,7 +137,7 @@ pub open spec fn byte(value: u32, k: nat) -> u32
 /// the platform to sleep in a state that resumes without hv: it writes the second byte of a PM1
 /// control register with SLP_EN set and a sleep type other than the register's S5 (`sleeps`), or
 /// its byte at the policed SMI command port is the S4BIOS request. hv raises #GP for string I/O to
-/// a policed port, and forwards every other access.
+/// a policed port and for any access that wraps past port FFFFh, and forwards every other access.
 pub open spec fn refused(i: RootIntercepts, port: nat, size: nat, value: u32) -> bool {
     ||| exists|k: int|
         #![trigger i.pm1[k]]

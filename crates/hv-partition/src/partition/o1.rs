@@ -32,6 +32,7 @@ use vstd::prelude::*;
 use super::*;
 
 pub mod caches;
+pub mod call;
 pub mod cpu;
 pub mod dma;
 pub mod drops;
