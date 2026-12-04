@@ -48,9 +48,11 @@ impl Prevlog {
 
 /// Why the lost boot ended. `this` is the region as this boot found it, and `before` as the lost
 /// boot found it: the region holds the lost boot's log only if a boot of hv wrote it since, which
-/// starts it over with the next boot number. Then its first line that refuses to start, or else
-/// its first error line, says why. Otherwise, `watchdog` says whether the platform's watchdog
-/// reset the machine.
+/// starts it over with the next boot number. A lost boot whose one-shot had `fresh` has no
+/// `before`: hvloader cleared the region before it started hv, which counts its boots from 0 again,
+/// so any log that this boot finds is the lost boot's. Then its first line that refuses to start,
+/// or else its first error line, says why. Otherwise, `watchdog` says whether the platform's
+/// watchdog reset the machine.
 pub fn cause(this: Option<&Prevlog>, before: Option<&Prevlog>, watchdog: bool) -> Cause {
     let lost = this.filter(|this| before.is_none_or(|before| before.boot != this.boot));
     if let Some(log) = lost {

@@ -117,8 +117,6 @@ pub struct BootRecord {
     pub attempt: u32,
     pub stage: Stage,
     pub variant: Option<String>,
-    /// Whether the boot's one-shot had `fresh`, which started the persistent log region over.
-    pub fresh: bool,
     /// The stick's image, from `\EFI\hv\image.json`.
     pub image: Option<Build>,
     /// The variant's build of hv, from its `build.json`.
@@ -128,6 +126,8 @@ pub struct BootRecord {
     pub outcome: BootOutcome,
     /// The first error line.
     pub reason: Option<String>,
+    /// Whether the boot's one-shot had `fresh`, which started the persistent log region over.
+    pub fresh: bool,
     pub written_by: WrittenBy,
 }
 
@@ -147,7 +147,6 @@ impl BootRecord {
             attempt: 0,
             stage,
             variant: variant.map(str::to_owned),
-            fresh: false,
             image: build(efi_hv.join("image.json")),
             hv: variant
                 .and_then(|variant| build(efi_hv.join("v").join(variant).join("build.json"))),
@@ -155,6 +154,7 @@ impl BootRecord {
             end: None,
             outcome: BootOutcome::Done,
             reason: None,
+            fresh: false,
             written_by: WrittenBy::ThisBoot,
         }
     }

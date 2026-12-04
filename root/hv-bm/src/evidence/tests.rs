@@ -61,8 +61,9 @@ fn the_lost_boots_log_says_why_it_ended() {
         cause(Some(&refused), Some(&before), true),
         Cause::Refused("hv refuses to start: the firmware lists no DMAR".to_owned())
     );
+    // After `fresh`, the lost boot has no `before`, and its log may carry any boot number.
     let stopped = log(
-        5,
+        0,
         "hv: version 0.1.0\nhv: error: CPU 2 is stuck\nhv: error: and more\n",
     );
     assert_eq!(
