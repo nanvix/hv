@@ -85,8 +85,8 @@ pub enum Handled {
 
 /// What a child's run needs from hv besides the processor: the VP's asserted events and the
 /// windows that its VMM asked for, the CPU's translations of its partition, hv's cross-CPU
-/// requests, and the handlers of the exits that hv handles itself, which follow the partition's
-/// and the VP's policies.
+/// requests, the handlers of the exits that hv handles itself, which follow the partition's and
+/// the VP's policies, and where hv's exit statistics and watchdog learn of each entry and exit.
 pub trait Host<B: ControlBlock> {
     /// The events asserted for the VP that wait for it.
     fn events(&mut self) -> Events;
@@ -108,6 +108,14 @@ pub trait Host<B: ControlBlock> {
     /// set it while the VP runs, through any of the partition's VPs, so the run loads it before
     /// each entry.
     fn tsc_offset(&self) -> u64;
+
+    /// Right before each entry, as the CPU goes back to the partition: for hv's watchdog.
+    fn entering(&mut self);
+
+    /// After each exit that reached the processor, with its raw reason (`ExitInfo::reason`), as
+    /// the CPU comes back to hv for the partition: for hv's exit statistics and its watchdog. An
+    /// entry that the gate held back (`Exit::Gated`) never left hv.
+    fn exited(&mut self, reason: u32);
 
     /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
     /// for the root.
@@ -276,11 +284,13 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             };
             return (Stop::Invalid, handled, entered);
         }
+        host.entering();
         let info = cpu.enter(&mut rec.block);
         if let Exit::Gated = info.exit {
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
             return (Stop::Interrupted, handled, entered);
         }
+        host.exited(info.reason);
         if let Exit::MachineCheck { entry: true } = info.exit {
             // A machine check that failed the entry ran nothing either, and it stops hv.
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
