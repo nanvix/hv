@@ -9,8 +9,11 @@
 //! Each collector writes its records under `--out`, every file whole or not at all:
 //! - `cpuid/cpu<N>.txt`: logical CPU N's CPUID leaves and subleaves;
 //! - `firmware.json`: the firmware's vendor, version, and date, Secure Boot, and the TPM;
+//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, and what hv's
+//!   checks read of them;
 //! - `summary.json`: each collector's outcome.
 
+mod acpi;
 mod cpu;
 mod firmware;
 mod out;
@@ -56,7 +59,11 @@ pub struct Ctx {
 type Collector = fn(&Ctx) -> Result<()>;
 
 /// The collectors, by name, in the order they run.
-const COLLECTORS: &[(&str, Collector)] = &[("cpu", cpu::collect), ("firmware", firmware::collect)];
+const COLLECTORS: &[(&str, Collector)] = &[
+    ("cpu", cpu::collect),
+    ("firmware", firmware::collect),
+    ("acpi", acpi::collect),
+];
 
 /// summary.json: each collector's outcome, in the order they ran.
 #[derive(Serialize)]
