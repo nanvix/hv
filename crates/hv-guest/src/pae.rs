@@ -13,19 +13,26 @@ use crate::table::entry_addr;
 use crate::translation::{Fault, Rights, Translation, Walk};
 
 #[cfg(verus_only)]
+use crate::table::proofs::{lemma_reads_descend, lemma_reads_entry, lemma_reads_step};
+#[cfg(verus_only)]
+use crate::table::spec::walk_from_reads;
+#[cfg(verus_only)]
 use crate::translation::spec::walk_matches;
 #[cfg(verus_only)]
 use hv_hwspec::pae::{self, PaeMode};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
 verus! {
 
-/// Whether a present PDPTE sets a reserved bit: one of bits 2:1, 8:5, and 63:MAXPHYADDR.
-fn pdpte_reserved_bit_set(c: &Controls, pdpte: u64) -> (reserved: bool)
+/// Whether a present PDPTE sets a reserved bit: one of bits 2:1, 8:5, and 63:MAXPHYADDR. MOV to
+/// CR3 refuses to load the four PDPTEs if one of them does.
+pub fn pdpte_reserved_bit_set(c: &Controls, pdpte: u64) -> (reserved: bool)
     requires
         c.maxphyaddr <= 52,
     ensures
@@ -53,6 +60,7 @@ fn reserved_bit_set(c: &Controls, entry: u64, level: u64) -> (reserved: bool)
 }
 
 /// Translates `la` through the PDPTE registers `pdptes`, with the NXE and MAXPHYADDR of `c`.
+/// Unless it reports a word that it couldn't read, it read every word that the walk reads.
 pub fn walk<M: GpaReader>(mem: &M, c: &Controls, pdptes: &[u64; 4], la: u64) -> (r: Walk)
     requires
         c.maxphyaddr <= 52,
@@ -62,6 +70,21 @@ pub fn walk<M: GpaReader>(mem: &M, c: &Controls, pdptes: &[u64; 4], la: u64) -> 
             r,
             pae::pae_walk(mem.mem(), PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr }, pdptes@, la),
         ),
+        r matches Err(Fault::Unreadable(gpa)) ==> spec::walk_reads(
+            mem.mem(),
+            PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr },
+            pdptes@,
+            la,
+            gpa,
+        ),
+        !(r matches Err(Fault::Unreadable(_))) ==> forall|gpa: u64| #[trigger]
+            spec::walk_reads(
+                mem.mem(),
+                PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr },
+                pdptes@,
+                la,
+                gpa,
+            ) ==> mem.readable(gpa),
 {
     let ghost mode = PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr };
     let index = bits(la, 31, 30);
@@ -89,9 +112,26 @@ pub fn walk<M: GpaReader>(mem: &M, c: &Controls, pdptes: &[u64; 4], la: u64) -> 
                 pdptes@,
                 la,
             ),
+            forall|gpa: u64| #[trigger]
+                walk_from_reads(mem.mem(), spec::reserved(mode), la, level as nat, table, gpa)
+                    ==> spec::walk_reads(mem.mem(), mode, pdptes@, la, gpa),
+            forall|gpa: u64| #[trigger]
+                spec::walk_reads(mem.mem(), mode, pdptes@, la, gpa) ==> mem.readable(gpa)
+                    || walk_from_reads(
+                    mem.mem(),
+                    spec::reserved(mode),
+                    la,
+                    level as nat,
+                    table,
+                    gpa,
+                ),
         decreases level,
     {
         let addr = entry_addr(table, la, level);
+        proof {
+            lemma_reads_entry(mem.mem(), spec::reserved(mode), la, level as nat, table);
+            lemma_reads_step(mem.mem(), spec::reserved(mode), la, level as nat, table);
+        }
         let entry = match mem.read_u64(addr) {
             Some(entry) => entry,
             None => return Err(Fault::Unreadable(addr)),
@@ -105,6 +145,9 @@ pub fn walk<M: GpaReader>(mem: &M, c: &Controls, pdptes: &[u64; 4], la: u64) -> 
         }
         if is_leaf(entry, level) {
             return Ok(Translation::of_leaf(entry, level, rights_here));
+        }
+        proof {
+            lemma_reads_descend(mem.mem(), spec::reserved(mode), la, level as nat, table);
         }
         table = entry & mask(51, 12);
         rights = rights_here;

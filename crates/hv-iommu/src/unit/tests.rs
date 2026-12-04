@@ -5,14 +5,16 @@ use std::cell::Cell;
 
 use super::*;
 use crate::descriptor::{context_global, iotlb_global, wait};
-use crate::regs::sim::{Pages, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::sim::{IP, Pages, QEMU_HAW_FIELD, Sim, Word};
 use crate::regs::{EPM, IM, PRS, SRTP, TE};
 
 /// Takes over the simulated unit `sim`, with a queue whose waits write `word` and hv's root
 /// table at 0x7000.
 fn start<'a>(sim: &'a Sim, word: &Word) -> Result<Unit<&'a Sim, Pages>, Error> {
     let (pages, frame) = Pages::one();
-    // SAFETY: the test builds no waits of its own.
+    // SAFETY: each test gives a fresh `word` to one unit and builds no waits of its own. The
+    // simulated unit reads the pages themselves, only while the test submits, so dropping them
+    // frees nothing it may fetch, and it walks no translation tables, so 0x7000 needs none.
     unsafe { Unit::start(sim, QEMU_HAW_FIELD, pages, frame, word.status(), 0x7000) }
 }
 
@@ -34,17 +36,23 @@ fn starts_a_unit_that_firmware_left_off() {
 
 #[test]
 fn takes_over_a_unit_that_firmware_left_on() {
+    // Firmware's last request ended with a wait, which the unit fetched, and a fault event is
+    // pending.
     let sim = Sim {
         gsts: Cell::new(TE | SRTP | QIE | IRE),
         rta: Cell::new(0x5000),
         head: Cell::new(9),
         tail: Cell::new(9),
+        last_wait: Cell::new(true),
+        fectl: Cell::new(IP),
         ..Sim::default()
     };
     let word = Word::alloc();
     start(&sim, &word).unwrap();
     assert_eq!(sim.rta.get(), 0x7000);
     assert_eq!(sim.gsts.get(), TE | SRTP | QIE);
+    // Masking fault events leaves the pending one as it is: software can't clear IP.
+    assert_eq!(sim.fectl.get(), IM | IP);
     // Interrupt remapping and firmware's queue go off, and translation stays on throughout.
     assert_eq!(
         *sim.commands.borrow(),
@@ -56,20 +64,47 @@ fn takes_over_a_unit_that_firmware_left_on() {
 fn waits_for_firmwares_queue() {
     let sim = Sim {
         gsts: Cell::new(QIE),
+        iqa: Cell::new(0x5000),
         head: Cell::new(3),
         tail: Cell::new(5),
         ..Sim::default()
     };
     let word = Word::alloc();
-    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    let queue = Error::FirmwareQueue {
+        iqa: 0x5000,
+        head: 3 << 4,
+        tail: 5 << 4,
+    };
+    assert_eq!(start(&sim, &word).err(), Some(queue));
     assert!(sim.commands.borrow().is_empty());
+}
+
+#[test]
+fn stops_when_firmwares_queue_stays_on() {
+    // Firmware's last descriptor wasn't a wait, so the unit keeps its queue on.
+    let sim = Sim {
+        gsts: Cell::new(QIE),
+        iqa: Cell::new(0x5000),
+        head: Cell::new(9),
+        tail: Cell::new(9),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    let queue = Error::FirmwareQueue {
+        iqa: 0x5000,
+        head: 9 << 4,
+        tail: 9 << 4,
+    };
+    assert_eq!(start(&sim, &word).err(), Some(queue));
+    assert_eq!(*sim.commands.borrow(), [0]);
+    assert_eq!(sim.gsts.get(), QIE);
 }
 
 #[test]
 fn drops_faults_recorded_before_the_takeover() {
     let sim = Sim::default();
     sim.record_fault(0x1000, 5 << 32);
-    sim.record_fault(0x2000, 5 << 32);
+    sim.record_fault(0x2000, 5 << 32 | 0x18);
     let word = Word::alloc();
     let mut unit = start(&sim, &word).unwrap();
     assert_eq!(sim.fsts.get(), 0);
@@ -101,12 +136,43 @@ fn turns_protected_memory_off_once_translating() {
 }
 
 #[test]
+fn waits_until_protected_memory_is_off() {
+    // The unit keeps enforcing the regions for 5 reads of PMEN_REG after EPM clears.
+    let sim = Sim {
+        pmen: Cell::new(EPM | PRS),
+        extra_cap: Cell::new(1 << 5),
+        prs_reads: Cell::new(5),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    start(&sim, &word).unwrap();
+    assert_eq!(sim.prs_reads.get(), 0);
+    assert_eq!(sim.pmen.get(), 0);
+}
+
+#[test]
+fn stops_when_protected_memory_stays_on() {
+    let sim = Sim {
+        pmen: Cell::new(EPM | PRS),
+        extra_cap: Cell::new(1 << 5),
+        prs_reads: Cell::new(u32::MAX),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    // EPM is clear, the unit still enforces the regions, and translation stays on.
+    assert_eq!(sim.pmen.get(), PRS);
+    assert_eq!(sim.gsts.get() & TE, TE);
+}
+
+#[test]
 fn refuses_what_lies_beyond_the_host_address_width() {
     let sim = Sim::default();
     let word = Word::alloc();
     let start_with = |haw_field, rta| {
         let (pages, frame) = Pages::one();
-        // SAFETY: the test builds no waits of its own.
+        // SAFETY: the test builds no waits of its own, and every call is refused before the unit
+        // gets a queue or a root table, so no wait ever names `word`, and no table needs to exist.
         unsafe { Unit::start(&sim, haw_field, pages, frame, word.status(), rta) }.err()
     };
     assert_eq!(
@@ -116,5 +182,47 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     assert_eq!(start_with(52, 0x7000), Some(Error::AddressWidth));
     // The queue and the status word, in host memory, lie above 2^12.
     assert_eq!(start_with(11, 0), Some(Error::AddressWidth));
+    // Only the queue frame, then only the status word, at 2^48: host memory lies below it.
+    let (pages, frame) = Pages::one();
+    assert!(frame >> 48 == 0 && word.addr() >> 48 == 0);
+    // SAFETY: as for `start_with`.
+    let queue = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, pages, 1 << 48, word.status(), 0x7000) };
+    assert_eq!(queue.err(), Some(Error::AddressWidth));
+    let (pages, frame) = Pages::one();
+    // SAFETY: as for `start_with`. The word is host memory, which `Status::new` zeroes through its
+    // host address; the unit would get 2^48 as its physical address.
+    let status = unsafe { Status::new(word.addr() as usize, 1 << 48) };
+    // SAFETY: as for `start_with`.
+    let far = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, pages, frame, status, 0x7000) };
+    assert_eq!(far.err(), Some(Error::AddressWidth));
     assert!(sim.commands.borrow().is_empty());
+    assert_eq!(sim.fectl.get(), 0);
+}
+
+#[test]
+fn refuses_requests_after_a_timeout() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    sim.stuck.set(true);
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Err(Timeout));
+    sim.stuck.set(false);
+    let tail = sim.tail.get();
+    // The first request may still be pending, so the queue takes no more.
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Err(Timeout));
+    assert_eq!(sim.tail.get(), tail);
+    assert_eq!(sim.completed.borrow().len(), 3);
+}
+
+#[test]
+fn refuses_what_isnt_an_invalidation() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let mut unit = start(&sim, &word).unwrap();
+    let tail = sim.tail.get();
+    assert_eq!(unit.invalidate(&[wait(word.addr(), 9)]), Err(Timeout));
+    let many = [iotlb_global(); SLOTS as usize - 1];
+    assert_eq!(unit.invalidate(&many), Err(Timeout));
+    assert_eq!(sim.tail.get(), tail);
+    assert_eq!(unit.invalidate(&[iotlb_global()]), Ok(()));
 }

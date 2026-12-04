@@ -24,11 +24,12 @@ use crate::result;
 verus! {
 
 /// Simple call `call` succeeds from `pre` with output `out`, ending in `post`. A simple call's
-/// effect depends on the calling CPU only for DispatchVp, which no component handles.
+/// effect depends on the calling CPU and the VMCALL's length only for DispatchVp, which no
+/// component handles.
 pub open spec fn simple_ok(pre: State, post: State, call: Call, out: Output) -> bool {
     &&& valid(pre, call)
     &&& output(pre, call, out)
-    &&& pool_moves(effect(pre, 0, call, out), post)
+    &&& pool_moves(effect(pre, 0, call, out, 0), post)
 }
 
 /// Simple call `call` fails in `s` with ABI status `status`: it isn't valid and `status` says
