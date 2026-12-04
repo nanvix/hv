@@ -64,6 +64,12 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
             let v = s.running(cpu);
             if t == crate::exit::to_root(s, cpu, exit, info) {
                 lemma_keeps_view_to_root(s, p, cpu, exit, info);
+            } else if crate::exit::page_exit(v, exit) {
+                assert(t.partitions =~= s.partitions.insert(
+                    v.partition,
+                    t.partitions[v.partition],
+                ));
+                lemma_keeps_view_other(s, t, p, v.partition);
             } else {
                 lemma_keeps_view_vp(s, p, v, t.vp(v));
                 assert(t == s.with_vp(v, t.vp(v)));
@@ -115,6 +121,7 @@ pub proof fn lemma_unobserved_effect(
         },
         Call::SetProperty { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
         Call::SetMsrPolicy { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
+        Call::SetHypercallPolicy { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
         Call::FinalizePartition { partition } => lemma_keeps_view_other(s, t, p, partition),
         Call::CreateVp { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
         Call::DeleteVp { vp } => {
@@ -133,7 +140,13 @@ pub proof fn lemma_unobserved_effect(
         Call::SetVpState { vp, regs, activity } => {
             let set = s.with_vp(vp, t.vp(vp));
             lemma_keeps_view_vp(s, p, vp, t.vp(vp));
-            if regs.contains_key(crate::hypercall::vp::tsc_register()) {
+            if regs.contains_key(crate::hypercall::vp::tsc_register()) || !regs.dom().disjoint(
+                crate::hypercall::vp::page_registers(),
+            ) {
+                assert(t.partitions =~= set.partitions.insert(
+                    vp.partition,
+                    t.partitions[vp.partition],
+                ));
                 lemma_keeps_view_other(set, t, p, vp.partition);
                 lemma_keeps_view_trans(s, set, t, p);
             }
