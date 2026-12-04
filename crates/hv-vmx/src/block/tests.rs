@@ -9,7 +9,7 @@ use hv_virt::event::Injection;
 
 use super::*;
 use crate::caps::discover;
-use crate::filter::Bitmaps;
+use crate::filter::{Bitmaps, IoBitmaps, MsrBitmap};
 use crate::fixtures::{NESTED, host};
 
 /// A block under nested VMX, with a filter that intercepts only the MSRs it doesn't cover.
@@ -48,6 +48,24 @@ fn a_new_block_holds_a_real_mode_guest() {
         assert_eq!(block.read(r), v);
     }
     assert_eq!(block.vmcs.checked.controls.msr_bitmap, 0x30_2000);
+}
+
+#[test]
+fn a_split_filter_points_the_controls_at_both_parts() {
+    let (caps, mut block) = translated();
+    let io: &'static IoBitmaps = Box::leak(Box::new(IoBitmaps {
+        words: [u64::MAX; 1024],
+    }));
+    let msr: &'static MsrBitmap = Box::leak(Box::new(MsrBitmap { words: [0; 512] }));
+    // SAFETY: the test never hands the filter or the block to a processor.
+    let filter = unsafe { Filter::split(io, 0x50_0000, msr, 0x60_3000) };
+    block.set_filter(&filter);
+    let c = &block.vmcs.checked.controls;
+    assert_eq!(
+        (c.io_bitmap_a, c.io_bitmap_b, c.msr_bitmap),
+        (0x50_0000, 0x50_1000, 0x60_3000)
+    );
+    assert!(block.vmcs.check(&caps));
 }
 
 #[test]

@@ -256,6 +256,110 @@ impl Cpu {
         }
     }
 
+    /// The rest of `enter` once the run is over (`outcome`): decodes the exit and checks the state
+    /// that it saved if the guest ran, and puts back the state that `enter` prepared (`prepared`,
+    /// whose guest state `saved` holds) if that state fails the checks or falls outside the form
+    /// that hv-virt's view reads, or if the shadow failed them.
+    fn conclude(
+        &self,
+        block: &mut Block,
+        outcome: Result<run::Exit, run::NotRun>,
+        saved: Saved,
+        Ghost(prepared): Ghost<Block>,
+    ) -> (info: ExitInfo)
+        requires
+            !(outcome matches Err(run::NotRun::Failed(_))),
+            run::spec::kept(prepared.vmcs, old(block).vmcs),
+            outcome matches Ok(exit) && run::nmi_cut_short(exit.idt_vectoring_info) ==> old(
+                block,
+            ).vmcs.checked.guest.interruptibility & 8 == 0,
+            outcome is Ok ==> old(block).vmcs.checked.guest.cr0 & prepared.vmcs.unchecked.cr0_mask
+                == prepared.vmcs.checked.guest.cr0 & prepared.vmcs.unchecked.cr0_mask,
+            outcome is Ok ==> old(block).vmcs.checked.guest.cr4 & prepared.vmcs.unchecked.cr4_mask
+                == prepared.vmcs.checked.guest.cr4 & prepared.vmcs.unchecked.cr4_mask,
+            *old(block) == (Block { vmcs: old(block).vmcs, ..prepared }),
+            saved.guest == prepared.vmcs.checked.guest,
+            saved.gprs == prepared.vmcs.gprs,
+            saved.rsp == prepared.vmcs.unchecked.rsp,
+            saved.sysenter_cs == prepared.vmcs.unchecked.guest_sysenter_cs,
+        ensures
+            final(block).placement() == (Placement { launched: true, ..prepared.placement() }),
+            ran(prepared.guest(), final(block).guest()),
+            info.exit.entered(),
+            info.exit.entered() && info.interrupted == Some(Injection::Nmi)
+                ==> !final(block).guest().nmi_blocked,
+            self.spec_valid(final(block)),
+            final(block).vmcs.checked.controls == (VmcsControls {
+                event: 0,
+                event_error_code: 0,
+                entry_instruction_length: 0,
+                ..prepared.vmcs.checked.controls
+            }),
+            crate::block::spec::canonical_guest(prepared.vmcs.checked.guest)
+                ==> crate::block::spec::canonical_guest(final(block).vmcs.checked.guest),
+            final(block).nested_root == prepared.nested_root,
+            final(block).vp_tag == prepared.vp_tag,
+            final(block).filter == prepared.filter,
+            info.wf(),
+            prepared.guest().allows_exit(info.exit),
+    {
+        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
+        hide(spec::accepts);
+        hide(spec::controls_pass);
+        hide(spec::host_ok);
+        hide(run::spec::ran);
+        hide(vmcs::spec::adopted);
+        hide(view::spec::in_mode);
+        hide(crate::caps::spec::requirements_met);
+        block.vmcs.checked.controls.event = 0;
+        block.vmcs.checked.controls.event_error_code = 0;
+        block.vmcs.checked.controls.entry_instruction_length = 0;
+        block.launched = true;
+        proof {
+            assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
+        }
+        let ghost post = *block;
+        // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
+        let mut reason: u32 = 0;
+        let decoded = match outcome {
+            Ok(exit) => {
+                reason = exit.reason;
+                proof {
+                    // An exit that cut an NMI's delivery short left NMIs unblocked (`run::run`).
+                    assert(run::nmi_cut_short(exit.idt_vectoring_info)
+                        ==> !block.guest().nmi_blocked);
+                }
+                self.take(&exit, block)
+            },
+            Err(_) => None,
+        };
+        if let Some(info) = decoded {
+            proof {
+                proofs::lemma_kept_view(prepared, post);
+            }
+            return info;
+        }
+        // The shadow failed the checks, so the guest didn't run, or the state that its exit saved
+        // fails them or falls outside the form that hv-virt's view reads.
+
+        block.vmcs.checked.guest = saved.guest;
+        block.vmcs.gprs = saved.gprs;
+        block.vmcs.unchecked.rsp = saved.rsp;
+        block.vmcs.unchecked.guest_sysenter_cs = saved.sysenter_cs;
+        if !self.passes(block) {
+            stall();
+        }
+        proof {
+            proofs::lemma_kept_view(prepared, *block);
+        }
+        ExitInfo {
+            exit: Exit::Unsupported { reason: u32::MAX },
+            insn_len: 0,
+            interrupted: None,
+            reason,
+        }
+    }
+
     /// Decodes the exit that `raw` describes (`exits::decode`), and puts the guest state that it
     /// saved in the form that hv-virt's view reads (`block::canonicalize`), which leaves the view as
     /// it was: `None` if that state isn't canonical, or fails the entry checks here.
@@ -426,6 +530,7 @@ impl Processor for Cpu {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         let ghost entered = block.vmcs.checked.controls;
         self.ready(block);
+        let ghost prepared = *block;
         let saved = save(&block.vmcs);
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
@@ -435,12 +540,15 @@ impl Processor for Cpu {
             // VMCS's launch state unknown: the processor stops there.
             stall();
         }
-        block.vmcs.checked.controls.event = 0;
-        block.vmcs.checked.controls.event_error_code = 0;
-        block.vmcs.checked.controls.entry_instruction_length = 0;
-        block.launched = true;
         proof {
-            assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
+            // The processor's own state that `valid` and `controls_ok` read is as it was on every
+            // path: the entry changed only its tags.
+            assert forall|b: Block| #[trigger] self.spec_valid(&b) == old(self).spec_valid(&b) by {}
+            assert forall|b: Block| #[trigger]
+                self.spec_controls_ok(&b) == old(self).spec_controls_ok(&b) by {}
+        }
+        let info = self.conclude(block, ran, saved, Ghost(prepared));
+        proof {
             proofs::lemma_adopted_again(
                 self.caps@,
                 entered,
@@ -450,39 +558,7 @@ impl Processor for Cpu {
                 old(block).vmcs.checked.guest.efer,
             );
         }
-        // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
-        let mut reason: u32 = 0;
-        let decoded = match ran {
-            Ok(exit) => {
-                reason = exit.reason;
-                proof {
-                    // An exit that cut an NMI's delivery short left NMIs unblocked (`run::run`).
-                    assert(run::nmi_cut_short(exit.idt_vectoring_info)
-                        ==> !block.guest().nmi_blocked);
-                }
-                self.take(&exit, block)
-            },
-            Err(_) => None,
-        };
-        if let Some(info) = decoded {
-            return info;
-        }
-        // The shadow failed the checks, so the guest didn't run, or the state that its exit saved
-        // fails them or falls outside the form that hv-virt's view reads.
-
-        block.vmcs.checked.guest = saved.guest;
-        block.vmcs.gprs = saved.gprs;
-        block.vmcs.unchecked.rsp = saved.rsp;
-        block.vmcs.unchecked.guest_sysenter_cs = saved.sysenter_cs;
-        if !self.passes(block) {
-            stall();
-        }
-        ExitInfo {
-            exit: Exit::Unsupported { reason: u32::MAX },
-            insn_len: 0,
-            interrupted: None,
-            reason,
-        }
+        info
     }
 
     /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't
