@@ -6,9 +6,11 @@
 //! shadow to it, entering the guest, and reading the exit and the guest state back.
 //!
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
-//! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS.
-//! `write_fields` makes its writes through the VMCS's model (`hv_intrinsics::vmx::Held`, `put`),
-//! and `spec::entered` gives the fields that VM-entry checks read as the current VMCS then holds
+//! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS,
+//! but those that the VMCS holds already. `write_fields` makes its writes through what hv knows the
+//! VMCS to hold (`known::Known`): the trusted model `hv_intrinsics::vmx::Held`, with a copy of the
+//! host state, which `write_host` skips while the VMCS holds it (VMCS option B). And
+//! `spec::entered` gives the fields that VM-entry checks read as the current VMCS then holds
 //! them, whatever it held before in the fields that `run` doesn't write. `run` ensures that they
 //! pass the checks too (`proofs`).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
@@ -27,15 +29,17 @@ use core::sync::atomic::AtomicU32;
 
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
-use hv_intrinsics::vmx::{self, Entry, Gprs, Held, Switch, VmFail};
+use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
 
+use self::known::Known;
 use crate::caps::Caps;
 use crate::vmcs::{
     SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Vmcs, field,
 };
 
+pub mod known;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
@@ -249,33 +253,81 @@ pub fn instruction_error() -> Result<u64, VmFail> {
     vmx::vmread(field::INSTRUCTION_ERROR)
 }
 
-/// Writes `value` to the field of the current VMCS whose encoding is `encoding`, which `held`, the
-/// VMCS's model, then has. hv writes only whole fields, with values that fit them: `put` refuses
-/// any other write, which VMWRITE would apply to half a field or truncate, so that the model stays
-/// exact (`vmx::writable`).
+/// Writes `value` to the field of the current VMCS whose encoding is `encoding`, which `held`, what
+/// hv knows the VMCS to hold, then has. The field isn't a host-state one while `held` keeps a copy
+/// of those. hv writes only whole fields, with values that fit them: `put` refuses any other
+/// write, which VMWRITE would apply to half a field or truncate, so that the model stays exact
+/// (`vmx::writable`).
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn put(held: &mut Held, encoding: u32, value: u64) -> (r: Result<(), VmFail>)
+unsafe fn put(held: &mut Known, encoding: u32, value: u64) -> (r: Result<(), VmFail>)
+    requires
+        old(held).host is Some ==> !spec::host_key(encoding),
     ensures
         r is Ok ==> final(held).fields() == old(held).fields().insert(encoding, value),
+        r is Ok ==> final(held).host == old(held).host,
 {
+    proof {
+        use_type_invariant(&*held);
+        proofs::lemma_host_insert(held.fields(), encoding, value);
+    }
     if !vmx::is_writable(encoding, value) {
         return Err(VmFail::Valid);
     }
-    // SAFETY: the caller guarantees that the value is sound, and that `held` models the VMCS.
+    let host = held.host;
+    // The copy comes back once the model has the write.
+    held.host = None;
+    // SAFETY: the caller guarantees that the value is sound, and that `held` is the VMCS's.
+    let r = unsafe { vmx::vmwrite(encoding, value, &mut held.model) };
+    if r.is_ok() {
+        held.host = host;
+    }
+    r
+}
 
-    unsafe { vmx::vmwrite(encoding, value, held) }
+/// Enters the guest of the current VMCS, which `held` is of, with VMRESUME if `resume`, and
+/// VMLAUNCH if not (`vmx::vmlaunch`). `held` then has the fields that the entry keeps, and so does
+/// its copy (`vmx::kept`).
+///
+/// # Safety
+///
+/// As for `vmx::vmlaunch`.
+unsafe fn enter(
+    held: &mut Known,
+    gprs: &mut Gprs,
+    gate: Option<&AtomicU32>,
+    switch: &mut Switch,
+    resume: bool,
+) -> (r: Result<Entry, VmFail>)
+    ensures
+        final(held).fields() == vmx::kept(old(held).fields()),
+{
+    proof {
+        use_type_invariant(&*held);
+        proofs::lemma_host_kept(held.fields());
+    }
+    let host = held.host;
+    held.host = None;
+    let r = if resume {
+        // SAFETY: as the caller guarantees.
+        unsafe { vmx::vmresume(gprs, gate, switch, &mut held.model) }
+    } else {
+        // SAFETY: as the caller guarantees.
+        unsafe { vmx::vmlaunch(gprs, gate, switch, &mut held.model) }
+    };
+    held.host = host;
+    r
 }
 
 /// Writes guest segment register `s`, at index `index` in `field`'s order, to the current VMCS,
-/// whose model `held` is.
+/// which `held` is of.
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_segment(held: &mut Held, index: u32, s: &Segment) -> (r: Result<(), VmFail>)
+unsafe fn write_segment(held: &mut Known, index: u32, s: &Segment) -> (r: Result<(), VmFail>)
     requires
         index < 8,
     ensures
@@ -300,8 +352,63 @@ fn fields_written(c: &VmcsControls) -> bool {
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-/// Writes every field of `v` to the current VMCS, whose model `v.held` is, which then has the
-/// writes over what it had before (`spec::writes`). Nothing else of `v` changes.
+/// Writes `v`'s host-state fields to the current VMCS, which `v.held` is of, as `host_writes`
+/// gives them: none if the VMCS holds them already (`Known::knows_host`), and otherwise all, and
+/// then `v.held` keeps a copy of them. Nothing else of `v` changes.
+///
+/// # Safety
+///
+/// As for `run`.
+unsafe fn write_host(v: &mut Vmcs) -> (r: Result<(), VmFail>)
+    ensures
+        *final(v) == (Vmcs { held: final(v).held, ..*old(v) }),
+        r is Ok ==> final(v).held.fields() == spec::host_writes(old(v).held.fields(), *old(v)),
+{
+    let key = known::host(v);
+    if v.held.knows_host(&key) {
+        proof {
+            proofs::lemma_host_known(v.held.fields(), *v);
+        }
+        return Ok(());
+    }
+    proof {
+        reveal(spec::host_writes);
+        proofs::lemma_host_written(v.held.fields(), *v);
+    }
+    v.held.forget_host();
+    let (h, u) = (&v.checked.host, &v.unchecked);
+    let held = &mut v.held;
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        put(held, field::HOST_CR0, h.cr0)?;
+        put(held, field::HOST_CR3, h.cr3)?;
+        put(held, field::HOST_CR4, h.cr4)?;
+        put(held, field::HOST_RIP, h.rip)?;
+        put(held, field::HOST_CS_SELECTOR, h.cs as u64)?;
+        put(held, field::HOST_SS_SELECTOR, h.ss as u64)?;
+        put(held, field::HOST_DS_SELECTOR, h.ds as u64)?;
+        put(held, field::HOST_ES_SELECTOR, h.es as u64)?;
+        put(held, field::HOST_FS_SELECTOR, h.fs as u64)?;
+        put(held, field::HOST_GS_SELECTOR, h.gs as u64)?;
+        put(held, field::HOST_TR_SELECTOR, h.tr as u64)?;
+        put(held, field::HOST_FS_BASE, h.fs_base)?;
+        put(held, field::HOST_GS_BASE, h.gs_base)?;
+        put(held, field::HOST_TR_BASE, h.tr_base)?;
+        put(held, field::HOST_GDTR_BASE, h.gdtr_base)?;
+        put(held, field::HOST_IDTR_BASE, h.idtr_base)?;
+        put(held, field::HOST_SYSENTER_CS, u.host_sysenter_cs as u64)?;
+        put(held, field::HOST_SYSENTER_ESP, h.sysenter_esp)?;
+        put(held, field::HOST_SYSENTER_EIP, h.sysenter_eip)?;
+        put(held, field::HOST_PAT, h.pat)?;
+        put(held, field::HOST_EFER, h.efer)?;
+    }
+    held.remember_host(key);
+    Ok(())
+}
+
+/// Writes every field of `v` to the current VMCS, which `v.held` is of, and which then has the
+/// writes over what it had before (`spec::writes`): the controls, the host-state fields unless the
+/// VMCS holds them already (`write_host`), and the guest's. Nothing else of `v` changes.
 ///
 /// # Safety
 ///
@@ -313,10 +420,10 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
 {
     proof {
         reveal(spec::control_writes);
-        reveal(spec::host_writes);
         reveal(spec::guest_writes);
     }
-    let (c, h, g, u) = (&v.checked.controls, &v.checked.host, &v.checked.guest, &v.unchecked);
+    let ghost v0 = *v;
+    let (c, u) = (&v.checked.controls, &v.unchecked);
     let held = &mut v.held;
     // SAFETY: the caller guarantees that the fields are sound.
     unsafe {
@@ -350,27 +457,19 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
         if c.proc2 & 0x200_0000 != 0 {
             put(held, field::TSC_MULTIPLIER, c.tsc_multiplier)?;
         }
-        put(held, field::HOST_CR0, h.cr0)?;
-        put(held, field::HOST_CR3, h.cr3)?;
-        put(held, field::HOST_CR4, h.cr4)?;
-        put(held, field::HOST_RIP, h.rip)?;
-        put(held, field::HOST_CS_SELECTOR, h.cs as u64)?;
-        put(held, field::HOST_SS_SELECTOR, h.ss as u64)?;
-        put(held, field::HOST_DS_SELECTOR, h.ds as u64)?;
-        put(held, field::HOST_ES_SELECTOR, h.es as u64)?;
-        put(held, field::HOST_FS_SELECTOR, h.fs as u64)?;
-        put(held, field::HOST_GS_SELECTOR, h.gs as u64)?;
-        put(held, field::HOST_TR_SELECTOR, h.tr as u64)?;
-        put(held, field::HOST_FS_BASE, h.fs_base)?;
-        put(held, field::HOST_GS_BASE, h.gs_base)?;
-        put(held, field::HOST_TR_BASE, h.tr_base)?;
-        put(held, field::HOST_GDTR_BASE, h.gdtr_base)?;
-        put(held, field::HOST_IDTR_BASE, h.idtr_base)?;
-        put(held, field::HOST_SYSENTER_CS, u.host_sysenter_cs as u64)?;
-        put(held, field::HOST_SYSENTER_ESP, h.sysenter_esp)?;
-        put(held, field::HOST_SYSENTER_EIP, h.sysenter_eip)?;
-        put(held, field::HOST_PAT, h.pat)?;
-        put(held, field::HOST_EFER, h.efer)?;
+    }
+    let ghost v1 = *v;
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        write_host(v)?;
+    }
+    proof {
+        proofs::lemma_host_writes_ignore_held(v1.held.fields(), v0, v1.held);
+    }
+    let (c, g, u) = (&v.checked.controls, &v.checked.guest, &v.unchecked);
+    let held = &mut v.held;
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
         put(held, field::GUEST_CR0, g.cr0)?;
         put(held, field::GUEST_CR3, g.cr3)?;
         put(held, field::GUEST_CR4, g.cr4)?;
@@ -609,11 +708,7 @@ pub unsafe fn run(
             Ok(_) => {},
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
-        if launched {
-            vmx::vmresume(&mut gprs, gate, switch, &mut vmcs.held)
-        } else {
-            vmx::vmlaunch(&mut gprs, gate, switch, &mut vmcs.held)
-        }
+        enter(&mut vmcs.held, &mut gprs, gate, switch, launched)
     };
     match entered {
         Ok(Entry::Exited) => {},
