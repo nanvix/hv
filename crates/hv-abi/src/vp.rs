@@ -41,8 +41,10 @@ impl CallCode {
     /// ([`DispatchOutcome::INTERRUPTED`]). Fails with
     /// `INVALID_PARTITION_ID` (not a child), `INVALID_PARTITION_STATE` (setup),
     /// `INVALID_VP_INDEX`, `INVALID_VP_STATE` (running, or shut down), `FEATURE_UNAVAILABLE`
-    /// (children can't run: hv's CPUs lack XSAVEC or XSAVES, or the calling CPU's controls of
-    /// IA32_SPEC_CTRL aren't the boot CPU's), `INVALID_PARAMETER` (an
+    /// (children can't run: hv has no switch of their XSAVE state, since its CPUs share no VMX
+    /// capabilities for children, lack XSAVEC or XSAVES, or can't hold a child's XSAVE components
+    /// in a page, or the calling CPU's controls of IA32_SPEC_CTRL aren't the boot CPU's),
+    /// `INVALID_PARAMETER` (an
     /// invalid run-page input), or `INVALID_REGISTER_VALUE` (an invalid dirty register, registers
     /// that fail VM entry's checks together, both the `PENDING_INTERRUPTION` and `PENDING_EVENT0`
     /// registers pending, or, in v0, 32-bit PAE paging mode), without entering the VP.
