@@ -1,15 +1,24 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::policy::call_code::{
+    GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
+};
 use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
 use hv_abi_verus::policy::{
     HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX,
 };
 use hv_abi_verus::register::register_name;
+use hv_abi_verus::vp::call_code::{
+    CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS, SET_VP_STATE,
+};
 use hv_abi_verus::vp::state_type;
+use hv_hypercall::handler::VpCalls;
 use hv_hypercall::page::Page;
+use hv_hypercall::vmcall::VmcallRegs;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
@@ -572,6 +581,109 @@ fn set_vp_registers_takes_the_last_value_per_name_and_checks_every_value_first()
         t.set_vp_registers_call(pre(), ME, &page).0,
         code::INVALID_VP_STATE
     );
+}
+
+/// The VMCALL registers of a call with code `code`, fast if `fast`, and RDX and R8 `rdx` and `r8`.
+fn vmcall(code: u16, fast: bool, rdx: u64, r8: u64) -> VmcallRegs {
+    let fast = if fast { 1 << 16 } else { 0 };
+    VmcallRegs {
+        rcx: u64::from(code) | fast,
+        rdx,
+        r8,
+        ss_attributes: 0,
+    }
+}
+
+#[test]
+fn vp_calls_reach_their_adapters_by_call_code() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let mut out = [0xff; PAGE_SIZE];
+    let mut call = |t: &mut Table, regs: VmcallRegs, input: &Page| {
+        let (st, length, ..) = t.vp_call(pre(), ME, regs, input, &mut out);
+        (st, length)
+    };
+    let none = [0; PAGE_SIZE];
+    let ok = (code::SUCCESS, 0);
+    let page = msr_policy(1, 0, 0, &[]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_MSR_POLICY.0, false, 0, 0), &page),
+        ok
+    );
+    let page = hypercall_policy(1, 0, 0, &[]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_HYPERCALL_POLICY.0, false, 0, 0), &page),
+        ok
+    );
+    // SET_MSR_POLICY takes these two ranges, but SET_HYPERCALL_POLICY reads two call codes, and hv
+    // has no fast path yet to take them.
+    let page = msr_policy(1, 2, 0, &[(0x174, 0x176), (0xc000_0080, 0xc000_0080)]);
+    let invalid = (code::INVALID_PARAMETER, 0);
+    assert_eq!(
+        call(&mut t, vmcall(SET_HYPERCALL_POLICY.0, false, 0, 0), &page),
+        invalid
+    );
+    let page = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(call(&mut t, vmcall(CREATE_VP.0, false, 0, 0), &page), ok);
+    let page = vp_cpuid(1, 0, 1, &[(HIDDEN_LEAF, 0, 0, 0, 0)]);
+    let refused = (code::CPUID_FEATURE_VALIDATION_ERROR, 0);
+    assert_eq!(
+        call(&mut t, vmcall(SET_VP_CPUID.0, false, 0, 0), &page),
+        refused
+    );
+    let page = interrupt(1, 0, NMI.0, 0, 0);
+    assert_eq!(
+        call(&mut t, vmcall(ASSERT_INTERRUPT.0, false, 0, 0), &page),
+        ok
+    );
+    let rip = register_name::RIP.0;
+    let page = set_registers(1, 0, 1, &[(rip, 0x1000, 0)]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_VP_REGISTERS.0, false, 0, 0), &page),
+        ok
+    );
+    let page = get_registers(1, 0, 1, &[rip]);
+    let read = (code::SUCCESS, 16);
+    assert_eq!(
+        call(&mut t, vmcall(GET_VP_REGISTERS.0, false, 0, 0), &page),
+        read
+    );
+    // The state calls. GET_VP_STATE reports the state's size, in 8 bytes, even with no pages to
+    // hold the state, and writes the state to its first page.
+    let xsave = state_type::XSAVE.0;
+    let size = (STATE_SIZE as u64).to_le_bytes();
+    let mut sized = [0xff; PAGE_SIZE];
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    let regs = vmcall(GET_VP_STATE.0, false, 0, 0);
+    let (st, length, ..) = t.vp_call(pre(), ME, regs, &page, &mut sized);
+    assert_eq!(
+        (st, length, sized[..8] == size),
+        (code::INSUFFICIENT_BUFFER, 8, true)
+    );
+    let mut sized = [0xff; PAGE_SIZE];
+    let page = state(1, 0, xsave, 1, 0, &[0x40]);
+    let regs = vmcall(GET_VP_STATE.0, false, 0, 0);
+    let (st, length, ..) = t.vp_call(pre(), ME, regs, &page, &mut sized);
+    assert_eq!((st, length, sized[..8] == size), (code::SUCCESS, 8, true));
+    // SET_VP_STATE takes the area back from that page, with XMM0 changed, and has no output.
+    let mut area = t.directory().root.borrow()[&0x40];
+    area[160..176].copy_from_slice(&3u128.to_le_bytes());
+    t.directory().root.borrow_mut().insert(0x40, area);
+    assert_eq!(call(&mut t, vmcall(SET_VP_STATE.0, false, 0, 0), &page), ok);
+    assert_eq!(t.directory().regs[&(1, 0)][&register_name::XMM0.0], 3);
+    let page = translate(1, 0, 0, 0, 5);
+    assert_eq!(
+        call(&mut t, vmcall(TRANSLATE_GVA.0, false, 0, 0), &page),
+        read
+    );
+    let page = supported(1, 0, &[(7, 0)]);
+    assert_eq!(
+        call(&mut t, vmcall(GET_SUPPORTED_CPUID.0, false, 0, 0), &page),
+        read
+    );
+    assert_eq!(call(&mut t, vmcall(DELETE_VP.0, true, 1, 0), &none), ok);
+    let gone = (code::INVALID_VP_INDEX, 0);
+    assert_eq!(call(&mut t, vmcall(DELETE_VP.0, true, 1, 0), &none), gone);
 }
 
 #[test]
