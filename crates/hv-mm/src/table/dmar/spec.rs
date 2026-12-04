@@ -1,6 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::prim::Frame;
+use hv_spec::state::FrameState;
 use vstd::prelude::*;
 
 use super::*;
@@ -45,6 +47,31 @@ impl Unit {
     pub open spec fn spec_frames(self) -> Range {
         touched(self.base as nat, self.last())
     }
+}
+
+/// The frames of each RMRR.
+pub open spec fn rmrr_ranges(rmrrs: Seq<Rmrr>) -> Seq<Range> {
+    rmrrs.map_values(|rmrr: Rmrr| rmrr.spec_frames())
+}
+
+/// The frames of each unit's registers.
+pub open spec fn unit_ranges(units: Seq<Unit>) -> Seq<Range> {
+    units.map_values(|unit: Unit| unit.spec_frames())
+}
+
+/// An RMRR and a unit's registers touch a frame in common.
+pub open spec fn share(rmrr: Rmrr, unit: Unit) -> bool {
+    &&& rmrr.spec_frames().start < unit.spec_frames().end()
+    &&& unit.spec_frames().start < rmrr.spec_frames().end()
+}
+
+/// Every frame that an RMRR touches is in `m`, and reserved: the root, and the devices that use
+/// it, may access it.
+pub open spec fn reserved(m: Map<Frame, FrameState>, rmrrs: Seq<Rmrr>) -> bool {
+    forall|i: int, f: nat|
+        #![trigger rmrrs[i], m[f]]
+        0 <= i < rmrrs.len() && rmrrs[i].spec_frames().start <= f < rmrrs[i].spec_frames().end()
+            ==> m.contains_key(f) && m[f] is Reserved
 }
 
 } // verus!
