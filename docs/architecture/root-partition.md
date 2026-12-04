@@ -147,7 +147,8 @@ limitation.
 - The identity EPT carries these types with IPAT = 0, so the root's PAT still applies. For example, EPT UC
   combined with PAT WC gives WC, so write-combining framebuffers work.
 - The root's MTRR reads and writes go to one shadow for the whole root, not one per vCPU, because Linux programs the
-  same MTRRs on every CPU and the identity EPT has one set of memory types. The root sees at most 16 variable ranges.
+  same MTRRs on every CPU and the identity EPT has one set of memory types. The root has the processor's variable
+  ranges: hv refuses to start on a processor with more than 16, the most that the shadow holds.
   An invalid write gets #GP. A write that changes the shadow retypes the identity EPT in two steps, each followed by
   an acknowledged invalidation of the root's translations, under hv's lock (orchestrator, 2026-12-02):
 

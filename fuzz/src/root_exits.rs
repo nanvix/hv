@@ -218,6 +218,7 @@ impl Policies {
                 pm1a: None,
                 pm1b: None,
                 s5: None,
+                smi: None,
             },
             xcr0: self.xcr0 & self.supported,
             discovery,
