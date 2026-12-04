@@ -1,8 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_spec::env::vps_run;
 use hv_spec::hypercall::partition::tsc_offset_property;
-use hv_spec::hypercall::vp::{create, delete, own_regs, page_registers, set_state, tsc_register};
+use hv_spec::hypercall::vp::proofs::lemma_dispatch;
+use hv_spec::hypercall::vp::{
+    create, delete, dispatch, own_regs, page_registers, set_state, tsc_register,
+};
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
@@ -12,7 +16,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
-use super::spec::{last, lists, names_of, only_vps, refreshed, regs_of, written};
+use super::spec::{hold_failed, last, lists, names_of, only_vps, refreshed, regs_of, written};
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
@@ -86,6 +90,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         after.frames.wf(),
         after.frames@ == before.frames@,
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
@@ -120,6 +125,56 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
+/// A call that found VP `v` of a finalized child running on CPU `c`, which isn't `me`, the
+/// caller's, fails where that CPU's dispatch ran the VP: `pre` with `v` running on `c`. No child
+/// VP runs in the lock holder's view, so `c` is a root CPU there, as a dispatch needs. The lock
+/// holder doesn't see the length of the VMCALL that dispatched `v`, and `hold_failed` doesn't
+/// depend on it, so the state takes 0.
+pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+    s: State,
+    v: VpRef,
+    c: CpuId,
+    me: CpuId,
+)
+    requires
+        t.refines(s),
+        inv(s),
+        s.is_child(v.partition),
+        s.has_vp(v),
+        s.partitions[v.partition].phase is Finalized,
+        c < t.vps.cpus(),
+        c != me,
+    ensures
+        hold_failed(s, dispatch(s, c, v, 0), v, me),
+{
+    let lin = dispatch(s, c, v, 0);
+    assert(s.cpus.contains_key(c));
+    if s.cpus[c].mode is Child {
+        let w = s.cpus[c].mode->vp;
+        assert(s.partitions[w.partition] == t.child_view(w.partition));
+        assert(t.vps.vps(w.partition).contains_key(w.index));
+    }
+    assert(s.partitions[v.partition] == t.child_view(v.partition));
+    lemma_dispatch(s, c, v, 0);
+    assert(lin.partitions.dom() =~= s.partitions.dom());
+    assert(lin.cpus.dom() =~= s.cpus.dom());
+    assert forall|p: PartitionId|
+        #![trigger lin.partitions[p]]
+        lin.partitions.contains_key(p) implies vps_run(s.partitions[p], lin.partitions[p]) by {
+        let (a, b) = (s.partitions[p], lin.partitions[p]);
+        assert(b.vps.dom() =~= a.vps.dom());
+        assert forall|i: VpIndex| #![trigger b.vps[i]] b.vps.contains_key(i) implies b.vps[i]
+            == Vp {
+            run: b.vps[i].run,
+            regs: b.vps[i].regs,
+            activity: b.vps[i].activity,
+            events: b.vps[i].events,
+            ..a.vps[i]
+        } by {}
+    }
+}
+
 /// A new VP of child `v.partition`, with run page `pages`, whose records took free pool frames,
 /// makes the table refine the state after CreateVp, once those frames are counted.
 pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
@@ -137,6 +192,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
@@ -271,6 +327,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
@@ -562,6 +619,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         before.vps.vps(v.partition).contains_key(v.index),
         after == (Partitions { vps: after.vps, ..before }),
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
@@ -719,6 +777,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
             ..before.child(v.partition)
         }),
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
