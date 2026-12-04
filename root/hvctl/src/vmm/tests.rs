@@ -78,6 +78,20 @@ fn boots_uefi_on_openvmm() {
 }
 
 #[test]
+fn takes_the_backends_options_from_args() {
+    let manifest = "memory_mib = 512\n[boot]\nmode = \"uefi\"\nfirmware = \"/images/msvm.fd\"";
+    for backend in [
+        r#"["--hypervisor", "hv:stimer_floor_ms=0"]"#,
+        r#"["--hypervisor=hv:stimer_floor_ms=0"]"#,
+    ] {
+        let (_, args) = run(&format!("args = {backend}\n{manifest}"));
+        assert_eq!(args.matches("--hypervisor").count(), 1, "{args}");
+        assert!(args.starts_with("--processors 1 "), "{args}");
+        assert!(args.ends_with("hv:stimer_floor_ms=0"), "{args}");
+    }
+}
+
+#[test]
 fn openvmms_stdin_never_ends() {
     // The pipe's write end survives exec, so the VMM that replaces hvctl holds it.
     let (_read, write) = pipe().unwrap();

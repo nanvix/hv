@@ -185,7 +185,7 @@ proof fn lemma_entered(prior: Map<u32, u64>, v: Vmcs)
     lemma_segment_writes(w, 7, g.tr);
     let w = segment_writes(w, 7, g.tr);
     assert(writes(prior, v) == if v.checked.controls.proc2 & 0x10_0000 != 0 {
-        w.insert(field::XSS_EXIT_BITMAP, 0)
+        w.insert(field::XSS_EXIT_BITMAP, v.unchecked.xss_exiting)
     } else {
         w
     });
