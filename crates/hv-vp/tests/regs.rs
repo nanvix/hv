@@ -12,14 +12,15 @@ use std::mem::MaybeUninit;
 
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::Page;
+use hv_partition::ports::HostRam;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_vp::directory::Records;
 use hv_vp::record::{CpuidTable, Record};
 use hv_vp::vps::blocks::Blocks;
-use hv_vp::vps::regs::{build, read, reset, write};
+use hv_vp::vps::regs::{build, read, write};
 use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
@@ -38,10 +39,32 @@ impl Records<Record<Block>> for Heap {
     }
 }
 
-/// Test CPUs, which force no exit on.
+/// Host RAM, which the register mapping never reads.
+struct NoRam;
+
+impl HostRam for NoRam {
+    fn load(&self, _: u64) -> u64 {
+        unreachable!()
+    }
+}
+
+/// Test CPUs, which force no exit on, and whose fresh blocks hold leftovers in registers that the
+/// reset state sets.
 impl Blocks<Block> for Heap {
     unsafe fn fresh(region: u64) -> Block {
-        Block::for_child(region, Self::forced())
+        let mut b = Block::for_child(region, Self::forced());
+        for r in [
+            Reg::Rip,
+            Reg::Gpr(2),
+            Reg::Dr6,
+            Reg::Selector(Segment::Cs),
+            Reg::Base(Segment::Tr),
+            Reg::GdtrLimit,
+        ] {
+            b.set_reg(r, 0x1234);
+        }
+        b.set_blocking(true, true);
+        b
     }
 
     fn forced() -> Intercepts {
@@ -73,6 +96,12 @@ impl Blocks<Block> for Heap {
 
     fn tsc() -> u64 {
         0
+    }
+
+    type Ram = NoRam;
+
+    fn ram() -> NoRam {
+        NoRam
     }
 }
 
@@ -214,42 +243,6 @@ fn segment(base: u64, limit: u32, selector: u16, attributes: u16) -> u128 {
 }
 
 #[test]
-fn a_reset_block_holds_the_power_up_state() {
-    let mut rec = record(2);
-    for n in [
-        name::RIP,
-        name::RDX,
-        name::DR6,
-        name::CS,
-        name::TR,
-        name::GDTR,
-    ] {
-        write::<Block, Heap>(&mut rec, n.0, 0x1234);
-    }
-    write::<Block, Heap>(&mut rec, name::INTERRUPT_STATE.0, 3);
-    reset(&mut rec.block);
-    let cases: [(u32, u128); 14] = [
-        (name::RIP.0, 0xfff0),
-        (name::RFLAGS.0, 2),
-        (name::RDX.0, 0),
-        (name::R15.0, 0),
-        (name::DR6.0, 0xffff_0ff0),
-        (name::DR7.0, 0x400),
-        (name::EFER.0, 0),
-        (name::PAT.0, 0x0007_0406_0007_0406),
-        (name::CS.0, segment(0xffff_0000, 0xffff, 0xf000, 0x9b)),
-        (name::SS.0, segment(0, 0xffff, 0, 0x93)),
-        (name::LDTR.0, segment(0, 0xffff, 0, 0x82)),
-        (name::TR.0, segment(0, 0xffff, 0, 0x8b)),
-        (name::GDTR.0, 0xffff << 48),
-        (name::INTERRUPT_STATE.0, 0),
-    ];
-    for (n, value) in cases {
-        assert_eq!(read::<Block, Heap>(&rec, n), value, "register {n:#x}");
-    }
-}
-
-#[test]
 fn a_new_vp_reads_its_reset_state() {
     let xsave = Box::leak(Box::new([0xff_u8; 4096])).as_mut_ptr() as u64;
     let cpuid = Box::leak(Box::new(MaybeUninit::<CpuidTable>::uninit())).as_mut_ptr() as u64;
@@ -265,10 +258,23 @@ fn a_new_vp_reads_its_reset_state() {
             Tracked::assume_new(),
         )
     };
-    let cases: [(u32, u128); 7] = [
+    let cases: [(u32, u128); 20] = [
         (name::RIP.0, 0xfff0),
+        (name::RFLAGS.0, 2),
+        (name::RDX.0, 0),
+        (name::R15.0, 0),
         (name::CR0.0, 0x6000_0010),
         (name::CR4.0, 0),
+        (name::DR6.0, 0xffff_0ff0),
+        (name::DR7.0, 0x400),
+        (name::EFER.0, 0),
+        (name::PAT.0, 0x0007_0406_0007_0406),
+        (name::CS.0, segment(0xffff_0000, 0xffff, 0xf000, 0x9b)),
+        (name::SS.0, segment(0, 0xffff, 0, 0x93)),
+        (name::LDTR.0, segment(0, 0xffff, 0, 0x82)),
+        (name::TR.0, segment(0, 0xffff, 0, 0x8b)),
+        (name::GDTR.0, 0xffff << 48),
+        (name::INTERRUPT_STATE.0, 0),
         (name::XFEM.0, 1),
         (name::XMM0.0, 0),
         (name::XMM0.0 + 15, 0),

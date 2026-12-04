@@ -49,6 +49,7 @@ impl PageSize {
     pub fn shift(self) -> (shift: u64)
         ensures
             shift == self@.shift(),
+            12 <= shift <= 30,
     {
         match self {
             PageSize::Size4K => 12,

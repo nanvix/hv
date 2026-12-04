@@ -9,7 +9,9 @@ use vstd::prelude::*;
 use crate::bits::mask;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 
 verus! {
 

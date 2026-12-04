@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
-use super::{BUILD_ARGS, checkout, configs, lock, tag};
+use super::{BUILD_ARGS, checkout, configs, lock, submodule_head, tag};
 
 /// A fresh directory for `test` under the system's temporary directory.
 fn scratch(test: &str) -> PathBuf {
@@ -72,4 +72,17 @@ fn only_one_command_holds_the_checkout_lock() {
     drop(held);
     assert!(lock(&root).is_ok());
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_submodules_head_comes_from_its_status_line() {
+    let head = "1ac547f93e96dffc2285972662d2ad2cb1da2f4b";
+    let status =
+        |state: char| format!("{state}{head} third_party/openvmm (remotes/origin/hv/main)\n");
+    assert_eq!(submodule_head(&status(' ')), Some(head));
+    // Checked out, at another commit than the superproject records.
+    assert_eq!(submodule_head(&status('+')), Some(head));
+    assert_eq!(submodule_head(&status('-')), None);
+    assert_eq!(submodule_head(""), None);
+    assert_eq!(submodule_head(" 1ac547f9 third_party/openvmm\n"), None);
 }

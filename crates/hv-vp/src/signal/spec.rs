@@ -9,9 +9,10 @@ use vstd::prelude::*;
 use hv_hwspec::init::Value;
 use hv_hwspec::regs::{self, Reg as HwReg, SegmentReg};
 use hv_partition::root::cr::spec::{actual_cr0, actual_cr4, visible_cr4};
+use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_virt::event::Plan;
-use hv_virt::guest::spec::Guest;
-use hv_virt::guest::{Activity, Reg, Segment};
+use hv_virt::guest::spec::{Guest, real_mode};
+use hv_virt::guest::{Activity, Fixed, Reg, Segment};
 use hv_virt::signal::ApSignal;
 
 use super::*;
@@ -51,9 +52,9 @@ pub open spec fn init_gprs(g: Guest, signature: u32) -> Guest {
 }
 
 /// RIP, RFLAGS, and the control and debug registers after INIT: RIP FFF0H, RFLAGS 2, CR0 with
-/// ET and the old CD and NW, CR2 to CR4 0, DR0 to DR3 0, DR6 FFFF_0FF0H, DR7 400H, and IA32_EFER
-/// 0, as the root sees them. The control block holds the CR0 and CR4 that the root runs with,
-/// which also have NE and VMXE.
+/// ET and the old CD and NW, CR2 to CR4 0, DR0 to DR3 0, DR6 FFFF_0FF0H, DR7 400H, no pending
+/// debug exceptions, and IA32_EFER 0, as the root sees them. The control block holds the CR0 and
+/// CR4 that the root runs with, which also have NE and VMXE.
 pub open spec fn init_control(g: Guest) -> Guest {
     g.with_reg(Reg::Rip, 0xfff0).with_reg(Reg::Rflags, 2).with_reg(
         Reg::Cr0,
@@ -64,7 +65,7 @@ pub open spec fn init_control(g: Guest) -> Guest {
     ).with_reg(Reg::Dr(1), 0).with_reg(Reg::Dr(2), 0).with_reg(Reg::Dr(3), 0).with_reg(
         Reg::Dr6,
         0xffff_0ff0,
-    ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::Efer, 0)
+    ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::PendingDebug, 0).with_reg(Reg::Efer, 0)
 }
 
 /// The segment and descriptor-table registers after INIT: CS F000H with base FFFF_0000H, the
@@ -166,6 +167,20 @@ pub open spec fn next(g: Guest, bsp: bool, p: Pending, signature: u32) -> Next {
     } else {
         Next::Enter
     }
+}
+
+/// The bits that a root vCPU's actual CR0 and CR4 keep set under VMX with unrestricted guest
+/// (`actual_cr0`, `actual_cr4`): CR0.NE, which VMX fixes to 1 and which the root sees, since hv
+/// doesn't shadow it, and CR4.VMXE, which hv owns, so the root reads it clear. IA32_EFER has none.
+pub open spec fn root_fixed() -> Fixed {
+    Fixed { cr0: CR0_NE, cr4: CR4_VMXE, efer: 0 }
+}
+
+/// A root vCPU that INIT left waiting for its SIPI: in real mode as hv-virt's `real_mode` says,
+/// but waiting.
+pub open spec fn waiting(g: Guest) -> bool {
+    &&& g.activity is WaitForSipi
+    &&& real_mode(Guest { activity: Activity::Active, ..g }, root_fixed())
 }
 
 /// The control-block segment register for hv-hwspec's segment register `s`.
