@@ -134,7 +134,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 - **IPIs resolve among the sender's partition's VPs only**, so T5 holds by construction, whatever the child
   writes to its ICR.
 - **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes wait until a child
-  needs them: Linux uses TSC-deadline mode, and UEFI firmware's timer reaches the vLAPIC from the PIC through LINT0.
+  needs them: Linux uses TSC-deadline mode, and the UEFI firmware, mu_msvm, ticks on the SynIC's synthetic timers,
+  which stay in the VMM and whose interrupts reach the vLAPIC as fixed interrupts that the VMM asserts.
 - **Stage A came first** to run children early on OpenVMM's APIC. Stage B then moves the hot paths into hv for
   latency, with proofs.
 
@@ -148,7 +149,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 - APICv and posted interrupts, the APIC-access page and APIC-write exits, and the verified MOV decoder that backs
   them up (`vlapic-hv`).
 - The one-shot and periodic timer modes, when a child first needs them: a model for the owner, and a timer frequency
-  per partition that the VMM sets when it creates the partition (`vlapic-hv`).
+  per partition that the VMM sets when it creates the partition (provisional, orchestrator, 2026-12-04;
+  `vlapic-hv`).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),
