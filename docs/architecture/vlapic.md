@@ -86,17 +86,16 @@ an IPI with an illegal vector.
 
 The first is T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition.
 The second makes the child see an architectural APIC, within the room that the SDM leaves; the next sections say
-how. Its proofs for the timer's expiries and the local interrupts are in review, with their models.
+how.
 
 ## Verified, modelled, and trusted
 
 - **Modelled:** hv-hwspec's local-APIC models, which are trusted and need the owner's approval, like every
   hardware model ([verification](verification.md#growing-the-trusted-base)). They cover fixed interrupts and the
-  priorities, the register interface with what each read and write does, and IPI destinations in either mode with
-  lowest-priority delivery. The models of the registers across power-up, INIT, and mode switches, and of the
-  TSC-deadline timer, are approved (2026-12-03) and in review. The model of the local interrupts, of the LINT0 and
-  LINT1 pins and of errors, awaits the owner's approval. The models describe a processor with TSC-deadline mode,
-  as the vLAPIC is.
+  priorities, the register interface with what each read and write does, IPI destinations in either mode with
+  lowest-priority delivery, the registers across power-up, INIT, and mode switches, the TSC-deadline timer, and the
+  local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved them on 2026-12-03 and, for the
+  local interrupts, on 2026-12-04. They describe a processor with TSC-deadline mode, as the vLAPIC is.
 - **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code.
 - **Trusted code:** none beyond the models above, which the proofs rely on. Exit handling, injection, kicks, and the
   hv-ctl device come later in `vlapic-hv`, under the usual rules for the trusted base.
@@ -126,8 +125,6 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | Errors detected after the first since the last ESR write | No further error interrupt until the next ESR write | An ESR write rearms the error interrupt |
 | The LVT's delivery-status and remote IRR flags | Read 0 | The vLAPIC delivers at once and keeps no remote IRR |
 
-The timer's choices and the local interrupts' come with their models, which are in review.
-
 ## Design rationale
 
 - **The APIC's semantics live in hv-hwspec**, as owner-approved hardware models, rather than in a specification
@@ -136,8 +133,8 @@ The timer's choices and the local interrupts' come with their models, which are 
   kick, and lock-free pending bits come only with APICv's posted interrupts.
 - **IPIs resolve among the sender's partition's VPs only**, so T5 holds by construction, whatever the child
   writes to its ICR.
-- **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes come later, on a
-  clock derived from the TSC.
+- **The TSC-deadline timer comes first**, since Linux prefers it. The one-shot and periodic modes wait until a child
+  needs them: Linux uses TSC-deadline mode, and UEFI firmware's timer reaches the vLAPIC from the PIC through LINT0.
 - **Stage A came first** to run children early on OpenVMM's APIC. Stage B then moves the hot paths into hv for
   latency, with proofs.
 
@@ -150,8 +147,8 @@ The timer's choices and the local interrupts' come with their models, which are 
 - The hv-ctl device contract (`vlapic-hv`).
 - APICv and posted interrupts, the APIC-access page and APIC-write exits, and the verified MOV decoder that backs
   them up (`vlapic-hv`).
-- The one-shot and periodic timer modes (`vlapic-hv`).
-- The owner's approval of the local interrupts' model (`vlapic-hv`).
+- The one-shot and periodic timer modes, when a child first needs them: a model for the owner, and a timer frequency
+  per partition that the VMM sets when it creates the partition (`vlapic-hv`).
 
 Related: [exits and interrupts](exits-and-interrupts.md), [OpenVMM on hv](openvmm.md),
 [verification](verification.md), [virtualization interface](virtualization-interface.md),
