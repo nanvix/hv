@@ -447,11 +447,12 @@ fn protect_leaves<F: Nested, M: TableMem>(table: &mut PageTable<F, M>, gfn: u64,
 impl<F: Nested, M: TableMem> Child<F, M> {
     /// An empty address space in `mem`, which holds no table, with its root table from `alloc`.
     /// Its tables and the frames that it maps lie below 2^`maxphyaddr`. `guest_pat` says whether
-    /// the child's PAT applies: whether the processor self-snoops, which it must where the format
-    /// can't override the child's PAT. `large_leaves` says whether a large page may be one 2 MiB
-    /// leaf: whether every processor that runs the child supports 2 MiB pages in the format (EPT:
-    /// bit 16 of IA32_VMX_EPT_VPID_CAP), without which it would find the tables misconfigured,
-    /// and enumerates PSCHANGE_MC_NO, so that none machine-checks when a translation's page size
+    /// the child's PAT applies: whether the processor self-snoops, in a format that can override
+    /// the child's PAT (EPT); in one that can't (NPT), it always applies. `large_leaves` says
+    /// whether a large page may be one 2 MiB leaf: whether every processor that runs the child
+    /// supports 2 MiB pages in the format (EPT: bit 16 of IA32_VMX_EPT_VPID_CAP), without which it
+    /// would find the tables misconfigured, and isn't affected by iTLB multihit (Intel: it
+    /// enumerates PSCHANGE_MC_NO), so that none machine-checks when a translation's page size
     /// changes. Otherwise a large page is a table of 512 4 KiB leaves.
     pub fn new<A: FrameAlloc>(
         mem: M,
@@ -1223,6 +1224,12 @@ impl<F: Nested, M: TableMem> Child<F, M> {
     }
 }
 
+/// Whether the child's EPT, whose root table is at `root`, lets it access `gpa` with every right in
+/// `access`: [`allows_in`] on EPT.
+pub fn allows<L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> bool {
+    allows_in::<Ept, L>(mem, root, gpa, access)
+}
+
 /// Whether the child's tables, of format `F`, whose root table is at `root`, let it access `gpa`
 /// with every right in `access`: whether the walk of `gpa` ends in a page whose rights include
 /// them. It loads one entry per level from `mem` and takes no lock, for the child's VP to tell
@@ -1235,7 +1242,7 @@ impl<F: Nested, M: TableMem> Child<F, M> {
 ///   table on the walk's path still holds the next link or the page then;
 /// - the caller keeps the pool from handing out an unlinked table again before the walk ends
 ///   ([`hv_paging::mem::DirectMem::loads`]).
-pub fn allows<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> bool {
+pub fn allows_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Rights) -> bool {
     if gpa >= GPA_END {
         return false;
     }

@@ -382,11 +382,6 @@ const FETCH: Rights = Rights {
     execute: true,
 };
 
-/// Whether the child's EPT lets it access `gpa` with `access` (`super::allows` on EPT).
-fn allows(loads: &DirectLoad, root: u64, gpa: u64, access: Rights) -> bool {
-    super::allows::<Ept, _>(loads, root, gpa, access)
-}
-
 #[test]
 fn allows_says_whether_the_ept_grants_an_access() {
     let mut pool = Pool::new(4);
