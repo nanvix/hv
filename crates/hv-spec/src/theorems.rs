@@ -20,6 +20,7 @@ use vstd::prelude::*;
 
 use crate::env::{caches_settle, pool_moves, runs_settle};
 use crate::hypercall::*;
+use crate::intercepts::confines;
 use crate::invariant::*;
 use crate::prim::*;
 use crate::state::*;
@@ -67,7 +68,12 @@ pub open spec fn root_may_reach(s: State, f: Frame) -> bool {
 /// T3, root confinement, for the CPU view and the DMA view alike: every translation of the
 /// root's address space (its identity EPT) and every translation of its device domains (VT-d)
 /// reaches a frame the root may reach. Its devices may reach frames mapped into children, since
-/// child RAM stays in the root's identity domain: children trust the root.
+/// child RAM stays in the root's identity domain: children trust the root. And the root's
+/// intercepts keep it from reaching past them through the processor and the platform
+/// (`intercepts::confines`): no MSR, control register, instruction, or sleep request of the
+/// root's moves its APIC, changes memory types or how memory decodes, reaches the VMX and SMX
+/// state that hv owns, points the processor at memory outside its address space, starts a
+/// processor outside hv's control, or resumes the platform without hv.
 pub open spec fn t3_root_confinement(s: State) -> bool {
     &&& forall|g: Gfn| #[trigger]
         s.aspace(ROOT).contains_key(g) ==> root_may_reach(s, s.aspace(ROOT)[g].frame)
@@ -75,6 +81,7 @@ pub open spec fn t3_root_confinement(s: State) -> bool {
         #![trigger s.domains[d].map.contains_key(g)]
         s.domains.contains_key(d) && s.domains[d].owner == ROOT && s.domains[d].map.contains_key(g)
             ==> root_may_reach(s, s.domains[d].map[g].frame)
+    &&& confines(s.platform.root_intercepts)
 }
 
 /// T4, unmap/TLB safety: once an unmap returns (or any call that removes translations or
@@ -195,6 +202,8 @@ pub open spec fn names(call: Call, p: PartitionId) -> bool {
             StatsScope::Hv => false,
             StatsScope::Partition { partition } => partition == p,
             StatsScope::Vp { vp } => vp.partition == p,
+            StatsScope::Exits => false,
+            StatsScope::Frames => false,
         },
         _ => false,
     }
@@ -264,19 +273,32 @@ pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
 }
 
 /// T6, CPU-state isolation: a child can't observe another partition's register state, across
-/// world switches or otherwise. Take two states that differ only in the registers of VPs outside
-/// child `p`: after the same step, they still differ only there, so no transition computes
-/// anything that `p` sees, its own registers included, from those registers. Every step of the
-/// model satisfies it (`proofs::t6::lemma_t6`). A step includes the choices that the hardware and
-/// hv make, such as the registers that a guest's execution leaves and the event that hv injects,
-/// so T6 compares runs that agree on them. That those choices don't depend on other partitions'
-/// registers is the implementation's part: world-switch proves it for guest execution against
-/// hv-hwspec's register file (VM transitions switch every register, so a guest runs on its own),
-/// and for hv's own choices (the event to inject, the frame or identifier to pick, when to stop a
-/// rep call) it's an obligation on the handlers that make them. (The root, as every child's VMM,
-/// reads child state by design, through GetVpState and exit messages.) The model covers
-/// architectural state; against microarchitectural channels, SMT stays off unless enabled
-/// explicitly (`Platform::smt`), so partitions never run at once on two threads of one core.
+/// world switches or otherwise. What child `p` observes is its view (`observe`): its VPs'
+/// architectural state, activities, run states, and pending events, the frames that it reaches,
+/// the CPUs that run its VPs, and its interrupt routes; and its VMM, the root, gets what hv
+/// returns for calls on its behalf (`t6_returned`). Three facts make up T6.
+/// - Every step acts alike on states that `p` can't tell apart: from two states with the same
+///   view, the same step leads to states with the same view (this predicate).
+/// - Every step that `p` doesn't take part in keeps its view (`t6_unobserved`, `observed`): the
+///   steps of other partitions' VPs, the root's calls on their behalf, and the caches'. Their
+///   choices may depend on anything, other partitions' registers included, without `p` seeing.
+/// - What hv returns for a call on `p`'s behalf doesn't depend on other partitions' registers
+///   (`t6_returned`).
+///
+/// Together: two runs from states that `p` can't tell apart, which take the same steps that `p`
+/// takes part in, end in states that `p` can't tell apart, whatever other partitions do
+/// meanwhile. Other partitions' registers reach `p` only through the root's deliberate actions,
+/// as every child's VMM. The choices in the steps that `p` takes part in are the hardware's and
+/// hv's, and that they depend only on `p`'s view and the step's inputs is the implementation's
+/// part: world-switch's register split for guest execution (a VP runs on its own registers),
+/// and, for hv's own choices (the event to inject, where a rep call stops, the identifier of a
+/// new partition), lemmas in the crates that make them. The pool, the identifier table, the frame
+/// table, and the frames of VPs' run pages are resource channels that the root's calls drive:
+/// through them, its calls on one partition's behalf can change the outcomes of its calls on
+/// another's. They carry only the root's decisions, never register state, and lie outside T6,
+/// like timing. The model covers architectural state; against microarchitectural channels, SMT
+/// stays off unless enabled explicitly (`Platform::smt`), so partitions never run at once on two
+/// threads of one core.
 pub open spec fn t6_cpu_state_isolation(
     p: PartitionId,
     s1: State,
@@ -285,9 +307,45 @@ pub open spec fn t6_cpu_state_isolation(
     t1: State,
     t2: State,
 ) -> bool {
-    p != ROOT && inv(s1) && inv(s2) && erase_foreign_regs(s1, p) == erase_foreign_regs(s2, p)
-        && next(s1, t1, step) && next(s2, t2, step) ==> erase_foreign_regs(t1, p)
-        == erase_foreign_regs(t2, p)
+    p != ROOT && inv(s1) && inv(s2) && observe(s1, p) == observe(s2, p) && next(s1, t1, step)
+        && next(s2, t2, step) ==> observe(t1, p) == observe(t2, p)
+}
+
+/// T6, for the steps that child `p` doesn't take part in: they keep its view.
+pub open spec fn t6_unobserved(p: PartitionId, s: State, step: Step, t: State) -> bool {
+    p != ROOT && inv(s) && next(s, t, step) && !observed(s, step, p) ==> observe(t, p) == observe(
+        s,
+        p,
+    )
+}
+
+/// What hv returns for simple call `call` is alike in `s1` and `s2`: the call is valid in both or
+/// in neither, a valid one with the same outputs, and the same statuses explain its failure.
+pub open spec fn returns_alike(s1: State, s2: State, call: Call) -> bool {
+    &&& valid(s1, call) == valid(s2, call)
+    &&& valid(s1, call) ==> forall|out: Output| #[trigger]
+        output(s1, call, out) == output(s2, call, out)
+    &&& forall|code: nat| #[trigger] explains(s1, call, code) == explains(s2, call, code)
+}
+
+/// What hv returns for rep `r` is alike in `s1` and `s2`.
+pub open spec fn rep_returns_alike(s1: State, s2: State, r: Rep) -> bool {
+    &&& crate::hypercall::rep::rep_valid(s1, r) == crate::hypercall::rep::rep_valid(s2, r)
+    &&& crate::hypercall::rep::rep_valid(s1, r) ==> crate::hypercall::rep::rep_output(s1, r)
+        == crate::hypercall::rep::rep_output(s2, r)
+    &&& forall|code: nat| #[trigger] rep_explains(s1, r, code) == rep_explains(s2, r, code)
+}
+
+/// T6, for what hv returns to child `p`'s VMM: in states that differ only in other partitions'
+/// registers (`erase_foreign_regs`), a simple call that names `p` or one of its VPs, or creates a
+/// partition, returns alike, and so does every rep that names `p`. The root's registers carry only
+/// the call itself.
+pub open spec fn t6_returned(p: PartitionId, s1: State, s2: State) -> bool {
+    p != ROOT && erase_foreign_regs(s1, p) == erase_foreign_regs(s2, p) ==> {
+        &&& forall|call: Call| #[trigger]
+            returns_alike(s1, s2, call) || !(names(call, p) || call is CreatePartition)
+        &&& forall|r: Rep| #[trigger] rep_returns_alike(s1, s2, r) || !rep_names(r, p)
+    }
 }
 
 /// T7, hypercall functional correctness: hv's hypercall handlers implement `hypercall`, the
