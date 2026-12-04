@@ -61,7 +61,7 @@ proof fn lemma_needing(f: nat, g: nat)
 {
     lemma_pow2_pos(g);
     if f == 0 {
-        assert(0 / pow2(g) == 0) by (nonlinear_arith)
+        assert(0nat / pow2(g) == 0) by (nonlinear_arith)
             requires
                 pow2(g) > 0,
         ;
