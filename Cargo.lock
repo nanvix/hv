@@ -223,6 +223,7 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-ept",
+ "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
  "hv-iommu",
@@ -265,6 +266,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-bm-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hv-bm-replay"
 version = "0.1.0"
 dependencies = [
@@ -274,6 +285,7 @@ dependencies = [
  "hv-boot",
  "hv-iommu",
  "hv-mm",
+ "hv-vmx",
 ]
 
 [[package]]
@@ -460,6 +472,7 @@ dependencies = [
  "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
+ "hv-mm",
  "hv-partition",
  "hv-shootdown",
  "hv-spec",
