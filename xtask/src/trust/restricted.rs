@@ -83,7 +83,7 @@ pub fn theorem(name: &str) -> &'static str {
 ///   outermost `verus!`'s among them, as in `blind_spots`.
 ///
 /// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
-/// under `#[cfg(test)]` ([`test_item`]).
+/// under `#[cfg(test)]` ([`test_item`]), outside another macro's input ([`Place::opaque`]).
 pub fn references(source: &str) -> Result<Found> {
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
@@ -92,6 +92,7 @@ pub fn references(source: &str) -> Result<Found> {
         items: true,
         verus: false,
         assembly: false,
+        opaque: false,
     };
     walk(tokens, place, &mut found);
     Ok(found)
@@ -123,6 +124,10 @@ struct Place {
     verus: bool,
     /// Whether they're an assembly macro's arguments.
     assembly: bool,
+    /// Whether they're input to a macro other than `verus!`, its arguments or a `macro_rules!`
+    /// definition, where `cfg` means nothing until the macro puts the tokens somewhere: so no test
+    /// is skipped there.
+    opaque: bool,
 }
 
 /// Scans `tokens`, at `place`.
@@ -131,13 +136,17 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
     let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
     let mut i = 0;
     while is_punct(&tokens, i, '#') && is_punct(&tokens, i + 1, '!') {
-        if matches!(tokens.get(i + 2), Some(TokenTree::Group(attribute)) if cfg_test(attribute)) {
+        if !place.opaque
+            && matches!(tokens.get(i + 2), Some(TokenTree::Group(attribute)) if cfg_test(attribute))
+        {
             return;
         }
         i += 3;
     }
     while i < tokens.len() {
-        if let Some(end) = test_item(&tokens, i) {
+        if !place.opaque
+            && let Some(end) = test_item(&tokens, i)
+        {
             i = end;
             continue;
         }
@@ -153,6 +162,9 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                 let verus = bang
                     && unraw(&text(i - 2)) == "verus"
                     && (i < 3 || !is_punct(&tokens, i - 3, ':'));
+                // Another macro's arguments, or a `macro_rules!` definition's rules.
+                let input = (bang && !verus)
+                    || (i >= 3 && is_punct(&tokens, i - 2, '!') && text(i - 3) == "macro_rules");
                 if invoked {
                     found.unread.extend(templates(group.stream()));
                 }
@@ -160,6 +172,7 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     items: place.items && (module || (verus && !place.verus)),
                     verus: place.verus || verus,
                     assembly: place.assembly || invoked,
+                    opaque: place.opaque || input,
                 };
                 walk(group.stream(), inner, found);
             }
@@ -234,11 +247,18 @@ fn test_item(tokens: &[TokenTree], i: usize) -> Option<usize> {
         k += 1;
     }
     let keyword = text(k);
+    // `union` and `macro_rules` are keywords only in a declaration, so elsewhere, as in a match
+    // arm's binding, they're names.
+    let name = match keyword.as_str() {
+        "union" => !matches!(tokens.get(k + 1), Some(TokenTree::Ident(_))),
+        "macro_rules" => !is_punct(tokens, k + 1, '!'),
+        _ => false,
+    };
     let const_fn =
         keyword == "const" && matches!(text(k + 1).as_str(), "fn" | "unsafe" | "async" | "extern");
     let inline_const = keyword == "const" && is_group(tokens, k + 1, Delimiter::Brace);
     let declares = const_fn
-        || (!inline_const && ITEMS.contains(&keyword.as_str()))
+        || (!inline_const && !name && ITEMS.contains(&keyword.as_str()))
         || (start..k).any(|q| text(q) == "extern");
     declares.then(|| {
         end(
@@ -264,8 +284,9 @@ fn assembly_macro(token: &TokenTree) -> bool {
 
 /// The templates among `arguments`, an assembly macro's, that aren't a string literal, each with
 /// its line and the tokens that it starts with: assembly from elsewhere, such as what `concat!`,
-/// `include_str!`, or a metavariable gives. Past its attributes, an argument is a template unless
-/// it's an operand or an option, which starts with one of [`OPERANDS`], or with a name and `=`.
+/// `include_str!`, or a metavariable gives. The templates are the arguments before the first
+/// operand or option, which starts, past its attributes, with one of [`OPERANDS`], or with a
+/// name and `=`.
 fn templates(arguments: TokenStream) -> Vec<(usize, String)> {
     let tokens: Vec<_> = arguments.into_iter().collect();
     let mut found = Vec::new();
@@ -283,7 +304,12 @@ fn templates(arguments: TokenStream) -> Vec<(usize, String)> {
         let literal = argument.len() == 1 && matches!(first, TokenTree::Literal(_));
         let operand = matches!(first, TokenTree::Ident(name)
             if OPERANDS.contains(&name.to_string().as_str()) || is_punct(argument, 1, '='));
-        if !literal && !operand {
+        // The templates come first. An operand's expression may hold commas in its generics,
+        // which aren't a group, so nothing after the first operand is split further.
+        if operand {
+            break;
+        }
+        if !literal {
             let start = (argument.iter())
                 .take_while(|token| !matches!(token, TokenTree::Group(_)))
                 .map(ToString::to_string)

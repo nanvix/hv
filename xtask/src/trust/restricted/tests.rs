@@ -88,6 +88,33 @@ fn a_test_only_statement_is_code() {
 }
 
 #[test]
+fn test_attributes_in_macro_input_or_on_a_binding_hide_nothing() {
+    // A macro may drop the attribute and use what follows it, and `union` is a name in a pattern.
+    let source = r#"
+macro_rules! call {
+    (#![cfg(test)] $f:path) => { unsafe { $f(0, 0) } };
+}
+fn enter(x: u8) {
+    call!(#![cfg(test)] hv_intrinsics::vmx::vmwrite);
+    wrap!(#[cfg(test)] fn helper() {} hv_intrinsics::vmx::vmlaunch);
+    match x {
+        #[cfg(test)]
+        union => (),
+        _ => unsafe { core::arch::asm!("vmresume") },
+    }
+}
+"#;
+    assert_eq!(
+        uses(source),
+        [
+            (6, "vmwrite", false),
+            (7, "vmlaunch", false),
+            (11, "vmresume", true)
+        ]
+    );
+}
+
+#[test]
 fn every_word_of_an_assembly_file_is_a_use() {
     let source = "entry:\n    VMLAUNCH\n    # vmresume, then vm_enter\n    vmwritel %eax, %ebx\n    \
                   .byte 0x0f, 0x01, 0xc2\n";
@@ -139,6 +166,7 @@ macro_rules! read {
     ($low:ident) => { asm!(#[cfg(all())] "rdtsc", out("eax") $low, sym $crate::tsc) };
 }
 use core::arch::{asm as run, global_asm as _};
+asm!("/* {size} */", size = const core::mem::size_of::<Result<u8, u16>>());
 "#;
     let expected = [
         (2, "include!"),
