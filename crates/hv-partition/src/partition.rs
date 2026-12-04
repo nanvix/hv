@@ -270,7 +270,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 #![trigger table->0.refines(s)]
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
-                    && s.platform.fast_paths == 0 ==> table->0.refines(s),
+                    && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
+                    == 0 ==> table->0.refines(s),
     {
         let root_table = ept.root() / 4096;
         proof {
@@ -300,6 +301,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(iommu.reserve().contains(g));
             }
             return None;
+        }
+        proof {
+            // The reserves' frames are hv's. Stating it here, by the checks, keeps the
+            // postcondition from deriving it alongside the refinement's proof.
+            assert(forall|f: Frame| #[trigger]
+                ept.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv);
+            assert(forall|f: Frame| #[trigger]
+                iommu.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv);
         }
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
@@ -342,8 +351,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 #![trigger table.refines(s)]
                 init(s) && s.frames == table.frames@ && s.platform.partition_cap == capacity
                     && s.last_gen == table.cpus.last() && s.partitions[ROOT].ept_gen
-                    == table.cpus.generation(ROOT)->0 && s.platform.fast_paths
-                    == 0 implies table.refines(s) by {
+                    == table.cpus.generation(ROOT)->0 && s.cpus.dom() == Set::<nat>::range(
+                    0,
+                    table.vps.cpus(),
+                ) && s.platform.fast_paths == 0 implies table.refines(s) by {
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table);
                 o1::table::lemma_discs_new(table);
@@ -773,3 +784,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 }
 
 } // verus!
+
+#[cfg(test)]
+impl<A, S, E, I, V> Partitions<A, S, E, I, V> {
+    /// The VP directory, for tests elsewhere in the crate that run its VPs.
+    pub(crate) fn directory(&mut self) -> &mut V {
+        &mut self.vps
+    }
+}
