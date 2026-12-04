@@ -326,7 +326,11 @@ content:
 - `native`: boot the root's kernel natively, through its EFI stub, with `\EFI\hv\hv.toml`'s root command line and
   `hv.bm.stage=native`. Native mode uses only `[root]` and `[ladder]`; it ignores `[hv]`, which every `hv.toml`
   still has, so that the file is valid in both modes;
-- `hv <variant>`: boot hv with `\EFI\hv\v\<variant>\hv.toml`.
+- `hv <variant>`: boot hv with `\EFI\hv\v\<variant>\hv.toml`;
+- `hv <variant> fresh`: the same, but hvloader first clears the persistent log region's header, once it has copied
+  the region to the boot's record, so that hv starts the region over at its boot 0. The runner asks for it on the
+  first boot of each attempt of a `panic-then-replay` step (below), whose variant stops on purpose on the region's
+  boot 0, whatever earlier boots left in the region.
 
 hvloader also appends `hv.bm.seq=<seq>` to the command line, the number of the boot's directory, when it made that
 directory. In native mode, it keeps the persistent log region reserved, so that Linux leaves it alone and the next
@@ -390,7 +394,7 @@ timeout_minutes = 10
 | `step.timeout_minutes` | From the step's first boot to its end. When it runs out, the runner records `timeout` and reboots into native Linux |
 | `step.on_failure` | `"continue"` with the next step (the default), or `"stop"`: pack the bundle and power off |
 | `step.retries` | How many more times a failed step runs; 0 by default |
-| `step.expect` | What passes: `"up"` (the default), the OS comes up and the step's tests pass; `"refusal"`, hv refuses to start; `"panic-then-replay"`, the variant stops on purpose on its first boot of the step, whatever earlier boots left in the persistent log region, and its second boot replays that stop's report from the region |
+| `step.expect` | What passes: `"up"` (the default), the OS comes up and the step's tests pass; `"refusal"`, hv refuses to start; `"panic-then-replay"`, the variant stops on purpose on its first boot of the attempt, which the runner makes with `fresh`, and its second boot, without it, replays that stop's report from the persistent log region |
 
 #### The run's state: `HVRESULTS\state.json`
 
