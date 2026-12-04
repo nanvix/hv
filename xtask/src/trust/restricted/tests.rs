@@ -250,7 +250,8 @@ verus! {
 fn an_attribute_macro_gets_its_item_and_its_tokens_as_input() {
     // An attribute macro gets its item before the `cfg`s inside it, and may drop one or put a module
     // in a file, but not before the item's own; it gets its attribute's tokens too. Only rustc's
-    // inert attributes and tools' are no macros: an import can shadow the prelude's `derive`.
+    // inert attributes are no macros: an import can shadow the prelude's `derive`, and under
+    // `#![no_implicit_prelude]`, a tool's path is any path.
     let source = r#"
 #[entry]
 fn main() {
@@ -268,8 +269,13 @@ fn shadowed() {
     #[cfg(test)]
     fn helper() { hv_intrinsics::vmx::vmwrite(); }
 }
+extern crate attrs as clippy;
+#[clippy::strip_cfg]
+fn tool() {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vm_enter(); }
+}
 #[inline]
-#[rustfmt::skip]
 #[unsafe(no_mangle)]
 #[cfg_attr(test, allow(dead_code))]
 fn kept() {
@@ -287,7 +293,12 @@ fn test_only() { hv_intrinsics::vmx::vm_enter(); }
             .collect();
         (uses, found.unread)
     };
-    let uses = vec![(5, "vmlaunch"), (10, "vmresume"), (16, "vmwrite")];
+    let uses = vec![
+        (5, "vmlaunch"),
+        (10, "vmresume"),
+        (16, "vmwrite"),
+        (22, "vm_enter"),
+    ];
     assert_eq!(scan(source, false), (uses, vec![(8, "mod".to_owned())]));
     // In a verified crate, no attribute macro but Verus's runs.
     assert_eq!(scan(source, true), (vec![], vec![]));

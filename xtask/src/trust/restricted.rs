@@ -99,10 +99,6 @@ const BUILT_IN: &[&str] = &[
     "windows_subsystem",
 ];
 
-/// The tools whose attributes rustc knows, as in `#[rustfmt::skip]`, so that no macro takes their
-/// paths either.
-const TOOLS: [&str; 4] = ["clippy", "diagnostic", "rust_analyzer", "rustfmt"];
-
 /// A use of a restricted name.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Reference {
@@ -392,9 +388,9 @@ fn marked_item(tokens: &[TokenTree], i: usize, verified: bool) -> Option<(Mark, 
     })
 }
 
-/// Whether `attribute`, the tokens in an attribute's brackets, may be an attribute macro's: its
-/// path is neither one of rustc's attributes ([`BUILT_IN`]) nor a tool's ([`TOOLS`]), or it's a
-/// `cfg_attr` or an `unsafe(...)` that holds one that may be.
+/// Whether `attribute`, the tokens in an attribute's brackets, may be an attribute macro's: it isn't
+/// one of rustc's inert attributes ([`BUILT_IN`]), or it's a `cfg_attr` or an `unsafe(...)` that
+/// holds one that may be.
 fn attribute_macro(attribute: &[TokenTree]) -> bool {
     let Some(first) = attribute.first() else {
         return false;
@@ -403,10 +399,13 @@ fn attribute_macro(attribute: &[TokenTree]) -> bool {
     let TokenTree::Ident(first) = first else {
         return true;
     };
-    let name = unraw(&first.to_string());
+    // Nor is any other path, a tool's such as `rustfmt::skip` among them: under
+    // `#![no_implicit_prelude]`, which a module inherits from its parents' files, `rustfmt` is
+    // whatever the module names so.
     if is_punct(attribute, 1, ':') {
-        return !TOOLS.contains(&name.as_str());
+        return true;
     }
+    let name = unraw(&first.to_string());
     match (name.as_str(), attribute.get(1)) {
         // The attributes after the predicate.
         ("cfg_attr", Some(TokenTree::Group(arguments))) => {
