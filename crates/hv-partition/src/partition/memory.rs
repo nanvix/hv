@@ -77,6 +77,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if self.root.drain {
             if self.root.iommu.drain().is_err() {
                 proof {
+                    super::o1::call::lemma_domain_same(mid.root.iommu, self.root.iommu);
                     super::o1::call::lemma_kept_root(mid, *self);
                     super::o1::call::lemma_kept_trans(*self, mid, before);
                 }
@@ -950,9 +951,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::drops::lemma_drops_kept(mid, unshared);
             super::o1::drops::lemma_drops_pended(unshared, *self, i as u16);
             proofs::lemma_unmapped(before, mid, *self, pre@, p as nat, gfn as nat, _unshared);
-            super::o1::call::lemma_kept_child(before, unshared, p as nat);
-            super::o1::call::lemma_kept_child(unshared, *self, p as nat);
-            super::o1::call::lemma_kept_trans(*self, unshared, before);
+            super::o1::call::lemma_kept_child(before, *self, p as nat);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap(pre@, p as nat, gfn as nat) }))
     }
@@ -1355,9 +1354,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::drops::lemma_drops_child(before, mid, p);
             super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_unmapped_large(before, mid, *self, pre@, p, g, freed);
-            super::o1::call::lemma_kept_child(before, mid, p);
-            super::o1::call::lemma_kept_child(mid, *self, p);
-            super::o1::call::lemma_kept_trans(*self, mid, before);
+            super::o1::call::lemma_kept_child(before, *self, p);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap_large(pre@, p, g) }))
     }
@@ -1464,9 +1461,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::drops::lemma_drops_child(before, mid, p as nat);
             super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
-            super::o1::call::lemma_kept_child(before, mid, p as nat);
-            super::o1::call::lemma_kept_child(mid, *self, p as nat);
-            super::o1::call::lemma_kept_trans(*self, mid, before);
+            super::o1::call::lemma_kept_child(before, *self, p as nat);
         }
         (Ok(()), Ghost(protect(pre@, p as nat, gfn as nat, rights@)))
     }
@@ -1562,9 +1557,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::drops::lemma_drops_child(before, mid, p);
             super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_protected_large(before, mid, *self, pre@, p, gfn as nat, rights@);
-            super::o1::call::lemma_kept_child(before, mid, p);
-            super::o1::call::lemma_kept_child(mid, *self, p);
-            super::o1::call::lemma_kept_trans(*self, mid, before);
+            super::o1::call::lemma_kept_child(before, *self, p);
         }
         (Ok(()), Ghost(protect_large(pre@, p, gfn as nat, rights@)))
     }
