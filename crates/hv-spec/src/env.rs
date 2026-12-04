@@ -167,13 +167,14 @@ pub open spec fn caches_settle(pre: State, post: State) -> bool {
 /// decision). Meanwhile they dispatch idle child VPs, run them and their root VPs, take exits,
 /// inject events, and cache and flush translations, and devices and IPIs make interrupts
 /// pending. So only the VPs' run states, registers, activities, and pending events, the CPUs,
-/// and the IOTLBs change, and only for VPs that can run (`vps_run`). `cpu` keeps its mode. No
-/// other CPU runs its root VP, which is in the call, or the VP that `cpu` runs, if `cpu` is one of
-/// the state's CPUs (after DispatchVp, the child VP that it entered). So both keep their run
-/// states, registers, and activities, and their pending events, though IPIs and devices can add
-/// more: the child keeps the VMM's inputs, and the event that DispatchVp queued. The invariant
-/// holds of `actual`, as the implementation's protocols prove of the state at the call's
-/// linearization point. Settling caches is a special case (`proofs::lemma_caches_settle_runs`).
+/// and the IOTLBs change, and only for VPs that can run (`vps_run`). If `cpu` is one of the
+/// state's CPUs, as a hypercall's is (`hypercall::hypercall`), it keeps its mode, and no other CPU
+/// runs its root VP, which is in the call, or the VP that it runs (after DispatchVp, the child VP
+/// that it entered). So both keep their run states, registers, and activities, and their pending
+/// events, though IPIs and devices can add more: the child keeps the VMM's inputs, and the event
+/// that DispatchVp queued. The invariant holds of `actual`, as the implementation's protocols
+/// prove of the state at the call's linearization point. Settling caches is a special case
+/// (`proofs::lemma_caches_settle_runs`).
 pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
     let r = VpRef { partition: ROOT, index: cpu };
     &&& actual == State {
@@ -187,9 +188,11 @@ pub open spec fn runs_settle(view: State, actual: State, cpu: CpuId) -> bool {
         #![trigger actual.partitions[p]]
         actual.partitions.contains_key(p) ==> vps_run(view.partitions[p], actual.partitions[p])
     &&& actual.cpus.dom() == view.cpus.dom()
-    &&& actual.cpus[cpu].mode == view.cpus[cpu].mode
-    &&& vp_kept(view, actual, r)
-    &&& view.cpus.contains_key(cpu) ==> vp_kept(view, actual, view.running(cpu))
+    &&& view.cpus.contains_key(cpu) ==> {
+        &&& actual.cpus[cpu].mode == view.cpus[cpu].mode
+        &&& vp_kept(view, actual, r)
+        &&& vp_kept(view, actual, view.running(cpu))
+    }
     &&& inv(actual)
 }
 
@@ -206,8 +209,12 @@ pub open spec fn vp_kept(view: State, actual: State, v: VpRef) -> bool {
 /// changed, and only as far as they can run. In a partition being set up, no VP runs, since
 /// DispatchVp needs a finalized partition and the calls that change its VPs take hv's lock, so its
 /// VPs stay as they are. (v0 assigns no devices to children, so no device interrupt reaches them
-/// either.) An idle VP that a triple fault shut down can't be dispatched either, but this relation
-/// doesn't keep it yet: hv's VP directory doesn't track activities, so hv couldn't prove that.
+/// either.) Likewise, an idle VP that a triple fault shut down can't be dispatched, and only the
+/// model's `Call::SetVpState` that sets its activity, as SET_VP_REGISTERS writing the internal
+/// activity state decodes, revives it, under the lock (SET_VP_STATE keeps the activity). Until
+/// then it keeps its run state, registers, and activity, and can only gain pending events, as IPIs
+/// from its partition's running VPs. hv's VP directory keeps such a VP in a status of its own,
+/// which DispatchVp refuses without touching the VP.
 pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
     &&& b == Partition { vps: b.vps, ..a }
     &&& b.vps.dom() == a.vps.dom()
@@ -221,6 +228,12 @@ pub open spec fn vps_run(a: Partition, b: Partition) -> bool {
             ..a.vps[i]
         }
     &&& a.phase is Setup ==> b.vps == a.vps
+    &&& forall|i: VpIndex|
+        #![trigger b.vps[i]]
+        b.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown ==> {
+            &&& b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] }
+            &&& a.vps[i].events.subset_of(b.vps[i].events)
+        }
 }
 
 } // verus!
