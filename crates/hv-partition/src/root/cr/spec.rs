@@ -29,8 +29,12 @@ pub open spec fn cr4_write_exits(value: u64) -> bool {
     (value ^ CR4_SHADOW) & CR4_OWNED != 0
 }
 
-pub open spec fn cr0_shadow(actual: u64) -> u64 {
-    actual & CR0_OWNED
+pub open spec fn cr0_shadow(actual: u64, shadow: u64) -> u64 {
+    (actual & (CR0_PE | CR0_PG)) | (shadow & CR0_NW)
+}
+
+pub open spec fn cr0_runs(cr0: u64) -> u64 {
+    cr0 & !CR0_NW
 }
 
 pub open spec fn cr0_write(s: CrState, value: u64) -> Cr0Write {

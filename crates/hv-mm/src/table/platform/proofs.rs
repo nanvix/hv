@@ -1,0 +1,121 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use hv_boot::info::Frames;
+use hv_boot::map::Kind;
+use hv_spec::prim::Frame;
+use hv_spec::state::FrameState;
+use vstd::prelude::*;
+
+use super::spec::{
+    address_bits, frame_limit, hv_frames, nonempty, ram, range, root_ram, table_region,
+    table_regions,
+};
+use super::*;
+use crate::table::build::proofs::{
+    lemma_described_dom, lemma_described_root, lemma_with_ranges, lemma_with_ranges_dom,
+};
+use crate::table::build::spec::{booted, covered, hv_ranges, initial, with_ranges};
+
+verus! {
+
+/// The processor's physical addresses reach from 4 GiB to 2^52 bytes.
+pub(super) proof fn lemma_frame_limit(address_sizes: u32)
+    ensures
+        LOW_FRAMES <= frame_limit(address_sizes) <= hv_boot::info::MAX_FRAMES,
+{
+    let n = (address_bits(address_sizes) - 12) as u64;
+    assert(hv_boot::info::MAX_FRAMES == 0x100_0000_0000) by (compute);
+    assert(0x10_0000 <= 1u64 << n <= 0x100_0000_0000) by (bit_vector)
+        requires
+            20 <= n <= 40,
+    ;
+}
+
+/// A frame of one of `frames` lies in one of their nonempty ranges, as the table's.
+pub(super) proof fn lemma_nonempty(frames: Seq<Frames>, i: int, f: nat)
+    requires
+        0 <= i < frames.len(),
+        frames[i].contains(f),
+    ensures
+        covered(nonempty(frames), f),
+    decreases frames.len(),
+{
+    let rest = frames.drop_last();
+    let ranges = nonempty(frames);
+    if i == frames.len() - 1 {
+        let k = nonempty(rest).len() as int;
+        assert(ranges == nonempty(rest).push(range(frames[i])));
+        assert(ranges[k].start <= f < ranges[k].end());
+    } else {
+        assert(rest[i] == frames[i]);
+        lemma_nonempty(rest, i, f);
+        let k = choose|k: int|
+            0 <= k < nonempty(rest).len() && nonempty(rest)[k].start <= f < #[trigger] nonempty(
+                rest,
+            )[k].end();
+        assert(ranges[k] == nonempty(rest)[k]);
+        assert(ranges[k].start <= f < ranges[k].end());
+    }
+}
+
+/// The table makes every frame of `frames` hv's if it makes their nonempty ranges hv's.
+pub(super) proof fn lemma_hv_frames(m: Map<Frame, FrameState>, frames: Seq<Frames>)
+    requires
+        hv_ranges(m, nonempty(frames), nonempty(frames).len() as int),
+    ensures
+        hv_frames(m, frames),
+{
+    let ranges = nonempty(frames);
+    assert forall|i: int, f: nat|
+        #![trigger frames[i], m[f]]
+        0 <= i < frames.len() && frames[i].contains(f) implies m.contains_key(f) && m[f] is Hv by {
+        lemma_nonempty(frames, i, f);
+        let k = choose|k: int|
+            0 <= k < ranges.len() && ranges[k].start <= f < #[trigger] ranges[k].end();
+        assert(ranges[k].start <= f < ranges[k].end());
+    }
+}
+
+/// A frame of the table that hv boots with is the root's only if the memory map lists it as RAM:
+/// hv's ranges, the firmware's, and the MMIO that hv keeps make none of their frames the root's.
+pub(super) proof fn lemma_root_ram(
+    m: Map<Frame, FrameState>,
+    regions: Seq<hv_boot::regions::Region>,
+    limit: nat,
+    hv: Seq<Range>,
+    firmware: Seq<Range>,
+    kept: Seq<Range>,
+)
+    requires
+        m == booted(table_regions(regions), limit, hv, firmware, kept),
+    ensures
+        root_ram(m, regions),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let described = table_regions(regions);
+    let initial = initial(described, limit);
+    let held = with_ranges(initial, hv, FrameState::Hv);
+    let reserved = with_ranges(held, firmware, FrameState::Reserved);
+    lemma_described_dom(described, described.len() as int, limit);
+    lemma_with_ranges_dom(initial, hv, FrameState::Hv);
+    lemma_with_ranges_dom(held, firmware, FrameState::Reserved);
+    lemma_with_ranges_dom(reserved, kept, FrameState::Hv);
+    assert forall|f: Frame| m.contains_key(f) && (#[trigger] m[f]) is Root implies ram(
+        regions,
+        f,
+    ) by {
+        lemma_with_ranges(reserved, kept, FrameState::Hv, f);
+        lemma_with_ranges(held, firmware, FrameState::Reserved, f);
+        lemma_with_ranges(initial, hv, FrameState::Hv, f);
+        lemma_described_root(described, described.len() as int, limit, f);
+        let j = choose|j: int|
+            0 <= j < described.len() && #[trigger] described[j].contains(f)
+                && described[j].kind is Ram;
+        assert(described[j] == table_region(regions[j]));
+        assert(regions[j].kind == Kind::Ram);
+    }
+}
+
+} // verus!

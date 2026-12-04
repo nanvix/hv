@@ -37,11 +37,13 @@ The `zeroing` case fills pages with a pattern, deposits them into an empty pool,
 some of them for its tables and give them back, and checks that every page it withdraws reads
 back as zeros, whether it held a table or hv never used it.
 The `isolation` case checks what keeps the partitions apart (`child-tests`): the VP calls refuse
-the root, children and VPs that don't exist, and a VP that exists; CreateVp refuses run pages that
-aren't root RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, or one
-page twice), and a run page can't be mapped or deposited; a page that one child maps stays out of
-another; and after that a new child still gets a VP and a mapping, and hv's pool gives back exactly
-the deposited pages.
+the root, children and VPs that don't exist, and a VP that exists; SetVpRegisters refuses values
+that are invalid on their own (a reserved bit, or a feature that the VP's CPUID table doesn't
+report) and then sets none of the call's registers; CreateVp refuses run pages that aren't root
+RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, or one page twice),
+and a run page can't be mapped or deposited; a page that one child maps stays out of another; and
+after that a new child still gets a VP and a mapping, and hv's pool gives back exactly the
+deposited pages.
 
 ## Command line
 
@@ -51,6 +53,7 @@ the deposited pages.
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol at 16 MiB, as hv's root loader would, instead of running the cases. The payload that boots runs them |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
+| `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 
 The payload ignores every other word.
 

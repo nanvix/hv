@@ -85,6 +85,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             run_page[0] != run_page[1],
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let pages = set![run_page[0] as nat, run_page[1] as nat];
@@ -111,6 +112,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                                 pages.contains(f) && !root_ram(pre@, f),
                             _ => false,
                         }
+                        &&& reason == spec::create_vp_reason(
+                            pre@.is_child(p as nat),
+                            pre@.partitions[p as nat].phase is Setup,
+                            pre@.has_vp(v),
+                            index as nat,
+                            pre@.frames,
+                            |f: Frame| pre@.in_run_page(f),
+                            run_page[0] as nat,
+                            run_page[1] as nat,
+                        )
                     },
                 }
             }),
@@ -186,6 +197,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -287,6 +299,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|k: int| 0 <= k < names@.len() ==> V::known(#[trigger] names@[k] as nat),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             final(values)@.len() == old(values)@.len(),
             ({
@@ -465,6 +478,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proofs::lemma_unrefreshed(pre@, v);
             }
             proofs::lemma_settles(pre@, lin, v, me as nat);
+            // v0 knows none of the hypercall page's registers, so the call reads the VP's alone.
+            proofs::lemma_names_no_page::<V>(names@);
             assert(lin.vp(v) == vp);
             assert(lin.partitions[p as nat] == self.child_view(p as nat));
             assert(out.remove(tsc_register()) =~= vp.regs.union_prefer_right(d).restrict(
@@ -516,6 +531,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -542,7 +558,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& !(pairs_valid::<V>(lin.vp(v).cpuid, pairs@) && valid_all::<V>(
                             lin.vp(v).cpuid,
                             taken::<V>(dirty(final(page)@), lin.vp(v)),
-                        ) && valid(lin, call))
+                        ) && values_valid(lin.vp(v), call->regs))
                         &&& lin.is_child(p as nat)
                         &&& lin.vp(v).run is Idle
                         &&& post == lin
@@ -708,6 +724,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
             proofs::lemma_regs_of_absent(changed@, TSC as nat);
+            proofs::lemma_written_no_page::<V>(pairs@, changed@, state);
             assert(call->regs.contains_key(TSC as nat) == pr.contains_key(TSC as nat));
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
@@ -743,6 +760,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             vector == 2 || 16 <= vector <= 255,
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::AssertInterrupt { vp: v, vector: vector as nat };
@@ -785,16 +803,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat)))
     }
 
-    /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down in its
-    /// run (`Vps::Shut`).
+    /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down, in its
+    /// run or before it (`Vps::Shut`).
     pub closed spec fn shut_claim(&self, p: nat, i: nat, c: V::Shut) -> bool {
         self.vps.shut_claim(p, i, c)
     }
 
-    /// Parks VP `index` of child `p`, which a dispatch on another CPU ran until a triple fault shut
-    /// it down, with what the dispatch kept of it, `c`: no dispatch takes the VP until a call
-    /// revives it under the lock. hv's DispatchVp glue calls it under the lock after such a run.
-    /// The model's DispatchVp already took effect, so the table still refines `_pre`.
+    /// Parks VP `index` of child `p`, which a triple fault shut down, in a dispatch's run or before
+    /// it (a dispatch that finds the VP shut down returns it without entering it), with what the
+    /// dispatch kept of it, `c`: no dispatch takes the VP until a call revives it under the lock.
+    /// hv's DispatchVp glue calls it under the lock after such a dispatch, on the dispatching CPU.
+    /// Parking changes nothing in the table's view: the model's DispatchVp already took effect, so
+    /// the table still refines `_pre`.
     pub fn park_shut(&mut self, p: u64, index: u32, c: V::Shut, _pre: Ghost<State>)
         requires
             old(self).refines(_pre@),
@@ -804,6 +824,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).shut_claim(p as nat, index as nat, c),
         ensures
             final(self).refines(_pre@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
     {
         let i = match self.slot(p) {
             Some(i) => i,
@@ -849,6 +870,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             flags < 16,
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -1019,8 +1041,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     self.vps.vps(p).contains_key(i) && self.vps.vps(p)[i].run_page.contains(f);
                 match r {
                     Ok(()) => frames.contains_key(f) && frames[f] is Root && !run_page,
-                    Err(Reason::InUse) => (frames.contains_key(f) && frames[f] is Shared)
-                        || run_page,
+                    Err(Reason::InUse) => frames.contains_key(f) && (frames[f] is Shared || (
+                    frames[f] is Root && run_page)),
                     Err(Reason::Access) => !(frames.contains_key(f) && (frames[f] is Root
                         || frames[f] is Shared)),
                     Err(_) => false,

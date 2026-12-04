@@ -27,6 +27,8 @@ use hv_spec::state::State;
 use hv_spec::state::TlbEntry;
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use crate::partition::o1::call;
 use crate::partition::{Error, Partitions, Reason};
 use crate::ports::{AddressSpace, Iommu, Rights, RootEpt, Shootdown, Vps};
 
@@ -136,6 +138,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
 
     proof fn lemma_t4(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) {
         self.lemma_t4_caches(st, reads);
+    }
+
+    /// The table that the calls left is the one that they found, or keeps what the run loop's
+    /// invariant needs of it: each partition still in it keeps its EPT's root and bounds, a
+    /// history that grew by disciplined steps, its generations and its releases, and each new
+    /// child is a later one (`o1::call::kept`, which holds of a table and itself too).
+    open spec fn kept(&self, old: &Self) -> bool {
+        *self == *old || call::kept(*self, *old)
+    }
+
+    proof fn lemma_kept_refl(&self) {
+    }
+
+    proof fn lemma_kept_trans(&self, mid: &Self, old: &Self) {
+        if *self != *mid && *mid != *old {
+            call::lemma_kept_trans(*self, *mid, *old);
+        }
     }
 }
 
@@ -421,21 +440,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> MemoryCalls fo
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// The counters of child `partition`, for the Stats call, or the status that says why it has
     /// none: it isn't a child.
-    pub fn partition_stats(&self, _pre: Ghost<State>, partition: u64) -> (r: Result<
+    pub fn partition_stats(&self, Ghost(pre): Ghost<State>, partition: u64) -> (r: Result<
         PartitionStats,
         Status,
     >)
         requires
-            self.refines(_pre@),
-            inv(_pre@),
+            self.refines(pre),
+            inv(pre),
         ensures
             ({
                 let call = Call::Stats {
                     scope: StatsScope::Partition { partition: partition as nat },
                 };
                 match r {
-                    Ok(_) => valid(_pre@, call),
-                    Err(status) => simple_failed(_pre@, _pre@, call, status),
+                    Ok(_) => valid(pre, call),
+                    Err(status) => simple_failed(pre, pre, call, status),
                 }
             }),
     {
@@ -450,7 +469,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             None => {
                 proof {
                     let scope = StatsScope::Partition { partition: partition as nat };
-                    proofs::lemma_stats_fails(_pre@, scope, Reason::Partition);
+                    proofs::lemma_stats_fails(pre, scope, Reason::Partition);
                 }
                 Err(status(Error::Invalid(Reason::Partition)))
             },
@@ -484,6 +503,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     let scope = StatsScope::Vp {
                         vp: VpRef { partition: partition as nat, index: vp as nat },
                     };
+                    // vp_counts fails only for a missing child or VP, so every status that this
+                    // returns is one that hv-spec explains.
+                    assert(e == Error::Invalid(Reason::Partition) || e == Error::Invalid(
+                        Reason::VpIndex,
+                    ));
                     if let Error::Invalid(reason) = e {
                         proofs::lemma_stats_fails(pre@, scope, reason);
                     }

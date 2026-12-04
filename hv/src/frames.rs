@@ -3,79 +3,35 @@
 
 //! hv's frame table at boot (docs/architecture/memory.md): the memory map's regions, with hv's
 //! memory carved out of the root's RAM, the memory that devices keep using for DMA reserved, and
-//! the VT-d units' registers made hv's.
+//! the VT-d units' registers made hv's. hv-mm's verified `FrameTable::from_platform` decides all
+//! of it: the glue only hands it what boot read.
 //!
 //! Once the boot steps that read the table are done with it, it moves into run time's frames,
 //! with the pool that the root deposits frames into for hv's metadata, which the partition table
 //! takes over.
 
-use alloc::vec::Vec;
-
-use hv_abi::boot::PAGE_SIZE;
-use hv_boot::info::{Frames, Layout};
-use hv_boot::map::Kind;
+use hv_boot::info::Layout;
 use hv_boot::regions::Region;
-use hv_mm::frames;
-use hv_mm::region::{self, RegionKind};
-use hv_mm::table::build::Range;
+use hv_mm::frames::{self, PoolSize};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectMem;
 
 use crate::log::{error, info};
-use crate::{memory, stop, validation, vtd};
-
-/// By default, the pool can hold a 64th of the root's RAM (`HvMemory::deposit_limit`).
-const DEFAULT_SHARE: u64 = 64;
+use crate::{memory, root, stop, validation, vtd};
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
-/// in `layout` and what `dmar` describes, or stops hv with the range at fault.
+/// in `layout` and what `dmar` describes, or stops hv with the range or the record at fault.
 pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTable {
-    let regions: Vec<region::Region> = regions
-        .iter()
-        .map(|region| region::Region {
-            start: region.start,
-            pages: region.pages,
-            kind: match region.kind {
-                Kind::Ram => RegionKind::Ram,
-                // hv-boot's regions are only RAM or firmware memory: hv's ranges come below.
-                Kind::Hv => RegionKind::Hv,
-                Kind::Firmware(_) => RegionKind::Reserved,
-            },
-        })
-        .collect();
-    // What hv keeps for good: its own memory, and what hvloader handed over with it. An absent
-    // persistent log region has no frames.
-    let hv: Vec<Range> = [
-        layout.image,
-        layout.pool,
-        layout.trampoline,
-        layout.persistent_log,
-        layout.page_tables,
-        layout.stack,
-        layout.boot_info,
-        layout.memory_map,
-    ]
-    .into_iter()
-    .filter(|frames| frames.start < frames.end)
-    .map(|frames: Frames| Range {
-        start: frames.start,
-        pages: frames.end - frames.start,
-    })
-    .collect();
-    // The memory map's ACPI regions are already reserved: they're firmware memory.
-    let firmware: Vec<Range> = dmar
-        .reserved
-        .iter()
-        .map(|&(base, size)| touched(base, size))
-        .collect();
-    let kept: Vec<Range> = dmar
-        .windows
-        .iter()
-        .map(|&(base, size)| touched(base, size))
-        .collect();
-    let limit = validation::frame_limit();
-    match FrameTable::boot(&regions, limit, &hv, &firmware, &kept) {
+    // The table covers the frames below MAXPHYADDR (CPUID 80000008H:EAX[7:0]) that the root's EPT
+    // can reach, and no more (`root::ept_width`): the root's identity maps cover every frame that
+    // the root may reach (`hv_partition`'s `root_identity`).
+    let cpuid = validation::address_sizes();
+    let address_sizes = match root::ept_width() {
+        Some(width) => (cpuid & !0xff) | (cpuid & 0xff).min(width),
+        None => cpuid,
+    };
+    match FrameTable::from_platform(regions, layout, address_sizes, &dmar.rmrrs, &dmar.windows) {
         Ok(table) => {
             info!(
                 "frame table: {:#x} frames, {:#x} of them hv's",
@@ -94,13 +50,10 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
 /// list doesn't fit in what is left of the boot pool.
 pub fn start(table: FrameTable, deposit_limit: u64) -> frames::Frames {
     let root = table.count(Owner::Root, table.frames());
-    let capacity = match deposit_limit {
-        0 => root / DEFAULT_SHARE,
-        limit => (limit / PAGE_SIZE).min(root),
-    };
-    // The free list holds a frame number for each frame of capacity, after the padding that
-    // aligning it may take.
-    let needed = capacity * size_of::<u64>() as u64 + align_of::<u64>() as u64 - 1;
+    let PoolSize {
+        capacity,
+        bytes: needed,
+    } = frames::pool_size(root, deposit_limit);
     let available = memory::available();
     if needed > available {
         stop::fatal(|| {
@@ -120,14 +73,4 @@ pub fn start(table: FrameTable, deposit_limit: u64) -> frames::Frames {
     // `memory::virt(0)`, which is still the entry identity map's here, before `paging::enter`.
     let direct = unsafe { DirectMem::new(DIRECT_BASE) };
     frames::Frames::new(table, capacity as usize, direct)
-}
-
-/// The frames that the `size` bytes at `base` touch. The DMAR's ranges, which this takes, are
-/// nonempty, and they don't pass the end of the address space.
-fn touched(base: u64, size: u64) -> Range {
-    let start = base / PAGE_SIZE;
-    Range {
-        start,
-        pages: (base + size).div_ceil(PAGE_SIZE) - start,
-    }
 }

@@ -34,6 +34,8 @@ use hv_paging::table::spec::agrees;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -73,8 +75,8 @@ pub enum DmaFault {
     Lost { unit: usize },
 }
 
-/// hv's units, its tables below `limit`, the identity domain that they reference, and the
-/// hidden frames whose translations the units may still cache.
+/// hv's units, its tables below `limit`, the identity domain that they reference, the hidden
+/// frames whose translations the units may still cache, and how many drains have succeeded.
 pub struct Iommu<B: Bus, M: TableMem, A: FrameAlloc> {
     tables: Tables<M>,
     domain: Domain<M, A>,
@@ -84,6 +86,8 @@ pub struct Iommu<B: Bus, M: TableMem, A: FrameAlloc> {
     limit: Ghost<u64>,
     #[allow(dead_code)]
     stale: Ghost<Set<nat>>,
+    #[allow(dead_code)]
+    drains: Ghost<nat>,
 }
 
 impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
@@ -101,6 +105,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 &&& fits(self.units@[i].spec_caps(), self.limit@, self.domain.spec_max_leaf())
             }
         &&& self.stale@ <= self.domain.hidden()
+        &&& self.tables.frames() <= self.domain.others()
     }
 
     /// The frames that the root's devices may reach, each at itself.
@@ -117,6 +122,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     /// last drain.
     pub closed spec fn stale(&self) -> Set<nat> {
         self.stale@
+    }
+
+    /// How many drains have succeeded since `new`: each one emptied the stale frames.
+    pub closed spec fn drains(&self) -> nat {
+        self.drains@
     }
 
     /// The units.
@@ -147,35 +157,58 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.domain.contents()
     }
 
-    /// `new` is this VT-d after hides and reveals: the same units, tables, and bound, and a
-    /// domain that keeps every entry of this domain's tables that references a table.
+    /// The memory of every table that the units walk: the root and context tables, and the
+    /// domain's, whose frames differ (`lemma_tables`).
+    pub closed spec fn memory(&self) -> Map<u64, Seq<u64>> {
+        self.tables.contents().union_prefer_right(self.domain.contents())
+    }
+
+    /// The frames that the domain's allocator handed out and that haven't come back: those of
+    /// every table that the units walk, among others.
+    pub closed spec fn used(&self) -> Set<u64> {
+        self.domain.used()
+    }
+
+    /// `new` is this VT-d after hides, reveals, drains, and fault reads: as many units, each with
+    /// the same capabilities and root table pointer (`like_units`), the same tables and bound,
+    /// and a domain that keeps every entry of this domain's tables that references a table.
     pub closed spec fn kept_by(&self, new: &Self) -> bool {
-        &&& new.units@ == self.units@
+        &&& like_units(self.units@, new.units@)
         &&& new.tables == self.tables
         &&& new.limit@ == self.limit@
         &&& self.domain.kept_by(&new.domain)
     }
 
-    /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet.
+    /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet. The
+    /// tables' frames came from the domain's allocator (`Domain::context_tables`).
     pub fn new(tables: Tables<M>, domain: Domain<M, A>, limit: Ghost<u64>) -> (iommu: Self)
         requires
             tables.wf(limit@),
             domain.wf(),
             tables.spec_slptp() == domain.spec_root(),
             domain.spec_max_phys() <= limit@,
+            tables.frames() <= domain.others(),
         ensures
             iommu.wf(),
             iommu.units().len() == 0,
             iommu.mapped() == domain.mapped(),
             iommu.hidden() == domain.hidden(),
             iommu.stale() == Set::<nat>::empty(),
+            iommu.drains() == 0,
             iommu.spec_root() == tables.spec_root(),
             iommu.limit() == limit@,
             iommu.max_leaf() == domain.spec_max_leaf(),
             iommu.tables_contents() == tables.contents(),
             iommu.domain_contents() == domain.contents(),
     {
-        Iommu { tables, domain, units: Vec::new(), limit, stale: Ghost(Set::empty()) }
+        Iommu {
+            tables,
+            domain,
+            units: Vec::new(),
+            limit,
+            stale: Ghost(Set::empty()),
+            drains: Ghost(0),
+        }
     }
 
     /// The root table, which every unit must translate with.
@@ -209,6 +242,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
+            final(self).drains() == old(self).drains(),
             final(self).spec_root() == old(self).spec_root(),
             final(self).limit() == old(self).limit(),
             final(self).max_leaf() == old(self).max_leaf(),
@@ -220,7 +254,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The units may still
     /// cache its translation until the next drain. If it runs out of tables, nothing changes.
-    /// Either way, it keeps the tables.
+    /// Either way, it keeps the tables, and `written` accounts for each write to them.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
@@ -231,6 +265,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).units() == old(self).units(),
             final(self).spec_root() == old(self).spec_root(),
             final(self).tables_contents() == old(self).tables_contents(),
+            final(self).drains() == old(self).drains(),
             r is Ok ==> {
                 &&& final(self).mapped() == old(self).mapped().remove(frame as nat)
                 &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
@@ -241,6 +276,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 &&& final(self).hidden() == old(self).hidden()
                 &&& final(self).stale() == old(self).stale()
             },
+            old(self).written(final(self)),
     {
         let r = self.domain.hide(frame);
         if r.is_ok() {
@@ -251,7 +287,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Reveals frame `frame`, which the domain hid, to the root's devices again. It needs no
     /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0). It
-    /// keeps the tables.
+    /// keeps the tables, and `written` accounts for its write to them.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
@@ -265,6 +301,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
             final(self).stale() == old(self).stale().remove(frame as nat),
+            final(self).drains() == old(self).drains(),
+            old(self).written(final(self)),
     {
         self.domain.reveal(frame);
         self.stale = Ghost(self.stale@.remove(frame as nat));
@@ -272,15 +310,26 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Has every unit invalidate the identity domain's IOTLB entries, draining reads and writes,
     /// and waits until each has: then no unit caches a hidden frame's translation, and no DMA
-    /// through one is in flight. A `Timeout` leaves the units unusable, and hv must stop.
+    /// through one is in flight, and one more drain has succeeded. A `Timeout` leaves the units
+    /// unusable, and hv must stop. Either way, it keeps the tables, the domain, and what the units'
+    /// caches' bounds read of the units (`kept_by`).
     pub fn drain(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
         ensures
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
+            final(self).spec_root() == old(self).spec_root(),
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).domain_contents() == old(self).domain_contents(),
+            final(self).memory() == old(self).memory(),
+            old(self).kept_by(final(self)),
+            like_units(old(self).units(), final(self).units()),
+            final(self).drains() == if r is Ok {
+                old(self).drains() + 1
+            } else {
+                old(self).drains()
+            },
             r is Ok ==> {
                 &&& final(self).wf()
                 &&& final(self).stale() == Set::<nat>::empty()
@@ -291,7 +340,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                         #[trigger] final(self).units()[i],
                     )
             },
+            r is Err ==> final(self).stale() == old(self).stale(),
     {
+        proof {
+            self.domain.lemma_kept_self();
+        }
         let descs = [descriptor::iotlb_domain(ROOT_DID)];
         let mut i: usize = 0;
         while i < self.units.len()
@@ -300,9 +353,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 self.domain == old(self).domain,
                 self.limit == old(self).limit,
                 self.stale == old(self).stale,
+                self.drains == old(self).drains,
                 self.units@.len() == old(self).units@.len(),
                 i <= self.units@.len(),
                 old(self).wf(),
+                old(self).domain.kept_by(&old(self).domain),
                 descs@.len() == 1,
                 decode(descs@[0]) == Some(
                     Desc::Iotlb(IotlbInvalidation::Domain { did: ROOT_DID }, drain_all()),
@@ -336,6 +391,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 assert(self.units@ =~= prev.update(i as int, unit));
             }
             if r.is_err() {
+                proof {
+                    proofs::lemma_like_drained(old(self).units@, prev, i as int);
+                    proofs::lemma_like_update(old(self).units@, prev, i as int, unit);
+                }
                 return Err(Timeout);
             }
             proof {
@@ -348,7 +407,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             }
             i += 1;
         }
+        proof {
+            proofs::lemma_like_drained(old(self).units@, self.units@, self.units@.len() as int);
+        }
         self.stale = Ghost(Set::empty());
+        self.drains = Ghost(self.drains@ + 1);
         Ok(())
     }
 
@@ -364,9 +427,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
+            final(self).drains() == old(self).drains(),
             final(self).spec_root() == old(self).spec_root(),
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).domain_contents() == old(self).domain_contents(),
+            final(self).memory() == old(self).memory(),
     {
         let ghost prev = self.units@;
         let mut unit = self.units.remove(i);
@@ -395,12 +460,22 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         ensures
             final(self).wf(),
             final(self).units().len() == old(self).units().len(),
+            forall|j: int|
+                0 <= j < old(self).units().len() ==> #[trigger] final(self).units()[j].spec_caps()
+                    == old(self).units()[j].spec_caps(),
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
+            final(self).drains() == old(self).drains(),
             final(self).spec_root() == old(self).spec_root(),
+            final(self).tables_contents() == old(self).tables_contents(),
+            final(self).domain_contents() == old(self).domain_contents(),
+            final(self).memory() == old(self).memory(),
+            old(self).kept_by(final(self)),
+            like_units(old(self).units(), final(self).units()),
     {
         proof {
+            self.domain.lemma_kept_self();
             assert forall|j: int| 0 <= j < self.units@.len() implies {
                 &&& #[trigger] self.units@[j].wf()
                 &&& self.units@[j].hw().rta == self.tables.spec_root()
@@ -416,9 +491,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 self.domain == old(self).domain,
                 self.limit == old(self).limit,
                 self.stale == old(self).stale,
+                self.drains == old(self).drains,
                 self.units@.len() == old(self).units@.len(),
                 i <= self.units@.len(),
                 old(self).wf(),
+                old(self).domain.kept_by(&old(self).domain),
+                like_units(old(self).units@, self.units@),
+                forall|j: int|
+                    0 <= j < self.units@.len() ==> #[trigger] self.units@[j].spec_caps() == old(
+                        self,
+                    ).units@[j].spec_caps(),
                 forall|j: int|
                     0 <= j < self.units@.len() ==> {
                         &&& #[trigger] self.units@[j].wf()
@@ -450,6 +532,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             self.units.insert(i, unit);
             proof {
                 assert(self.units@ =~= prev.update(i as int, unit));
+                assert forall|j: int| 0 <= j < self.units@.len() implies {
+                    &&& #[trigger] self.units@[j].wf()
+                    &&& self.units@[j].hw().rta == self.tables.spec_root()
+                    &&& fits(self.units@[j].spec_caps(), self.limit@, self.domain.spec_max_leaf())
+                } by {
+                    assert(prev[j].wf());
+                }
+                proofs::lemma_like_update(old(self).units@, prev, i as int, unit);
             }
             if let Some(fault) = fault {
                 return Some(DmaFault::Recorded { unit: i, fault });
@@ -512,6 +602,20 @@ pub open spec fn drained<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>)
         Desc::Iotlb(IotlbInvalidation::Domain { did: ROOT_DID }, drain_all()),
     )
     &&& decode(post.hw().submitted[n + 1]) matches Some(Desc::Wait { .. })
+}
+
+/// `new` has as many units as `old`, each with the same capabilities and root table pointer:
+/// what the bounds on the units' caches read of them, and what drains and fault reads keep.
+pub open spec fn like_units<B: Bus, M: TableMem>(
+    old: Seq<Unit<B, M>>,
+    new: Seq<Unit<B, M>>,
+) -> bool {
+    &&& new.len() == old.len()
+    &&& forall|i: int|
+        0 <= i < old.len() ==> {
+            &&& #[trigger] new[i].spec_caps() == old[i].spec_caps()
+            &&& new[i].hw().rta == old[i].hw().rta
+        }
 }
 
 } // verus!

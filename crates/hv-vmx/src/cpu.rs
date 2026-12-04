@@ -71,6 +71,21 @@ pub enum BhbClear {
     Long,
 }
 
+impl BhbClear {
+    /// The sequence's outer and inner loop counts, both positive: hv's NMI entry reads 0 as no
+    /// clear, and each inner run ends after its count.
+    pub fn loops(self) -> (r: (u32, u32))
+        ensures
+            r.0 > 0,
+            r.1 > 0,
+    {
+        match self {
+            BhbClear::Short => (5, 5),
+            BhbClear::Long => (12, 7),
+        }
+    }
+}
+
 /// The mitigations of speculative-execution attacks around this processor's guest runs, which
 /// hv's policy chose for it (`Cpu::set_mitigations`). The ones for children apply only to child
 /// blocks (`Placement::child`): hv trusts the root.
@@ -371,7 +386,11 @@ impl Cpu {
     /// The processor supports what `m` turns on: IA32_SPEC_CTRL, which accepts `m.spec_ctrl` and
     /// every value that a guest can give it, and IA32_FLUSH_CMD for `m.flush_l1d`. Nothing else in
     /// hv changes IA32_SPEC_CTRL while `m.spec_ctrl` holds, or it restores the value it found,
-    /// such as an NMI handler that runs with hv's value.
+    /// such as an NMI handler that runs with hv's value. While `m.spec_ctrl` holds, an NMI that
+    /// arrives between an entry's write of the guest's IA32_SPEC_CTRL and the VM entry, or between
+    /// the VM exit and the write of hv's back, finds the guest's value. So hv's NMI handler loads
+    /// hv's before it runs anything else (smp-bringup's `nmi::protect_spec_ctrl`, #668), or no NMI
+    /// arrives while this processor runs guests.
     pub unsafe fn set_mitigations(&mut self, m: Mitigations) {
         proof {
             use_type_invariant(&*self);
@@ -391,8 +410,7 @@ impl Cpu {
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> vmx::Switch {
         let m = self.mitigations;
         let (bhb_outer, bhb_inner) = match m.clear_bhb {
-            Some(BhbClear::Short) => (5, 5),
-            Some(BhbClear::Long) => (12, 7),
+            Some(clear) => clear.loops(),
             None => (0, 0),
         };
         let (host_spec_ctrl, switch_spec_ctrl) = match m.spec_ctrl {
@@ -526,7 +544,7 @@ fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
         io_bitmap_b: 0,
         msr_bitmap: 0,
     };
-    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0);
+    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0, false);
     crate::checks::host::host_state_ok(caps, &c, h)
 }
 

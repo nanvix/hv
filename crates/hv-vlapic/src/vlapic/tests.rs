@@ -1,0 +1,142 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::Vlapic;
+use crate::local::{Pin, Signal};
+use crate::registers::Effect;
+
+#[test]
+fn modes_choose_the_interface() {
+    let mut v = Vlapic::power_up(5, true);
+    assert_eq!(v.apic_base(), 0xfee0_0900);
+    // xAPIC mode takes the page, not the MSRs.
+    assert_eq!(v.rdmsr(0x802), None);
+    assert_eq!(v.xapic_read(0x2), Some(5 << 24));
+    assert_eq!(v.xapic_write(0x8, 0x20), Some(Effect::None));
+    // x2APIC mode keeps the TPR and takes the MSRs, not the page.
+    assert!(v.set_apic_base(0xfee0_0d00, 39));
+    assert_eq!(v.rdmsr(0x802), Some(5));
+    assert_eq!(v.rdmsr(0x808), Some(0x20));
+    assert_eq!(v.wrmsr(0x808, 0x30), Some(Effect::None));
+    assert_eq!(v.xapic_read(0x8), None);
+    // Leaving x2APIC mode for xAPIC mode faults. Disabling the APIC resets every register but the
+    // IDs, and only xAPIC mode follows the disabled state.
+    assert!(!v.set_apic_base(0xfee0_0900, 39));
+    assert!(v.set_apic_base(0xfee0_0100, 39));
+    assert_eq!(v.rdmsr(0x802), None);
+    assert!(!v.set_apic_base(0xfee0_0d00, 39));
+    assert!(v.set_apic_base(0xfee0_0900, 39));
+    assert_eq!(v.xapic_read(0x8), Some(0));
+    assert_eq!(v.xapic_read(0x2), Some(5 << 24));
+}
+
+#[test]
+fn reserved_bits_relocation_and_init() {
+    let mut v = Vlapic::power_up(1, false);
+    // Reserved bit 9, and an address bit at MAXPHYADDR.
+    assert!(!v.set_apic_base(0xfee0_0a00, 39));
+    assert!(!v.set_apic_base(1 << 39 | 0xfee0_0800, 39));
+    // Moving the page keeps the registers; an INIT keeps the base and resets the rest.
+    assert_eq!(v.xapic_write(0x8, 0x30), Some(Effect::None));
+    assert!(v.set_apic_base(0xfed0_0800, 39));
+    assert_eq!(v.xapic_read(0x8), Some(0x30));
+    v.init();
+    assert_eq!(v.xapic_read(0x8), Some(0));
+    assert_eq!(v.apic_base(), 0xfed0_0800);
+}
+
+#[test]
+fn tsc_deadline_timer() {
+    let mut v = Vlapic::power_up(0, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    // In one-shot mode, IA32_TSC_DEADLINE reads 0 and ignores writes.
+    v.set_tsc_deadline(1000);
+    assert_eq!(v.tsc_deadline(), 0);
+    // In TSC-deadline mode with vector 40H, the timer arms, expires at its deadline, disarms, and
+    // requests its vector.
+    assert_eq!(v.xapic_write(0x32, 0x4_0040), Some(Effect::None));
+    v.set_tsc_deadline(1000);
+    assert_eq!((v.tsc_deadline(), v.armed_deadline()), (1000, Some(1000)));
+    assert!(!v.expire(999));
+    assert!(v.expire(1000));
+    assert_eq!((v.tsc_deadline(), v.armed_deadline()), (0, None));
+    assert_eq!(v.xapic_read(0x22), Some(1));
+    // A change of timer mode disarms the timer.
+    v.set_tsc_deadline(5);
+    assert_eq!(v.xapic_write(0x32, 0x40), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x32, 0x4_0040), Some(Effect::None));
+    assert_eq!(v.tsc_deadline(), 0);
+    // A masked entry delivers nothing, and the timer still disarms.
+    v.set_tsc_deadline(5);
+    assert_eq!(v.xapic_write(0x32, 0x5_0041), Some(Effect::None));
+    assert!(v.expire(10));
+    assert_eq!(v.xapic_read(0x22), Some(1));
+    assert_eq!(v.armed_deadline(), None);
+}
+
+#[test]
+fn local_interrupts() {
+    let mut v = Vlapic::power_up(0, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    // LINT0 in ExtINT mode and LINT1 in NMI mode, and vector FEH for the error interrupt.
+    assert_eq!(v.xapic_write(0x35, 0x700), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x36, 0x400), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x37, 0xfe), Some(Effect::None));
+    assert_eq!(v.lint(Pin::Lint0), Some(Signal::ExtInt));
+    assert_eq!(v.lint(Pin::Lint1), Some(Signal::Nmi));
+    // A fixed LINT0 entry with an illegal vector raises the error interrupt.
+    assert_eq!(v.xapic_write(0x35, 0x5), Some(Effect::None));
+    assert_eq!(v.lint(Pin::Lint0), None);
+    assert_eq!(v.xapic_read(0x27), Some(1 << 30));
+    // With the APIC globally disabled, LINT0 is the INTR input and LINT1 the NMI input.
+    assert!(v.set_apic_base(0xfee0_0100, 39));
+    assert_eq!(v.lint(Pin::Lint0), Some(Signal::ExtInt));
+    assert_eq!(v.lint(Pin::Lint1), Some(Signal::Nmi));
+}
+
+#[test]
+fn ipi_errors_raise_the_error_interrupt() {
+    let mut v = Vlapic::power_up(1, false);
+    assert!(v.set_apic_base(0xfee0_0c00, 39));
+    assert_eq!(v.wrmsr(0x80f, 0x1ff), Some(Effect::None));
+    assert_eq!(v.wrmsr(0x837, 0xfe), Some(Effect::None));
+    // Sending a fixed IPI with an illegal vector detects the first error, which raises the error
+    // interrupt with vector FEH.
+    v.send(0x5);
+    assert_eq!(v.rdmsr(0x827), Some(1 << 30));
+    // Receiving one detects another error, which raises none, whatever the vector now is.
+    assert_eq!(v.wrmsr(0x837, 0xfd), Some(Effect::None));
+    v.accept(0x5, true);
+    assert_eq!(v.rdmsr(0x827), Some(1 << 30));
+    // The ESR write rearms it, and a SELF IPI with an illegal vector raises it with vector FDH.
+    assert_eq!(v.wrmsr(0x828, 0), Some(Effect::None));
+    assert_eq!(v.rdmsr(0x828), Some(0x60));
+    assert_eq!(v.wrmsr(0x83f, 0x5), Some(Effect::None));
+    assert_eq!(v.rdmsr(0x827), Some(0b11 << 29));
+}
+
+#[test]
+fn injection_cr8_and_vmm_interrupts() {
+    let mut v = Vlapic::power_up(0, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    // The VMM asserts a level-triggered and an edge-triggered interrupt; the higher one goes
+    // first, and holds the lower one back while it's in service.
+    v.assert_fixed(0x51, true);
+    v.assert_fixed(0x40, false);
+    assert_eq!(v.pending(), Some(0x51));
+    v.dispatch(0x51);
+    assert_eq!(v.pending(), None);
+    // The EOI of the level-triggered vector is broadcast, and the lower one is next.
+    assert_eq!(v.xapic_write(0xb, 0), Some(Effect::EoiBroadcast(0x51)));
+    assert_eq!(v.pending(), Some(0x40));
+    // CR8 is the TPR's class, which now masks 40H; CR8's reserved bits fault.
+    assert!(v.set_cr8(4));
+    assert_eq!((v.cr8(), v.xapic_read(0x8)), (4, Some(0x40)));
+    assert_eq!(v.pending(), None);
+    assert!(!v.set_cr8(0x10));
+    assert_eq!(v.cr8(), 4);
+    // An illegal vector raises the error interrupt, which is above the TPR's class.
+    assert_eq!(v.xapic_write(0x37, 0xfe), Some(Effect::None));
+    v.assert_fixed(0x5, false);
+    assert_eq!(v.pending(), Some(0xfe));
+}

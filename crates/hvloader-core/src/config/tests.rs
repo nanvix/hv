@@ -28,6 +28,8 @@ reserve_mib = 1_024
 deposit_mib = 2048
 partitions = 1024
 panic_seconds = 0
+unsafe_vtd_without_catch_all = true
+unsafe_unlocked_platform = true
 
 [root]
 kernel = '\EFI\hv\vmlinuz'
@@ -43,6 +45,8 @@ cmdline = "root=PARTUUID=1234 ro console=ttyS1,115200"
             deposit_mib: Some(2048),
             partitions: 1024,
             panic_seconds: 0,
+            unsafe_vtd_without_catch_all: true,
+            unsafe_unlocked_platform: true,
         },
         root: Root {
             kernel: r"\EFI\hv\vmlinuz".into(),
@@ -64,6 +68,8 @@ fn applies_defaults() {
     assert_eq!(config.hv.deposit_mib, None);
     assert_eq!(config.hv.partitions, 256);
     assert_eq!(config.hv.panic_seconds, 30);
+    assert!(!config.hv.unsafe_vtd_without_catch_all);
+    assert!(!config.hv.unsafe_unlocked_platform);
     assert_eq!(config.root.initrd, None);
     assert_eq!(config.root.cmdline, "");
 }
@@ -113,6 +119,16 @@ fn rejects_invalid_values() {
     );
     rejects("[hv]\nreserve_mib = '256'", 2, "`hv.reserve_mib` must be");
     rejects("[hv]\ndeposit_mib = 0", 2, "`hv.deposit_mib` must be");
+    for value in ["1", "'true'", "True"] {
+        rejects(
+            &format!("[hv]\nunsafe_vtd_without_catch_all = {value}"),
+            2,
+            "",
+        );
+        rejects(&format!("[hv]\nunsafe_unlocked_platform = {value}"), 2, "");
+    }
+    assert!(!with_hv("unsafe_vtd_without_catch_all = false").unsafe_vtd_without_catch_all);
+    assert!(!with_hv("unsafe_unlocked_platform = false").unsafe_unlocked_platform);
     rejects("[hv]\nimage = '\\x", 2, "unterminated string");
 }
 
@@ -147,13 +163,13 @@ fn bounds_the_partitions_and_reserves_for_them() {
             "`hv.partitions` must be an integer from 1 to 16384",
         );
     }
-    // 256 partitions take 5376 KiB, and 3 take 63 KiB, which rounds up to 16 pages.
+    // 256 partitions take 12800 KiB, and 3 take 150 KiB, which rounds up to 38 pages.
     assert_eq!(
         parse(MINIMAL).unwrap().hv.reserve(),
-        (256 << 20) + (5376 << 10)
+        (256 << 20) + (12800 << 10)
     );
     let config = with_hv("reserve_mib = 64\npartitions = 3");
-    assert_eq!(config.reserve(), (64 << 20) + 16 * 4096);
+    assert_eq!(config.reserve(), (64 << 20) + 38 * 4096);
 }
 
 #[test]

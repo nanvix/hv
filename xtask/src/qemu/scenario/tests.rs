@@ -26,6 +26,16 @@ fn a_scenario_passes_through_debug_exit_or_shutdown() {
 }
 
 #[test]
+fn a_scenario_needs_vt_x_or_svm_not_both() {
+    let parse = |cpu: &str| Scenario::parse(&format!("timeout-secs = 1\ndebug-exit = 0x10\n{cpu}"));
+    let scenario = parse("svm = true\n").unwrap();
+    assert!(scenario.svm && !scenario.vmx);
+    let error = parse("vmx = true\nsvm = true\n").err();
+    let error = error.map(|error| error.to_string()).unwrap_or_default();
+    assert!(error.contains("VT-x or SVM, not both"), "{error:?}");
+}
+
+#[test]
 fn usb_scenarios_lay_their_root_disk_out_as_the_usb_image() {
     let root = "timeout-secs = 1\ndebug-exit = 0x10\n[root]\ndisk = \"target/images/root.raw\"\n\
         boot = \"target/images/root-boot\"\n";
@@ -63,6 +73,7 @@ fn kernel_scenarios_boot_without_an_esp() {
         "[esp]\nboot = \"hvloader\"\n",
         "[esp.files]\n'EFI/hv/hv.toml' = \"hv.toml\"\n",
         "[esp.kernels]\n'EFI/hv/vmlinuz' = \"payloads\"\n",
+        "[esp.payloads]\n'hv-test/payload.bin' = \"child-payload\"\n",
     ] {
         let error = Scenario::parse(&format!("{kernel}{esp}")).err();
         let error = error.map(|error| error.to_string()).unwrap_or_default();
@@ -98,8 +109,16 @@ fn kernel_scenarios_boot_a_package_or_an_image() {
         kernel.initrd_image.as_deref(),
         Some("target/images/minimal/initramfs.img")
     );
-    assert!(error(&format!("package = \"payloads\"\n{image}")).contains("not both"));
-    assert!(error("cmdline = \"console=ttyS0\"\n").contains("needs package or image"));
+    let one_of = "needs one of package, image, and manifest";
+    assert!(error(&format!("package = \"payloads\"\n{image}")).contains(one_of));
+    assert!(error("cmdline = \"console=ttyS0\"\n").contains(one_of));
+    let manifest = "manifest = \"tests/probes/svm-probe/Cargo.toml\"\n";
+    let probe = parse(manifest).unwrap().kernel.unwrap();
+    assert_eq!(
+        probe.manifest.as_deref(),
+        Some("tests/probes/svm-probe/Cargo.toml")
+    );
+    assert!(error(&format!("{manifest}{image}")).contains(one_of));
     let initrds = format!("{image}initrd = \"payloads\"\n{initrd_image}");
     assert!(error(&initrds).contains("one initrd"));
     let features = Scenario::parse(&format!(

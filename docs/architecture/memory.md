@@ -47,8 +47,10 @@ validated BootInfo and the linker's symbols:
 
 Every mapping is supervisor-only. Segments use 4 KiB pages unless their addresses allow larger ones, and the
 direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB pages at their edges. Memory types
-go through IA32_PAT, which hv sets to its power-up default before it loads the tables: entry 0 is WB
-and entry 3 UC. The entry tables map everything through entry 0 too, so the MTRRs keep deciding the types of
+go through IA32_PAT, which hv sets before it loads the tables. Its entries 0 to 3 hold their power-up types (WB,
+WT, UC-, and UC), and entries 4 and 5 hold WC and WP, so that NPT's leaves, which take their memory types from
+this PAT, can have every type. hv's own entries use only entry 0, WB, and entry 3, UC. The entry tables map
+everything through entry 0 too, so the MTRRs keep deciding the types of
 the memory that both map: no page goes from write-back, the only type that can leave dirty cache lines, to another
 type, and the switch needs no cache flush. The AP start-up pages aren't executable in hv's tables: only the APs'
 start-up tables run them.
@@ -174,7 +176,8 @@ RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB
 table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
 root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
-or MMIO that it keeps overlaps RAM: the table's boot step fails and names the range.
+when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
+MMIO that it keeps overlaps RAM: the table's boot step fails and names the range or the DMAR's record.
 
 ```mermaid
 stateDiagram-v2
@@ -239,6 +242,12 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- `hvdrv` pins a range for writing when the child may write it. A range without write rights, such as RAM that the
+  child's chipset makes read-only, it pins for reading alone, and only if the VMM could make that memory writable
+  itself: private anonymous memory, or shared memory (shmem), such as a memfd, that the VMM maps shared through a
+  mapping that may still become writable, so not after a write seal or a seal of the mapping. It refuses any other
+  range without write rights (owner decision, 2026-12-03). So, as with pins for writing, a child reaches only memory
+  that its VMM could write, and hv's EPT maps such a range without write access.
 - `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
   [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
   contiguous range of root frames at a 2 MiB-aligned GPA, as one large mapping of the child's EPT: a 2 MiB page, or

@@ -40,8 +40,8 @@ it:
   ends it. A fatal error on another CPU while one reports stops that CPU the same way.
 - **No partition runs again.** A CPU that the kick finds in a partition takes an NMI exit, whose handling stops
   it the same way. Each run loop also checks right before every VM entry, so a CPU that checked just before the
-  report began takes the kick's NMI as soon as it enters. The root's and the children's run loops are to make
-  both checks ([open points](#open-points)).
+  report began takes the kick's NMI as soon as it enters. The root's run loop makes both checks; the children's is
+  to make them too ([open points](#open-points)).
 - **The report needs no other CPU.** The reporting CPU takes no lock: its records bypass the log's lock, and it
   takes the log over at once from a record that a stopped CPU left unfinished, since that record never goes
   on. Writing the persistent log back and resetting the platform are its own instructions.
@@ -164,8 +164,9 @@ performance monitoring, and on bare metal the performance counters belong to the
 Instead, the watchdog counts on the CPUs themselves:
 
 - **In hv since.** Each CPU stamps the TSC in its per-CPU data when it enters hv to handle a partition's exit, and
-  clears the stamp right before it enters the partition again. The root's and the children's run loops are to do
-  both ([open points](#open-points)). Parked CPUs, and CPUs waiting to start, have no stamp.
+  clears the stamp right before it enters the partition again. The root's run loop does both; the children's is to
+  do them too ([open points](#open-points)). Parked CPUs, and CPUs waiting to start, such as a root vCPU waiting
+  for its SIPI, have no stamp.
 - **Checks.** A CPU in hv checks the others as it handles an exit, at most every 100 ms of its TSC. It times each
   CPU's stamp on its own TSC, from when its checks first saw it, since another
   CPU's TSC may be ahead or behind. If it has seen one's stamp for longer than the threshold, two seconds, it
@@ -235,9 +236,12 @@ How each case is handled:
   hv-virt decodes an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check
   event"), as a machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv
   through the fatal path, with the partition and the VP in the report, followed by the machine-check registers.
-- **At a VM entry to the root** (in review, in the virt-arch and root-vmx lines): exit reason 41 injects #MC into
-  the root, without an error code, so its handler sees it as on bare metal. A second machine check while that one is
-  being delivered shuts the root down, as it would a processor.
+- **At a VM entry to the root:** exit reason 41 means that the
+  entry failed, so the root didn't run. hv injects #MC into the root, without an error code, so its handler sees it
+  as on bare metal, ahead of the event that the failed entry was to inject: an NMI or an interrupt waits, and an
+  exception is discarded, as a processor discards one that a machine check outranks (a fault arises again when its
+  instruction runs again). A second machine check, before or while that #MC is delivered, shuts the root down, as
+  it would a processor.
 
 ## Counters
 
@@ -248,9 +252,9 @@ them ([hvctl](../hvctl.md)). Its frames scope is to count the frames of hv's fra
 dispatcher serves both scopes with the counts that its glue gives it; the glue comes with the hypercall line
 ([open points](#open-points)).
 
-Each CPU counts its own exits: the root's and the children's run loops are to count each VM exit by its basic exit
-reason as they handle it, and only that CPU writes its counts, so counting takes no locked instruction. The `Stats`
-call is to add the CPUs' counts up without stopping them.
+Each CPU counts its own exits: the root's run loop counts each VM exit by its basic exit reason as it handles it,
+and the children's is to do the same. Only that CPU writes its counts, so counting takes no locked instruction. The
+`Stats` call is to add the CPUs' counts up without stopping them.
 
 ## Trust
 
@@ -271,11 +275,10 @@ watchdog's and the fatal path's NMIs, stopping a CPU for good, and hvloader's us
 
 ## Open points
 
-- Stamping and checking the watchdog, and counting exits, from the root's and the children's run loops
-  (`root-vmx`, `world-switch`), and the glue that gives the `Stats` call's exits and frames scopes their counts
-  (`hypercall-core`), once those reach main.
-- Stopping for good, once hv is stopping, right before each VM entry and on each NMI exit, in the root's and the
-  children's run loops (`root-vmx`, `world-switch`).
+- Stamping and checking the watchdog, and counting exits, from the children's run loop (`world-switch`), and the
+  glue that gives the `Stats` call's exits and frames scopes their counts (`hypercall-core`), once those reach main.
+- Stopping for good, once hv is stopping, right before each VM entry and on each NMI exit, in the children's run
+  loop (`world-switch`).
 - Bounding the time between watchdog checks on bare metal, for example with the VMX preemption timer on the
   root's CPUs.
 - Forwarding recoverable machine checks on the bare-metal test machine.

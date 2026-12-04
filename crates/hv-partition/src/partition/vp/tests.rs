@@ -708,13 +708,15 @@ fn state_reads_report_the_size_and_need_pages_that_hold_the_state() {
     t.vps
         .regs
         .insert((1, 0), [(XMM0 + 1, 7), (XMM0 + 6, 8)].into());
+    // The bytes of the first page past the state stay as the root left them.
+    t.vps.root.borrow_mut().insert(0x40, [0x5a; 4096]);
     let (r, n, first) = get_vp_state(&mut t, 1, 0, 1, &[(XMM0, 9), (RAX, 1)]);
     assert_eq!((r, n), (Ok(()), size));
     let mut state = reset_state();
     state[160..176].copy_from_slice(&9u128.to_le_bytes());
     state[256..272].copy_from_slice(&8u128.to_le_bytes());
     assert_eq!(first[..STATE_SIZE], state[..]);
-    assert_eq!(first[STATE_SIZE..], [0; 4096 - STATE_SIZE]);
+    assert_eq!(first[STATE_SIZE..], [0x5a; 4096 - STATE_SIZE]);
 }
 
 /// SetVpState of VP `index` of child `p` from `count` root pages, the first of which, root page
@@ -763,10 +765,20 @@ fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
         set_vp_state(&mut t, 1, 0, 1, &format, &[]),
         Err(Error::Invalid(Reason::Parameter))
     );
-    let mut mxcsr = state.clone();
-    mxcsr[27] = 1;
+    // XRSTORS doesn't take an area with a reserved MXCSR bit, a component that the VP can't enable,
+    // or a reserved header byte set, whatever the values.
+    for (at, byte) in [(27, 1), (512, 0x0a), (528, 1)] {
+        let mut format = state.clone();
+        format[at] = byte;
+        assert_eq!(
+            set_vp_state(&mut t, 1, 0, 1, &format, &[]),
+            Err(Error::Invalid(Reason::Parameter))
+        );
+    }
+    let mut xmm = state.clone();
+    xmm[176..192].copy_from_slice(&INVALID.to_le_bytes());
     assert_eq!(
-        set_vp_state(&mut t, 1, 0, 1, &mxcsr, &[]),
+        set_vp_state(&mut t, 1, 0, 1, &xmm, &[]),
         Err(Error::Invalid(Reason::RegisterValue))
     );
     // The register page's fields that the call takes must be valid, even those that the state
@@ -795,6 +807,15 @@ fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
     assert_eq!(page[4..8], [0; 4]);
     assert_eq!(word_at(&page, 8), 1);
     assert_eq!((field_at(&page, 160), field_at(&page, 176)), (4, 0));
+    // An area without SSE's state gives zero XMM registers and MXCSR's initial value, whatever its
+    // bytes for them hold, so GetVpState then reads the reset area.
+    let mut absent = state.clone();
+    absent[512] = 0;
+    absent[24..28].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(set_vp_state(&mut t, 1, 0, 1, &absent, &[]), Ok(()));
+    let (r, _, first) = get_vp_state(&mut t, 1, 0, 1, &[]);
+    assert_eq!(r, Ok(()));
+    assert_eq!(first[..STATE_SIZE], reset_state()[..]);
 }
 
 #[test]
@@ -817,4 +838,29 @@ fn state_calls_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
         let r = set_vp_state(&mut t, p, index, 0, &state, &[]);
         assert_eq!(r, Err(Error::Invalid(error)));
     }
+}
+
+#[test]
+fn a_shut_vp_that_the_glue_parks_no_longer_runs() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // A dispatch on CPU 3 ran VP 0 until a triple fault shut it down, and kept it, inactive, with
+    // its RIP and a pending interrupt. The double has no Shutdown activity of its own: `halted`
+    // marks any inactive VP.
+    t.vps.regs.insert((1, 0), [(RIP, 0x1234)].into());
+    t.vps.halted.insert((1, 0));
+    t.vps.events.insert((1, 0), [0x30].into());
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RIP], &[]),
+        Err(Error::Invalid(Reason::VpState))
+    );
+    // Parked, the VP no longer runs, and it stays inactive and keeps its registers and pending
+    // events.
+    t.park_shut(1, 0, (), Ghost::assume_new());
+    let rip: Vec<u128> = [0x1234].into();
+    assert_eq!(get_vp_registers(&mut t, 1, 0, &[RIP], &[]), Ok(rip));
+    assert!(t.vps.halted.contains(&(1, 0)));
+    let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
+    assert_eq!(pending, [0x30]);
 }

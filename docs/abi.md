@@ -9,8 +9,9 @@ layouts of its exit messages and register page, so that OpenVMM's `virt_hv` reus
 and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor's ABI (PLAN.md §2.2).
 
 - The `hv-abi` crate is the normative definition of the encodings: one module per part (`discovery`, `hypercall`,
-  `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, and `boot`). Its
-  documentation states each call's inputs, outputs, and failures.
+  `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, `boot`, and, for the
+  [fast paths](#enlightenment-fast-paths), `tlfs`). Its documentation states each call's inputs, outputs, and
+  failures.
 - `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module (in
   review) ties the encodings to those transitions. Verified crates, hv-spec among them, reach hv-abi's types and
   constants through `hv-abi-verus`, whose constants are checked against hv-abi at compile time.
@@ -154,6 +155,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0401h` | `GetSupportedCpuid` | Simple | Up to 256 (leaf, subleaf) queries → one result per query |
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
+| `0404h` | `SetHypercallPolicy` | Simple | Child, up to 2040 TLFS call codes (additive: [fast paths](#enlightenment-fast-paths)) |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
 | `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, hv's exits, or the frame census) → its counters |
 
@@ -263,12 +265,27 @@ subleaf, or for subleaf 0 if the entry answers every subleaf, and otherwise `Set
 
 Every other bit is the VMM's: the vendor, the signature, the topology and APIC IDs, the caches, and the brand.
 The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
-hv, and forwards the others to the VMM. hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`):
-the SYSENTER MSRs, IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR,
-CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command
-MSR with no state: a child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and
-every read, raise #GP, as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and
-`SetMsrPolicy` replaces it with a subset.
+hv, and forwards the others to the VMM, except the accesses that a child makes natively in v0, whatever its policy
+(below). hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`): the SYSENTER MSRs,
+IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR, CSTAR, FMASK), the FS
+and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command MSR with no state: a
+child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and every read, raise #GP,
+as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and `SetMsrPolicy` replaces
+it with a subset.
+
+In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
+child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
+- the SYSENTER MSRs;
+- IA32_PAT, IA32_SPEC_CTRL and IA32_EFER;
+- the SYSCALL MSRs;
+- the FS and GS bases, and the kernel GS base;
+- IA32_TSC_AUX;
+- IA32_DEBUGCTL's reads.
+
+The policy decides for the accesses that exit: IA32_XSS's and IA32_PRED_CMD's, and, once hv has them, those to the
+synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy
+holds the MSR, and forwards them to the VMM otherwise. IA32_DEBUGCTL's writes exit too, but go to the VMM until hv
+handles them. A later ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
@@ -443,14 +460,18 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: designed, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle parts of the
-> Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
-> doesn't use them sees v0 unchanged. hv-abi gains their definitions, and discovery announces each fast path, as hv
-> implements them. Until then the leaf below reads as zero, and `SetHypercallPolicy` fails with
-> `INVALID_HYPERCALL_CODE`, as any unknown call does.
+> **Status: defined in hv-abi; `SetHypercallPolicy` is served, and the fast paths aren't implemented yet. ABI: v0,
+> additive.** These additions let a VMM have hv handle parts of the Hyper-V interface for a child, in M7's second step
+> ([enlightenments](architecture/enlightenments.md)). A VMM that doesn't use them sees v0 unchanged. hv-abi defines
+> them (`discovery::LEAF_FAST_PATHS` and `FastPaths`; `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and
+> `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls that hv handles), and discovery announces each fast
+> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` takes only an empty
+> list, since no fast path of hv's takes a code. An hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as
+> any unknown call, so a VMM makes it only once discovery reports a fast path.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
-partition whose VMM opts in during setup. hv-abi lists the fast paths, and the list only grows, at its end:
+partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its
+end:
 
 | Bit | Fast path | TLFS hypercalls | Synthetic MSRs | Needs |
 |---|---|---|---|---|
@@ -465,30 +486,55 @@ partition whose VMM opts in during setup. hv-abi lists the fast paths, and the l
   ones as in v0. `SetMsrPolicy` also fails with `INVALID_PARAMETER` for a policy that holds part of a fast path's
   MSRs, or those of a fast path that needs stage B in a partition without it.
 - **The hypercall policy.** `SetHypercallPolicy` (`0404h`, simple) takes a child in setup and a list of TLFS call
-  codes, which replace the child's hypercall policy, empty when the partition is created. `FinalizePartition` fixes
-  it with the MSR policy. It fails with `INVALID_PARTITION_ID` if the partition isn't a child,
-  `INVALID_PARTITION_STATE` once it's finalized, and `INVALID_PARAMETER` for a reserved bit, for a code that no fast
-  path of hv's takes, for part of a fast path's codes, or for a fast path that needs stage B in a partition without
-  it. `FinalizePartition` fails with `INVALID_PARAMETER` if the hypercall policy isn't empty but the MSR policy
-  lacks the hypercall page's MSRs.
-- **The hypercall page.** hv handles the two MSRs as the TLFS defines them, for the partition as a whole: the page
-  can be enabled only while the guest OS ID isn't zero, and clearing the guest OS ID disables it. When the guest
-  enables it, hv writes the page's code, the CPU's hypercall instruction and a RET, in place into the guest page
-  that the MSR names, as the VMM's emulator does in step 1. hv then raises #UD itself for a child's VMCALL outside
-  protected mode, above CPL 0, or while the page is disabled, as the TLFS says, and the VMM sees only the other calls.
+  codes: a 16-byte header with the partition and the count, then up to 2040 two-byte codes. They replace the child's
+  hypercall policy, empty when the partition is created. `FinalizePartition` fixes it with the MSR policy. It fails
+  with `INVALID_PARTITION_ID` if the partition isn't a child, `INVALID_PARTITION_STATE` once it's finalized, and
+  `INVALID_PARAMETER` for a reserved bit, a count above 2040, a code that no fast path of hv's takes, part of a fast
+  path's codes, or a fast path that needs stage B in a partition without it. `FinalizePartition` fails with
+  `INVALID_PARAMETER` if the hypercall policy isn't empty but the MSR policy lacks the hypercall page's MSRs.
+- **The hypercall page.** hv handles the two MSRs for the partition as a whole, as OpenVMM's emulator does in step 1,
+  so that the two paths match. The guest OS ID is a plain value. A write to the hypercall MSR raises #GP if it sets
+  a reserved bit, or if the MSR's lock bit is set. A write that enables the page, or moves it, writes the
+  emulator's page in place into the frame that the child maps at the guest page that it names: the CPU's hypercall
+  instruction and a RET at its start, among INT3s. The write is atomic with respect to the partition's mapping
+  calls, and if the child maps no frame there, it raises #GP and changes nothing. Disabling the page leaves its
+  bytes. hv then raises #UD itself for a child's VMCALL outside protected mode, above CPL 0, or while the page is
+  disabled, as the TLFS says, and the VMM sees only the other calls.
 - **Handled hypercalls.** A child's VMCALL that the TLFS allows, and whose TLFS call code is in its partition's
-  hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, with the TLFS's checks of its
-  control word and inputs, and completes it as a VMM would ([exit messages](#exit-messages)): the result in RAX, or
-  in EDX:EAX in the 32-bit form, any fast outputs, and RIP past the VMCALL. Every other allowed VMCALL exits with
-  `HYPERCALL_INTERCEPT`, as in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS
-  VP index too.
+  hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, and checks its control word and
+  input as OpenVMM's hypercall dispatcher (`hv1_hypercall`) does, which ignores the control word's reserved bits. It
+  completes the call as a VMM would ([exit messages](#exit-messages)): the result in RAX, or in EDX:EAX in the 32-bit
+  form, any fast outputs, and RIP past the VMCALL. A call that fails reports its rep start index as the reps
+  completed if its input's fields fail it, and zero if anything before them does: its control word, or its input's
+  size, place, or reading, as `hv1_hypercall` does. Every other allowed VMCALL exits with `HYPERCALL_INTERCEPT`, as
+  in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS VP index too.
 - **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
-  that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS (the
-  hypercall page's are `HvRegisterGuestOsId`, 0009_0002h, and `HvRegisterHypercall`, 0009_0001h), and as new
-  `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
-- **Flushes.** When a flush returns, none of its target VPs can use a translation that it cached before the call.
-  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole.
+  that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
+  as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
+- **The hypercall page's registers.** `HvRegisterHypercall` (0009_0001h) and `HvRegisterGuestOsId` (0009_0002h)
+  hold the two MSRs' values, zero when the partition is created, for a child whose MSR policy holds the page's
+  MSRs; for any other partition they fail with `UNKNOWN_REGISTER_NAME`. A VMM may read them at any time that the VP
+  is idle, such as when it needs the guest's identity. Setting the hypercall register takes any value without a
+  reserved bit, the lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves
+  it, writes the page as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame
+  there.
+- **Flushes.** hv takes the flush calls as OpenVMM's hypercall dispatcher (`hv1_hypercall`) parses them, so the
+  forwarded and the fast paths agree. The space forms are simple calls whose input is the address space, the
+  flags, and the processor mask, or, in the `Ex` form, a sparse VP set, with its banks in the variable header. The
+  list forms are rep calls with the same header, whose reps are guest-virtual ranges. The targets are the VPs whose
+  indexes the mask or the set names, or every VP of the partition with `HV_FLUSH_ALL_PROCESSORS`; an index without
+  a VP is ignored. When the call returns, none of its targets can use a translation that it cached before the call.
+  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole, whatever the address
+  space, the ranges, and the flags say. It completes every rep at once, so a list form returns its rep count as the
+  reps completed. A call fails, and flushes nothing:
+  - with `INVALID_HYPERCALL_INPUT` for rep fields or a variable header in a call that takes none, a list form's rep
+    count of zero or start index not below its count, a fast form's input beyond what its registers hold (RDX, R8,
+    and XMM0 to XMM5 in the 64-bit form, 112 bytes; one register pair, 16 bytes, in the 32-bit form), or an input
+    that crosses its page or can't be read;
+  - with `INVALID_ALIGNMENT` for an input page address that isn't 8-byte aligned;
+  - with `INVALID_PARAMETER` for a VP set that isn't in the sparse format or whose banks don't match its mask, a
+    reserved flag, or a target VTL other than 0.
 - **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
   ICR write in physical destination mode. The call's target VTL must be 0, the only VTL that children have.
 
@@ -499,8 +545,11 @@ number, a version, and a size; hv's console settings, among them how long hv sho
 the platform (from 0 seconds, which resets at once, to 65,535; 30 unless `hv.toml` sets `panic_seconds`); the
 firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); the GOP framebuffer; the memory that
 hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
-16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; and
-the root's payloads (kernel, initramfs, command line). hv rejects a record whose magic or version it doesn't know.
+16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; the
+root's payloads (kernel, initramfs, command line); and development-only settings that weaken hv's protections, all
+clear by default (`unsafe_vtd_without_catch_all` and `unsafe_unlocked_platform` in `hv.toml`). hv rejects a record
+whose magic or version it doesn't
+know.
 
 The persistent log region is 17 pages of RAM that keep hv's log across a warm reset
 ([crash diagnostics](architecture/crash-diagnostics.md)), or an empty range (size 0) when hvloader couldn't claim

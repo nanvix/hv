@@ -20,6 +20,8 @@ use crate::flush::spec::flushed;
 #[cfg(verus_only)]
 use crate::guest::spec::{Guest, GuestState, ran};
 #[cfg(verus_only)]
+use crate::guest::{Activity, Reg};
+#[cfg(verus_only)]
 use hv_spec::prim::CpuId;
 
 verus! {
@@ -172,9 +174,13 @@ pub trait Processor {
     /// the state that the exit saved and, should a check fail, puts back the guest state from
     /// before the entry and reports an unsupported exit. An exit that interrupts an NMI's delivery
     /// leaves NMIs unblocked, since no handler runs yet: the backend drops the blocking that the
-    /// processor set for that delivery (VMX), so that hv can deliver the NMI again. A backend may
-    /// hold the entry back when hv has work for the CPU (`Exit::Gated`): then nothing runs, the
-    /// block keeps its launch state, and the planned injection comes back as interrupted.
+    /// processor set for that delivery (VMX), so that hv can deliver the NMI again. A child's run
+    /// sets no bit of its IA32_DEBUGCTL and doesn't halt it unless it was halted: the backend
+    /// checks both in the state that the exit saved and, should a check fail, puts back the state
+    /// from before the entry and reports an unsupported exit, as for the other checks. A backend may
+    /// hold the entry back when hv has work for the CPU (`Exit::Gated`), and a machine check may
+    /// fail it (`Exit::MachineCheck` with `entry`): then nothing runs, the block keeps its launch
+    /// state, and the planned injection comes back as interrupted (`Exit::entered`).
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -192,16 +198,21 @@ pub trait Processor {
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
             final(block).placement() == (Placement {
-                launched: old(block).placement().launched || !(info.exit is Gated),
+                launched: old(block).placement().launched || info.exit.entered(),
                 ..old(block).placement()
             }),
             ran(old(block).guest(), final(block).guest()),
-            info.exit is Gated ==> {
+            !info.exit.entered() ==> {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },
-            !(info.exit is Gated) && info.interrupted == Some(Injection::Nmi)
+            info.exit.entered() && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
+            old(block).placement().child ==> final(block).guest().reg(Reg::DebugCtl) & !old(
+                block,
+            ).guest().reg(Reg::DebugCtl) == 0,
+            old(block).placement().child && old(block).guest().activity != Activity::Halted
+                ==> final(block).guest().activity != Activity::Halted,
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
             old(block).canonical() ==> final(block).canonical(),

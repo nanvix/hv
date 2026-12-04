@@ -6,6 +6,7 @@ extern crate std;
 use std::vec::Vec;
 
 use hv_partition::root::cpuid::{self, Regs};
+use hv_partition::root::cr::CR0_OWNED;
 use hv_partition::root::io::{self, Pm1};
 use hv_partition::root::msr;
 use hv_virt::block::ControlBlock;
@@ -21,6 +22,7 @@ struct Block {
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     blocking: (bool, bool),
+    cr0_owned: Owned,
 }
 
 impl ControlBlock for Block {
@@ -63,10 +65,12 @@ impl ControlBlock for Block {
     fn set_filter(&mut self, _: &()) {}
 
     fn cr_ownership(&self) -> (Owned, Owned) {
-        (Owned { mask: 0, shadow: 0 }, Owned { mask: 0, shadow: 0 })
+        (self.cr0_owned, Owned { mask: 0, shadow: 0 })
     }
 
-    fn set_cr_ownership(&mut self, _: Owned, _: Owned) {}
+    fn set_cr_ownership(&mut self, cr0: Owned, _: Owned) {
+        self.cr0_owned = cr0;
+    }
 
     fn set_timer(&mut self, _: Option<u64>) {}
 
@@ -129,14 +133,6 @@ const GP: Next = Next::Enter {
     }),
 };
 
-/// #GP in real mode, where exceptions push no error code.
-const REAL_GP: Next = Next::Enter {
-    raise: Some(Injection::Exception {
-        vector: 13,
-        error_code: None,
-    }),
-};
-
 const UD: Next = Next::Enter {
     raise: Some(Injection::Exception {
         vector: 6,
@@ -154,6 +150,10 @@ fn root() -> Block {
         regs: Vec::new(),
         activity: Activity::Active,
         blocking: (true, false),
+        cr0_owned: Owned {
+            mask: CR0_OWNED,
+            shadow: 0x8000_0001,
+        },
     };
     for (r, v) in [
         (Reg::Rip, RIP),
@@ -186,13 +186,14 @@ fn policy() -> Policy {
         xss: Some(0x1800),
     };
     let io = io::Config {
-        com1: true,
+        console: Some(0x3f8),
         pm1a: Some(Pm1 {
             port: 0x604,
             len: 2,
         }),
         pm1b: None,
         s5: Some((0, 0)),
+        smi: None,
     };
     let mut discovery = [Regs {
         eax: 0,
@@ -450,6 +451,144 @@ fn instructions() {
     assert_eq!(run(&mut block, Exit::Nmi, 0, &mut cpu), Next::Other);
 }
 
+/// An AP's vCPU after the root's SIPI: real mode at 9D00:0000, with INIT's CR0 (CD, NW, ET, and
+/// NE, which VMX operation fixes), a 32-bit busy TSS, and RAX holding `rax`.
+fn real_mode(rax: u64) -> Block {
+    let mut block = Block {
+        regs: Vec::new(),
+        activity: Activity::Active,
+        blocking: (false, false),
+        cr0_owned: Owned {
+            mask: CR0_OWNED,
+            shadow: 0x2000_0000,
+        },
+    };
+    for (r, v) in [
+        (Reg::Rip, 0x20),
+        (Reg::Cr0, 0x6000_0030),
+        (Reg::Attributes(Segment::Cs), 0x93),
+        (Reg::Attributes(Segment::Tr), 0x8b),
+        (Reg::Gpr(0), rax),
+    ] {
+        block.set_reg(r, v);
+    }
+    block
+}
+
+fn mov_to_cr0(gpr: u8) -> Exit {
+    Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Write { gpr },
+    }
+}
+
+#[test]
+fn cr0_writes_switch_an_ap_from_real_mode_to_long_mode() {
+    let mut cpu = Cpu::default();
+    // The trampoline clears CD and NW and sets PE, from real mode.
+    let mut block = real_mode(0x31);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Cr0), 0x31);
+    assert_eq!(block.reg(Reg::Rip), 0x23);
+    // In 32-bit code, with CR4.PAE and IA32_EFER.LME set, it sets PG: IA-32e mode is active, and
+    // hv flushes the VP's translations.
+    block.set_reg(Reg::Attributes(Segment::Cs), 0xc09b);
+    block.set_reg(Reg::Cr4, 0x20);
+    block.set_reg(Reg::Efer, 0x100);
+    block.set_reg(Reg::Gpr(1), 0xffff_ffff_8000_0031);
+    assert_eq!(run(&mut block, mov_to_cr0(1), 3, &mut cpu), Next::Flush);
+    assert_eq!(block.reg(Reg::Cr0), 0x8000_0031);
+    assert_eq!(block.reg(Reg::Efer), 0x500);
+    assert_eq!(block.reg(Reg::Rip), 0x26);
+}
+
+#[test]
+fn cr0_writes_keep_nw_in_the_read_shadow_only() {
+    let mut cpu = Cpu::default();
+    // From the INIT state, whose NW the root reads from the shadow, a write that keeps CD and NW
+    // and sets PE: the root reads them back, and the CPU runs with NW clear.
+    let mut block = real_mode(0x6000_0031);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Cr0), 0x4000_0031);
+    assert_eq!(block.cr0_owned.shadow, 0x2000_0001);
+    assert_eq!(block.cr0_owned.visible(block.reg(Reg::Cr0)), 0x6000_0031);
+    // Clearing them and PE again: NW leaves the shadow.
+    block.set_reg(Reg::Gpr(0), 0x30);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Cr0), 0x30);
+    assert_eq!(block.cr0_owned.shadow, 0);
+}
+
+#[test]
+fn cr0_writes_fault_as_on_the_processor() {
+    // In real mode, with CR0.PE clear, the #GP has no error code (`gp_injection`).
+    let real_gp = Next::Enter {
+        raise: Some(Injection::Exception {
+            vector: 13,
+            error_code: None,
+        }),
+    };
+    let mut cpu = Cpu::default();
+    for (rax, why) in [
+        (0x8000_0030, "PG without PE"),
+        (0x2000_0031, "NW without CD"),
+        (0x11, "NE clear"),
+    ] {
+        let mut block = real_mode(rax);
+        assert_eq!(
+            run(&mut block, mov_to_cr0(0), 3, &mut cpu),
+            real_gp,
+            "{why}"
+        );
+        assert_eq!(block.reg(Reg::Rip), 0x20, "{why}");
+    }
+    // Activating IA-32e mode without CR4.PAE.
+    let mut block = real_mode(0x8000_0031);
+    block.set_reg(Reg::Cr0, 0x31);
+    block.set_reg(Reg::Efer, 0x100);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), GP);
+    // Clearing PG in 64-bit mode.
+    let mut block = root();
+    block.set_reg(Reg::Cr0, 0x8005_0033);
+    block.set_reg(Reg::Gpr(0), 0x33);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), GP);
+}
+
+#[test]
+fn cr0_writes_leave_64_bit_mode_and_refuse_pae_paging() {
+    let mut cpu = Cpu::default();
+    // From compatibility mode, clearing PG deactivates IA-32e mode.
+    let mut block = real_mode(0x31);
+    block.set_reg(Reg::Cr0, 0x8000_0031);
+    block.set_reg(Reg::Cr4, 0x20);
+    block.set_reg(Reg::Efer, 0x500);
+    block.set_reg(Reg::Attributes(Segment::Cs), 0xc09b);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), Next::Flush);
+    assert_eq!(block.reg(Reg::Cr0), 0x31);
+    assert_eq!(block.reg(Reg::Efer), 0x100);
+    // PAE paging, PG with CR4.PAE and without IA32_EFER.LME, isn't a mode that hv runs the root
+    // in.
+    let mut block = real_mode(0x8000_0031);
+    block.set_reg(Reg::Cr0, 0x31);
+    block.set_reg(Reg::Cr4, 0x20);
+    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), Next::Reset);
+    assert_eq!(block.reg(Reg::Cr0), 0x31);
+}
+
+#[test]
+fn lmsw_sets_pe_but_never_clears_it() {
+    let mut cpu = Cpu::default();
+    let mut block = real_mode(0);
+    let lmsw = |source| Exit::CrAccess {
+        cr: 0,
+        op: CrOp::Lmsw { source },
+    };
+    assert_eq!(run(&mut block, lmsw(0xb), 3, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Cr0), 0x6000_003b);
+    assert_eq!(run(&mut block, lmsw(0x4), 3, &mut cpu), ENTER);
+    assert_eq!(block.reg(Reg::Cr0), 0x6000_0035);
+}
+
 #[test]
 fn a_completed_instruction_raises_the_single_step_trap_unless_btf_is_set() {
     let mut cpu = Cpu::default();
@@ -506,116 +645,6 @@ fn a_completed_instruction_clears_rf() {
     block.set_reg(Reg::Rflags, 0x1_0246);
     assert_eq!(run(&mut block, Exit::Cpuid, 2, &mut cpu), ENTER);
     assert_eq!(block.reg(Reg::Rflags), 0x246);
-}
-
-/// An AP's vCPU after the root's SIPI: real mode at 9D00:0000, with INIT's CR0 (CD, NW, ET, and
-/// NE, which VMX operation fixes), a 32-bit busy TSS, and RAX holding `rax`.
-fn real_mode(rax: u64) -> Block {
-    let mut block = Block {
-        regs: Vec::new(),
-        activity: Activity::Active,
-        blocking: (false, false),
-    };
-    for (r, v) in [
-        (Reg::Rip, 0x20),
-        (Reg::Cr0, 0x6000_0030),
-        (Reg::Attributes(Segment::Cs), 0x93),
-        (Reg::Attributes(Segment::Tr), 0x8b),
-        (Reg::Gpr(0), rax),
-    ] {
-        block.set_reg(r, v);
-    }
-    block
-}
-
-fn mov_to_cr0(gpr: u8) -> Exit {
-    Exit::CrAccess {
-        cr: 0,
-        op: CrOp::Write { gpr },
-    }
-}
-
-#[test]
-fn cr0_writes_switch_an_ap_from_real_mode_to_long_mode() {
-    let mut cpu = Cpu::default();
-    // The trampoline clears CD and NW and sets PE, from real mode.
-    let mut block = real_mode(0x31);
-    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
-    assert_eq!(block.reg(Reg::Cr0), 0x31);
-    assert_eq!(block.reg(Reg::Rip), 0x23);
-    // In 32-bit code, with CR4.PAE and IA32_EFER.LME set, it sets PG: IA-32e mode is active, and
-    // hv flushes the VP's translations.
-    block.set_reg(Reg::Attributes(Segment::Cs), 0xc09b);
-    block.set_reg(Reg::Cr4, 0x20);
-    block.set_reg(Reg::Efer, 0x100);
-    block.set_reg(Reg::Gpr(1), 0xffff_ffff_8000_0031);
-    assert_eq!(run(&mut block, mov_to_cr0(1), 3, &mut cpu), Next::Flush);
-    assert_eq!(block.reg(Reg::Cr0), 0x8000_0031);
-    assert_eq!(block.reg(Reg::Efer), 0x500);
-    assert_eq!(block.reg(Reg::Rip), 0x26);
-}
-
-#[test]
-fn cr0_writes_fault_as_on_the_processor() {
-    let mut cpu = Cpu::default();
-    for (rax, why) in [
-        (0x8000_0030, "PG without PE"),
-        (0x2000_0031, "NW without CD"),
-        (0x11, "NE clear"),
-    ] {
-        let mut block = real_mode(rax);
-        assert_eq!(
-            run(&mut block, mov_to_cr0(0), 3, &mut cpu),
-            REAL_GP,
-            "{why}"
-        );
-        assert_eq!(block.reg(Reg::Rip), 0x20, "{why}");
-    }
-    // Activating IA-32e mode without CR4.PAE.
-    let mut block = real_mode(0x8000_0031);
-    block.set_reg(Reg::Cr0, 0x31);
-    block.set_reg(Reg::Efer, 0x100);
-    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), GP);
-    // Clearing PG in 64-bit mode.
-    let mut block = root();
-    block.set_reg(Reg::Cr0, 0x8005_0033);
-    block.set_reg(Reg::Gpr(0), 0x33);
-    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), GP);
-}
-
-#[test]
-fn cr0_writes_leave_64_bit_mode_and_refuse_pae_paging() {
-    let mut cpu = Cpu::default();
-    // From compatibility mode, clearing PG deactivates IA-32e mode.
-    let mut block = real_mode(0x31);
-    block.set_reg(Reg::Cr0, 0x8000_0031);
-    block.set_reg(Reg::Cr4, 0x20);
-    block.set_reg(Reg::Efer, 0x500);
-    block.set_reg(Reg::Attributes(Segment::Cs), 0xc09b);
-    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), Next::Flush);
-    assert_eq!(block.reg(Reg::Cr0), 0x31);
-    assert_eq!(block.reg(Reg::Efer), 0x100);
-    // PAE paging, PG with CR4.PAE and without IA32_EFER.LME, isn't a mode that hv runs the root
-    // in.
-    let mut block = real_mode(0x8000_0031);
-    block.set_reg(Reg::Cr0, 0x31);
-    block.set_reg(Reg::Cr4, 0x20);
-    assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), Next::Reset);
-    assert_eq!(block.reg(Reg::Cr0), 0x31);
-}
-
-#[test]
-fn lmsw_sets_pe_but_never_clears_it() {
-    let mut cpu = Cpu::default();
-    let mut block = real_mode(0);
-    let lmsw = |source| Exit::CrAccess {
-        cr: 0,
-        op: CrOp::Lmsw { source },
-    };
-    assert_eq!(run(&mut block, lmsw(0xb), 3, &mut cpu), ENTER);
-    assert_eq!(block.reg(Reg::Cr0), 0x6000_003b);
-    assert_eq!(run(&mut block, lmsw(0x4), 3, &mut cpu), ENTER);
-    assert_eq!(block.reg(Reg::Cr0), 0x6000_0035);
 }
 
 #[test]

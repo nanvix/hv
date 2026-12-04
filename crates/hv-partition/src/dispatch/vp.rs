@@ -12,20 +12,24 @@ use hv_abi_verus::event::{interrupt_type, translate_flags};
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::{Status, status as code};
 #[cfg(verus_only)]
-use hv_abi_verus::policy::call_code::SET_MSR_POLICY;
-use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry};
+use hv_abi_verus::policy::call_code::SET_HYPERCALL_POLICY;
+use hv_abi_verus::policy::{
+    HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry,
+};
 #[cfg(verus_only)]
 use hv_abi_verus::{event::call_code::ASSERT_INTERRUPT, vp::call_code::SET_VP_STATE};
 use hv_abi_verus::{
     event::call_code::TRANSLATE_GVA,
-    policy::call_code::{GET_SUPPORTED_CPUID, SET_VP_CPUID},
+    policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID},
     vp::call_code::{CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS},
 };
 #[cfg(verus_only)]
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::control;
+#[cfg(verus_only)]
+use hv_hypercall::handler::Model;
 use hv_hypercall::handler::VpCalls;
-use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
+use hv_hypercall::page::{Page, read_u16, read_u32, read_u64, write_u64};
 use hv_hypercall::vmcall::VmcallRegs;
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
@@ -34,7 +38,7 @@ use hv_spec::abi::decode::policy::{cpuid_entry_wf, cpuid_key};
 #[cfg(verus_only)]
 use hv_spec::abi::decode::vp::known_register;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, value};
+use hv_spec::abi::decode::{self, Inputs, le_u16, le_u32, le_u64, value};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 #[cfg(verus_only)]
@@ -272,6 +276,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(CREATE_VP) ==> simple_ran(
                     pre@,
@@ -311,6 +316,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(ASSERT_INTERRUPT) ==> simple_ran(
                     pre@,
@@ -358,6 +364,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             V::handleable() == handleable_msrs(),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(SET_MSR_POLICY) ==> simple_ran(
                     pre@,
@@ -414,6 +421,62 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (status_of(r), post)
     }
 
+    /// SET_HYPERCALL_POLICY from input page `input`: the child at offset 0, and as many TLFS call
+    /// codes after the header, two bytes each, as the count at 8 says, up to
+    /// `HYPERCALL_POLICY_MAX`; the reserved field at 12 must be zero.
+    pub fn hypercall_policy_call(&mut self, pre: Ghost<State>, input: &Page) -> (r: (
+        Status,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.1@),
+            final(self).kept(old(self)),
+            forall|i: Inputs|
+                i.page == input@ && call_code(i.rcx) == value(SET_HYPERCALL_POLICY) ==> simple_ran(
+                    pre@,
+                    r.1@,
+                    #[trigger] decode::policy::decode(i),
+                    r.0,
+                    Output::None,
+                ),
+    {
+        let count = read_u32(input, 8);
+        if read_u32(input, 12) != 0 || count > HYPERCALL_POLICY_MAX {
+            return (code::INVALID_PARAMETER, pre);
+        }
+        let mut codes = [0u16;HYPERCALL_POLICY_MAX as usize];
+        let mut k: usize = 0;
+        while k < count as usize
+            invariant
+                self.refines(pre@),
+                count == le_u32(input@, 8),
+                le_u32(input@, 12) == 0,
+                count <= HYPERCALL_POLICY_MAX,
+                k <= count,
+                codes@.len() == HYPERCALL_POLICY_MAX,
+                forall|j: int| 0 <= j < k ==> #[trigger] codes@[j] == le_u16(input@, 16 + 2 * j),
+            decreases count - k,
+        {
+            codes[k] = read_u16(input, 16 + 2 * k);
+            k += 1;
+        }
+        let all: &[u16] = &codes;
+        let codes = &all[..count as usize];
+        proof {
+            proofs::lemma_tlfs_codes(input@, all@, count as nat);
+        }
+        let (r, post) = self.set_hypercall_policy(read_u64(input, 0), codes, pre);
+        proof {
+            let codes = decode::policy::tlfs_codes(input@, count as nat);
+            let call = Call::SetHypercallPolicy { partition: le_u64(input@, 0) as nat, codes };
+            proofs::lemma_ran(pre@, post@, call, r);
+        }
+        (status_of(r), post)
+    }
+
     /// SET_VP_CPUID from input page `input`: the VP that the header names, and as many CPUID
     /// entries after the header as the count at 12 says, up to `SET_CPUID_MAX`. An entry sets no
     /// reserved field or flag, and no subleaf that isn't significant, and no two entries have the
@@ -426,6 +489,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 cpuid_allowed(key, result) == V::cpuid_allowed(key, result),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(SET_VP_CPUID) ==> simple_ran(
                     pre@,
@@ -545,6 +609,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             runs_settle(pre@, r.2@, me as nat),
             r.3@ == r.1@ || runs_settle(r.1@, r.3@, me as nat),
             forall|i: Inputs|
@@ -578,8 +643,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// names, the checks at offset 16, which set no reserved flag, and the guest-virtual page at
     /// 24; the reserved field at 12 must be zero. On success, the output is hv-abi's
     /// `TranslateGvaOutput`: the walk's result, a zero reserved field, and the guest-physical
-    /// page. It returns what GET_VP_REGISTERS does, and the child's memory as the walk read it,
-    /// which the decoding reads as `Inputs::guest`.
+    /// page. It returns its status, the output's length, the lock holder's view after it, its
+    /// output, the state that it ran in, and the state after it, as DELETE_VP's, and what the
+    /// decoding reads beyond the input page: the VP's register page, the table's copy or a zeroed
+    /// page if the call made none (`Inputs::registers`), and the child's memory as the walk read it
+    /// (`Inputs::guest`).
     pub fn translate_gva_call(
         &mut self,
         pre: Ghost<State>,
@@ -592,6 +660,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
@@ -708,8 +777,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
-/// What TRANSLATE_GVA returns to the dispatcher: what the register calls return
-/// (`registers::Ran`), and the child's memory as the walk read it.
+/// What TRANSLATE_GVA returns to the dispatcher: its status, the output's length, the lock
+/// holder's view after it, its output, the state that it ran in, the state after it, the register
+/// page that the decoding reads, and the child's memory as the walk read it.
 pub type Translated = (
     Status,
     usize,
@@ -747,6 +817,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
         hide(decode::decode);
@@ -887,6 +958,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             call_code(regs.rcx as nat) / 0x100 == 3,
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
         hide(decode::decode);
@@ -956,7 +1028,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The policy calls (class 4), which `vp_call` hands over, by call code.
-    // Three adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
+    // Four adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
     #[verifier::rlimit(30)]
     fn policy_call(
         &mut self,
@@ -977,6 +1049,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|q: (nat, nat)| #[trigger] V::supported(q) == supported_cpuid(q),
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             vp_ran(pre@, _cpu@, regs, input@, final(output)@, r),
     {
         hide(decode::decode);
@@ -1019,8 +1092,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
             }
             (st, 0, post, Ghost(Output::None), pre, post)
-        } else {
+        } else if code == SET_MSR_POLICY.0 {
             let (st, post) = self.msr_policy_call(pre, input);
+            proof {
+                let hc = decode::policy::decode(w);
+                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
+                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+            }
+            (st, 0, post, Ghost(Output::None), pre, post)
+        } else {
+            let (st, post) = self.hypercall_policy_call(pre, input);
             proof {
                 let hc = decode::policy::decode(w);
                 proofs::lemma_no_output(pre@, w, st, Output::None, output@);

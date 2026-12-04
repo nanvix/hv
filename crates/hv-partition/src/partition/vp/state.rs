@@ -24,7 +24,7 @@ use hv_spec::abi::encode::xsave_state;
 #[cfg(verus_only)]
 use hv_spec::abi::xsave;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::idle_child_vp;
+use hv_spec::hypercall::vp::{idle_child_vp, page_registers};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -128,6 +128,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             count > 0 ==> root_ram(pre@, first as nat),
         ensures
             final(self).refines(r.2@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.3@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -345,6 +346,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -374,7 +376,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& xsave_regs(vp, final(state)@) is Some
                         &&& idle_child_vp(lin, v)
                         &&& !(valid_all::<V>(vp.cpuid, taken::<V>(dirty(final(page)@), vp))
-                            && valid(lin, call))
+                            && values_valid(vp, regs))
                         &&& post == lin
                     },
                     Err(Error::Invalid(Reason::Parameter)) => {
@@ -533,6 +535,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(written(d, shadow, Map::<RegId, int>::empty()) =~= taken::<V>(d, vp));
             assert(lists::<V>(Seq::empty(), changed@));
             proofs::lemma_taken_names::<V>(changed@, vp);
+            assert forall|n: RegId| #[trigger]
+                regs.contains_key(n) implies !page_registers().contains(n) by {
+                if !taken::<V>(d, vp).contains_key(n) {
+                    assert(xregs.contains_key(n));
+                }
+            }
         }
         let ok = regs::taken_ok(&self.vps, slot, index, changed, shadow) && regs::values_ok(
             &self.vps,

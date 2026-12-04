@@ -156,7 +156,8 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
 /// for them, with only the root's generation live, the VP directory, without partitions, and the
 /// table, without children; and sets the root's rep calls' time bound. The bootstrap processor
 /// calls it once the APs are online and before the root runs, so before any VMCALL. Stops hv if
-/// what is left of the boot pool can't hold them.
+/// what is left of the boot pool can't hold them, or if the table refuses the root's EPT or
+/// identity domain, whose tables must come from hv's own memory.
 #[cfg_attr(
     feature = "test-shootdown",
     allow(
@@ -183,7 +184,14 @@ pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) {
         stop::fatal(|| error!("the EPT invalidation protocol started before the partition table"));
     };
     let vps = Children::new(world::start(u64::from(cap)), ids);
-    let table = Partitions::new(frames, cap as usize, generations, ept, iommu, vps);
+    let Some(table) = Partitions::new(frames, cap as usize, generations, ept, iommu, vps) else {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: the root's EPT or identity domain takes tables from frames \
+                 outside hv's own memory"
+            )
+        });
+    };
     bound_reps();
     let mut guard = PARTITIONS.lock();
     *guard.get_mut() = Some(table);

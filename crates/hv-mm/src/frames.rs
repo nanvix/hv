@@ -74,13 +74,46 @@ pub struct Census {
     pub reserved: u64,
 }
 
+/// By default, the pool can hold a 64th of the root's RAM (`HvMemory::deposit_limit`).
+pub const DEFAULT_SHARE: u64 = 64;
+
+/// The size of the pool that hv starts run time with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoolSize {
+    /// The frames that the pool can hold.
+    pub capacity: u64,
+    /// The bytes that [`Frames::new`] takes from hv's heap for the pool's free list: a frame
+    /// number of 8 bytes for each frame that the pool can hold, and up to 7 bytes of padding that
+    /// aligning them may take.
+    pub bytes: u64,
+}
+
+/// Sizes the pool for a root with `root` frames of RAM: it can hold as many frames as
+/// `deposit_limit` bytes take, BootInfo's deposit limit, up to the root's RAM, or a 64th of the
+/// root's RAM if the limit is 0. hv refuses to start if the free list's bytes don't fit in what is
+/// left of the boot pool, which hv's heap hands out.
+pub fn pool_size(root: u64, deposit_limit: u64) -> (size: PoolSize)
+    ensures
+        size == spec::pool_size(root, deposit_limit),
+        size.capacity <= root,
+{
+    let capacity = if deposit_limit == 0 {
+        root / DEFAULT_SHARE
+    } else if deposit_limit / 0x1000 < root {
+        deposit_limit / 0x1000
+    } else {
+        root
+    };
+    PoolSize { capacity, bytes: capacity * 8 + 7 }
+}
+
 impl Frames {
     /// Starts run time with the table that hv's boot steps built, where every frame is still
     /// hv's, the root's, or reserved, and an empty pool that can hold `capacity` frames and zeroes
     /// them through `memory`. The memory holds no frame yet, and needn't reach one before the pool
     /// first zeroes a frame, when a frame is released or withdrawn: hv passes its direct map, which
-    /// reaches every RAM frame once its processors run on hv's page tables. Counting the classes of
-    /// the census reads the table once.
+    /// reaches every RAM frame once its processors run on hv's page tables. The census starts from
+    /// the counts that the table keeps, without reading it.
     pub fn new(table: FrameTable, capacity: usize, memory: DirectMem) -> (frames: Frames)
         requires
             table.wf(),
@@ -93,8 +126,8 @@ impl Frames {
             frames.capacity() == capacity,
     {
         let limit = table.frames();
-        let hv = table.count(Owner::Hv, limit);
-        let root = table.count(Owner::Root, limit);
+        let hv = table.hv_count();
+        let root = table.root_count();
         proof {
             proofs::lemma_count_class(table@, FrameState::Hv, limit as nat);
             proofs::lemma_count_class(table@, FrameState::Root, limit as nat);
