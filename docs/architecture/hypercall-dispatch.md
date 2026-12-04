@@ -40,12 +40,14 @@ flowchart TB
   its transition in the abstract model (T7). It changes what other components own only through **ports**: a child's
   address space, the root's EPT, the root's VT-d domain, the shootdown protocol, and the children's VPs. hv's wiring
   binds each port to its verified component, which refines its own part of the model. Its contract also gives T4
-  for the CPUs' real caches, under a premise of its own (`Model::caches`): a state of the shootdown protocol that
-  agrees with the table, each CPU inside the partition that it runs, current IOTLBs, and EPT reads only from the
-  memories since a generation that the CPU flushed. Whenever the table refines a state and the CPUs' caches meet that
-  premise, those caches lie within that state's, which keeps the TLB invariant, so no CPU uses a stale translation of
-  the partition that it runs. `handle` doesn't establish the premise: like refinement, it's the run loop's
-  obligation.
+  for the CPUs' real caches, under a premise about them: a state of the shootdown protocol that agrees with the
+  table, each CPU inside the partition that it runs, current IOTLBs, and EPT reads only from the memories since a
+  generation that the CPU flushed. Whenever the table refines a state and the CPUs' caches meet that premise, those
+  caches lie within that state's, which keeps the TLB invariant, so no CPU uses a stale translation of the partition
+  that it runs. The dispatcher doesn't establish the premise: like refinement, it's the run loop's obligation. Each
+  of the table's calls also keeps a relation between the table before and after it (`Model::kept`), reflexive and
+  transitive, so a whole VMCALL keeps it too: what the run loop's invariant needs of each hold of the table's lock
+  beyond refinement, such as how the EPTs' histories move. The table defines it with the lemmas that use it.
 - **The diagnostics** are the dispatcher's own: `LogRead` reads the log ring. `Stats` for hv as a whole combines the
   partition table's counts with the log's size; its exits scope adds up each CPU's counts of its VM exits, and its
   frames scope is the frame table's census of its frames by owner. For a child or one of its VPs, `Stats` comes from

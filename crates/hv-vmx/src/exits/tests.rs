@@ -111,7 +111,10 @@ fn a_machine_check_is_its_own_exit() {
     assert_eq!(decode(&machine_check, &block).exit, unsupported);
     block.vmcs.unchecked.exception_bitmap = 1 << 18;
     let info = decode(&machine_check, &block);
-    assert_eq!((info.exit, info.reason), (Exit::MachineCheck, 0));
+    assert_eq!(
+        (info.exit, info.reason),
+        (Exit::MachineCheck { entry: false }, 0)
+    );
 }
 
 #[test]

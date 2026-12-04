@@ -39,6 +39,10 @@ pub struct Fadt {
     /// `FIRMWARE_CTRL`: the 32-bit FACS address.
     pub firmware_ctrl: u32,
     pub dsdt: u32,
+    /// `SMI_CMD`: the I/O port of the SMI command port, or 0 if there is none.
+    pub smi_cmd: u32,
+    /// `S4BIOS_REQ`: the value that, written to `SMI_CMD`, asks the firmware to enter S4BIOS.
+    pub s4bios_req: u8,
     pub pm1a_cnt_blk: u32,
     pub pm1b_cnt_blk: u32,
     pub pm_tmr_blk: u32,
@@ -92,6 +96,8 @@ impl Fadt {
                 header: sdt::header(t),
                 firmware_ctrl: read_u32(t, 36),
                 dsdt: read_u32(t, 40),
+                smi_cmd: read_u32(t, 48),
+                s4bios_req: t[54],
                 pm1a_cnt_blk: read_u32(t, 64),
                 pm1b_cnt_blk: read_u32(t, 68),
                 pm_tmr_blk: read_u32(t, 76),
