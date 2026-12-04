@@ -425,11 +425,11 @@ adapters (#675 to #793: #676, #683, #700, #709, #715, #791 and #792 decode the c
 with #1028 and #1085 above them, are on main, and so are the adapters for the root's EPT (#680), children's EPTs, and
 the root's identity domain (#678), the partition table's shootdown port over hv-shootdown (#691), the VP records'
 state, the slots' events, and the partitions' MSR policy (#1298), hv's directory of the children's VPs over its pool's
-frames (`hv/src/world.rs`, #1299), the children's filter (#1302), and the glue's side of Stats' exits and frames
-scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679). In review:
-- the ports: the shootdown port's glue (#701), and the VP directory's port implementation, a stack from #821, which
-  now targets main, up to the port's implementation (#1310 to #1314; #821's first layer carries #810's control
-  block, built and verified on two trusted primitives); the blocks glue comes with the VP port;
+frames (`hv/src/world.rs`, #1299), the children's filter (#1302), the VP port's first layer, with #810's control
+block, built and verified on two trusted primitives (#821), and the glue's side of Stats' exits and frames scopes,
+which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679). In review:
+- the ports: the shootdown port's glue (#701), and the rest of the VP directory's port implementation, a stack on
+  #821 up to the port's implementation (#1310 to #1314); the blocks glue comes with the VP port;
 - DispatchVp (#774) and the MTRR arm (#758);
 - #749, which implements `Table::census` over `Partitions::census`.
 
