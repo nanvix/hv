@@ -889,9 +889,49 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         n
     }
 
-    fn vp_frames(&self, p: u16) -> u64 {
-        let n = self.vp_count(p);
-        n as u64 * VP_FRAMES
+    fn vp_frames(&self, p: u16) -> (n: u64) {
+        let ghost owners = self.owners_of(p as nat);
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(spec::below(owners, 0) =~= Set::<Frame>::empty());
+        }
+        if p as usize >= self.phases.len() {
+            proof {
+                assert(owners.dom() =~= Set::<Frame>::empty());
+            }
+            return 0;
+        }
+        let mut n: u64 = 0;
+        let mut i: u32 = 0;
+        while i < MAX_VPS as u32
+            invariant
+                i <= MAX_VPS,
+                n <= i as u64 * VP_FRAMES,
+                self.inv(),
+                p < self.phases@.len(),
+                owners == self.owners_of(p as nat),
+                spec::below(owners, i as nat).finite(),
+                n as nat == spec::below(owners, i as nat).len(),
+            decreases MAX_VPS - i,
+        {
+            proof {
+                proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+                Self::lemma_frames_below(*self, p as nat, i as nat);
+            }
+            if self.entries[key(p, i)].is_some() {
+                n += VP_FRAMES;
+            }
+            i += 1;
+        }
+        proof {
+            assert(spec::below(owners, MAX_VPS as nat) =~= owners.dom()) by {
+                assert forall|f: Frame| #[trigger] owners.contains_key(f) implies owners[f]
+                    < MAX_VPS by {
+                    assert(self.owned_frame(p as nat, f));
+                }
+            }
+        }
+        n
     }
 
     fn stats(&self, p: u16, i: u32) -> VpStats {
@@ -1400,7 +1440,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         dirty: &[(u32, u128)],
         gva_page: u64,
         flags: u64,
-    ) -> (u32, u64) {
+    ) -> (r: (u32, u64)) {
         proof {
             assert(self.part_wf(p as nat));
             assert(self.present(p as nat, i as nat));
@@ -1409,9 +1449,26 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let features = self.features(p, i);
         let rec = self.record(p, i);
         let mem = SpaceMemory::new(space, M::ram());
-        let pkru = xsave::pkru::<B, M>(rec, features, Ghost(self.vps_of(p as nat)[i as nat]));
-        let vp = VpRegs::of(rec, pkru, dirty);
-        translate_gva(self.paging.features(), &mem, &vp, gva_page, flags)
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        let pkru = xsave::pkru::<B, M>(rec, features, Ghost(vp));
+        let regs = VpRegs::of::<B, M>(rec, pkru, dirty);
+        let r = translate_gva(self.paging.features(), &mem, &regs, gva_page, flags);
+        proof {
+            lemma_agrees(vp, features, *rec);
+            xsave::spec::lemma_features_ok(vp.cpuid, features);
+            translate::proofs::lemma_translated(
+                &mem,
+                vp,
+                *rec,
+                features,
+                pkru,
+                dirty@,
+                gva_page,
+                flags,
+                r,
+            );
+        }
+        r
     }
 
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {

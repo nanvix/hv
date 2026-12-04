@@ -277,7 +277,9 @@ pub fn combine(interrupted: Option<Injection>, vector: u8) -> (c: Combined)
 /// What hv does once it intercepts exception exit `info` of a VP of the root (`root`) or a
 /// child, or takes the root's machine check, whose state that a delivery records is `before`: the
 /// exception's reflection (`reflect`), combined with the delivery that the exit interrupted
-/// (`combine`). A double fault records nothing of the exceptions that it replaces. After an exit
+/// (`combine`). A double fault records nothing else of the exceptions that it replaces, but a
+/// page fault's CR2 stays: the CPU loads CR2 whenever it detects a page fault, even one that
+/// becomes a double fault (SDM Vol. 3A, "Interrupt 14—Page-Fault Exception (#PF)"). After an exit
 /// that interrupted a delivery, as every exit of an exception-delivery loop does, hv returns a
 /// child's CPU to the root (`to_root`); at the root, it enters the root again, which only delays
 /// the root itself.
@@ -299,7 +301,7 @@ pub open spec fn spec_reflection(info: ExitInfo, before: Recorded, root: bool) -
         Combined::Double => Reflection::Inject {
             now: Injection::Exception { vector: 8, error_code: Some(0) },
             after: None,
-            recorded: before,
+            recorded: Recorded { cr2: reflected.1.cr2, ..before },
             to_root,
         },
         Combined::Shutdown => Reflection::Shutdown,
@@ -330,7 +332,7 @@ pub fn reflection(info: ExitInfo, before: Recorded, root: bool) -> (r: Reflectio
         Combined::Double => Reflection::Inject {
             now: Injection::Exception { vector: 8, error_code: Some(0) },
             after: None,
-            recorded: before,
+            recorded: Recorded { cr2: reflected.1.cr2, ..before },
             to_root,
         },
         Combined::Shutdown => Reflection::Shutdown,
