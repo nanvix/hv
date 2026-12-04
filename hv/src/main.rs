@@ -67,8 +67,8 @@ const CPUID_MCE: u32 = 1 << 7;
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
 /// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, starts the
 /// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
-/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU and that the root's INIT
-/// and SIPI start and restart the vCPUs of its APs, logs the DMA faults that VT-d recorded, and
+/// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
+/// VT-d recorded, checks that the root's INIT and SIPI start and restart the vCPUs of its APs, and
 /// then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
@@ -186,13 +186,13 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    vtd::log_faults(&mut vtd);
     // With the APs online, the panic must stop them too.
     #[cfg(feature = "test-crash")]
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
     sipi::smoke();
-    vtd::log_faults(&mut vtd);
     stop::done()
 }
 
