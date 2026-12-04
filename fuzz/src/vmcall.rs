@@ -275,7 +275,12 @@ impl MemoryCalls for Hv {
     }
 
     fn withdraw(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
-        MemoryCalls::withdraw(&mut self.table, pre)
+        let withdrawn = MemoryCalls::withdraw(&mut self.table, pre);
+        // The pool zeroes a frame that it hands back to the root.
+        if let Ok(frame) = withdrawn.0 {
+            self.pages.remove(&frame);
+        }
+        withdrawn
     }
 
     fn map_gpa(
@@ -460,6 +465,7 @@ fn vmcall(hv: &mut Hv, handles: &Handles, call: &Vmcall) -> bool {
         ss_attributes: call.privilege.ss_attributes(),
     };
     hv.write(regs.rdx / PAGE_SIZE as u64, &call.input);
+    let before = children(&hv.table);
     loop {
         let mut clock = Deadline {
             at: call.deadline,
@@ -472,17 +478,23 @@ fn vmcall(hv: &mut Hv, handles: &Handles, call: &Vmcall) -> bool {
         if hv.stopped {
             return false;
         }
-        match check(hv, regs, ret, clock.passed) {
+        match check(hv, regs, ret, clock.passed, &before) {
             Some(rcx) => regs.rcx = rcx,
             None => return true,
         }
     }
 }
 
+/// The children that `table` has, of the 15 that a run's slots can hold.
+fn children(table: &Table) -> Vec<u64> {
+    let child = |&p: &u64| table.get_property(p, TSC_OFFSET).is_ok();
+    (1..16).filter(child).collect()
+}
+
 /// Checks how hv returns to the root from its VMCALL with `regs`, during which the rep call's
-/// deadline passed if `passed`, and returns the control word with which the root runs it again,
-/// if the call continues.
-fn check(hv: &Hv, regs: VmcallRegs, ret: Return, passed: bool) -> Option<u64> {
+/// deadline passed if `passed`, and before which the table had the children `before`; and returns
+/// the control word with which the root runs it again, if the call continues.
+fn check(hv: &Hv, regs: VmcallRegs, ret: Return, passed: bool, before: &[u64]) -> Option<u64> {
     let user = (regs.ss_attributes >> 5) & 3 != 0;
     assert_eq!(ret == Return::Ud, user);
     let dispatch = u64::from(CallCode::DISPATCH_VP.0) | Word::FAST;
@@ -518,19 +530,21 @@ fn check(hv: &Hv, regs: VmcallRegs, ret: Return, passed: bool) -> Option<u64> {
                 assert_eq!(reps, 0);
             }
             if status == Status::SUCCESS {
-                check_output(hv, regs, code);
+                check_output(hv, regs, code, before);
             }
             None
         }
     }
 }
 
-/// Checks the output of a successful call with `regs` and code `code` against the table.
-fn check_output(hv: &Hv, regs: VmcallRegs, code: u16) {
+/// Checks the output of a successful call with `regs` and code `code`, before which the table had
+/// the children `before`, against the table.
+fn check_output(hv: &Hv, regs: VmcallRegs, code: u16, before: &[u64]) {
     let (input, output) = (regs.rdx / PAGE_SIZE as u64, regs.r8 / PAGE_SIZE as u64);
     let value = u64::from_le_bytes(hv.read(output, 0));
     if code == CallCode::CREATE_PARTITION.0 {
-        assert_eq!(hv.table.get_property(value, TSC_OFFSET), Ok(0));
+        // A child that the table didn't have before the call.
+        assert!(!before.contains(&value) && children(&hv.table).contains(&value));
     } else if code == CallCode::GET_PARTITION_PROPERTY.0 {
         let partition = u64::from_le_bytes(hv.read(input, 0));
         let property = u32::from_le_bytes(hv.read(input, 8));
