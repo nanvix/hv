@@ -27,6 +27,13 @@ use hv_paging as _;
 use hv_shootdown as _;
 
 pub mod dispatch;
+// The host tests' doubles of the ports, which fuzz/ compiles too: they sit outside src/, and name
+// this crate `hv_partition`, as fuzz/ does.
+#[cfg(test)]
+extern crate self as hv_partition;
+#[cfg(test)]
+#[path = "../doubles/mod.rs"]
+pub mod doubles;
 pub mod guest;
 pub mod partition;
 pub mod ports;

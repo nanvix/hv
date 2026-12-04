@@ -115,7 +115,7 @@ Each unit goes through the same steps:
 Every unit uses the same tables: one root table, whose entries all reference one context table, whose entries all
 send their requester to the identity domain (domain ID 1, 4-level second-stage tables, translation type 00b, which
 blocks translated requests). On a unit that doesn't snoop its table walks (ECAP.C = 0, as on QEMU), hv writes each
-changed table line back from the CPU caches.
+changed table line back from the CPU caches, with CLFLUSH: hv doesn't start on a processor without it.
 
 ## The BootInfo hand-off
 
@@ -206,7 +206,7 @@ page's place below 1 MiB allows.
 The AP then:
 - moves onto hv's page tables, with the protections that their entries assume, before it touches anything
   outside hv's image;
-- loads its own GDT, TSS, and IDT, with CR4.MCE already set;
+- loads its own GDT, TSS, and IDT, with CR4.MCE already set where CPUID reports machine-check exceptions;
 - switches its local APIC to x2APIC mode;
 - marks itself online.
 

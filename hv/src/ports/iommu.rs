@@ -8,6 +8,7 @@
 use hv_iommu::iommu::DmaFault;
 use hv_partition::ports::{Iommu, NoMemory, Timeout};
 
+use crate::memory;
 use crate::vtd::Vtd;
 
 /// The root's identity domain on every VT-d unit.
@@ -29,6 +30,13 @@ impl RootDomain {
 
 impl Iommu for RootDomain {
     type Fault = DmaFault;
+
+    /// The boot pool's frames: `vtd::start` took the units' root and context tables and the
+    /// domain's root from the boot pool, and the domain takes the tables that its hides split from
+    /// it too (`vtd::PoolFrames`).
+    fn reserve_span(&self) -> (u64, u64) {
+        memory::pool_span()
+    }
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         if frame >= self.bound {

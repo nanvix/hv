@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{self, Path, PathBuf};
 use std::process;
 
-use super::{artifacts, dependencies, flags, in_container, seeds, targets};
+use anyhow::anyhow;
+
+use super::{artifacts, dependencies, finish, flags, in_container, refuses_update, seeds, targets};
 
 /// The repository's file at `path`, parsed.
 fn repository_toml(path: &str) -> toml::Table {
@@ -190,4 +192,39 @@ fn the_artifacts_are_the_inputs_that_libfuzzer_saved() {
     );
     assert!(artifacts(&dir.join("missing")).unwrap().is_empty());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn only_a_lock_that_cargo_may_not_write_is_stale() {
+    // The pinned cargo's words, then older ones'.
+    assert!(refuses_update(
+        "error: cannot update the lock file /src/fuzz/Cargo.lock because --locked was passed to \
+         prevent this\nhelp: to generate the lock file without accessing the network, remove the \
+         --locked flag and use --offline instead."
+    ));
+    assert!(refuses_update(
+        "error: the lock file /src/fuzz/Cargo.lock needs to be updated but --locked was passed to \
+         prevent this"
+    ));
+    assert!(!refuses_update(
+        "error: failed to get `arbitrary` as a dependency of package `hv-fuzz v0.0.0 (/src/fuzz)`"
+    ));
+    assert!(!refuses_update(
+        "error: failed to parse manifest at `/src/fuzz/Cargo.toml`"
+    ));
+}
+
+#[test]
+fn a_stale_lock_fails_after_the_other_checks_with_their_failure_as_its_cause() {
+    let stale = || Some("fuzz/Cargo.lock is out of date".to_owned());
+    assert!(finish(Ok(()), None).is_ok());
+    let alone = finish(Ok(()), stale()).unwrap_err();
+    assert_eq!(format!("{alone:#}"), "fuzz/Cargo.lock is out of date");
+    let both = finish(Err(anyhow!("1 of 3 checks failed")), stale()).unwrap_err();
+    assert_eq!(
+        format!("{both:#}"),
+        "fuzz/Cargo.lock is out of date: 1 of 3 checks failed"
+    );
+    let failed = finish(Err(anyhow!("1 of 3 checks failed")), None).unwrap_err();
+    assert_eq!(format!("{failed:#}"), "1 of 3 checks failed");
 }
