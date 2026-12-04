@@ -92,6 +92,8 @@ pub open spec fn create(s: State, id: PartitionId) -> State {
         policy: Policy { msrs: default_msrs() },
         hypercall_policy: Set::empty(),
         hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        stale: Set::empty(),
+        flushes: Map::empty(),
         aspace: Map::empty(),
         large: Set::empty(),
         vps: Map::empty(),
