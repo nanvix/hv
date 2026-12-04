@@ -4,8 +4,9 @@
 //! Starting the APs (docs/architecture/boot.md). The bootstrap processor starts each listed AP in
 //! turn with INIT, a start-up IPI, and another one (SDM Vol. 3A §11.4.4.1), through the trampoline,
 //! and waits for it to come online. Every AP, SMT siblings included, sets itself up with machine
-//! checks enabled, since the trampoline takes CR4 over from the bootstrap processor: a broadcast
-//! machine check that finds CR4.MCE clear on any thread shuts the machine down. Then it parks.
+//! checks enabled where the processor has them, since the trampoline takes CR4 over from the
+//! bootstrap processor: a broadcast machine check that finds CR4.MCE clear on any thread shuts the
+//! machine down. Then it parks.
 //!
 //! An AP claims its start once it has left the trampoline, and the bootstrap processor gives up on
 //! an AP that doesn't claim it in time, with the same atomic exchange. So exactly one of them
@@ -17,11 +18,15 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
-use crate::percpu::{self, PerCpu};
+#[cfg(feature = "test-child")]
+use crate::child_smoke;
+use crate::percpu::{self, PerCpu, Role};
+#[cfg(feature = "test-shootdown")]
+use crate::shootdown_smoke;
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
-use crate::{apic, idt, paging, stacks, tsc, vmx};
+use crate::{apic, idt, mitigation, paging, root, stacks, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -44,8 +49,9 @@ const NONE: u32 = u32::MAX;
 /// place, mapping what they map now, until every AP has moved onto hv's page tables or got INIT.
 pub unsafe fn start(trampoline: &Trampoline) {
     for cpu in percpu::cpus().iter().skip(1) {
-        // SAFETY: the previous AP left the trampoline or got INIT, so none runs it, and this AP's
-        // stack is its own.
+        // SAFETY: the previous AP left the trampoline or got INIT, so none runs it, and
+        // `stacks::top` gives the page-aligned top of this AP's own stack, in hv's stack region,
+        // which the startup tables reach through the upper half that they share.
         unsafe { trampoline.prepare(ap_main, cpu, stacks::top(cpu.index)) };
         STARTING.store(cpu.index, Ordering::Relaxed);
         apic::send(Icr::init(cpu.apic_id));
@@ -75,7 +81,8 @@ fn settle(index: u32) -> bool {
 
 /// An AP's entry from the trampoline: it claims its start, moves onto hv's page tables, whose root
 /// is `root`, sets itself up, comes online, and parks. Until it moves, the startup page tables map
-/// only hv's image and the direct map.
+/// only hv's image and the direct map. A CPU that runs a root vCPU runs it instead of parking
+/// (`root::run`), and the vCPU waits for the root to start it.
 extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     if !settle(cpu.index) {
         // The bootstrap processor gave up on this AP, and its INIT is on the way.
@@ -94,11 +101,25 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         // it started the APs.
         unsafe { vmx::start(cpu) };
         #[cfg(feature = "test-vmx")]
-        // SAFETY: this is the CPU's own data.
+        // SAFETY: this is the CPU's own data, and it isn't online yet.
         unsafe {
             vmx_smoke::run(cpu)
         };
+        mitigation::enumerate(cpu);
+        #[cfg(feature = "test-child")]
+        // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds its
+        // VMX state.
+        unsafe {
+            child_smoke::migrate(cpu)
+        };
         cpu.online.store(true, Ordering::Release);
+        #[cfg(feature = "test-shootdown")]
+        shootdown_smoke::ap(cpu);
+        #[cfg(feature = "test-hang")]
+        crate::hooks::hang(cpu);
+        if cpu.role == Role::Root {
+            root::run(cpu, None);
+        }
     }
     park()
 }

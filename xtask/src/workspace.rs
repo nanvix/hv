@@ -110,7 +110,18 @@ impl Workspace {
 
     /// Whether the commands work on `package`: always, unless [`Workspace::limit`] excluded it.
     pub fn in_scope(&self, package: &Package) -> bool {
-        (self.scope.as_ref()).is_none_or(|scope| scope.contains(&package.name))
+        self.in_scope_name(&package.name)
+    }
+
+    /// Whether the commands work on what `name` names: a package, or fuzz/ (`fuzz::PACKAGE`).
+    pub fn in_scope_name(&self, name: &str) -> bool {
+        (self.scope.as_ref()).is_none_or(|scope| scope.contains(name))
+    }
+
+    /// Whether the commands work on everything: no [`Workspace::limit`], or a shared input, such
+    /// as `.github/`, changed.
+    pub fn checks_everything(&self) -> bool {
+        self.scope.is_none()
     }
 
     /// A `cargo` command that runs in the workspace root.
@@ -314,18 +325,25 @@ fn parse_builds_on(packages: &mut [Package], json: &[u8]) -> Result<()> {
 
 /// The Rust source files under `dir`, except build outputs, sorted.
 pub fn rust_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
+    files(dir, &["rs"])
+}
+
+/// The files under `dir` with one of `extensions`, except build outputs, sorted.
+pub fn files(dir: &Path, extensions: &[&str]) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
     let entries = fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))?;
     for entry in entries {
         let path = entry?.path();
         if path.is_dir() && !path.ends_with("target") {
-            files.extend(rust_files(&path)?);
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            files.push(path);
+            found.extend(files(&path, extensions)?);
+        } else if (path.extension())
+            .is_some_and(|extension| extensions.iter().any(|e| extension == *e))
+        {
+            found.push(path);
         }
     }
-    files.sort();
-    Ok(files)
+    found.sort();
+    Ok(found)
 }
 
 #[cfg(test)]

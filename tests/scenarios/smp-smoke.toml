@@ -1,6 +1,7 @@
 # hv starts every CPU with INIT-SIPI-SIPI, SMT siblings included, and then kicks each one with an
 # NMI, which it answers through its mailbox (docs/PLAN.md section 9.4, smp-bringup). QEMU gives the
 # guest four cores of two threads each, so hv parks one thread of each core as an SMT sibling.
+# root-smoke checks the root's INIT and SIPI, which need VT-x.
 timeout-secs = 120
 debug-exit = 0x10
 smp = 8

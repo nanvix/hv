@@ -5,10 +5,138 @@
 
 use vstd::prelude::*;
 
-use super::spec::{actual_cr0, actual_cr4, cr4_write_exits, visible_cr4};
+use hv_hwspec::bits::bit;
+use hv_hwspec::cr::{CrState, cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_faults};
+use hv_hwspec::vmx::exits::{CrShadows, lmsw_exits, mov_to_cr_exits};
+
+use super::spec::{
+    actual_cr0, actual_cr4, cr0_lmsw, cr0_runs, cr0_shadow, cr0_write, cr4_write_exits, visible_cr4,
+};
 use super::*;
 
 verus! {
+
+/// The root's MOV to CR0 exits exactly when it toggles PE or PG, or changes NW from the one that
+/// it reads: hv owns them, and their read shadow is the root's own value.
+pub proof fn lemma_cr0_write_exits(actual: u64, shadow: u64, value: u64)
+    ensures
+        mov_to_cr_exits(CR0_OWNED, cr0_shadow(actual, shadow), value) == (bit(value, 0) != bit(
+            actual,
+            0,
+        ) || bit(value, 31) != bit(actual, 31) || bit(value, 29) != bit(shadow, 29)),
+{
+    assert(CR0_OWNED == 0xa000_0001 && CR0_PE | CR0_PG == 0x8000_0001 && CR0_NW == 0x2000_0000)
+        by (compute);
+    assert(((value ^ ((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64))) & 0xa000_0001u64 != 0)
+        == ((value & (1u64 << 0u64) != 0) != (actual & (1u64 << 0u64) != 0) || (value & (1u64
+        << 31u64) != 0) != (actual & (1u64 << 31u64) != 0) || (value & (1u64 << 29u64) != 0) != (
+    shadow & (1u64 << 29u64) != 0))) by (bit_vector);
+}
+
+/// The root's read shadow keeps its own NW, and takes PE and PG from the CR0 that it runs with,
+/// which never has NW: the CPU's NW stays clear. After a MOV to CR0 that hv applies, the root
+/// reads back the CR0 that it wrote.
+pub proof fn lemma_cr0_nw(actual: u64, shadow: u64, cr0: u64)
+    ensures
+        cr0_shadow(actual, shadow) & CR0_NW == shadow & CR0_NW,
+        cr0_shadow(actual, shadow) & (CR0_PE | CR0_PG) == actual & (CR0_PE | CR0_PG),
+        cr0_shadow(actual, shadow) & !CR0_OWNED == 0,
+        cr0_runs(cr0) & CR0_NW == 0,
+        cr0_runs(cr0) & !CR0_NW == cr0 & !CR0_NW,
+        (cr0_runs(cr0) & !CR0_OWNED) | (cr0_shadow(cr0, cr0) & CR0_OWNED) == cr0,
+{
+    assert(CR0_OWNED == 0xa000_0001 && CR0_PE | CR0_PG == 0x8000_0001 && CR0_NW == 0x2000_0000)
+        by (compute);
+    assert(((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64)) & 0x2000_0000u64 == shadow
+        & 0x2000_0000u64) by (bit_vector);
+    assert(((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64)) & 0x8000_0001u64 == actual
+        & 0x8000_0001u64) by (bit_vector);
+    assert(((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64)) & !0xa000_0001u64 == 0)
+        by (bit_vector);
+    assert((cr0 & !0x2000_0000u64) & 0x2000_0000u64 == 0) by (bit_vector);
+    assert((cr0 & !0x2000_0000u64) & !0x2000_0000u64 == cr0 & !0x2000_0000u64) by (bit_vector);
+    assert(((cr0 & !0x2000_0000u64) & !0xa000_0001u64) | (((cr0 & 0x8000_0001u64) | (cr0
+        & 0x2000_0000u64)) & 0xa000_0001u64) == cr0) by (bit_vector);
+}
+
+/// The root's LMSW exits exactly when it sets PE in real mode: LMSW never clears PE, and the bits
+/// that it writes besides, MP, EM, and TS, are the root's own.
+pub proof fn lemma_lmsw_exits(actual: u64, shadow: u64, source: u16, cr4_mask: u64, cr4_shadow: u64)
+    ensures
+        lmsw_exits(
+            CrShadows {
+                cr0_mask: CR0_OWNED,
+                cr0_shadow: cr0_shadow(actual, shadow),
+                cr4_mask,
+                cr4_shadow,
+            },
+            source,
+        ) == (bit(source as u64, 0) && !bit(actual, 0)),
+{
+    assert(CR0_OWNED == 0xa000_0001 && CR0_PE | CR0_PG == 0x8000_0001 && CR0_NW == 0x2000_0000)
+        by (compute);
+    let v = source as u64;
+    assert(0xa000_0001u64 & (1u64 << 0u64) != 0) by (bit_vector);
+    assert(((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64)) & (1u64 << 0u64) == actual & (
+    1u64 << 0u64)) by (bit_vector);
+    assert((v ^ ((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64))) & 0xa000_0001u64 & 0xe
+        == 0) by (bit_vector);
+}
+
+/// A MOV to CR0 that hv applies leaves CR0 as VMX operation and the processor need it: NE and ET
+/// set, PE with PG, CD with NW, and bits 63:32 clear. IA32_EFER.LMA is LME ANDed with the new PG,
+/// and IA32_EFER keeps its other bits. PE and PG are what the root wrote.
+pub proof fn lemma_cr0_write(s: CrState, value: u64)
+    ensures
+        cr0_write(s, value) matches Cr0Write::Write { cr0, efer } ==> {
+            &&& !mov_to_cr0_faults(s, value)
+            &&& cr0 == cr0_after_mov(value)
+            &&& efer == efer_after_mov_to_cr0(s, value)
+            &&& bit(cr0, 5) && bit(cr0, 4)
+            &&& cr0 >> 32 == 0
+            &&& bit(cr0, 31) ==> bit(cr0, 0)
+            &&& bit(cr0, 29) ==> bit(cr0, 30)
+            &&& bit(cr0, 0) == bit(value, 0) && bit(cr0, 31) == bit(value, 31)
+            &&& bit(efer, 10) == (bit(s.efer, 8) && bit(cr0, 31))
+            &&& efer & !0x400u64 == s.efer & !0x400u64
+        },
+{
+    if cr0_write(s, value) is Write {
+        hv_hwspec::cr::proofs::lemma_mov_to_cr0_consistent(s, value);
+        let cr0 = cr0_after_mov(value);
+        assert(cr0 & (1u64 << 5u64) != 0 <==> value & (1u64 << 5u64) != 0) by (bit_vector)
+            requires
+                cr0 == (value & 0xe005_003f) | 0x10,
+        ;
+        assert(cr0 & (1u64 << 0u64) != 0 <==> value & (1u64 << 0u64) != 0) by (bit_vector)
+            requires
+                cr0 == (value & 0xe005_003f) | 0x10,
+        ;
+        assert(cr0 & (1u64 << 31u64) != 0 <==> value & (1u64 << 31u64) != 0) by (bit_vector)
+            requires
+                cr0 == (value & 0xe005_003f) | 0x10,
+        ;
+        let efer = s.efer;
+        assert((efer | 0x400) & !0x400u64 == efer & !0x400u64) by (bit_vector);
+        assert((efer & !0x400u64) & !0x400u64 == efer & !0x400u64) by (bit_vector);
+    }
+}
+
+/// LMSW sets MP, EM, and TS from its source and PE where either had it, and leaves the rest of
+/// CR0 alone.
+pub proof fn lemma_cr0_lmsw(cr0: u64, source: u16)
+    ensures
+        cr0_lmsw(cr0, source) & !0xfu64 == cr0 & !0xfu64,
+        cr0_lmsw(cr0, source) & 0xe == source as u64 & 0xe,
+        bit(cr0_lmsw(cr0, source), 0) == (bit(cr0, 0) || bit(source as u64, 0)),
+{
+    assert(CR0_PE == 1) by (compute);
+    let v = source as u64;
+    assert(((cr0 & !0xfu64) | (v & 0xf) | (cr0 & 1)) & !0xfu64 == cr0 & !0xfu64) by (bit_vector);
+    assert(((cr0 & !0xfu64) | (v & 0xf) | (cr0 & 1)) & 0xe == v & 0xe) by (bit_vector);
+    assert((((cr0 & !0xfu64) | (v & 0xf) | (cr0 & 1)) & (1u64 << 0u64) != 0) == (cr0 & (1u64
+        << 0u64) != 0 || v & (1u64 << 0u64) != 0)) by (bit_vector);
+}
 
 /// The root runs with CR0.NE set, as VMX operation needs, and otherwise with its own CR0.
 pub proof fn lemma_cr0(visible: u64)

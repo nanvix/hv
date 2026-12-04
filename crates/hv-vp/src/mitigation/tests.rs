@@ -1,0 +1,216 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::*;
+
+/// What every CPU here enumerates in CPUID leaf 7: MD_CLEAR, IBRS_IBPB, L1D_FLUSH, and
+/// ARCH_CAPABILITIES.
+const LEAF7: u32 = MD_CLEAR | IBRS_IBPB | L1D_FLUSH | ARCH_CAPABILITIES;
+
+#[test]
+fn a_cpu_without_arch_capabilities_takes_every_mitigation_that_it_has() {
+    let m = Enumerated {
+        leaf7_edx: MD_CLEAR | IBRS_IBPB | L1D_FLUSH,
+        leaf7_2_edx: 0,
+        arch_capabilities: u64::MAX,
+    }
+    .choose();
+    let all = Mitigations {
+        ibpb: true,
+        l1d_flush: true,
+        verw: true,
+        rsb_fill: true,
+        bhi: Bhi::Clear,
+    };
+    assert_eq!(
+        m, all,
+        "IA32_ARCH_CAPABILITIES reads as 0 where it doesn't exist"
+    );
+}
+
+#[test]
+fn an_alder_lake_e_core_needs_verw_for_rfds_and_a_p_core_does_not() {
+    // RDCL_NO, SKIP_L1DFL_VMENTRY, MDS_NO, TAA_NO, the MMIO-stale-data NO bits, and BHI_NO.
+    let immune = RDCL_NO | SKIP_L1DFL_VMENTRY | MDS_NO | TAA_NO | MMIO_NO | BHI_NO;
+    let p_core = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: immune | RFDS_NO,
+    };
+    let e_core = Enumerated {
+        arch_capabilities: immune | RFDS_CLEAR,
+        ..p_core
+    };
+    let (p, e) = (p_core.choose(), e_core.choose());
+    assert!(!p.verw && e.verw);
+    assert!(p.ibpb && p.rsb_fill && !p.l1d_flush && p.bhi == Bhi::None);
+}
+
+#[test]
+fn bhi_dis_s_is_preferred_to_clearing_the_history() {
+    let cpu = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: 0,
+    };
+    assert_eq!(cpu.choose().bhi, Bhi::DisableS);
+    let older = Enumerated {
+        leaf7_2_edx: 0,
+        ..cpu
+    };
+    assert_eq!(older.choose().bhi, Bhi::Clear);
+}
+
+#[test]
+fn hvs_spec_ctrl_sets_only_what_every_cpu_has() {
+    let p_core = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    let both = SpecCtrl::ANY.with(p_core).with(p_core);
+    assert_eq!(both.value(), Some(SPEC_CTRL_IBRS | SPEC_CTRL_BHI_DIS_S));
+    let older = Enumerated {
+        leaf7_2_edx: 0,
+        arch_capabilities: 0,
+        ..p_core
+    };
+    let mixed = SpecCtrl::ANY.with(p_core).with(older).value();
+    assert_eq!(mixed, Some(0));
+    assert!(
+        p_core.choose().clears_bhb(mixed),
+        "BHI_DIS_S, which the other CPU lacks, gives way to the clear"
+    );
+    assert!(!p_core.choose().clears_bhb(both.value()));
+    let no_msr = Enumerated {
+        leaf7_edx: LEAF7 & !IBRS_IBPB,
+        ..p_core
+    };
+    assert_eq!(SpecCtrl::ANY.with(p_core).with(no_msr).value(), None);
+}
+
+#[test]
+fn a_cpu_that_lacks_a_control_of_hvs_value_cannot_take_it() {
+    let p_core = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    let seen = SpecCtrl::ANY.with(p_core);
+    assert!(seen.covers(p_core));
+    let late = Enumerated {
+        leaf7_2_edx: 0,
+        ..p_core
+    };
+    assert!(
+        !seen.covers(late),
+        "it lacks BHI_CTRL, which the value sets"
+    );
+    assert!(seen.with(late).covers(late) && seen.with(late).covers(p_core));
+}
+
+#[test]
+fn a_cpu_with_only_stibp_or_ssbd_has_the_msr_but_no_ibpb() {
+    for bit in [STIBP, SSBD] {
+        let e = Enumerated {
+            leaf7_edx: bit,
+            leaf7_2_edx: 0,
+            arch_capabilities: 0,
+        };
+        let value = SpecCtrl::ANY.with(e);
+        assert_eq!(value.value(), Some(0), "CPUID.7.0:EDX {bit:#x}");
+        assert!(value.covers(e));
+        assert!(!e.choose().ibpb);
+    }
+}
+
+#[test]
+fn a_cpu_without_the_msr_runs_no_guest_where_another_has_it() {
+    let p_core = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    let no_msr = Enumerated {
+        leaf7_edx: LEAF7 & !IBRS_IBPB,
+        leaf7_2_edx: 0,
+        arch_capabilities: 0,
+    };
+    let mixed = SpecCtrl::shared(&[no_msr, p_core]);
+    assert_eq!(
+        mixed.value(),
+        Some(SPEC_CTRL_IBRS | SPEC_CTRL_BHI_DIS_S),
+        "the MSR is switched where it exists"
+    );
+    assert!(mixed.covers(p_core) && !mixed.covers(no_msr));
+    let none = SpecCtrl::shared(&[no_msr, no_msr]);
+    assert_eq!(none.value(), None);
+    assert!(none.covers(no_msr));
+}
+
+#[test]
+fn a_late_cpu_with_the_msr_runs_no_guest_where_hv_leaves_it_alone() {
+    let no_msr = Enumerated {
+        leaf7_edx: LEAF7 & !IBRS_IBPB,
+        leaf7_2_edx: 0,
+        arch_capabilities: 0,
+    };
+    let none = SpecCtrl::shared(&[no_msr]);
+    assert_eq!(none.value(), None);
+    let late = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    assert!(
+        !none.covers(late),
+        "hv wouldn't switch the MSR, so its guests' writes would stay in hv"
+    );
+    for bit in [STIBP, SSBD] {
+        let late = Enumerated {
+            leaf7_edx: no_msr.leaf7_edx | bit,
+            ..no_msr
+        };
+        assert!(!none.covers(late), "CPUID.7.0:EDX {bit:#x}");
+    }
+}
+
+#[test]
+fn only_cpus_with_the_boot_cpus_spec_ctrl_controls_run_children() {
+    let boot = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    assert!(boot.same_controls(boot));
+    let without_bhi_ctrl = Enumerated {
+        leaf7_2_edx: 0,
+        ..boot
+    };
+    assert!(
+        !boot.same_controls(without_bhi_ctrl),
+        "a child's BHI_DIS_S would fault there"
+    );
+    assert!(!without_bhi_ctrl.same_controls(boot));
+    let with_stibp = Enumerated {
+        leaf7_edx: LEAF7 | STIBP,
+        ..boot
+    };
+    assert!(!boot.same_controls(with_stibp));
+    for bit in 0..5 {
+        let other = Enumerated {
+            leaf7_2_edx: BHI_CTRL ^ (1 << bit),
+            ..boot
+        };
+        assert!(!boot.same_controls(other), "CPUID.7.2:EDX bit {bit}");
+    }
+    let other_mitigations = Enumerated {
+        leaf7_edx: LEAF7 & !MD_CLEAR,
+        leaf7_2_edx: BHI_CTRL | (1 << 5),
+        arch_capabilities: 0,
+    };
+    assert!(
+        boot.same_controls(other_mitigations),
+        "only the MSR's controls count"
+    );
+}

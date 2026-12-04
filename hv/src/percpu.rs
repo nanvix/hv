@@ -11,7 +11,7 @@
 
 use core::cell::UnsafeCell;
 use core::slice;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use hv_acpi::madt::{self, Madt, MadtEntry};
 use hv_intrinsics::{cpu, msr};
@@ -57,10 +57,29 @@ pub struct PerCpu {
     /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
     /// holder included. Only the CPU itself touches it.
     pub in_nmi: AtomicBool,
+    /// Whether the CPU has stopped for good, because another CPU reports a fatal error (`stop`).
+    /// Only the CPU itself sets it, right before it halts.
+    pub stopped: AtomicBool,
+    /// The TSC when the CPU entered hv to handle a partition's exit, or 0 while it runs a
+    /// partition or doesn't run one (`watchdog`).
+    pub in_hv_since: AtomicU64,
+    /// Whether the watchdog asks the CPU to report where it is and stop hv, from the NMI that it
+    /// then sends it.
+    pub report: AtomicBool,
+    /// The TSC when the CPU last checked the others (`watchdog`). Only the CPU itself touches it.
+    pub checked: AtomicU64,
+    /// For each other CPU, at its index, the stamp that this CPU's watchdog checks last saw in its
+    /// `in_hv_since`. Only the CPU itself touches it.
+    pub seen: [AtomicU64; MAX_CPUS],
+    /// For each other CPU, at its index, this CPU's TSC when its checks first saw that stamp: they
+    /// time a stay in hv on this CPU's TSC alone. Only the CPU itself touches it.
+    pub seen_at: [AtomicU64; MAX_CPUS],
     /// The mailbox that other CPUs post their requests to.
     pub mailbox: Mailbox,
     /// The CPU in VMX root operation, once it's there (`vmx::start`). Only the CPU itself sets it,
-    /// once, before it comes online, and so before another CPU reads it.
+    /// once, before it comes online, and so before another CPU reads it. Only the CPU itself
+    /// changes it, once the bootstrap processor has published the capabilities that the CPUs share
+    /// (`vmx::share`).
     vmx: UnsafeCell<Option<hv_vmx::cpu::Cpu>>,
     /// The CPU's descriptor tables, which only the CPU itself touches.
     tables: UnsafeCell<CpuTables>,
@@ -68,7 +87,7 @@ pub struct PerCpu {
 
 // SAFETY: once listed, a CPU's data changes only through its atomics and its mailbox, through its
 // tables, which only that CPU uses, and through its VMX state, which it sets once before another
-// CPU reads it.
+// CPU reads it and changes only once no other CPU reads it.
 unsafe impl Sync for PerCpu {}
 
 impl PerCpu {
@@ -81,6 +100,12 @@ impl PerCpu {
             online: AtomicBool::new(false),
             kick: AtomicBool::new(false),
             in_nmi: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            in_hv_since: AtomicU64::new(0),
+            report: AtomicBool::new(false),
+            checked: AtomicU64::new(0),
+            seen: [const { AtomicU64::new(0) }; MAX_CPUS],
+            seen_at: [const { AtomicU64::new(0) }; MAX_CPUS],
             mailbox: Mailbox::new(),
             vmx: UnsafeCell::new(None),
             tables: UnsafeCell::new(CpuTables::new()),
@@ -91,12 +116,31 @@ impl PerCpu {
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, or another CPU does, once it has seen the CPU
-    /// online: every CPU sets its VMX state before it comes online.
+    /// The CPU that this data belongs to runs this, and holds no mutable reference to its VMX
+    /// state (`vmx_mut`); or another CPU does, once it has seen the CPU online and before the
+    /// bootstrap processor publishes the capabilities that the CPUs share (`vmx::share`): every CPU
+    /// sets its VMX state before it comes online.
     pub unsafe fn vmx(&self) -> Option<&hv_vmx::cpu::Cpu> {
-        // SAFETY: as the caller guarantees, the CPU has set its VMX state, if ever, before this,
-        // and never sets it again.
+        // SAFETY: as the caller guarantees, nothing writes the state while the reference lives: the
+        // CPU has set it, if ever, before this, and changes it only through `vmx_mut`, which the
+        // caller's contract rules out meanwhile.
         unsafe { (*self.vmx.get()).as_ref() }
+    }
+
+    /// The CPU in VMX root operation, if it entered it, for the CPU itself to run guests on.
+    ///
+    /// # Safety
+    ///
+    /// The CPU that this data belongs to runs this, before it comes online or once the bootstrap
+    /// processor has published the shared capabilities (`vmx::shared`), and holds no other
+    /// reference to its VMX state.
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "the state is in an UnsafeCell, which no other CPU reads then"
+    )]
+    pub unsafe fn vmx_mut(&self) -> Option<&mut hv_vmx::cpu::Cpu> {
+        // SAFETY: as the caller guarantees, nothing else reads or writes the state meanwhile.
+        unsafe { (*self.vmx.get()).as_mut() }
     }
 
     /// Records that the CPU is in VMX root operation as `vmx`.
@@ -243,18 +287,21 @@ pub unsafe fn install(cpu: &'static PerCpu, ist: [u64; 3]) {
     // SAFETY: the tables stay in place for good, and the caller guarantees that only this CPU
     // uses them and the stacks.
     unsafe { gdt::load(cpu.tables.get(), ist) };
-    // SAFETY: IA32_GS_BASE exists on every x86-64 processor, and loading the segments, which may
-    // have cleared it, came first.
+    // SAFETY: IA32_GS_BASE exists on every x86-64 processor. The write points the GS base at this
+    // CPU's data, as the code after it expects, after loading the segments, which may have
+    // cleared it.
     unsafe { msr::write(GS_BASE_MSR, cpu as *const PerCpu as u64) };
 }
 
-/// The data of the CPU that runs this code.
+/// The data of the CPU that runs this code. hv's entry paths (`main`, and the APs' entry) run
+/// [`install`] on each CPU before anything on it calls this.
 pub fn current() -> &'static PerCpu {
     // SAFETY: reading IA32_GS_BASE has no side effect.
     let base = unsafe { msr::read(GS_BASE_MSR) };
-    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good. The
-    // CPU writes its descriptor tables while references to its data are live, so the tables sit
-    // in an `UnsafeCell`, which these references don't cover.
+    // SAFETY: `install` pointed the GS base at this CPU's data, which stays in place for good, and
+    // every CPU runs `install` before anything calls this. The CPU writes its descriptor tables
+    // while references to its data are live, so the tables sit in an `UnsafeCell`, which these
+    // references don't cover.
     unsafe { &*(base as *const PerCpu) }
 }
 

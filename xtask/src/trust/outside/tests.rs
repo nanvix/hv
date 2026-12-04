@@ -511,12 +511,23 @@ verus! { verus! { mod nested_verus; } }
     ];
     assert_eq!(found(source).modules, expected);
 
-    // A file's `#![path]` moves its submodules' files elsewhere, which the walk doesn't follow.
+    // A file's `#![path]` moves its submodules' files elsewhere, which the walk doesn't follow,
+    // unless `#![cfg(test)]` makes the whole file tests, before the `#![path]` or after it.
     for file in [
         "#![path = \"elsewhere\"]\nmod inner;\n",
         "#![cfg_attr(all(), path = \"elsewhere\")]\nmod inner;\n",
     ] {
         assert!(outside(file, &[], false).is_err(), "{file}");
+    }
+    for file in [
+        "#![cfg(test)]\n#![path = \"fixtures\"]\nmod data;\nfn helper() {}\n",
+        "#![path = \"fixtures\"]\n#![cfg(test)]\nmod data;\nfn helper() {}\n",
+    ] {
+        assert_eq!(
+            outside(file, &[], false).unwrap(),
+            Outside::default(),
+            "{file}"
+        );
     }
 }
 
@@ -565,6 +576,16 @@ macro_rules! all { ($($x:expr),*) => { $($x &&)* !false && !done(1) }; }
 include!("../macros.rs");
 pub use verus_builtin_macros::verus_verify as vv;
 pub use verus_builtin_macros::{r#verus_verify as checked_attr, verus_verify as _, verus_verify};
+macro_rules! inject { ($op:ident) => { verus! { proof fn bad() ensures false { $op(false); } } }; }
+inject!(assume);
+inject!(r#admit);
+pub fn called() { assume(true); }
+macro_rules! all_tail { ($tail:expr; $($x:expr),*) => { $($x &&)* !done($tail) }; }
+r#verus! { mod raw_verus; }
+pub fn raw_call() { r#assume(false); }
+macro_rules! hide { ($op:ident($b:expr)) => { #[macro_export] macro_rules! hidden { () => { $op($b) }; } }; }
+hide!(assume(false));
+macro_rules! nested { ($($($kw:ident)+)+) => { #[macro_export] $($($kw)+)+ ! verus { () => {} }; }; }
 "#;
     let found: Vec<_> = (blind_spots(source, &["hv_abi".to_owned()])
         .unwrap()
@@ -577,7 +598,11 @@ pub use verus_builtin_macros::{r#verus_verify as checked_attr, verus_verify as _
     // written where the report reads it, such as `include` in `load!(include)` and `as verus` in
     // `forward!`, and a definition there, as in `split!(...)`, may come out under another name. The
     // module declarations among a module's items, in an outermost `verus!` too, are the walk's to
-    // follow. A negation after a repetition, as in `all!`, defines nothing.
+    // follow, and `r#verus!` is `verus!`. A negation after a repetition, as in `all!` and
+    // `all_tail!`, defines nothing: a repetition that doesn't end with a metavariable can't give
+    // `macro_rules`, unless a repetition ends it that does, as in `nested!`. A macro given `assume`,
+    // `admit`, or a whole call could make one that the inventory doesn't see, so those identifiers
+    // count anywhere, raw or not, calls too.
     let expected = [
         "hv_abi::verus!",
         "hv_abi::assert!",
@@ -607,6 +632,12 @@ pub use verus_builtin_macros::{r#verus_verify as checked_attr, verus_verify as _
         "hv_abi::include!",
         "hv_abi::verus_verify as vv",
         "hv_abi::verus_verify as checked_attr",
+        "hv_abi::assume",
+        "hv_abi::r#admit",
+        "hv_abi::assume",
+        "hv_abi::r#assume",
+        "hv_abi::assume",
+        "hv_abi::verus!",
     ];
     assert_eq!(found, expected);
 }

@@ -30,6 +30,7 @@ fn maps_each_kind_as_the_efi_stub_does() {
         (MapKind::Ram, Kind::Ram),
         (MapKind::Hv, Kind::Reserved),
         (MapKind::Firmware(FirmwareKind::Reserved), Kind::Reserved),
+        (MapKind::Firmware(FirmwareKind::Mmio), Kind::Reserved),
         (MapKind::Firmware(FirmwareKind::AcpiReclaim), Kind::Acpi),
         (MapKind::Firmware(FirmwareKind::AcpiNvs), Kind::Nvs),
         (MapKind::Firmware(FirmwareKind::Unusable), Kind::Unusable),
