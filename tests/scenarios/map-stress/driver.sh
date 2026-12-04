@@ -7,9 +7,10 @@
 # as a unit of its own. Once the root has booted and hvdrv has found hv, it runs a flat test
 # partition, hv-testvmm running map-payload under its map stress, to its end: hv-testvmm exits with
 # status 0, after a summary line, only if no write reached a page while it was unmapped, and the
-# payload exits with 0 only if no read did. Once the partition is gone, hv must hold as many
-# children as before. It ends the run through isa-debug-exit: 0x30 once all of that holds, and 0x31
-# after a line that says what failed.
+# payload exits with 0 only if no read did. The summary must show all the rounds, exits for an
+# unmapped page, and more than one CPU for the VP's thread. Once the partition is gone, hv must hold
+# as many children as before. It ends the run through isa-debug-exit: 0x30 once all of that holds,
+# and 0x31 after a line that says what failed.
 #
 # Usage: driver.sh map-stress
 set -uo pipefail
@@ -82,7 +83,16 @@ is stopped || fail "the stress failed: $(last stress)"
 # The journal may take in the VMM's last lines after the unit has stopped.
 retry "the stress's summary" printed "hv-testvmm: map stress: "
 printed "map-payload: stopped after" || fail "the payload didn't stop as told: $(last stress)"
-say "the stress ran: $(output stress | grep -F 'hv-testvmm: map stress: ')"
+summary=$(output stress | grep -F 'hv-testvmm: map stress: ')
+say "the stress ran: $summary"
+# A pass needs all the rounds, exits for an unmapped page, which show that the payload reached the
+# pages while they were unmapped, and more than one CPU for the VP's thread, which moves at each of
+# those exits.
+pattern='map stress: ([0-9]+) rounds; exits for an unmapped page: ([0-9]+); CPUs: ([0-9]+)'
+[[ $summary =~ $pattern ]] || fail "the stress's summary doesn't read as one: $summary"
+((BASH_REMATCH[1] == 256)) || fail "the stress did ${BASH_REMATCH[1]} of its 256 rounds"
+((BASH_REMATCH[2] > 0)) || fail "the payload never reached a page while it was unmapped"
+((BASH_REMATCH[3] > 1)) || fail "the VP's thread ran on ${BASH_REMATCH[3]} CPU only"
 
 hvctl destroy stress || fail "hvctl destroy stress failed"
 # hvdrv tears a partition down when its VMM's /dev/hv file closes, which may come just after
