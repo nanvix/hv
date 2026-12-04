@@ -101,6 +101,22 @@ fn exceptions_exit_by_the_exception_bitmap() {
 }
 
 #[test]
+fn a_machine_check_is_its_own_exit() {
+    let mut block = block();
+    // A #MC, a hardware exception with vector 18, exits only where the bitmap has it, as every
+    // child's does.
+    let mut machine_check = raw(0, 0);
+    machine_check.interruption_info = 0x8000_0312;
+    let unsupported = Exit::Unsupported { reason: 0 };
+    assert_eq!(decode(&machine_check, &block).exit, unsupported);
+    block.vmcs.unchecked.exception_bitmap = 1 << 18;
+    assert_eq!(
+        decode(&machine_check, &block).exit,
+        Exit::MachineCheck { entry: false }
+    );
+}
+
+#[test]
 fn a_debug_exception_carries_its_conditions_and_int3_none() {
     let mut block = block();
     block.vmcs.unchecked.exception_bitmap = (1 << 1) | (1 << 3) | (1 << 14);

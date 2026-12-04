@@ -6,14 +6,15 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 
 use super::*;
+use crate::doubles::ports::{Cpus, Domain, RootMap, Space, ram};
+use crate::doubles::vps::Directory;
 use crate::partition::TSC_OFFSET;
-use crate::ports::mock::{Cpus, Domain, RootMap, Space, ram};
-use crate::ports::vps::mock::Directory;
 
 type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// A table with `capacity` slots, the root's included, over RAM at frames 0..0x100 and hv's memory
-/// at 0x100..0x200, whose pool holds the root's deposits of frames 0x80..0x84.
+/// at 0x100..0x200, whose pool holds the root's deposits of frames 0x80..0x84, and whose root EPT's
+/// root table is hv's frame 0x100.
 fn table(capacity: usize) -> Table {
     let regions = [
         Region {
@@ -34,6 +35,7 @@ fn table(capacity: usize) -> Table {
     }
     let ept = RootMap {
         hidden: deposits.clone().collect(),
+        root: 0x100 << 12,
         ..RootMap::default()
     };
     let iommu = Domain {
@@ -51,6 +53,7 @@ fn table(capacity: usize) -> Table {
         iommu,
         Directory::default(),
     )
+    .unwrap()
 }
 
 fn pre() -> Ghost<State> {

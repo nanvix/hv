@@ -96,7 +96,10 @@ function Save-HvDownload {
         Write-Warning "$Algorithm mismatch for ${source}: expected $Hash, got $actual"
     }
     Remove-Item -Force -LiteralPath $partial -ErrorAction SilentlyContinue
-    throw "Could not download $FileName with the pinned $Algorithm from: $($Url -join ', ')"
+    $message = "Could not download $FileName with the pinned $Algorithm from: $($Url -join ', '). " +
+        "Fetch it another way, check that its $Algorithm is $Hash, and save it as $path " +
+        '(docs/dev-setup.md, "Troubleshooting")'
+    throw $message
 }
 
 function Format-HvExitCode {
