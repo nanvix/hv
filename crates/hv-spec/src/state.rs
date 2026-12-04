@@ -122,6 +122,14 @@ pub struct HypercallPage {
     pub msr: nat,
 }
 
+/// A remote TLB flush in progress (the enlightenments' fast path 1): the VPs that the calling VP
+/// still waits for, the targets that haven't entered since the call, and the reps that the call
+/// completes, which the TLFS counts for the list forms.
+pub struct Flush {
+    pub targets: Set<VpIndex>,
+    pub reps: nat,
+}
+
 /// A partition: the root, or a child.
 pub struct Partition {
     pub phase: Phase,
@@ -133,6 +141,11 @@ pub struct Partition {
     /// finalization.
     pub hypercall_policy: Set<nat>,
     pub hypercall_page: HypercallPage,
+    /// The VPs whose cached guest translations hv drops before it next enters them: the targets of
+    /// the remote flushes that the partition's VPs called.
+    pub stale: Set<VpIndex>,
+    /// The remote flushes in progress, by calling VP.
+    pub flushes: Map<VpIndex, Flush>,
     /// The partition's address space (its EPT): guest frames to host frames.
     pub aspace: Map<Gfn, Mapping>,
     /// The first guest frames of its large pages. Each maps the whole aligned 2 MiB range from
@@ -222,8 +235,9 @@ pub struct Platform {
     /// any one virtualization architecture. Acceptance is a function of the registers and the
     /// activity because the backend keeps every other input of the checks in a canonical form
     /// (an orchestrator decision); in v0 it also refuses 32-bit PAE paging mode, whose page-
-    /// directory pointers no register holds.
-    pub enterable: Set<(Regs, Activity)>,
+    /// directory pointers no register holds. It's an `ISet`, since registers hold unbounded values
+    /// and the checks leave most of them free, so infinitely many states pass.
+    pub enterable: ISet<(Regs, Activity)>,
     /// The root's intercepts, which hv sets at boot: which of the root's accesses run natively,
     /// and what hv does with the others. They keep the root from reaching past its address space
     /// and its domains through the processor and the platform (`intercepts::confines`, T3).

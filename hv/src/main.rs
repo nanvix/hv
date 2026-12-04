@@ -66,10 +66,10 @@ const CPUID_MCE: u32 = 1 << 7;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
-/// from the ACPI tables, builds its frame table, brings VT-d up, moves to its own page tables, logs
-/// a summary of the BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs
-/// the DMA faults that VT-d recorded, checks that the root's INIT and SIPI start and restart the
-/// vCPUs of its APs, and then stops.
+/// from the ACPI tables, builds its frame table, brings VT-d up, starts the pool that the root
+/// deposits frames into, moves to its own page tables, logs a summary of the BootInfo, starts the
+/// other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that VT-d recorded,
+/// checks that the root's INIT and SIPI start and restart the vCPUs of its APs, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -132,6 +132,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-dma")]
     hooks::dma::probe(&mut vtd, &table, layout.pool);
+    frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
     };

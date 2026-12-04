@@ -29,8 +29,8 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[kernel] initrd` | A bare-metal package whose flat image (as in `[esp.kernels]`) QEMU passes as the initrd (`-initrd`): the PVH start info's first module |
 | `[kernel] initrd-image` | Instead of `initrd`: an initrd, relative to the repository root, such as `target/images/minimal/initramfs.img` |
 | `[root] disk` | A root disk image, such as `target/images/root.raw` from `cargo xtask images`, which QEMU attaches as an NVMe disk with `snapshot=on`, so the run's writes are discarded |
-| `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line |
-| `[root] cmdline` | Arguments that hv.toml adds after the disk's command line |
+| `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line, then `no_timer_check` |
+| `[root] cmdline` | Arguments that hv.toml adds after those |
 | `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). Needs `[root]` |
 | `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
 | `[screen] after` | A check of the display: once `hv.log` contains this text, xtask has QEMU dump the screen to `screen.ppm` through its monitor, which then connects to xtask (otherwise the monitor is off). The dump stays in `target/qemu/<name>/`. The run fails if QEMU ends before the text or the dump |
@@ -43,6 +43,10 @@ The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do cra
 hv.toml that `[root] boot` generates. Only vtd-catch-all leaves it out, to check the refusal.
 
 A failed run prints the last lines of both serial logs.
+
+A `[root]` scenario's root skips Linux's boot-time check that the PIT's ticks reach it through the I/O APIC
+(`no_timer_check`): under nested virtualization on a loaded host, QEMU's ticks can come too late for the check,
+and the root then panics although the route works. The bare-metal image (`cargo xtask image usb`) keeps the check.
 
 ## Drivers in the root
 
