@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 use super::*;
+use crate::doubles::ports::Flush;
 use crate::partition::tests::{Table, table};
-use crate::ports::mock::Flush;
 
 /// A table with one child, whose root has MTRR values 0 and generation 0, and the child
 /// generation 1.
