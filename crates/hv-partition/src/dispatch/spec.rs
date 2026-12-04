@@ -5,6 +5,7 @@ use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
+use hv_spec::hypercall::fast_path::hypercall_policy_valid;
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
 use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
@@ -98,6 +99,16 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::Partition => !s.is_child(partition),
             Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
             Reason::Parameter => in_setup(s, partition) && !msrs.subset_of(handleable_msrs()),
+            _ => false,
+        },
+        Call::SetHypercallPolicy { partition, codes } => match reason {
+            Reason::Partition => !s.is_child(partition),
+            Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
+            Reason::Parameter => in_setup(s, partition) && !hypercall_policy_valid(
+                s,
+                partition,
+                codes,
+            ),
             _ => false,
         },
         Call::CreateVp { vp: v, run_page } => match reason {
