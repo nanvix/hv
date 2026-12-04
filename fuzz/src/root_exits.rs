@@ -11,7 +11,12 @@
 //!   under RFLAGS.TF without IA32_DEBUGCTL.BTF, and clears RFLAGS.RF;
 //! - CPUID takes EAX and ECX, and XSETBV ECX and EDX:EAX;
 //! - a fault leaves RIP on the instruction and sets RFLAGS.RF: #GP with error code 0, or none in
-//!   real mode;
+//!   real mode, and #UD;
+//! - the instructions that the root's policies decide raise #UD, run as WBINVD, halt the VP in
+//!   the HLT activity state where the backend has it and leave it active past the HLT otherwise,
+//!   or reset the platform; WBINVD and PAUSE complete;
+//! - a CR4 write that exits raises #GP, and any other control-register access that exits resets
+//!   the platform;
 //! - the CPU is asked for what the exit needs and no more, as `Platform`'s preconditions allow;
 //! - the hypercall, resets, and the exits that aren't the root's instructions go to the caller,
 //!   with the VP unchanged;
@@ -27,7 +32,7 @@ use hv_partition::root::{io, msr};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
-use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::guest::{Activity, Reg, Segment};
 use hv_vp::root::{Next, Platform, Policy, handle};
 
@@ -46,6 +51,20 @@ pub use seeds::seeds;
 const TF: u64 = 1 << 8;
 const RF: u64 = 1 << 16;
 const BTF: u64 = 1 << 1;
+
+/// The instructions whose exits the root's policies decide, and WBINVD and PAUSE, which hv
+/// completes, by `Kind::Instruction`'s index.
+const INSTRUCTIONS: [Exit; 9] = [
+    Exit::Invd,
+    Exit::Getsec,
+    Exit::VirtInstruction,
+    Exit::Hlt,
+    Exit::Monitor,
+    Exit::Mwait,
+    Exit::TripleFault,
+    Exit::Wbinvd,
+    Exit::Pause,
+];
 
 /// The exits that hv hands to its caller, by `Kind::Event`'s index: the hypercall, the exits that
 /// aren't the root's instructions, and those that reset the platform.
@@ -96,14 +115,15 @@ struct Start {
     nmi_blocked: bool,
 }
 
-/// The root's CPUID and XCR0 policies (`Policy`), and the XCR0 states that the CPU supports, which
-/// the root's view takes its own from.
+/// The root's CPUID and XCR0 policies (`Policy`), the XCR0 states that the CPU supports, which the
+/// root's view takes its own from, and whether the backend enters a VP in the HLT activity state.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 struct Policies {
     cpuid: Config,
     xcr0: u64,
     supported: u64,
     discovery: [[u32; 4]; 6],
+    halt_state: bool,
 }
 
 /// An exit: the RAX, RCX, and RDX that the root sets first, if it sets them, what exits, the
@@ -116,12 +136,25 @@ struct Step {
     native: [u32; 4],
 }
 
-/// What exits: CPUID, XSETBV, or one of `EVENTS`, mod their number.
+/// What exits: CPUID, XSETBV, one of `EVENTS` or of `INSTRUCTIONS`, mod their number, or a
+/// control-register access.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
 enum Kind {
     Cpuid,
     Xsetbv,
     Event(u8),
+    Instruction(u8),
+    Cr { cr: u8, op: Op },
+}
+
+/// A control-register access (`CrOp`): a MOV to or from it, with the general register, CLTS, or
+/// LMSW, with its source operand.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
+enum Op {
+    Write(u8),
+    Read(u8),
+    Clts,
+    Lmsw(u16),
 }
 
 impl Start {
@@ -188,7 +221,7 @@ impl Policies {
             },
             xcr0: self.xcr0 & self.supported,
             discovery,
-            halt_state: true,
+            halt_state: self.halt_state,
         }
     }
 }
@@ -199,6 +232,16 @@ impl Kind {
             Kind::Cpuid => Exit::Cpuid,
             Kind::Xsetbv => Exit::Xsetbv,
             Kind::Event(n) => EVENTS[usize::from(n) % EVENTS.len()],
+            Kind::Instruction(n) => INSTRUCTIONS[usize::from(n) % INSTRUCTIONS.len()],
+            Kind::Cr { cr, op } => Exit::CrAccess {
+                cr,
+                op: match op {
+                    Op::Write(gpr) => CrOp::Write { gpr },
+                    Op::Read(gpr) => CrOp::Read { gpr },
+                    Op::Clts => CrOp::Clts,
+                    Op::Lmsw(source) => CrOp::Lmsw { source },
+                },
+            },
         }
     }
 }
@@ -388,12 +431,56 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
             }
             _ => (vp.fault(13, true), vec![]),
         },
+        Exit::CrAccess {
+            cr: 4,
+            op: CrOp::Write { .. },
+        } => (vp.fault(13, true), vec![]),
+        Exit::Invd => decided(vp, len, decisions::Exit::Invd, p.halt_state),
+        Exit::Getsec => decided(vp, len, decisions::Exit::Getsec, p.halt_state),
+        Exit::VirtInstruction => decided(vp, len, decisions::Exit::Vmx, p.halt_state),
+        Exit::Hlt => decided(vp, len, decisions::Exit::Hlt, p.halt_state),
+        Exit::Monitor => decided(vp, len, decisions::Exit::Monitor, p.halt_state),
+        Exit::Mwait => decided(vp, len, decisions::Exit::Mwait, p.halt_state),
+        Exit::TripleFault => decided(vp, len, decisions::Exit::TripleFault, p.halt_state),
+        Exit::Wbinvd => {
+            vp.complete(len);
+            (ENTER, vec![Call::Wbinvd])
+        }
+        Exit::Pause => {
+            vp.complete(len);
+            (ENTER, vec![])
+        }
         Exit::Hypercall => (Next::Hypercall, vec![]),
-        Exit::NestedFault { .. }
+        Exit::CrAccess { .. }
+        | Exit::NestedFault { .. }
         | Exit::NestedMisconfig { .. }
         | Exit::Unsupported { .. }
         | Exit::Exception { .. } => (Next::Reset, vec![]),
         _ => (Next::Other, vec![]),
+    }
+}
+
+/// What hv does with exit `e`, which the root's policies decide: #UD, WBINVD for INVD, a halt in
+/// the HLT activity state where the backend has it (`halt_state`) and otherwise past the HLT, or
+/// a reset.
+fn decided(vp: &mut Vp, len: u8, e: decisions::Exit, halt_state: bool) -> (Next, Vec<Call>) {
+    match decisions::decide(e) {
+        Effect::Ud => (vp.fault(6, false), vec![]),
+        Effect::Wbinvd => {
+            vp.complete(len);
+            (ENTER, vec![Call::Wbinvd])
+        }
+        Effect::Halt => {
+            vp.complete(len);
+            vp.activity = if halt_state {
+                Activity::Halted
+            } else {
+                Activity::Active
+            };
+            (ENTER, vec![])
+        }
+        Effect::Reset => (Next::Reset, vec![]),
+        _ => (vp.fault(13, true), vec![]),
     }
 }
 
