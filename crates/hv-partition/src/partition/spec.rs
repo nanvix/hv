@@ -5,7 +5,7 @@ use hv_shootdown::refinement::covered;
 use hv_spec::hypercall::memory::in_page;
 use hv_spec::hypercall::partition::{default_msrs, default_props, property_valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Domain, FrameState, Partition, Policy, State};
+use hv_spec::state::{Domain, FrameState, HypercallPage, Partition, Policy, State};
 use vstd::prelude::*;
 
 use super::*;
@@ -352,15 +352,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// The table's invariant: the root's slot is empty, every child's address space is well
     /// formed, the pool frames that hold metadata are exactly the children's tables and their VPs'
-    /// records, the root's EPT's root table is one of hv's frames, the root's EPT and identity
-    /// domain hid every pool frame, so that a withdrawal needs no memory, and the IOTLBs cache no
-    /// hidden frame unless a drain is pending. The root and the children are the partitions with
-    /// generations, and only the pending invalidation is pending in the protocol. The VP directory
-    /// holds the children's phases and TSC offsets, and only children have VPs, whose indices are
-    /// below `MAX_VPS` and whose records hold metadata. Every VP is idle in the lock holder's view:
-    /// dispatches, which don't take the lock, are invisible from inside it. Between calls, the lock
-    /// holder holds no VP. Every child's counts, which GetStats reports, are its address space's
-    /// (`counted`).
+    /// records, the root's EPT's root table and every frame of its reserve, where its tables come
+    /// from, are in hv's own memory, the root's EPT and identity domain hid every pool frame, so
+    /// that a withdrawal needs no memory, and the IOTLBs cache no hidden frame unless a drain is
+    /// pending. The root and the children are the partitions with generations, and only the
+    /// pending invalidation is pending in the protocol. The VP directory holds the children's
+    /// phases and TSC offsets, and only children have VPs, whose indices are below `MAX_VPS` and
+    /// whose records hold metadata. Every VP is idle in the lock holder's view: dispatches, which
+    /// don't take the lock, are invisible from inside it. Between calls, the lock holder holds no
+    /// VP. Every child's counts, which GetStats reports, are its address space's (`counted`).
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.frames.wf()
         &&& 1 <= self.children@.len() <= PARTITIONS
@@ -370,6 +370,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.root.ept.wf()
         &&& self.frames@.contains_key(self.root.ept.root_table())
         &&& self.frames@[self.root.ept.root_table()] is Hv
+        &&& forall|f: Frame| #[trigger]
+            self.root.ept.reserve().contains(f) ==> self.frames@.contains_key(f)
+                && self.frames@[f] is Hv
+        &&& forall|f: Frame| #[trigger]
+            self.root.iommu.reserve().contains(f) ==> self.frames@.contains_key(f)
+                && self.frames@[f] is Hv
         &&& self.root.iommu.wf()
         &&& forall|f: Frame|
             #![trigger self.frames@[f]]
@@ -427,13 +433,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
     /// done, what a CPU may read of a partition's EPT is within what the partition's address
     /// space held from the generation at which the CPU flushed it on, and hardware that walks the
-    /// EPT from there reads only well-formed entries, through changes that keep what it cached.
+    /// EPT from there reads only well-formed entries, through changes that keep what it cached
+    /// and drop only quarantined tables.
     pub open(super) spec fn caches_safe(&self) -> bool {
         &&& self.quarantines()
         &&& self.covers()
         &&& self.pool_hidden()
         &&& self.discs()
         &&& self.unreached()
+        &&& self.drops()
     }
 
     /// Partition `p`'s generation: the root's, or a live child's.
@@ -543,9 +551,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.root.ept.mtrrs()
     }
 
+    /// The root's identity device domain, which every device uses.
+    pub open(super) spec fn domain(&self) -> I {
+        self.root.iommu
+    }
+
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
-    /// default. Its VPs are the VP directory's, as the lock holder sees them.
+    /// default. hv takes none of the enlightenments' fast paths yet, so its hypercall policy is
+    /// empty and its hypercall page cleared. Its VPs are the VP directory's, as the lock holder
+    /// sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -557,6 +572,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     None => default_msrs(),
                 },
             },
+            hypercall_policy: Set::empty(),
+            hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
             aspace: c.space.view(),
             large: c.space.large(),
             vps: self.vps.vps(p),
