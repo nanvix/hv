@@ -66,6 +66,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             old(self).wf(),
         ensures
+            super::o1::call::kept(*final(self), *old(self)),
             r is Ok ==> forall|s: State|
                 #![trigger final(self).refines(s)]
                 old(self).refines_reps(s) ==> final(self).refines(s),
@@ -75,11 +76,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost mid = *self;
         if self.root.drain {
             if self.root.iommu.drain().is_err() {
+                proof {
+                    super::o1::call::lemma_kept_root(mid, *self);
+                    super::o1::call::lemma_kept_trans(*self, mid, before);
+                }
                 return Err(Timeout);
             }
             self.root.drain = false;
         }
         proof {
+            super::o1::call::lemma_kept_root(mid, *self);
+            super::o1::call::lemma_kept_trans(*self, mid, before);
             assert forall|s: State|
                 #![trigger self.refines(s)]
                 before.refines_reps(s) implies self.refines(s) by {
@@ -116,6 +123,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 None => old(self).released@,
             },
             final(self).root_flushed() == final(self).generation(ROOT),
+            super::o1::call::kept(*final(self), *old(self)),
             forall|s: State|
                 #![trigger final(self).refines_reps(s)]
                 old(self).refines_reps(s) ==> final(self).refines_reps(s),
@@ -129,6 +137,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         self.root_flushed = Ghost(self.generation(ROOT));
         proof {
+            super::o1::call::lemma_kept_root(before, *self);
             assert forall|s: State|
                 #![trigger self.refines_reps(s)]
                 before.refines_reps(s) implies self.refines_reps(s) by {
@@ -167,8 +176,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 },
                 None => old(self).released@,
             },
+            forall|q: PartitionId| #[trigger]
+                final(self).released_at(q) == old(self).released_at(q) || old(self).ept_history(
+                    q,
+                ).len() - 1 <= final(self).released_at(q),
             final(self).history == old(self).history,
             final(self).from == old(self).from,
+            final(self).incarnations == old(self).incarnations,
             final(self).root_flushed() == if p == 0 {
                 old(self).root_flushed()
             } else {
@@ -218,6 +232,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             max_gfn() == MAX_GFN as nat,
         ensures
             final(self).refines_reps(r.1@),
+            super::o1::call::kept(*final(self), *old(self)),
             ({
                 let rep = Rep::MapGpa {
                     partition: p as nat,
@@ -296,6 +311,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         // The rep may take pool frames, so the pending invalidation, if any, is done first: no
         // table that a CPU may still walk is taken, and no deposited frame that a CPU that runs
         // the root may still reach.
+        let ghost start = *self;
         self.finish_pending();
         // Nor one that an IOTLB may still cache: while a drain is pending, the rep takes none and
         // fails, as hv-spec allows a map rep to. hv's dispatcher never gets here, since an
@@ -360,6 +376,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if mapped.is_err() {
             proof {
                 proofs::lemma_pool_only(before, mid, pre@, p as nat);
+                super::o1::call::lemma_kept_child(before, mid, p as nat);
+                super::o1::call::lemma_kept_trans(mid, before, start);
             }
             return (Err(Error::InsufficientMemory), Ghost(State { frames: self.frames@, ..pre@ }));
         }
@@ -368,6 +386,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let _shared = self.frames.share(frame, i as u16);
         proof {
             super::proofs::lemma_caches_kept(mid, *self);
+            super::o1::call::lemma_kept_child(before, *self, p as nat);
+            super::o1::call::lemma_kept_trans(*self, before, start);
             proofs::lemma_mapped(
                 before,
                 mid,
@@ -408,6 +428,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).live(i as nat),
         ensures
             final(self).refines_reps(r.1@),
+            super::o1::call::kept(*final(self), *old(self)),
             ({
                 let p = i as nat;
                 let g = gfn as nat;
@@ -649,6 +670,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if mapped.is_err() {
             proof {
                 proofs::lemma_pool_only(before, mid, pre@, p);
+                super::o1::call::lemma_kept_child(before, mid, p);
+                super::o1::call::lemma_kept_trans(mid, before, start);
             }
             return (Err(Error::InsufficientMemory), Ghost(State { frames: self.frames@, ..pre@ }));
         }
@@ -702,6 +725,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         proof {
             super::proofs::lemma_caches_kept(mid, *self);
+            super::o1::call::lemma_kept_child(before, *self, p);
+            super::o1::call::lemma_kept_trans(*self, before, start);
             assert forall|h: nat|
                 in_page(frame as nat, h) implies #[trigger] pre@.frames.contains_key(h)
                 && pre@.frames[h] is Root by {
@@ -745,6 +770,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            super::o1::call::kept(*final(self), *old(self)),
             ({
                 let rep = Rep::UnmapGpa { partition: p as nat, gfn: gfn as nat, large };
                 match r.0 {
@@ -835,6 +861,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     super::o1::release::lemma_unreached_child(before, *self, p as nat);
                     super::o1::drops::lemma_drops_child(before, *self, p as nat);
                     proofs::lemma_skipped(before, *self, pre@, p as nat, gfn as nat);
+                    super::o1::call::lemma_kept_child(before, *self, p as nat);
                 }
                 return (Ok(()), Ghost(State { frames: self.frames@, ..pre@ }));
             },
@@ -923,6 +950,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::drops::lemma_drops_kept(mid, unshared);
             super::o1::drops::lemma_drops_pended(unshared, *self, i as u16);
             proofs::lemma_unmapped(before, mid, *self, pre@, p as nat, gfn as nat, _unshared);
+            super::o1::call::lemma_kept_child(before, unshared, p as nat);
+            super::o1::call::lemma_kept_child(unshared, *self, p as nat);
+            super::o1::call::lemma_kept_trans(*self, unshared, before);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap(pre@, p as nat, gfn as nat) }))
     }
@@ -938,6 +968,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).live(i as nat),
         ensures
             final(self).refines_reps(r.1@),
+            super::o1::call::kept(*final(self), *old(self)),
             ({
                 let rep = Rep::UnmapGpa { partition: i as nat, gfn: gfn as nat, large: true };
                 match r.0 {
@@ -1324,6 +1355,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::drops::lemma_drops_child(before, mid, p);
             super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_unmapped_large(before, mid, *self, pre@, p, g, freed);
+            super::o1::call::lemma_kept_child(before, mid, p);
+            super::o1::call::lemma_kept_child(mid, *self, p);
+            super::o1::call::lemma_kept_trans(*self, mid, before);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap_large(pre@, p, g) }))
     }
@@ -1344,6 +1378,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            super::o1::call::kept(*final(self), *old(self)),
             ({
                 let rep = Rep::ProtectGpa {
                     partition: p as nat,
@@ -1429,6 +1464,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::drops::lemma_drops_child(before, mid, p as nat);
             super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
+            super::o1::call::lemma_kept_child(before, mid, p as nat);
+            super::o1::call::lemma_kept_child(mid, *self, p as nat);
+            super::o1::call::lemma_kept_trans(*self, mid, before);
         }
         (Ok(()), Ghost(protect(pre@, p as nat, gfn as nat, rights@)))
     }
@@ -1444,6 +1482,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).live(i as nat),
         ensures
             final(self).refines_reps(r.1@),
+            super::o1::call::kept(*final(self), *old(self)),
             ({
                 let rep = Rep::ProtectGpa {
                     partition: i as nat,
@@ -1523,6 +1562,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::o1::drops::lemma_drops_child(before, mid, p);
             super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_protected_large(before, mid, *self, pre@, p, gfn as nat, rights@);
+            super::o1::call::lemma_kept_child(before, mid, p);
+            super::o1::call::lemma_kept_child(mid, *self, p);
+            super::o1::call::lemma_kept_trans(*self, mid, before);
         }
         (Ok(()), Ghost(protect_large(pre@, p, gfn as nat, rights@)))
     }

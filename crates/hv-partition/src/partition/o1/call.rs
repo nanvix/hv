@@ -3,7 +3,7 @@
 
 //! What one hold of the partition table's lock keeps of the table that it found, besides
 //! refinement (T4's O1): what the run loop's invariant takes of each of hv's calls, and what
-//! hv-hypercall's `Model::kept` is to be for the table.
+//! hv-hypercall's `Model::kept` is for the table.
 //!
 //! Each partition that the hold leaves in the table keeps its EPT's root table and bounds, and its
 //! EPT's history grows only by steps that keep what hardware that walks it relies on
@@ -15,6 +15,7 @@
 use hv_spec::prim::*;
 use vstd::prelude::*;
 
+use super::super::spec::{incarnated, started};
 use super::table::{extends, lemma_extends};
 use super::*;
 
@@ -140,6 +141,148 @@ proof fn lemma_ept_kept_trans<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t,
     ) by {
         assert(t3.start(p, t) == t2.start(p, t));
+    }
+}
+
+/// A step that changed at most the root's EPT and generations, as `table::lemma_discs_root`
+/// takes it, keeps `kept`, once it kept the incarnations and moved a release index only to a
+/// memory that the step reached.
+pub(in crate::partition) proof fn lemma_kept_root<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>)
+    requires
+        after.root.ept.root_table() == before.root.ept.root_table(),
+        after.root.ept.max_leaf() == before.root.ept.max_leaf(),
+        after.root.ept.max_phys() == before.root.ept.max_phys(),
+        before.root.ept.history() == after.root.ept.history() || extends(
+            before.root.ept.history(),
+            after.root.ept.history(),
+            (after.root.ept.root_table() * 4096) as u64,
+            after.root.ept.max_leaf(),
+            after.root.ept.max_phys(),
+        ),
+        before.generation(ROOT) <= after.generation(ROOT),
+        forall|q: PartitionId| #[trigger]
+            after.live(q) ==> before.live(q) && after.child(q).space == before.child(q).space
+                && after.generation(q) == before.generation(q),
+        (after.from == before.from && after.generation(ROOT) == before.generation(ROOT))
+            || after.from@ == started(
+            before.from@,
+            ROOT,
+            before.generation(ROOT) + 1,
+            after.generation(ROOT),
+            (after.root.ept.memories().len() - 1) as nat,
+        ),
+        after.incarnations == before.incarnations,
+        forall|q: PartitionId| #[trigger]
+            after.released_at(q) == before.released_at(q) || before.ept_history(q).len() - 1
+                <= after.released_at(q),
+    ensures
+        kept(after, before),
+{
+    assert forall|q: PartitionId| #[trigger] after.same_partition(before, q) implies after.ept_kept(
+        before,
+        q,
+    ) by {
+        assert forall|t: nat| t <= before.generation(q) implies #[trigger] after.start(q, t)
+            == before.start(q, t) by {}
+        assert(after.released_at(q) == before.released_at(q) || before.ept_history(q).len() - 1
+            <= after.released_at(q));
+    }
+}
+
+/// A step that changed at most child `p`'s EPT and generations, as `table::lemma_discs_child`
+/// takes it, keeps `kept`, once it kept the incarnations and moved a release index only to a
+/// memory that the step reached.
+pub(in crate::partition) proof fn lemma_kept_child<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>, p: PartitionId)
+    requires
+        before.live(p),
+        after.live(p),
+        after.child(p).space.root_table() == before.child(p).space.root_table(),
+        after.child(p).space.max_phys() == before.child(p).space.max_phys(),
+        before.child(p).space.history() == after.child(p).space.history() || extends(
+            before.child(p).space.history(),
+            after.child(p).space.history(),
+            (after.child(p).space.root_table() * 4096) as u64,
+            2,
+            after.child(p).space.max_phys(),
+        ),
+        after.root.ept == before.root.ept,
+        after.generation(ROOT) == before.generation(ROOT),
+        before.generation(p) <= after.generation(p),
+        forall|q: PartitionId| #[trigger]
+            after.live(q) ==> before.live(q) && (q != p ==> after.generation(q)
+                == before.generation(q) && after.child(q).space == before.child(q).space),
+        (after.from == before.from && after.generation(p) == before.generation(p)) || after.from@
+            == started(
+            before.from@,
+            p,
+            before.generation(p) + 1,
+            after.generation(p),
+            (after.child(p).space.memories().len() - 1) as nat,
+        ),
+        after.incarnations == before.incarnations,
+        forall|q: PartitionId| #[trigger]
+            after.released_at(q) == before.released_at(q) || before.ept_history(q).len() - 1
+                <= after.released_at(q),
+    ensures
+        kept(after, before),
+{
+    assert forall|q: PartitionId| #[trigger] after.same_partition(before, q) implies after.ept_kept(
+        before,
+        q,
+    ) by {
+        assert forall|t: nat| t <= before.generation(q) implies #[trigger] after.start(q, t)
+            == before.start(q, t) by {}
+        assert(after.released_at(q) == before.released_at(q) || before.ept_history(q).len() - 1
+            <= after.released_at(q));
+    }
+}
+
+/// A step that creates child `id`, keeping every other partition's EPT, generation and release,
+/// keeps `kept`: `id` is a later incarnation of its identifier.
+pub(in crate::partition) proof fn lemma_kept_create<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(before: Partitions<A, S, E, I, V>, after: Partitions<A, S, E, I, V>, id: PartitionId)
+    requires
+        id != ROOT,
+        !before.live(id),
+        after.root.ept == before.root.ept,
+        after.generation(ROOT) == before.generation(ROOT),
+        forall|q: PartitionId| #[trigger]
+            after.live(q) ==> q == id || (before.live(q) && after.generation(q)
+                == before.generation(q) && after.child(q).space == before.child(q).space),
+        forall|q: PartitionId, t: nat|
+            q != id ==> #[trigger] (after.from@)(q, t) == (before.from@)(q, t),
+        forall|q: PartitionId| q != id ==> #[trigger] after.released_at(q) == before.released_at(q),
+        after.incarnations@ == incarnated(before.incarnations@, id),
+    ensures
+        kept(after, before),
+{
+    assert forall|q: PartitionId| #[trigger] after.same_partition(before, q) implies after.ept_kept(
+        before,
+        q,
+    ) by {
+        assert(q != id);
+        assert(after.released_at(q) == before.released_at(q));
+        assert forall|t: nat| t <= before.generation(q) implies #[trigger] after.start(q, t)
+            == before.start(q, t) by {
+            assert((after.from@)(q, t) == (before.from@)(q, t));
+        }
     }
 }
 

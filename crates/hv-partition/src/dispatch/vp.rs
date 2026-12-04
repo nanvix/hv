@@ -26,6 +26,8 @@ use hv_abi_verus::{
 #[cfg(verus_only)]
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
 use hv_hypercall::control;
+#[cfg(verus_only)]
+use hv_hypercall::handler::Model;
 use hv_hypercall::handler::VpCalls;
 use hv_hypercall::page::{Page, read_u16, read_u32, read_u64, write_u64};
 use hv_hypercall::vmcall::VmcallRegs;
@@ -274,6 +276,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(CREATE_VP) ==> simple_ran(
                     pre@,
@@ -313,6 +316,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(ASSERT_INTERRUPT) ==> simple_ran(
                     pre@,
@@ -360,6 +364,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             V::handleable() == handleable_msrs(),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(SET_MSR_POLICY) ==> simple_ran(
                     pre@,
@@ -428,6 +433,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(SET_HYPERCALL_POLICY) ==> simple_ran(
                     pre@,
@@ -483,6 +489,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 cpuid_allowed(key, result) == V::cpuid_allowed(key, result),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             forall|i: Inputs|
                 i.page == input@ && call_code(i.rcx) == value(SET_VP_CPUID) ==> simple_ran(
                     pre@,
@@ -602,6 +609,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             runs_settle(pre@, r.2@, me as nat),
             r.3@ == r.1@ || runs_settle(r.1@, r.3@, me as nat),
             forall|i: Inputs|
@@ -652,6 +660,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
@@ -808,6 +817,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
         hide(decode::decode);
@@ -948,6 +958,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             call_code(regs.rcx as nat) / 0x100 == 3,
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             vp_ran(pre@, cpu as nat, regs, input@, final(output)@, r),
     {
         hide(decode::decode);
@@ -1038,6 +1049,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|q: (nat, nat)| #[trigger] V::supported(q) == supported_cpuid(q),
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             vp_ran(pre@, _cpu@, regs, input@, final(output)@, r),
     {
         hide(decode::decode);
