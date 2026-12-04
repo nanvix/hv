@@ -17,6 +17,10 @@ use crate::translate::{self, Mapping};
 use crate::translation::Fault;
 
 #[cfg(verus_only)]
+use crate::translate::proofs::{
+    lemma_linear_reads_aligned, lemma_linear_reads_grow, lemma_linear_set, linear_set,
+};
+#[cfg(verus_only)]
 use crate::translate::spec::{linear_reads, walk_matches_linear};
 #[cfg(verus_only)]
 use hv_hwspec::addr::PhysMem;
@@ -127,6 +131,7 @@ impl Memo {
                 &&& final(self).spec_len() == old(self).spec_len() + 1
                 &&& final(self).entry(gpa) is Some
             },
+            forall|g: u64| g != gpa ==> #[trigger] final(self).entry(g) == old(self).entry(g),
             value == final(self).read_spec(gpa),
     {
         if let Some(i) = self.find(gpa) {
@@ -159,6 +164,13 @@ impl Memo {
                 <==> raw.readable(g)) by {
                 if g != gpa {
                     assert(old_memo.entry(g) is Some);
+                }
+            }
+            assert forall|g: u64| g != gpa implies #[trigger] self.entry(g) == old_memo.entry(
+                g,
+            ) by {
+                if old_memo.entry(g) is Some {
+                    assert(self.extends(&old_memo));
                 }
             }
         }
@@ -195,7 +207,7 @@ impl GpaReader for Memo {
 /// the memo doesn't hold yet, it reads through `raw` and walks again, until the walk reads only
 /// words that the memo holds or the memo is full. The outcome is the model's for the memo's
 /// memory, and where it reports a word that it couldn't read, the memo found the word unreadable,
-/// unless it was full.
+/// unless it was full. A walk reads at most 5 words, so a memo with room for 5 more never fills.
 pub fn walk<R: RawReader>(
     raw: &R,
     memo: &mut Memo,
@@ -223,13 +235,34 @@ pub fn walk<R: RawReader>(
             la,
             gpa,
         ),
+        r matches Err(Fault::Unreadable(gpa)) ==> (old(memo).spec_len() + 5 <= MEMO_WORDS ==> {
+            &&& final(memo).entry(gpa) == Some(None::<u64>)
+            &&& !raw.readable(gpa)
+        }),
 {
+    // The words that the walks read and the memo didn't hold, which it then read.
+    let ghost mut loaded = Set::<u64>::empty();
+    proof {
+        assert(Set::<u64>::empty().len() == 0) by {
+            broadcast use vstd::set::lemma_set_empty_len;
+
+        }
+    }
     loop
         invariant
             features.wf(),
             memo.wf(),
             memo.agrees(raw),
             memo.extends(&*old(memo)),
+            memo.spec_len() == old(memo).spec_len() + loaded.len(),
+            forall|w: u64| #[trigger]
+                loaded.contains(w) ==> memo.entry(w) is Some && linear_reads(
+                    memo.mem(),
+                    features@,
+                    regs@,
+                    la,
+                    w,
+                ),
         decreases MEMO_WORDS - memo.spec_len(),
     {
         let r = translate::walk(&*memo, features, regs, la);
@@ -237,6 +270,18 @@ pub fn walk<R: RawReader>(
             Err(Fault::Unreadable(gpa)) => gpa,
             _ => return r,
         };
+        proof {
+            // With room for 5 words at the start, a word that the walk reads and the memo doesn't
+            // hold is one more than those it read, among at most 5: the memo still has room.
+            if old(memo).spec_len() + 5 <= MEMO_WORDS && memo.entry(gpa) is None {
+                let words = linear_set(memo.mem(), features@, regs@, la);
+                lemma_linear_set(memo.mem(), features@, regs@, la);
+                assert(loaded.insert(gpa).subset_of(words));
+                vstd::set_lib::lemma_len_subset(loaded.insert(gpa), words);
+                vstd::set::lemma_set_insert_len(loaded, gpa);
+                lemma_linear_reads_aligned(memo.mem(), features@, regs@, la, gpa);
+            }
+        }
         if gpa & 7 != 0 || memo.holds(gpa) || memo.len >= MEMO_WORDS {
             return r;
         }
@@ -244,6 +289,16 @@ pub fn walk<R: RawReader>(
         memo.load(raw, gpa);
         proof {
             proofs::lemma_extends_trans(*old(memo), before, *memo);
+            assert forall|a: u64| a != gpa implies #[trigger] memo.mem()(a) == before.mem()(a) by {
+                assert(memo.entry(a) == before.entry(a));
+            }
+            assert forall|w: u64| #[trigger] loaded.insert(gpa).contains(w) implies memo.entry(
+                w,
+            ) is Some && linear_reads(memo.mem(), features@, regs@, la, w) by {
+                lemma_linear_reads_grow(before.mem(), memo.mem(), features@, regs@, la, gpa, w);
+            }
+            vstd::set::lemma_set_insert_len(loaded, gpa);
+            loaded = loaded.insert(gpa);
         }
     }
 }

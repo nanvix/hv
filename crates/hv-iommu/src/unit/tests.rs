@@ -136,6 +136,36 @@ fn turns_protected_memory_off_once_translating() {
 }
 
 #[test]
+fn waits_until_protected_memory_is_off() {
+    // The unit keeps enforcing the regions for 5 reads of PMEN_REG after EPM clears.
+    let sim = Sim {
+        pmen: Cell::new(EPM | PRS),
+        extra_cap: Cell::new(1 << 5),
+        prs_reads: Cell::new(5),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    start(&sim, &word).unwrap();
+    assert_eq!(sim.prs_reads.get(), 0);
+    assert_eq!(sim.pmen.get(), 0);
+}
+
+#[test]
+fn stops_when_protected_memory_stays_on() {
+    let sim = Sim {
+        pmen: Cell::new(EPM | PRS),
+        extra_cap: Cell::new(1 << 5),
+        prs_reads: Cell::new(u32::MAX),
+        ..Sim::default()
+    };
+    let word = Word::alloc();
+    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    // EPM is clear, the unit still enforces the regions, and translation stays on.
+    assert_eq!(sim.pmen.get(), PRS);
+    assert_eq!(sim.gsts.get() & TE, TE);
+}
+
+#[test]
 fn refuses_what_lies_beyond_the_host_address_width() {
     let sim = Sim::default();
     let word = Word::alloc();
@@ -152,7 +182,21 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     assert_eq!(start_with(52, 0x7000), Some(Error::AddressWidth));
     // The queue and the status word, in host memory, lie above 2^12.
     assert_eq!(start_with(11, 0), Some(Error::AddressWidth));
+    // Only the queue frame, then only the status word, at 2^48: host memory lies below it.
+    let (pages, frame) = Pages::one();
+    assert!(frame >> 48 == 0 && word.addr() >> 48 == 0);
+    // SAFETY: as for `start_with`.
+    let queue = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, pages, 1 << 48, word.status(), 0x7000) };
+    assert_eq!(queue.err(), Some(Error::AddressWidth));
+    let (pages, frame) = Pages::one();
+    // SAFETY: as for `start_with`. The word is host memory, which `Status::new` zeroes through its
+    // host address; the unit would get 2^48 as its physical address.
+    let status = unsafe { Status::new(word.addr() as usize, 1 << 48) };
+    // SAFETY: as for `start_with`.
+    let far = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, pages, frame, status, 0x7000) };
+    assert_eq!(far.err(), Some(Error::AddressWidth));
     assert!(sim.commands.borrow().is_empty());
+    assert_eq!(sim.fectl.get(), 0);
 }
 
 #[test]
