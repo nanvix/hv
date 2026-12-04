@@ -470,6 +470,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             pool_side::lemma_taken(before, *self, pre@);
             o1::table::lemma_discs_create(before, *self, id as nat);
             o1::release::lemma_unreached_none(*self);
+            self.child(id as nat).space.lemma_tables();
             o1::drops::lemma_drops_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }

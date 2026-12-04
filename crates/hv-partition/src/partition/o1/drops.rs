@@ -192,6 +192,7 @@ proof fn lemma_drops_grown<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, 
 
 /// Child `p`'s drops stay quarantined through changes of its EPT whose memories only lose frames,
 /// from its memory `n` on, once the quarantine took, with `p`, every frame that left p's tables.
+#[verifier::spinoff_prover]
 proof fn lemma_drops_shrunk<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
     before: Partitions<A, S, E, I, V>,
     after: Partitions<A, S, E, I, V>,
@@ -268,7 +269,8 @@ proof fn lemma_drops_shrunk<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu,
                 lemma_shrinking(h2, n, k + 2, h2.len() - 1);
                 assert(!h2.last().contains_key(t));
                 assert(!after.child(p).space.tables().contains(f));
-                assert(after.quarantine@.contains_key(f) && after.quarantine@[f] == p);
+                assert(after.quarantine@.contains_key(f));
+                assert(after.quarantine@[f] == p);
                 assert(t == (f * 4096) as u64);
             }
         }
