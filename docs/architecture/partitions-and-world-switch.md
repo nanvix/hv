@@ -213,11 +213,14 @@ below. The proof checks the split against the hardware model of VM transitions (
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
-and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
-CR4 on a CPU that has the feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't
-switch, and the CR4 enables of Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv
-switch: no child can turn them on. hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes
-through hv as the root's do, rather than happen in VMX non-root operation. A child's MOV to CR0 that changes CD, NW,
+and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A child reads its own `DEBUGCTL`, but its writes
+exit. Where the partition's MSR policy holds `DEBUGCTL`, as a new child's does, hv applies a write: BTF as written,
+LBR dropped, so that it reads back clear, since hv switches no LBR stack, and #GP for any other bit, as hv-vp's proofs
+check. Otherwise the VMM gets the write. A hidden CPUID bit doesn't stop a MOV to CR0 or CR4 on a CPU that has the
+feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't switch, and the CR4 enables of
+Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv switch: no child can turn them on.
+hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes through hv as the root's do, rather
+than happen in VMX non-root operation. A child's MOV to CR0 that changes CD, NW,
 NE, or PG exits, and hv-vp applies it as the processor would: the child reads back what it wrote, while it runs with
 CD and NW clear, and a write that turns paging on or off also sets IA32_EFER.LMA to LME ANDed with the new PG, and
 with it the VMCS's IA-32e mode guest control at the next entry, and drops the VP's guest-linear translations. A write

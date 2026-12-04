@@ -135,6 +135,8 @@ struct Hv<'a> {
     ended: Vec<Option<Observed>>,
     /// The dispatches that hv refused once it held the VP.
     refused: u32,
+    /// The partition's MSR policy holds IA32_DEBUGCTL.
+    debugctl: bool,
 }
 
 impl Host<Block> for Hv<'_> {
@@ -229,7 +231,7 @@ impl Host<Block> for Hv<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        msr == 0x10
+        msr == 0x10 || (msr == 0x1d9 && self.debugctl)
     }
 
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
@@ -535,6 +537,52 @@ fn rdpmc_raises_gp_in_the_child_with_an_error_code_in_protected_mode_only() {
         };
         assert_eq!(rec.block.injected, [gp], "CR0 {cr0:#x}");
     }
+}
+
+/// A child's WRMSR to IA32_DEBUGCTL.
+const DEBUGCTL: Exit = Exit::Msr {
+    msr: 0x1d9,
+    write: true,
+};
+
+#[test]
+fn hv_applies_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
+    let policy = || Hv {
+        debugctl: true,
+        ..Hv::default()
+    };
+    let (mut cpu, mut rec) = child([Run::exit(DEBUGCTL, 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Gpr(0), 3);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut policy()),
+        (exit(IO, 1), 1),
+        "hv handled the write itself"
+    );
+    assert_eq!(
+        (rec.block.reg(Reg::DebugCtl), rec.block.reg(Reg::Rip)),
+        (2, 2),
+        "BTF stays, and LBR reads back clear"
+    );
+    // Any other bit raises #GP, and changes nothing.
+    let (mut cpu, mut rec) = child([Run::exit(DEBUGCTL, 2), Run::exit(IO, 1)]);
+    rec.block.set_reg(Reg::Cr0, 0x11);
+    rec.block.set_reg(Reg::Gpr(0), 2 | (1 << 7));
+    assert_eq!(run(&mut cpu, &mut rec, &mut policy()).0, exit(IO, 1));
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    assert_eq!(rec.block.injected, [gp]);
+    assert_eq!(
+        (rec.block.reg(Reg::DebugCtl), rec.block.reg(Reg::Rip)),
+        (0, 0)
+    );
+    // Without IA32_DEBUGCTL in the policy, the VMM gets the write.
+    let (mut cpu, mut rec) = child([Run::exit(DEBUGCTL, 2)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(DEBUGCTL, 2), 0)
+    );
 }
 
 #[test]
