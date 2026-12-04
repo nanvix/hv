@@ -112,6 +112,28 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         cr(0, Op::Clts),
         cr(0, Op::Lmsw(0x1)),
     ];
+    // MOV to CR0 from RAX or RCX of `value`, as hv-vp's tests of CR0 writes have them.
+    let to_cr0 = |gpr: u8, value: u64| {
+        let mut operands = [0; 3];
+        operands[usize::from(gpr)] = value;
+        let op = Op::Write(gpr);
+        step(Some(operands), Kind::Cr { cr: 0, op }, 3)
+    };
+    // From real mode: #GP for PG without PE, NW without CD, and NE clear; LMSW, which sets PE but
+    // never clears it; then protected mode, and paging on and off.
+    let real_to_paging = vec![
+        to_cr0(0, 0x8000_0030),
+        to_cr0(0, 0x2000_0031),
+        to_cr0(0, 0x11),
+        cr(0, Op::Lmsw(0xb)),
+        cr(0, Op::Lmsw(0x4)),
+        to_cr0(0, 0x31),
+        to_cr0(1, 0xffff_ffff_8000_0031),
+        to_cr0(0, 0x31),
+    ];
+    // From 32-bit code, with CR4.PAE and IA32_EFER.LME set: IA-32e mode on, and off again from
+    // compatibility mode.
+    let long_mode = vec![to_cr0(1, 0xffff_ffff_8000_0031), to_cr0(0, 0x31)];
     // HLT is `INSTRUCTIONS`' fourth, and the VMX instructions its third.
     let hlt = || step(None, Kind::Instruction(3), 1);
     let once = || vec![step(None, Kind::Cpuid, 2), hlt()];
@@ -141,6 +163,30 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         rflags: 0x1_0246,
         ..ROOT
     };
+    // A root AP after its SIPI, as hv-vp's tests have it: in real mode, with CD, NW, and NE set.
+    let ap = Start {
+        rip: 0x20,
+        rflags: 0x2,
+        cr0: 0x6000_0030,
+        cr4: 0,
+        efer: 0,
+        cs: 0x93,
+        shadow: false,
+        ..ROOT
+    };
+    // The AP in 32-bit protected mode, with CR4 `cr4` and IA32_EFER `efer`.
+    let protected = |cr4, efer| Start {
+        cr0: 0x31,
+        cr4,
+        efer,
+        cs: 0xc09b,
+        ..ap.clone()
+    };
+    let (trampoline, pae, no_pae) = (
+        protected(0x20, 0x100),
+        protected(0x20, 0),
+        protected(0, 0x100),
+    );
     let run = |vp: Start, steps: Vec<Step>| Input {
         vp,
         policies: policies(),
@@ -204,6 +250,13 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         ("single-step-btf", run(branches, once())),
         ("rf", run(rf, once())),
         ("hlt-active", active),
+        ("cr0-real-mode", run(ap, real_to_paging)),
+        ("cr0-long-mode", run(trampoline, long_mode)),
+        // PG with CR4.PAE but without IA32_EFER.LME, which would switch to PAE paging, and with
+        // LME but without PAE; and PG cleared in 64-bit mode.
+        ("cr0-pae-paging", run(pae, vec![to_cr0(0, 0x8000_0031)])),
+        ("cr0-without-pae", run(no_pae, vec![to_cr0(0, 0x8000_0031)])),
+        ("cr0-64-bit-mode", run(ROOT, vec![to_cr0(0, 0x33)])),
     ]
 }
 

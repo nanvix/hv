@@ -11,11 +11,13 @@
 //! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
 //! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
 //! next entry, except while a vCPU waits for its SIPI (`watchdog`).
-//! Root APs start as INIT leaves them, parked until the root's SIPI starts them. INIT flushes the
-//! vCPU's translations, as the processor's does, and the NMIs that reach a vCPU while it waits
-//! for its SIPI are dropped (`Parked`). A delivery that the event plan holds back waits across
-//! entries until the vCPU can take it, and an NMI or external interrupt that a delivery going
-//! first displaces is owed again (`keep`, `first`).
+//! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
+//! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
+//! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
+//! INIT does, as the processor would. The NMIs that reach a vCPU while it waits for its SIPI are
+//! dropped (`Parked`). A delivery that the event plan holds back waits across entries until the
+//! vCPU can take it, and an NMI or external interrupt that a delivery going first displaces is
+//! owed again (`keep`, `first`).
 //!
 //! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
 //! it: an INIT or SIPI latched for the vCPU, or an NMI that the root is owed. Whoever brings the
@@ -34,9 +36,10 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_boot::regions::Region as MapRegion;
 use hv_ept::root::RootEpt;
+use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
 use hv_paging::mem::DirectMem;
-use hv_partition::root::cr::{CR4_OWNED, CR4_SHADOW};
+use hv_partition::root::cr::{CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
 use hv_partition::root::mtrr::{Mtrrs, Write};
 use hv_partition::root::{io, msr};
 use hv_smp::lock::{TicketLock, Unconstrained};
@@ -350,6 +353,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     }
     vmx.load(&mut block);
     let mut interrupted: Option<Injection> = None;
+    let mut shadow = 0;
     // An external interrupt that the vCPU is owed: one whose delivery a machine check or another
     // delivery that went first displaced, until the vCPU can take it (`reassert`).
     let mut held: Option<u8> = None;
@@ -405,6 +409,13 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             None
         };
         block.set_plan(plan);
+        // The read shadow of the CR0 bits that hv owns follows the vCPU's own, which INIT, the
+        // boot loader, and hv's emulated writes change.
+        let owned = cr0_shadow(block.reg(Reg::Cr0));
+        if owned != shadow {
+            block.set_cr_ownership(cr0_owned(owned), cr4_owned());
+            shadow = owned;
+        }
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
@@ -429,12 +440,16 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             continue;
         }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
+        if matches!(info.exit, Exit::CrAccess { cr: 0, .. }) && next != Next::Reset {
+            cache_disable(&block);
+        }
         match next {
             Next::Enter { raise } => {
                 if let Some(fault) = raise {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
+            Next::Flush => vmx.flush(Flush::Vp(VPID)),
             // No dispatcher serves the root's VMCALL yet: #UD, as on a processor without hv.
             Next::Hypercall => {
                 let fault = exits::raise_ud(&mut block);
@@ -457,9 +472,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                     exits::complete(&mut block, info.insn_len);
                 }
             }
-            Next::Reset => {
-                stop::fatal(|| error!("root vCPU {index}: exit {:?}: resetting", info.exit))
-            }
+            // Of the root's CR0 accesses that exit, the dispatcher resets only on a switch to PAE
+            // paging, which hv doesn't run the root in.
+            Next::Reset => match info.exit {
+                Exit::CrAccess { cr: 0, .. } => {
+                    reset(index, "its CR0 write would switch to PAE paging")
+                }
+                exit => stop::fatal(|| error!("root vCPU {index}: exit {exit:?}: resetting")),
+            },
             Next::Other => {
                 if info.exit == Exit::Nmi {
                     // SAFETY: the exit was the NMI's, and nothing since unblocked NMIs.
@@ -472,7 +492,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
 
 /// The root vCPU's control block on the CPU with index `index`, `vmx`: in the CPU's VMCS region,
 /// with the root's filter, the exits that the root needs (NMIs, which are hv's kicks; PAUSE under
-/// another hypervisor; and those that the CPU forces), hv's CR4 bits, and the root's EPT.
+/// another hypervisor; and those that the CPU forces), hv's CR0 and CR4 bits, and the root's EPT.
 fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     let regions = &raw mut VMCSS;
     // SAFETY: only this CPU uses its VMCS region.
@@ -491,14 +511,45 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
         pause: caps.forced.pause || (record.nested && caps.available.pause),
         ..caps.forced
     });
-    let cr0 = Owned { mask: 0, shadow: 0 };
-    let cr4 = Owned {
-        mask: CR4_OWNED,
-        shadow: CR4_SHADOW,
-    };
-    block.set_cr_ownership(cr0, cr4);
+    block.set_cr_ownership(cr0_owned(0), cr4_owned());
     block.set_translation(record.ept, VPID);
     block
+}
+
+/// CR0's cache-disable (CD) and not-write-through (NW) bits.
+const CR0_CD: u64 = 1 << 30;
+const CR0_NW: u64 = 1 << 29;
+
+/// Gives this CPU's CR0 the cache-disable bit (CD) of the root vCPU's, after a CR0 write that
+/// exited, which the dispatcher applied to the vCPU's state only: VM entry and VM exit leave
+/// CR0.CD and CR0.NW as they are (SDM Vol. 3C, 27.3.2.1 and 28.5.1), so the CPU's are the ones
+/// that the root runs with, as after its own MOV to CR0. NW stays clear: with CD, it stops the
+/// caches' coherency (SDM Vol. 3A, table 12-5), on which hv's state that other CPUs share relies.
+fn cache_disable(block: &Block) {
+    let cr0 = cr::read_cr0();
+    let wanted = (cr0 & !(CR0_CD | CR0_NW)) | (block.reg(Reg::Cr0) & CR0_CD);
+    if wanted != cr0 {
+        // SAFETY: only CD and NW change, and caching stays coherent with NW clear: hv relies on
+        // coherent memory, not on its caches being on, and CD with NW clear is a valid CR0.
+        unsafe { cr::write_cr0(wanted) };
+    }
+}
+
+/// hv's CR0 bits in the root, PE and PG, with read shadow `shadow`: the vCPU's own, so that only
+/// its writes that toggle one exit (`hv_partition::root::cr`).
+fn cr0_owned(shadow: u64) -> Owned {
+    Owned {
+        mask: CR0_OWNED,
+        shadow,
+    }
+}
+
+/// hv's CR4 bits in the root, which the root reads as clear.
+fn cr4_owned() -> Owned {
+    Owned {
+        mask: CR4_OWNED,
+        shadow: CR4_SHADOW,
+    }
 }
 
 /// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, against the root's MTRR
