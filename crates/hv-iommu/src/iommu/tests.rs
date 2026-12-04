@@ -4,12 +4,14 @@
 use super::*;
 use crate::descriptor::{iotlb_domain, wait};
 use crate::mem::VtdMem;
-use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word, host_clflush};
 
-/// Memory for tables in host pages, which it reaches at their addresses.
+/// Memory for tables in host pages, which it reaches at their addresses, and which flushes its
+/// writes if the host has `clflush`.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables and queues use.
-    unsafe { VtdMem::new(0, true) }
+    // SAFETY: the tests' frames are host pages that only their tables and queues use, and the
+    // memory flushes only where CPUID reports `clflush`.
+    unsafe { VtdMem::new(0, host_clflush()) }
 }
 
 #[test]

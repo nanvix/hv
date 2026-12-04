@@ -12,6 +12,9 @@ use crate::addr::*;
 #[cfg(verus_only)]
 use crate::bits::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+
 verus! {
 
 /// The lowest address bit that selects an entry in a table at `level`. Level 1 is a page table,

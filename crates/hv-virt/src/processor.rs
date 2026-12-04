@@ -164,12 +164,14 @@ pub trait Processor {
     /// VMRESUME once launched; SVM: VMRUN). Every block has NMI exits on: hv owns physical NMIs,
     /// which carry its kicks to other CPUs, so none may reach a guest's own IDT. A child's block
     /// runs only with the intercepts that a child can't turn off, so no guest can hold the CPU in a
-    /// loop of exception deliveries without an exit. The exit leaves the block valid, which a
-    /// backend can make sure of without trusting the hardware: VMX checks the state that the exit
-    /// saved and, should a check fail, puts back the guest state from before the entry and reports
-    /// an unsupported exit. A backend may hold the entry back when hv has work for the CPU
-    /// (`Exit::Gated`): then nothing runs, the block keeps its launch state, and the planned
-    /// injection comes back as interrupted.
+    /// loop of exception deliveries without an exit, and with hv owning the bits of CR0 and CR4
+    /// whose effects or state VM transitions don't switch (`Guest::child_owned`). The exit leaves
+    /// the block valid, which a backend can make sure of without trusting the hardware: VMX checks
+    /// the state that the exit saved and, should a check fail, puts back the guest state from
+    /// before the entry and reports an unsupported exit. A backend may hold the entry back when hv
+    /// has work for the CPU (`Exit::Gated`), and a machine check may fail it (`Exit::MachineCheck`
+    /// with `entry`): then nothing runs, the block keeps its launch state, and the planned
+    /// injection comes back as interrupted (`Exit::entered`).
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -179,6 +181,7 @@ pub trait Processor {
             old(self).caps().allows(old(block).guest().intercepts),
             old(block).guest().intercepts.nmi,
             old(block).placement().child ==> old(block).guest().intercepts.child_safe(),
+            old(block).placement().child ==> old(block).guest().child_owned(),
         ensures
             final(self).cpu() == old(self).cpu(),
             final(self).caps() == old(self).caps(),
@@ -186,11 +189,11 @@ pub trait Processor {
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
             final(block).placement() == (Placement {
-                launched: old(block).placement().launched || !(info.exit is Gated),
+                launched: old(block).placement().launched || info.exit.entered(),
                 ..old(block).placement()
             }),
             ran(old(block).guest(), final(block).guest()),
-            info.exit is Gated ==> {
+            !info.exit.entered() ==> {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },

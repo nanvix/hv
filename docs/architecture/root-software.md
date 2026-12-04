@@ -130,9 +130,13 @@ sequenceDiagram
     loop until the guest stops, or the service does
         V->>D: run each VP, from a thread of its own
     end
-    O->>C: stop
-    C->>S: stop the service
-    S->>V: SIGTERM
+    alt the child powers off, resets, or triple-faults
+        V-->>S: the VMM exits with a status that says which:<br/>the service stops, or fails
+    else the operator stops it
+        O->>C: stop
+        C->>S: stop the service
+        S->>V: SIGTERM
+    end
     Note over V,D: the VMM exits, its file closes,<br/>and hvdrv tears the partition down
 ```
 
@@ -142,6 +146,13 @@ sequenceDiagram
   VP stays off every CPU until the thread thaws.
 - **No hv, no partitions:** the services depend on `/dev/hv`'s device, which exists only once `hvdrv` has found hv. A
   partition doesn't start without hv, and stops if `hvdrv` unloads.
+- **A service ends with its child.** The VMM exits when the child powers off, and the service stops. A reset, as
+  Linux does on a reboot, or a triple fault ends the VMM too, each with an exit status of its own: the service then
+  fails, `hvctl list` shows that status, and starting the partition again boots its child again.
+- **The partition limit:** `hvctl` refuses to start a child when hv already holds as many as it can, one fewer than
+  the partition limit that hv's discovery reports, since the root counts
+  ([hypercall interface](hypercall-interface.md#discovery)). So the operator learns it at once, rather than from the
+  VMM's failure to create the partition.
 
 ## Deployment
 
