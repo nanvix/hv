@@ -15,6 +15,7 @@ use hv_iommu::drhd::{self, Drhd};
 use hv_iommu::iommu::{DmaFault, Iommu};
 use hv_iommu::mem::VtdMem;
 use hv_iommu::regs::{Mmio, Status};
+use hv_mm::table::dmar::{Rmrr, Unit, register_bytes};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
@@ -39,22 +40,24 @@ const CPUID_CLFLUSH: u32 = 1 << 19;
 /// hv's VT-d units, translating with the root identity domain.
 pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
 
-/// What hv takes from the DMAR, copied out of the table, which hv's page tables don't map.
+/// What hv takes from the DMAR, copied out of the table, which hv's page tables don't map. hv-mm
+/// decides which frames the RMRRs and the units' registers touch, and refuses the records that
+/// make no sense (`FrameTable::from_platform`).
 pub struct Dmar {
     /// The Host Address Width field: the platform's DMA address width, in bits, minus one.
     pub haw: u8,
     /// The remapping units, which `drhd::check` accepted.
     pub units: Vec<Drhd>,
-    /// Each unit's register window: its base and its size in bytes.
-    pub windows: Vec<(u64, u64)>,
-    /// The memory that devices keep using for DMA (the RMRRs): bases and sizes in bytes.
-    pub reserved: Vec<(u64, u64)>,
+    /// Each unit's registers: their base and the DRHD's size field.
+    pub windows: Vec<Unit>,
+    /// The memory that devices keep using for DMA (the RMRRs): each one's first and last byte.
+    pub rmrrs: Vec<Rmrr>,
 }
 
-/// Reads the units and the RMRRs from `table`, the firmware's DMAR, whose units' register
-/// windows must lie below `identity_end`, on the entry identity map, where hv brings them up.
-/// Without a valid DMAR, hv refuses to start: VT-d is what keeps devices out of its memory. So it
-/// does without a unit that catches every device, unless `unsafe_settings` lets it.
+/// Reads the units and the RMRRs from `table`, the firmware's DMAR, whose units' registers must
+/// lie below `identity_end`, on the entry identity map, where hv brings them up. Without a valid
+/// DMAR, hv refuses to start: VT-d is what keeps devices out of its memory. So it does without a
+/// unit that catches every device, unless `unsafe_settings` lets it.
 pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSettings) -> Dmar {
     let without_catch_all = unsafe_settings.flags & UnsafeSettings::VTD_WITHOUT_CATCH_ALL != 0;
     if without_catch_all {
@@ -74,7 +77,7 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
         haw: table.host_address_width(),
         units: Vec::new(),
         windows: Vec::new(),
-        reserved: Vec::new(),
+        rmrrs: Vec::new(),
     };
     for structure in table.structures() {
         match structure {
@@ -84,21 +87,16 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
                     segment: unit.segment,
                     flags: unit.flags,
                 });
-                dmar.windows
-                    .push((unit.register_base, PAGE_SIZE << (unit.size & 0xf)));
+                dmar.windows.push(Unit {
+                    base: unit.register_base,
+                    size: unit.size,
+                });
             }
             // The limit is the region's last byte.
-            RemappingStructure::Rmrr(region) => match region.limit.checked_add(1) {
-                Some(end) if end > region.base => {
-                    dmar.reserved.push((region.base, end - region.base))
-                }
-                _ => stop::fatal(|| {
-                    error!(
-                        "hv refuses to start: the DMAR's RMRR {:#x}..={:#x} is empty or wraps",
-                        region.base, region.limit
-                    )
-                }),
-            },
+            RemappingStructure::Rmrr(region) => dmar.rmrrs.push(Rmrr {
+                base: region.base,
+                last: region.limit,
+            }),
             _ => {}
         }
     }
@@ -108,43 +106,49 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
     if dmar.units.len() > MAX_UNITS {
         stop::fatal(|| error!("hv refuses to start: more than {MAX_UNITS} VT-d units"));
     }
-    for &(base, size) in &dmar.windows {
-        if base.checked_add(size).is_none_or(|end| end > identity_end) {
+    for window in &dmar.windows {
+        // `None` if the registers run past the end of the address space.
+        let end = window.frames().map(|frames| frames.start + frames.pages);
+        if end.is_none_or(|end| end > identity_end / PAGE_SIZE) {
             stop::fatal(|| {
                 error!(
-                    "hv refuses to start: the VT-d unit at {base:#x} lies beyond the entry \
-                     identity map"
+                    "hv refuses to start: the VT-d unit at {:#x} lies beyond the entry identity \
+                     map",
+                    window.base
                 )
             });
         }
     }
-    for (unit, &(base, size)) in dmar.units.iter().zip(&dmar.windows) {
+    for (unit, window) in dmar.units.iter().zip(&dmar.windows) {
         info!(
-            "VT-d unit at {base:#x}, {size:#x} bytes, segment {}, flags {:#x}",
-            unit.segment, unit.flags
+            "VT-d unit at {:#x}, {:#x} bytes, segment {}, flags {:#x}",
+            window.base,
+            register_bytes(window.size),
+            unit.segment,
+            unit.flags
         );
     }
-    for &(base, size) in &dmar.reserved {
-        info!("DMAR reserves {base:#x}..{:#x}", base + size);
+    for rmrr in &dmar.rmrrs {
+        info!("DMAR reserves {:#x}..={:#x}", rmrr.base, rmrr.last);
     }
     dmar
 }
 
-/// The mappings of the units' registers in hv's page tables: each window at its identity address,
-/// read-write, never executable, uncached, and global.
+/// The mappings of the units' registers in hv's page tables: the frames that each unit's
+/// registers touch, at their identity addresses, read-write, never executable, uncached, and
+/// global.
 pub fn segments(dmar: &Dmar) -> Vec<Segment> {
+    // `parse` refused every unit whose registers run past the end of the address space.
     dmar.windows
         .iter()
-        .map(|&(base, size)| {
-            let start = base / PAGE_SIZE;
-            Segment {
-                virt: start * PAGE_SIZE,
-                phys: start * PAGE_SIZE,
-                pages: (base + size).div_ceil(PAGE_SIZE) - start,
-                access: Access::ReadWrite,
-                cache: Cache::Uncacheable,
-                global: true,
-            }
+        .filter_map(Unit::frames)
+        .map(|frames| Segment {
+            virt: frames.start * PAGE_SIZE,
+            phys: frames.start * PAGE_SIZE,
+            pages: frames.pages,
+            access: Access::ReadWrite,
+            cache: Cache::Uncacheable,
+            global: true,
         })
         .collect()
 }
