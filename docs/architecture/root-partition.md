@@ -185,11 +185,12 @@ sequenceDiagram
     FRED (hv's VMX model assumes that FRED transitions are off);
   - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
     nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
-  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, HFI and
-    Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX force-abort, architectural LBRs,
-    HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and fields, and only their dedicated
-    leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH, HRESET's 20H, and PCONFIG's
-    1BH): the leaves they share with other features keep the rest of their enumeration;
+  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, fast
+    `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX
+    force-abort, architectural LBRs, HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and
+    fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
+    and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
+    features keep the rest of their enumeration;
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and
@@ -215,6 +216,14 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
   `IA32_FEATURE_CONTROL` reads clear the SGX enables, so a root kernel never uses it. CPUID doesn't control ENCLS
   itself, though, so where firmware enabled SGX, a root that ignores its CPUID could still execute it. Trapping
   it, so that it raises #UD, is later hardening (`perf-hardening`), once hv's hardware model covers ENCLS exiting.
+
+These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
+memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
+states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
+policies answer as hv-spec's handlings say. That proof covers the platforms whose only sleep registers are PM1
+control registers in I/O space and whose FADT names no SMI command port; the others wait for the sleep item in
+[open points](#open-points). hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs
+only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|
@@ -271,8 +280,10 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 ## Open points
 
 - The `IA32_FEATURE_CONTROL` and TXT cases at boot, such as a CPU whose firmware locked VMX off (`vmx-enable`).
-- Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
-  registers in memory space: hv must police it too, or refuse to start (`root-vmx`).
+- Sleep control outside the PM1 control registers' I/O ports, such as a hardware-reduced FADT's sleep control
+  register, PM1 control registers in memory space, or firmware's S4BIOS request through the SMI command port: hv
+  must police it too, or refuse to start (`root-vmx`). Until it does, T3's intercept proof leaves those platforms
+  out.
 - hv-managed early microcode (not scheduled).
 
 Related: [boot](boot.md), [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md).

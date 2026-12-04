@@ -11,8 +11,9 @@
 //! fields that VM-entry checks read as the current VMCS then holds them, whatever it held before in
 //! the fields that `run` doesn't write. `run` ensures that they pass the checks too (`proofs`).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
-//! the processor holds, and the next entry checks it again. The shadow's controls stay the
-//! caller's: they say how the next entry goes (`run`).
+//! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
+//! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
+//! the next entry goes (`run`).
 
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
@@ -26,6 +27,8 @@ use crate::vmcs::{Vmcs, field};
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -51,6 +54,14 @@ pub struct Exit {
     pub idt_vectoring_info: u32,
     pub idt_vectoring_error_code: u32,
     pub guest_physical: u64,
+    /// The guest-linear address, where the exit qualification says that it's valid (§30.2.1).
+    pub guest_linear: u64,
+}
+
+/// Whether IDT-vectoring information `info` reports that the exit interrupted an NMI's delivery:
+/// it's valid (bit 31), with interruption type NMI (2, bits 10:8) (§30.2.4).
+pub open spec fn nmi_cut_short(info: u32) -> bool {
+    info & 0x8000_0000 != 0 && (info >> 8) & 7 == 2
 }
 
 /// Makes `vmcs` this processor's current VMCS, clear: VMCLEAR, then VMPTRLD (§27.11.3).
@@ -261,7 +272,11 @@ fn read_segment(index: u32) -> Result<Segment, VmFail>
 }
 
 /// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`.
-fn read_guest(v: &mut Vmcs) -> Result<(), VmFail> {
+fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
+    ensures
+        spec::kept(*old(v), *final(v)),
+        final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
+{
     v.checked.guest.cr0 = vmx::vmread(field::GUEST_CR0)?;
     v.checked.guest.cr3 = vmx::vmread(field::GUEST_CR3)?;
     v.checked.guest.cr4 = vmx::vmread(field::GUEST_CR4)?;
@@ -309,8 +324,44 @@ fn read_exit() -> Result<Exit, VmFail> {
             idt_vectoring_info: vmx::vmread(field::IDT_VECTORING_INFO)? as u32,
             idt_vectoring_error_code: vmx::vmread(field::IDT_VECTORING_ERROR_CODE)? as u32,
             guest_physical: vmx::vmread(field::GUEST_PHYSICAL_ADDRESS)?,
+            guest_linear: vmx::vmread(field::GUEST_LINEAR_ADDRESS)?,
         },
     )
+}
+
+/// Puts back the bits of CR0 and CR4 that hv owns (`cr0_mask`, `cr4_mask`) as they were before
+/// the entry, `cr0` and `cr4`, in the guest state that an exit saved. The guest can't change them:
+/// a MOV to CR0 or CR4, CLTS, or LMSW that would change what the guest reads for one exits, and one
+/// that doesn't leaves it. VM entry doesn't load CR0's ET, NW, CD, and reserved bits from the field,
+/// though (SDM Vol. 3C §28.3.2.1), so the CR0 that the exit saved can differ from the field in those.
+fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
+    ensures
+        *final(vmcs) == (Vmcs {
+            checked: crate::vmcs::Checked {
+                guest: hv_hwspec::vmx::guest::VmcsGuest {
+                    cr0: final(vmcs).checked.guest.cr0,
+                    cr4: final(vmcs).checked.guest.cr4,
+                    ..old(vmcs).checked.guest
+                },
+                ..old(vmcs).checked
+            },
+            ..*old(vmcs)
+        }),
+        final(vmcs).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask == cr0 & old(
+            vmcs,
+        ).unchecked.cr0_mask,
+        final(vmcs).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask == cr4 & old(
+            vmcs,
+        ).unchecked.cr4_mask,
+{
+    let (m0, m4) = (vmcs.unchecked.cr0_mask, vmcs.unchecked.cr4_mask);
+    let (saved0, saved4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
+    vmcs.checked.guest.cr0 = (saved0 & !m0) | (cr0 & m0);
+    vmcs.checked.guest.cr4 = (saved4 & !m4) | (cr4 & m4);
+    proof {
+        assert(((saved0 & !m0) | (cr0 & m0)) & m0 == cr0 & m0) by (bit_vector);
+        assert(((saved4 & !m4) | (cr4 & m4)) & m4 == cr4 & m4) by (bit_vector);
+    }
 }
 
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
@@ -325,6 +376,10 @@ fn read_exit() -> Result<Exit, VmFail> {
 /// clears an event that it injected, or the entry injects it again, and sets "IA-32e mode guest"
 /// from the guest's IA32_EFER.LMA, which the check holds to it with "load IA32_EFER" (§29.3.1.1).
 ///
+/// An exit that interrupts an NMI's delivery (`nmi_cut_short`) leaves the blocking by NMI that the
+/// delivery set, though no handler runs: `run` drops it from the state that it reads back, so that
+/// the NMI can be injected again, which VM entry refuses under blocking by NMI (§29.3.1.5).
+///
 /// # Safety
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
@@ -332,6 +387,7 @@ fn read_exit() -> Result<Exit, VmFail> {
 /// what it may use.
 pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
     ensures
+        spec::kept(*old(vmcs), *final(vmcs)),
         r is Ok ==> hv_hwspec::vmx::entry::vm_entry_checks_pass(
             caps@,
             old(vmcs).checked,
@@ -342,6 +398,15 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
         // VMRESUME, the VMCS that its entry finds, the shadow written over whatever the VMCS held
         // before, passes the VM-entry checks (`spec::ran`, and `proofs::lemma_t8` for hv-spec's T8).
         spec::ran(caps@, *old(vmcs), r),
+        // The guest leaves the CR0 and CR4 bits that hv owns.
+        r is Ok ==> final(vmcs).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask == old(
+            vmcs,
+        ).checked.guest.cr0 & old(vmcs).unchecked.cr0_mask,
+        r is Ok ==> final(vmcs).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask == old(
+            vmcs,
+        ).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask,
+        r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
+            ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
 {
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
@@ -353,6 +418,7 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
         }
     }
     let launched = vmcs.launched;
+    let (cr0, cr4) = (vmcs.checked.guest.cr0, vmcs.checked.guest.cr4);
     let mut gprs = Gprs { regs: vmcs.gprs };
     // SAFETY: the caller guarantees that the VMCS is current, returns its exits to hv, and confines
     // the guest; the check above guarantees that the entry passes the modeled checks.
@@ -378,10 +444,18 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs) -> (r: Result<Exit, NotRun>)
     if exit.reason & 0x8000_0000 == 0 {
         vmcs.launched = true;
     }
-    match read_guest(vmcs) {
-        Ok(()) => Ok(exit),
-        Err(failed) => Err(NotRun::Failed(failed)),
+    if let Err(failed) = read_guest(vmcs) {
+        return Err(NotRun::Failed(failed));
     }
+    keep_owned(vmcs, cr0, cr4);
+    if exit.idt_vectoring_info & 0x8000_0000 != 0 && (exit.idt_vectoring_info >> 8) & 7 == 2 {
+        let intr = vmcs.checked.guest.interruptibility;
+        vmcs.checked.guest.interruptibility = intr & !8;
+        proof {
+            assert(intr & !8u32 & 8 == 0) by (bit_vector);
+        }
+    }
+    Ok(exit)
 }
 
 } // verus!

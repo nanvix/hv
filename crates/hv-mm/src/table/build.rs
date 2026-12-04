@@ -8,13 +8,14 @@ use core::fmt;
 
 use super::*;
 use crate::region::{Region, RegionKind};
+use crate::table::dmar::{Rmrr, Unit};
 #[cfg(verus_only)]
 use crate::table::spec::{state_of, valid_code, with_range};
 #[cfg(verus_only)]
 use hv_spec::state::FrameState;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -50,6 +51,13 @@ pub enum Refusal {
     /// MMIO that hv keeps from the root lies above the table's span, frames `0..span`: the table
     /// can't make it hv's, and the root would reach it as reserved.
     KeptAboveSpan { range: Range, span: u64 },
+    /// The DMAR's RMRR ends before it begins.
+    Rmrr(Rmrr),
+    /// The DMAR's RMRR shares a frame with a remapping unit's registers, which hv keeps from the
+    /// root and its devices.
+    RmrrUnit { rmrr: Rmrr, unit: Unit },
+    /// The DMAR's remapping unit has registers that run past the end of the address space.
+    Unit(Unit),
 }
 
 impl FrameTable {
@@ -74,9 +82,15 @@ impl FrameTable {
                     &&& table@ == spec::booted(regions@, limit as nat, hv@, firmware@, kept@)
                     &&& spec::hv_ranges(table@, hv@, hv@.len() as int)
                     &&& spec::hv_ranges(table@, kept@, kept@.len() as int)
+                    &&& forall|i: int|
+                        0 <= i < firmware@.len() ==> #[trigger] firmware@[i].end() <= limit
                 },
-                Err(refusal) => refusal is Map ==> !(LOW_FRAMES <= limit <= usize::MAX
-                    && crate::region::spec::valid(regions@, limit as nat)),
+                Err(refusal) => {
+                    &&& refusal is Map || refusal is Hv || refusal is Firmware || refusal is KeptRam
+                        || refusal is KeptAboveSpan
+                    &&& refusal is Map ==> !(LOW_FRAMES <= limit <= usize::MAX
+                        && crate::region::spec::valid(regions@, limit as nat))
+                },
             },
     {
         if limit < LOW_FRAMES || usize::try_from(limit).is_err() || !crate::region::check(
@@ -120,6 +134,7 @@ impl FrameTable {
                 spec::booting(table@),
                 table@ == spec::with_ranges(carved, firmware@.take(i as int), FrameState::Reserved),
                 spec::hv_ranges(table@, hv@, hv@.len() as int),
+                forall|j: int| 0 <= j < i ==> #[trigger] firmware@[j].end() <= limit,
             decreases firmware@.len() - i,
         {
             let range = firmware[i];
@@ -152,6 +167,7 @@ impl FrameTable {
                 table@ == spec::with_ranges(reserved, kept@.take(i as int), FrameState::Hv),
                 spec::hv_ranges(table@, hv@, hv@.len() as int),
                 spec::hv_ranges(table@, kept@, i as int),
+                forall|j: int| 0 <= j < firmware@.len() ==> #[trigger] firmware@[j].end() <= limit,
             decreases kept@.len() - i,
         {
             let range = kept[i];
@@ -490,6 +506,28 @@ impl fmt::Display for Refusal {
                     "MMIO {range} that hv keeps from the root lies above the frame table's \
                      span, which ends at {:#x}",
                     u128::from(*span) << 12
+                )
+            },
+            Refusal::Rmrr(rmrr) => {
+                write!(f, "the DMAR's RMRR {:#x}..={:#x} ends before it begins", rmrr.base, rmrr.last)
+            },
+            Refusal::RmrrUnit { rmrr, unit } => {
+                write!(
+                    f,
+                    "the DMAR's RMRR {:#x}..={:#x} shares a frame with the registers of the \
+                     remapping unit at {:#x}",
+                    rmrr.base,
+                    rmrr.last,
+                    unit.base
+                )
+            },
+            Refusal::Unit(unit) => {
+                write!(
+                    f,
+                    "the registers of the DMAR's remapping unit at {:#x}, of size field {:#x}, \
+                     run past the end of the address space",
+                    unit.base,
+                    unit.size
                 )
             },
         }

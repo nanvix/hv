@@ -43,6 +43,7 @@ default = ["libfuzzer"]
 libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
 
 [dependencies]
+arbitrary = { version = "=1.5.0", features = ["derive"] }
 hv-abi-verus = { path = "../crates/hv-abi-verus" }
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-guest = { path = "../crates/hv-guest" }
@@ -50,6 +51,7 @@ hv-hypercall = { path = "../crates/hv-hypercall" }
 hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
+hv-spec = { path = "../crates/hv-spec" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
 # The root workspace's vstd, which an xtask test checks this against.
 vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false, features = ["alloc"] }
@@ -113,6 +115,27 @@ bench = false
 [[bin]]
 name = "acpi-xsdt"
 path = "fuzz_targets/acpi-xsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hypercalls"
+path = "fuzz_targets/hypercalls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root"
+path = "fuzz_targets/root.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vmcall"
+path = "fuzz_targets/vmcall.rs"
 test = false
 doc = false
 bench = false

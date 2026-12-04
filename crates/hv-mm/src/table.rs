@@ -8,6 +8,8 @@ use alloc::vec::Vec;
 use vstd::prelude::*;
 
 pub mod build;
+pub mod dmar;
+pub mod platform;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod scan;

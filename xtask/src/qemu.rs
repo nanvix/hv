@@ -340,7 +340,9 @@ fn esp_files(
             fs::read(&source).with_context(|| format!("failed to read {}", source.display()))?;
         files.push((esp_path(path), data));
     }
-    for (path, package) in &scenario.esp.kernels {
+    // A kernel goes on the ESP as its flat image, which boots as a bzImage, and so does a payload,
+    // which a driver hands to a partition.
+    for (path, package) in scenario.esp.kernels.iter().chain(&scenario.esp.payloads) {
         let image = images
             .get(package)
             .with_context(|| format!("{package} isn't a bare-metal package"))?;
@@ -354,15 +356,32 @@ fn esp_files(
 }
 
 /// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
-/// passes them the disk's command line and the scenario's arguments.
+/// passes them the root's command line in a scenario (`root_boot_files`).
 fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
-    let cmdline = [
+    root_boot_files(boot, root.cmdline.as_deref())
+}
+
+/// The ESP files that boot `boot`'s kernel and initramfs, with an hv.toml whose command line is the
+/// disk's, then `no_timer_check`, then the scenario's arguments, if any, one space apart.
+///
+/// At boot, Linux checks that the PIT's ticks reach it through the I/O APIC: more than 4 must arrive
+/// within 40,000,000,000/HZ TSC cycles, which it waits before it knows the TSC's frequency. Under
+/// nested virtualization on a loaded host, QEMU's ticks can come that late, and the root then panics
+/// with "IO-APIC + timer doesn't work!", although the route works. Only the scenarios skip the
+/// check: the disk's own command line, which the bare-metal image boots with (`cargo xtask image
+/// usb`), keeps it.
+fn root_boot_files(boot: RootBoot, args: Option<&str>) -> Result<Vec<(String, Vec<u8>)>> {
+    let parts: Vec<&str> = [
         boot.cmdline.as_str(),
-        root.cmdline.as_deref().unwrap_or_default(),
+        "no_timer_check",
+        args.unwrap_or_default(),
     ]
-    .join(" ");
-    let toml = hv_toml(cmdline.trim())?;
+    .into_iter()
+    .map(str::trim)
+    .filter(|part| !part.is_empty())
+    .collect();
+    let toml = hv_toml(&parts.join(" "))?;
     Ok(boot.files(toml))
 }
 

@@ -22,14 +22,15 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[esp] boot` | The bare-metal package that boots as `\EFI\BOOT\BOOTX64.EFI` (default `hvloader`). hv is always `\EFI\hv\hv.elf` |
 | `[esp.files]` | More ESP files, each an ESP path and a source path relative to the repository root, for example `'EFI/hv/hv.toml' = "tests/scenarios/boot-smoke/hv.toml"` |
 | `[esp.kernels]` | Linux boot-protocol kernels on the ESP, each an ESP path and a bare-metal package, for example `'EFI/hv/vmlinuz' = "payloads"`. The package's flat image goes there as a bzImage: its ELF's loadable segments at their physical addresses, as `llvm-objcopy -O binary` lays them out |
+| `[esp.payloads]` | Flat test payloads on the ESP, for the partitions that a driver in the root runs, each an ESP path and a bare-metal package, for example `'hv-test/child-payload.bin' = "child-payload"`. The package's flat image goes there, as in `[esp.kernels]` |
 | `[kernel] package` | A bare-metal package that QEMU boots directly with `-kernel`, through its Xen PVH note, under QEMU's own firmware (SeaBIOS) instead of OVMF and an ESP. Such a scenario can't have an `[esp]` |
 | `[kernel] image` | Instead of `package`: a Linux kernel image, relative to the repository root, such as the minimal child's `target/images/minimal/vmlinuz` from `cargo xtask images`, which QEMU boots the same way through the Linux boot protocol |
 | `[kernel] cmdline` | The command line that QEMU passes to that package or image (`-append`) |
 | `[kernel] initrd` | A bare-metal package whose flat image (as in `[esp.kernels]`) QEMU passes as the initrd (`-initrd`): the PVH start info's first module |
 | `[kernel] initrd-image` | Instead of `initrd`: an initrd, relative to the repository root, such as `target/images/minimal/initramfs.img` |
 | `[root] disk` | A root disk image, such as `target/images/root.raw` from `cargo xtask images`, which QEMU attaches as an NVMe disk with `snapshot=on`, so the run's writes are discarded |
-| `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line |
-| `[root] cmdline` | Arguments that hv.toml adds after the disk's command line |
+| `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line, then `no_timer_check` |
+| `[root] cmdline` | Arguments that hv.toml adds after those |
 | `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). Needs `[root]` |
 | `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
 | `[screen] after` | A check of the display: once `hv.log` contains this text, xtask has QEMU dump the screen to `screen.ppm` through its monitor, which then connects to xtask (otherwise the monitor is off). The dump stays in `target/qemu/<name>/`. The run fails if QEMU ends before the text or the dump |
@@ -37,11 +38,16 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 
 A failed run prints the last lines of both serial logs.
 
+A `[root]` scenario's root skips Linux's boot-time check that the PIT's ticks reach it through the I/O APIC
+(`no_timer_check`): under nested virtualization on a loaded host, QEMU's ticks can come too late for the check,
+and the root then panics although the route works. The bare-metal image (`cargo xtask image usb`) keeps the check.
+
 ## Drivers in the root
 
 A `[root]` scenario can run a test driver in the root without a new root image: its `[root] cmdline` has systemd
 run the driver from hv's ESP, which the root mounts by-id (`/dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp`) at
-`/run/hv-esp`, and `[esp.files]` puts the driver and its data there (`child-linux.toml` shows how). The driver ends
+`/run/hv-esp`, and `[esp.files]` puts the driver and its data there (`child-linux.toml` shows how), and
+`[esp.payloads]` the flat payloads that it runs in partitions, built from this tree. The driver ends
 the run through isa-debug-exit. `lib/hv-test.sh` holds the drivers' helpers, which keep to what the root image has
 (it has no awk). A scenario puts the file on the ESP as `hv-test/lib/hv-test.sh`, and the driver sources it from
 there. It offers:

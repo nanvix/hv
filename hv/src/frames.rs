@@ -42,7 +42,8 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
             pages: region.pages,
             kind: match region.kind {
                 Kind::Ram => RegionKind::Ram,
-                // hv-boot's regions are only RAM or firmware memory: hv's ranges come below.
+                // No region is hv's: `hv_boot::map::kind` makes each descriptor RAM or firmware
+                // memory, and hv's ranges come below, from validation. One would stay hv's.
                 Kind::Hv => RegionKind::Hv,
                 Kind::Firmware(_) => RegionKind::Reserved,
             },
