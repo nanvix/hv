@@ -8,8 +8,13 @@ use crate::caps::Caps;
 use crate::regs::{Bus, PFO, Regs, WINDOW};
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use hv_hwspec::bits::bits;
+
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -43,11 +48,30 @@ impl Records {
         &&& self.offset + 16 * self.count <= WINDOW
     }
 
+    pub closed spec fn spec_offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub closed spec fn spec_count(&self) -> u64 {
+        self.count
+    }
+
+    /// These are the fault-recording registers that CAP_REG value `cap` locates
+    /// (`spec::record`).
+    pub open spec fn of(&self, cap: u64) -> bool {
+        &&& self.spec_offset() == (bits(cap, 33, 24) * 16) as u64
+        &&& self.spec_count() == (bits(cap, 47, 40) + 1) as u64
+    }
+
     /// The fault-recording registers of a unit with capabilities `caps`, if they lie in the
     /// first page of its register set, which hv maps.
     pub fn new(caps: &Caps) -> (r: Option<Records>)
         ensures
-            r matches Some(records) ==> records.wf(),
+            r matches Some(records) ==> {
+                &&& records.wf()
+                &&& records.spec_offset() == caps.fro
+                &&& records.spec_count() == caps.nfr
+            },
     {
         if caps.fro & 0xf == 0 && caps.nfr >= 1 && caps.fro <= WINDOW && caps.nfr <= (WINDOW
             - caps.fro) / 16 {
@@ -77,6 +101,7 @@ fn decode(lo: u64, hi: u64) -> Fault {
 pub fn take_fault<B: Bus>(regs: &mut Regs<B>, records: &Records) -> (fault: Option<Fault>)
     requires
         records.wf(),
+        records.of(old(regs).hw().cap),
     ensures
         final(regs).hw() == old(regs).hw(),
 {
@@ -94,6 +119,7 @@ pub fn take_fault<B: Bus>(regs: &mut Regs<B>, records: &Records) -> (fault: Opti
     while i < records.count
         invariant
             records.wf(),
+            records.of(regs.hw().cap),
             first < records.count,
             regs.hw() == old(regs).hw(),
         decreases records.count - i,

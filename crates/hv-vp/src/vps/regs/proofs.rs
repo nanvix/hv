@@ -7,8 +7,10 @@ use hv_abi_verus::register::interrupt_state;
 use hv_hypercall::page::spec::le_bytes;
 use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_spec::abi::decode::{le_u16, le_u32, le_u64, le_u128};
+use hv_spec::abi::xsave::mxcsr_byte;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
 
+use super::super::xsave::spec::mxcsr_loaded;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 
@@ -104,7 +106,10 @@ pub proof fn lemma_xmm_written(
         forall|j: int|
             0 <= j < 16 && j != k ==> #[trigger] xmm_bits(after, j) == xmm_bits(before, j),
         forall|i: int|
-            0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> #[trigger] after[i] == before[i],
+            0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> #[trigger] after[i]
+                == before[i],
+        forall|i: int|
+            24 <= i < 28 ==> #[trigger] mxcsr_loaded(after, i) == mxcsr_loaded(before, i),
         after[512] & 0xfd == before[512] & 0xfd,
         le_u64(after, 512) & 2 != 0,
 {
@@ -140,6 +145,15 @@ pub proof fn lemma_xmm_written(
             lemma_zero_u128(cleared, o);
         } else {
             lemma_le_u64_frame(after, before, 512);
+        }
+    }
+    assert forall|i: int| 24 <= i < 28 implies #[trigger] mxcsr_loaded(after, i) == mxcsr_loaded(
+        before,
+        i,
+    ) by {
+        assert(after[i] == cleared[i]);
+        if le_u64(before, 512) & 2 != 0 {
+            assert(cleared == before);
         }
     }
 }

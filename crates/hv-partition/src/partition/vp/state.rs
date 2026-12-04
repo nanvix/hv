@@ -24,7 +24,7 @@ use hv_spec::abi::encode::xsave_state;
 #[cfg(verus_only)]
 use hv_spec::abi::xsave;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::idle_child_vp;
+use hv_spec::hypercall::vp::{idle_child_vp, page_registers};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -225,7 +225,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         super::proofs::lemma_kept(before, *self, pre@);
                         super::proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v, 0);
                     return (
                         Err(Error::Invalid(Reason::VpState)),
                         0,
@@ -318,10 +318,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// first of which is root frame `first`, which the call copies into `state`, over what it
     /// takes from the VP's register page, as SetVpRegisters does, which it copies into `page`.
     /// The state must be an area that the VP can take, and the VP must be able to hold each
-    /// register that the call writes. The call holds a finalized child's VP while it works. It
-    /// takes effect where the VP is as the hold found it, `r.2`. If a dispatch runs the VP, on a
-    /// CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP runs, and
-    /// the view stays `pre`.
+    /// register that the call writes. When it succeeds, the call rewrites the VP's register page
+    /// from the VP's state, with no field dirty. The call holds a finalized child's VP while it
+    /// works. It takes effect where the VP is as the hold found it, `r.2`. If a dispatch runs the
+    /// VP, on a CPU other than `me`, the caller's, the call fails in a state `r.2` where the VP
+    /// runs, and the view stays `pre`.
     #[allow(clippy::too_many_arguments, reason = "the call's inputs, its CPU, and its ghost state")]
     pub fn set_vp_state(
         &mut self,
@@ -360,6 +361,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& inv(lin)
                         &&& count * PAGE_SIZE >= xsave_size(vp)
                         &&& xsave_regs(vp, final(state)@) is Some
+                        &&& valid_all::<V>(vp.cpuid, taken::<V>(dirty(final(page)@), vp))
                         &&& valid(lin, call)
                         &&& output(lin, call, Output::None)
                         &&& post == model::set_state(lin, v, regs, vp.activity, 0)
@@ -371,7 +373,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& count * PAGE_SIZE >= xsave_size(vp)
                         &&& xsave_regs(vp, final(state)@) is Some
                         &&& idle_child_vp(lin, v)
-                        &&& !valid(lin, call)
+                        &&& !(valid_all::<V>(vp.cpuid, taken::<V>(dirty(final(page)@), vp))
+                            && values_valid(vp, regs))
                         &&& post == lin
                     },
                     Err(Error::Invalid(Reason::Parameter)) => {
@@ -435,7 +438,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         super::proofs::lemma_kept(before, *self, pre@);
                         super::proofs::lemma_hold_failed(before, pre@, v, _cpu as nat, me as nat);
                     }
-                    let ghost lin = model::dispatch(pre@, _cpu as nat, v);
+                    let ghost lin = model::dispatch(pre@, _cpu as nat, v, 0);
                     return (Err(Error::Invalid(Reason::VpState)), pre, Ghost(lin));
                 }
                 true
@@ -527,9 +530,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost call = Call::SetVpState { vp: v, regs, activity: vp.activity };
         proof {
             assert(written(d, shadow, pr) == taken::<V>(d, vp).union_prefer_right(pr));
+            assert(written(d, shadow, Map::<RegId, int>::empty()) =~= taken::<V>(d, vp));
+            assert(lists::<V>(Seq::empty(), changed@));
             proofs::lemma_taken_names::<V>(changed@, vp);
+            assert forall|n: RegId| #[trigger]
+                regs.contains_key(n) implies !page_registers().contains(n) by {
+                if !taken::<V>(d, vp).contains_key(n) {
+                    assert(xregs.contains_key(n));
+                }
+            }
         }
-        let ok = regs::values_ok(&self.vps, slot, index, pairs, changed, shadow);
+        let ok = regs::taken_ok(&self.vps, slot, index, changed, shadow) && regs::values_ok(
+            &self.vps,
+            slot,
+            index,
+            pairs,
+            changed,
+            shadow,
+        );
         if !ok || !self.vps.state_valid(slot, index, state) {
             if held {
                 self.vps.release();
@@ -550,6 +568,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_xsave_regs_cpuid(vp, self.vps.vps(p as nat)[index as nat], state@);
         }
         self.vps.set_state(slot, index, state);
+        self.vps.rewrite_page(slot, index);
         if held {
             self.vps.release();
         }

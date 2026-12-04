@@ -8,13 +8,14 @@ use core::fmt;
 
 use super::*;
 use crate::region::{Region, RegionKind};
+use crate::table::dmar::{Rmrr, Unit};
 #[cfg(verus_only)]
 use crate::table::spec::{state_of, valid_code, with_range};
 #[cfg(verus_only)]
 use hv_spec::state::FrameState;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -50,6 +51,13 @@ pub enum Refusal {
     /// MMIO that hv keeps from the root lies above the table's span, frames `0..span`: the table
     /// can't make it hv's, and the root would reach it as reserved.
     KeptAboveSpan { range: Range, span: u64 },
+    /// The DMAR's RMRR ends before it begins.
+    Rmrr(Rmrr),
+    /// The DMAR's RMRR shares a frame with a remapping unit's registers, which hv keeps from the
+    /// root and its devices.
+    RmrrUnit { rmrr: Rmrr, unit: Unit },
+    /// The DMAR's remapping unit has registers that run past the end of the address space.
+    Unit(Unit),
 }
 
 impl FrameTable {
@@ -74,9 +82,15 @@ impl FrameTable {
                     &&& table@ == spec::booted(regions@, limit as nat, hv@, firmware@, kept@)
                     &&& spec::hv_ranges(table@, hv@, hv@.len() as int)
                     &&& spec::hv_ranges(table@, kept@, kept@.len() as int)
+                    &&& forall|i: int|
+                        0 <= i < firmware@.len() ==> #[trigger] firmware@[i].end() <= limit
                 },
-                Err(refusal) => refusal is Map ==> !(LOW_FRAMES <= limit <= usize::MAX
-                    && crate::region::spec::valid(regions@, limit as nat)),
+                Err(refusal) => {
+                    &&& refusal is Map || refusal is Hv || refusal is Firmware || refusal is KeptRam
+                        || refusal is KeptAboveSpan
+                    &&& refusal is Map ==> !(LOW_FRAMES <= limit <= usize::MAX
+                        && crate::region::spec::valid(regions@, limit as nat))
+                },
             },
     {
         if limit < LOW_FRAMES || usize::try_from(limit).is_err() || !crate::region::check(
@@ -120,6 +134,7 @@ impl FrameTable {
                 spec::booting(table@),
                 table@ == spec::with_ranges(carved, firmware@.take(i as int), FrameState::Reserved),
                 spec::hv_ranges(table@, hv@, hv@.len() as int),
+                forall|j: int| 0 <= j < i ==> #[trigger] firmware@[j].end() <= limit,
             decreases firmware@.len() - i,
         {
             let range = firmware[i];
@@ -152,6 +167,7 @@ impl FrameTable {
                 table@ == spec::with_ranges(reserved, kept@.take(i as int), FrameState::Hv),
                 spec::hv_ranges(table@, hv@, hv@.len() as int),
                 spec::hv_ranges(table@, kept@, i as int),
+                forall|j: int| 0 <= j < firmware@.len() ==> #[trigger] firmware@[j].end() <= limit,
             decreases kept@.len() - i,
         {
             let range = kept[i];
@@ -221,14 +237,20 @@ impl FrameTable {
             }
             i += 1;
         }
-        let mut table = FrameTable { codes: vec![RESERVED; span as usize], limit };
+        let mut table = FrameTable { codes: vec![RESERVED; span as usize], limit, hv: 0, root: 0 };
         assert(table@ =~= spec::described(regions@, 0, limit as nat));
+        proof {
+            assert forall|f: nat| f < limit implies #[trigger] table@[f]
+                == FrameState::Reserved by {}
+            proofs::lemma_none_counted(table@, limit as nat);
+        }
         let mut i = 0;
         while i < regions.len()
             invariant
                 crate::region::spec::valid(regions@, limit as nat),
                 i <= regions@.len(),
                 table.inv(),
+                table.counted(),
                 table.limit == limit,
                 table.codes@.len() == span,
                 forall|j: int|
@@ -413,10 +435,12 @@ impl FrameTable {
     fn set_range(&mut self, start: u64, end: u64, code: u16)
         requires
             old(self).inv(),
+            old(self).counted(),
             start <= end <= old(self).codes@.len(),
             valid_code(code),
         ensures
             final(self).inv(),
+            final(self).counted(),
             final(self).limit == old(self).limit,
             final(self).codes@.len() == old(self).codes@.len(),
             final(self)@ == with_range(old(self)@, start as nat, end as nat, state_of(code)),
@@ -429,24 +453,21 @@ impl FrameTable {
                 self.limit == limit,
                 self.codes@.len() == len,
                 self.inv(),
+                self.counted(),
                 valid_code(code),
                 self@ == with_range(initial, start as nat, frame as nat, state_of(code)),
             decreases end - frame,
         {
-            let ghost before = *self;
-            self.codes[frame as usize] = code;
-            proof {
-                super::proofs::lemma_set(before, *self, frame as int, code);
-            }
+            self.write(frame, code);
             frame += 1;
             assert(self@ =~= with_range(initial, start as nat, frame as nat, state_of(code)));
         }
     }
 }
 
-} // verus!
-
-/// Shows the range as the physical addresses it spans.
+/// Shows the range as the physical addresses it spans, for hv's log. Verus has no model of
+/// `core::fmt`, so it skips this (docs/TRUSTED.md).
+#[verifier::external]
 impl fmt::Display for Range {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let start = u128::from(self.start) << 12;
@@ -458,6 +479,8 @@ impl fmt::Display for Range {
     }
 }
 
+/// Says why hv refuses to start, for its log. Verus skips this, as it does `Range`'s.
+#[verifier::external]
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -465,24 +488,55 @@ impl fmt::Display for Refusal {
                 "the memory map's regions are empty, unsorted, overlapping, or beyond the \
                  physical addresses, or those don't reach 4 GiB",
             ),
-            Refusal::Hv(range) => write!(
-                f,
-                "memory {range} that hv keeps for itself isn't RAM in the memory map, or \
-                 overlaps another of its ranges"
-            ),
-            Refusal::Firmware(range) => write!(
-                f,
-                "firmware range {range} holds hv's memory or lies beyond the physical addresses"
-            ),
+            Refusal::Hv(range) => {
+                write!(
+                    f,
+                    "memory {range} that hv keeps for itself isn't RAM in the memory map, or \
+                     overlaps another of its ranges"
+                )
+            },
+            Refusal::Firmware(range) => {
+                write!(
+                    f,
+                    "firmware range {range} holds hv's memory or lies beyond the physical \
+                     addresses"
+                )
+            },
             Refusal::KeptRam(range) => {
                 write!(f, "MMIO {range} that hv keeps from the root holds RAM")
-            }
-            Refusal::KeptAboveSpan { range, span } => write!(
-                f,
-                "MMIO {range} that hv keeps from the root lies above the frame table's span, \
-                 which ends at {:#x}",
-                u128::from(*span) << 12
-            ),
+            },
+            Refusal::KeptAboveSpan { range, span } => {
+                write!(
+                    f,
+                    "MMIO {range} that hv keeps from the root lies above the frame table's \
+                     span, which ends at {:#x}",
+                    u128::from(*span) << 12
+                )
+            },
+            Refusal::Rmrr(rmrr) => {
+                write!(f, "the DMAR's RMRR {:#x}..={:#x} ends before it begins", rmrr.base, rmrr.last)
+            },
+            Refusal::RmrrUnit { rmrr, unit } => {
+                write!(
+                    f,
+                    "the DMAR's RMRR {:#x}..={:#x} shares a frame with the registers of the \
+                     remapping unit at {:#x}",
+                    rmrr.base,
+                    rmrr.last,
+                    unit.base
+                )
+            },
+            Refusal::Unit(unit) => {
+                write!(
+                    f,
+                    "the registers of the DMAR's remapping unit at {:#x}, of size field {:#x}, \
+                     run past the end of the address space",
+                    unit.base,
+                    unit.size
+                )
+            },
         }
     }
 }
+
+} // verus!

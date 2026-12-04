@@ -9,7 +9,7 @@ use hv_partition::ports::vps::TSC;
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::reg_value;
-use hv_spec::abi::xsave::{XSAVE_REST, rest};
+use hv_spec::abi::xsave::{XSAVE_REST, mxcsr_byte, mxcsr_init, rest};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Event, Vp};
 use hv_virt::block::ControlBlock;
@@ -81,6 +81,8 @@ pub open spec fn loc(n: nat) -> Loc {
         Loc::Block(Reg::SysenterEip)
     } else if n == name::SYSENTER_ESP.0 {
         Loc::Block(Reg::SysenterEsp)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        Loc::Block(Reg::PendingDebug)
     } else if name::ES.0 <= n <= name::TR.0 {
         Loc::Segment(segment_at(n - name::ES.0))
     } else if n == name::IDTR.0 {
@@ -127,8 +129,8 @@ pub open spec fn loc(n: nat) -> Loc {
 }
 
 /// The control block's registers that `Loc::Block` names: the general registers, RIP, RFLAGS,
-/// CR2, CR3, the debug registers, EFER, PAT, and the SYSENTER MSRs, but none that another kind of
-/// place reaches.
+/// CR2, CR3, the debug registers, the pending debug exceptions, EFER, PAT, and the SYSENTER MSRs,
+/// but none that another kind of place reaches.
 pub open spec fn plain(r: Reg) -> bool {
     match r {
         Reg::Gpr(k) => k < 16,
@@ -139,6 +141,7 @@ pub open spec fn plain(r: Reg) -> bool {
         | Reg::Cr3
         | Reg::Dr6
         | Reg::Dr7
+        | Reg::PendingDebug
         | Reg::Efer
         | Reg::Pat
         | Reg::SysenterCs
@@ -288,13 +291,19 @@ pub open spec fn pending_wf(v: u64) -> bool {
 }
 
 /// XSAVE area `after` is `before` with SSE's state in XSTATE_BV: unchanged if it was there, else
-/// with the XMM registers' bytes zeroed, their initial configuration, and SSE's bit set.
+/// with the XMM registers' bytes zeroed and MXCSR's set to its initial value, 1F80h, their initial
+/// configuration, and SSE's bit set.
 pub open spec fn sse_held(before: Seq<u8>, after: Seq<u8>) -> bool {
     &&& before.len() == 4096 ==> after.len() == 4096
     &&& le_u64(after, 512) & 2 != 0
     &&& le_u64(before, 512) & 2 != 0 ==> after == before
     &&& le_u64(before, 512) & 2 == 0 ==> forall|i: int| 160 <= i < 416 ==> after[i] == 0
-    &&& forall|i: int| 0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> after[i] == before[i]
+    &&& le_u64(before, 512) & 2 == 0 ==> forall|i: int|
+        #![trigger after[i]]
+        mxcsr_byte(i) ==> after[i] == mxcsr_init(i)
+    &&& forall|i: int|
+        0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> #[trigger] after[i]
+            == before[i]
     &&& after[512] & 0xfd == before[512] & 0xfd
 }
 
