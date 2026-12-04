@@ -1,0 +1,82 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use hv_virt::caps::CHILD_EXCEPTIONS;
+
+use super::*;
+use crate::caps::{Raw, discover};
+use crate::fixtures::NPT;
+
+/// No exit of hv-virt's.
+const NONE: Intercepts = Intercepts {
+    external_interrupt: false,
+    nmi: false,
+    hlt: false,
+    mwait: false,
+    monitor: false,
+    pause: false,
+    wbinvd: false,
+    rdpmc: false,
+    cr8: false,
+    exceptions: 0,
+};
+
+#[test]
+fn the_offer_forces_machine_checks_alone() {
+    let offer = discover(&NPT).unwrap().offer();
+    // #MC, exception vector 18.
+    let mc = Intercepts {
+        exceptions: 1 << 18,
+        ..NONE
+    };
+    assert_eq!(offer.forced, mc);
+    let all = Intercepts {
+        external_interrupt: true,
+        nmi: true,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: true,
+        wbinvd: true,
+        rdpmc: true,
+        cr8: true,
+        exceptions: u32::MAX,
+    };
+    assert_eq!(offer.available, all);
+    // Every child's intercepts include #MC, and a block without it isn't allowed.
+    assert_eq!(CHILD_EXCEPTIONS & mc.exceptions, mc.exceptions);
+    assert!(offer.allows(NONE.for_child()) && !offer.allows(NONE));
+}
+
+#[test]
+fn the_offer_has_no_timer_halted_state_or_optional_features() {
+    let offer = discover(&NPT).unwrap().offer();
+    assert_eq!(offer.time_bound, TimeBound::ExternalInterrupt);
+    assert!(!offer.halt_state && !offer.apic_virtualization && !offer.posted_interrupts);
+    assert!(!offer.shadowing && !offer.dirty_logging);
+    let native = Native {
+        rdtscp: true,
+        invpcid: true,
+        xsaves: true,
+        user_wait: false,
+    };
+    assert_eq!(offer.native, native);
+    // A 40-bit physical-address width, and ASIDs 1 to 15 of 16.
+    assert_eq!((offer.phys_width, offer.max_vp_tag), (40, 15));
+}
+
+#[test]
+fn processors_with_other_capabilities_differ() {
+    let npt = discover(&NPT).unwrap();
+    assert!(npt.same(&discover(&NPT).unwrap()));
+    let more_asids = Raw {
+        cpuid_8000000a_ebx: 32,
+        ..NPT
+    };
+    assert!(!npt.same(&discover(&more_asids).unwrap()));
+    let no_rdtscp = Raw {
+        cpuid_80000001_edx: 1 << 29,
+        ..NPT
+    };
+    assert!(!npt.same(&discover(&no_rdtscp).unwrap()));
+}

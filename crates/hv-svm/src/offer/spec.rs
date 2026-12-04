@@ -1,0 +1,65 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv-virt's capabilities from a processor's SVM capabilities.
+
+use hv_hwspec::svm::caps::SvmCaps;
+use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
+use vstd::prelude::*;
+
+use super::MACHINE_CHECK;
+
+verus! {
+
+/// The exits that the backend forces on: machine checks alone.
+pub open spec fn forced() -> Intercepts {
+    Intercepts {
+        external_interrupt: false,
+        nmi: false,
+        hlt: false,
+        mwait: false,
+        monitor: false,
+        pause: false,
+        wbinvd: false,
+        rdpmc: false,
+        cr8: false,
+        exceptions: MACHINE_CHECK,
+    }
+}
+
+/// The exits that the backend allows: every one of hv-virt's, each intercept that SVM has.
+pub open spec fn available() -> Intercepts {
+    Intercepts {
+        external_interrupt: true,
+        nmi: true,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: true,
+        wbinvd: true,
+        rdpmc: true,
+        cr8: true,
+        exceptions: u32::MAX,
+    }
+}
+
+/// What the backend offers on a processor with SVM capabilities `svm`, whose guests run `native`
+/// natively: `forced` and `available`, no guest timer, no halted state, none of the optional
+/// features, the physical-address width, and every ASID but the host's, 0, as a VP tag.
+pub open spec fn offer(svm: SvmCaps, native: Native) -> Caps {
+    Caps {
+        forced: forced(),
+        available: available(),
+        time_bound: TimeBound::ExternalInterrupt,
+        halt_state: false,
+        native,
+        apic_virtualization: false,
+        posted_interrupts: false,
+        shadowing: false,
+        dirty_logging: false,
+        phys_width: svm.phys_width,
+        max_vp_tag: (svm.nasid - 1) as u64,
+    }
+}
+
+} // verus!
