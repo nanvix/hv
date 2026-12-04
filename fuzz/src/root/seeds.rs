@@ -80,7 +80,7 @@ fn xsetbv(ecx: u32, values: &[u64], native: u64) -> impl Iterator<Item = Access>
 }
 
 /// The CPU under nested VMX of hv-partition's MSR tests (tests/root_msr.rs).
-const NESTED: Env = Env {
+pub(crate) const NESTED: Env = Env {
     feature_control: 0x5,
     arch_capabilities: 0,
     core_capabilities: None,
@@ -250,7 +250,7 @@ fn msrs() -> [(&'static str, Vec<Access>); 3] {
 
 /// QEMU's q35, as hv-partition's I/O tests have it (tests/root_io.rs): hv's console on COM1,
 /// PM1a_CNT at 604H (2 bytes), no PM1b, and \_S5_ = (0, 0).
-const Q35: Ports = Ports {
+pub(crate) const Q35: Ports = Ports {
     com1: true,
     pm1a: Some(Pm1 {
         port: 0x604,
@@ -572,7 +572,7 @@ impl Access {
 }
 
 impl Ports {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         out.bool(self.com1);
         for register in [self.pm1a, self.pm1b] {
             out.option(&register, |r, out| {
@@ -588,7 +588,7 @@ impl Ports {
 }
 
 impl Port {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         let (index, n) = match *self {
             Port::Com1(n) => (0, n),
             Port::Pm1a(n) => (1, n),
@@ -605,7 +605,7 @@ impl Port {
 }
 
 impl Env {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         out.u64(self.feature_control);
         out.u64(self.arch_capabilities);
         out.option(&self.core_capabilities, |value, out| out.u64(*value));
@@ -627,7 +627,7 @@ impl Boot {
 }
 
 impl Msr {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         match self {
             Msr::Listed { range, offset } => {
                 out.variant(0, 3);
