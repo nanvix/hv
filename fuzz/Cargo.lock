@@ -106,6 +106,7 @@ dependencies = [
  "hv-mm",
  "hv-paging",
  "hv-partition",
+ "hv-spec",
  "libfuzzer-sys",
  "vstd",
 ]
