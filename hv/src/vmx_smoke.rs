@@ -404,7 +404,9 @@ fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
         }
         Ok(exit) => stop::fatal(|| error!("vmx: CPU {index}: unexpected exit {exit:?}")),
         Err(NotRun::Failed(failed)) => {
-            let number = run::instruction_error();
+            // SAFETY: the VMCS is still this CPU's current one, which only `run` with this shadow
+            // has written.
+            let number = unsafe { run::instruction_error(vmcs) };
             stop::fatal(|| {
                 error!(
                     "vmx: CPU {index}: entry failed: {failed:?}, VM-instruction error {number:?}"

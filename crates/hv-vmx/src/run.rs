@@ -14,10 +14,10 @@
 //! `spec::entered` gives the fields that VM-entry checks read as the current VMCS then holds
 //! them, whatever it held before in the fields that `run` doesn't write. `run` ensures that they
 //! pass the checks too (`proofs`).
-//! After the exit it reads the guest state back, so the shadow's guest state stays the one that
-//! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
-//! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
-//! the next entry goes (`run`).
+//! After the exit it reads the guest state back, through `Known` too (`get`), so the shadow's
+//! guest state stays the one that the processor holds, and the next entry checks it again, but for
+//! the CR0 and CR4 bits that hv owns, which it puts back (`keep_owned`). The shadow's controls stay
+//! the caller's: they say how the next entry goes (`run`).
 //!
 //! No VM transition switches CR2, DR0 to DR3, or DR6 (`vmcs::Soft`), so `run` does, in software,
 //! through the processor's `SoftSwitch`. The root's stay in the processor while it runs, and a
@@ -249,9 +249,56 @@ pub unsafe fn load(vmcs: &mut Vmcs) -> (r: Result<(), VmFail>)
     }
 }
 
-/// The VM-instruction error number of the current VMCS, after a VMfailValid (§33.4).
-pub fn instruction_error() -> Result<u64, VmFail> {
-    vmx::vmread(field::INSTRUCTION_ERROR)
+/// The VM-instruction error number of the current VMCS, `vmcs`, after a VMfailValid (§33.4).
+///
+/// # Safety
+///
+/// `vmcs` is this processor's current VMCS (`load`), if it has one, and only `run` with this
+/// shadow has written it since the shadow was made (`run`).
+pub unsafe fn instruction_error(vmcs: &mut Vmcs) -> Result<u64, VmFail> {
+    // SAFETY: as the caller guarantees.
+    unsafe { get(&mut vmcs.held, field::INSTRUCTION_ERROR) }
+}
+
+/// Reads the field of the current VMCS whose encoding is `encoding`, which `held` is of: what the
+/// field holds, which `held` then has, if the read is one that the model records
+/// (`vmx::recorded`). A read changes no field, so `held`'s copies stay, unless the read fails,
+/// after which `held` claims nothing.
+///
+/// # Safety
+///
+/// `held` is what hv knows the current VMCS to hold, if there's one: only `run` with its shadow
+/// has written the VMCS since the shadow was made (`run`).
+unsafe fn get(held: &mut Known, encoding: u32) -> (r: Result<u64, VmFail>)
+    ensures
+        r matches Ok(v) ==> (vmx::recorded(encoding) ==> {
+            &&& vmx::writable(encoding, v)
+            &&& old(held).fields().contains_key(encoding) ==> v == old(held).fields()[encoding]
+            &&& final(held).fields() == old(held).fields().insert(encoding, v)
+        }),
+        r is Ok && !vmx::recorded(encoding) ==> final(held).fields() == old(held).fields(),
+        r is Ok ==> final(held).stable == old(held).stable && final(held).host == old(held).host,
+{
+    proof {
+        use_type_invariant(&*held);
+    }
+    let ghost before = held.fields();
+    let (stable, host) = (held.stable, held.host);
+    // The copies come back once the read has left the model with them.
+    held.stable = None;
+    held.host = None;
+    // SAFETY: the caller guarantees that `held` is the current VMCS's.
+    let r = unsafe { vmx::vmread(encoding, &mut held.model) };
+    if r.is_ok() {
+        proof {
+            if vmx::recorded(encoding) {
+                proofs::lemma_read_keeps(before, encoding, r->Ok_0);
+            }
+        }
+        held.stable = stable;
+        held.host = host;
+    }
+    r
 }
 
 /// Writes `value` to the field of the current VMCS whose encoding is `encoding`, which `held`, what
@@ -565,77 +612,100 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     }
 }
 
-/// Reads guest segment register `index`, in `field`'s order, from the current VMCS.
-fn read_segment(index: u32) -> Result<Segment, VmFail>
+/// Reads guest segment register `index`, in `field`'s order, from the current VMCS, which `held`
+/// is of.
+///
+/// # Safety
+///
+/// As for `get`.
+unsafe fn read_segment(held: &mut Known, index: u32) -> Result<Segment, VmFail>
     requires
         index < 8,
 {
-    Ok(
-        Segment {
-            selector: vmx::vmread(field::GUEST_ES_SELECTOR + 2 * index)? as u16,
-            base: vmx::vmread(field::GUEST_ES_BASE + 2 * index)?,
-            limit: vmx::vmread(field::GUEST_ES_LIMIT + 2 * index)? as u32,
-            access_rights: vmx::vmread(field::GUEST_ES_ACCESS_RIGHTS + 2 * index)? as u32,
-        },
-    )
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        Ok(
+            Segment {
+                selector: get(held, field::GUEST_ES_SELECTOR + 2 * index)? as u16,
+                base: get(held, field::GUEST_ES_BASE + 2 * index)?,
+                limit: get(held, field::GUEST_ES_LIMIT + 2 * index)? as u32,
+                access_rights: get(held, field::GUEST_ES_ACCESS_RIGHTS + 2 * index)? as u32,
+            },
+        )
+    }
 }
 
-/// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`.
-fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
+/// Reads the guest state that a VM exit saved (§30.3) from the current VMCS, which `v.held` is
+/// of, into `v`.
+///
+/// # Safety
+///
+/// As for `get`, for `v.held`.
+unsafe fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     ensures
         spec::kept(*old(v), *final(v)),
         final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
 {
-    v.checked.guest.cr0 = vmx::vmread(field::GUEST_CR0)?;
-    v.checked.guest.cr3 = vmx::vmread(field::GUEST_CR3)?;
-    v.checked.guest.cr4 = vmx::vmread(field::GUEST_CR4)?;
-    v.checked.guest.dr7 = vmx::vmread(field::GUEST_DR7)?;
-    v.unchecked.rsp = vmx::vmread(field::GUEST_RSP)?;
-    v.checked.guest.rip = vmx::vmread(field::GUEST_RIP)?;
-    v.checked.guest.rflags = vmx::vmread(field::GUEST_RFLAGS)?;
-    v.checked.guest.es = read_segment(0)?;
-    v.checked.guest.cs = read_segment(1)?;
-    v.checked.guest.ss = read_segment(2)?;
-    v.checked.guest.ds = read_segment(3)?;
-    v.checked.guest.fs = read_segment(4)?;
-    v.checked.guest.gs = read_segment(5)?;
-    v.checked.guest.ldtr = read_segment(6)?;
-    v.checked.guest.tr = read_segment(7)?;
-    v.checked.guest.gdtr_base = vmx::vmread(field::GUEST_GDTR_BASE)?;
-    v.checked.guest.gdtr_limit = vmx::vmread(field::GUEST_GDTR_LIMIT)? as u32;
-    v.checked.guest.idtr_base = vmx::vmread(field::GUEST_IDTR_BASE)?;
-    v.checked.guest.idtr_limit = vmx::vmread(field::GUEST_IDTR_LIMIT)? as u32;
-    v.checked.guest.debugctl = vmx::vmread(field::GUEST_DEBUGCTL)?;
-    v.unchecked.guest_sysenter_cs = vmx::vmread(field::GUEST_SYSENTER_CS)? as u32;
-    v.checked.guest.sysenter_esp = vmx::vmread(field::GUEST_SYSENTER_ESP)?;
-    v.checked.guest.sysenter_eip = vmx::vmread(field::GUEST_SYSENTER_EIP)?;
-    v.checked.guest.pat = vmx::vmread(field::GUEST_PAT)?;
-    v.checked.guest.efer = vmx::vmread(field::GUEST_EFER)?;
-    v.checked.guest.activity = vmx::vmread(field::GUEST_ACTIVITY)? as u32;
-    v.checked.guest.interruptibility = vmx::vmread(field::GUEST_INTERRUPTIBILITY)? as u32;
-    v.checked.guest.pending_debug = vmx::vmread(field::GUEST_PENDING_DEBUG)?;
-    v.checked.guest.pdpte0 = vmx::vmread(field::GUEST_PDPTE0)?;
-    v.checked.guest.pdpte1 = vmx::vmread(field::GUEST_PDPTE1)?;
-    v.checked.guest.pdpte2 = vmx::vmread(field::GUEST_PDPTE2)?;
-    v.checked.guest.pdpte3 = vmx::vmread(field::GUEST_PDPTE3)?;
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        v.checked.guest.cr0 = get(&mut v.held, field::GUEST_CR0)?;
+        v.checked.guest.cr3 = get(&mut v.held, field::GUEST_CR3)?;
+        v.checked.guest.cr4 = get(&mut v.held, field::GUEST_CR4)?;
+        v.checked.guest.dr7 = get(&mut v.held, field::GUEST_DR7)?;
+        v.unchecked.rsp = get(&mut v.held, field::GUEST_RSP)?;
+        v.checked.guest.rip = get(&mut v.held, field::GUEST_RIP)?;
+        v.checked.guest.rflags = get(&mut v.held, field::GUEST_RFLAGS)?;
+        v.checked.guest.es = read_segment(&mut v.held, 0)?;
+        v.checked.guest.cs = read_segment(&mut v.held, 1)?;
+        v.checked.guest.ss = read_segment(&mut v.held, 2)?;
+        v.checked.guest.ds = read_segment(&mut v.held, 3)?;
+        v.checked.guest.fs = read_segment(&mut v.held, 4)?;
+        v.checked.guest.gs = read_segment(&mut v.held, 5)?;
+        v.checked.guest.ldtr = read_segment(&mut v.held, 6)?;
+        v.checked.guest.tr = read_segment(&mut v.held, 7)?;
+        v.checked.guest.gdtr_base = get(&mut v.held, field::GUEST_GDTR_BASE)?;
+        v.checked.guest.gdtr_limit = get(&mut v.held, field::GUEST_GDTR_LIMIT)? as u32;
+        v.checked.guest.idtr_base = get(&mut v.held, field::GUEST_IDTR_BASE)?;
+        v.checked.guest.idtr_limit = get(&mut v.held, field::GUEST_IDTR_LIMIT)? as u32;
+        v.checked.guest.debugctl = get(&mut v.held, field::GUEST_DEBUGCTL)?;
+        v.unchecked.guest_sysenter_cs = get(&mut v.held, field::GUEST_SYSENTER_CS)? as u32;
+        v.checked.guest.sysenter_esp = get(&mut v.held, field::GUEST_SYSENTER_ESP)?;
+        v.checked.guest.sysenter_eip = get(&mut v.held, field::GUEST_SYSENTER_EIP)?;
+        v.checked.guest.pat = get(&mut v.held, field::GUEST_PAT)?;
+        v.checked.guest.efer = get(&mut v.held, field::GUEST_EFER)?;
+        v.checked.guest.activity = get(&mut v.held, field::GUEST_ACTIVITY)? as u32;
+        v.checked.guest.interruptibility = get(&mut v.held, field::GUEST_INTERRUPTIBILITY)? as u32;
+        v.checked.guest.pending_debug = get(&mut v.held, field::GUEST_PENDING_DEBUG)?;
+        v.checked.guest.pdpte0 = get(&mut v.held, field::GUEST_PDPTE0)?;
+        v.checked.guest.pdpte1 = get(&mut v.held, field::GUEST_PDPTE1)?;
+        v.checked.guest.pdpte2 = get(&mut v.held, field::GUEST_PDPTE2)?;
+        v.checked.guest.pdpte3 = get(&mut v.held, field::GUEST_PDPTE3)?;
+    }
     Ok(())
 }
 
-/// Reads what the last VM exit reported from the current VMCS.
-fn read_exit() -> Result<Exit, VmFail> {
-    Ok(
-        Exit {
-            reason: vmx::vmread(field::EXIT_REASON)? as u32,
-            qualification: vmx::vmread(field::EXIT_QUALIFICATION)?,
-            instruction_length: vmx::vmread(field::EXIT_INSTRUCTION_LENGTH)? as u32,
-            interruption_info: vmx::vmread(field::EXIT_INTERRUPTION_INFO)? as u32,
-            interruption_error_code: vmx::vmread(field::EXIT_INTERRUPTION_ERROR_CODE)? as u32,
-            idt_vectoring_info: vmx::vmread(field::IDT_VECTORING_INFO)? as u32,
-            idt_vectoring_error_code: vmx::vmread(field::IDT_VECTORING_ERROR_CODE)? as u32,
-            guest_physical: vmx::vmread(field::GUEST_PHYSICAL_ADDRESS)?,
-            guest_linear: vmx::vmread(field::GUEST_LINEAR_ADDRESS)?,
-        },
-    )
+/// Reads what the last VM exit reported from the current VMCS, which `held` is of.
+///
+/// # Safety
+///
+/// As for `get`.
+unsafe fn read_exit(held: &mut Known) -> Result<Exit, VmFail> {
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        Ok(
+            Exit {
+                reason: get(held, field::EXIT_REASON)? as u32,
+                qualification: get(held, field::EXIT_QUALIFICATION)?,
+                instruction_length: get(held, field::EXIT_INSTRUCTION_LENGTH)? as u32,
+                interruption_info: get(held, field::EXIT_INTERRUPTION_INFO)? as u32,
+                interruption_error_code: get(held, field::EXIT_INTERRUPTION_ERROR_CODE)? as u32,
+                idt_vectoring_info: get(held, field::IDT_VECTORING_INFO)? as u32,
+                idt_vectoring_error_code: get(held, field::IDT_VECTORING_ERROR_CODE)? as u32,
+                guest_physical: get(held, field::GUEST_PHYSICAL_ADDRESS)?,
+                guest_linear: get(held, field::GUEST_LINEAR_ADDRESS)?,
+            },
+        )
+    }
 }
 
 /// Puts back the bits of CR0 and CR4 that hv owns (`cr0_mask`, `cr4_mask`) as they were before
@@ -769,14 +839,15 @@ pub unsafe fn run(
     }
     vmcs.gprs = gprs.regs;
     save_soft(vmcs, soft, child);
-    let exit = match read_exit() {
+    // SAFETY: the VMCS is still the current one, which `vmcs.held` is of, as the caller guarantees.
+    let exit = match unsafe { read_exit(&mut vmcs.held) } {
         Ok(exit) => exit,
         Err(failed) => return Err(NotRun::Failed(failed)),
     };
-    if exit.reason & 0x8000_0000 == 0 {
-        vmcs.launched = true;
-    }
-    if let Err(failed) = read_guest(vmcs) {
+    vmcs.launched = vmcs.launched || exit.reason & 0x8000_0000 == 0;
+    // SAFETY: as for `read_exit`.
+    let read = unsafe { read_guest(vmcs) };
+    if let Err(failed) = read {
         return Err(NotRun::Failed(failed));
     }
     keep_owned(vmcs, cr0, cr4);
