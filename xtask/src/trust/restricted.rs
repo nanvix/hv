@@ -46,7 +46,8 @@ const OPERANDS: [&str; 10] = [
 const INCLUDES: [&str; 3] = [".include", "#include", ".incbin"];
 
 /// The attributes that rustc defines, whose names no macro can take: the item under one reaches
-/// rustc as written. An `unsafe(...)` holds one of them.
+/// rustc as written. An `unsafe(...)` holds one of them. The prelude's `derive`, `test`, and
+/// `global_allocator` aren't among them: they're macros, which an import can shadow.
 const BUILT_IN: &[&str] = &[
     "allow",
     "automatically_derived",
@@ -59,13 +60,11 @@ const BUILT_IN: &[&str] = &[
     "debugger_visualizer",
     "deny",
     "deprecated",
-    "derive",
     "doc",
     "expect",
     "export_name",
     "feature",
     "forbid",
-    "global_allocator",
     "ignore",
     "inline",
     "instruction_set",
@@ -93,7 +92,6 @@ const BUILT_IN: &[&str] = &[
     "repr",
     "should_panic",
     "target_feature",
-    "test",
     "track_caller",
     "type_length_limit",
     "used",
@@ -195,9 +193,10 @@ struct Place {
     verus: bool,
     /// Whether they're an assembly macro's arguments.
     assembly: bool,
-    /// Whether they're input to a macro other than Verus's `verus!`, its arguments, the item that
-    /// an attribute macro gets ([`Mark::Input`]), or a `macro_rules!` definition, where `cfg` means
-    /// nothing until the macro puts the tokens somewhere: so no test is skipped there.
+    /// Whether they're input to a macro other than Verus's `verus!`: its arguments, an attribute's
+    /// tokens, the item that an attribute macro gets ([`Mark::Input`]), or a `macro_rules!`
+    /// definition, where `cfg` means nothing until the macro puts the tokens somewhere: so no test
+    /// is skipped there.
     opaque: bool,
 }
 
@@ -208,8 +207,8 @@ enum Mark {
     /// item is a test's, which the scan skips.
     Test,
     /// Outside the verified crates, one may be an attribute macro's ([`attribute_macro`]), which
-    /// gets the item with the `cfg`s inside it unevaluated, and may put its tokens anywhere: the
-    /// item is that macro's input.
+    /// gets the item with the `cfg`s inside it unevaluated, and may put its tokens anywhere, a
+    /// module's in a file among them: the item is that macro's input, and not a module's items.
     Input,
 }
 
@@ -234,6 +233,7 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
             if mark == Mark::Input {
                 let item = tokens[i..end].iter().cloned().collect();
                 let input = Place {
+                    items: false,
                     opaque: true,
                     ..place
                 };
@@ -262,6 +262,13 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                 // Another macro's arguments, or a `macro_rules!` definition's rules.
                 let input = (bang && !verus)
                     || (i >= 3 && is_punct(&tokens, i - 2, '!') && text(i - 3) == "macro_rules");
+                // An attribute's tokens, outer or inner, which a macro's would get as input.
+                let attribute = group.delimiter() == Delimiter::Bracket
+                    && i >= 1
+                    && (is_punct(&tokens, i - 1, '#')
+                        || (i >= 2
+                            && is_punct(&tokens, i - 1, '!')
+                            && is_punct(&tokens, i - 2, '#')));
                 if invoked {
                     found.unread.extend(templates(group.stream()));
                 }
@@ -269,7 +276,7 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     items: place.items && (module || (verus && !place.verus)),
                     verus: place.verus || verus,
                     assembly: place.assembly || invoked,
-                    opaque: place.opaque || input,
+                    opaque: place.opaque || input || attribute,
                     ..place
                 };
                 walk(group.stream(), inner, found);

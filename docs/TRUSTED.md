@@ -62,10 +62,11 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   `vm_enter`. Only the files that the [restricted names](#restricted-names) table lists may use them. The trust
   report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace packages
   that they build on, with all their features, compile outside `#[cfg(test)]` modules and items (an attribute in
-  another macro's input exempts nothing; outside the verified crates, where nothing keeps the name Verus's,
-  `verus!` is another macro, and the item under an attribute that may be a macro's, being neither rustc's nor a
-  tool's, such as uefi's `#[entry]`, is that macro's input), and the `.s` and `.S` files in those packages. A use
-  is an identifier, raw or not, or a word, in any case and with or without an
+  another macro's input, or in an attribute's own tokens, exempts nothing; outside the verified crates, where
+  nothing keeps the name Verus's, `verus!` is another macro, and the item under an attribute that may be a macro's,
+  being neither one of rustc's inert attributes nor a tool's, such as uefi's `#[entry]` or a `#[derive]` that an
+  import could shadow, is that macro's input, where a module counts as declared in a macro), and the `.s` and `.S`
+  files in those packages. A use is an identifier, raw or not, or a word, in any case and with or without an
   AT&T size suffix (`vmwriteq`), of a string literal that `asm!`, `global_asm!`, or `naked_asm!` is given, or of an
   assembly file; comments, doc comments among them, and other literals hold none. CI fails on a use in a file that
   the table doesn't list for it, and on a listed name that its file no longer uses. It also fails where that code

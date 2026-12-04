@@ -247,9 +247,10 @@ verus! {
 }
 
 #[test]
-fn an_attribute_macro_item_is_macro_input_outside_the_verified_crates() {
-    // An attribute macro gets its item before the `cfg`s inside it, and may drop one, but not
-    // before the item's own. rustc's attributes and tools' are no macros.
+fn an_attribute_macro_gets_its_item_and_its_tokens_as_input() {
+    // An attribute macro gets its item before the `cfg`s inside it, and may drop one or put a module
+    // in a file, but not before the item's own; it gets its attribute's tokens too. Only rustc's
+    // inert attributes and tools' are no macros: an import can shadow the prelude's `derive`.
     let source = r#"
 #[entry]
 fn main() {
@@ -261,26 +262,41 @@ mod hidden {
     #[cfg(test)]
     use hv_intrinsics::vmx::vmresume;
 }
+use attrs::strip_cfg as derive;
+#[derive]
+fn shadowed() {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vmwrite(); }
+}
 #[inline]
 #[rustfmt::skip]
 #[unsafe(no_mangle)]
-#[cfg_attr(test, derive(Debug))]
+#[cfg_attr(test, allow(dead_code))]
 fn kept() {
     #[cfg(test)]
-    fn helper() { hv_intrinsics::vmx::vmwrite(); }
+    fn helper() { hv_intrinsics::vmx::vm_enter(); }
 }
 #[entry]
 #[cfg(test)]
 fn test_only() { hv_intrinsics::vmx::vm_enter(); }
 "#;
-    let names = |verified| {
+    let scan = |source: &str, verified| {
         let found = references(source, verified).expect("the source tokenizes");
-        (found.uses.into_iter())
+        let uses: Vec<_> = (found.uses.into_iter())
             .map(|reference| (reference.line, reference.name))
-            .collect::<Vec<_>>()
+            .collect();
+        (uses, found.unread)
     };
-    assert_eq!(names(false), [(5, "vmlaunch"), (10, "vmresume")]);
-    assert_eq!(names(true), []);
+    let uses = vec![(5, "vmlaunch"), (10, "vmresume"), (16, "vmwrite")];
+    assert_eq!(scan(source, false), (uses, vec![(8, "mod".to_owned())]));
+    // In a verified crate, no attribute macro but Verus's runs.
+    assert_eq!(scan(source, true), (vec![], vec![]));
+    // Whatever its item, in any crate.
+    let source =
+        "#[emit(#[cfg(test)] fn f() { hv_intrinsics::vmx::vmwrite(); })]\nplaceholder!();\n";
+    for verified in [false, true] {
+        assert_eq!(scan(source, verified), (vec![(1, "vmwrite")], vec![]));
+    }
 }
 
 #[test]
