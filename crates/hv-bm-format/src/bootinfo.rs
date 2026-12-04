@@ -257,7 +257,13 @@ pub enum Error {
     Magic,
     /// The record has this tag's section twice.
     Repeated(Tag),
+    /// The record has more than [`MAX_SECTIONS`] sections.
+    TooMany,
 }
+
+/// The most sections that a record has: one for each tag, with room for tags to come. The limit
+/// bounds the time that [`Record::parse`] takes to find a repeated tag.
+pub const MAX_SECTIONS: usize = 64;
 
 /// A record, read from a file.
 #[derive(Clone, Copy, Debug)]
@@ -272,6 +278,9 @@ impl<'a> Record<'a> {
         let sections = file.strip_prefix(&MAGIC).ok_or(Error::Magic)?;
         let record = Self { sections };
         for (count, section) in record.sections().enumerate() {
+            if count == MAX_SECTIONS {
+                return Err(Error::TooMany);
+            }
             let mut earlier = record.sections().take(count);
             if earlier.any(|earlier| earlier.tag == section.tag) {
                 return Err(Error::Repeated(section.tag));

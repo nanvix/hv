@@ -239,23 +239,32 @@ fn reads_the_whole_sections_before_a_cut() {
 }
 
 #[test]
-fn refuses_a_file_without_the_magic_or_with_a_repeated_tag() {
+fn refuses_a_file_without_the_magic_with_a_repeated_tag_or_too_many_sections() {
     let other = Record::parse(b"HVBMREC2\0\0\0\0\0\0\0\0");
     assert_eq!(other.err(), Some(Error::Magic));
     assert_eq!(Record::parse(b"HVBMREC").err(), Some(Error::Magic));
     let empty = Record::parse(&MAGIC).unwrap();
     assert_eq!((empty.sections().count(), empty.complete()), (0, false));
 
-    // A writer writes each tag once, so the test puts this record together itself.
-    let mut repeated = MAGIC.to_vec();
-    for payload in [b"one", b"two"] {
-        repeated.extend(Tag::DMAR.0.to_le_bytes());
-        repeated.extend(3u32.to_le_bytes());
-        repeated.extend(payload);
-    }
-    repeated.extend([0; 8]);
-    let repeated = Record::parse(&repeated);
-    assert_eq!(repeated.err(), Some(Error::Repeated(Tag::DMAR)));
+    // A writer writes each tag once, from 1 to 63, so the test puts these records together itself.
+    let by_hand = |tags: &[u32]| {
+        let mut record = MAGIC.to_vec();
+        for tag in tags {
+            record.extend(tag.to_le_bytes());
+            record.extend(0u32.to_le_bytes());
+        }
+        record.extend([0; 8]);
+        record
+    };
+    let repeated = by_hand(&[3, 7, 3]);
+    assert_eq!(
+        Record::parse(&repeated).err(),
+        Some(Error::Repeated(Tag::DMAR))
+    );
+    let tags: Vec<u32> = (100..).take(MAX_SECTIONS + 1).collect();
+    let most = Record::parse(&by_hand(&tags[..MAX_SECTIONS])).map(|r| r.sections().count());
+    assert_eq!(most, Ok(MAX_SECTIONS));
+    assert_eq!(Record::parse(&by_hand(&tags)).err(), Some(Error::TooMany));
 }
 
 #[test]
