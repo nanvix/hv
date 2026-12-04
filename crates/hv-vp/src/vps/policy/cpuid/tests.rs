@@ -16,13 +16,11 @@ fn entry(leaf: u32, subleaf: Option<u32>, result: [u32; 4]) -> CpuidEntry {
 
 #[test]
 fn support_offers_the_allowlisted_features() {
-    assert_eq!(support(1, 0, ALL), [0, 0, 0x76fa_3203, 0x1f8b_fbff]);
-    assert_eq!(
-        support(7, 0, ALL),
-        [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c]
-    );
+    // An all-ones CPU gets exactly hv-abi's allowlist, as it changes.
+    assert_eq!(support(1, 0, ALL), LEAF_1_OFFERED);
+    assert_eq!(support(7, 0, ALL), LEAF_7_0_OFFERED);
     assert_eq!(support(7, 3, ALL), [0; 4]);
-    assert_eq!(support(0x8000_0001, 0, ALL), [0, 0, 0x121, 0x2c10_0800]);
+    assert_eq!(support(0x8000_0001, 0, ALL), LEAF_8000_0001_OFFERED);
     assert_eq!(
         support(0x8000_0008, 0, [0x3027, 0x1200, 7, 0]),
         [0x3027, 0x200, 0, 0]
@@ -54,7 +52,8 @@ fn admits_features_that_hv_offers() {
     let cpu = support(7, 0, ALL);
     assert!(admits(entry(7, Some(0), [2, 0x10, 0, 0]), cpu));
     assert!(!admits(entry(7, None, [0, 0, 0, 0]), cpu));
-    assert!(!admits(entry(7, Some(0), [0, 0, 0x1_0000, 0]), cpu));
+    // WAITPKG (ECX bit 5), which hv doesn't offer.
+    assert!(!admits(entry(7, Some(0), [0, 0, 0x20, 0]), cpu));
 }
 
 #[test]

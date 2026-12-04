@@ -19,7 +19,11 @@
 //! the partition that it publishes (`withheld`). The CPU marks itself busy meanwhile, and an NMI
 //! that finds it busy leaves its work to it: the CPU serves the protocol as soon as it's done. So a
 //! walking CPU acks no unmap before its walk ends, and no table that the walk may reach goes back
-//! to the pool meanwhile.
+//! to the pool meanwhile. This rests on how NMIs run: each one runs to completion between two of
+//! the CPU's instructions, and NMIs don't nest. Both mark the CPU busy with a read-modify-write,
+//! which reads the flag that the last one to use the dispatcher cleared, so that use ends before the
+//! next one starts. The CPU's own read must find the flag clear, and hv stops otherwise: a nested
+//! use would leave the CPU's own work behind it.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -148,7 +152,9 @@ pub fn enter(p: u16) -> bool {
     if !local.member.load(Ordering::Relaxed) {
         stop::fatal(|| error!("shootdown: CPU {index} enters a partition, but takes no part"));
     }
-    local.busy.store(true, Ordering::SeqCst);
+    if local.busy.swap(true, Ordering::SeqCst) {
+        stop::fatal(|| error!("shootdown: CPU {index} nests uses of its dispatcher"));
+    }
     local.ran.store(true, Ordering::Relaxed);
     // SAFETY: this is the CPU's own dispatcher, and the CPU is busy.
     let dispatcher = unsafe { dispatcher(local) };
@@ -179,7 +185,9 @@ pub fn withheld<T>(walk: impl FnOnce() -> T) -> T {
     if !local.member.load(Ordering::Relaxed) {
         return walk();
     }
-    local.busy.store(true, Ordering::SeqCst);
+    if local.busy.swap(true, Ordering::SeqCst) {
+        stop::fatal(|| error!("shootdown: CPU {index} nests uses of its dispatcher"));
+    }
     let seen = walk();
     settle(local, shared, index);
     seen
@@ -212,7 +220,9 @@ fn settle(local: &Local, shared: &Shared, index: usize) {
         if !local.deferred.swap(false, Ordering::SeqCst) {
             return;
         }
-        local.busy.store(true, Ordering::SeqCst);
+        if local.busy.swap(true, Ordering::SeqCst) {
+            stop::fatal(|| error!("shootdown: CPU {index} nests uses of its dispatcher"));
+        }
         serve(local, shared, index);
     }
 }

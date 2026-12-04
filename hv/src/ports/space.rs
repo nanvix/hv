@@ -50,10 +50,15 @@ fn offset() -> u64 {
 /// Entry loads through hv's direct map, for a walk of a child's EPT that takes no lock, as
 /// world-switch's check of a spurious EPT violation does. Call it once hv runs on its own page
 /// tables.
-pub fn direct_load() -> DirectLoad {
-    // SAFETY: a walk of a child's EPT reaches only its tables, or tables that it unlinked
-    // meanwhile, which stay in the pool until the walking CPU refreshes its generation; the
-    // direct map maps all of them read-write.
+///
+/// # Safety
+///
+/// Every walk through the loader must read only a child's EPT, and must end before the walking
+/// CPU refreshes its shootdown generation: the CPU withholds the refresh while it walks
+/// (`DirectMem::loads`). A walk reaches only the child's tables, or tables that it unlinked
+/// meanwhile, which then stay in the pool, and the direct map maps all of them read-write.
+pub unsafe fn direct_load() -> DirectLoad {
+    // SAFETY: the caller keeps `DirectMem::loads`' obligations, as this function's own say.
     unsafe { DirectMem::new(offset()).loads() }
 }
 
@@ -79,7 +84,15 @@ impl AddressSpace for Space {
         // RAM that hv uses for nothing else while the EPT holds it, and that hv's direct map
         // maps read-write at its address plus the offset.
         let mem = unsafe { DirectMem::new(offset()) };
-        let maxphyaddr = u64::from(cpu::cpuid(0x8000_0008, 0).eax & 0xff);
+        // An EPT entry holds only the address bits that TME-MK's key IDs leave: the width that
+        // VMX's shared capabilities give (`phys_width`), which the root's EPT uses too. This CPU
+        // runs the root's VMCALL, so it runs guests and has them.
+        let Some(maxphyaddr) = vmx::shared().map(|caps| caps.phys_width) else {
+            stop::fatal(|| error!("child {p}'s EPT: this CPU has no shared VMX capabilities"))
+        };
+        if !(36..=52).contains(&maxphyaddr) {
+            stop::fatal(|| error!("child {p}'s EPT: the physical-address width is {maxphyaddr}"));
+        }
         let guest_pat = cpu::cpuid(1, 0).edx & SELF_SNOOP != 0;
         // Until every CPU has said whether it enumerates PSCHANGE_MC_NO, assume one doesn't.
         let large_leaves = vmx::large_leaves().unwrap_or(false);
