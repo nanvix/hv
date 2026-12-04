@@ -147,7 +147,13 @@ pub proof fn lemma_unobserved_effect(
         Call::SetVpState { vp, regs, activity } => {
             let set = s.with_vp(vp, t.vp(vp));
             lemma_keeps_view_vp(s, p, vp, t.vp(vp));
-            if regs.contains_key(crate::hypercall::vp::tsc_register()) {
+            if regs.contains_key(crate::hypercall::vp::tsc_register()) || !regs.dom().disjoint(
+                crate::hypercall::vp::page_registers(),
+            ) {
+                assert(t.partitions =~= set.partitions.insert(
+                    vp.partition,
+                    t.partitions[vp.partition],
+                ));
                 lemma_keeps_view_other(set, t, p, vp.partition);
                 lemma_keeps_view_trans(s, set, t, p);
             }

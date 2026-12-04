@@ -143,7 +143,8 @@ pub open spec fn take_inputs(s: State, v: VpRef, dirty: Regs, event: Option<nat>
 
 /// The VMM sets the state of an idle VP. Writing the TSC sets the partition's TSC offset to
 /// `offset` instead: hv computes it from the host's TSC, which the model leaves out, so
-/// SetVpState's output reports it.
+/// SetVpState's output reports it. Writing the hypercall page's registers sets the partition's
+/// page (`set_page`), which hv keeps for the partition as a whole.
 pub open spec fn set_state(
     s: State,
     v: VpRef,
@@ -154,12 +155,12 @@ pub open spec fn set_state(
     let t = s.with_vp(
         v,
         Vp {
-            regs: s.vp(v).regs.union_prefer_right(regs.remove(tsc_register())),
+            regs: s.vp(v).regs.union_prefer_right(own_regs(regs).remove(tsc_register())),
             activity,
             ..s.vp(v)
         },
     );
-    if regs.contains_key(tsc_register()) {
+    let u = if regs.contains_key(tsc_register()) {
         let part = t.partitions[v.partition];
         t.with_partition(
             v.partition,
@@ -173,6 +174,83 @@ pub open spec fn set_state(
         )
     } else {
         t
+    };
+    if regs.dom().disjoint(page_registers()) {
+        u
+    } else {
+        let part = u.partitions[v.partition];
+        u.with_partition(
+            v.partition,
+            Partition { hypercall_page: set_page(part.hypercall_page, regs), ..part },
+        )
+    }
+}
+
+/// The hypercall page's registers (TLFS `HvRegisterHypercall` and `HvRegisterGuestOsId`): its two
+/// MSRs, which a VMM reads and writes through any VP of a child whose page hv keeps, for the
+/// partition as a whole (docs/abi.md, "The hypercall page's registers"). Which calls may name them
+/// is the decoding's.
+pub open spec fn page_registers() -> Set<RegId> {
+    set![
+        crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL),
+        crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID)
+    ]
+}
+
+/// The hypercall page's registers of partition `part`, with its values.
+pub open spec fn page_regs(part: Partition) -> Regs {
+    map![
+        crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL) => part.hypercall_page.msr as int,
+        crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID) => part.hypercall_page.guest_os_id as int
+    ]
+}
+
+/// The registers of `regs` that a VP keeps itself: all but the hypercall page's. A write of none of
+/// the page's registers keeps them all.
+pub open spec fn own_regs(regs: Regs) -> Regs {
+    if regs.dom().disjoint(page_registers()) {
+        regs
+    } else {
+        regs.remove_keys(page_registers())
+    }
+}
+
+/// What GetVpState reads of registers `ids` of VP `v`, with the register page's dirty fields
+/// `dirty` over the VP's own: the VP's registers, and the hypercall page's from its partition. A
+/// read of none of the page's registers reads the VP's alone.
+pub open spec fn read_regs(s: State, v: VpRef, ids: Set<RegId>, dirty: Regs) -> Regs {
+    let own = s.vp(v).regs.union_prefer_right(dirty);
+    if ids.disjoint(page_registers()) {
+        own.restrict(ids)
+    } else {
+        own.union_prefer_right(page_regs(s.partitions[v.partition])).restrict(ids)
+    }
+}
+
+/// Partition `part` takes the hypercall page's registers of `regs`: a hypercall MSR that enables the
+/// page, or moves an enabled one, names a guest page that the child maps, where hv writes the page
+/// as the guest's write would (`exit::page_mapped`). The VMM may set any value without a reserved
+/// bit (`abi::value_valid`), the lock bit included, so that it can restore or reset the page.
+pub open spec fn page_regs_valid(part: Partition, regs: Regs) -> bool {
+    let h = crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL);
+    regs.contains_key(h) ==> crate::exit::page_mapped(part, regs[h] as nat)
+}
+
+/// Hypercall page `page` once SetVpState writes the page's registers of `regs`.
+pub open spec fn set_page(page: HypercallPage, regs: Regs) -> HypercallPage {
+    let h = crate::abi::reg(hv_abi_verus::register::register_name::HYPERCALL);
+    let g = crate::abi::reg(hv_abi_verus::register::register_name::GUEST_OS_ID);
+    HypercallPage {
+        guest_os_id: if regs.contains_key(g) {
+            regs[g] as nat
+        } else {
+            page.guest_os_id
+        },
+        msr: if regs.contains_key(h) {
+            regs[h] as nat
+        } else {
+            page.msr
+        },
     }
 }
 

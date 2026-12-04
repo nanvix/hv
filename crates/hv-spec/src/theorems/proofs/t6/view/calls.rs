@@ -311,7 +311,11 @@ pub proof fn lemma_observed_effect(
             assert(s2.vp(vp) == s1.vp(vp));
             let (u1, u2) = (s1.with_vp(vp, t1.vp(vp)), s2.with_vp(vp, t2.vp(vp)));
             lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));
-            if regs.contains_key(crate::hypercall::vp::tsc_register()) {
+            if regs.contains_key(crate::hypercall::vp::tsc_register()) || !regs.dom().disjoint(
+                crate::hypercall::vp::page_registers(),
+            ) {
+                assert(t1.partitions =~= u1.partitions.insert(p, t1.partitions[p]));
+                assert(t2.partitions =~= u2.partitions.insert(p, t2.partitions[p]));
                 lemma_view_with_partition(u1, u2, p, t1.partitions[p], t2.partitions[p]);
             }
         },
