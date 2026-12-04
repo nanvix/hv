@@ -223,6 +223,7 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-ept",
+ "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
  "hv-iommu",
@@ -346,6 +347,7 @@ name = "hv-partition"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
@@ -379,6 +381,15 @@ version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
  "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
+name = "hv-svm"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-virt",
  "vstd",
 ]
 
@@ -427,9 +438,11 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-guest",
  "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
+ "hv-mm",
  "hv-partition",
  "hv-shootdown",
  "hv-spec",

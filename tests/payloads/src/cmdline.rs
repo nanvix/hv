@@ -12,6 +12,9 @@
 //!   running the cases. The payload that boots ignores `chain`.
 //! - `nested`: with `env=hv`, hv runs under another hypervisor, as in QEMU, where it hides MONITOR
 //!   and MWAIT from the root. The cpuid case reads it with [`has`].
+//! - `partitions=<n>`: with `env=hv`, the partition cap that hv.toml gives hv (`partitions`), the
+//!   root's included, which hv's limits leaf reports. The default is hv.toml's, 256. The cpuid case
+//!   reads it with [`value`].
 //!
 //! The payload ignores every other word, such as the options of a Linux root's command line.
 
@@ -84,4 +87,12 @@ pub fn has(cmdline: &[u8], word: &[u8]) -> bool {
     cmdline
         .split(u8::is_ascii_whitespace)
         .any(|each| each == word)
+}
+
+/// The value of `cmdline`'s option `key`, as in `key=value`: the last one, if `key` repeats.
+pub fn value<'a>(cmdline: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    cmdline
+        .split(u8::is_ascii_whitespace)
+        .filter_map(|word| word.strip_prefix(key)?.strip_prefix(b"="))
+        .next_back()
 }

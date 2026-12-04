@@ -4,9 +4,10 @@
 //! Doubles of the ports for host tests: an address space whose translations are a map, with a
 //! pool frame for its root and one for each run of 512 guest frames that it maps, the root's
 //! identity maps as the frames that they hid, and CPUs and IOMMUs that record the invalidations
-//! they're asked for; and memory for the pool to zero frames in. The identity maps' failures are
-//! [`Switch`]es and their hidden frames a [`Hidden`] set, which a test keeps clones of, so that it
-//! can turn the failures on and off and read the sets while the partition table owns the maps.
+//! they're asked for; memory for the pool to zero frames in; and host RAM whose words are a map.
+//! The identity maps' failures are [`Switch`]es and their hidden frames a [`Hidden`] set, which a
+//! test keeps clones of, so that it can turn the failures on and off and read the sets while the
+//! partition table owns the maps.
 
 extern crate std;
 
@@ -31,6 +32,17 @@ pub fn ram() -> DirectMem {
     // SAFETY: a pool adopts only frames that the tests deposited, RAM below 0x100, which the
     // buffer holds at their address plus its base, and nothing else uses them meanwhile.
     unsafe { DirectMem::new(base as u64) }
+}
+
+/// Host RAM that holds the 8-byte words of its map, by address, and 0 elsewhere.
+#[derive(Default)]
+pub struct Words(pub BTreeMap<u64, u64>);
+
+impl HostRam for Words {
+    fn load(&self, addr: u64) -> u64 {
+        assert!(addr.is_multiple_of(8) && addr < 1 << 52);
+        self.0.get(&addr).copied().unwrap_or(0)
+    }
 }
 
 pub struct Space {

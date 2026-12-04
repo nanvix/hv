@@ -6,7 +6,8 @@ The probe is throwaway reference code on the branch
 [`probe/nested-vmx`](https://github.com/nanvix/hv/tree/probe/nested-vmx), commit
 [`58a9c8a`](https://github.com/nanvix/hv/commit/58a9c8ac7cec06a6e9af9aacfbd6cb174373bbf1), in
 `tests/probes/vmx-probe`. It's a UEFI app that runs every check on every CPU through EFI MP Services
-before ExitBootServices, and logs raw values to COM1.
+before ExitBootServices, and logs raw values to COM1. Its AMD counterpart, nested SVM under QEMU TCG for
+hosted CI, is [nested-svm-probe.md](nested-svm-probe.md).
 
 ## Decision: go for M2
 

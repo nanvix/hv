@@ -36,6 +36,9 @@ pub struct Unit {
     pub size: u8,
 }
 
+/// The widest DMA addresses, in bits, that the root identity domain's 4-level tables translate.
+pub const DOMAIN_BITS: u64 = 48;
+
 /// The bytes of a unit's registers, as the DRHD's size field gives them.
 pub fn register_bytes(size: u8) -> (bytes: u64)
     ensures
@@ -234,6 +237,62 @@ impl FrameTable {
             proofs::lemma_reserved(table@, regions@, limit as nat, hv@, rmrrs@, units@);
         }
         Ok(table)
+    }
+
+    /// The first frame past those that the root identity domain maps, on the remapping units of a
+    /// DMAR whose Host Address Width field is `haw` (the width of their DMA addresses, minus one)
+    /// and whose RMRRs are `rmrrs`: the lowest of
+    /// - the table's limit;
+    /// - the first frame past the widest addresses that both the units and the domain's 4-level
+    ///   tables translate ([`DOMAIN_BITS`]);
+    /// - the first frame past the memory that the platform describes: the table's span (the first
+    ///   4 GiB, and the memory map's RAM and hv's regions) and the RMRRs.
+    ///
+    /// The domain maps every frame below it except hv's, and no frame past it, so its tables grow
+    /// with the memory that the platform describes, not with the address width. A device's DMA
+    /// above that memory, such as peer-to-peer DMA to another device's high BAR, faults.
+    pub fn domain_bound(&self, haw: u8, rmrrs: &[Rmrr]) -> (bound: u64)
+        ensures
+            bound == spec::domain_bound(self.spec_frames(), self.spec_span(), haw, rmrrs@),
+            bound <= self.spec_frames(),
+    {
+        let bits = if (haw as u64) + 1 < DOMAIN_BITS {
+            haw as u64 + 1
+        } else {
+            DOMAIN_BITS
+        };
+        let width = if bits < 12 {
+            1
+        } else {
+            1u64 << (bits - 12)
+        };
+        let mut described = self.span();
+        let mut i = 0;
+        while i < rmrrs.len()
+            invariant
+                i <= rmrrs@.len(),
+                described == spec::described(self.spec_span(), rmrrs@.take(i as int)),
+            decreases rmrrs@.len() - i,
+        {
+            let end = match rmrrs[i].frames() {
+                Some(frames) => frames.start + frames.pages,
+                None => 0,
+            };
+            if end > described {
+                described = end;
+            }
+            assert(rmrrs@.take(i + 1).drop_last() =~= rmrrs@.take(i as int));
+            i += 1;
+        }
+        assert(rmrrs@.take(rmrrs@.len() as int) =~= rmrrs@);
+        let limit = self.frames();
+        if limit <= width && limit <= described {
+            limit
+        } else if width <= described {
+            width
+        } else {
+            described
+        }
     }
 }
 
