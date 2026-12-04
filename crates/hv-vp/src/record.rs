@@ -24,18 +24,24 @@ pub struct Record<B> {
     pub redo: Option<Injection>,
     /// The VP's task priority (CR8), from 0 to 15: virtual, since the root owns the physical one.
     pub cr8: u8,
+    /// The CPU that ran the VP last, while the translations that it may hold for the VP under the
+    /// children's VP tag stay current: none once the VP's registers or state are set from outside,
+    /// which can change its paging state without the invalidation that the guest's own change
+    /// would bring (`dispatch`).
+    pub last_cpu: Option<u64>,
 }
 
 impl<B> Record<B> {
-    /// The record of a VP whose control block is `block`, with no delivery to redo and a task
-    /// priority of 0.
+    /// The record of a VP whose control block is `block`, with no delivery to redo, a task
+    /// priority of 0, and no CPU that ran it.
     pub fn new(block: B) -> (r: Self)
         ensures
             r.block == block,
             r.redo is None,
             r.cr8 == 0,
+            r.last_cpu is None,
     {
-        Record { block, redo: None, cr8: 0 }
+        Record { block, redo: None, cr8: 0, last_cpu: None }
     }
 }
 
