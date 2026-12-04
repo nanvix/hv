@@ -102,6 +102,21 @@ about physical memory as hypotheses:
   after each of hv's stores to them;
 - a table that an unmap dropped reads as not present until the unmap's invalidation has finished.
 
+A hold of the table's lock that changes EPTs doesn't stop the other CPUs. They go on filling and evicting, and
+take the shootdown protocol's steps on their own state. hv-partition's `o1::hold` follows one CPU through a hold
+(in review). It takes the two facts above for each fill (hv-paging's `trace`, #1274), and two more about the
+hold's timeline:
+- each EPT's memories follow one another in the order of its history: the memory current at a CPU's step is never
+  earlier than the one current at its previous step. This rests on `DirectMem`'s rows (hv's stores land as the
+  history records them, in its order, since x86 doesn't reorder stores), so hv-partition can't prove it. It sees
+  only the table at a hold's start and end;
+- a CPU's check of a partition reads a generation that's at least the partition's generation at the hold's start,
+  and that began at or before the memory current at the check. Each half follows from verified facts plus the
+  first timeline fact. The table records each generation's start as the memory current at its bump (`started`).
+  hv-shootdown's transitions order the bump before any check that reads it, and generations only grow
+  (`ShootdownProtocol`'s `generations` invariant). Discharging it needs a model of the hold's steps of all the
+  CPUs and of hv in one sequence, which the per-CPU trace leaves out (option (B'), 2026-12-04).
+
 Guests' writes between calls keep both: writes to frames that hold no table keep what fills read (#1032), and
 guests' writes miss the tables (#1047). A guest's write reaches only a frame that its
 CPU's walks and cached translations allow (hv-hwspec's `may_access`). Between calls, that's a frame of the address
