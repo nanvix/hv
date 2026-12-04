@@ -18,6 +18,8 @@ use std::{
     process::ExitCode,
 };
 
+use hv_abi::discovery::FastPaths;
+
 #[allow(dead_code, unused_attributes)]
 #[path = "../../../../crates/hv-abi/src/lib.rs"]
 mod hv_abi;
@@ -62,6 +64,13 @@ const FAKE_INFO: uapi::Info = uapi::Info {
     gpa_width: 40,
     max_partitions: 9,
     tsc_frequency: 1_000_000_000,
+};
+
+/// What `GET_INFO_EX` reports for the fake hv: the fast paths that it claims, the hypercall page and
+/// IPIs.
+const FAKE_INFO_EX: uapi::InfoEx = uapi::InfoEx {
+    fast_paths: FastPaths::HYPERCALL_PAGE.0 | FastPaths::IPI.0,
+    reserved: [0; 7],
 };
 
 /// A case's result: why it failed, if it did.
@@ -127,6 +136,15 @@ fn info(file: &File) -> Outcome {
     call(file, uapi::GET_INFO, &mut info).map_err(|error| format!("GET_INFO: {error}"))?;
     if info != FAKE_INFO {
         return Err(format!("GET_INFO: {info:?}"));
+    }
+    // The output's reserved fields are zero, whatever the argument held.
+    let mut ex = uapi::InfoEx {
+        fast_paths: 0,
+        reserved: [u32::MAX; 7],
+    };
+    call(file, uapi::GET_INFO_EX, &mut ex).map_err(|error| format!("GET_INFO_EX: {error}"))?;
+    if ex != FAKE_INFO_EX {
+        return Err(format!("GET_INFO_EX: {ex:?}"));
     }
     Ok(())
 }
