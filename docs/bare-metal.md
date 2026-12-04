@@ -4,14 +4,17 @@ The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3
 `baremetal-laptop` todo fills it in (the todo keeps its ID, but targets the bare-metal test machine).
 
 > **Status:** the USB image and the steps below are ready; the dedicated Intel test machine hasn't been provided
-> yet. hv doesn't boot on the development machine (owner decision, 2026-12-01). Some parts of hv that these steps
-> describe aren't on `main` yet, and until they are, a successful start is no evidence of them:
+> yet, and its family isn't named. hv doesn't boot on the development machine (owner decision, 2026-12-01). v0
+> supports bare metal only on the Intel families whose firmware sets MSR_BIOS_DONE's IA_UNTRUSTED: the 12th
+> generation Core and later, and no 6th to 10th generation part (owner decision, 2026-12-04).
 >
-> - **VT-d** (`vtd-iommu`): hv reports the DMAR's size, but doesn't yet bring VT-d up or apply its VT-d refusals, so
->   nothing protects its memory from DMA.
-> - **The root's boot** (`root-linux-boot`, #742): hv stops once it has checked its CPUs.
-> - **Crash diagnostics' runtime** (`crash-diagnostics`, #866): there's no panic screen or panic delay yet, and no
->   replay of the previous boot's log, although hvloader already claims the persistent log region.
+> On `main`, hv brings VT-d up and applies its VT-d refusals, boots the root (`root-linux-boot`, #742), and has
+> crash diagnostics' runtime (`crash-diagnostics`, #866): the panic screen, its delay, and the replay of the
+> previous boot's log. One part isn't on `main` yet:
+>
+> - **The platform lock table** (#1264, #1265): hv refuses to start while firmware leaves a lock bit open (#1257,
+>   #1262), and it refuses a host bridge whose lock bits it doesn't know. Until its table of host bridges is on
+>   `main`, it knows none, so it refuses every host bridge ([what hv refuses](#what-hv-refuses-on-bare-metal)).
 
 ## Safety rules
 
@@ -82,9 +85,9 @@ cargo xtask image usb   # target/images/usb.raw; --release for the optimized hv 
 | `\EFI\hv\hv.toml` | hvloader's configuration: hv's defaults, and the root's command line with `root=PARTUUID=…` |
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
-`unsafe_vtd_without_catch_all` or `unsafe_unlocked_platform`, so once hv applies its VT-d checks
-([status](#bare-metal)), it refuses a DMAR without a catch-all VT-d unit, and it refuses a platform whose lock bits
-it can't check, as it must on real hardware ([what hv refuses](#what-hv-refuses-on-bare-metal)).
+`unsafe_vtd_without_catch_all` or `unsafe_unlocked_platform`, so hv refuses a DMAR without a catch-all VT-d unit,
+and it refuses a platform whose lock bits it can't check, as it must on real hardware ([what hv
+refuses](#what-hv-refuses-on-bare-metal)).
 `cargo xtask qemu usb-boot` boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, which is the
 check to run before writing a stick.
 
@@ -131,8 +134,7 @@ to the end.
 - [ ] VT-x on (Intel Virtualization Technology). hv needs VMX outside SMX enabled in `IA32_FEATURE_CONTROL`, and
       the register locked, which the firmware does when VT-x is on. Record the TXT setting too.
 - [ ] VT-d on (Intel VT for Directed I/O). Firmware lists the VT-d units in the ACPI DMAR table only when it's on,
-      and once its VT-d bring-up is on `main` ([status](#bare-metal)), hv protects its memory from device DMA with
-      them before it builds anything that it relies on.
+      and hv protects its memory from device DMA with them before it builds anything that it relies on.
 - [ ] Secure Boot off. hvloader, hv, `kernel-hv`, and `hvdrv` are unsigned for now; signing comes with a later
       todo, before any boot with Secure Boot (PLAN.md §7.3).
 - [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. Prefer
@@ -149,9 +151,9 @@ to the end.
    with the key that the image build generated, `ssh -i target/images/ssh/id_ed25519 root@<address>`, or with one
    that `--ssh-key` added.
 
-Until the parts that the [status](#bare-metal) lists are on `main`, a stick gets as far as hv's start-up log: hv
-stops once it has checked its CPUs, without VT-d, so step 3's VT-d bring-up and root boot, and step 4, wait for
-them.
+Until hv's lock table is on `main` ([status](#bare-metal)), a stick gets as far as hv's platform lock check, early
+in its start-up: hv refuses the host bridge, shows the refusal on its panic screen, and resets, so step 3's VT-d
+bring-up and root boot, and step 4, wait for the table.
 
 ## Debugging
 
@@ -162,17 +164,15 @@ them.
   without one. With IPMI SOL, pick the port that the BMC redirects. The root's console then needs another port in
   `[root] cmdline`, and its automatic login doesn't follow: the image sets it up on ttyS1 (COM2) only
   (`images/azurelinux/root.yaml`), so log in over SSH, or move that getty override and rebuild the image.
-- **The panic screen:** once hv draws one (`crash-diagnostics`, #866), a fatal error after BootInfo's validation
-  leaves hv's report on the display for `panic_seconds` (30 by default) under `[hv]` before the reset; raise it to
-  read or photograph the report, or set 0 to reset at once ([crash diagnostics](architecture/crash-diagnostics.md)).
-  Until then, hv resets at once, and the report is only on its consoles.
+- **The panic screen:** a fatal error after BootInfo's validation leaves hv's report on the display for
+  `panic_seconds` (30 by default) under `[hv]` before the reset; raise it to read or photograph the report, or set 0
+  to reset at once ([crash diagnostics](architecture/crash-diagnostics.md)).
 - **The root's command line:** `cmdline` under `[root]`. For example, replace `rd.shell=0` with `rd.shell rd.debug`
   to get the initramfs's shell when it can't find the root partition, or add `systemd.log_level=debug`. hv appends
   its own parameters after it ([boot](architecture/boot.md)).
-- **After a crash:** once hv's crash-diagnostics runtime is on `main` ([status](#bare-metal)), the next boot's hv
-  replays the end of the previous boot's log on its consoles, and `hvctl log` shows it from the root. That needs
-  the region to survive the warm reset: hvloader claims it at the same address on every boot, but the firmware may
-  still reuse its pages, so the bring-up checks it ("Crash diagnostics" below).
+- **After a crash:** the next boot's hv replays the end of the previous boot's log on its consoles, and `hvctl log`
+  shows it from the root. That needs the region to survive the warm reset: hvloader claims it at the same address on
+  every boot, but the firmware may still reuse its pages, so the bring-up checks it ("Crash diagnostics" below).
 
 hvloader rejects an `hv.toml` with an unknown key or a malformed value and says which line is wrong, so a typo
 stops the boot rather than being ignored.
@@ -183,13 +183,12 @@ hv refuses to start on a machine whose firmware or hardware would leave a hole i
 reason, then stops as after any fatal error, by resetting the platform ([crash
 diagnostics](architecture/crash-diagnostics.md)). Where the report shows depends on how far hv got:
 
-- Once BootInfo is valid, on every console: COM1, the log ring, and the display, with the panic screen once hv
-  draws one.
+- Once BootInfo is valid, on every console: COM1, the log ring, and the display, with the panic screen.
 - With an invalid BootInfo, only on the serial console, since hv starts the GOP console after validation.
 - When hvloader and hv disagree on BootInfo's magic or version, nowhere: hv resets before its consoles start, so a
   stick that resets right after hvloader's "starting hv" points there.
 
-The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up is on `main` ([status](#bare-metal)):
+The refusals that real firmware may trip:
 
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
