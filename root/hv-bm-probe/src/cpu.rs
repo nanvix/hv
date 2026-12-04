@@ -79,11 +79,13 @@ impl Subleaves {
     }
 }
 
-/// Writes each online CPU's leaves to `cpuid/cpu<N>.txt`. A CPU whose CPUID fails is left out, and
-/// fails the collector once the others are written.
+/// Writes each online CPU's leaves to `cpuid/cpu<N>.txt`, in a directory that holds only this run's
+/// dumps. A CPU whose CPUID fails is left out, and fails the collector once the others are written.
 pub fn collect(ctx: &Ctx) -> Result<()> {
+    let cpus = sys::cpus(&ctx.root)?;
+    ctx.out.clear("cpuid")?;
     let mut failed = Vec::new();
-    for n in sys::cpus(&ctx.root)? {
+    for n in cpus {
         match read(ctx.cpu.as_ref(), n) {
             Ok(leaves) => ctx.out.text(&format!("cpuid/cpu{n}.txt"), &dump(&leaves))?,
             Err(error) => failed.push(format!("CPU {n} ({error})")),
