@@ -503,6 +503,21 @@ impl Child<'_> {
 
 impl Host<Block> for Child<'_> {
     fn inputs(&mut self, rec: &Record<Block>) -> Option<Inputs> {
+        // `run` checked the partition before the dispatch held the VP, so the partition may have
+        // been deleted and its identifier reused meanwhile. Now the held VP keeps the partition, so
+        // its phase and MSR policy are read again.
+        let partition = u64::from(self.partition);
+        match self.vps.phase(partition) {
+            Phase::Finalized => self.policy = self.vps.msrs(partition),
+            Phase::None => {
+                self.bad = Status::INVALID_PARTITION_ID;
+                return None;
+            }
+            Phase::Setup => {
+                self.bad = Status::INVALID_PARTITION_STATE;
+                return None;
+            }
+        }
         self.run_page = rec.run_page;
         self.nested_root = rec.block.nested_root();
         let (control, registers) = (self.control(), self.registers());
