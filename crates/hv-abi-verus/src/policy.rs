@@ -11,6 +11,7 @@ pub mod cpuid_entry;
 pub mod hypercall_msr;
 #[cfg(verus_keep_ghost)]
 mod spec;
+pub mod tlfs_call_code;
 
 verus! {
 
