@@ -310,6 +310,27 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         );
     }
 
+    /// This VT-d keeps itself (`kept_by`).
+    pub proof fn lemma_kept_by_refl(&self)
+        requires
+            self.wf(),
+        ensures
+            self.kept_by(self),
+    {
+        self.domain.lemma_kept_self();
+    }
+
+    /// What `new` keeps of `mid`, which keeps this VT-d, it keeps of this VT-d.
+    pub proof fn lemma_kept_by_trans(&self, mid: &Self, new: &Self)
+        requires
+            self.kept_by(mid),
+            mid.kept_by(new),
+        ensures
+            self.kept_by(new),
+    {
+        self.domain.lemma_kept_trans(&mid.domain, &new.domain);
+    }
+
     /// Unit `i`'s caches that hold only what hv allows in physical memory `pm` do so in memory
     /// `pn` too, if both hold the tables: writes that miss the tables keep `dma_ok`.
     pub proof fn lemma_dma_framed(&self, pm: PhysMem, pn: PhysMem, i: int, cache: VtdCache)
@@ -481,6 +502,58 @@ proof fn lemma_agrees_submap(pm: PhysMem, big: Map<u64, Seq<u64>>, small: Map<u6
         #![trigger small[t][i as int]]
         small.contains_key(t) && i < 512 implies pm(t | (i << 3)) == small[t][i as int] by {
         assert(big[t][i as int] == small[t][i as int]);
+    }
+}
+
+/// Units like `old`'s stay like them (`like_units`) when unit `i` gives way to `unit`, with its
+/// capabilities and root table pointer: what a fault read, or a drain that times out, leaves.
+pub proof fn lemma_like_update<B: Bus, M: TableMem>(
+    old: Seq<Unit<B, M>>,
+    prev: Seq<Unit<B, M>>,
+    i: int,
+    unit: Unit<B, M>,
+)
+    requires
+        like_units(old, prev),
+        0 <= i < prev.len(),
+        unit.spec_caps() == prev[i].spec_caps(),
+        unit.hw().rta == prev[i].hw().rta,
+    ensures
+        like_units(old, prev.update(i, unit)),
+{
+    let new = prev.update(i, unit);
+    assert forall|j: int| 0 <= j < old.len() implies {
+        &&& #[trigger] new[j].spec_caps() == old[j].spec_caps()
+        &&& new[j].hw().rta == old[j].hw().rta
+    } by {
+        assert(prev[j].spec_caps() == old[j].spec_caps());
+    }
+}
+
+/// Units whose first `i` drained `old`'s (`drained`), and whose others are `old`'s, are like
+/// them (`like_units`).
+pub proof fn lemma_like_drained<B: Bus, M: TableMem>(
+    old: Seq<Unit<B, M>>,
+    units: Seq<Unit<B, M>>,
+    i: int,
+)
+    requires
+        units.len() == old.len(),
+        0 <= i <= units.len(),
+        forall|j: int| 0 <= j < i ==> drained(old[j], #[trigger] units[j]),
+        forall|j: int| i <= j < units.len() ==> #[trigger] units[j] == old[j],
+    ensures
+        like_units(old, units),
+{
+    assert forall|j: int| 0 <= j < old.len() implies {
+        &&& #[trigger] units[j].spec_caps() == old[j].spec_caps()
+        &&& units[j].hw().rta == old[j].hw().rta
+    } by {
+        if j < i {
+            assert(drained(old[j], units[j]));
+        } else {
+            assert(units[j] == old[j]);
+        }
     }
 }
 

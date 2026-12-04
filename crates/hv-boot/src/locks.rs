@@ -5,7 +5,9 @@
 //! it locks the host bridge's registers that place memory, and it closes SMRAM. Were a lock open,
 //! the root could remap memory around hv, or write SMM code, which runs above hv, so hv refuses to
 //! start (owner decision, 2026-12-01). hv reads each lock at boot, through the legacy PCI
-//! configuration ports or `rdmsr`, and `first_open` says which one, if any, firmware left open.
+//! configuration ports or `rdmsr`, and `first_open` says which one, if any, firmware left open. A
+//! register that hv can't read, such as an MSR that the processor doesn't have, leaves its lock
+//! open.
 //!
 //! `family` gives, by the host bridge's PCI IDs, the datasheet family whose locks hv knows, and
 //! the family lists them: that is hv's hardware model of the platform's locks (docs/TRUSTED.md).
@@ -95,18 +97,23 @@ pub fn config_address(offset: u8) -> (address: u32)
     0x8000_0000u32 | (offset as u32 & 0xfc)
 }
 
-/// Whether `value`, `lock`'s register, closes `lock`, with IA_UNTRUSTED set if `untrusted`.
-pub fn closed(lock: &Lock, value: u64, untrusted: bool) -> (r: bool)
+/// Whether `value`, `lock`'s register, closes `lock`, with IA_UNTRUSTED set if `untrusted`. A
+/// register that hv couldn't read (`None`), such as an MSR that the processor doesn't have, leaves
+/// its lock open.
+pub fn closed(lock: &Lock, value: Option<u64>, untrusted: bool) -> (r: bool)
     ensures
         r == spec::closed(*lock, value, untrusted),
 {
-    (untrusted && lock.memory) || (value & lock.all == lock.all && (lock.any == 0 || value
-        & lock.any != 0))
+    match value {
+        Some(value) => (untrusted && lock.memory) || (value & lock.all == lock.all && (lock.any == 0
+            || value & lock.any != 0)),
+        None => false,
+    }
 }
 
 /// The first of `locks` that `values`, each one's register in order, leaves open, with
 /// IA_UNTRUSTED set if `untrusted`; `None` if firmware closed them all.
-pub fn first_open(locks: &[Lock], values: &[u64], untrusted: bool) -> (open: Option<usize>)
+pub fn first_open(locks: &[Lock], values: &[Option<u64>], untrusted: bool) -> (open: Option<usize>)
     requires
         locks@.len() == values@.len(),
     ensures

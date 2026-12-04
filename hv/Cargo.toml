@@ -23,6 +23,7 @@ hv-smp = { path = "../crates/hv-smp" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
 hv-vp = { path = "../crates/hv-vp" }
+vstd = { workspace = true, optional = true }
 
 [[bin]]
 name = "hv"
@@ -38,12 +39,14 @@ bench = false
 # once it's online, while the bootstrap processor runs the watchdog's checks; with test-mce, hv runs
 # its #MC handler through `int 18` once it has logged its boot summary; once VT-d is up, hv takes
 # the units over again with test-takeover, which test-queue-stays-on first leaves with a queue that
-# ends without a wait, or has QEMU's edu device read its memory with test-dma.
+# ends without a wait, or has QEMU's edu device read its memory with test-dma; with test-child, hv
+# dispatches a child's VP on every CPU in turn.
 [features]
 test-gp = []
 test-ud = []
 test-pf = []
 test-vmx = []
+test-child = ["dep:vstd"]
 test-root = []
 test-crash = []
 test-hang = []

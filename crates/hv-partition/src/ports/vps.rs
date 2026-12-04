@@ -24,20 +24,30 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::vp::{xsave_regs, xsave_size};
+use hv_spec::abi;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::{known_register, xsave_regs, xsave_size};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::xsave_state;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
+use hv_spec::hypercall::partition::handleable_msrs;
+#[cfg(verus_only)]
+use hv_spec::hypercall::supported_cpuid;
+#[cfg(verus_only)]
+use hv_spec::hypercall::translate;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, VpRef};
 #[cfg(verus_only)]
 use hv_spec::state::{Activity, CpuidKey, Event, IrqSource, Phase, RunState, Vp};
 use vstd::prelude::*;
 
-use super::NoMemory;
 #[cfg(verus_only)]
 use super::spec::{cpuid_of, msr_set, pool_of, retabled, root_page};
+use super::{AddressSpace, NoMemory};
+#[cfg(verus_only)]
+use crate::partition::vp::page::{reads, shows};
 #[cfg(verus_only)]
 use crate::partition::vp::spec::regs_of;
 
@@ -139,6 +149,29 @@ pub trait Vps: Sized {
     spec fn value_valid(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>, name: nat, value: int) -> bool;
 
     spec fn wf(&self) -> bool;
+
+    /// What hv-vp's dispatch keeps of a VP that a triple fault shut down, in its run or before it
+    /// (a dispatch that finds the VP shut down returns it without entering it): its claim on the
+    /// VP's record, by which the VP stays the dispatching CPU's until `park_shut`.
+    type Shut;
+
+    /// `c` is what a dispatch kept of VP `i` of the child in slot `p` (`Shut`).
+    spec fn shut_claim(&self, p: nat, i: nat, c: Self::Shut) -> bool;
+
+    /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,
+    /// and its reset values, its value checks, the MSRs that hv can handle, and the CPUID results
+    /// that hv accepts and can virtualize are hv-abi's.
+    proof fn lemma_abi()
+        ensures
+            forall|n: nat| known_register(n) ==> #[trigger] Self::known(n),
+            forall|n: nat| #[trigger] Self::reset_value(n) == abi::reset_value(n),
+            forall|v: Vp, n: nat, value: int| #[trigger]
+                Self::value_valid(v.cpuid, n, value) == abi::value_valid(v, n, value),
+            Self::handleable() == handleable_msrs(),
+            forall|key: CpuidKey, result: (nat, nat, nat, nat)| #[trigger]
+                Self::cpuid_allowed(key, result) == cpuid_allowed(key, result),
+            forall|q: (nat, nat)| #[trigger] Self::supported(q) == supported_cpuid(q),
+    ;
 
     /// Slot `p`, which holds no child, holds a new child in setup.
     fn open(&mut self, p: u16)
@@ -306,6 +339,9 @@ pub trait Vps: Sized {
     /// A VP of a child in setup never runs; a dispatch that only checks a finalized child's VP
     /// holds it briefly, and the deletion waits for it. If the VP runs, nothing changes, and the
     /// CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP before it returns.
+    /// A VP whose view is shut down doesn't run. One that a triple fault shut down while the view
+    /// still shows it otherwise may still be kept by its dispatch until hv's glue parks it
+    /// (`park_shut`), so the deletion may still find it running.
     fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -345,6 +381,7 @@ pub trait Vps: Sized {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat)
                     &&& final(self).metadata(p as nat) == old(self).metadata(p as nat)
                     &&& final(frames)@ == old(frames)@
+                    &&& !(old(self).vps(p as nat)[i as nat].activity is Shutdown)
                 },
             },
     ;
@@ -354,7 +391,11 @@ pub trait Vps: Sized {
     /// briefly, and the hold waits for it. The VP's view is then exact: its registers, activity,
     /// and pending events are refreshed from its record, and its pending events come from the
     /// VMM. If the VP runs, nothing changes, and the CPU that runs it isn't `me`, the caller's,
-    /// since a dispatch parks its VP before it returns. A VP of a child in setup needs no hold.
+    /// since a dispatch parks its VP before it returns. A VP of a child in setup needs no hold. A
+    /// VP whose view is shut down doesn't run: no dispatch takes it until a call revives it under
+    /// the lock, so its hold keeps its view and can only add pending events. One that a triple
+    /// fault shut down while the view still shows it otherwise may still be kept by its dispatch
+    /// until hv's glue parks it (`park_shut`), so the hold may still find it running.
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -382,11 +423,16 @@ pub trait Vps: Sized {
                         ..before[i as nat]
                     })
                     &&& forall|e: Event| #[trigger] vp.events.contains(e) ==> e.source is Vmm
+                    &&& before[i as nat].activity is Shutdown ==> {
+                        &&& vp == (Vp { events: vp.events, ..before[i as nat] })
+                        &&& before[i as nat].events.subset_of(vp.events)
+                    }
                 },
                 Err(Running { cpu }) => {
                     &&& final(self).held() is None
                     &&& cpu < old(self).cpus() && cpu != me
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat)
+                    &&& !(old(self).vps(p as nat)[i as nat].activity is Shutdown)
                 },
             },
     ;
@@ -396,6 +442,29 @@ pub trait Vps: Sized {
         requires
             old(self).wf(),
             old(self).held() is Some,
+        ensures
+            final(self).cpus() == old(self).cpus(),
+            final(self).wf(),
+            final(self).held() is None,
+            forall|q: nat| #[trigger] final(self).phase(q) == old(self).phase(q),
+            forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
+            forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
+            forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
+            forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+    ;
+
+    /// Parks VP `i` of child `p`, which a triple fault shut down, in a dispatch's run or before it,
+    /// with what the dispatch kept of it, `c`: no dispatch takes the VP until a call revives it
+    /// under the lock. hv's DispatchVp glue calls it under the lock after the dispatch, so until
+    /// then a hold finds the VP running on the dispatching CPU. The lock holder's view doesn't
+    /// change, since the model's DispatchVp already took effect.
+    fn park_shut(&mut self, p: u16, i: u32, c: Self::Shut)
+        requires
+            old(self).wf(),
+            old(self).held() is None,
+            old(self).phase(p as nat) == Some(Phase::Finalized),
+            old(self).vps(p as nat).contains_key(i as nat),
+            old(self).shut_claim(p as nat, i as nat, c),
         ensures
             final(self).cpus() == old(self).cpus(),
             final(self).wf(),
@@ -417,6 +486,22 @@ pub trait Vps: Sized {
             self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
+    ;
+
+    /// Rewrites the register page of VP `i` of child `p`, which is still, from the VP's state, with
+    /// no field dirty (docs/abi.md, "Page 1, registers"), and returns the bytes that it wrote
+    /// there: each register as `get` reads it. A call that changes the VP's state does it when it
+    /// succeeds, so that the VMM's copy of the registers is current and the dirty bits that the
+    /// call took are clear. The page is the root's, which the view doesn't hold.
+    fn rewrite_page(&self, p: u16, i: u32) -> (r: Ghost<Seq<u8>>)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+        ensures
+            shows(r@, reads(self.vps(p as nat)[i as nat].regs)),
     ;
 
     /// The value of register `name`, which isn't the TSC, of VP `i` of child `p`, which is still:
@@ -516,17 +601,38 @@ pub trait Vps: Sized {
 
     /// Translates guest-virtual page `gva_page` as an access with the checks `flags` (TLFS's
     /// validate read, write, and execute, and privilege exempt) by VP `i` of child `p`, which is
-    /// still, would in the VP's state: the walk's result code (hv-abi's `TranslateResult`) and, if
-    /// it succeeds, the guest-physical page. The walk reads the VP's guest page tables through the
-    /// child's EPT and changes nothing, not even their accessed and dirty bits.
-    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64)
+    /// still, would in the VP's state, with the register page's dirty fields `dirty` in place of
+    /// the VP's own: the walk's result code (hv-abi's `TranslateResult`) and, if it succeeds, the
+    /// guest-physical page. The walk reads the VP's guest page tables through `space`, the child's
+    /// address space, and changes nothing, not even their accessed and dirty bits. The result is
+    /// hv-spec's `translate::vp_gva` through the words that the walk read.
+    fn translate<A: AddressSpace>(
+        &self,
+        space: &A,
+        p: u16,
+        i: u32,
+        dirty: &[(u32, u128)],
+        gva_page: u64,
+        flags: u64,
+    ) -> (r: (u32, u64))
         requires
             self.wf(),
+            space.wf(),
             self.vps(p as nat).contains_key(i as nat),
             self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
                 VpRef { partition: p as nat, index: i as nat },
             ),
             flags < 16,
+        ensures
+            exists|memory: Map<nat, nat>| #[trigger]
+                translate::vp_gva(
+                    space.view(),
+                    self.vps(p as nat)[i as nat],
+                    gva_page as nat,
+                    flags as nat,
+                    regs_of(dirty@),
+                    memory,
+                ) == (r.0 as nat, r.1 as nat),
     ;
 
     /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.
