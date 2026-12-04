@@ -13,8 +13,8 @@ use hv_guest::translate::Mapping;
 use hv_guest::translation::Fault;
 use hv_paging::mem::DirectRam;
 
+use crate::doubles::ports::{Space, Words};
 use crate::ports::Rights;
-use crate::ports::mock::{Space, Words};
 
 const READ: Rights = Rights {
     read: true,

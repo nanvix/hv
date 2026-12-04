@@ -8,12 +8,31 @@ use hv_spec::state::CpuidKey;
 
 use super::policy::Limits;
 use super::regs::spec::{agrees, lemma_agrees, value};
-use super::spec::{frame_set, has_frame};
+use super::spec::{below, distinct, frame_set, has_frame};
 use super::xsave::spec::{lemma_table_ok, table_ok};
 use super::*;
 use crate::directory::spec::key;
 
 verus! {
+
+/// Four distinct frames make a set of four.
+pub proof fn lemma_frame_set_len(f: [u64; 4])
+    requires
+        distinct(f),
+    ensures
+        frame_set(f).finite(),
+        frame_set(f).len() == 4,
+{
+    let s0 = Set::<Frame>::empty();
+    let s1 = s0.insert(f[0] as nat);
+    let s2 = s1.insert(f[1] as nat);
+    let s3 = s2.insert(f[2] as nat);
+    let s4 = s3.insert(f[3] as nat);
+    assert(frame_set(f) =~= s4);
+    assert(!s1.contains(f[1] as nat));
+    assert(!s2.contains(f[2] as nat));
+    assert(!s3.contains(f[3] as nat));
+}
 
 /// Distinct VPs have distinct slot keys.
 pub proof fn lemma_key(p: nat, i: nat, q: nat, j: nat)
@@ -74,6 +93,54 @@ pub proof fn lemma_limits_kept<B: ControlBlock>(rec: Record<B>, limits: Limits)
 }
 
 impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
+    /// The frames of partition `p`'s VPs below index `i + 1` are those below `i` and, if VP `i`
+    /// exists, its four frames, which no VP below `i` has.
+    pub(super) proof fn lemma_frames_below(t: Self, p: nat, i: nat)
+        requires
+            t.inv(),
+            p < t.phases@.len(),
+            i < MAX_VPS,
+            below(t.owners_of(p), i).finite(),
+        ensures
+            below(t.owners_of(p), i + 1).finite(),
+            below(t.owners_of(p), i + 1).len() == below(t.owners_of(p), i).len() + if t.present(
+                p,
+                i,
+            ) {
+                VP_FRAMES as nat
+            } else {
+                0
+            },
+    {
+        let owners = t.owners_of(p);
+        let (lower, upper) = (below(owners, i), below(owners, i + 1));
+        assert(t.part_wf(p));
+        if t.present(p, i) {
+            assert(t.entry_wf(p, i));
+            let fr = t.entry(p, i).frames;
+            let mine = frame_set(fr);
+            assert forall|f: Frame| #[trigger] upper.contains(f) == (lower + mine).contains(f) by {
+                if upper.contains(f) && !lower.contains(f) {
+                    assert(t.owned_frame(p, f));
+                }
+                if mine.contains(f) {
+                    assert(has_frame(fr, f));
+                }
+            }
+            assert(upper =~= lower + mine);
+            assert(lower.disjoint(mine));
+            lemma_frame_set_len(fr);
+            vstd::set_lib::lemma_set_disjoint_lens(lower, mine);
+        } else {
+            assert forall|f: Frame| #[trigger] upper.contains(f) == lower.contains(f) by {
+                if upper.contains(f) {
+                    assert(t.owned_frame(p, f));
+                }
+            }
+            assert(upper =~= lower);
+        }
+    }
+
     /// Partition `q`'s part of the invariant depends only on its view, metadata, entries, and
     /// phase, on the CPUs, and on which of its VPs the lock holder holds.
     pub(super) proof fn lemma_part_frame(before: Self, after: Self, q: nat)
