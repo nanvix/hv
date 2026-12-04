@@ -5,7 +5,7 @@ use hv_spec::abi::decode::vp::{xmm, xsave_ids, xsave_regs, xsave_size};
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::encode::xsave_state;
 use hv_spec::abi::{reg_value, xsave};
-use hv_spec::hypercall::vp::{set_state, tsc_register};
+use hv_spec::hypercall::vp::{own_regs, page_registers, set_state, tsc_register};
 use hv_spec::prim::{RegId, Regs, VpRef};
 use hv_spec::state::{CpuidKey, State, Vp};
 use vstd::prelude::*;
@@ -79,7 +79,7 @@ pub(super) proof fn lemma_state_size(vp: Vp)
 }
 
 /// GetVpState's output, registers `regs` of VP `vp` restricted to its XSAVE state's, gives the
-/// state that `regs` give, and holds no TSC.
+/// state that `regs` give, and holds no TSC and none of the hypercall page's registers.
 pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
     ensures
         ({
@@ -87,10 +87,12 @@ pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
             xsave_state(vp, regs.restrict(xsave_ids(vp))) == xsave_state(vp, regs)
         }),
         !xsave_ids(vp).contains(tsc_register()),
+        xsave_ids(vp).disjoint(page_registers()),
 {
     reveal(xsave_state);
     reveal(xsave_ids);
     reveal(tsc_register);
+    lemma_xsave_ids_no_page(vp);
     let regs = vp.regs.union_prefer_right(d);
     let ids = xsave_ids(vp);
     let out = regs.restrict(ids);
@@ -239,6 +241,20 @@ pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
         after,
     ).partitions[v.partition].vps);
     assert(lin.with_vp(v, after).partitions =~= pre.with_vp(v, after).partitions);
+}
+
+/// A VP's XSAVE state names none of the hypercall page's registers: XMM0 to XMM15 and
+/// `XSAVE_REST` lie below and above them.
+pub(super) proof fn lemma_xsave_ids_no_page(vp: Vp)
+    ensures
+        xsave_ids(vp).disjoint(page_registers()),
+{
+    reveal(xsave_ids);
+    assert forall|n: RegId| #[trigger] xsave_ids(vp).contains(n) implies !page_registers().contains(
+        n,
+    ) by {
+        assert(n < xmm(16) || n == xsave::XSAVE_REST);
+    }
 }
 
 } // verus!
