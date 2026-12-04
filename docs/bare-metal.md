@@ -197,7 +197,9 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
   segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
   shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
   in caching mode, or without queued invalidation or 4-level second-stage tables, or narrower than 30 bits of guest
-  address (MGAW); a processor without CLFLUSH ([boot](architecture/boot.md#vt-d-first)).
+  address (MGAW); a processor without CLFLUSH; and units whose largest pages make the identity domain's tables
+  outgrow the boot pool: with 4-KiB pages only, they take about 2 MiB per GiB of the memory that the platform
+  describes ([boot](architecture/boot.md#vt-d-first)).
 - **Invalid ACPI tables.** Every table in the root's view (each that the RSDT or XSDT lists, and the FADT's DSDT
   and FACS) must lie whole in one of the memory map's ACPI regions, with a valid checksum if it has one. In v0, hv
   stops the boot rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must
@@ -227,6 +229,9 @@ A refusal is a finding: record the log in the table below, and ask the owner bef
   mitigation matters on the E-cores.
 - **Firmware quirks:** RMRRs (for example for the integrated GPU), and devices that keep doing DMA after
   ExitBootServices.
+- **Peer-to-peer DMA:** hv's VT-d identity domain stops at the end of the memory that the platform describes (the
+  first 4 GiB, RAM, hv's regions, and the RMRRs), so DMA to device memory above it, such as another device's high
+  64-bit BAR, faults, and hv logs the fault, as under Linux's identity domain. Record such a fault as a finding.
 - **TXT/SMX** state affects VMXON.
 - **Power management:** MWAIT and HWP pass through to the root.
 - **No UEFI runtime services** in the root: no efivars, and SMBIOS needs its own strategy.

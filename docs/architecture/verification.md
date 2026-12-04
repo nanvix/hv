@@ -59,8 +59,9 @@ flowchart LR
 - **Address spaces.** The root's is the identity map over the frames it may access. A child's translates only to
   frames shared with it, each from a single guest frame.
 - **Device domains.** A domain translates DMA for its devices, never beyond its owner's address space. The root's
-  identity domain covers the same frames as its address space, child memory included: children trust the root, so
-  its devices are kept only from hv's frames and its pool.
+  identity domain covers the root's address space below the end of the memory that the platform describes (the
+  first 4 GiB, RAM, hv's regions, and the RMRRs), child memory included: children trust the root, so below that end
+  its devices are kept only from hv's frames and its pool ([boot](boot.md#vt-d-first)).
 - **Run ownership.** A child VP runs on at most one CPU, and each CPU runs its root VP or the one child VP that root
   VP dispatched.
 - **Invalidation.** CPUs cache translations under their partition's tag. A call that removes translations or rights

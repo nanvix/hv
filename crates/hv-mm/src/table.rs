@@ -78,6 +78,15 @@ impl FrameTable {
         self.limit
     }
 
+    /// The number of frames that have codes, frames `0..span()`: the first 4 GiB and the memory
+    /// map's RAM and hv regions (`new`). Every frame from there to the limit is reserved.
+    pub fn span(&self) -> (span: u64)
+        ensures
+            span == self.spec_span(),
+    {
+        self.codes.len() as u64
+    }
+
     /// The owner of `frame`.
     pub fn owner(&self, frame: u64) -> (owner: Owner)
         requires
