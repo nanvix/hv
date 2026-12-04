@@ -195,7 +195,7 @@ pub proof fn lemma_t6_effect(
         },
         Call::SetVpState { vp, regs, activity } => {
             let (u1, u2) = (s1.vp(vp), s2.vp(vp));
-            let set = regs.remove(vp::tsc_register());
+            let set = vp::own_regs(regs).remove(vp::tsc_register());
             lemma_agree_vp(s1, s2, p, vp);
             let (x1, x2) = (
                 Vp { regs: u1.regs.union_prefer_right(set), activity, ..u1 },
@@ -203,16 +203,34 @@ pub proof fn lemma_t6_effect(
             );
             lemma_agree_with_vp(s1, s2, p, vp, x1, x2);
             let (w1, w2) = (s1.with_vp(vp, x1), s2.with_vp(vp, x2));
-            if regs.contains_key(vp::tsc_register()) {
+            let q = vp.partition;
+            let (y1, y2) = if regs.contains_key(vp::tsc_register()) {
                 // Writing the TSC sets the partition's TSC offset, which the call's output reports.
-                lemma_agree_part(w1, w2, p, vp.partition);
-                let (a, b) = (w1.partitions[vp.partition], w2.partitions[vp.partition]);
+                lemma_agree_part(w1, w2, p, q);
+                let (a, b) = (w1.partitions[q], w2.partitions[q]);
                 let prop = partition::tsc_offset_property();
                 let (a2, b2) = (
                     Partition { props: a.props.insert(prop, out->value), ..a },
                     Partition { props: b.props.insert(prop, out->value), ..b },
                 );
-                lemma_agree_with_partition(w1, w2, p, vp.partition, a2, b2);
+                lemma_agree_with_partition(w1, w2, p, q, a2, b2);
+                (w1.with_partition(q, a2), w2.with_partition(q, b2))
+            } else {
+                (w1, w2)
+            };
+            if !regs.dom().disjoint(vp::page_registers()) {
+                // Writing the hypercall page's registers sets the partition's page, which is
+                // registers too outside `p`.
+                lemma_agree_part(y1, y2, p, q);
+                let (c, d) = (y1.partitions[q], y2.partitions[q]);
+                lemma_agree_with_partition(
+                    y1,
+                    y2,
+                    p,
+                    q,
+                    Partition { hypercall_page: vp::set_page(c.hypercall_page, regs), ..c },
+                    Partition { hypercall_page: vp::set_page(d.hypercall_page, regs), ..d },
+                );
             }
         },
         Call::SetVpCpuid { vp, entries } => {
