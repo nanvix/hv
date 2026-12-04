@@ -447,7 +447,7 @@ pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
         assert(0x76fa_3203u32 & !0x77ff_ffffu32 == 0 && 0x1f8b_fbffu32 & !0xffff_ffffu32 == 0)
             by (bit_vector);
     } else if leaf == 7 && subleaf == 0 {
-        assert(0xfdbf_2ff9u32 & !0xffff_ffffu32 == 0 && 0x1a40_5f4fu32 & !0xffff_ffefu32 == 0
+        assert(0xfdbf_2ff9u32 & !0xffff_ffffu32 == 0 && 0x1a41_5f4fu32 & !0xffff_ffefu32 == 0
             && 0x8c81_4d1cu32 & !0xffff_ffffu32 == 0) by (bit_vector);
     } else if leaf == 7 {
         assert(0x0480_1cf0u32 & !0xffff_ffffu32 == 0 && 0x4430u32 & !0xffff_ffffu32 == 0 && 0x3fu32
