@@ -21,7 +21,7 @@ use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::cpuid_reset_regs;
+use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, VpRef};
 #[cfg(verus_only)]
@@ -108,6 +108,14 @@ pub trait Vps: Sized {
 
     /// Register `name` is one of v0's (hv-abi's `known_register`).
     spec fn known(name: nat) -> bool;
+
+    /// v0's registers aren't the hypercall page's (hv-spec's `vp::page_registers`), which a VMM
+    /// names only for a child whose page hv keeps, an enlightenment fast path that the port doesn't
+    /// serve yet.
+    proof fn lemma_known_pages()
+        ensures
+            forall|n: nat| #[trigger] Self::known(n) ==> !page_registers().contains(n),
+    ;
 
     /// What register `name` reads as while a VP's state doesn't hold it: its value in the
     /// power-up state, in the TLFS format (hv-abi's `reset_value`).
