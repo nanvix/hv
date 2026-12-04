@@ -27,19 +27,23 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
 - CPUID's hypervisor range is the VMM's. hv answers it from the VP's CPUID table without an exit, and the VMM sets
   the hypervisor-present bit.
 
-**OpenVMM's hv backend** is gaining the interface, through the emulator, for a partition that OpenVMM runs with its
-`--hv` option (in review in the fork, after APIC part 2):
+**OpenVMM's hv backend** provides the interface through the emulator, for a partition that OpenVMM runs with its
+`--hv` option. On the fork's `hv/main`, it offers:
 - the hypervisor leaves, with the hypervisor bit set;
-- the hypercall page, with the hypercalls that VMBus uses, `HvPostMessage` and `HvSignalEvent`;
-- the synthetic MSRs of the VP index, the reference counter, the TSC and APIC frequencies, the SynIC and its
-  timers, and the invariant-TSC control.
+- the synthetic MSRs of the hypercall page, the VP index, the reference counter, the TSC and APIC timer
+  frequencies, and the invariant-TSC control;
+- the SynIC, with direct-mode synthetic timers;
+- the hypercalls that VMBus uses, `HvPostMessage` and `HvSignalEvent`;
+- the reference TSC page.
+
+Periodic synthetic timers fire at most once every 50 ms (`stimer_floor_ms`, a v0 limit, which 0 lifts). hv pins an
+older `hv/main`, without these layers, until the pin moves once hv serves the root's hypercalls.
 
 Its hypervisor leaves don't recommend the hypercalls for remote TLB flushes or for IPIs (owner decision, 2026-12-03).
 A guest then shoots down its TLBs with IPIs, and sends IPIs through its APIC's ICR, as on hardware, so the only
 hypercalls that the VMM serves in this step are VMBus's. Without `--hv`, children run unenlightened: they get no
-hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses and #UD for their VMCALLs. Until this
-work lands, the backend runs every child unenlightened, but stops the VP on a hypercall exit: it answers the MSRs
-that Linux reads at boot, and raises #GP for every other MSR exit, synthetic MSRs included.
+hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses and #UD for their VMCALLs. The hypercall
+page's state isn't saved or restored yet.
 
 **OpenVMM's emulator** provides the whole interface wherever the host lacks it: in OpenVMM's emulated mode on
 Windows, in its macOS backend, and in OpenHCL's paravisor for confidential VMs. It covers:
@@ -137,7 +141,8 @@ RAM. hv keeps no Hyper-V state, so T6 and T7 don't grow.
 
 ## Step 2: verified fast paths
 
-Step 2 is designed, not yet implemented ([ABI](../abi.md#enlightenment-fast-paths)).
+Step 2 is designed, and its first slice, the hypercall page and the remote flush, is specified in hv-abi and hv-spec;
+hv doesn't implement it yet ([ABI](../abi.md#enlightenment-fast-paths)).
 
 Each fast path is opted into per partition, during setup, and everything else keeps forwarding (owner decision,
 2026-12-03). The opt-in is an addition to ABI v0 ([ABI](../abi.md#enlightenment-fast-paths)):
@@ -187,9 +192,10 @@ sequenceDiagram
   call.
 - **What hv handles.** hv runs a child's VMCALL itself when the TLFS allows it and its call code is in the
   partition's hypercall policy. It takes the call in either TLFS form, 64-bit or 32-bit, checks its control word and
-  inputs as the TLFS says, and completes it as the VMM would: the status and any outputs in the VP's registers, and
-  RIP past the VMCALL. Every other allowed VMCALL still exits to the VMM, as in step 1. A processor set names VPs by
-  their VP index in hv, which the VMM reports as their TLFS VP index too.
+  inputs as OpenVMM's hypercall dispatcher does, so the two paths agree, and completes it as the VMM would: the
+  status and any outputs in the VP's registers, and RIP past the VMCALL. Every other allowed VMCALL still exits to
+  the VMM, as in step 1. A processor set names VPs by their VP index in hv, which the VMM reports as their TLFS VP
+  index too.
 - **State, and saving it.** The state that a fast path moves into hv stays readable and writable while its VP is
   idle, so the VMM still saves and restores a child whole: new `GetVpState` and `SetVpState` types hold the state
   that isn't a register, such as the synthetic timers' state in the TLFS layout; the values that the TLFS names as

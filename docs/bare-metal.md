@@ -193,11 +193,24 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
   development-only override; never set it on a test machine.
-- **Other VT-d limits:** an open chipset lock bit; a DMAR without units, a unit outside PCI segment 0 (v0 drives
+- **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives
   segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
   shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
   in caching mode, or without queued invalidation or 4-level second-stage tables, or narrower than 30 bits of guest
-  address (MGAW); a processor without CLFLUSH ([boot](architecture/boot.md#vt-d-first)).
+  address (MGAW); a processor without CLFLUSH; and units whose largest pages make the identity domain's tables
+  outgrow the boot pool: with 4-KiB pages only, they take about 2 MiB per GiB of the memory that the platform
+  describes ([boot](architecture/boot.md#vt-d-first)). An open chipset or firmware lock bit is to be a refusal too,
+  but hv doesn't check the lock bits yet ([threat model](threat-model.md#residual-risks-and-known-limitations)).
+- **Firmware's invalidation queue stays on.** When firmware leaves VT-d's queued invalidation running, hv waits until
+  each unit has fetched its descriptors and turns the queue off. QEMU's unit keeps the queue on unless the last
+  descriptor it fetched was an invalidation wait, and real units may too. hv then refuses to start rather than add a
+  wait of its own to firmware's queue (confirmed by the owner, 2026-12-03). The symptom is `hv refuses to start: VT-d
+  unit N keeps firmware's invalidation queue on; its last descriptor, at 0x…, has type T, not a wait (0x5)`; or
+  `… isn't in RAM that the entry identity map reaches` when the memory map doesn't list the descriptor's address as
+  RAM, so hv doesn't read it; or `… it hasn't fetched the descriptors from H up to T` if the unit never fetches them;
+  or `… on, although its last descriptor, at 0x…, is a wait (0x5)` if the unit keeps the queue on anyway.
+  **Revisit on the test machine:** if real firmware trips this, record the log, and ask the owner about option (b),
+  hv appending its own wait to firmware's queue before turning it off.
 - **Invalid ACPI tables.** Every table in the root's view (each that the RSDT or XSDT lists, and the FADT's DSDT
   and FACS) must lie whole in one of the memory map's ACPI regions, with a valid checksum if it has one. In v0, hv
   stops the boot rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must
@@ -218,7 +231,7 @@ A refusal is a finding: record the log in the table below, and ask the owner bef
 |---|---|---|
 | hvloader starts from USB | Loader output on the firmware's console | |
 | hv starts | hv's banner and the BootInfo summary on the GOP console | |
-| VT-d | DMAR parsed, RMRRs reserved, the chipset and firmware lock bits closed, every unit meeting hv's [VT-d requirements](architecture/boot.md#vt-d-first) (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over | |
+| VT-d | DMAR parsed, RMRRs reserved, every unit meeting hv's [VT-d requirements](architecture/boot.md#vt-d-first) (hv refuses to start otherwise), VT-d on every DRHD, or firmware's VT-d taken over (if hv refuses because firmware's invalidation queue stays on, see [what hv refuses](#what-hv-refuses-on-bare-metal): revisit option (b) with the owner) | |
 | SMP and VMX | One hardware thread per core online in hv, and every sibling started once, then parked; VMX on each online thread; the `IA32_FEATURE_CONTROL` and TXT checks pass | |
 | The root boots | Azure Linux reaches `multi-user.target` with every root vCPU online | |
 | Root devices | Display (or the efifb/simpledrm fallback), USB, and network (or USB Ethernet) | |
@@ -233,6 +246,11 @@ A refusal is a finding: record the log in the table below, and ask the owner bef
   mitigation matters on the E-cores.
 - **Firmware quirks:** RMRRs (for example for the integrated GPU), and devices that keep doing DMA after
   ExitBootServices.
+- **Peer-to-peer DMA:** hv's VT-d identity domain maps nothing above the end of the memory that the platform
+  describes (the highest among the first 4 GiB, RAM, hv's regions, and the RMRRs), so DMA to device memory above it,
+  such as another device's high 64-bit BAR, faults, as under Linux's identity domain. The unit records the fault,
+  and hv logs it at the end of boot (logging at run time, through Stats and LogRead, is in review). Record such a
+  fault as a finding.
 - **TXT/SMX** state affects VMXON.
 - **Power management:** MWAIT and HWP pass through to the root.
 - **No UEFI runtime services** in the root: no efivars, and SMBIOS needs its own strategy.
