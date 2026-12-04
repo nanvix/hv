@@ -88,18 +88,18 @@ fn hvs_ranges_and_the_units_registers_are_hvs_and_the_rmrrs_reserved() {
 
 #[test]
 fn an_empty_range_keeps_nothing_wherever_it_starts() {
-    let mut layout = layout();
-    layout.persistent_log = frames(1 << 26, 1 << 26);
-    let table = boot(&layout, &[], &[]).unwrap();
+    let mut no_log = layout();
+    no_log.persistent_log = frames(1 << 26, 1 << 26);
+    let table = boot(&no_log, &[], &[]).unwrap();
     assert_eq!(table.owner(1 << 26), Owner::Reserved);
 }
 
 #[test]
 fn hv_refuses_a_platform_that_breaks_the_tables_rules() {
-    let mut layout = layout();
-    layout.stack = frames(0xa0, 0xa1);
+    let mut stack_outside_ram = layout();
+    stack_outside_ram.stack = frames(0xa0, 0xa1);
     assert_eq!(
-        boot(&layout, &[], &[]).err(),
+        boot(&stack_outside_ram, &[], &[]).err(),
         Some(Refusal::Hv(Range {
             start: 0xa0,
             pages: 1
