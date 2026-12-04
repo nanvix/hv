@@ -138,7 +138,7 @@ changes only by the tables that come and go; and a table that an unmapping unlin
 invalidation that follows the unmapping is done, since the partition table quarantines it and a call that takes pool
 frames first carries out the pending invalidation. Both forms of a large page translate every guest-physical address
 alike through hardware's walk, to the same host address with the same rights and memory type; only the size of what a
-processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). Every call that changes a mapping, of a 4 KiB
+processor caches differs. Every call that changes a mapping, of a 4 KiB
 page or a large one, also goes through memories that each translate every guest-physical address as before or as
 after the call, so a processor that walks the EPT meanwhile finds only an address's old translation or its new one,
 even while a table-backed large page changes one entry at a time. The proofs consider each of those memories whole; a
@@ -174,7 +174,8 @@ RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB
 table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
 root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
-or MMIO that it keeps overlaps RAM: the table's boot step fails and names the range.
+when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
+MMIO that it keeps overlaps RAM: the table's boot step fails and names the range or the DMAR's record.
 
 ```mermaid
 stateDiagram-v2
@@ -207,6 +208,20 @@ The invariants:
 - hv never allocates from `Reserved` memory; only `Root` RAM can be deposited or mapped into a child.
 - Frames are conserved: none appear or vanish. The `lifecycle-churn` scenario checks this at run time too.
 
+hv keeps a census of the table that shows conservation at run time.
+- **The classes.** It counts the frames in each class: `Hv`, `Root`, `Shared`, free and used `HvPool`, and
+  `Reserved`. The reserved class includes every frame above the table's span. The classes add up to the table's
+  frames, which is proved, as is each count.
+- **Cost.** hv counts the classes once at boot, before any child exists. After that, each change of a frame's owner
+  moves it from one count to another, so reading the census takes constant time and never scans the table. A root
+  that reads it in a loop doesn't stall map, unmap, or dispatch.
+- **Reading it.** The root reads the census through `Stats`, under the table's lock, so the counts are one
+  consistent snapshot.
+- **What `lifecycle-churn` checks.** `Shared` counts the root's RAM that some child maps, so it's 0 whenever no
+  child maps a frame, and a destroyed child's leftovers show there. The scenario compares the census before and
+  after its create, start, stop, and destroy cycles. Once every child is gone and its deposits are withdrawn,
+  `Shared` and the used pool frames are 0, and `Root` and the free pool frames are back at their baselines.
+
 ## Child RAM: pinning and mapping
 
 Child RAM is memory that the VMM allocates in the root, as with KVM.
@@ -225,6 +240,12 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- `hvdrv` pins a range for writing when the child may write it. A range without write rights, such as RAM that the
+  child's chipset makes read-only, it pins for reading alone, and only if the VMM could make that memory writable
+  itself: private anonymous memory, or shared memory (shmem), such as a memfd, that the VMM maps shared through a
+  mapping that may still become writable, so not after a write seal or a seal of the mapping. It refuses any other
+  range without write rights (owner decision, 2026-12-03). So, as with pins for writing, a child reaches only memory
+  that its VMM could write, and hv's EPT maps such a range without write access.
 - `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
   [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
   contiguous range of root frames at a 2 MiB-aligned GPA, as one large mapping of the child's EPT: a 2 MiB page, or
@@ -263,7 +284,7 @@ sequenceDiagram
     loop each rep of this VMCALL execution
         Note over H: clear the EPT entry, bump P's EPT generation,<br/>its frames return to Root,<br/>emptied tables return to the pool
     end
-    H->>R: mailbox request and NMI kick
+    H->>R: NMI kick
     Note over R: leave the child, INVEPT for P
     R-->>H: ack
     Note over I: compare P's generation at their next<br/>dispatch of P, and INVEPT if it moved
@@ -293,8 +314,15 @@ Process teardown follows the same path.
 - Narrowing a page's rights (`ProtectGpaPages`) follows the same path. Unmapping skips pages that aren't mapped,
   and it never needs memory ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 - `DeletePartition` is allowed only for a child with no mappings and no VPs. Before it returns, every CPU flushes
-  the child, in one mailbox round, so the tags of its cached translations, its identifier and its EPT root, can be
+  the child, in one purge round, so the tags of its cached translations, its identifier and its EPT root, can be
   reused at once (T4).
+- A CPU acks from hv's NMI handler too, which refreshes the partition that the CPU publishes: the root, from a
+  root exit until the next entry, so a CPU that waits in hv, for the lock for example, still acks. The CPU that
+  waits serves itself rather than kick itself, and an NMI that interrupts a CPU's own check before an entry
+  leaves its work to the CPU, which does it right after. In v0 a CPU that is behind invalidates all of its EPT
+  translations (INVEPT, all contexts), since hv keeps no CPU's EPT roots at hand. A purge round asks each CPU with
+  a flag and a kick, and the deleting CPU purges for a CPU that wasn't online when hv started the protocol, which
+  never runs a partition.
 
 ## Deposits and withdrawals
 
@@ -311,7 +339,7 @@ sequenceDiagram
     loop each rep of this VMCALL execution
         Note over H: the page must be Root RAM, not shared,<br/>and not a VP's run page: remove it from the identity EPT,<br/>then the root domain, and it becomes a free HvPool page.<br/>Bump the root's EPT generation
     end
-    H->>O: mailbox request and NMI kick
+    H->>O: NMI kick
     O-->>H: ack after INVEPT
     Note over H: CPUs that run a child INVEPT for the root<br/>when they return to it, since its generation moved
     H->>IO: invalidate the root domain's IOTLB, with drain
@@ -359,6 +387,9 @@ sequenceDiagram
   completed. The root deposits more and retries, a rep call from the rep that failed, which works while the pool is
   below its capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting
   a partition.
+- The `hv.toml` key is `deposit_mib`, which BootInfo carries as the deposit limit; hv caps it at the root's RAM.
+  hvloader refuses a `deposit_mib` above 256 times `reserve_mib`, and hv refuses to start if the free list, 8 bytes
+  per page of capacity, doesn't fit in what is left of the boot-time pool.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU

@@ -5,6 +5,8 @@ use vstd::prelude::*;
 
 use hv_spec::exit as model;
 use hv_spec::exit::ExitInfo as ModelInfo;
+use hv_spec::exit::proofs::lemma_page_not_kept;
+use hv_spec::hypercall::fast_path::page_msrs;
 use hv_spec::prim::{CpuId, ROOT};
 use hv_spec::state::State;
 
@@ -16,8 +18,12 @@ use super::*;
 verus! {
 
 /// hv's routing agrees with hv-spec's exits (`agrees`), whatever the hardware reported about the
-/// exit (`info`), given two facts that the refinement provides: the partition's MSR policy decides
-/// `covered`, and a child's nested fault is an access that its address space doesn't allow.
+/// exit (`info`), given three facts that the refinement provides: the partition's MSR policy
+/// decides `covered`, a child's nested fault is an access that its address space doesn't allow,
+/// and a child's MSR policy holds none of the hypercall page's MSRs. The last holds until hv keeps
+/// children's hypercall pages (docs/abi.md, "Enlightenment fast paths"; world-switch's to
+/// implement): hv-partition's policies lie within the handleable MSRs
+/// (`fast_path::proofs::lemma_msr_policy_plain`).
 pub proof fn lemma_route(
     s: State,
     cpu: CpuId,
@@ -33,10 +39,13 @@ pub proof fn lemma_route(
         e matches Exit::Msr { msr, .. } ==> covered == s.partitions[s.running(
             cpu,
         ).partition].policy.msrs.contains(msr as nat),
-        e matches Exit::NestedFault { gpa, access } ==> s.running(cpu).partition == ROOT || !(
+        e matches Exit::NestedFault { gpa, access, .. } ==> s.running(cpu).partition == ROOT || !(
         s.aspace(s.running(cpu).partition).contains_key((gpa / 4096) as nat) && access@.within(
             s.aspace(s.running(cpu).partition)[(gpa / 4096) as nat].perms,
         )),
+        s.running(cpu).partition != ROOT ==> page_msrs().disjoint(
+            s.partitions[s.running(cpu).partition].policy.msrs,
+        ),
     ensures
         ({
             let root = s.running(cpu).partition == ROOT;
@@ -49,6 +58,9 @@ pub proof fn lemma_route(
             )
         }),
 {
+    if s.running(cpu).partition != ROOT {
+        lemma_page_not_kept(s.partitions[s.running(cpu).partition]);
+    }
 }
 
 /// hv's return of a child's CPU to the root right after it handled an exit is hv-spec's

@@ -29,7 +29,7 @@ impl Caps {
     /// What the backend offers on this CPU (`spec::offer`).
     pub fn offer(&self) -> (c: virt::Caps)
         ensures
-            c == spec::offer(self@),
+            c == spec::offer(self@, self.spec_hypervisor()),
     {
         let v = &self.vmx;
         let forced = Intercepts {
@@ -41,6 +41,7 @@ impl Caps {
             pause: bit(v.procbased, 30),
             wbinvd: bit(v.procbased2, 6),
             rdpmc: bit(v.procbased, 11),
+            cr8: bit(v.procbased, 19) || bit(v.procbased, 20),
             exceptions: 0,
         };
         let available = Intercepts {
@@ -52,13 +53,14 @@ impl Caps {
             pause: bit(v.procbased, 62),
             wbinvd: bit(v.procbased, 63) && bit(v.procbased2, 38),
             rdpmc: bit(v.procbased, 43),
+            cr8: bit(v.procbased, 51) && bit(v.procbased, 52),
             exceptions: 0xffff_ffff,
         };
         virt::Caps {
             forced,
             available,
             time_bound: TimeBound::ExternalInterrupt,
-            halt_state: bit(v.misc, 6),
+            halt_state: bit(v.misc, 6) && !self.hypervisor,
             native: Native {
                 rdtscp: bit(v.procbased2, 35),
                 invpcid: bit(v.procbased2, 44),
@@ -69,6 +71,8 @@ impl Caps {
             posted_interrupts: false,
             shadowing: false,
             dirty_logging: false,
+            phys_width: v.maxphyaddr.saturating_sub(v.tme_keyid_bits),
+            max_vp_tag: 0xffff,
         }
     }
 }
@@ -91,6 +95,7 @@ pub fn meet(a: &virt::Caps, b: &virt::Caps) -> (c: virt::Caps)
         pause: x.pause || y.pause,
         wbinvd: x.wbinvd || y.wbinvd,
         rdpmc: x.rdpmc || y.rdpmc,
+        cr8: x.cr8 || y.cr8,
         exceptions: x.exceptions | y.exceptions,
     };
     let (x, y) = (&a.available, &b.available);
@@ -103,6 +108,7 @@ pub fn meet(a: &virt::Caps, b: &virt::Caps) -> (c: virt::Caps)
         pause: x.pause && y.pause,
         wbinvd: x.wbinvd && y.wbinvd,
         rdpmc: x.rdpmc && y.rdpmc,
+        cr8: x.cr8 && y.cr8,
         exceptions: x.exceptions & y.exceptions,
     };
     let timer = matches!(a.time_bound, TimeBound::GuestTimer)
@@ -130,6 +136,16 @@ pub fn meet(a: &virt::Caps, b: &virt::Caps) -> (c: virt::Caps)
         posted_interrupts: a.posted_interrupts && b.posted_interrupts,
         shadowing: a.shadowing && b.shadowing,
         dirty_logging: a.dirty_logging && b.dirty_logging,
+        phys_width: if a.phys_width <= b.phys_width {
+            a.phys_width
+        } else {
+            b.phys_width
+        },
+        max_vp_tag: if a.max_vp_tag <= b.max_vp_tag {
+            a.max_vp_tag
+        } else {
+            b.max_vp_tag
+        },
     }
 }
 

@@ -12,6 +12,7 @@ const NONE: Intercepts = Intercepts {
     pause: false,
     wbinvd: false,
     rdpmc: false,
+    cr8: false,
     exceptions: 0,
 };
 
@@ -22,7 +23,7 @@ fn nested_vmx() -> Caps {
     (forced.hlt, forced.mwait, forced.monitor) = (true, true, true);
     let mut available = forced;
     (available.external_interrupt, available.nmi, available.pause) = (true, true, true);
-    available.rdpmc = true;
+    (available.rdpmc, available.cr8) = (true, true);
     available.exceptions = u32::MAX;
     Caps {
         forced,
@@ -39,6 +40,8 @@ fn nested_vmx() -> Caps {
         posted_interrupts: false,
         shadowing: false,
         dirty_logging: false,
+        phys_width: 46,
+        max_vp_tag: 0xffff,
     }
 }
 
@@ -61,18 +64,23 @@ fn allows_takes_only_available_exits() {
 }
 
 #[test]
-fn a_child_always_intercepts_db_ac_and_rdpmc() {
+fn a_child_always_intercepts_db_ac_rdpmc_cr8_and_hlt() {
     let caps = nested_vmx();
+    // Bare metal doesn't force HLT exiting on, as nested VMX does.
     let asked = Intercepts {
+        hlt: false,
         exceptions: 1 << 14,
         ..caps.forced
     };
     assert!(!asked.child_safe());
     let x = asked.for_child();
     assert!(x.child_safe() && caps.allows(x));
+    assert!(x.hlt, "a child's HLT always exits");
     assert_eq!(x.exceptions, (1 << 14) | CHILD_EXCEPTIONS);
     let mut without_ac = x;
     without_ac.exceptions &= !(1 << 17);
     assert!(!without_ac.child_safe());
     assert!(!Intercepts { rdpmc: false, ..x }.child_safe());
+    assert!(!Intercepts { cr8: false, ..x }.child_safe());
+    assert!(!Intercepts { hlt: false, ..x }.child_safe());
 }
