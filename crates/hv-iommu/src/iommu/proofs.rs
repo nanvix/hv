@@ -5,7 +5,7 @@
 //! it, and how hides and reveals keep the invariant.
 
 use super::*;
-use crate::cache::{cache_ok, tables_ok};
+use crate::cache::{cache_ok, lemma_access, tables_ok};
 use crate::context::proofs::lemma_context_entry_valid;
 use crate::context::spec::{as_context, spec_context_entry};
 use hv_hwspec::addr::{DmaAddr, Perms, PhysAddr, frame_number};
@@ -13,9 +13,10 @@ use hv_hwspec::bits::mask;
 use hv_hwspec::iotlb::proofs::same_second_stage;
 use hv_hwspec::iotlb::{
     ContextCached, SsCached, VtdCache, accesses_frame, context_may_cache, context_may_use,
-    ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches,
+    dma_may_access, ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches,
 };
 use hv_hwspec::vtd::{ContextEntry, context_aw, context_did, context_entry, context_tt};
+use vstd::arithmetic::div_mod::lemma_fundamental_div_mod;
 
 verus! {
 
@@ -168,6 +169,177 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             assert(context_entry(pn, caps, rta, s) == Some(same));
             assert(context_may_use(pn, caps, rta, Set::empty(), s, ctx));
         }
+    }
+
+    /// Each write of hides and reveals keeps unit `i`'s caches holding only what hv allows, if
+    /// the allowed frames include those that this VT-d or `new`, this VT-d after them, maps.
+    /// Change `k` of `new`'s history took the domain's tables from memory `pm` to memory `pn`:
+    /// caches that held only what hv allows in `pm` do so in `pn`, which holds tables like hv's,
+    /// through which DMA reaches only allowed frames.
+    pub proof fn lemma_write(
+        &self,
+        new: &Self,
+        k: int,
+        i: int,
+        pm: PhysMem,
+        pn: PhysMem,
+        cache: VtdCache,
+        allowed: Set<nat>,
+    )
+        requires
+            self.wf(),
+            self.written(new),
+            self.history().len() <= k < new.history().len(),
+            0 <= i < self.units().len(),
+            agrees(pm, self.tables_contents()),
+            agrees(pm, self.before(new, k)),
+            agrees(pn, self.tables_contents()),
+            agrees(pn, new.history()[k]),
+            self.mapped() + new.mapped() <= allowed,
+            cache_ok(pm, self.units()[i].spec_caps()@, self.spec_root(), cache, allowed),
+        ensures
+            cache_ok(pn, self.units()[i].spec_caps()@, self.spec_root(), cache, allowed),
+            tables_ok(pn, self.units()[i].spec_caps()@, self.spec_root(), allowed),
+    {
+        assert(self.domain.written_at(&new.domain, k));
+        let (d, e) = choose|d: Domain<M, A>, e: Domain<M, A>| #[trigger]
+            self.domain.write_by(&new.domain, k, d, e);
+        lemma_agrees_submap(pm, self.before(new, k), d.contents());
+        lemma_agrees_submap(pn, new.history()[k], e.contents());
+        let before = Iommu { domain: d, stale: Ghost(Set::empty()), ..*self };
+        let after = Iommu { domain: e, ..before };
+        before.lemma_cache_kept(&after, i, pm, pn, cache, allowed);
+        after.lemma_memory(pn, i, allowed);
+    }
+
+    /// `memory()` holds, at 4-KByte-aligned addresses, exactly the frames of the tables that the
+    /// units walk, which the domain's allocator handed out. The root and context tables' frames
+    /// differ from the domain's.
+    pub proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            forall|a: u64| #[trigger]
+                self.memory().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                    (a / 4096) as nat,
+                ),
+            self.memory().dom() <= self.used(),
+            self.tables_contents().dom().disjoint(self.domain_contents().dom()),
+    {
+        self.tables.lemma_frames(self.limit@);
+        self.domain.lemma_frames();
+        assert forall|a: u64| #[trigger]
+            self.memory().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                (a / 4096) as nat,
+            ) by {
+            let f = (a / 4096) as nat;
+            lemma_fundamental_div_mod(a as int, 4096);
+            assert(a / 4096 < 0x10_0000_0000_0000u64) by (bit_vector);
+            if self.tables.contents().contains_key(a) {
+                assert(self.tables.frames().contains(a));
+            }
+            if a % 4096 == 0 {
+                assert((f * 0x1000) as u64 == a);
+            }
+        }
+    }
+
+    /// Physical memory `pm` that holds `memory()` holds the root and context tables, and the
+    /// domain's tables.
+    pub proof fn lemma_agrees(&self, pm: PhysMem)
+        requires
+            self.wf(),
+            agrees(pm, self.memory()),
+        ensures
+            agrees(pm, self.tables_contents()),
+            agrees(pm, self.domain_contents()),
+    {
+        self.lemma_tables();
+        assert forall|k: u64| #[trigger] self.tables_contents().contains_key(k) implies {
+            &&& self.memory().contains_key(k)
+            &&& self.memory()[k] == self.tables_contents()[k]
+        } by {
+            assert(!self.domain_contents().contains_key(k));
+        }
+        assert forall|k: u64| #[trigger] self.domain_contents().contains_key(k) implies {
+            &&& self.memory().contains_key(k)
+            &&& self.memory()[k] == self.domain_contents()[k]
+        } by {}
+        lemma_agrees_submap(pm, self.memory(), self.tables_contents());
+        lemma_agrees_submap(pm, self.memory(), self.domain_contents());
+    }
+
+    /// DMA that unit `i` admits through caches `cache` that hold only what hv allows reaches
+    /// only the frames that the domain maps, each at itself, and those hidden since the last
+    /// drain, when physical memory `pm` holds the tables.
+    pub proof fn lemma_dma_reach(
+        &self,
+        pm: PhysMem,
+        i: int,
+        cache: VtdCache,
+        req: DmaRequest,
+        did: u64,
+        pa: PhysAddr,
+    )
+        requires
+            self.wf(),
+            0 <= i < self.units().len(),
+            agrees(pm, self.memory()),
+            self.dma_ok(pm, i, cache),
+            dma_may_access(pm, self.units()[i].spec_caps()@, self.spec_root(), cache, req, did, pa),
+        ensures
+            self.mapped().contains(frame_number(pa) as nat) || self.stale().contains(
+                frame_number(pa) as nat,
+            ),
+    {
+        let allowed = self.mapped() + self.stale();
+        self.lemma_agrees(pm);
+        self.lemma_memory(pm, i, allowed);
+        lemma_access(
+            pm,
+            self.units()[i].spec_caps()@,
+            self.spec_root(),
+            cache,
+            allowed,
+            req,
+            did,
+            pa,
+        );
+    }
+
+    /// Unit `i`'s caches that hold only what hv allows in physical memory `pm` do so in memory
+    /// `pn` too, if both hold the tables: writes that miss the tables keep `dma_ok`.
+    pub proof fn lemma_dma_framed(&self, pm: PhysMem, pn: PhysMem, i: int, cache: VtdCache)
+        requires
+            self.wf(),
+            0 <= i < self.units().len(),
+            agrees(pm, self.memory()),
+            agrees(pn, self.memory()),
+            self.dma_ok(pm, i, cache),
+        ensures
+            self.dma_ok(pn, i, cache),
+    {
+        self.lemma_agrees(pm);
+        self.lemma_agrees(pn);
+        self.domain.lemma_kept_self();
+        assert(self.kept_by(self));
+        self.lemma_cache_kept(self, i, pm, pn, cache, self.mapped() + self.stale());
+    }
+}
+
+/// Physical memory that holds the frames of `big` with their entries holds those of `small`,
+/// which `big` holds.
+proof fn lemma_agrees_submap(pm: PhysMem, big: Map<u64, Seq<u64>>, small: Map<u64, Seq<u64>>)
+    requires
+        agrees(pm, big),
+        small.submap_of(big),
+    ensures
+        agrees(pm, small),
+{
+    assert forall|t: u64, i: u64|
+        #![trigger small[t][i as int]]
+        small.contains_key(t) && i < 512 implies pm(t | (i << 3)) == small[t][i as int] by {
+        assert(big[t][i as int] == small[t][i as int]);
     }
 }
 

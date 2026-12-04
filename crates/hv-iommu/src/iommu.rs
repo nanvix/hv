@@ -34,6 +34,8 @@ use hv_paging::table::spec::agrees;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -101,6 +103,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 &&& fits(self.units@[i].spec_caps(), self.limit@, self.domain.spec_max_leaf())
             }
         &&& self.stale@ <= self.domain.hidden()
+        &&& self.tables.frames() <= self.domain.others()
     }
 
     /// The frames that the root's devices may reach, each at itself.
@@ -147,6 +150,18 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.domain.contents()
     }
 
+    /// The memory of every table that the units walk: the root and context tables, and the
+    /// domain's, whose frames differ (`lemma_tables`).
+    pub closed spec fn memory(&self) -> Map<u64, Seq<u64>> {
+        self.tables.contents().union_prefer_right(self.domain.contents())
+    }
+
+    /// The frames that the domain's allocator handed out and that haven't come back: those of
+    /// every table that the units walk, among others.
+    pub closed spec fn used(&self) -> Set<u64> {
+        self.domain.used()
+    }
+
     /// `new` is this VT-d after hides and reveals: the same units, tables, and bound, and a
     /// domain that keeps every entry of this domain's tables that references a table.
     pub closed spec fn kept_by(&self, new: &Self) -> bool {
@@ -156,13 +171,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         &&& self.domain.kept_by(&new.domain)
     }
 
-    /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet.
+    /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet. The
+    /// tables' frames came from the domain's allocator (`Domain::context_tables`).
     pub fn new(tables: Tables<M>, domain: Domain<M, A>, limit: Ghost<u64>) -> (iommu: Self)
         requires
             tables.wf(limit@),
             domain.wf(),
             tables.spec_slptp() == domain.spec_root(),
             domain.spec_max_phys() <= limit@,
+            tables.frames() <= domain.others(),
         ensures
             iommu.wf(),
             iommu.units().len() == 0,
@@ -220,7 +237,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The units may still
     /// cache its translation until the next drain. If it runs out of tables, nothing changes.
-    /// Either way, it keeps the tables.
+    /// Either way, it keeps the tables, and `written` accounts for each write to them.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
@@ -241,6 +258,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 &&& final(self).hidden() == old(self).hidden()
                 &&& final(self).stale() == old(self).stale()
             },
+            old(self).written(final(self)),
     {
         let r = self.domain.hide(frame);
         if r.is_ok() {
@@ -251,7 +269,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Reveals frame `frame`, which the domain hid, to the root's devices again. It needs no
     /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0). It
-    /// keeps the tables.
+    /// keeps the tables, and `written` accounts for its write to them.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
@@ -265,6 +283,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
             final(self).stale() == old(self).stale().remove(frame as nat),
+            old(self).written(final(self)),
     {
         self.domain.reveal(frame);
         self.stale = Ghost(self.stale@.remove(frame as nat));
