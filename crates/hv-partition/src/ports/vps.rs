@@ -31,9 +31,6 @@ use super::NoMemory;
 #[cfg(verus_only)]
 use super::spec::{cpuid_of, msr_set, pool_of, retabled};
 
-#[cfg(test)]
-pub mod mock;
-
 verus! {
 
 /// The most VPs that a child can have (hv-abi's `discovery::MAX_VPS`): VP indices are below it.
