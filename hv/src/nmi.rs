@@ -108,6 +108,7 @@ extern "C" fn handle(frame: &mut Frame) {
         watchdog::report(cpu, frame);
     }
     smp::serve();
+    // An NMI that no kick explains is the root's, which its vCPU gets.
     if !kicked {
         root::nmi(cpu);
     }
