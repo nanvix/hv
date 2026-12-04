@@ -7,7 +7,7 @@
 use vstd::prelude::*;
 
 use hv_spec::state::Event;
-use hv_virt::event::spec::highest;
+use hv_virt::event::spec::{highest, stands_for};
 
 use super::protocol::{Words, grown, within};
 use super::{Entry, NMI, WORDS};
@@ -114,18 +114,8 @@ pub open spec fn kept(events: Set<Event>, i: int, bits: u64) -> Set<Event> {
     events.filter(|f: Event| !cleared(i, bits, f.vector))
 }
 
-/// hv-virt's `event::spec::stands_for` (#1078), which this branch's hv-virt doesn't have yet: an
-/// NMI is asserted exactly when one is pending (vector 2), and the asserted vectors are exactly
-/// those of the other pending events, all below 256.
-pub open spec fn stands_for(events: Set<Event>, nmi: bool, vectors: Set<nat>) -> bool {
-    &&& forall|f: Event| #[trigger] events.contains(f) ==> f.vector < 256
-    &&& nmi == exists|f: Event| #[trigger] events.contains(f) && f.vector == 2
-    &&& forall|v: nat| #[trigger]
-        vectors.contains(v) == (v != 2 && exists|f: Event| #[trigger]
-            events.contains(f) && f.vector == v)
-}
-
-/// The words of `w` stand for its events, and its NMI word is 0 or 1.
+/// The words of `w` stand for its events, as hv-virt's `stands_for` says, and its NMI word is 0 or
+/// 1.
 pub open spec fn standing(w: Words) -> bool {
     &&& w.words.len() == WORDS
     &&& w.words[NMI as int] <= 1
