@@ -1,7 +1,7 @@
 //! `cargo xtask build`: the bare-metal images.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -52,6 +52,23 @@ pub fn build(
         images.insert(package.name.clone(), image);
     }
     Ok(images)
+}
+
+/// Builds the bare-metal crate whose manifest is `manifest`, a workspace of its own such as a
+/// probe's under tests/probes, for `x86_64-unknown-none`, and returns its executable.
+pub fn build_crate(workspace: &Workspace, manifest: &Path, release: bool) -> Result<PathBuf> {
+    let profile = if release { "release" } else { "dev" };
+    let mut cargo = workspace.cargo();
+    cargo.arg("build").arg("--manifest-path").arg(manifest);
+    cargo.args([
+        "--target",
+        "x86_64-unknown-none",
+        "--profile",
+        profile,
+        "--message-format=json-render-diagnostics",
+    ]);
+    executable(&process::stdout(&mut cargo)?)
+        .with_context(|| format!("cargo built no executable for {}", manifest.display()))
 }
 
 /// The last executable that the JSON messages of `cargo build` report.

@@ -86,9 +86,11 @@ impl Intercepts {
     /// A child's VP may run with these intercepts: physical interrupts and NMIs end its runs
     /// (§4.4, and hv's NMI kicks), #DB, #AC, and #MC exit, and so does RDPMC, since the PMU is
     /// hidden from children (hv injects #GP). CR8 accesses exit too, so that a child never reads or
-    /// sets the CPU's TPR, which belongs to the root.
+    /// sets the CPU's TPR, which belongs to the root. HLT exits as well, so that hv completes it
+    /// and the VMM, which owns a child's halts, learns of each one (`X64_HALT`): a child's VP never
+    /// halts in its control block.
     pub open spec fn spec_child_safe(self) -> bool {
-        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.exceptions
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt && self.exceptions
             & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
     }
 
@@ -97,7 +99,7 @@ impl Intercepts {
         ensures
             r == self.child_safe(),
     {
-        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.exceptions
+        self.external_interrupt && self.nmi && self.rdpmc && self.cr8 && self.hlt && self.exceptions
             & CHILD_EXCEPTIONS == CHILD_EXCEPTIONS
     }
 
@@ -112,6 +114,7 @@ impl Intercepts {
                 nmi: true,
                 rdpmc: true,
                 cr8: true,
+                hlt: true,
                 exceptions: self.exceptions | CHILD_EXCEPTIONS,
                 ..self
             }),
@@ -124,6 +127,7 @@ impl Intercepts {
             nmi: true,
             rdpmc: true,
             cr8: true,
+            hlt: true,
             exceptions: self.exceptions | CHILD_EXCEPTIONS,
             ..self
         }

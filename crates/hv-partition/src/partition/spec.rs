@@ -314,6 +314,18 @@ pub open spec fn started(
         }
 }
 
+/// `incarnations` once a child takes identifier `p`: one more child has held it.
+pub open spec fn incarnated(incarnations: spec_fn(PartitionId) -> nat, p: PartitionId) -> spec_fn(
+    PartitionId,
+) -> nat {
+    |q: PartitionId|
+        if q == p {
+            incarnations(q) + 1
+        } else {
+            incarnations(q)
+        }
+}
+
 /// Child `c`'s counts are its address space's, which GetStats reports: the guest frames that it
 /// maps, a large mapping's 512 included, and the pool frames that hold its tables. So what Stats
 /// says of a child is a function of its view and of the pool (T6). Its guest frames are below the
@@ -463,6 +475,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// The memory of partition `p`'s EPT at which generation `t` began.
     pub open(super) spec fn start(&self, p: PartitionId, t: nat) -> int {
         (self.from@)(p, t) as int
+    }
+
+    /// How many children have held identifier `p`.
+    pub open(super) spec fn incarnation(&self, p: PartitionId) -> nat {
+        (self.incarnations@)(p)
     }
 
     /// What each partition's address space held at each of its generations (hv-shootdown's

@@ -71,6 +71,21 @@ pub enum BhbClear {
     Long,
 }
 
+impl BhbClear {
+    /// The sequence's outer and inner loop counts, both positive: hv's NMI entry reads 0 as no
+    /// clear, and each inner run ends after its count.
+    pub fn loops(self) -> (r: (u32, u32))
+        ensures
+            r.0 > 0,
+            r.1 > 0,
+    {
+        match self {
+            BhbClear::Short => (5, 5),
+            BhbClear::Long => (12, 7),
+        }
+    }
+}
+
 /// The mitigations of speculative-execution attacks around this processor's guest runs, which
 /// hv's policy chose for it (`Cpu::set_mitigations`). The ones for children apply only to child
 /// blocks (`Placement::child`): hv trusts the root.
@@ -395,8 +410,7 @@ impl Cpu {
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> vmx::Switch {
         let m = self.mitigations;
         let (bhb_outer, bhb_inner) = match m.clear_bhb {
-            Some(BhbClear::Short) => (5, 5),
-            Some(BhbClear::Long) => (12, 7),
+            Some(clear) => clear.loops(),
             None => (0, 0),
         };
         let (host_spec_ctrl, switch_spec_ctrl) = match m.spec_ctrl {

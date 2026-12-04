@@ -47,6 +47,21 @@ pub open spec fn counts(m: Map<Frame, FrameState>, census: Census) -> bool {
     &&& census.reserved == owned(m, FrameState::Reserved).len()
 }
 
+/// The size of the pool for a root with `root` frames of RAM, and BootInfo's deposit limit,
+/// `deposit_limit` bytes or 0 for the default: the frames that the limit's bytes take, up to the
+/// root's RAM, or a 64th of the root's RAM by default; and 8 bytes of free list for each, plus 7
+/// of padding.
+pub open spec fn pool_size(root: u64, deposit_limit: u64) -> PoolSize {
+    let capacity = if deposit_limit == 0 {
+        (root / DEFAULT_SHARE) as u64
+    } else if deposit_limit / 0x1000 < root {
+        (deposit_limit / 0x1000) as u64
+    } else {
+        root
+    };
+    PoolSize { capacity, bytes: (capacity * 8 + 7) as u64 }
+}
+
 /// `after` is `before` with `frame` moved from owner `from` to owner `to` when `result` is `Ok`,
 /// which is exactly when `frame` has owner `from`. Otherwise the move fails with `Invalid`, and
 /// changes nothing.

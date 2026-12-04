@@ -323,6 +323,7 @@ impl Slot {
             r.wf(),
             r.id() == id,
             r.op() is Free,
+            r.last() == 0,
             r.instance_id() == instance.id(),
             r.cpus() == instance.cpus(),
     {
