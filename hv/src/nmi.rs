@@ -37,8 +37,8 @@
 //! Where a CPU clears the branch history after its exits from children, rather than run with
 //! BHI_DIS_S (`hv_vmx::cpu::Mitigations::clear_bhb`), an NMI after an exit but before that clear
 //! would run hv's code on the history that the child left. So the entry, with hv's IA32_SPEC_CTRL
-//! in place, runs the same clear before the handler on such a CPU (`protect_bhb`), and fences
-//! again.
+//! in place, runs the same clear before the handler on such a CPU (`protect_bhb`), and fences on
+//! either path, so that nothing runs ahead of that decision either.
 
 use core::arch::global_asm;
 use core::mem::offset_of;
@@ -110,7 +110,7 @@ global_asm!(
     "mov rcx, rsi",
     "shr rcx, 32",
     "call 4f",
-    "jmp 8f",
+    "jmp 9f",
     ".balign 64",
     "4:",
     "call 5f",
@@ -127,9 +127,9 @@ global_asm!(
     "sub ecx, 1",
     "jnz 4b",
     "ret",
-    "8:",
-    "lfence",
+    // Both paths fence, so that nothing runs ahead of the decision on the history.
     "9:",
+    "lfence",
     // The processor's frame, above the nine registers and the two quadwords, is the handler's
     // argument.
     "lea rdi, [rsp + 88]",
