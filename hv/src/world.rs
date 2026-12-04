@@ -205,28 +205,32 @@ pub fn start(n: u64) -> &'static Vps {
     vps
 }
 
+/// The highest XSAVE component, whose subleaf of leaf 0Dh is the last that `HOST_LEAVES` holds
+/// (hv-spec's `xsave::MAX_COMPONENT`): bit 63 of XCR0 and IA32_XSS is reserved.
+const MAX_COMPONENT: u32 = 62;
+
 /// The CPUID leaves and subleaves whose results the children's CPUID support starts from
-/// (hv-spec's `host_cpuid`): leaf 1, leaf 7's subleaves 0 to 2, leaf 0Dh's subleaves 0 to 9, and
-/// leaves 8000_0001h, 8000_0007h, and 8000_0008h. Leaves 1 and 8000_000xh take no subleaf.
-const HOST_LEAVES: [(u32, u32); 17] = [
-    (1, 0),
-    (7, 0),
-    (7, 1),
-    (7, 2),
-    (0xd, 0),
-    (0xd, 1),
-    (0xd, 2),
-    (0xd, 3),
-    (0xd, 4),
-    (0xd, 5),
-    (0xd, 6),
-    (0xd, 7),
-    (0xd, 8),
-    (0xd, 9),
-    (0x8000_0001, 0),
-    (0x8000_0007, 0),
-    (0x8000_0008, 0),
-];
+/// (hv-spec's `host_cpuid`): leaf 1, leaf 7's subleaves 0 to 2, leaf 0Dh's subleaves 0 to
+/// `MAX_COMPONENT`, so that every component's subleaf is the CPU's layout (hv-spec's
+/// `xsave::layout`), and leaves 8000_0001h, 8000_0007h, and 8000_0008h. Leaves 1 and 8000_000xh
+/// take no subleaf.
+const HOST_LEAVES: [(u32, u32); MAX_COMPONENT as usize + 8] = {
+    let mut leaves = [(0, 0); MAX_COMPONENT as usize + 8];
+    leaves[0] = (1, 0);
+    leaves[1] = (7, 0);
+    leaves[2] = (7, 1);
+    leaves[3] = (7, 2);
+    let mut component = 0;
+    while component <= MAX_COMPONENT {
+        leaves[4 + component as usize] = (0xd, component);
+        component += 1;
+    }
+    let n = leaves.len();
+    leaves[n - 3] = (0x8000_0001, 0);
+    leaves[n - 2] = (0x8000_0007, 0);
+    leaves[n - 1] = (0x8000_0008, 0);
+    leaves
+};
 
 /// No instruction that a guest executes natively: where no CPU runs guests.
 const NO_NATIVE: Native = Native {
