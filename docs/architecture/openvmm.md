@@ -104,9 +104,10 @@ sequenceDiagram
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write, such as a ROM, is
-  mapped from a writable copy, read-only for the guest. Device models and the emulator then reach guest memory
-  through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root devices can DMA
-  into it too, and I/O can be zero-copy.
+  mapped from a writable copy, read-only for the guest, until `virt_hv` maps the ranges that `hvdrv` pins for reading
+  alone directly ([memory](memory.md#child-ram-pinning-and-mapping)). Device models and the emulator then reach
+  guest memory through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root
+  devices can DMA into it too, and I/O can be zero-copy.
 - **What can be guest memory:** so that `hvdrv` can pin it long-term for writing, the VMM allocates child RAM as
   anonymous, memfd, or hugetlbfs memory, shared or not, but never as a shared mapping of a regular file, which Linux
   doesn't pin that way. `hvdrv` pins a snapshot of the pages, so in v0 the VMM unmaps a range from the child before
@@ -227,9 +228,11 @@ children a TSC-based reference page instead of a clock MSR that exits on every r
 
 ## Open points
 
-- Whether `hvdrv` may pin memory for reading only, so that a range that the guest may not write needn't be copied.
-  The recommendation allows it only for memory that the VMM could make writable, so that a child never writes memory
-  that its VMM couldn't (an owner question).
+- Mapping a range that the guest may not write through `hvdrv`'s pins for reading alone, instead of a copy
+  (`openvmm-virt-hv`).
+- Guest memory whose mapping changes while it's mapped, such as OpenVMM's device regions, which v0 refuses: either
+  `virt_hv` unmaps a range in hv whenever OpenVMM changes it, or `hvdrv` follows the VMM's address space itself, as
+  an MMU notifier would, which would change `hvdrv`'s design and is the owner's call (`openvmm-virt-hv`, later).
 
 Related: [root-side software](root-software.md), [exits and interrupts](exits-and-interrupts.md), [vLAPIC](vlapic.md),
 [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md).

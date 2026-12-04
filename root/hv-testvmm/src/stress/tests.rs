@@ -150,8 +150,8 @@ fn reads_whether_the_rounds_were_done_when_the_payload_exits() {
     let mut vp = partition.create_vp(0).unwrap();
     partition.finalize().unwrap();
     fake.on_run(partition.id().0, 0, |run| *run.message = exit());
-    let (status, exits, done) = run(&mut vp, &window, &mut Finishing(&window)).unwrap();
-    // The rounds were done only after the exit came.
-    assert_eq!((status, exits, done), (0, 0, false));
+    let ran = run(&mut vp, &window, &mut Finishing(&window)).unwrap();
+    // The rounds were done only after the exit came; the VP's thread ran on its first CPU.
+    assert_eq!(ran, (0, 0, false, 1));
     assert!(window.state().done);
 }
