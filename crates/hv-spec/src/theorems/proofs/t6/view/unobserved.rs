@@ -115,6 +115,7 @@ pub proof fn lemma_unobserved_effect(
         },
         Call::SetProperty { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
         Call::SetMsrPolicy { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
+        Call::SetHypercallPolicy { partition, .. } => lemma_keeps_view_other(s, t, p, partition),
         Call::FinalizePartition { partition } => lemma_keeps_view_other(s, t, p, partition),
         Call::CreateVp { vp, .. } => lemma_keeps_view_vp(s, p, vp, t.vp(vp)),
         Call::DeleteVp { vp } => {
