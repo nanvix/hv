@@ -356,8 +356,9 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
   mapping lies inside one earlier `MapGpaPages` range, which `unmap_range` covers wholly, so those
   4 KiB reps never reach one, and hv never splits a large mapping; a 4 KiB rep that did would fail
   with `INVALID_PARAMETER` (#471).
-- OpenVMM changes access rights by unmapping and mapping again (ROM, the synic monitor page), so
-  it needs no `ProtectGpaPages`.
+- OpenVMM changes access rights by unmapping and mapping again (RAM that the chipset makes read-only, such as the
+  i440BX's PAM ranges, and the synic monitor page), so it needs no `ProtectGpaPages`. OpenVMM's ROMs are device
+  memory, which `virt_hv` refuses, so they never reach this path.
 
 **VPs:**
 
@@ -560,8 +561,9 @@ moves into `GetVpState`, as in `virt_mshv` ([enlightenments](architecture/enligh
 ## 10. Guest memory, GVA translation, and APIC state
 
 **Guest memory.** OpenVMM's `GuestMemory` (`vm/vmcore/guestmem`) reaches child RAM through the
-VMM's own mappings: the pages that hvdrv pins and hv maps (PLAN §4.5). Devices, the loader, and
-the emulator access guest RAM without hv. So that both views stay coherent, hv maps child RAM
+VMM's own mappings: the pages that hvdrv pins and hv maps (PLAN §4.5), except for a read-only
+range that hv maps from a snapshot copy (below). Devices, the loader, and the emulator access
+guest RAM without hv. So that both views stay coherent, hv maps child RAM
 write-back in the EPT, with the child's PAT in effect (IPAT clear), as `docs/abi.md` and
 `docs/architecture/virtualization-interface.md` specify. A child that maps RAM uncacheable or
 write-combining then aliases the VMM's write-back mapping, which stays coherent only on CPUs with
@@ -569,7 +571,11 @@ self-snoop (CPUID.01H:EDX.SS, bit 27). So `ept-manager` must check self-snoop: o
 it, hv sets IPAT, as both documents say and KVM does by default, and every access is write-back.
 RAM is mapped before the guest runs, so `virt_hv` reports no memory-fault resolution, and the
 pages stay lockable for the overlay pages of `hv1_emulator`. MMIO is any GPA that isn't mapped;
-ROM and the monitor page are mapped read-only.
+the chipset's read-only RAM and the monitor page are mapped read-only. `virt_hv` has hv map a
+read-only range in place, which works when hvdrv can pin it for reading alone and no other mapping
+holds its frames; if that map fails, for any reason, it maps a snapshot copy instead, while
+`GuestMemory` keeps reading the source. So that the two agree, the VMM leaves a read-only range's
+source unchanged while it's mapped. OpenVMM's ROMs are device memory, which `virt_hv` refuses.
 
 **GVA translation.** The instruction emulator translates GVAs through
 `EmulatorSupport::translate_gva` (`vmm_core/virt_support_x86emu/src/emulate.rs`).
