@@ -3,7 +3,8 @@
 
 //! hv's log. Each record is one line on every console and in the log ring: `hv: <message>`, with
 //! the level after the prefix unless it's `info`. Records more verbose than the BootInfo's log
-//! level are dropped.
+//! level are dropped, except a `warning!`, which hv keeps for the settings that weaken its
+//! protections.
 //!
 //! Once [`start_persistent`] adopts the persistent log region that hvloader handed over, each
 //! record also goes to the region's ring, and the cache lines that it changed go back to memory at
@@ -467,13 +468,18 @@ impl Write for Screen<'_> {
     }
 }
 
-/// Writes a record at `level`, unless the log's level drops it. The record waits for the one that
-/// another CPU is writing, unless hv is stopping after a fatal error or the record comes from the
-/// NMI handler.
+/// Writes a record at `level`, unless the log's level drops it, as `write_unfiltered` does.
 pub fn write(level: LogLevel, args: fmt::Arguments<'_>) {
     if level.0 > LEVEL.load(Ordering::Relaxed) {
         return;
     }
+    write_unfiltered(level, args);
+}
+
+/// Writes a record at `level` whatever the log's level. The record waits for the one that another
+/// CPU is writing, unless hv is stopping after a fatal error or the record comes from the NMI
+/// handler.
+pub fn write_unfiltered(level: LogLevel, args: fmt::Arguments<'_>) {
     if stop::stopping() || percpu::current().in_nmi.load(Ordering::Relaxed) {
         line(level, args);
     } else {
@@ -581,4 +587,12 @@ macro_rules! info {
     };
 }
 
-pub(crate) use {error, info};
+/// Writes a `warning` record whatever the log's level, for a setting that weakens hv's protections,
+/// such as an unsafe one in `hv.toml`: `warning!("format", args...)`.
+macro_rules! warning {
+    ($($arg:tt)*) => {
+        $crate::log::write_unfiltered(::hv_abi::boot::LogLevel::WARN, format_args!($($arg)*))
+    };
+}
+
+pub(crate) use {error, info, warning};

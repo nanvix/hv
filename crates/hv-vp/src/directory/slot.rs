@@ -4,10 +4,12 @@
 //! VP slots and the claims on their records, over the run-owner protocol.
 //!
 //! A slot's word holds the physical address of the VP's record and the VP's status: `EMPTY`,
-//! `SETUP`, `IDLE`, `HELD`, or `RUNNING + c` for CPU `c`. Each change of the word is one atomic
-//! compare-and-swap or store, which takes the protocol's matching step, so the word always shows
-//! the slot's status in the protocol. A claim is the ownership of a record: whoever changes an
-//! owned slot's word holds its claim, and the record parks in the slot while the VP is idle.
+//! `SETUP`, `IDLE`, `SHUT`, `HELD`, or `RUNNING + c` for CPU `c`. Each change of the word is one
+//! atomic compare-and-swap or store, which takes the protocol's matching step, so the word always
+//! shows the slot's status in the protocol. A claim is the ownership of a record: whoever changes
+//! an owned slot's word holds its claim, and the record parks in the slot while the VP is idle. A
+//! VP that a triple fault shut down parks behind a token (`ShutRecord`), which only `hold_shut`
+//! redeems, for the record that it parked.
 
 use alloc::vec::Vec;
 use hv_intrinsics::cpu::pause;
@@ -23,7 +25,7 @@ use super::protocol::RunProtocol;
 #[cfg(verus_only)]
 use super::protocol::{Status, Word};
 #[cfg(verus_only)]
-use spec::{decode, valid};
+use spec::{below, decode, valid};
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -43,6 +45,9 @@ pub const IDLE: u64 = 2;
 
 /// The status of a VP that a partition call, or a dispatch that checks it, holds.
 pub const HELD: u64 = 3;
+
+/// The status of an idle VP that a triple fault shut down, which no dispatch takes.
+pub const SHUT: u64 = 4;
 
 /// `RUNNING + c` is the status of a VP that CPU `c` runs.
 pub const RUNNING: u64 = 0x100;
@@ -67,6 +72,69 @@ pub enum Observed {
     Setup,
     /// A VP that CPU `cpu` runs.
     Running { cpu: u64 },
+    /// A VP that a triple fault shut down, which only the holder of its `ShutRecord` holds
+    /// (`Slot::hold_shut`).
+    Shutdown,
+}
+
+/// The token of a VP that a triple fault shut down, which `Slot::park_shut` returns: its slot's
+/// key, and the frame and record that it parked. Only `Slot::hold_shut` takes the VP again, and it
+/// takes the token.
+pub type ShutRecord<R, M> = RunProtocol::shut<R, M>;
+
+/// A VP's run counters (hv-abi's `VpStats`). Nothing relies on their values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stats {
+    /// The dispatches that ran the VP.
+    pub dispatches: u64,
+    /// The dispatches that ended with an exit for the VMM.
+    pub vmm_exits: u64,
+    /// The dispatches that hv ended on its own, with nothing for the VMM.
+    pub interrupted: u64,
+    /// The exits that hv handled itself during the dispatches.
+    pub hv_exits: u64,
+}
+
+struct_with_invariants! {
+    /// A count that any CPU reads and adds to.
+    struct Counter {
+        value: AtomicU64<_, (), _>,
+    }
+
+    #[verifier::type_invariant]
+    spec fn wf(&self) -> bool {
+        invariant on value is (v: u64, g: ()) {
+            true
+        }
+    }
+}
+
+impl Counter {
+    fn new() -> Self {
+        Counter { value: AtomicU64::new(Ghost(()), 0, Tracked(())) }
+    }
+
+    fn get(&self) -> u64 {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => load(); ghost g => {})
+    }
+
+    /// Adds `n`, wrapping around.
+    fn add(&self, n: u64) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => fetch_add_wrapping(n); ghost g => {});
+    }
+
+    fn clear(&self) {
+        proof {
+            use_type_invariant(self);
+        }
+        atomic_with_ghost!(&self.value => store(0); ghost g => {});
+    }
 }
 
 /// The slot word with record address `frame` and status `status`.
@@ -93,25 +161,36 @@ fn word(frame: u64, status: u64) -> (v: u64)
 type WordToken<R, M> = RunProtocol::word<R, M>;
 
 struct_with_invariants! {
-    /// A VP slot.
+    /// A VP slot, with the VP's run counters, which only its dispatches change.
     pub struct Slot<R, M: Records<R>> {
         // The macro expands the placeholders into the invariant's predicate type.
         #[allow(clippy::type_complexity)]
         word: AtomicU64<_, WordToken<R, M>, _>,
+        dispatches: Counter,
+        vmm_exits: Counter,
+        interrupted: Counter,
+        hv_exits: Counter,
         // Only ghost code reads them, and plain builds erase ghost code.
         #[allow(dead_code)]
         instance: Tracked<RunProtocol::Instance<R, M>>,
         #[allow(dead_code)]
         key: Ghost<nat>,
+        #[allow(dead_code)]
+        cpus: Ghost<nat>,
     }
 
     #[verifier::type_invariant]
     spec fn wf(&self) -> bool {
-        invariant on word with (instance, key) is (v: u64, g: WordToken<R, M>) {
+        predicate {
+            self.cpus@ <= MAX_CPUS
+        }
+
+        invariant on word with (instance, key, cpus) is (v: u64, g: WordToken<R, M>) {
             &&& g.instance_id() == instance@.id()
             &&& g.key() == key@
             &&& valid(v)
             &&& g.value() == decode(v)
+            &&& below(v, cpus@)
         }
     }
 }
@@ -127,14 +206,18 @@ pub struct Claim<R, M: Records<R>> {
     record: Tracked<PointsTo<R>>,
 }
 
-/// The slots with keys 0 to `n - 1`, all empty, under one run-owner protocol.
-pub fn slots<R, M: Records<R>>(n: u64) -> (s: Vec<Slot<R, M>>)
+/// The slots with keys 0 to `n - 1`, all empty, under one run-owner protocol, for VPs that run on
+/// the CPUs below `cpus`.
+pub fn slots<R, M: Records<R>>(n: u64, cpus: Ghost<nat>) -> (s: Vec<Slot<R, M>>)
+    requires
+        cpus@ <= MAX_CPUS,
     ensures
         s.len() == n,
         forall|k: int| 0 <= k < n ==> #[trigger] s[k].key() == k,
+        forall|k: int| 0 <= k < n ==> #[trigger] s[k].cpus() == cpus@,
 {
     let ghost keys = Set::<nat>::range(0, n as nat);
-    let tracked (Tracked(instance), Tracked(words), _) = RunProtocol::Instance::initialize(
+    let tracked (Tracked(instance), Tracked(words), _, _) = RunProtocol::Instance::initialize(
         keys,
         Map::tracked_empty(),
     );
@@ -150,6 +233,7 @@ pub fn slots<R, M: Records<R>>(n: u64) -> (s: Vec<Slot<R, M>>)
         invariant
             k <= n,
             s.len() == k,
+            cpus@ <= MAX_CPUS,
             words.instance_id() == instance.id(),
             forall|j: nat|
                 k <= j < n ==> #[trigger] words.dom().contains(j) && words[j] == (Word {
@@ -157,6 +241,7 @@ pub fn slots<R, M: Records<R>>(n: u64) -> (s: Vec<Slot<R, M>>)
                     status: Status::Empty,
                 }),
             forall|j: int| 0 <= j < k ==> #[trigger] s[j].key() == j,
+            forall|j: int| 0 <= j < k ==> #[trigger] s[j].cpus() == cpus@,
         decreases n - k,
     {
         proof {
@@ -167,8 +252,19 @@ pub fn slots<R, M: Records<R>>(n: u64) -> (s: Vec<Slot<R, M>>)
         let tracked token = words.remove(k as nat);
         let key = Ghost(k as nat);
         let instance = Tracked(instance.clone());
-        let word = AtomicU64::new(Ghost((instance, key)), EMPTY, Tracked(token));
-        s.push(Slot { word, instance, key });
+        let word = AtomicU64::new(Ghost((instance, key, cpus)), EMPTY, Tracked(token));
+        s.push(
+            Slot {
+                word,
+                dispatches: Counter::new(),
+                vmm_exits: Counter::new(),
+                interrupted: Counter::new(),
+                hv_exits: Counter::new(),
+                instance,
+                key,
+                cpus,
+            },
+        );
         k += 1;
     }
     s
@@ -234,11 +330,22 @@ impl<R, M: Records<R>> Slot<R, M> {
         self.instance@.id()
     }
 
+    /// The CPUs that may run the slot's VP: those below it.
+    pub closed spec fn cpus(&self) -> nat {
+        self.cpus@
+    }
+
     /// `claim` is this slot's.
     pub open spec fn owns(&self, claim: Claim<R, M>) -> bool {
         &&& claim.wf()
         &&& claim.instance_id() == self.instance_id()
         &&& claim.key() == self.key()
+    }
+
+    /// `t` is the token of this slot's shut-down VP (`park_shut`).
+    pub open spec fn redeems(&self, t: ShutRecord<R, M>) -> bool {
+        &&& t.instance_id() == self.instance_id()
+        &&& t.key() == self.key()
     }
 
     /// Creates a VP in this slot, for a partition in setup, with its record at physical address
@@ -287,17 +394,27 @@ impl<R, M: Records<R>> Slot<R, M> {
             }
         );
         match result {
-            Ok(_) => Ok(Claim { frame, holder: Tracked(holder.tracked_unwrap()), record }),
+            Ok(_) => {
+                self.dispatches.clear();
+                self.vmm_exits.clear();
+                self.interrupted.clear();
+                self.hv_exits.clear();
+                Ok(Claim { frame, holder: Tracked(holder.tracked_unwrap()), record })
+            },
             Err(_) => Err(record),
         }
     }
 
     /// Holds the slot's VP once it's idle, and takes its record, waiting while another caller
-    /// holds it. If the slot has no idle VP, it says what it has instead.
+    /// holds it. If the slot has no idle VP, it says what it has instead. The caller runs on CPU
+    /// `me`, where the VP doesn't run: a CPU that runs a VP makes no call until it parks the VP
+    /// again. The proofs don't see that, so `hold` waits, rather than report `me`, if the word
+    /// names it.
     #[verifier::exec_allows_no_decreases_clause]
-    pub fn hold(&self) -> (r: Result<Claim<R, M>, Observed>)
+    pub fn hold(&self, me: u64) -> (r: Result<Claim<R, M>, Observed>)
         ensures
             r matches Ok(c) ==> self.owns(c) && c.status() is Held && M::parked(c.record()),
+            r matches Err(Observed::Running { cpu }) ==> cpu < self.cpus() && cpu != me,
     {
         proof {
             use_type_invariant(self);
@@ -337,7 +454,9 @@ impl<R, M: Records<R>> Slot<R, M> {
                 return Err(Observed::Empty);
             } else if status == SETUP {
                 return Err(Observed::Setup);
-            } else if status != HELD {
+            } else if status == SHUT {
+                return Err(Observed::Shutdown);
+            } else if status != HELD && status - RUNNING != me {
                 return Err(Observed::Running { cpu: status - RUNNING });
             }
             // A spin-wait loop, while another CPU holds the slot or took it first: `pause` saves
@@ -353,7 +472,7 @@ impl<R, M: Records<R>> Slot<R, M> {
         requires
             self.owns(claim),
             claim.status() is Held,
-            cpu < MAX_CPUS,
+            cpu < self.cpus(),
         ensures
             self.owns(c),
             c.frame() == claim.frame(),
@@ -402,6 +521,99 @@ impl<R, M: Records<R>> Slot<R, M> {
         );
     }
 
+    /// Parks the record of the VP that `claim` owns, which a triple fault shut down, and returns
+    /// the VP's token: no dispatch takes the VP (`hold` reports `Observed::Shutdown`), and only
+    /// the token's holder holds it again (`hold_shut`), for the record parked here.
+    pub fn park_shut(&self, claim: Claim<R, M>) -> (t: Tracked<ShutRecord<R, M>>)
+        requires
+            self.owns(claim),
+            M::parked(claim.record()),
+        ensures
+            self.redeems(t@),
+            t@.value() == (claim.frame() as nat, claim.record()),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let new = word(claim.frame, SHUT);
+        let tracked holder = claim.holder.get();
+        let tracked record = claim.record.get();
+        let tracked mut token: Option<ShutRecord<R, M>> = None;
+        atomic_with_ghost!(
+            &self.word => store(new);
+            ghost g => {
+                let tracked (Tracked(w), Tracked(s)) = self.instance.borrow().park_shut(
+                    self.key@,
+                    record,
+                    g,
+                    holder,
+                    record,
+                );
+                g = w;
+                token = Some(s);
+            }
+        );
+        Tracked(token.tracked_unwrap())
+    }
+
+    /// Holds the slot's VP, which a triple fault shut down and `park_shut` parked with token `t`,
+    /// and takes the record that it parked. Only the token's holder holds a shut-down VP, so
+    /// nothing else changes the slot's word, and the hold doesn't wait.
+    #[verifier::exec_allows_no_decreases_clause]
+    // Only ghost code reads `t`, and plain builds erase ghost code.
+    #[allow(unused_variables)]
+    pub fn hold_shut(&self, t: Tracked<ShutRecord<R, M>>) -> (c: Claim<R, M>)
+        requires
+            self.redeems(t@),
+        ensures
+            self.owns(c),
+            c.status() is Held,
+            c.frame() as nat == t@.value().0,
+            c.record() == t@.value().1,
+            M::parked(c.record()),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let ghost token = t@;
+        let tracked mut kept = Some(t.get());
+        loop
+            invariant
+                self.wf(),
+                self.redeems(token),
+                token == t@,
+                kept == Some(token),
+        {
+            let v = atomic_with_ghost!(&self.word => load(); ghost g => {});
+            let frame = v & FRAME;
+            proof {
+                assert(v & 0x000f_ffff_ffff_f000u64 & !0x000f_ffff_ffff_f000u64 == 0)
+                    by (bit_vector);
+            }
+            let held = word(frame, HELD);
+            let tracked mut taken: Option<(RunProtocol::holder<R, M>, PointsTo<R>)> = None;
+            let result =
+                atomic_with_ghost!(
+                &self.word => compare_exchange(v, held);
+                returning result;
+                ghost g => {
+                    if result is Ok {
+                        let tracked s = kept.tracked_take();
+                        let tracked (Tracked(w), Tracked(h), _, Tracked(perm)) =
+                            self.instance.borrow().hold_shut(self.key@, g, s);
+                        g = w;
+                        taken = Some((h, perm));
+                    }
+                }
+            );
+            if result.is_ok() {
+                let tracked (h, perm) = taken.tracked_unwrap();
+                return Claim { frame, holder: Tracked(h), record: Tracked(perm) };
+            }
+            pause();
+        }
+    }
+
     /// Deletes the VP that `claim` set up or holds, and returns its record's address and the
     /// record, whose frames the caller releases.
     pub fn discard(&self, claim: Claim<R, M>) -> (r: (u64, Tracked<PointsTo<R>>))
@@ -427,6 +639,28 @@ impl<R, M: Records<R>> Slot<R, M> {
             }
         );
         (claim.frame, claim.record)
+    }
+
+    /// The VP's run counters, which any caller may read, even while the VP runs.
+    pub fn stats(&self) -> Stats {
+        Stats {
+            dispatches: self.dispatches.get(),
+            vmm_exits: self.vmm_exits.get(),
+            interrupted: self.interrupted.get(),
+            hv_exits: self.hv_exits.get(),
+        }
+    }
+
+    /// Counts a dispatch that ran the VP: hv ended it on its own if `interrupted`, else with an
+    /// exit for the VMM, after it handled `handled` exits itself.
+    pub fn count(&self, interrupted: bool, handled: u32) {
+        self.dispatches.add(1);
+        if interrupted {
+            self.interrupted.add(1);
+        } else {
+            self.vmm_exits.add(1);
+        }
+        self.hv_exits.add(handled as u64);
     }
 }
 
