@@ -1,7 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! VM entry accepts the real-mode guest states (`spec::real_mode`) under unrestricted guest.
+//! VM entry accepts the real-mode guest states (`spec::real_mode`) under unrestricted guest. Also
+//! what an entry's controls, which it takes from the processor that runs it (`spec::adopted`),
+//! show hv-virt of a block (`lemma_adopted_view`).
 
 use hv_hwspec::bits::{bit, bits, mask};
 use hv_hwspec::memtype::pat_memory_type;
@@ -14,7 +16,9 @@ use hv_hwspec::vmx::host::CR0_NW_CD;
 use vstd::prelude::*;
 
 use super::spec::*;
-use crate::caps::spec::fixed_ok;
+use crate::caps::spec::{fixed_ok, requirements_met};
+use crate::offer::spec::forced;
+use crate::view::spec as view;
 
 verus! {
 
@@ -236,6 +240,71 @@ pub proof fn lemma_real_constants(caps: VmxCaps)
     assert(!bit(0, 10) && bit(2, 1) && !bit(2, 17)) by (compute);
     assert(mask(63, 22) | 0x8028 == 0xffff_ffff_ffc0_8028u64) by (compute);
     assert(2u64 & 0xffff_ffff_ffc0_8028u64 == 0) by (bit_vector);
+}
+
+/// An entry's controls (`adopted`, with the IA-32e mode control) show hv-virt the exits, windows,
+/// and injection that the block's controls `c` do, where those exits include every one that the
+/// processor forces on: the processor forces on no window, and the forced exits are on already.
+pub proof fn lemma_adopted_view(
+    caps: VmxCaps,
+    c: VmcsControls,
+    root: u64,
+    tag: u64,
+    efer: u64,
+    exceptions: u32,
+)
+    requires
+        requirements_met(caps),
+        forced(caps).within(view::intercepts(c.pin, c.proc1, c.proc2, exceptions)),
+    ensures
+        ({
+            let a = view::in_mode(adopted(caps, c, root, tag), efer);
+            &&& view::intercepts(a.pin, a.proc1, a.proc2, exceptions) == view::intercepts(
+                c.pin,
+                c.proc1,
+                c.proc2,
+                exceptions,
+            )
+            &&& view::interrupt_window(a.proc1) == view::interrupt_window(c.proc1)
+            &&& view::nmi_window(a.proc1) == view::nmi_window(c.proc1)
+            &&& view::injection(a.event, a.event_error_code, a.entry_instruction_length)
+                == view::injection(c.event, c.event_error_code, c.entry_instruction_length)
+        }),
+{
+    let (fp, f1, f2) = (caps.pinbased, caps.procbased, caps.procbased2);
+    let (pin, proc1, proc2) = (c.pin, c.proc1, c.proc2);
+    let a = adopted(caps, c, root, tag);
+    let (ap, a1, a2, n) = (a.pin, a.proc1, a.proc2, native(c));
+    assert({
+        &&& (ap & 1 != 0) == (pin & 1 != 0) && (ap & 8 != 0) == (pin & 8 != 0)
+        &&& (a1 & 0x80 != 0) == (proc1 & 0x80 != 0) && (a1 & 0x400 != 0) == (proc1 & 0x400 != 0)
+        &&& (a1 & 0x800 != 0) == (proc1 & 0x800 != 0)
+        &&& (a1 & 0x2000_0000 != 0) == (proc1 & 0x2000_0000 != 0)
+        &&& (a1 & 0x4000_0000 != 0) == (proc1 & 0x4000_0000 != 0)
+        &&& (a1 & 4 != 0) == (proc1 & 4 != 0) && (a1 & 0x40_0000 != 0) == (proc1 & 0x40_0000 != 0)
+        &&& (a1 & 0x18_0000 == 0x18_0000) == (proc1 & 0x18_0000 == 0x18_0000)
+        &&& (a2 & 0x40 != 0) == (proc2 & 0x40 != 0)
+    }) by (bit_vector)
+        requires
+            ap == ((fp & 0xffff_ffff) | (pin as u64 & 0x29)) as u32,
+            a1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+                & 0x18_0000 == 0x18_0000 {
+                0x18_0000u64
+            } else {
+                0
+            })) as u32,
+            a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
+            n == 0x0410_1008u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
+            fp & (1u64 << 0u64) != 0 ==> pin & 1 != 0,
+            fp & (1u64 << 3u64) != 0 ==> pin & 8 != 0,
+            f1 & (1u64 << 7u64) != 0 ==> proc1 & 0x80 != 0,
+            f1 & (1u64 << 10u64) != 0 ==> proc1 & 0x400 != 0,
+            f1 & (1u64 << 11u64) != 0 ==> proc1 & 0x800 != 0,
+            f1 & (1u64 << 29u64) != 0 ==> proc1 & 0x2000_0000 != 0,
+            f1 & (1u64 << 30u64) != 0 ==> proc1 & 0x4000_0000 != 0,
+            f1 & 0xffff_ffff & !0xf600_65f2u64 == 0,
+            f2 & 0xffff_ffff & !0xa2u64 == 0,
+    ;
 }
 
 } // verus!

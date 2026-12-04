@@ -1,0 +1,19 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The manifest that child-linux-concurrent's children share (tests/scenarios/child-linux-concurrent.toml;
+# docs/hvctl.md): the minimal child (images/minimal, docs/linux-images.md), from hv's ESP, on one
+# VP. It checks that its CPU is online and prints its marker, and then runs a shell on its console
+# until `hvctl stop`. The driver writes each child's copy with the child's name in place of @NAME@,
+# which names the partition and goes on the child's command line: the child's kernel prints its
+# command line on its console, which tells each child's console from the others'.
+name = "@NAME@"
+vmm = "openvmm"
+vcpus = 1
+memory_mib = 256
+
+[boot]
+mode = "direct"
+kernel = "/run/hv-esp/child/vmlinuz"
+initrd = "/run/hv-esp/child/initramfs.img"
+cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=1 hv_test.child=@NAME@"

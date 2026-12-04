@@ -63,6 +63,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         assert(before.live(q));
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 /// A call that refreshed VP `v` of a child takes effect where the VP ran meanwhile: from the view
@@ -318,6 +319,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(after.frames@[f] != before.frames@[f]);
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_taken(before, after, pre);
 }
 
 /// Deleting VP `v`, which the lock holder's view shows idle, once its records returned to the free
@@ -436,6 +438,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         assert(pool_of(before.frames@, p).contains(f));
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 /// `names_of` holds each name in the list.
@@ -704,6 +707,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         }
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 /// Once the lock holder held VP `v`, `pre` with the VP refreshed from its record is where a call on
@@ -803,6 +807,13 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     let x = Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp };
     let post = set_state(lin, v, regs, activity, o);
     let written = pre.with_vp(v, x);
+    crate::partition::stats::proofs::lemma_counted_slot(before, p);
+    crate::partition::stats::proofs::lemma_counted_same(before.child(p), after.child(p));
+    crate::partition::stats::proofs::lemma_counted_update(
+        before.children@,
+        p as int,
+        after.children@[p as int],
+    );
     assert(pre.partitions[p] == before.child_view(p));
     assert(lin.vp(v) == vp);
     assert(lin.with_vp(v, x).partitions[p].vps =~= written.partitions[p].vps);
@@ -870,6 +881,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         }
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 /// A table whose VP directory changed only VP `v`, to `vp`, with the same run state, refines `pre`
@@ -942,6 +954,7 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
         }
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
 }
 
 } // verus!
