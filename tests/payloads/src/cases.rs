@@ -23,6 +23,7 @@ mod sipi;
 mod sleep;
 mod smp;
 mod supported;
+mod translate;
 mod world;
 mod zeroing;
 
@@ -54,6 +55,7 @@ pub const BSP: [&[Case]; 3] = [
         ("supported", supported::run),
         ("memory", memory::run),
         ("dispatch", dispatch::run),
+        ("translate", translate::run),
         ("zeroing", zeroing::run),
         ("isolation", isolation::run),
         ("world", world::run),
