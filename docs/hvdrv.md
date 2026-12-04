@@ -82,6 +82,7 @@ at a time.
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
 | `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version and features, the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
+| `GET_INFO_EX` | `InfoEx` | From version 1: what the discovery leaves report beyond `Info`: the enlightenment fast paths that hv has (`fast_paths`, hv-abi's `FastPaths`; 0 from an hv whose leaves end before theirs) | None |
 | `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
@@ -94,8 +95,11 @@ at a time.
 | `HVCALL` | `Hvcall` | Makes a hypercall from a short list, with an input that the caller encodes | One of `HVCALLS` |
 
 Every argument is a `repr(C)` struct whose size the ioctl number encodes (type `0xB9`, which Linux's registry leaves
-unused). Its reserved fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output. A later
-version of the interface adds ioctls, and `GET_INFO` reports the version.
+unused). An input's reserved fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output; an
+argument that's only output, as `GET_INFO`'s and `GET_INFO_EX`'s are, isn't read. A later version of the interface
+adds ioctls, and `GET_INFO` reports the version. Version 1 is additive: it adds `GET_INFO_EX`, since a field added to
+`Info` would change `GET_INFO`'s number, and `GET_INFO` and every other ioctl of version 0 stay as they are. A caller
+that finds version 0 treats `InfoEx` as zeros.
 
 **Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.
@@ -158,7 +162,8 @@ size. hvdrv checks the buffer to the byte, though hv checks only the pages that 
 state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
-hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
+hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
+counters).
 hvdrv copies the caller's input into its own input page, zeroes the rest of the page, checks that the partition that
 the input names first is one of the file's (the reads of properties and counters may also name the root), makes the
 call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
