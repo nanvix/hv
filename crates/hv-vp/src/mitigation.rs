@@ -6,19 +6,27 @@
 //! Hybrid CPUs enumerate differently by core type (RFDS affects only the Alder Lake E-cores), so
 //! each CPU chooses its own from its own CPUID and IA32_ARCH_CAPABILITIES. Intel enumerates IBPB
 //! and IA32_SPEC_CTRL's controls in CPUID leaf 7, and AMD in leaf 80000008H, so hv reads both.
+//! AMD's vulnerabilities go by the CPU's family, as AMD's bulletins list them, and leaves
+//! 80000008H and 80000021H enumerate the CPUs that one doesn't affect.
 //!
 //! When each applies:
 //! - IBPB, on every partition change: before hv enters a child after the root, and before it
 //!   enters the root after a child, since the root runs as a guest too, and enhanced IBRS doesn't
 //!   separate one guest from another.
-//! - The L1D flush, right before every entry into a child, on CPUs that L1TF affects.
-//! - VERW, as the last instruction before every entry into a child, on CPUs whose buffers or
-//!   register files can leak to it (MDS, TAA, MMIO stale data, RFDS), when VERW clears them.
+//! - The L1D flush, right before every entry into a child, on Intel CPUs that L1TF affects.
+//! - VERW, as the last instruction before every entry into a child, on Intel CPUs whose buffers
+//!   or register files can leak to it (MDS, TAA, MMIO stale data, RFDS), when VERW clears them,
+//!   and on AMD CPUs that TSA affects, where it clears what TSA reads if the microcode has the fix.
 //! - The RSB fill, after every exit from a child, before hv's first return.
-//! - BHI: with BHI_DIS_S in hv's IA32_SPEC_CTRL where every CPU has it, or else a clear of the
-//!   branch history after every exit from a child, on CPUs that BHI affects.
+//! - BHI, which affects only Intel CPUs: with BHI_DIS_S in hv's IA32_SPEC_CTRL where every CPU
+//!   has it, or else a clear of the branch history after every exit from a child.
 //! - IBRS, in hv's IA32_SPEC_CTRL where every CPU has enhanced IBRS: a guest's branch training
 //!   then can't steer hv's indirect branches.
+//! - Automatic IBRS, in EFER on the AMD CPUs that have it, for the same reason.
+//! - IBPB after every exit from a child, before hv's first return, on AMD CPUs that Branch Type
+//!   Confusion (AMD's Retbleed) affects, or SRSO where BP_CFG can't reduce speculation instead:
+//!   hv can't use the return thunks that Linux's safe RET is built on.
+//! - BP_CFG's BpSpecReduce, set once on the AMD CPUs that SRSO affects and that have it.
 //!
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
 //! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
@@ -84,6 +92,29 @@ pub const AMD_SPEC_CTRL_MSR: u32 = AMD_IBRS | AMD_STIBP | AMD_SSBD;
 /// PSFD.
 pub const AMD_SPEC_CTRL_CONTROLS: u32 = AMD_SPEC_CTRL_MSR | AMD_PSFD;
 
+/// AMD's CPUID.80000008H:EBX BTC_NO: Branch Type Confusion, AMD's Retbleed, doesn't affect the
+/// CPU.
+pub const AMD_BTC_NO: u32 = 1 << 29;
+
+/// AMD's CPUID.80000021H:EAX AutomaticIBRS: with EFER.AIBRSE set, a guest's branch training can't
+/// steer hv, without IBRS in IA32_SPEC_CTRL.
+pub const AMD_AUTO_IBRS: u32 = 1 << 8;
+
+/// AMD's CPUID.80000021H:EAX SRSO_NO: SRSO doesn't affect the CPU.
+pub const AMD_SRSO_NO: u32 = 1 << 29;
+
+/// AMD's CPUID.80000021H:EAX SRSO_MSR_FIX: BP_CFG's BpSpecReduce mitigates SRSO between guests
+/// and hv.
+pub const AMD_SRSO_MSR_FIX: u32 = 1 << 31;
+
+/// AMD's CPUID.80000021H:ECX TSA_SQ_NO and TSA_L1_NO: neither of TSA's first two variants, which
+/// are the only ones that affect family 19h, affects the CPU.
+pub const AMD_TSA_SQ_L1_NO: u32 = (1 << 1) | (1 << 2);
+
+/// AMD's CPUID.80000021H:ECX TSA_SQ_NO, TSA_L1_NO, and TSA_FILL_NO: no variant of TSA affects the
+/// CPU. Family 19h, which TSA_FILL doesn't affect, never sets TSA_FILL_NO.
+pub const AMD_TSA_NO: u32 = AMD_TSA_SQ_L1_NO | (1 << 7);
+
 /// IA32_ARCH_CAPABILITIES's RDCL_NO: L1TF doesn't affect the CPU.
 pub const RDCL_NO: u64 = 1 << 0;
 
@@ -141,7 +172,7 @@ pub struct Enumerated {
 /// How hv mitigates Branch History Injection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bhi {
-    /// The CPU isn't affected (BHI_NO).
+    /// The CPU isn't affected (BHI_NO, or an AMD CPU).
     None,
     /// hv runs with IA32_SPEC_CTRL.BHI_DIS_S set.
     DisableS,
@@ -149,7 +180,8 @@ pub enum Bhi {
     Clear,
 }
 
-/// The mitigations that a CPU applies on its partition changes.
+/// The mitigations that a CPU applies on its partition changes, and, on AMD's CPUs, as it starts
+/// (`auto_ibrs`, `bp_spec_reduce`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mitigations {
     pub ibpb: bool,
@@ -157,6 +189,12 @@ pub struct Mitigations {
     pub verw: bool,
     pub rsb_fill: bool,
     pub bhi: Bhi,
+    /// EFER.AIBRSE, AMD's Automatic IBRS.
+    pub auto_ibrs: bool,
+    /// IBPB after every exit from a child, before hv's first return.
+    pub ibpb_on_exit: bool,
+    /// BP_CFG's BpSpecReduce.
+    pub bp_spec_reduce: bool,
 }
 
 /// What hv's IA32_SPEC_CTRL can hold, given the CPUs seen so far: it's one value on every CPU, so
@@ -222,6 +260,35 @@ impl Enumerated {
         }
     }
 
+    /// Branch Type Confusion, AMD's Retbleed, affects the CPU: AMD's families 15h to 17h and
+    /// Hygon's 18h, without BTC_NO.
+    pub open spec fn retbleed(self) -> bool {
+        &&& self.amd()
+        &&& 0x15 <= self.family() <= 0x18
+        &&& self.leaf8000_0008_ebx & AMD_BTC_NO == 0
+    }
+
+    /// SRSO affects the CPU: AMD's families 17h, 19h, and 1Ah, and Hygon's 18h, without SRSO_NO.
+    pub open spec fn srso(self) -> bool {
+        &&& self.amd()
+        &&& 0x17 <= self.family() <= 0x1a
+        &&& self.leaf8000_0021_eax & AMD_SRSO_NO == 0
+    }
+
+    /// TSA affects the CPU: AMD's families 19h and 1Ah, unless it enumerates the bits that say that
+    /// no variant of TSA affects it: TSA_SQ_NO and TSA_L1_NO on family 19h, which TSA_FILL doesn't
+    /// affect and which never sets TSA_FILL_NO, and all three on 1Ah.
+    pub open spec fn tsa(self) -> bool {
+        let no = if self.family() == 0x19 {
+            AMD_TSA_SQ_L1_NO
+        } else {
+            AMD_TSA_NO
+        };
+        &&& self.amd()
+        &&& 0x19 <= self.family() <= 0x1a
+        &&& self.leaf8000_0021_ecx & no != no
+    }
+
     /// IA32_ARCH_CAPABILITIES as hv reads it: 0 where CPUID says it doesn't exist.
     pub open spec fn caps(self) -> u64 {
         if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
@@ -282,25 +349,38 @@ impl Enumerated {
             & AMD_SPEC_CTRL_CONTROLS == e.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS
     }
 
-    /// The mitigations for this CPU: IBPB and the L1D flush where the CPU has them and, for the
-    /// flush, L1TF affects it; VERW where it clears something that can leak; the RSB fill always;
-    /// and BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU. Intel
-    /// enumerates IBPB in leaf 7 and AMD in leaf 80000008H.
+    /// The mitigations for this CPU: IBPB where the CPU has it; on Intel's CPUs, the L1D flush where
+    /// the CPU has it and L1TF affects it, VERW where it clears something that can leak, and
+    /// BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU; the RSB fill
+    /// always; and on AMD's CPUs, VERW where TSA affects it, Automatic IBRS where it has it, and
+    /// for SRSO, BP_CFG's BpSpecReduce where it has it, else IBPB after every exit from a child,
+    /// which Branch Type Confusion needs too. Intel enumerates IBPB in leaf 7 and AMD in leaf
+    /// 80000008H.
     pub fn choose(self) -> (m: Mitigations)
         ensures
             m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0),
-            m.l1d_flush == (self.leaf7_edx & L1D_FLUSH != 0 && self.caps() & RDCL_NO == 0
-                && self.caps() & SKIP_L1DFL_VMENTRY == 0),
-            m.verw == self.verw_clears(),
+            m.l1d_flush == (!self.amd() && self.leaf7_edx & L1D_FLUSH != 0 && self.caps() & RDCL_NO
+                == 0 && self.caps() & SKIP_L1DFL_VMENTRY == 0),
+            m.verw == if self.amd() {
+                self.tsa()
+            } else {
+                self.verw_clears()
+            },
             m.rsb_fill,
-            m.bhi == if self.caps() & BHI_NO != 0 {
+            m.bhi == if self.amd() || self.caps() & BHI_NO != 0 {
                 Bhi::None
             } else if self.leaf7_2_edx & BHI_CTRL != 0 {
                 Bhi::DisableS
             } else {
                 Bhi::Clear
             },
+            m.auto_ibrs == (self.amd() && self.leaf8000_0021_eax & AMD_AUTO_IBRS != 0),
+            m.bp_spec_reduce == (self.srso() && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0),
+            m.ibpb_on_exit == (m.ibpb && (self.retbleed() || self.srso() && self.leaf8000_0021_eax
+                & AMD_SRSO_MSR_FIX == 0)),
     {
+        let amd = self.amd();
+        let family = self.family();
         let caps = if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
             self.arch_capabilities
         } else {
@@ -308,22 +388,40 @@ impl Enumerated {
         };
         let mmio = caps & MMIO_NO != MMIO_NO;
         let buffers = caps & MDS_NO == 0 || caps & TAA_NO == 0 || mmio;
-        let verw = (self.leaf7_edx & MD_CLEAR != 0 && buffers) || (caps & FB_CLEAR != 0 && mmio)
-            || (caps & RFDS_CLEAR != 0 && caps & RFDS_NO == 0);
-        let bhi = if caps & BHI_NO != 0 {
+        let verw = if amd {
+            let no = if family == 0x19 {
+                AMD_TSA_SQ_L1_NO
+            } else {
+                AMD_TSA_NO
+            };
+            (0x19..=0x1a).contains(&family) && self.leaf8000_0021_ecx & no != no
+        } else {
+            (self.leaf7_edx & MD_CLEAR != 0 && buffers) || (caps & FB_CLEAR != 0 && mmio) || (caps
+                & RFDS_CLEAR != 0 && caps & RFDS_NO == 0)
+        };
+        let bhi = if amd || caps & BHI_NO != 0 {
             Bhi::None
         } else if self.leaf7_2_edx & BHI_CTRL != 0 {
             Bhi::DisableS
         } else {
             Bhi::Clear
         };
+        let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0;
+        let retbleed = amd && (0x15..=0x18).contains(&family) && self.leaf8000_0008_ebx & AMD_BTC_NO
+            == 0;
+        let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
+            == 0;
+        let reduce = srso && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0;
         Mitigations {
-            ibpb: self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0,
-            l1d_flush: self.leaf7_edx & L1D_FLUSH != 0 && caps & RDCL_NO == 0 && caps
+            ibpb,
+            l1d_flush: !amd && self.leaf7_edx & L1D_FLUSH != 0 && caps & RDCL_NO == 0 && caps
                 & SKIP_L1DFL_VMENTRY == 0,
             verw,
             rsb_fill: true,
             bhi,
+            auto_ibrs: amd && self.leaf8000_0021_eax & AMD_AUTO_IBRS != 0,
+            ibpb_on_exit: ibpb && (retbleed || srso && !reduce),
+            bp_spec_reduce: reduce,
         }
     }
 }
