@@ -707,8 +707,8 @@ rules before they're committed.
 - **Peer-to-peer DMA:** hv's VT-d identity domain maps nothing above the end of the memory that the platform
   describes (the highest among the first 4 GiB, RAM, hv's regions, and the RMRRs), so DMA to device memory above it,
   such as another device's high 64-bit BAR, faults, as under Linux's identity domain. The unit records the fault,
-  and hv logs it at the end of boot (logging at run time, through Stats and LogRead, is in review). Record such a
-  fault as a finding.
+  and hv logs it at the end of boot, and at run time whenever the root asks for stats or reads hv's log. Record such
+  a fault as a finding.
 - **TXT/SMX** state affects VMXON.
 - **Power management:** MWAIT and HWP pass through to the root.
 - **No UEFI runtime services** in the root: no efivars, and SMBIOS needs its own strategy.
