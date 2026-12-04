@@ -675,4 +675,37 @@ pub(crate) proof fn lemma_controls_ok(
     assert(host_state_ok(caps, p, host));
 }
 
+/// A run keeps every part of a block's view that the guest can't change (`ran`), when it kept the
+/// VMCS fields that the view reads beside the guest state, the bits of CR0 and CR4 that hv owns,
+/// and the controls, but for the injection that the entry took out of them.
+pub(crate) proof fn lemma_kept_view(pre: Block, post: Block)
+    requires
+        post.vmcs.checked.controls == (VmcsControls {
+            event: 0,
+            event_error_code: 0,
+            entry_instruction_length: 0,
+            ..pre.vmcs.checked.controls
+        }),
+        post.vmcs.unchecked.exception_bitmap == pre.vmcs.unchecked.exception_bitmap,
+        post.vmcs.unchecked.cr0_mask == pre.vmcs.unchecked.cr0_mask,
+        post.vmcs.unchecked.cr0_read_shadow == pre.vmcs.unchecked.cr0_read_shadow,
+        post.vmcs.unchecked.cr4_mask == pre.vmcs.unchecked.cr4_mask,
+        post.vmcs.unchecked.cr4_read_shadow == pre.vmcs.unchecked.cr4_read_shadow,
+        post.vmcs.unchecked.tsc_offset == pre.vmcs.unchecked.tsc_offset,
+        post.vmcs.checked.guest.cr0 & pre.vmcs.unchecked.cr0_mask == pre.vmcs.checked.guest.cr0
+            & pre.vmcs.unchecked.cr0_mask,
+        post.vmcs.checked.guest.cr4 & pre.vmcs.unchecked.cr4_mask == pre.vmcs.checked.guest.cr4
+            & pre.vmcs.unchecked.cr4_mask,
+        post.filter == pre.filter,
+        post.timer == pre.timer,
+        post.nested_root == pre.nested_root,
+        post.vp_tag == pre.vp_tag,
+    ensures
+        hv_virt::guest::spec::ran(pre.guest(), post.guest()),
+{
+    assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
+    lemma_regs(Reg::Cr0);
+    lemma_regs(Reg::Cr4);
+}
+
 } // verus!
