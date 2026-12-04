@@ -23,7 +23,6 @@ use hv_virt::filter::FilterPolicy;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
-use hv_vmx::caps::Caps;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vmx::run::{self, Exit, NotRun, SoftSwitch};
@@ -202,20 +201,31 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
     if let Err(failed) = unsafe { run::load(&mut vmcs) } {
         stop::fatal(|| error!("vmx: CPU {index}: VMCLEAR or VMPTRLD failed: {failed:?}"));
     }
-    let exit = enter(index, caps, &mut vmcs, EXIT_CPUID);
+    let exit = enter(index, vmx, &mut vmcs, EXIT_CPUID);
     vmcs.checked.guest.rip += u64::from(exit.instruction_length);
-    enter(index, caps, &mut vmcs, EXIT_VMCALL);
+    enter(index, vmx, &mut vmcs, EXIT_VMCALL);
 }
 
-/// Enters the guest of `vmcs` on the CPU with index `index` and checks that it exits for
+/// Enters the guest of `vmcs` on the CPU with index `index`, `vmx`, and checks that it exits for
 /// `reason`.
-fn enter(index: u32, caps: &Caps, vmcs: &mut Vmcs, reason: u32) -> Exit {
+fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let launched = vmcs.launched;
+    // No mitigation is on, so the trampoline's switch changes nothing.
+    let mut switch = vmx.switch(false, 0);
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
     // guest's code page. Its bitmaps intercept nothing, which is safe only because the guest's
     // code is hv's own and runs nothing but CPUID and VMCALL. There's no gate. No child ran on
     // this CPU yet, so a fresh switch describes its soft registers: they're the root's.
-    match unsafe { run::run(caps, vmcs, None, &mut SoftSwitch::new(), false) } {
+    match unsafe {
+        run::run(
+            vmx.caps(),
+            vmcs,
+            None,
+            &mut switch,
+            &mut SoftSwitch::new(),
+            false,
+        )
+    } {
         Ok(exit) if exit.reason == reason => {
             info!(
                 "vmx: CPU {index}: guest exit {} after {}",
