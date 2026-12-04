@@ -113,13 +113,13 @@ The rest is the composition's:
 
 What stays unchecked is the run loop's part: carrying `memory_ok`, what the CPUs cache (`cpus_ok`), and each IOMMU's
 caches from one call to the next, from the start state, in which nothing is cached. What guests and devices reach
-depends on the caches that T4 bounds, so the facts hold together, step by step. `system_ok` (`partition::o1::system`,
-in review) gathers them with the table's refinement and the shootdown protocol's state, and every hardware step
-between calls keeps it: a CPU's fill or eviction, guests' and devices' writes, and an IOMMU's fill or eviction (the
-IOMMUs' steps reach the port in #1171). A CPU between two partitions, from its publish to its enter, needs only its
-protocol state there: it runs hv, which fills nothing with an EPT and writes as no guest, and hv-spec switches its
-VP, with the catch-up for the new partition, at the protocol's enter. hv's own steps, its calls and the run loop's
-protocol steps, and the start state are still open.
+depends on the caches that T4 bounds, so the facts hold together, step by step. `system_ok` (`partition::o1::system`)
+gathers them with the table's refinement and the shootdown protocol's state, and every hardware step between calls
+keeps it: a CPU's fill or eviction, guests' and devices' writes, and an IOMMU's fill or eviction (the port's step
+lemmas, `partition::o1::units`). A CPU between two partitions, from its publish to its enter, needs only its protocol
+state there: it runs hv, which fills nothing with an EPT and writes as no guest, and hv-spec switches its VP, with the
+catch-up for the new partition, at the protocol's enter. hv's own steps, its calls and the run loop's protocol steps,
+and the start state are still open.
 
 ## Boot
 
@@ -212,8 +212,9 @@ which reads the exit and the guest state back.
   - its EPT and bitmaps give the guest only what it may use;
   - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked.
 - Checked by:
-  - review: only `run` executes VMWRITE, VMLAUNCH and VMRESUME, and the field encodings are SDM Vol. 3D
-    Appendix B's;
+  - the trust report: only `run`'s file and hv-intrinsics' wrappers name VMWRITE, VMLAUNCH and VMRESUME (#1102),
+    and review checks that those files open no other way to them;
+  - a test and review: the field encodings are SDM Vol. 3D Appendix B's (#1110);
   - TRUSTED: the VM entry and exit trampolines and the VMX instruction wrappers;
   - vmx-smoke: CPUID and VMCALL exits on every CPU.
 
