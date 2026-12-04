@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use hv_testvmm::{ANSWER, PAYLOAD, PROBES, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES};
+use hv_testvmm::{ANSWER, PAYLOAD, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES, probes};
 use libhv::Hv;
 use libhv::hv_abi::message::{
     AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MemoryIntercept, Message,
@@ -335,45 +335,59 @@ fn probe_vm(fake: &FakeHv, memory_mib: u64) -> (TestVm, u64) {
     (vm, fake.partitions()[0])
 }
 
+/// Scripts the payload's runs on partition `id`: a read and then a write of each of `gpas`, in
+/// turn, then its exit with status 0. Each run notes RAX and RIP as the VP starts it, after the
+/// probe before it.
+fn script_probes(fake: &FakeHv, id: u64, gpas: &[u64]) -> Arc<Mutex<Vec<(u64, u64)>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let probes = gpas.iter().flat_map(|&gpa| {
+        [
+            (gpa, AccessType::READ, READ),
+            (gpa, AccessType::WRITE, WRITE),
+        ]
+    });
+    for (gpa, kind, bytes) in probes {
+        let saw = seen.clone();
+        fake.on_run(id, 0, move |run| {
+            let registers = &mut *run.registers;
+            saw.lock().unwrap().push((registers.gp[0], registers.rip));
+            registers.gp[RDI] = gpa;
+            *run.message = access(kind, &bytes, gpa, PAYLOAD);
+        });
+    }
+    let saw = seen.clone();
+    fake.on_run(id, 0, move |run| {
+        saw.lock()
+            .unwrap()
+            .push((run.registers.gp[0], run.registers.rip));
+        *run.message = out(0xf4, 0, PAYLOAD);
+    });
+    seen
+}
+
 #[test]
 fn answers_the_payloads_probes() {
     let fake = fake();
     let (mut vm, id) = probe_vm(&fake, 16);
-    let gpa = PROBES.start + 0x1000;
-    fake.on_run(id, 0, move |run| {
-        run.registers.gp[RDI] = gpa;
-        *run.message = access(AccessType::READ, &READ, gpa, PAYLOAD);
-    });
-    // The VP runs again past each probe, with the read's answer in RAX.
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let saw = seen.clone();
-    fake.on_run(id, 0, move |run| {
-        saw.lock()
-            .unwrap()
-            .push((run.registers.gp[0], run.registers.rip));
-        run.registers.gp[RDI] = gpa;
-        *run.message = access(AccessType::WRITE, &WRITE, gpa, PAYLOAD + 3);
-    });
-    let saw = seen.clone();
-    fake.on_run(id, 0, move |run| {
-        saw.lock()
-            .unwrap()
-            .push((run.registers.gp[0], run.registers.rip));
-        *run.message = out(0xf4, 0, PAYLOAD + 6);
-    });
+    // probe-payload's: every page of 16 MiB's first MiB, then every MiB up to 1 GiB.
+    let gpas: Vec<_> = probes().collect();
+    assert_eq!(gpas.len(), 256 + 1007);
+    let seen = script_probes(&fake, id, &gpas);
     let mut console = Vec::new();
     assert_eq!(vm.run_probes(&mut console).unwrap(), 0);
-    let answer = ANSWER ^ gpa;
-    let expected = [(answer, PAYLOAD + 3), (answer, PAYLOAD + 6)];
-    assert_eq!(*seen.lock().unwrap(), expected);
+    // After each probe, the VP runs past it, with the last read's answer in RAX.
+    let seen = seen.lock().unwrap();
+    let answers = (1..seen.len()).map(|run| (ANSWER ^ gpas[(run - 1) / 2], PAYLOAD + 3));
+    assert!(seen[1..].iter().copied().eq(answers));
     let console = String::from_utf8(console).unwrap();
-    let summary = "hv-testvmm: probes: 1 reads and 1 writes of unmapped GPAs exited";
+    let summary = "hv-testvmm: probes: 1263 reads and 1263 writes of unmapped GPAs exited";
     assert!(console.contains(summary), "{console}");
 }
 
 #[test]
 fn fails_the_probes_on_an_exit_that_isnt_one() {
-    let gpa = PROBES.start;
+    let gpas: Vec<_> = probes().take(3).collect();
+    let gpa = gpas[0];
     // Each case: the VM's memory, RDI, the first exit, and what the error says.
     let cases = [
         (32, gpa, out(0xf4, 0, PAYLOAD), "need at most 16 MiB"),
@@ -381,25 +395,31 @@ fn fails_the_probes_on_an_exit_that_isnt_one() {
             16,
             gpa,
             out(0xf4, 0, PAYLOAD),
-            "status 0 after 0 reads, 0 writes",
+            "status 0 after 0 reads and 0 writes of its 1263 probes",
         ),
         (
             16,
             gpa - 0x1000,
             access(AccessType::READ, &READ, gpa - 0x1000, PAYLOAD),
-            "outside the probes' range",
+            "where the payload's next probe is of 0x1000000",
         ),
         (
             16,
             gpa,
             access(AccessType::READ, &WRITE, gpa, PAYLOAD),
-            "isn't a probe",
+            "isn't its probe",
+        ),
+        (
+            16,
+            gpa,
+            access(AccessType::WRITE, &WRITE, gpa, PAYLOAD),
+            "isn't its probe",
         ),
         (
             16,
             gpa,
             access(AccessType::READ, &READ[..2], gpa, PAYLOAD),
-            "isn't a probe",
+            "isn't its probe",
         ),
         (
             16,
@@ -415,6 +435,25 @@ fn fails_the_probes_on_an_exit_that_isnt_one() {
             run.registers.gp[RDI] = rdi;
             *run.message = exit;
         });
+        let error = vm.run_probes(&mut Vec::new()).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    // A probe that doesn't exit, as one of memory that hv mapped by mistake, whose word happens to
+    // be the answer: the next exit isn't the probe that the VMM waits for. And an exit with status
+    // 0 before all the probes.
+    let next = format!("where the payload's next probe is of {:#x}", gpas[1]);
+    let skipped = [gpas[0], gpas[2]];
+    let cases: [(&[u64], &str); 2] = [
+        (&skipped, &next),
+        (
+            &gpas[..1],
+            "status 0 after 1 reads and 1 writes of its 1263 probes",
+        ),
+    ];
+    for (scripted, expected) in cases {
+        let fake = fake();
+        let (mut vm, id) = probe_vm(&fake, 16);
+        script_probes(&fake, id, scripted);
         let error = vm.run_probes(&mut Vec::new()).unwrap_err().to_string();
         assert!(error.contains(expected), "{error}");
     }

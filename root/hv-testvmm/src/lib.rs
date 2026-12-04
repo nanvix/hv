@@ -23,7 +23,7 @@ use libhv::hv_abi::message::{AccessType, IoPortIntercept};
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit, Hv, MapFlags, Partition, Vp};
 
-pub use probe::{ANSWER, PROBES};
+pub use probe::{ANSWER, PROBES, probes};
 pub use setup::PAYLOAD;
 pub use stress::{READY_PORT, STOP, WINDOW, WINDOW_PAGES};
 
