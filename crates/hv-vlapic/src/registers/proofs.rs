@@ -167,4 +167,13 @@ pub proof fn lemma_lvt_bits()
     assert(mask(12, 12) | mask(14, 14) == 0x5000 && mask(12, 12) == 0x1000) by (compute);
 }
 
+/// The timer mode, bits 18:17 of an LVT timer entry, as a shift and a mask.
+pub proof fn lemma_timer_mode(entry: u32)
+    ensures
+        bits(entry as u64, 18, 17) == (entry as u64 >> 17u64) & 3,
+{
+    assert(mask(18, 17) == 0x6_0000) by (compute);
+    assert((entry as u64 & 0x6_0000) >> 17u64 == (entry as u64 >> 17u64) & 3) by (bit_vector);
+}
+
 } // verus!
