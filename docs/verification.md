@@ -316,6 +316,25 @@ Eight `unsafe` constructors have no caller in production code yet: `VtdMem::new`
 callers come with the glue for VT-d, the hypercalls, and the world switch. Whoever reviews those PRs checks
 each call site against these contracts.
 
+## VM-entry review facts
+
+T8's proof reaches the hardware through two facts that Verus can't check
+([theorem-coverage.md](theorem-coverage.md), T8):
+
+- **Only the checked path executes VMWRITE, VMLAUNCH, and VMRESUME.** `cargo xtask trust-report` checks it:
+  only hv-intrinsics' wrappers and hv-vmx's `run`, the files that [TRUSTED.md](TRUSTED.md)'s restricted-names
+  table lists, may name the instructions, their wrappers, or the entry trampoline, and none of the code that it
+  checks may come from a file that it doesn't read, such as through `include!`. An instruction that assembly
+  encodes as raw bytes, and an assembly macro that a macro's metavariable names, escape the check, so review
+  still covers those.
+- **The VMCS field encodings match the SDM's.** On 2026-12-03, at `main` 2f64bb3a, every encoding that hv
+  uses matched Linux's `enum vmcs_field` (`arch/x86/include/asm/vmx.h`): the 87 in hv-vmx's `vmcs::field`,
+  the trampoline's host RSP, and the segment fields that hv derives from `GUEST_ES_*`. Each field's Rust type
+  in the VMCS shadow matched its encoding's width. `crates/hv-vmx/tests/field_encodings.rs` (#1110) checks each
+  encoding in `vmcs::field` against a second transcription of SDM Vol. 3D Appendix B, by width, type, and
+  index, with the reserved bits clear, so that a typo in either one shows. A field that `vmcs::field` gains
+  needs a row there: review checks that, since the test can't tell that a constant has none.
+
 ## Timings
 
 Measured on 2026-12-01 with the sample crate (24 functions) and `-j 8`, on a 20-thread Intel Alder Lake

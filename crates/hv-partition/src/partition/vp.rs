@@ -462,6 +462,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proofs::lemma_unrefreshed(pre@, v);
             }
             proofs::lemma_settles(pre@, lin, v, me as nat);
+            // v0 knows none of the hypercall page's registers, so the call reads the VP's alone.
+            proofs::lemma_names_no_page::<V>(names@);
             assert(lin.vp(v) == vp);
             assert(lin.partitions[p as nat] == self.child_view(p as nat));
             assert(out.remove(tsc_register()) =~= vp.regs.union_prefer_right(d).restrict(
@@ -537,7 +539,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& !(pairs_valid::<V>(lin.vp(v).cpuid, pairs@) && valid_all::<V>(
                             lin.vp(v).cpuid,
                             taken::<V>(dirty(final(page)@), lin.vp(v)),
-                        ) && valid(lin, call))
+                        ) && values_valid(lin.vp(v), call->regs))
                         &&& lin.is_child(p as nat)
                         &&& lin.vp(v).run is Idle
                         &&& post == lin
@@ -702,6 +704,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let ghost post = model::set_state(lin, v, call->regs, call->activity, out.1->value);
         proof {
             proofs::lemma_regs_of_absent(changed@, TSC as nat);
+            proofs::lemma_written_no_page::<V>(pairs@, changed@, state);
             assert(call->regs.contains_key(TSC as nat) == pr.contains_key(TSC as nat));
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
             assert(self.vps.vps(p as nat) =~= before.vps.vps(p as nat).insert(
