@@ -261,15 +261,22 @@ instructions as on VMX.
     IRET's exit and the step itself, and enters the guest again after another gate check, without returning an exit.
   - **A step** runs one instruction with TF set and IA32_DEBUGCTL.BTF clear, so that TF traps after any
     instruction, not only after a branch. #DB, the guest's other exceptions, and physical interrupts are intercepted
-    for it, so nothing is delivered with the step's TF in its frame, and afterwards the backend puts the guest's own
-    TF, BTF, and DR6 back. The backend decodes the instruction first, and steps only one whose trap comes right
-    after it and that saves no RFLAGS image that the guest can read later:
+    for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the guest's own BTF
+    back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF, or SYSRET), whose TF
+    stays; and it clears from DR6 only the single-step bit that a trap of its own set. The backend decodes the
+    instruction first, and steps only one whose trap comes right after it and that saves no RFLAGS image that the
+    guest can read later:
     - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, or a far CALL or JMP outside long mode, which
       save an image or can switch tasks, nor MOV SS or POP SS, which hold the trap past the next instruction, nor
       anything while the guest's own TF and BTF are both set. That window then waits for the run's next exit;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       long mode), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
       memory forms: no guest that hv runs in v0 switches tasks.
+
+    A guest that rewrites the instruction between that decode and the step, without the synchronization that the
+    architecture asks of cross-modifying code, may find the step's TF in what the new instruction saves. As with
+    the decoder's fetch ([stability](#instruction-lengths-and-operands-without-next-rip)), that stays within the
+    guest's own state.
   - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
     block didn't ask for:
     - the single-step trap that the backend's TF caused is the backend's alone;
