@@ -122,6 +122,14 @@ pub struct HypercallPage {
     pub msr: nat,
 }
 
+/// A remote TLB flush in progress (the enlightenments' fast path 1): the VPs whose flush the
+/// calling VP waits for, and the reps that the call completes, which the TLFS counts for the list
+/// forms.
+pub struct Flush {
+    pub targets: Set<VpIndex>,
+    pub reps: nat,
+}
+
 /// A partition: the root, or a child.
 pub struct Partition {
     pub phase: Phase,
@@ -133,6 +141,11 @@ pub struct Partition {
     /// finalization.
     pub hypercall_policy: Set<nat>,
     pub hypercall_page: HypercallPage,
+    /// The VPs whose cached guest translations hv drops before it next enters them: the targets of
+    /// the remote flushes that the partition's VPs called.
+    pub stale: Set<VpIndex>,
+    /// The remote flushes in progress, by calling VP.
+    pub flushes: Map<VpIndex, Flush>,
     /// The partition's address space (its EPT): guest frames to host frames.
     pub aspace: Map<Gfn, Mapping>,
     /// The first guest frames of its large pages. Each maps the whole aligned 2 MiB range from

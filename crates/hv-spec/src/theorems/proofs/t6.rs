@@ -35,10 +35,16 @@ pub open spec fn vp_agree(a: Vp, b: Vp, foreign: bool) -> bool {
 }
 
 /// Partitions `a` and `b` agree: equal but for their VPs, which agree one by one, and, outside the
-/// observer, their hypercall pages, whose MSRs are registers too.
+/// observer, their hypercall pages and remote flushes, which are registers too or set from them.
 pub open spec fn part_agree(a: Partition, b: Partition, foreign: bool) -> bool {
     &&& if foreign {
-        Partition { vps: b.vps, hypercall_page: b.hypercall_page, ..a } == b
+        Partition {
+            vps: b.vps,
+            hypercall_page: b.hypercall_page,
+            stale: b.stale,
+            flushes: b.flushes,
+            ..a
+        } == b
     } else {
         Partition { vps: b.vps, ..a } == b
     }

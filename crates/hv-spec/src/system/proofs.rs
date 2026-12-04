@@ -60,6 +60,8 @@ pub proof fn lemma_init_exists()
         policy: Policy { msrs: Set::empty() },
         hypercall_policy: Set::empty(),
         hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        stale: Set::empty(),
+        flushes: Map::empty(),
         aspace: root_identity(frames, Perms::all()),
         large: Set::empty(),
         vps: map![cpu => vp],

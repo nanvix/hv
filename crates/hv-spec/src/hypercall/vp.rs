@@ -113,9 +113,16 @@ pub open spec fn delete(s: State, v: VpRef) -> State {
 
 /// DispatchVp (§4.4): the root VP on `cpu` hands the CPU to child VP `v`, which runs there
 /// until an exit returns the CPU to the root. The CPU keeps the length of the root VP's VMCALL,
-/// `len`, so that the root resumes past it then. Entering, the CPU flushes `v`'s partition if its
-/// flushed generation is behind (§4.5).
+/// `len`, so that the root resumes past it then. Entering (`enter`), the CPU flushes `v`'s
+/// partition if its flushed generation is behind (§4.5), and drops `v`'s cached guest
+/// translations if a remote flush marked it (`exit::flush::fresh`).
 pub open spec fn dispatch(s: State, cpu: CpuId, v: VpRef, len: nat) -> State {
+    enter(crate::exit::flush::fresh(s, v), cpu, v, len)
+}
+
+/// CPU `cpu` enters VP `v` for a DispatchVp whose VMCALL is `len` bytes long, flushing `v`'s
+/// partition if its flushed generation is behind.
+pub open spec fn enter(s: State, cpu: CpuId, v: VpRef, len: nat) -> State {
     let entered = Cpu { mode: CpuMode::Child { vp: v, vmcall_len: len }, ..s.cpus[cpu] };
     State {
         cpus: s.cpus.insert(cpu, entered.catch_up(v.partition, s.partitions[v.partition].ept_gen)),

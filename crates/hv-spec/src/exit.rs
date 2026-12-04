@@ -18,6 +18,8 @@ use crate::prim::*;
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
+pub mod flush;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 
 verus! {
@@ -109,12 +111,19 @@ pub enum Exit {
     /// its VMM (OpenVMM's hv1 emulator), or one from the root outside CPL 0, such as from its user
     /// mode, which gets #UD. Only the root's kernel calls hv (`hypercall::hypercall`). For a child
     /// whose hypercall page hv keeps, the calls that the TLFS refuses are `VmcallRefused`, and
-    /// those in the child's hypercall policy are hv's to handle, so neither reaches the VMM.
+    /// those in the child's hypercall policy `FastCall`, so neither reaches the VMM.
     Vmcall,
     /// A child's VMCALL that the TLFS refuses, while hv keeps the child's hypercall page
     /// (`keeps_page`): outside protected mode, above CPL 0, or with the page disabled
     /// (`refused`). hv raises #UD itself, as the TLFS says, and the VP keeps running.
     VmcallRefused,
+    /// A child's VMCALL of a call in its hypercall policy, while hv keeps the child's hypercall
+    /// page and the TLFS doesn't refuse it: hv handles the call itself (`flush::fast_call`), with
+    /// the input that it read from the child's input page (`flush::child_call`).
+    FastCall { input: Option<Seq<u8>> },
+    /// hv completes a child's remote flush once none of its targets can still use a guest
+    /// translation cached before it (`flush::flushed`), and resumes the VP past its VMCALL.
+    FlushDone,
     /// HLT, which hv completes and forwards.
     Hlt,
     /// An interrupt or NMI window that the child's VMM asked for opened: the CPU returns to the
@@ -535,6 +544,22 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& keeps_page(part)
             &&& refused(pre.vp(v).regs, part.hypercall_page)
             &&& post == handled(pre, v, exit, info)
+        },
+        Exit::FastCall { input } => {
+            let part = pre.partitions[v.partition];
+            let regs = pre.vp(v).regs;
+            &&& v.partition != ROOT
+            &&& keeps_page(part)
+            &&& !refused(regs, part.hypercall_page)
+            &&& part.hypercall_policy.contains(crate::hypercall::child_code(regs))
+            &&& post == flush::fast_call(pre, v, flush::child_call(regs, input), info)
+        },
+        Exit::FlushDone => {
+            let part = pre.partitions[v.partition];
+            &&& v.partition != ROOT
+            &&& part.flushes.contains_key(v.index)
+            &&& flush::flushed(part, v.index)
+            &&& post == flush::flush_done(pre, v, info)
         },
         Exit::Hlt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
