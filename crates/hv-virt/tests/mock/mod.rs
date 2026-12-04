@@ -306,6 +306,8 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The flushes that the CPU executed, in order.
+    pub flushes: Vec<Flush>,
     script: VecDeque<Run>,
 }
 
@@ -316,6 +318,7 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            flushes: Vec::new(),
             script: VecDeque::new(),
         }
     }
@@ -431,6 +434,7 @@ impl Processor for Cpu {
     }
 
     fn flush(&mut self, f: Flush) {
+        self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
             Flush::Vp(_) => {}

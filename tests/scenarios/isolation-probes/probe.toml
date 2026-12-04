@@ -1,0 +1,15 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The isolation-probes scenario's probing partition (docs/hvctl.md): hv-testvmm runs the flat test
+# payload probe-payload (tests/probe-payload) under its GPA probes, in 16 MiB, so that every probe,
+# from 16 MiB up, is above its memory. The scenario puts the payload on hv's ESP, built from this
+# tree.
+name = "probe"
+vmm = "testvmm"
+memory_mib = 16
+args = ["--probe"]
+
+[boot]
+mode = "flat"
+image = "/run/hv-esp/hv-test/probe-payload.bin"
