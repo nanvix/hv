@@ -194,12 +194,13 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
   development-only override; never set it on a test machine.
-- **Platform lock bits.** Firmware must lock the host bridge's registers that place memory and close SMRAM before
-  it hands over; hv checks them by the host bridge's datasheet family ([boot](architecture/boot.md#vt-d-first)).
-  The symptom is `hv refuses to start: firmware left NAME open on host bridge VVVV:DDDD: …`, or `hv refuses to
-  start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for a host bridge outside hv's table. Until the
-  families' table is on `main`, that's every host bridge. The development-only `unsafe_unlocked_platform` is for
-  QEMU, whose q35 has no such locks; never set it on a test machine.
+- **Platform lock bits.** Before it hands over, firmware must set MSR_BIOS_DONE's IA_UNTRUSTED on every thread,
+  leave SMRR valid, and set the host bridge's lock bits. hv checks them on the host bridges that its table knows:
+  the 11th generation Intel Core's UP3, UP4, and H35 lines, the 12th generation's S and H lines, and the 13th and
+  14th generations' S lines ([boot](architecture/boot.md#vt-d-first)). The symptom is `hv refuses to start: firmware
+  left NAME open on host bridge VVVV:DDDD: …`, or `hv refuses to start: hv doesn't know the lock bits of host bridge
+  VVVV:DDDD` for any other host bridge. The development-only `unsafe_unlocked_platform` is for QEMU, whose q35 has
+  no such locks; never set it on a test machine.
 - **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives
   segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
   shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
