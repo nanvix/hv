@@ -11,8 +11,9 @@ set -euo pipefail
 
 dir=/run/hv-stick
 
-# The root filesystem's partition in sysfs, whose parent is its disk.
-root=$(readlink -f "/sys/dev/block/$(findmnt -no MAJ:MIN /)")
+# The root filesystem's partition in sysfs, whose parent is its disk. findmnt pads MAJ:MIN with
+# spaces, except in its raw output.
+root=$(readlink -f "/sys/dev/block/$(findmnt -rno MAJ:MIN /)")
 if [[ ! -f $root/partition ]]; then
     echo "hv-stick: the root filesystem isn't on a disk's partition" >&2
     exit 1
