@@ -83,7 +83,9 @@ image = "/usr/lib/hv/payloads/hello.bin"
 
 ## The VMMs' command lines
 
-`hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. For
+`hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. With
+`--bench` in `args`, `hv-testvmm` also completes the exit-latency benchmarks' port and MMIO writes, and reports
+the round trips of the `RUN_VP` calls that end in them ([performance](perf.md)). For
 OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB
 --guest-shutdown-action exit --guest-reset-action exit:3 --guest-crash-action exit:4 --com1 stderr`,
 then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi firmware=<firmware> --x2apic on`, then `--disk
