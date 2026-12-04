@@ -250,6 +250,7 @@ pub proof fn lemma_adopted_view(
     c: VmcsControls,
     root: u64,
     tag: u64,
+    user_wait: bool,
     efer: u64,
     exceptions: u32,
 )
@@ -258,7 +259,7 @@ pub proof fn lemma_adopted_view(
         forced(caps).within(view::intercepts(c.pin, c.proc1, c.proc2, exceptions)),
     ensures
         ({
-            let a = view::in_mode(adopted(caps, c, root, tag), efer);
+            let a = view::in_mode(adopted(caps, c, root, tag, user_wait), efer);
             &&& view::intercepts(a.pin, a.proc1, a.proc2, exceptions) == view::intercepts(
                 c.pin,
                 c.proc1,
@@ -273,8 +274,8 @@ pub proof fn lemma_adopted_view(
 {
     let (fp, f1, f2) = (caps.pinbased, caps.procbased, caps.procbased2);
     let (pin, proc1, proc2) = (c.pin, c.proc1, c.proc2);
-    let a = adopted(caps, c, root, tag);
-    let (ap, a1, a2) = (a.pin, a.proc1, a.proc2);
+    let a = adopted(caps, c, root, tag, user_wait);
+    let (ap, a1, a2, n) = (a.pin, a.proc1, a.proc2, native(user_wait));
     assert({
         &&& (ap & 1 != 0) == (pin & 1 != 0) && (ap & 8 != 0) == (pin & 8 != 0)
         &&& (a1 & 0x80 != 0) == (proc1 & 0x80 != 0) && (a1 & 0x400 != 0) == (proc1 & 0x400 != 0)
@@ -293,8 +294,8 @@ pub proof fn lemma_adopted_view(
             } else {
                 0
             })) as u32,
-            a2 == ((f2 & 0xffff_ffff) | 0xa2 | (0x0410_1008 & (f2 >> 32)) | (proc2 as u64
-                & 0x40)) as u32,
+            a2 == ((f2 & 0xffff_ffff) | 0xa2 | (n & (f2 >> 32)) | (proc2 as u64 & 0x40)) as u32,
+            n == 0x0410_1008u64 || n == 0x0410_1008u64 & !0x0400_0000u64,
             fp & (1u64 << 0u64) != 0 ==> pin & 1 != 0,
             fp & (1u64 << 3u64) != 0 ==> pin & 8 != 0,
             f1 & (1u64 << 7u64) != 0 ==> proc1 & 0x80 != 0,

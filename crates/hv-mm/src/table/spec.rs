@@ -6,6 +6,7 @@ use hv_spec::state::FrameState;
 use vstd::prelude::*;
 
 use super::*;
+use crate::table::scan::spec::count;
 
 verus! {
 
@@ -91,15 +92,22 @@ impl FrameTable {
     }
 
     /// The table's invariant: it covers the frames below its limit, which a `usize` can count, and
-    /// holds valid codes.
+    /// holds valid codes, and its counts of hv's frames and the root's are right.
     pub open spec fn wf(&self) -> bool {
         &&& self@.dom() == Set::<Frame>::range(0, self.spec_frames())
         &&& self.inv()
+        &&& self.counted()
     }
 
     pub open(super) spec fn inv(&self) -> bool {
         &&& self.codes@.len() <= self.limit <= usize::MAX
         &&& forall|f: int| 0 <= f < self.codes@.len() ==> valid_code(#[trigger] self.codes@[f])
+    }
+
+    /// The table counts hv's frames and the root's.
+    pub open(super) spec fn counted(&self) -> bool {
+        &&& self.hv as nat == count(self@, FrameState::Hv, self.limit as nat)
+        &&& self.root as nat == count(self@, FrameState::Root, self.limit as nat)
     }
 }
 
