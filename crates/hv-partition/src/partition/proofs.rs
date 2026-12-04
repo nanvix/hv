@@ -359,6 +359,9 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.refines(finalize(pre, p)),
 {
     let post = finalize(pre, p);
+    // hv-partition keeps no hypercall policy yet, so the child meets every fast path's needs.
+    assert(pre.partitions[p] == before.child_view(p));
+    hv_spec::hypercall::fast_path::proofs::lemma_needs_met_plain(pre.partitions[p]);
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
         if q != p {
