@@ -70,9 +70,9 @@ fn the_table_takes_only_a_root_ept_whose_root_table_is_hvs() {
 }
 
 /// A table over RAM at frames 0..0x100 and hv's memory at 0x100..0x200 and at the frame table's
-/// last 0x10 frames, whose root EPT has its root table at frame `root` and `more` frames after it
-/// in its reserve, and whose root domain's reserve holds frames `domain.0` up to `domain.1`, if
-/// `new` takes them.
+/// last 0x10 frames, whose pool holds the root's deposit of frame 0x80, whose root EPT has its
+/// root table at frame `root` and `more` frames after it in its reserve, and whose root domain's
+/// reserve holds frames `domain.0` up to `domain.1`, if `new` takes them.
 fn reserving(root: u64, more: u64, domain: (u64, u64)) -> Option<Table> {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
@@ -80,7 +80,8 @@ fn reserving(root: u64, more: u64, domain: (u64, u64)) -> Option<Table> {
         region(0x100, 0x100, RegionKind::Hv),
         region(LOW_FRAMES - 0x10, 0x10, RegionKind::Hv),
     ];
-    let frames = Frames::new(FrameTable::new(&regions, LOW_FRAMES), 16, ram());
+    let mut frames = Frames::new(FrameTable::new(&regions, LOW_FRAMES), 16, ram());
+    assert_eq!(frames.deposit(0x80), Ok(()));
     let ept = RootMap {
         root: root << 12,
         reserve: more,
@@ -106,11 +107,15 @@ fn the_table_takes_only_a_root_ept_whose_reserve_is_hvs() {
 
 #[test]
 fn the_table_takes_only_a_root_domain_whose_reserve_is_hvs() {
-    // IOMMUs walk the domain's tables, which come from its reserve, as CPUs walk the EPT's.
+    // IOMMUs walk the domain's tables, which come from its reserve, as CPUs walk the EPT's. The
+    // EPT's reserve is hv's in each case, so only the domain's can make `new` refuse the table.
     assert!(reserving(0x100, 0, (0x101, 0x200)).is_some());
-    assert!(reserving(0x100, 0, (0xff, 0x101)).is_none());
-    assert!(reserving(0x100, 0, (0x1ff, 0x201)).is_none());
     assert!(reserving(0x100, 0, (LOW_FRAMES - 0x10, LOW_FRAMES)).is_some());
+    // A frame of the root's RAM, the root's deposit in the pool, a reserved frame, and a frame
+    // past the frame table.
+    assert!(reserving(0x100, 0, (0xff, 0x101)).is_none());
+    assert!(reserving(0x100, 0, (0x80, 0x81)).is_none());
+    assert!(reserving(0x100, 0, (0x1ff, 0x201)).is_none());
     assert!(reserving(0x100, 0, (LOW_FRAMES - 1, LOW_FRAMES + 1)).is_none());
 }
 
