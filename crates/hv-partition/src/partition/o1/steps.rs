@@ -475,6 +475,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         assert(t2.mem_ok(pm));
         assert(t2.eptps_ok(eptp, caps));
+        // Each EPT, its root and each generation's start stay, and so does each partition's
+        // generation, which the same protocol state holds.
+        self.cpus.lemma_view();
+        t2.cpus.lemma_view();
+        assert forall|p: PartitionId| #[trigger] t2.ept_partition(p) implies t2.settled(p) by {
+            assert(self.ept_partition(p));
+            assert(self.settled(p));
+            assert(t2.generation(p) == self.generation(p));
+            assert(t2.ept_rta(p) == self.ept_rta(p));
+        }
     }
 }
 
