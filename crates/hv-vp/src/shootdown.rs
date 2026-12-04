@@ -24,6 +24,8 @@ use hv_shootdown::partition::{Counter, Generation, Kick, Purge, Slot};
 #[cfg(verus_only)]
 use hv_shootdown::protocol::{Local, Op};
 #[cfg(verus_only)]
+use hv_shootdown::refinement::start_state;
+#[cfg(verus_only)]
 use hv_shootdown::words::MAX_PARTITION;
 
 #[cfg(test)]
@@ -182,7 +184,7 @@ impl Shared {
 
 impl Owned {
     /// These are the table's parts of the protocol whose shared parts are `shared`, with every
-    /// identifier free.
+    /// identifier free, and having taken no generation yet.
     pub closed spec fn fits(&self, shared: Shared) -> bool {
         &&& self.counter.wf()
         &&& self.counter@ == 0
@@ -194,6 +196,7 @@ impl Owned {
                 &&& self.slots[p].wf()
                 &&& self.slots[p].id() == p
                 &&& self.slots[p].op() is Free
+                &&& self.slots[p].last() == 0
                 &&& self.slots[p].instance_id() == shared.instance_id()
                 &&& self.slots[p].cpus() == Set::<nat>::range(0, shared.cpus())
             }
@@ -262,12 +265,16 @@ impl<'a> Held<'a> {
 impl<'a, C: Cpus> Table<'a, C> {
     /// The table of the protocol whose shared parts are `shared` and whose other parts are
     /// `owned`, with `cpus` for its kicks and purges. The root's identifier is live, with the
-    /// first generation, and the others are free.
+    /// first generation, and the others are free: the identifiers' operations and generations are
+    /// those of the protocol's state when hv starts (`start_state`), whose invariant hv-shootdown
+    /// proves (`lemma_start_state`).
     pub fn new(owned: Owned, shared: &'a Shared, cpus: C) -> (t: Self)
         requires
             owned.fits(*shared),
         ensures
             t.last() == 1,
+            t.ops() == start_state(shared.cpus(), shared.ids()).ops,
+            t.gens() == start_state(shared.cpus(), shared.ids()).gens,
             forall|p: nat| #[trigger] t.generation(p) is Some <==> p == ROOT as nat,
             forall|p: nat| !#[trigger] t.pending(p),
     {
@@ -278,7 +285,15 @@ impl<'a, C: Cpus> Table<'a, C> {
         if c.create(&mut s[0], shared.generation(ROOT)).is_err() {
             cpus.stop();
         }
-        Table { held: Some(Held { counter: c, slots: s, shared }), cpus }
+        let t = Table { held: Some(Held { counter: c, slots: s, shared }), cpus };
+        proof {
+            broadcast use vstd::set_lib::range_set_properties;
+
+            let start = start_state(shared.cpus(), shared.ids());
+            assert(t.ops() =~= start.ops);
+            assert(t.gens() =~= start.gens);
+        }
+        t
     }
 
     /// Takes the table's parts out for a call, which puts them back.
