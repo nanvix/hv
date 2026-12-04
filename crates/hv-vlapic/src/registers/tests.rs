@@ -109,3 +109,23 @@ fn xapic_page_accesses() {
     assert_eq!(r.xapic_read(0x9), 0);
     assert_eq!(r.xapic_read(0xb), 0);
 }
+
+#[test]
+fn sends_and_accepts_ipis() {
+    let mut r = Registers::power_up(2);
+    assert_eq!(r.write(Reg::Svr, true, 0x1ff), Effect::None);
+    let d = r.dest();
+    assert!(d.enabled && d.x2apic_id == 2 && d.xapic_id == 2);
+    // Sending a fixed IPI with vector 5 records a send-illegal-vector error; an NMI's vector
+    // doesn't count.
+    r.send(0x405, true);
+    r.send(0x5, true);
+    assert_eq!(r.write(Reg::Esr, true, 0), Effect::None);
+    assert_eq!(r.read(Reg::Esr, true), 0x20);
+    // A receiver takes a fixed IPI, even a level-triggered one, as edge-triggered; an NMI leaves
+    // its registers alone.
+    r.accept(0xc041, true);
+    r.accept(0x442, true);
+    assert_eq!(r.read(Reg::Irr(2), true), 0b10);
+    assert_eq!(r.read(Reg::Tmr(2), true), 0);
+}
