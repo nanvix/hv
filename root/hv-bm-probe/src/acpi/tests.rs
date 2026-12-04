@@ -41,18 +41,24 @@ fn facs(flags: u32) -> Vec<u8> {
     facs
 }
 
-/// An SSDT without AML.
-fn ssdt() -> Vec<u8> {
+/// A table with this signature and body, whose header names hv's tests and whose checksum holds.
+fn sdt(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(36 + body.len()).unwrap().to_le_bytes();
     let header = [
-        &b"SSDT"[..],
-        &36u32.to_le_bytes(),
+        &signature[..],
+        &length,
         &[2, 0],
         b"HVTESTHVTABLE ",
         &[0; 12],
     ];
-    let mut ssdt = header.concat();
-    ssdt[9] = (ssdt.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))).wrapping_neg();
-    ssdt
+    let mut table = [&header.concat()[..], body].concat();
+    table[9] = (table.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))).wrapping_neg();
+    table
+}
+
+/// An SSDT without AML.
+fn ssdt() -> Vec<u8> {
+    sdt(b"SSDT", &[])
 }
 
 /// The record of the table in `file`.
@@ -132,6 +138,28 @@ fn records_why_hv_acpi_rejects_a_table() {
     assert_eq!(record(&acpi, "FACP")["checksum_ok"], false);
     assert_eq!(acpi["fadt"], json!({"error": "Checksum"}));
     assert_eq!(acpi["facs"], Value::Null);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The MSDM's file keeps its header but not the product key, and its record says so, with the
+/// checksum of the table that the firmware gave.
+#[test]
+fn keeps_the_product_key_out_of_the_records() {
+    let dir = scratch("acpi-msdm");
+    machine(&dir, "q35");
+    let msdm = sdt(b"MSDM", b"ABCDE-FGHIJ-KLMNO-PQRST-UVWXY");
+    file(&dir.join("root"), &format!("{TABLES}/MSDM"), &msdm);
+    collect(&ctx(&dir)).unwrap();
+    let recorded = fs::read(dir.join("out/acpi/MSDM.bin")).unwrap();
+    assert_eq!((&recorded[..36], recorded.len()), (&msdm[..36], msdm.len()));
+    assert!(recorded[36..].iter().all(|&b| b == 0));
+    let acpi = json(&dir, "acpi.json");
+    let redacted = &record(&acpi, "MSDM")["redacted"];
+    assert_eq!(
+        (redacted, &record(&acpi, "MSDM")["checksum_ok"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(record(&acpi, "FACP")["redacted"], false);
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -5,7 +5,9 @@
 //! those that firmware loads at run time (`dynamic/`) included, and what hv's checks read of them,
 //! decoded by hv-acpi's own parsers: each table's header and checksum, the FADT's sleep registers,
 //! SMI command port, and hardware-reduced flag, the FACS's S4BIOS support, and the MADT's
-//! processors with their x2APIC IDs. Linux doesn't list the RSDP, the RSDT, or the XSDT.
+//! processors with their x2APIC IDs. Linux doesn't list the RSDP, the RSDT, or the XSDT. The MSDM
+//! holds the machine's Windows product key, so its file keeps only its header, and no hv check
+//! reads the rest.
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +28,10 @@ use crate::sys;
 /// Where Linux lists the tables, each in a file named by its signature, with an instance number
 /// if more than one table has the signature.
 const TABLES: &str = "/sys/firmware/acpi/tables";
+
+/// The tables whose files keep only their headers, with the rest zeroed: the MSDM, whose body is
+/// the machine's Windows product key.
+const REDACTED: [&str; 1] = ["MSDM"];
 
 /// The FACS's `Flags` (ACPI 6.5 Table 5.14), and its bit that says the firmware supports S4BIOS.
 const FACS_FLAGS: usize = 20;
@@ -51,8 +57,11 @@ struct Table {
     size: usize,
     oem_id: Option<String>,
     oem_table_id: Option<String>,
-    /// Whether its bytes sum to zero; null for the FACS, which has no checksum.
+    /// Whether its bytes sum to zero, before any redaction; null for the FACS, which has no
+    /// checksum.
     checksum_ok: Option<bool>,
+    /// Whether its file keeps only its header (`REDACTED`).
+    redacted: bool,
 }
 
 /// A table's fields as hv-acpi decodes them, or why hv-acpi rejects it.
@@ -128,10 +137,15 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     let dynamic = dynamic.into_iter().map(|file| format!("dynamic/{file}"));
     let mut tables = Vec::new();
     for file in listed.into_iter().chain(dynamic) {
-        let bytes = sys::read(&ctx.root, &format!("{TABLES}/{file}"))
-            .with_context(|| format!("failed to read the ACPI table {file}"))?;
-        ctx.out.bytes(&format!("acpi/{file}.bin"), &bytes)?;
-        tables.push(header(file, &bytes));
+        let mut bytes = sys::read(&ctx.root, &format!("{TABLES}/{file}"))?
+            .with_context(|| format!("the ACPI table {file} disappeared"))?;
+        let table = header(file, &bytes);
+        if table.redacted {
+            let header = HEADER_LEN.min(bytes.len());
+            bytes[header..].fill(0);
+        }
+        ctx.out.bytes(&format!("acpi/{}.bin", table.file), &bytes)?;
+        tables.push(table);
     }
     let fadt = table(ctx, &fadt::SIGNATURE)?;
     let madt = table(ctx, &madt::SIGNATURE)?;
@@ -148,12 +162,8 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
 pub fn table(ctx: &Ctx, signature: &[u8; 4]) -> Result<Option<Vec<u8>>> {
     let name = String::from_utf8_lossy(signature).into_owned();
     for file in [name.clone(), format!("{name}1")] {
-        match sys::read(&ctx.root, &format!("{TABLES}/{file}")) {
-            Ok(bytes) => return Ok(Some(bytes)),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| format!("failed to read the ACPI table {file}"));
-            }
+        if let Some(bytes) = sys::read(&ctx.root, &format!("{TABLES}/{file}"))? {
+            return Ok(Some(bytes));
         }
     }
     Ok(None)
@@ -191,6 +201,7 @@ fn header(file: String, bytes: &[u8]) -> Table {
         oem_id: field(|h| text(&h.oem_id)),
         oem_table_id: field(|h| text(&h.oem_table_id)),
         checksum_ok: (!facs && bytes.len() >= HEADER_LEN).then(|| sdt::checksum(bytes) == 0),
+        redacted: REDACTED.contains(&signature.as_str()),
         signature,
     }
 }
