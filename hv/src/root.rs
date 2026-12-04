@@ -36,10 +36,8 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_boot::regions::Region as MapRegion;
-use hv_ept::root::RootEpt;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
-use hv_paging::mem::DirectMem;
 use hv_partition::root::cr::{CR0_NW, CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
 use hv_partition::root::mtrr::{Mtrrs, Write};
 use hv_partition::root::{io, msr};
@@ -60,6 +58,7 @@ use hv_vp::icr;
 use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
 
+pub use ept::{RootSpace, ept_width};
 pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
@@ -73,9 +72,7 @@ const VPID: u64 = 1;
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
 const HYPERVISOR: u32 = 1 << 31;
 
-/// The root's identity EPT and its MTRRs, from boot on (`build`). Deposits and the root's MTRR
-/// writes change the EPT once the partition manager holds it.
-static EPT: TicketLock<Option<RootEpt<DirectMem>>, Unconstrained> = TicketLock::new(None);
+/// The root's MTRRs, from boot on (`build`), which the root's MTRR accesses read and write.
 static MTRRS: TicketLock<Option<Mtrrs>, Unconstrained> = TicketLock::new(None);
 
 /// The CPUs' gates, and the NMIs that the root is owed on them, by CPU index.
@@ -135,18 +132,15 @@ impl FilterPolicy for Intercepted {
 }
 
 /// Builds the root's identity EPT and its MTRRs from hv's frame `table` and the memory map's
-/// `regions`, at boot, before the table moves into run time's frames. Returns the EPT's root, or
-/// `None` if the processor lacks what hv needs from VMX, which leaves hv no root to run.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<u64> {
-    let (built, mtrrs) = ept::build(table, regions)?;
-    let root = built.root();
-    let mut guard = EPT.lock();
-    *guard.get_mut() = Some(built);
-    guard.unlock();
+/// `regions`, at boot, before the table moves into run time's frames. Returns the EPT, for the
+/// partition table to hold, or `None` if the processor lacks what hv needs from VMX, which leaves
+/// hv no root to run.
+pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
+    let (space, mtrrs) = ept::build(table, regions)?;
     let mut guard = MTRRS.lock();
     *guard.get_mut() = Some(mtrrs);
     guard.unlock();
-    Some(root)
+    Some(space)
 }
 
 /// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT

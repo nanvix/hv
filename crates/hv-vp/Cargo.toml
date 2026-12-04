@@ -16,6 +16,7 @@ hv-hwspec = { path = "../hv-hwspec" }
 hv-hypercall = { path = "../hv-hypercall" }
 hv-intrinsics = { path = "../hv-intrinsics" }
 hv-partition = { path = "../hv-partition" }
+hv-shootdown = { path = "../hv-shootdown" }
 hv-spec = { path = "../hv-spec" }
 hv-virt = { path = "../hv-virt" }
 verus_state_machines_macros = { workspace = true }
