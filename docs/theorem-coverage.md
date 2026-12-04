@@ -423,8 +423,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     should a later ABI add the register. DispatchVp's chain (#774) is to meet it with a check in verified code, like
     `covers`: a CPU whose IA32_SPEC_CTRL controls differ from the boot CPU's (CPUID 7.0:EDX's IBRS_IBPB, STIBP, and
     SSBD, and 7.2:EDX's PSFD, IPRED_CTRL, RRSBA_CTRL, DDPD_U, and BHI_CTRL, `Enumerated::same_controls`) runs no
-    children (`mitigation::runs_children`), which fails closed with no cost at each entry. The check comes as a small
-    PR on main ahead of the chain (world-switch; provisional, orchestrator, 2026-12-04).
+    children (`mitigation::runs_children`), which fails closed with no cost at each entry. The check is in review on
+    main (#1325), and DispatchVp's chain calls it once it merges main again (world-switch; provisional, orchestrator,
+    2026-12-04).
   - Assumed: all CPUs share the XSAVE layout, 5-level paging, and their CPUID features. Microarchitectural channels
     are out of scope.
 
