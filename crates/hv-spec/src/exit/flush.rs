@@ -111,7 +111,10 @@ pub open spec fn flushed(part: Partition, v: VpIndex) -> bool {
 pub open spec fn flush_done(s: State, v: VpRef, info: ExitInfo) -> State {
     let part = s.partitions[v.partition];
     let reps = part.flushes[v.index].reps;
-    let t = s.with_partition(v.partition, Partition { flushes: part.flushes.remove(v.index), ..part });
+    let t = s.with_partition(
+        v.partition,
+        Partition { flushes: part.flushes.remove(v.index), ..part },
+    );
     fresh(
         t.with_vp(
             v,

@@ -78,6 +78,8 @@ pub proof fn lemma_t6_effect(
                 policy: Policy { msrs: partition::default_msrs() },
                 hypercall_policy: Set::empty(),
                 hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+                stale: Set::empty(),
+                flushes: Map::empty(),
                 aspace: Map::empty(),
                 large: Set::empty(),
                 vps: Map::empty(),
@@ -164,7 +166,7 @@ pub proof fn lemma_t6_effect(
             lemma_agree_fields(w1, w2, p, t1, t2);
         },
         Call::DispatchVp { vp, dirty, event } => {
-            // The VMM's inputs, then the VP's run state, then the CPU.
+            // The VMM's inputs, then the VP's mark, then its run state, then the CPU.
             let (u1, u2) = (s1.vp(vp), s2.vp(vp));
             let (x1, x2) = (
                 vp::take_inputs(s1, vp, dirty, event),
@@ -186,12 +188,19 @@ pub proof fn lemma_t6_effect(
                 Vp { regs: u1.regs.union_prefer_right(dirty), events: ev1, ..u1 },
                 Vp { regs: u2.regs.union_prefer_right(dirty), events: ev2, ..u2 },
             );
-            lemma_agree_vp(x1, x2, p, vp);
-            lemma_agree_part(x1, x2, p, vp.partition);
+            let (z1, z2) = (crate::exit::flush::fresh(x1, vp), crate::exit::flush::fresh(x2, vp));
+            if vp.partition == p {
+                assert(x1.partitions[p].vps =~= x2.partitions[p].vps);
+            }
+            crate::exit::proofs::lemma_fresh_shape(x1, vp);
+            crate::exit::proofs::lemma_fresh_shape(x2, vp);
+            lemma_agree_flush_shaped(x1, x2, p, vp.partition, z1, z2);
+            lemma_agree_vp(z1, z2, p, vp);
+            lemma_agree_part(z1, z2, p, vp.partition);
             let run = RunState::Running { cpu };
-            let (y1, y2) = (Vp { run, ..x1.vp(vp) }, Vp { run, ..x2.vp(vp) });
-            lemma_agree_with_vp(x1, x2, p, vp, y1, y2);
-            lemma_agree_fields(x1.with_vp(vp, y1), x2.with_vp(vp, y2), p, t1, t2);
+            let (y1, y2) = (Vp { run, ..z1.vp(vp) }, Vp { run, ..z2.vp(vp) });
+            lemma_agree_with_vp(z1, z2, p, vp, y1, y2);
+            lemma_agree_fields(z1.with_vp(vp, y1), z2.with_vp(vp, y2), p, t1, t2);
         },
         Call::SetVpState { vp, regs, activity } => {
             let (u1, u2) = (s1.vp(vp), s2.vp(vp));
