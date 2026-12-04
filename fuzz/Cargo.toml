@@ -20,8 +20,8 @@ cargo-fuzz = true
 [package.metadata.flags]
 # An input is 64 words of memory and about 50 values for the scenario: at most 1 KiB, from the start.
 walker = ["-max_len=1024", "-len_control=0"]
-# Each input boots a partition table, whose frame census reads the codes of the first 4 GiB of
-# frames twice: about 1.5 ms natively, and 20 ms under the sanitizers' instrumentation. Inputs of
+# Each input boots a partition table, whose frame table spans the first 4 GiB of frames: the boot
+# costs more than the calls, and many times more under the sanitizers' instrumentation. Inputs of
 # the full length from the start run more calls on each boot.
 hypercalls = ["-len_control=0"]
 vmcall = ["-len_control=0"]
