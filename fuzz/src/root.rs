@@ -26,9 +26,9 @@ use hv_partition::root::cpuid::{self, Regs, view};
 use hv_partition::root::cr::{actual_cr0, actual_cr4, visible_cr4};
 use hv_partition::root::exits::{self, Effect, Exit, decide};
 
-mod io;
-mod msrs;
-mod seeds;
+pub(crate) mod io;
+pub(crate) mod msrs;
+pub(crate) mod seeds;
 #[cfg(test)]
 mod tests;
 
