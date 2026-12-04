@@ -64,7 +64,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches | The run loop's invariant; hv-iommu's lemmas for the IOMMUs' steps; the adapters | The run loop's induction; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; the vLAPIC's models M1 to M3 and of its modes, its vector sets, its register accesses, its IPIs, and IA32_APIC_BASE | What blocks a child's events; the slot's snapshot and its ghost view; the vLAPIC's timer and local interrupts | The snapshot's use in the child loop; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices; what a child's block gives hv | hv-vp's register split and its refinement to the model; VP-call reasons; a child's CPUID in verified code | The other handled exits |
-| [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher; the first VP calls, their decoding, the CPUID calls, and TranslateGva; the memory calls' adapter; Stats' scopes; hv-vp's run of a child's VP; the fast paths' ABI and the hypercall page in the model | Hookup; the other VP calls; DispatchVp's dispatch and inputs; shut-down VPs; TranslateGva's result; the remote flush and the page's registers in the model, and the fast paths' decoding | DispatchVp's run and exit as the model's step; TranslateGva's walk against that result; the fast paths in hv |
+| [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher; the first VP calls, their decoding, the CPUID calls, and TranslateGva; the memory calls' adapter; Stats' scopes; hv-vp's run of a child's VP; the fast paths' ABI and the hypercall page in the model | Hookup; the other VP calls; DispatchVp's dispatch and inputs; shut-down VPs; TranslateGva's result; the remote flush in the model, and the fast paths' decoding | DispatchVp's run and exit as the model's step; TranslateGva's walk against that result; the fast paths in hv |
 | [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states; the entry checks' split, and its adoption for VMX; hv-vmx's block and exit decoding; the root's signals; only that path names the entry instructions; the field encodings as a test; the real-mode bridge; completion's single-step trap | Backend; root and child VMCSs; CreateVp's real-mode block; DispatchVp's acceptance | What the checks can't see; states after the root's CR0 mode switches |
 | [T9](#t9-panic-and-ub-freedom) | Verus on every verified crate; trust report | — | Trusted code by review only |
 
@@ -365,8 +365,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     fast-path leaf, the fast paths' calls and MSRs, the hypercall MSR's layout, and SetHypercallPolicy (#1136), the
     hypercall page's registers (#1138), and the remote flushes' inputs, failures (#1154), and TLFS encoding (#1184),
     hv-abi-v0. In the model: SetHypercallPolicy, with the fast-path rules of the MSR policy and of finalization, and
-    the hypercall page's state (#1162), and a child's hypercall page, with the TLFS's #UD for its VMCALLs while hv
-    keeps the page (#1163), spec-model, routed by a child's TLFS call code (#1166, hv-abi-v0).
+    the hypercall page's state (#1162), a child's hypercall page, with the TLFS's #UD for its VMCALLs while hv keeps
+    the page (#1163), and the page's registers in GetVpState and SetVpState (#1182), spec-model, routed by a child's
+    TLFS call code (#1166, hv-abi-v0).
 - **In review.**
   - The Stats counters' adapter (#686), and the glue and hookup (#679, #749), which serve every call but
     DispatchVp from the root, and discovery's limits leaf, which reports the partition cap (#779), hypercall-core.
@@ -392,10 +393,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - TranslateGva's result in the model: hv-hwspec's linear translation in the VP's paging mode, through the words
     that the child can read; a present PDPTE with a reserved bit, which MOV to CR3 refuses, fails it (#1111,
     vp-regs). It lands once the dispatcher's TranslateGva (#700) is on main, with the wiring that fills its inputs.
-  - The fast paths' next pieces: the remote flush in the model (#1164) and the hypercall page's registers in
-    GetVpState and SetVpState (#1182), spec-model; SetHypercallPolicy decoded and served, taking no code while hv
-    has no fast path (#1165, with #1208), and the decoding of a child's remote flushes and fast returns (#1187) and
-    of the page's register names (#1190), hv-abi-v0 and hypercall-core.
+  - The fast paths' next pieces: the remote flush in the model (#1164), and the invariant that every child's MSR
+    policy is one that hv can handle, so that hv keeps no child's page yet, for the VP calls' adapters (#1223),
+    spec-model; SetHypercallPolicy decoded and served, taking no code while hv has no fast path (#1165, with #1208),
+    and the decoding of a child's remote flushes and fast returns (#1187) and of the page's register names (#1190),
+    hv-abi-v0 and hypercall-core.
 - **Open.**
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, and, once its other
     checks pass, the refusal for the VP's state exactly when that state isn't one that the platform can enter
@@ -446,17 +448,19 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   request (#398, #575), root-vmx. The trust report checks that only hv-intrinsics' VMX wrappers and hv-vmx's `run`
   name VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline, as identifiers or in assembly, TRUSTED.md's restricted
   names, and that the code that it checks comes from no source that it doesn't read (#1102, with #1180's fix for a
-  guarded match arm's binding), xtask-build-test. A test checks each VMCS field encoding in `vmcs::field` against a
-  second transcription of the SDM's (#1110), xtask-build-test. hv-vmx's adoption of the entry split, vmx-enable: a
-  run keeps hv's CR0 and CR4 bits and states what an entry and an exit leave of the shadow (#1152), an exit's guest
-  state is put in the view's form (#1153), a block enters with controls taken from the processor that runs it
-  (#1155), and `accepts` is specified as the checks on the guest state that a view stands for (#1158); a canonical
-  block's guest state checks like its view's (#1167), the checks split for VMX (#1168), hv's controls and host state
-  pass on every CPU that keeps `cpu_ok` (#1172), and every `Cpu` keeps it (#1174). The bridge from a real-mode view
-  to the checks, for a canonical block with bit 12 of its pending debug exceptions clear (#965), vp-regs. Completing
-  an instruction leaves the single-step trap that the processor would raise pending and clears RF (#1151),
-  world-switch, and a test checks that a halted guest with TF set needs that trap (#1204), vmx-enable. hv-vp's child
-  loop runs the entry checks before every entry of a child's VP (#620), world-switch.
+  guarded match arm's binding, and #1198, which reads an item under an attribute that may be a macro's, and every
+  attribute's own tokens, as the macro's input), xtask-build-test. A test checks each VMCS field encoding in
+  `vmcs::field` against a second transcription of the SDM's (#1110), xtask-build-test. hv-vmx's adoption of the
+  entry split, vmx-enable: a run keeps hv's CR0 and CR4 bits and states what an entry and an exit leave of the
+  shadow (#1152), an exit's guest state is put in the view's form (#1153), a block enters with controls taken from
+  the processor that runs it (#1155), and `accepts` is specified as the checks on the guest state that a view stands
+  for (#1158); a canonical block's guest state checks like its view's (#1167), the checks split for VMX (#1168),
+  hv's controls and host state pass on every CPU that keeps `cpu_ok` (#1172), and every `Cpu` keeps it (#1174). The
+  bridge from a real-mode view to the checks, for a canonical block with bit 12 of its pending debug exceptions
+  clear (#965), vp-regs. Completing an instruction leaves the single-step trap that the processor would raise
+  pending and clears RF (#1151), world-switch, and a test checks that a halted guest with TF set needs that trap
+  (#1204), vmx-enable. hv-vp's child loop runs the entry checks before every entry of a child's VP (#620),
+  world-switch.
 - **In review.**
   - The rest of hv-vmx's backend for hv-virt: #423's `Processor` implementation, which makes `accepts` #1158's
     spec, then #514 and #585, and the drafts above them to #816, with the per-CPU line (#508, #565, and root-vmx's
@@ -478,8 +482,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     #1110's second transcription and a cross-check against Linux's `enum vmcs_field` (2026-12-03) back, and each
     encoding later added to `vmcs::field` needs its row in #1110's test, which has no coverage check. Review also
     covers what the trust report can't see: instruction bytes that assembly encodes as raw bytes, and an assembly
-    macro that a macro's metavariable names; and, until #1198 lands, an item under an attribute macro, such as
-    uefi's `#[entry]`, whose `#[cfg(test)]` parts the report reads as test-only.
+    macro that a macro's metavariable names.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions
