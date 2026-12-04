@@ -53,7 +53,8 @@ Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by
 ## The LAPIC contract
 
 The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAPIC to x2APIC before it starts the
-root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively. Under another
+root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively; on a processor
+that forces it on, hv runs no root, since an interrupt that exits would exit again at each entry. Under another
 hypervisor, whose nested VMX may hold such an interrupt until the vCPU next exits, the root also exits on PAUSE, on
 which Linux's busy loops spin, so that a busy root vCPU still gets its interrupts ([nested
 probe](../nested-probe.md), fallback 9).

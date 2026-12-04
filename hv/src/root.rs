@@ -146,12 +146,21 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<u64> {
 /// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT
 /// whose root is `ept`, the capabilities that the CPUs share, the intercept filter of the root's
 /// policies, the platform's `facts`, and whether another hypervisor runs hv. Without the EPT or
-/// the capabilities, it publishes that hv runs no root. Only the first call publishes.
+/// the capabilities, it publishes that hv runs no root, and so it does where the processor forces
+/// external-interrupt exiting: the root takes its interrupts natively, and the loop has no way to
+/// hand it one that exits, which would exit again at each entry. Only the first call publishes.
 pub fn share(ept: Option<u64>, facts: Facts) {
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
         return;
     }
     let record = match (ept, vmx::shared()) {
+        (Some(_), Some(caps)) if caps.forced.external_interrupt => {
+            error!(
+                "no root to run: the processor forces external-interrupt exiting, and the root \
+                 takes its interrupts natively"
+            );
+            None
+        }
         (Some(ept), Some(caps)) => {
             let bitmaps = &raw mut BITMAPS;
             // SAFETY: only the call that claimed the record fills the bitmaps, before it publishes
