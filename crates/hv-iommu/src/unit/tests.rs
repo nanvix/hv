@@ -64,12 +64,18 @@ fn takes_over_a_unit_that_firmware_left_on() {
 fn waits_for_firmwares_queue() {
     let sim = Sim {
         gsts: Cell::new(QIE),
+        iqa: Cell::new(0x5000),
         head: Cell::new(3),
         tail: Cell::new(5),
         ..Sim::default()
     };
     let word = Word::alloc();
-    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    let queue = Error::FirmwareQueue {
+        iqa: 0x5000,
+        head: 3 << 4,
+        tail: 5 << 4,
+    };
+    assert_eq!(start(&sim, &word).err(), Some(queue));
     assert!(sim.commands.borrow().is_empty());
 }
 
@@ -78,12 +84,18 @@ fn stops_when_firmwares_queue_stays_on() {
     // Firmware's last descriptor wasn't a wait, so the unit keeps its queue on.
     let sim = Sim {
         gsts: Cell::new(QIE),
+        iqa: Cell::new(0x5000),
         head: Cell::new(9),
         tail: Cell::new(9),
         ..Sim::default()
     };
     let word = Word::alloc();
-    assert!(matches!(start(&sim, &word), Err(Error::Timeout)));
+    let queue = Error::FirmwareQueue {
+        iqa: 0x5000,
+        head: 9 << 4,
+        tail: 9 << 4,
+    };
+    assert_eq!(start(&sim, &word).err(), Some(queue));
     assert_eq!(*sim.commands.borrow(), [0]);
     assert_eq!(sim.gsts.get(), QIE);
 }

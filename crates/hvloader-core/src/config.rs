@@ -11,6 +11,7 @@
 //! deposit_mib = 1024          # the most the root may deposit, in MiB (1/64 of its RAM by default)
 //! partitions = 256            # the most partitions, the root's included (256 by default)
 //! panic_seconds = 30          # how long hv shows its panic screen before it resets (30 by default)
+//! unsafe_vtd_without_catch_all = false  # development only, unsafe: see below
 //!
 //! [root]
 //! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
@@ -25,6 +26,12 @@
 //! which resets at once, to 65535. The file is UTF-8, possibly with a
 //! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
 //! are errors.
+//!
+//! `unsafe_vtd_without_catch_all = true` is for development platforms only, such as QEMU, whose
+//! DMAR lists every device in a VT-d unit's device scope. It weakens hv's protections: hv then
+//! starts even if no VT-d unit has INCLUDE_PCI_ALL set, so a device that no unit lists does DMA
+//! without translation and can reach any memory, hv's included. hv logs a warning on every boot
+//! with it, whatever `log` says. Never set it on a machine whose devices aren't trusted.
 
 use alloc::format;
 use alloc::string::String;
@@ -57,6 +64,8 @@ pub struct Hv {
     pub partitions: u32,
     /// How long hv shows its panic screen before it resets the platform, in seconds.
     pub panic_seconds: u16,
+    /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set: development only, and unsafe.
+    pub unsafe_vtd_without_catch_all: bool,
 }
 
 impl Hv {
@@ -132,6 +141,7 @@ struct Draft {
     deposit_mib: Option<u32>,
     partitions: Option<u32>,
     panic_seconds: Option<u16>,
+    unsafe_vtd_without_catch_all: Option<bool>,
     kernel: Option<String>,
     initrd: Option<String>,
     cmdline: Option<String>,
@@ -163,6 +173,11 @@ impl Draft {
             "hv.deposit_mib" => put(&mut self.deposit_mib, &name, mebibytes(value)),
             "hv.partitions" => put(&mut self.partitions, &name, partitions(value)),
             "hv.panic_seconds" => put(&mut self.panic_seconds, &name, seconds(value)),
+            "hv.unsafe_vtd_without_catch_all" => put(
+                &mut self.unsafe_vtd_without_catch_all,
+                &name,
+                boolean(value).ok_or("`true` or `false`"),
+            ),
             "root.kernel" => put(&mut self.kernel, &name, path(value)),
             "root.initrd" => put(&mut self.initrd, &name, path(value)),
             "root.cmdline" => put(&mut self.cmdline, &name, string(value).ok_or("a string")),
@@ -192,6 +207,7 @@ impl Draft {
                 deposit_mib: self.deposit_mib,
                 partitions: self.partitions.unwrap_or(DEFAULT_PARTITIONS),
                 panic_seconds: self.panic_seconds.unwrap_or(DEFAULT_PANIC_SECONDS),
+                unsafe_vtd_without_catch_all: self.unsafe_vtd_without_catch_all.unwrap_or(false),
             },
             root: Root {
                 kernel: self.kernel.ok_or_else(|| missing("root.kernel"))?,
@@ -214,7 +230,14 @@ fn put<T>(slot: &mut Option<T>, name: &str, value: Result<T, &str>) -> Result<()
 fn string(value: Value) -> Option<String> {
     match value {
         Value::String(string) => Some(string),
-        Value::Integer(_) => None,
+        Value::Integer(_) | Value::Boolean(_) => None,
+    }
+}
+
+fn boolean(value: Value) -> Option<bool> {
+    match value {
+        Value::Boolean(value) => Some(value),
+        Value::String(_) | Value::Integer(_) => None,
     }
 }
 
