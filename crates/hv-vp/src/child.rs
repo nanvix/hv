@@ -204,8 +204,9 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
 /// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, and
 /// whether an entry ran the VP at all, which a closing partition, a block that fails the entry
-/// checks, a VP that can't be entered, or a gated first entry prevents. It enters the VP at most
-/// `HANDLED_LIMIT` times, each time after the block passes the entry checks (T8).
+/// checks, a VP that can't be entered, or a first entry that's gated or that a machine check fails
+/// prevents. It enters the VP at most `HANDLED_LIMIT` times, each time after the block passes the
+/// entry checks (T8).
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
@@ -290,6 +291,11 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             return (Stop::Interrupted, handled, entered);
         }
         host.exited(info.reason);
+        if let Exit::MachineCheck { entry: true } = info.exit {
+            // A machine check that failed the entry ran nothing either, and it stops hv.
+            rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
+            return (Stop::MachineCheck, handled, entered);
+        }
         entered = true;
         let vmm_window = match info.exit {
             Exit::InterruptWindow => interrupt_window && !mine.interrupt_window,

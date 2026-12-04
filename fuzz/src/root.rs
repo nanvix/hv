@@ -1,0 +1,406 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The `root` target: hv-partition's root policies (`hv_partition::root`), on what the root does
+//! and what its CPU reports. A run checks each policy's answers against a model of what
+//! docs/architecture/root-partition.md says the root may see and do. The model has its own masks,
+//! with the SDM's bit positions, rather than the policies' constants or specifications, so that a
+//! policy whose specification drifts from the document fails here:
+//! - CPUID: the CPU's own results, minus VMX, SMX, the hypervisor bit, and the other features that
+//!   hv hides, with INVPCID, WAITPKG, RDPID, and RDTSCP unless the backend enables them, and MONITOR
+//!   where its exits are forced; the hypervisor range, the hidden features' own leaves, and the
+//!   hidden XSAVE states' subleaves read as zero; XCR0 and IA32_XSS offer the allowlisted states
+//!   only; IA32_ARCH_CAPABILITIES is enumerated; OSXSAVE and OSPKE follow the root's CR4; and the
+//!   topology leaves count the root's processors where a count is configured;
+//! - CR0 and CR4: the root runs with its CR0 with NE set, and with its CR4 with VMXE set and SMXE,
+//!   UINTR, and FRED clear, and reads back the CR4 that it loaded, with hv's bits clear;
+//! - GETSEC, the VMX instructions, MONITOR, and MWAIT raise #UD, INVD runs as WBINVD, HLT halts
+//!   the root's vCPU, and a triple fault resets the platform;
+//! - XSETBV loads XCR0 with any value that the SDM allows of the states that the root's CPUID view
+//!   reports, and raises #GP for any other value or XCR;
+//! - the MSRs, and the MTRRs through the root's shadow: see `msrs`.
+
+use arbitrary::Arbitrary;
+use hv_partition::root::cpuid::{self, Regs, view};
+use hv_partition::root::cr::{actual_cr0, actual_cr4, visible_cr4};
+use hv_partition::root::exits::{self, Effect, Exit, decide};
+
+mod msrs;
+mod seeds;
+#[cfg(test)]
+mod tests;
+
+use msrs::{Boot, Env, Msr};
+pub use seeds::seeds;
+
+/// A register's bits `bits`.
+const fn mask(bits: &[u32]) -> u32 {
+    let mut mask = 0;
+    let mut i = 0;
+    while i < bits.len() {
+        mask |= 1 << bits[i];
+        i += 1;
+    }
+    mask
+}
+
+// What the root's CPUID view hides, as root-partition.md lists it ("CPUID policy"), by leaf and
+// register, with the SDM's bit positions (Vol. 2A, CPUID).
+/// 01H:ECX: DTES64, DS-CPL, VMX, SMX, silicon debug, DCA, and the hypervisor bit; EDX: the debug
+/// store.
+const LEAF1_ECX: u32 = mask(&[2, 4, 5, 6, 11, 18, 31]);
+const LEAF1_EDX: u32 = mask(&[21]);
+/// 06H:EAX: HDC, fast IA32_HWP_REQUEST access, HFI, and Thread Director, whose classes
+/// (ECX[15:8]) are hidden too, as is HFI's enumeration (EDX).
+const LEAF6_EAX: u32 = mask(&[13, 18, 19, 23]);
+/// 07H.0:EBX: SGX, RDT monitoring, MPX, RDT allocation, and Processor Trace; ECX: bus-lock
+/// detection, ENQCMD, and SGX launch control; EDX: user interrupts, TSX force-abort, PCONFIG, and
+/// the architectural LBRs.
+const LEAF7_EBX: u32 = mask(&[2, 12, 14, 15, 25]);
+const LEAF7_ECX: u32 = mask(&[24, 29, 30]);
+const LEAF7_EDX: u32 = mask(&[5, 13, 18, 19]);
+/// 07H.1: FRED, HRESET, and MSRLIST (EAX); PPIN (EBX); MSR_IMM, the immediate forms of RDMSR and
+/// WRMSRNS (ECX); and APX (EDX).
+const LEAF7_1: Regs = Regs {
+    eax: mask(&[17, 22, 27]),
+    ebx: mask(&[0]),
+    ecx: mask(&[5]),
+    edx: mask(&[21]),
+};
+/// 19H:EBX: Key Locker's IWKey backup.
+const LEAF19_EBX: u32 = mask(&[4]);
+/// The leaves of hidden features, which read as zero: DCA's, RDT's, SGX's, Processor Trace's,
+/// PCONFIG's, the architectural LBRs', and HRESET's.
+const HIDDEN_LEAVES: [u32; 8] = [0x9, 0xf, 0x10, 0x12, 0x14, 0x1b, 0x1c, 0x20];
+
+/// The XSAVE states that XCR0 offers: x87, SSE, AVX, AVX-512's opmask, ZMM_Hi256, and Hi16_ZMM,
+/// PKRU, and AMX's TILECFG and TILEDATA; and those that IA32_XSS offers where the root can execute
+/// XSAVES: CET's user and supervisor states, and HWP's.
+const XCR0_STATES: u32 = mask(&[0, 1, 2, 5, 6, 7, 9, 17, 18]);
+const XSS_STATES: u32 = mask(&[11, 12, 16]);
+
+/// What the backend may enable: 01H:ECX's MONITOR, 07H.0's INVPCID (EBX), WAITPKG and RDPID
+/// (ECX), 0DH.1:EAX's XSAVES, and 80000001H:EDX's RDTSCP.
+const MONITOR: u32 = 1 << 3;
+const INVPCID: u32 = 1 << 10;
+const WAITPKG: u32 = 1 << 5;
+const RDPID: u32 = 1 << 22;
+const XSAVES: u32 = 1 << 3;
+const RDTSCP: u32 = 1 << 27;
+
+/// 01H:ECX's OSXSAVE and 07H.0:ECX's OSPKE, which reflect CR4.OSXSAVE and CR4.PKE; and 07H.0:EDX's
+/// IA32_ARCH_CAPABILITIES.
+const OSXSAVE: u32 = 1 << 27;
+const OSPKE: u32 = 1 << 4;
+const CR4_OSXSAVE: u64 = 1 << 18;
+const CR4_PKE: u64 = 1 << 22;
+const ARCH_CAPABILITIES: u32 = 1 << 29;
+
+/// CR0.NE; and the CR4 bits that hv owns: VMXE, SMXE, UINTR, and FRED.
+const CR0_NE: u64 = 1 << 5;
+const CR4_VMXE: u64 = 1 << 13;
+const CR4_OWNED: u64 = CR4_VMXE | (1 << 14) | (1 << 25) | (1 << 32);
+
+/// A run: what the root does, in order, on a CPU whose MSRs and MTRRs the run sets as it goes.
+#[derive(Arbitrary, Debug, Clone, PartialEq)]
+pub struct Input {
+    accesses: Vec<Access>,
+}
+
+/// One thing that the root does, or what the CPU has.
+#[derive(Arbitrary, Debug, Clone, PartialEq)]
+enum Access {
+    /// CPUID leaf `leaf`, subleaf `subleaf`, on a CPU whose own results are `native`, while the
+    /// root's CR4 is `cr4`.
+    Cpuid {
+        config: Config,
+        leaf: Leaf,
+        subleaf: Subleaf,
+        native: [u32; 4],
+        cr4: u64,
+    },
+    /// The root loads CR0 and CR4 with these values, as it sees them.
+    Cr { cr0: u64, cr4: u64 },
+    /// An instruction that exits to hv for a decision.
+    Instruction(Instruction),
+    /// XSETBV of `value` to the XCR that `ecx` names, on a CPU whose own XCR0 states are `native`
+    /// (CPUID.(EAX=0DH,ECX=0):EDX:EAX).
+    Xsetbv {
+        config: Config,
+        ecx: u32,
+        value: u64,
+        native: u64,
+    },
+    /// The CPU's MSRs that the MSR policy reports or checks, from here on. Until the first, they
+    /// read as zero, with no IA32_CORE_CAPABILITIES and no IA32_XSS.
+    Msrs(Env),
+    /// The CPU's MTRRs at boot: the root's shadow MTRRs from here on. Until the first, and after
+    /// one that hv can't make a shadow of, the MTRR accesses stop at the MSR policy.
+    Mtrrs(Box<Boot>),
+    /// RDMSR (`value` is `None`) or WRMSR of `value`.
+    Msr { msr: Msr, value: Option<u64> },
+}
+
+/// What the root's CPUID view depends on besides the CPU's results (`cpuid::Config`).
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Config {
+    pub(crate) hide_monitor: bool,
+    pub(crate) rdtscp: bool,
+    pub(crate) invpcid: bool,
+    pub(crate) xsaves: bool,
+    pub(crate) user_wait: bool,
+    pub(crate) topology: [u16; 6],
+}
+
+impl Config {
+    pub(crate) fn cpuid(self) -> cpuid::Config {
+        cpuid::Config {
+            hide_monitor: self.hide_monitor,
+            rdtscp: self.rdtscp,
+            invpcid: self.invpcid,
+            xsaves: self.xsaves,
+            user_wait: self.user_wait,
+            topology: self.topology,
+        }
+    }
+}
+
+/// A CPUID leaf.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
+enum Leaf {
+    /// One of the basic leaves, up to 20H.
+    Basic(u8),
+    /// One of the first leaves of the hypervisor range, at 4000_0000H.
+    Hypervisor(u8),
+    /// One of the first extended leaves, at 8000_0000H.
+    Extended(u8),
+    Any(u32),
+}
+
+impl Leaf {
+    fn value(self) -> u32 {
+        match self {
+            Leaf::Basic(n) => u32::from(n % 0x21),
+            Leaf::Hypervisor(n) => 0x4000_0000 | u32::from(n),
+            Leaf::Extended(n) => 0x8000_0000 | u32::from(n % 9),
+            Leaf::Any(leaf) => leaf,
+        }
+    }
+}
+
+/// A CPUID subleaf: one of the first 256, or any, since the root sets all of ECX.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
+enum Subleaf {
+    Low(u8),
+    Any(u32),
+}
+
+impl Subleaf {
+    fn value(self) -> u32 {
+        match self {
+            Subleaf::Low(n) => u32::from(n),
+            Subleaf::Any(subleaf) => subleaf,
+        }
+    }
+}
+
+/// The instructions whose exits `exits::decide` answers.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
+enum Instruction {
+    Getsec,
+    Vmx,
+    Invd,
+    Hlt,
+    Monitor,
+    Mwait,
+    TripleFault,
+}
+
+/// Runs `input`'s accesses through the root's policies, and checks each.
+pub fn run(input: Input) {
+    let mut env = Env::default();
+    let mut shadow = None;
+    for access in input.accesses {
+        match access {
+            Access::Cpuid {
+                config,
+                leaf,
+                subleaf,
+                native: [eax, ebx, ecx, edx],
+                cr4,
+            } => {
+                let native = Regs { eax, ebx, ecx, edx };
+                check_cpuid(leaf.value(), subleaf.value(), native, cr4, config.cpuid());
+            }
+            Access::Cr { cr0, cr4 } => check_cr(cr0, cr4),
+            Access::Instruction(instruction) => check_instruction(instruction),
+            Access::Xsetbv {
+                config,
+                ecx,
+                value,
+                native,
+            } => check_xsetbv(ecx, value, native, config.cpuid()),
+            Access::Msrs(cpu) => env = cpu,
+            Access::Mtrrs(boot) => shadow = boot.shadow(),
+            Access::Msr { msr, value } => msrs::check(msr.value(), value, &env, shadow.as_mut()),
+        }
+    }
+}
+
+/// The root's view of CPUID leaf `leaf`, subleaf `subleaf`, on a CPU whose own results are
+/// `native`, while its CR4 is `cr4`, as root-partition.md states it.
+fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -> Regs {
+    let zeros = Regs {
+        eax: 0,
+        ebx: 0,
+        ecx: 0,
+        edx: 0,
+    };
+    let unless = |enabled: bool, bits: u32| if enabled { 0 } else { bits };
+    // `value` with `bits` set if `on`, and clear otherwise.
+    let reflect = |value: u32, bits: u32, on: bool| if on { value | bits } else { value & !bits };
+    let monitor = if c.hide_monitor { MONITOR } else { 0 };
+    let states = XCR0_STATES | if c.xsaves { XSS_STATES } else { 0 };
+    match (leaf, subleaf) {
+        _ if leaf >> 28 == 4 || HIDDEN_LEAVES.contains(&leaf) || (leaf == 5 && monitor != 0) => {
+            zeros
+        }
+        (1, _) => Regs {
+            ecx: reflect(
+                native.ecx & !(LEAF1_ECX | monitor),
+                OSXSAVE,
+                cr4 & CR4_OSXSAVE != 0,
+            ),
+            edx: native.edx & !LEAF1_EDX,
+            ..native
+        },
+        (6, _) => Regs {
+            eax: native.eax & !LEAF6_EAX,
+            ecx: native.ecx & !(0xff << 8),
+            edx: 0,
+            ..native
+        },
+        (7, 0) => {
+            let ecx = LEAF7_ECX | unless(c.user_wait, WAITPKG) | unless(c.rdtscp, RDPID);
+            Regs {
+                ebx: native.ebx & !(LEAF7_EBX | unless(c.invpcid, INVPCID)),
+                ecx: reflect(native.ecx & !ecx, OSPKE, cr4 & CR4_PKE != 0),
+                edx: (native.edx & !LEAF7_EDX) | ARCH_CAPABILITIES,
+                ..native
+            }
+        }
+        (7, 1) => Regs {
+            eax: native.eax & !LEAF7_1.eax,
+            ebx: native.ebx & !LEAF7_1.ebx,
+            ecx: native.ecx & !LEAF7_1.ecx,
+            edx: native.edx & !LEAF7_1.edx,
+        },
+        (0xd, 0) => Regs {
+            eax: native.eax & XCR0_STATES,
+            edx: 0,
+            ..native
+        },
+        (0xd, 1) if c.xsaves => Regs {
+            ecx: native.ecx & XSS_STATES,
+            edx: 0,
+            ..native
+        },
+        (0xd, 1) => Regs {
+            eax: native.eax & !XSAVES,
+            ecx: 0,
+            edx: 0,
+            ..native
+        },
+        (0xd, state) if state >= 32 || states & (1 << state) == 0 => zeros,
+        (0x19, _) => Regs {
+            ebx: native.ebx & !LEAF19_EBX,
+            ..native
+        },
+        (0xb | 0x1f, _) => {
+            // EBX[15:0] counts the processors at the level type in ECX[15:8]: 1 (SMT) to 6 (die
+            // group).
+            let level = (native.ecx >> 8) & 0xff;
+            match (1..=6)
+                .contains(&level)
+                .then(|| c.topology[level as usize - 1])
+            {
+                Some(count) if count != 0 => Regs {
+                    ebx: (native.ebx & 0xffff_0000) | u32::from(count),
+                    ..native
+                },
+                _ => native,
+            }
+        }
+        (0x8000_0001, _) => Regs {
+            edx: native.edx & !unless(c.rdtscp, RDTSCP),
+            ..native
+        },
+        _ => native,
+    }
+}
+
+/// Checks the root's view of CPUID leaf `leaf`, subleaf `subleaf`, on a CPU whose own results are
+/// `native`, while its CR4 is `cr4`.
+fn check_cpuid(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: cpuid::Config) {
+    let seen = view(leaf, subleaf, native, cr4, config);
+    let expected = expected(leaf, subleaf, native, cr4, config);
+    assert_eq!(seen, expected, "{leaf:#x}.{subleaf:#x}");
+}
+
+/// Checks the CR0 and CR4 that the root runs with for the CR0 and CR4 that it loads, and the CR4
+/// that it reads back.
+fn check_cr(cr0: u64, cr4: u64) {
+    assert_eq!(actual_cr0(cr0), cr0 | CR0_NE);
+    let actual = actual_cr4(cr4);
+    assert_eq!(actual, (cr4 & !CR4_OWNED) | CR4_VMXE);
+    assert_eq!(visible_cr4(actual), cr4 & !CR4_OWNED);
+}
+
+/// Checks hv's decision on an exit of `instruction`.
+fn check_instruction(instruction: Instruction) {
+    let (exit, effect) = match instruction {
+        Instruction::Getsec => (Exit::Getsec, Effect::Ud),
+        Instruction::Vmx => (Exit::Vmx, Effect::Ud),
+        Instruction::Invd => (Exit::Invd, Effect::Wbinvd),
+        Instruction::Hlt => (Exit::Hlt, Effect::Halt),
+        Instruction::Monitor => (Exit::Monitor, Effect::Ud),
+        Instruction::Mwait => (Exit::Mwait, Effect::Ud),
+        Instruction::TripleFault => (Exit::TripleFault, Effect::Reset),
+    };
+    assert_eq!(decide(exit), effect);
+}
+
+/// Checks the root's XSETBV of `value` to the XCR that `ecx` names, on a CPU whose own XCR0 states
+/// are `native`: hv loads XCR0 with the value if the SDM allows it of the states that the root's
+/// CPUID view reports (Vol. 1, 13.3), and raises #GP otherwise.
+fn check_xsetbv(ecx: u32, value: u64, native: u64, config: cpuid::Config) {
+    let native = Regs {
+        eax: native as u32,
+        ebx: 0,
+        ecx: 0,
+        edx: (native >> 32) as u32,
+    };
+    let reported = expected(0xd, 0, native, 0, config);
+    let supported = (u64::from(reported.edx) << 32) | u64::from(reported.eax);
+    let bit = |n: u32| value & (1 << n) != 0;
+    let avx512 = (value >> 5) & 0x7;
+    // XCR0 only, with x87; AVX only with SSE; MPX's two states together; AVX-512's three together,
+    // and only with AVX; AMX's two together.
+    let allowed = ecx == 0
+        && value & !supported == 0
+        && bit(0)
+        && (bit(1) || !bit(2))
+        && bit(3) == bit(4)
+        && (avx512 == 0 || (avx512 == 0x7 && bit(2) && bit(1)))
+        && bit(17) == bit(18);
+    let effect = if allowed {
+        Effect::SetXcr0(value)
+    } else {
+        Effect::Gp
+    };
+    let answer = exits::xsetbv(ecx, value, supported);
+    assert_eq!(
+        answer, effect,
+        "XSETBV {ecx:#x} {value:#x} of {supported:#x}"
+    );
+}

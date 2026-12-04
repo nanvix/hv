@@ -280,12 +280,13 @@ fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
 
 #[test]
 fn a_machine_check_stops_hv() {
-    // At an exit, and one that failed the entry.
+    // At an exit, and one that failed the entry, which ran nothing.
     for entry in [false, true] {
         let (mut cpu, mut rec) = child([Run::exit(Exit::MachineCheck { entry }, 0)]);
+        let (stop, _, entered) = run(&mut cpu, &mut rec, &mut Hv::default());
         assert_eq!(
-            run(&mut cpu, &mut rec, &mut Hv::default()).0,
-            Stop::MachineCheck,
+            (stop, entered),
+            (Stop::MachineCheck, !entry),
             "entry: {entry}"
         );
     }
