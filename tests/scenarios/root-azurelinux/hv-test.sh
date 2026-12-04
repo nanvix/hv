@@ -27,6 +27,8 @@ log() { echo "hv-test: $*" >/dev/kmsg; }
 
 # Ends the run with isa-debug-exit's value $1 (port 0xf4).
 finish() {
+    # QEMU exits as soon as it gets the value: let the console catch up first.
+    sleep 2
     printf %s "$1" | dd of=/dev/port bs=1 seek=244 count=1 status=none
     sleep 60
     exit 1
