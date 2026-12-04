@@ -162,9 +162,13 @@ pub unsafe fn run(cpu: &PerCpu) {
     // and nothing else in hv writes the MSR.
     unsafe { vmx.set_mitigations(mitigations) };
     // The bootstrap processor runs this before any AP starts, and every CPU holds the same value,
-    // so hv's NMI handler runs with it until the mitigations are shared.
+    // so hv's NMI handler runs with it, on each CPU that has the MSR, until the mitigations are
+    // shared.
     if let (0, Some(value)) = (cpu.index, mitigations.spec_ctrl) {
         nmi::protect_spec_ctrl(value);
+    }
+    if mitigations.spec_ctrl.is_some() {
+        nmi::take_spec_ctrl(cpu);
     }
     info!("vmx: CPU {}: mitigations {mitigations:?}", cpu.index);
     run_vmcs(cpu.index, vmx);

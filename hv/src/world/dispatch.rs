@@ -131,6 +131,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
             msrs: [0; 7],
         },
         snapshot: Snapshot::ZERO,
+        outcome: DispatchOutcome::INTERRUPTED,
     };
     // SAFETY: only this CPU's run loop uses its binding, one dispatch at a time.
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
@@ -144,7 +145,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         park_shut(partition, vp, claim);
     }
     match outcome {
-        Ok(stop) => Ok(host.end(stop)),
+        Ok(_) => Ok(host.outcome),
         Err(refusal) => Err(match refusal {
             Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
             Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
@@ -259,6 +260,8 @@ struct Child<'a> {
     bad: Status,
     root: Saved,
     snapshot: Snapshot,
+    /// DispatchVp's outcome of a run, which `ended` writes.
+    outcome: DispatchOutcome,
 }
 
 impl Child<'_> {
@@ -305,7 +308,8 @@ impl Child<'_> {
                 self.header(0, AccessType::READ, false),
             ),
         };
-        // SAFETY: as in `refused`.
+        // SAFETY: the run page is root RAM, which the VP keeps while it exists, and the dispatch
+        // still holds the VP (`Host::ended`).
         unsafe { addr_of_mut!((*self.control()).message).write_volatile(message) };
         DispatchOutcome::EXIT
     }
@@ -631,6 +635,14 @@ impl Host<Block> for Child<'_> {
         // SAFETY: the VP's run page is the root's RAM: CreateVp checked it, and the partition
         // table keeps it the root's while the VP exists.
         unsafe { page::rewrite::<Block, Frames>(rec) };
+    }
+
+    fn refused(&mut self) {
+        // Nothing to write: a refused dispatch took nothing from the run page (`took`).
+    }
+
+    fn ended(&mut self, stop: Stop) {
+        self.outcome = self.end(stop);
     }
 
     fn events(&mut self) -> Events {
