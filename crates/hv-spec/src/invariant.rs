@@ -4,6 +4,7 @@
 //! The global invariant: the well-formedness of every reachable state.
 use vstd::prelude::*;
 
+use crate::hypercall::partition::handleable_msrs;
 use crate::intercepts::confines;
 use crate::prim::*;
 use crate::state::*;
@@ -20,6 +21,7 @@ pub open spec fn inv(s: State) -> bool {
     &&& inv_root(s)
     &&& inv_frames(s)
     &&& inv_children(s)
+    &&& inv_policies(s)
     &&& inv_domains(s)
     &&& inv_vps(s)
     &&& inv_interrupts(s)
@@ -110,6 +112,23 @@ pub open spec fn large_mapped(a: Map<Gfn, Mapping>, b: Gfn) -> bool {
             &&& a[g].frame == a[b].frame + (g - b)
             &&& a[g].perms == a[b].perms
         }
+}
+
+/// A child's MSR policy holds only MSRs that hv can handle: a new child's default policy does,
+/// SetMsrPolicy refuses others, and no other step writes a policy. Until hv has the hypercall
+/// page, these exclude the page's MSRs, so hv keeps no child's page
+/// (`exit::proofs::lemma_no_page_kept`).
+pub open spec fn inv_policies(s: State) -> bool {
+    forall|p: PartitionId|
+        #![trigger s.partitions[p].policy.msrs]
+        s.is_child(p) ==> handleable(s.partitions[p].policy.msrs)
+}
+
+/// hv can handle every MSR in `msrs` for a child. It's opaque, so that proofs about other parts of
+/// the state carry it over unexamined.
+#[verifier::opaque]
+pub open spec fn handleable(msrs: Set<nat>) -> bool {
+    msrs.subset_of(handleable_msrs())
 }
 
 /// Device domains belong to live partitions and translate only what their owner's address

@@ -223,6 +223,8 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-intrinsics",
+ "hv-iommu",
+ "hv-mm",
  "hv-paging",
  "hv-partition",
  "hv-smp",
@@ -320,6 +322,7 @@ dependencies = [
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
+ "hv-boot",
  "hv-paging",
  "hv-spec",
  "vstd",
