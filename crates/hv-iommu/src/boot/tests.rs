@@ -8,12 +8,14 @@ use super::*;
 use crate::caps::Unsupported;
 use crate::mem::VtdMem;
 use crate::regs::TE;
-use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word, host_clflush};
 
-/// Memory for tables and queues in host pages, which it reaches at their addresses.
+/// Memory for tables and queues in host pages, which it reaches at their addresses, and which
+/// flushes its writes if the host has `clflush`.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables and queues use.
-    unsafe { VtdMem::new(0, true) }
+    // SAFETY: the tests' frames are host pages that only their tables and queues use, and the
+    // memory flushes only where CPUID reports `clflush`.
+    unsafe { VtdMem::new(0, host_clflush()) }
 }
 
 /// An empty domain below 2^48 in host pages, with 1 GiB pages.
@@ -84,8 +86,8 @@ fn boot<'a>(
     let max_leaf = largest_pages(&units, QEMU_HAW_FIELD);
     let domain = Domain::new(host_mem(), HostFrames::new(1024), max_leaf, 1 << 48).unwrap();
     // SAFETY: each test gives every unit a fresh word of its own and builds no waits of its own,
-    // and its memories, `VtdMem`s, flush every write and free nothing when dropped. The
-    // simulated units walk no translation tables.
+    // and its memories, `VtdMem`s, free nothing when dropped; the simulated units read them
+    // through the CPU's caches, flushed or not. The simulated units walk no translation tables.
     unsafe {
         start(
             units,
@@ -221,4 +223,73 @@ fn refuses_units_that_it_cannot_start() {
             Unsupported::WriteBufferFlush
         )))
     );
+}
+
+#[test]
+fn takes_no_unit_over_if_one_lacks_the_domains_pages() {
+    // The domain uses 1-GByte pages, which the second unit lacks.
+    let sims = [
+        Sim::default(),
+        Sim {
+            missing_cap: Cell::new(1 << 35),
+            ..Sim::default()
+        },
+    ];
+    let words = [Word::alloc(), Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    let units: Vec<_> = sims
+        .iter()
+        .zip(&words)
+        .map(|(sim, word)| Resources {
+            bus: sim,
+            mem: host_mem(),
+            frame: queues.alloc().unwrap(),
+            status: word.status(),
+        })
+        .collect();
+    // SAFETY: as in `boot`.
+    let r = unsafe {
+        start(
+            units,
+            QEMU_HAW_FIELD,
+            domain(),
+            host_mem(),
+            &mut frames,
+            &[],
+            1 << 36,
+        )
+    };
+    assert_eq!(r.err(), Some(Error::Unfit));
+    for sim in &sims {
+        assert!(sim.commands.borrow().is_empty());
+        assert_eq!(sim.fectl.get(), 0);
+    }
+}
+
+#[test]
+fn refuses_units_that_dont_reach_every_mapped_frame() {
+    // MGAW 39 (CAP_REG bits 21:16 hold 38): the unit translates DMA below 512 GiB alone.
+    let narrow = [Sim {
+        missing_cap: Cell::new(9 << 16),
+        ..Sim::default()
+    }];
+    let words = [Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    assert_eq!(
+        boot(
+            &narrow,
+            &words,
+            &mut queues,
+            &mut frames,
+            &[],
+            (1 << 27) + 1
+        )
+        .err(),
+        Some(Error::GuestWidth)
+    );
+    assert!(narrow[0].commands.borrow().is_empty());
+    let iommu = boot(&narrow, &words, &mut queues, &mut frames, &[], 1 << 27).unwrap();
+    assert_eq!(iommu.count(), 1);
 }

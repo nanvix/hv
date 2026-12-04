@@ -5,7 +5,7 @@
 # hangs in hv once it's online, as if it handled a partition's exit and never went back, while the
 # bootstrap processor runs the watchdog's checks. QEMU reports a hypervisor, so after 10 s rather
 # than bare metal's 2 s, a check sends CPU 1 an NMI, whose handler reports where the NMI interrupted
-# it and stops hv with the failure status.
+# it, stops the bootstrap processor, and stops hv with the failure status.
 timeout-secs = 120
 debug-exit = 0x11
 smp = 2
@@ -22,5 +22,6 @@ com1 = [
     "hv: NMI kick round trip on CPU 1,",
     "hv: error: watchdog: CPU 1 has been in hv for ",
     "hv: error: watchdog: it was at RIP 0xffffffff8",
+    "hv: the other CPUs stopped: 1 of 1",
     "hv: panic screen shown",
 ]
