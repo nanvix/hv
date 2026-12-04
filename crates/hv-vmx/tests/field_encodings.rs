@@ -1,0 +1,196 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The bit fields of the VMCS field encodings in `vmcs::field` (SDM Vol. 3C §27.11.2): full access in
+//! bit 0, the index in bits 9:1, the type in bits 11:10, the width in bits 14:13, and the reserved
+//! bits 12 and 31:15 clear. The table here gives each field's width, type, and index from SDM Vol. 3D
+//! Appendix B a second time, apart from `vmcs::field`, so that a typo in either one shows. That both
+//! match the SDM is one of T8's review facts (docs/verification.md, "VM-entry review facts"). A
+//! field that `vmcs::field` gains goes in the table too.
+
+use hv_vmx::vmcs::field;
+
+/// A field's width, bits 14:13 of its encoding.
+#[derive(Clone, Copy, Debug)]
+enum Width {
+    Bits16 = 0,
+    Bits64 = 1,
+    Bits32 = 2,
+    Natural = 3,
+}
+
+/// A field's type, bits 11:10 of its encoding.
+#[derive(Clone, Copy, Debug)]
+enum Type {
+    Control = 0,
+    ExitInfo = 1,
+    Guest = 2,
+    Host = 3,
+}
+
+/// A row of [`FIELDS`]: the constant's name and value, and its field's width, type, and index.
+macro_rules! row {
+    ($name:ident, $width:ident, $kind:ident, $index:expr) => {
+        (
+            stringify!($name),
+            field::$name,
+            Width::$width,
+            Type::$kind,
+            $index,
+        )
+    };
+}
+
+/// Each constant of `vmcs::field`, in Appendix B's order.
+const FIELDS: [(&str, u32, Width, Type, u32); 88] = [
+    // B.1: 16-bit fields.
+    row!(VPID, Bits16, Control, 0),
+    row!(GUEST_ES_SELECTOR, Bits16, Guest, 0),
+    row!(HOST_ES_SELECTOR, Bits16, Host, 0),
+    row!(HOST_CS_SELECTOR, Bits16, Host, 1),
+    row!(HOST_SS_SELECTOR, Bits16, Host, 2),
+    row!(HOST_DS_SELECTOR, Bits16, Host, 3),
+    row!(HOST_FS_SELECTOR, Bits16, Host, 4),
+    row!(HOST_GS_SELECTOR, Bits16, Host, 5),
+    row!(HOST_TR_SELECTOR, Bits16, Host, 6),
+    // B.2: 64-bit fields.
+    row!(IO_BITMAP_A, Bits64, Control, 0),
+    row!(IO_BITMAP_B, Bits64, Control, 1),
+    row!(MSR_BITMAP, Bits64, Control, 2),
+    row!(TSC_OFFSET, Bits64, Control, 8),
+    row!(EPT_POINTER, Bits64, Control, 13),
+    row!(XSS_EXIT_BITMAP, Bits64, Control, 22),
+    row!(TSC_MULTIPLIER, Bits64, Control, 25),
+    row!(GUEST_PHYSICAL_ADDRESS, Bits64, ExitInfo, 0),
+    row!(LINK_POINTER, Bits64, Guest, 0),
+    row!(GUEST_DEBUGCTL, Bits64, Guest, 1),
+    row!(GUEST_PAT, Bits64, Guest, 2),
+    row!(GUEST_EFER, Bits64, Guest, 3),
+    row!(GUEST_PDPTE0, Bits64, Guest, 5),
+    row!(GUEST_PDPTE1, Bits64, Guest, 6),
+    row!(GUEST_PDPTE2, Bits64, Guest, 7),
+    row!(GUEST_PDPTE3, Bits64, Guest, 8),
+    row!(HOST_PAT, Bits64, Host, 0),
+    row!(HOST_EFER, Bits64, Host, 1),
+    // B.3: 32-bit fields.
+    row!(PIN_CONTROLS, Bits32, Control, 0),
+    row!(PROC_CONTROLS, Bits32, Control, 1),
+    row!(EXCEPTION_BITMAP, Bits32, Control, 2),
+    row!(PF_ERROR_CODE_MASK, Bits32, Control, 3),
+    row!(PF_ERROR_CODE_MATCH, Bits32, Control, 4),
+    row!(CR3_TARGET_COUNT, Bits32, Control, 5),
+    row!(EXIT_CONTROLS, Bits32, Control, 6),
+    row!(EXIT_MSR_STORE_COUNT, Bits32, Control, 7),
+    row!(EXIT_MSR_LOAD_COUNT, Bits32, Control, 8),
+    row!(ENTRY_CONTROLS, Bits32, Control, 9),
+    row!(ENTRY_MSR_LOAD_COUNT, Bits32, Control, 10),
+    row!(ENTRY_INTERRUPTION_INFO, Bits32, Control, 11),
+    row!(ENTRY_EXCEPTION_ERROR_CODE, Bits32, Control, 12),
+    row!(ENTRY_INSTRUCTION_LENGTH, Bits32, Control, 13),
+    row!(PROC_CONTROLS2, Bits32, Control, 15),
+    row!(INSTRUCTION_ERROR, Bits32, ExitInfo, 0),
+    row!(EXIT_REASON, Bits32, ExitInfo, 1),
+    row!(EXIT_INTERRUPTION_INFO, Bits32, ExitInfo, 2),
+    row!(EXIT_INTERRUPTION_ERROR_CODE, Bits32, ExitInfo, 3),
+    row!(IDT_VECTORING_INFO, Bits32, ExitInfo, 4),
+    row!(IDT_VECTORING_ERROR_CODE, Bits32, ExitInfo, 5),
+    row!(EXIT_INSTRUCTION_LENGTH, Bits32, ExitInfo, 6),
+    row!(EXIT_INSTRUCTION_INFO, Bits32, ExitInfo, 7),
+    row!(GUEST_ES_LIMIT, Bits32, Guest, 0),
+    row!(GUEST_GDTR_LIMIT, Bits32, Guest, 8),
+    row!(GUEST_IDTR_LIMIT, Bits32, Guest, 9),
+    row!(GUEST_ES_ACCESS_RIGHTS, Bits32, Guest, 10),
+    row!(GUEST_INTERRUPTIBILITY, Bits32, Guest, 18),
+    row!(GUEST_ACTIVITY, Bits32, Guest, 19),
+    row!(GUEST_SYSENTER_CS, Bits32, Guest, 21),
+    row!(HOST_SYSENTER_CS, Bits32, Host, 0),
+    // B.4: natural-width fields.
+    row!(CR0_GUEST_HOST_MASK, Natural, Control, 0),
+    row!(CR4_GUEST_HOST_MASK, Natural, Control, 1),
+    row!(CR0_READ_SHADOW, Natural, Control, 2),
+    row!(CR4_READ_SHADOW, Natural, Control, 3),
+    row!(EXIT_QUALIFICATION, Natural, ExitInfo, 0),
+    row!(GUEST_LINEAR_ADDRESS, Natural, ExitInfo, 5),
+    row!(GUEST_CR0, Natural, Guest, 0),
+    row!(GUEST_CR3, Natural, Guest, 1),
+    row!(GUEST_CR4, Natural, Guest, 2),
+    row!(GUEST_ES_BASE, Natural, Guest, 3),
+    row!(GUEST_GDTR_BASE, Natural, Guest, 11),
+    row!(GUEST_IDTR_BASE, Natural, Guest, 12),
+    row!(GUEST_DR7, Natural, Guest, 13),
+    row!(GUEST_RSP, Natural, Guest, 14),
+    row!(GUEST_RIP, Natural, Guest, 15),
+    row!(GUEST_RFLAGS, Natural, Guest, 16),
+    row!(GUEST_PENDING_DEBUG, Natural, Guest, 17),
+    row!(GUEST_SYSENTER_ESP, Natural, Guest, 18),
+    row!(GUEST_SYSENTER_EIP, Natural, Guest, 19),
+    row!(HOST_CR0, Natural, Host, 0),
+    row!(HOST_CR3, Natural, Host, 1),
+    row!(HOST_CR4, Natural, Host, 2),
+    row!(HOST_FS_BASE, Natural, Host, 3),
+    row!(HOST_GS_BASE, Natural, Host, 4),
+    row!(HOST_TR_BASE, Natural, Host, 5),
+    row!(HOST_GDTR_BASE, Natural, Host, 6),
+    row!(HOST_IDTR_BASE, Natural, Host, 7),
+    row!(HOST_SYSENTER_ESP, Natural, Host, 8),
+    row!(HOST_SYSENTER_EIP, Natural, Host, 9),
+    row!(HOST_RIP, Natural, Host, 11),
+];
+
+/// The parts of `encoding`: its access type (0 for full), index, type, and width, and its reserved
+/// bits.
+fn decode(encoding: u32) -> (u32, u32, u32, u32, u32) {
+    let (access, index) = (encoding & 1, (encoding >> 1) & 0x1ff);
+    let (kind, width) = ((encoding >> 10) & 3, (encoding >> 13) & 3);
+    (access, index, kind, width, encoding & !0x6fff)
+}
+
+#[test]
+fn each_encoding_holds_its_fields_width_type_and_index() {
+    for (name, encoding, width, kind, index) in FIELDS {
+        assert_eq!(
+            decode(encoding),
+            (0, index, kind as u32, width as u32, 0),
+            "{name} ({encoding:#06x}): access type, index, type, width, and reserved bits"
+        );
+    }
+}
+
+/// A guest segment register's fields are at `GUEST_ES_*` plus twice the register's index: ES, CS,
+/// SS, DS, FS, GS, LDTR, then TR. Each lands on the field of the same width and type with the next
+/// index, which no other constant uses.
+#[test]
+fn a_segment_registers_fields_follow_es_by_twice_its_index() {
+    // Appendix B's encodings of TR's fields, the last register's.
+    let tr = 7;
+    assert_eq!(field::GUEST_ES_SELECTOR + 2 * tr, 0x080e);
+    assert_eq!(field::GUEST_ES_LIMIT + 2 * tr, 0x480e);
+    assert_eq!(field::GUEST_ES_ACCESS_RIGHTS + 2 * tr, 0x4822);
+    assert_eq!(field::GUEST_ES_BASE + 2 * tr, 0x6814);
+    let es_fields = [
+        field::GUEST_ES_SELECTOR,
+        field::GUEST_ES_LIMIT,
+        field::GUEST_ES_ACCESS_RIGHTS,
+        field::GUEST_ES_BASE,
+    ];
+    for es in es_fields {
+        let (access, index, kind, width, reserved) = decode(es);
+        for register in 1..=tr {
+            let encoding = es + 2 * register;
+            assert_eq!(
+                decode(encoding),
+                (access, index + register, kind, width, reserved)
+            );
+            let other = FIELDS.iter().find(|row| row.1 == encoding);
+            assert!(other.is_none(), "{encoding:#06x} is {other:?}'s encoding");
+        }
+    }
+}
+
+#[test]
+fn no_two_constants_share_an_encoding() {
+    for (i, (name, encoding, ..)) in FIELDS.iter().enumerate() {
+        let other = FIELDS[..i].iter().find(|row| row.1 == *encoding);
+        assert!(other.is_none(), "{name} has {other:?}'s encoding");
+    }
+}
