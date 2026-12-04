@@ -36,6 +36,7 @@ fn request(ioctl: Ioctl<'_>) -> (u32, *mut c_void) {
     }
     match ioctl {
         Ioctl::GetInfo(info) => (uapi::GET_INFO, arg(info)),
+        Ioctl::GetInfoEx(info) => (uapi::GET_INFO_EX, arg(info)),
         Ioctl::CreatePartition(create) => (uapi::CREATE_PARTITION, arg(create)),
         Ioctl::DeletePartition(partition) => (uapi::DELETE_PARTITION, arg(partition)),
         Ioctl::FinalizePartition(partition) => (uapi::FINALIZE_PARTITION, arg(partition)),
