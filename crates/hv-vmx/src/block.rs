@@ -806,6 +806,14 @@ impl ControlBlock for Block {
         }
     }
 
+    fn cr_ownership(&self) -> (r: (Owned, Owned)) {
+        let u = &self.vmcs.unchecked;
+        (
+            Owned { mask: u.cr0_mask, shadow: u.cr0_read_shadow },
+            Owned { mask: u.cr4_mask, shadow: u.cr4_read_shadow },
+        )
+    }
+
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
         self.vmcs.unchecked.cr0_mask = cr0.mask;
         self.vmcs.unchecked.cr0_read_shadow = cr0.shadow;
@@ -823,6 +831,18 @@ impl ControlBlock for Block {
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
+    }
+
+    /// The offset goes in the VMCS's TSC-offset field, which `run` writes at each entry.
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.vmcs.unchecked.tsc_offset = offset;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    fn nested_root(&self) -> (r: u64) {
+        self.nested_root
     }
 
     /// The EPT pointer is a write-back 4-level walk from `nested_root`, and the VPID is `vp_tag`.

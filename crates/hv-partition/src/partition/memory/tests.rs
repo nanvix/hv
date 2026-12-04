@@ -4,8 +4,8 @@
 use hv_mm::table::Owner;
 
 use super::*;
+use crate::doubles::ports::Flush;
 use crate::partition::tests::Table;
-use crate::ports::mock::Flush;
 
 const RW: Rights = Rights {
     read: true,
