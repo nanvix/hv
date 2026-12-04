@@ -231,6 +231,9 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_taken(before, after, pre);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 } // verus!

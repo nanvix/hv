@@ -16,11 +16,12 @@
 //! the lock holder last read them. Those are exact while nothing can run the VP: when its child is
 //! in setup, and while the lock holder holds it.
 
+use hv_abi_verus::diag::VpStats;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::cpuid_reset_regs;
+use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, VpRef};
 #[cfg(verus_only)]
@@ -30,9 +31,6 @@ use vstd::prelude::*;
 use super::NoMemory;
 #[cfg(verus_only)]
 use super::spec::{cpuid_of, msr_set, pool_of, retabled};
-
-#[cfg(test)]
-pub mod mock;
 
 verus! {
 
@@ -110,6 +108,14 @@ pub trait Vps: Sized {
 
     /// Register `name` is one of v0's (hv-abi's `known_register`).
     spec fn known(name: nat) -> bool;
+
+    /// v0's registers aren't the hypercall page's (hv-spec's `vp::page_registers`), which a VMM
+    /// names only for a child whose page hv keeps, an enlightenment fast path that the port doesn't
+    /// serve yet.
+    proof fn lemma_known_pages()
+        ensures
+            forall|n: nat| #[trigger] Self::known(n) ==> !page_registers().contains(n),
+    ;
 
     /// What register `name` reads as while a VP's state doesn't hold it: its value in the
     /// power-up state, in the TLFS format (hv-abi's `reset_value`).
@@ -189,6 +195,29 @@ pub trait Vps: Sized {
             self.wf(),
         ensures
             exists == self.vps(p as nat).contains_key(i as nat),
+    ;
+
+    /// The number of child `p`'s VPs, for GetStats, which doesn't specify it.
+    fn vp_count(&self, p: u16) -> u32
+        requires
+            self.wf(),
+    ;
+
+    /// The number of pool frames that child `p`'s VPs' records hold, its metadata in the VP
+    /// directory, which GetStats counts among the child's (hv-abi's `PartitionStats`).
+    fn vp_frames(&self, p: u16) -> (n: u64)
+        requires
+            self.wf(),
+        ensures
+            n as nat == self.metadata(p as nat).len(),
+    ;
+
+    /// VP `i` of child `p`'s counters, for GetStats, which doesn't specify them. A dispatch may
+    /// change them meanwhile, so reading them needs no hold.
+    fn stats(&self, p: u16, i: u32) -> VpStats
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
     ;
 
     /// Whether frame `frame` is in the run page of a VP.
@@ -377,6 +406,21 @@ pub trait Vps: Sized {
 
     /// The host's TSC, now.
     fn tsc(&self) -> u64;
+
+    /// Translates guest-virtual page `gva_page` as an access with the checks `flags` (TLFS's
+    /// validate read, write, and execute, and privilege exempt) by VP `i` of child `p`, which is
+    /// still, would in the VP's state: the walk's result code (hv-abi's `TranslateResult`) and, if
+    /// it succeeds, the guest-physical page. The walk reads the VP's guest page tables through the
+    /// child's EPT and changes nothing, not even their accessed and dirty bits.
+    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64)
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
+            self.phase(p as nat) == Some(Phase::Setup) || self.held() == Some(
+                VpRef { partition: p as nat, index: i as nat },
+            ),
+            flags < 16,
+    ;
 
     /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.
     fn set_tsc_offset(&mut self, p: u16, offset: u64)
