@@ -258,6 +258,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-bm-format"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
+
+[[package]]
 name = "hv-boot"
 version = "0.1.0"
 dependencies = [
