@@ -59,8 +59,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Theorem | Proved on main | In review | Open, with no pull request yet |
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps | — | T4's gaps |
-| [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot; the boot table from the platform's description | The root EPT's runs at boot | Boot inputs are trusted |
-| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; VT-d | Root VMCS and filter | The SMI command port |
+| [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot; the boot table from the platform's description | The root EPT's runs at boot | Boot inputs are trusted; the lock bits' check |
+| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; VT-d | Root VMCS and filter | The SMI command port; the lock bits' check |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's steps | The run loop's other steps; the adapters | The run loop's induction; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; NMIs unblocked after a cut-short delivery; the vLAPIC's models M1 to M3 and of its modes and timer, its vector sets, its register accesses, its IPIs, IA32_APIC_BASE, and its timer | What blocks a child's events; the slot's snapshot and its ghost view; the vLAPIC's local interrupts | The snapshot's use in the child loop; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices; what a child's block gives hv; hv-vp's register split | The split's software-switched registers, and its refinement to the model; VP-call reasons; a child's CPUID in verified code | The other handled exits |
@@ -111,7 +111,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   hv's wiring builds the frame table with `FrameTable::boot` (#544) but doesn't call `FrameTable::from_platform`
   yet, a switch that is frame-ownership's follow-up. It leaves trusted only the raw reads: the memory map's
   descriptors in BootInfo, each RMRR's base and limit and each DRHD's base and size field in the DMAR, and CPUID
-  80000008H:EAX, plus the glue's call.
+  80000008H:EAX, plus the glue's call. Nothing on main checks the chipset and firmware lock bits yet, which keep the
+  root from changing how memory decodes (T3's Open).
 
 ## T3: root confinement
 
@@ -138,6 +139,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   control register, or a PM1 control register outside I/O space (#608); one root VMCS per CPU with that EPT and
   filter (#610); and the glue that applies the root's MTRR writes (#758), root-vmx.
 - **Open.**
+  - The lock bits' boot check: the invariant records the chipset and firmware lock bits as closed, so that the root
+    can't change how memory decodes or bypass the IOMMUs through what they fix, and hv is to refuse to start while
+    one is open. Nothing on main checks them yet (planned; #1250 records it), so until that check lands T2 and T3
+    rest on the platform's firmware having closed them.
   - The root EPT's runs come from trusted boot glue (#607), and the adapter from hv-partition's root port to hv-ept
     is trusted glue too (#680).
   - #1104's proof for platforms whose FADT names an SMI command port, under the policy for that port that #608 adds
@@ -567,7 +572,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#827, #832, #836, #878, #897, #933). They describe a processor with TSC-deadline mode, which a child that uses the
   vLAPIC must then see in its CPUID.
 - **One-direction soundness** of the entry-check model (T8), within the conditions listed under T8.
-- **The platform.** All CPUs share the XSAVE layout, 5-level paging, and their CPUID features.
+- **The platform.** All CPUs share the XSAVE layout, 5-level paging, and their CPUID features. Until hv checks them,
+  the chipset and firmware lock bits are closed: the invariant records them as a boot precondition, which hv is to
+  establish by refusing to start while one is open, but nothing on main checks them yet (#1250 marks the check as
+  planned).
 - **Owner decisions that set the scope.** Children trust the root, so its devices may DMA into child RAM (T1, T3).
   Children share one VPID (T4). ACPI is strict (T3). T6 compares what a child observes, and the resource channels
   and timing lie outside it (approved on 2026-12-03, #994). Hardware page walks may read their levels at different
