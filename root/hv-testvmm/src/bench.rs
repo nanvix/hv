@@ -87,8 +87,9 @@ impl TestVm {
         }
     }
 
-    /// Completes a write to the bench page with [`MMIO_WRITE`]. hv's memory intercepts carry no
-    /// instruction bytes, so hv-testvmm reads them at RIP, which the page tables map one to one.
+    /// Completes a write to the bench page with [`MMIO_WRITE`], which hv-testvmm reads at RIP
+    /// itself, since the page tables map it one to one, rather than rely on the intercept's
+    /// instruction bytes.
     fn complete_mmio(&mut self, memory: &MemoryIntercept) -> Result<()> {
         let (rip, gpa) = (memory.header.rip, memory.gpa);
         let mut bytes = [0; MMIO_WRITE.len()];

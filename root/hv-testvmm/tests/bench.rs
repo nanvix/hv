@@ -48,8 +48,8 @@ fn out(port: u16, value: u8, rip: u64) -> Message {
     message(MessageType::X64_IO_PORT_INTERCEPT, io)
 }
 
-/// An access to unmapped guest address `gpa` by the instruction at `rip`, which hv reports
-/// without its bytes or its length.
+/// An access to unmapped guest address `gpa` by the instruction at `rip`, reported without its
+/// length or any of its bytes, which hv-testvmm reads at `rip` itself.
 fn unmapped(gpa: u64, access_type: AccessType, rip: u64) -> Message {
     let memory = MemoryIntercept {
         header: header(rip, access_type, 0),

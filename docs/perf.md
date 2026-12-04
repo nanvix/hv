@@ -19,10 +19,10 @@ Two programs take the measurements:
   | `mmio` | A write to guest page 0x3FFF_F000, which no memory backs | As `pio`, through hv's unmapped-GPA exit |
 
 - **`hv-testvmm --bench`** runs the payload as it runs any flat payload, and also completes the writes to port 0xE0
-  and to the page at 0x3FFF_F000. hv's memory intercepts carry no instruction bytes, so it reads the instruction at
-  RIP, and completes only `mov [rdi], eax`, the payload's. It also times each `RUN_VP` that ends in one of those
-  exits, from the call to its return, as the root sees it, and reports them as `run-vp-pio` and `run-vp-mmio`.
-  A round trip includes the child's run up to its next exit, the payload's own timing among it.
+  and to the page at 0x3FFF_F000. It reads the instruction at RIP itself, rather than rely on the bytes in hv's
+  memory intercept, and completes only `mov [rdi], eax`, the payload's. It also times each `RUN_VP` that ends in one
+  of those exits, from the call to its return, as the root sees it, and reports them as `run-vp-pio` and
+  `run-vp-mmio`. A round trip includes the child's run up to its next exit, the payload's own timing among it.
 
 Each result is one line, on the payload's console or on `hv-testvmm`'s output:
 
