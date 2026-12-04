@@ -355,6 +355,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_taken(before, mid, pre@);
             super::o1::table::lemma_discs_child(before, mid, p as nat);
             super::o1::release::lemma_unreached_none(mid);
+            super::o1::drops::lemma_drops_map(before, mid, p as nat);
         }
         if mapped.is_err() {
             proof {
@@ -643,6 +644,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_taken(before, mid, pre@);
             super::o1::table::lemma_discs_child(before, mid, p);
             super::o1::release::lemma_unreached_none(mid);
+            super::o1::drops::lemma_drops_map(before, mid, p);
         }
         if mapped.is_err() {
             proof {
@@ -831,6 +833,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     super::pool_side::lemma_hidden_kept(before, *self);
                     super::o1::table::lemma_discs_child(before, *self, p as nat);
                     super::o1::release::lemma_unreached_child(before, *self, p as nat);
+                    super::o1::drops::lemma_drops_child(before, *self, p as nat);
                     proofs::lemma_skipped(before, *self, pre@, p as nat, gfn as nat);
                 }
                 return (Ok(()), Ghost(State { frames: self.frames@, ..pre@ }));
@@ -916,6 +919,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_hidden_kept(before, *self);
             super::o1::table::lemma_discs_child(before, *self, p as nat);
             super::o1::release::lemma_unreached_child(before, *self, p as nat);
+            super::o1::drops::lemma_drops_child(before, mid, p as nat);
+            super::o1::drops::lemma_drops_kept(mid, unshared);
+            super::o1::drops::lemma_drops_pended(unshared, *self, i as u16);
             proofs::lemma_unmapped(before, mid, *self, pre@, p as nat, gfn as nat, _unshared);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap(pre@, p as nat, gfn as nat) }))
@@ -1315,6 +1321,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_hidden_kept(before, *self);
             super::o1::table::lemma_discs_child(before, *self, p);
             super::o1::release::lemma_unreached_child(before, *self, p);
+            super::o1::drops::lemma_drops_child(before, mid, p);
+            super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_unmapped_large(before, mid, *self, pre@, p, g, freed);
         }
         (Ok(()), Ghost(State { frames: self.frames@, ..unmap_large(pre@, p, g) }))
@@ -1418,6 +1426,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_hidden_kept(before, *self);
             super::o1::table::lemma_discs_child(before, *self, p as nat);
             super::o1::release::lemma_unreached_child(before, *self, p as nat);
+            super::o1::drops::lemma_drops_child(before, mid, p as nat);
+            super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_protected(before, mid, *self, pre@, p as nat, gfn as nat, rights@);
         }
         (Ok(()), Ghost(protect(pre@, p as nat, gfn as nat, rights@)))
@@ -1510,6 +1520,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_hidden_kept(before, *self);
             super::o1::table::lemma_discs_child(before, *self, p);
             super::o1::release::lemma_unreached_child(before, *self, p);
+            super::o1::drops::lemma_drops_child(before, mid, p);
+            super::o1::drops::lemma_drops_pended(mid, *self, i as u16);
             proofs::lemma_protected_large(before, mid, *self, pre@, p, gfn as nat, rights@);
         }
         (Ok(()), Ghost(protect_large(pre@, p, gfn as nat, rights@)))
