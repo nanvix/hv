@@ -57,14 +57,17 @@ flowchart LR
 **Inputs:**
 - the child's accesses: RDMSR and WRMSR of the x2APIC MSRs, accesses to the xAPIC page, IA32_APIC_BASE, CR8,
   and IA32_TSC_DEADLINE;
-- fixed interrupts and NMIs that the VMM asserts for its device models;
-- interrupts that the VMM signals at the local interrupt pins: its PIC's through LINT0, and NMIs through LINT1;
+- interrupt messages that the VMM asserts for its device models, from its IOAPIC and MSIs: fixed interrupts and
+  NMIs;
+- signals that the VMM raises at the local interrupt pins, which the pins' LVT entries deliver: its PIC's interrupt
+  at LINT0, usually as an external interrupt, and an NMI source at LINT1;
 - IPIs from the partition's other VPs, including INIT and SIPI;
 - the passage of time, against the TSC deadline.
 
 **Outputs:**
-- the next event for the VP: the highest pending vector whose priority class is above the processor priority, an
-  NMI, an INIT, a SIPI, or an external interrupt whose vector the VMM's PIC supplies;
+- the next event for the VP: a maskable interrupt, which is either the highest pending vector whose priority class
+  is above the processor priority or an external interrupt whose vector the VMM's PIC supplies; or an NMI, an INIT,
+  or a SIPI;
 - IPIs to the partition's VPs, which hv wakes or kicks;
 - #GP for the x2APIC MSR accesses that the architecture faults;
 - EOI broadcasts of level-triggered vectors, which the VMM's IOAPIC takes;
@@ -78,12 +81,12 @@ an IPI with an illegal vector.
 | Invariant | Why it holds | Theorem |
 |---|---|---|
 | An IPI reaches only VPs of the sender's partition | The resolution looks only at the sender's partition's VPs, so a target outside it can't be named | T5 |
-| Each access, IPI, EOI, INIT, and mode switch, and each timer expiry and local interrupt (in review), takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
+| Each access, IPI, EOI, INIT, mode switch, timer expiry, and local interrupt takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
 
 The first is T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition.
 The second makes the child see an architectural APIC, within the room that the SDM leaves; the next sections say
-how.
+how. Its proofs for the timer's expiries and the local interrupts are in review, with their models.
 
 ## Verified, modelled, and trusted
 
