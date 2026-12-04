@@ -164,6 +164,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     )
                 },
     {
+        hide(decode::vp::decode);
         let mut page = [0u8;4096];
         proof {
             lemma_runs_settle_refl(pre@, me as nat);
@@ -172,6 +173,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         let count = read_u32(input, 12);
         if count > GET_REGISTERS_MAX {
+            proof {
+                assert forall|i: Inputs|
+                    i.page == input@ && call_code(i.rcx) == value(
+                        GET_VP_REGISTERS,
+                    ) implies #[trigger] decode::vp::decode(pre@, i) == decode::invalid(i) by {
+                    proofs::lemma_get_registers_count(pre@, i);
+                }
+            }
             return (code::INVALID_PARAMETER, 0, pre, Ghost(Output::None), pre, pre, Ghost(page@));
         }
         let mut names = [0u32;GET_REGISTERS_MAX as usize];
@@ -195,6 +204,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             if !known(n) {
                 proof {
                     assert(!known_register(le_u32(input@, 16 + 4 * k) as nat));
+                    assert forall|i: Inputs|
+                        i.page == input@ && call_code(i.rcx) == value(
+                            GET_VP_REGISTERS,
+                        ) implies #[trigger] decode::vp::decode(pre@, i) == decode::malformed(
+                        i.rcx,
+                        code::UNKNOWN_REGISTER_NAME,
+                    ) by {
+                        proofs::lemma_get_registers_unknown(pre@, i, k as int);
+                    }
                 }
                 return (
                     code::UNKNOWN_REGISTER_NAME,
@@ -237,6 +255,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Map::empty()
             },
         };
+        proof {
+            assert forall|i: Inputs|
+                i.page == input@ && call_code(i.rcx) == value(
+                    GET_VP_REGISTERS,
+                ) implies #[trigger] decode::vp::decode(lin@, i) == proofs::get_registers_call(
+                lin@,
+                i,
+            ) by {
+                proofs::lemma_get_registers_known(lin@, i);
+            }
+        }
         match r {
             Ok(()) => {
                 proof {
