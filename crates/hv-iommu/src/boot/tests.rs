@@ -64,13 +64,12 @@ fn translate(root: u64, addr: u64) -> Option<u64> {
 }
 
 /// Brings VT-d up on the simulated units `sims`, whose waits write `words`, with queue frames
-/// from `queues` and root and context tables from `frames`. The domain, below 2^48, maps every
-/// frame below `bound` that no range of `keep` holds.
+/// from `queues`. The domain, below 2^48, maps every frame below `bound` that no range of `keep`
+/// holds, and its allocator gives the root and context tables their frames.
 fn boot<'a>(
     sims: &'a [Sim],
     words: &[Word],
     queues: &mut HostFrames,
-    frames: &mut HostFrames,
     keep: &[Frames],
     bound: u64,
 ) -> Result<Iommu<&'a Sim, VtdMem, HostFrames>, Error> {
@@ -88,17 +87,7 @@ fn boot<'a>(
     // SAFETY: each test gives every unit a fresh word of its own and builds no waits of its own,
     // and its memories, `VtdMem`s, free nothing when dropped; the simulated units read them
     // through the CPU's caches, flushed or not. The simulated units walk no translation tables.
-    unsafe {
-        start(
-            units,
-            QEMU_HAW_FIELD,
-            domain,
-            host_mem(),
-            frames,
-            keep,
-            bound,
-        )
-    }
+    unsafe { start(units, QEMU_HAW_FIELD, domain, host_mem(), keep, bound) }
 }
 
 #[test]
@@ -163,12 +152,11 @@ fn starts_every_unit_with_the_identity_domain() {
     let sims = [Sim::default(), Sim::default()];
     let words = [Word::alloc(), Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
     let keep = [Frames {
         start: 0x100,
         end: 0x180,
     }];
-    let iommu = boot(&sims, &words, &mut queues, &mut frames, &keep, 1 << 36).unwrap();
+    let iommu = boot(&sims, &words, &mut queues, &keep, 1 << 36).unwrap();
     assert_eq!(iommu.count(), 2);
     let root = iommu.root();
     for sim in &sims {
@@ -191,13 +179,12 @@ fn takes_the_largest_pages_that_every_unit_supports() {
     ];
     let words = [Word::alloc(), Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
     // The domain maps only the first 2 GiB.
     let keep = [Frames {
         start: 0x8_0000,
         end: 1 << 36,
     }];
-    let iommu = boot(&sims, &words, &mut queues, &mut frames, &keep, 1 << 36).unwrap();
+    let iommu = boot(&sims, &words, &mut queues, &keep, 1 << 36).unwrap();
     let root = iommu.root();
     assert_eq!(translate(root, 0x4000_0000), Some(2));
     assert_eq!(translate(root, 0x7fe0_0000), Some(2));
@@ -208,9 +195,8 @@ fn takes_the_largest_pages_that_every_unit_supports() {
 fn refuses_units_that_it_cannot_start() {
     let words = [Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
     assert_eq!(
-        boot(&[], &[], &mut queues, &mut frames, &[], 1 << 36).err(),
+        boot(&[], &[], &mut queues, &[], 1 << 36).err(),
         Some(Error::NoUnit)
     );
     let rwbf = [Sim {
@@ -218,7 +204,7 @@ fn refuses_units_that_it_cannot_start() {
         ..Sim::default()
     }];
     assert_eq!(
-        boot(&rwbf, &words, &mut queues, &mut frames, &[], 1 << 36).err(),
+        boot(&rwbf, &words, &mut queues, &[], 1 << 36).err(),
         Some(Error::Unit(
             0,
             unit::Error::Unsupported(Unsupported::WriteBufferFlush)
@@ -227,7 +213,6 @@ fn refuses_units_that_it_cannot_start() {
     // The error names the unit that refused, by its index.
     let words = [Word::alloc(), Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(4);
     let second = [
         Sim::default(),
         Sim {
@@ -236,7 +221,7 @@ fn refuses_units_that_it_cannot_start() {
         },
     ];
     assert_eq!(
-        boot(&second, &words, &mut queues, &mut frames, &[], 1 << 36).err(),
+        boot(&second, &words, &mut queues, &[], 1 << 36).err(),
         Some(Error::Unit(
             1,
             unit::Error::Unsupported(Unsupported::WriteBufferFlush)
@@ -256,7 +241,6 @@ fn takes_no_unit_over_if_one_lacks_the_domains_pages() {
     ];
     let words = [Word::alloc(), Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
     let units: Vec<_> = sims
         .iter()
         .zip(&words)
@@ -268,17 +252,7 @@ fn takes_no_unit_over_if_one_lacks_the_domains_pages() {
         })
         .collect();
     // SAFETY: as in `boot`.
-    let r = unsafe {
-        start(
-            units,
-            QEMU_HAW_FIELD,
-            domain(),
-            host_mem(),
-            &mut frames,
-            &[],
-            1 << 36,
-        )
-    };
+    let r = unsafe { start(units, QEMU_HAW_FIELD, domain(), host_mem(), &[], 1 << 36) };
     assert_eq!(r.err(), Some(Error::Unfit));
     for sim in &sims {
         assert!(sim.commands.borrow().is_empty());
@@ -295,20 +269,11 @@ fn refuses_units_that_dont_reach_every_mapped_frame() {
     }];
     let words = [Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
     assert_eq!(
-        boot(
-            &narrow,
-            &words,
-            &mut queues,
-            &mut frames,
-            &[],
-            (1 << 27) + 1
-        )
-        .err(),
+        boot(&narrow, &words, &mut queues, &[], (1 << 27) + 1).err(),
         Some(Error::GuestWidth)
     );
     assert!(narrow[0].commands.borrow().is_empty());
-    let iommu = boot(&narrow, &words, &mut queues, &mut frames, &[], 1 << 27).unwrap();
+    let iommu = boot(&narrow, &words, &mut queues, &[], 1 << 27).unwrap();
     assert_eq!(iommu.count(), 1);
 }
