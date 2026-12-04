@@ -153,7 +153,7 @@ delivery that the exit interrupted. hv routes it by partition:
 
 | Exit | At the root | At a child |
 |---|---|---|
-| CPUID, XSETBV, CR accesses, virtualization instructions | hv handles it | hv handles it |
+| CPUID, XSETBV, CR accesses, virtualization instructions, and other instructions that hv hides (SVM's RDPRU) | hv handles it, with #UD for the last two | hv handles it, with #UD for the last two |
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
 | HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |

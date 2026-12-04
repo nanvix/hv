@@ -14,6 +14,10 @@ pub struct Scenario {
     /// Whether the guest needs VT-x, which only WHPX provides.
     #[serde(default)]
     pub vmx: bool,
+    /// Whether the guest needs AMD-V (SVM) with nested paging, which TCG emulates, and WHPX exposes
+    /// on an AMD host.
+    #[serde(default)]
+    pub svm: bool,
     pub timeout_secs: u64,
     /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
     /// shutting down (`shutdown`).
@@ -84,8 +88,9 @@ pub struct Esp {
     pub payloads: BTreeMap<String, String>,
 }
 
-/// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF,
-/// through its PVH note, or a Linux kernel image, through the Linux boot protocol.
+/// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF, or a
+/// crate's of its own, through its PVH note, or a Linux kernel image, through the Linux boot
+/// protocol.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Kernel {
@@ -94,6 +99,9 @@ pub struct Kernel {
     /// A kernel image, relative to the repository root, such as the minimal child's
     /// `target/images/minimal/vmlinuz` from `cargo xtask images`.
     pub image: Option<String>,
+    /// A bare-metal crate that is a workspace of its own, such as a probe under tests/probes, by its
+    /// manifest relative to the repository root: xtask builds it for `x86_64-unknown-none`.
+    pub manifest: Option<String>,
     /// The command line, which QEMU passes in the PVH start info or the Linux boot parameters.
     pub cmdline: Option<String>,
     /// A bare-metal package whose flat image QEMU passes as the initrd, the PVH start info's
@@ -188,11 +196,16 @@ impl Scenario {
             (None, false) => bail!("a scenario needs debug-exit, or shutdown = true"),
         }
         let esp = &scenario.esp;
+        ensure!(
+            !(scenario.vmx && scenario.svm),
+            "a scenario needs VT-x or SVM, not both"
+        );
         if let Some(kernel) = &scenario.kernel {
+            let boots = [&kernel.package, &kernel.image, &kernel.manifest];
             ensure!(
-                kernel.package.is_some() != kernel.image.is_some(),
-                "[kernel] boots a bare-metal package or a kernel image: it needs package or image, \
-                 not both"
+                boots.iter().filter(|boot| boot.is_some()).count() == 1,
+                "[kernel] boots a bare-metal package, a kernel image, or a crate of its own: it \
+                 needs one of package, image, and manifest"
             );
             ensure!(
                 kernel.initrd.is_none() || kernel.initrd_image.is_none(),
