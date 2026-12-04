@@ -26,7 +26,7 @@ use core::sync::atomic::AtomicU32;
 
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
-use hv_intrinsics::vmx::{self, Entry, Gprs, VmFail};
+use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
 
@@ -527,8 +527,10 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
 /// VMRESUME while it's launched, if it passes the VM-entry checks, its controls use only the
 /// fields that `run` writes, and `gate` holds 0 at the entry (`None` for no gate,
-/// `vmx::vmlaunch`); then returns the guest's next exit, with the guest's state read back into
-/// `vmcs`. A VM entry that fails after the checks leaves the launch state as it was (§29.8).
+/// `vmx::vmlaunch`), and with the mitigations that `switch` turns on; then returns the guest's
+/// next exit, with the guest's state read back into `vmcs` and, with `switch.spec_ctrl`, its
+/// IA32_SPEC_CTRL in `switch.guest_spec_ctrl`. A VM entry that fails after the checks leaves the
+/// launch state as it was (§29.8).
 ///
 /// The shadow's controls stay as the caller set them, since `run` writes them all again before
 /// the next entry. A VM exit also updates two VM-entry controls in the VMCS (§30.2): it clears the
@@ -550,11 +552,13 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
-/// what it may use. `soft` is this processor's.
+/// what it may use. The processor supports what `switch` turns on (`vmx::vmlaunch`). `soft` is
+/// this processor's.
 pub unsafe fn run(
     caps: &Caps,
     vmcs: &mut Vmcs,
     gate: Option<&AtomicU32>,
+    switch: &mut Switch,
     soft: &mut SoftSwitch,
     child: bool,
 ) -> (r: Result<Exit, NotRun>)
@@ -602,9 +606,9 @@ pub unsafe fn run(
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
         if launched {
-            vmx::vmresume(&mut gprs, gate)
+            vmx::vmresume(&mut gprs, gate, switch)
         } else {
-            vmx::vmlaunch(&mut gprs, gate)
+            vmx::vmlaunch(&mut gprs, gate, switch)
         }
     };
     match entered {
