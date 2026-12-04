@@ -295,12 +295,18 @@ fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
 /// Runs the root vCPU of `cpu`, a CPU with the root role, for good, once the bootstrap processor
 /// has shared what the vCPUs need (`share`). The bootstrap processor's vCPU starts in the state
 /// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at
-/// once if hv runs no root, or if the CPU isn't in VMX operation, so it runs no root vCPU.
+/// once if hv runs no root, or if the CPU doesn't run guests (`vmx::runs_guests`): it isn't in VMX
+/// operation, or the bootstrap processor left it out of the shared capabilities, so it runs no
+/// root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`).
 pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let Some(record) = shared() else {
         return;
     };
     let index = cpu.index as usize;
+    if !vmx::runs_guests(cpu.index) {
+        error!("root vCPU {index}: none, the CPU doesn't run guests");
+        return;
+    }
     // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
     // that the CPUs share before it published the record, and only this loop holds the CPU's VMX
     // state from now on.
