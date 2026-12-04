@@ -77,8 +77,9 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
   them, over doubles of hv-partition's ports. `vmcall` starts from the root's VMCALL instead: its registers and input
   page, through hv-hypercall's dispatcher, over the same table and doubles; the VP, translation, event, and policy
   calls fail there until hv-partition implements them. `root` runs hv-partition's root policies (CPUID, CR0 and CR4,
-  the exits that hv decides, and XSETBV) on what the root does and what its CPU reports, and checks what
-  root-partition.md says the root may see and do; its CPUID seeds are the policy tests' fixtures.
+  the exits that hv decides, XSETBV, and the MSRs, with the shadow MTRRs) on what the root does and what its CPU
+  reports, and checks what root-partition.md says the root may see and do; its seeds are the policy tests' cases and
+  CPUID fixtures.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
