@@ -18,7 +18,8 @@ use hv_spec::abi::decode::event::decode as decode_event;
 use hv_spec::abi::decode::policy::decode as decode_policy;
 use hv_spec::abi::decode::policy::{cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges};
 use hv_spec::abi::decode::vp::{
-    assocs, decode as decode_vp, dirty_wf, entry_valid, names as decode_names,
+    assocs, decode as decode_vp, dirty_wf, entry_valid, known_register, names as decode_names,
+    vp_register,
 };
 use hv_spec::abi::decode::{
     Inputs, decode as abi_decode, form, generic_failure, invalid, le_u16, le_u32, value,
@@ -30,9 +31,11 @@ use hv_spec::abi::explain::in_use;
 use hv_spec::abi::{U64_RANGE, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::runs_settle;
+use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, tsc_register, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
+use hv_spec::invariant::inv;
 use hv_spec::prim::Regs;
 use hv_spec::prim::{CpuId, Frame, RegId, VpRef};
 use hv_spec::state::{CpuidKey, State, Vp};
@@ -361,6 +364,19 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
     if n > 0 {
         lemma_names(p, names, (n - 1) as nat);
         assert(names.take(n as int).drop_last() =~= names.take(n - 1));
+    }
+}
+
+/// The registers that the register calls name for VP `v` in `s` are v0's: hv keeps no child's
+/// hypercall page (hv-spec's `lemma_no_page_kept`), whose registers a VP could name otherwise.
+pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
+    requires
+        inv(s),
+    ensures
+        forall|n: nat| #[trigger] vp_register(s, v, n) == known_register(n),
+{
+    if s.is_child(v.partition) {
+        lemma_no_page_kept(s, v.partition);
     }
 }
 
