@@ -272,3 +272,20 @@ fn an_instruction_length_beyond_15_bytes_counts_as_none() {
     };
     assert_eq!((info.insn_len, info.interrupted), (0, Some(int3)));
 }
+
+#[test]
+fn a_valid_delivery_that_cannot_be_decoded_is_unsupported() {
+    // Interruption types 1 and 7 are unused in IDT-vectoring information (§30.2.4).
+    for kind in [1, 7] {
+        let mut cpuid = raw(10, 0);
+        cpuid.idt_vectoring_info = 0x8000_0000 | kind << 8 | 0x20;
+        let info = decode(&cpuid, &block());
+        assert_eq!(info.exit, Exit::Unsupported { reason: 10 });
+        assert_eq!(info.interrupted, None);
+    }
+    // Without the valid bit, the same type is no delivery.
+    let mut cpuid = raw(10, 0);
+    cpuid.idt_vectoring_info = 0x720;
+    let info = decode(&cpuid, &block());
+    assert_eq!((info.exit, info.interrupted), (Exit::Cpuid, None));
+}
