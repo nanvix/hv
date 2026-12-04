@@ -31,7 +31,7 @@
 pub const BOOT_INFO_MAGIC: u64 = u64::from_le_bytes(*b"hvbootin");
 
 /// [`BootInfo::version`] of the layout in this module.
-pub const BOOT_INFO_VERSION: u32 = 3;
+pub const BOOT_INFO_VERSION: u32 = 5;
 
 /// The UEFI page size: the unit of memory-map descriptors and of hvloader's allocations.
 pub const PAGE_SIZE: u64 = 4096;
@@ -48,6 +48,12 @@ pub const MAX_PARTITIONS: u32 = 0x4000;
 /// of the partition's VPs in the directory that DispatchVp reads without a lock, about 20 KiB, and
 /// the partition's state in the EPT invalidation protocol and in the partition table.
 pub const PARTITION_BYTES: u64 = 21 << 10;
+
+/// The size of [`HvMemory::persistent_log`], in pages: a header and a log ring of 64 KiB.
+pub const PERSISTENT_LOG_PAGES: u64 = 17;
+
+/// [`Console::panic_seconds`] unless `hv.toml` sets it.
+pub const DEFAULT_PANIC_SECONDS: u16 = 30;
 
 /// The record that hvloader hands to hv.
 #[repr(C)]
@@ -73,6 +79,8 @@ pub struct BootInfo {
     pub entry: EntryState,
     /// The root partition's payloads.
     pub root: RootPayloads,
+    /// Development-only settings that weaken hv's protections.
+    pub unsafe_settings: UnsafeSettings,
 }
 
 /// A physical memory range, `[base, base + size)`.
@@ -89,8 +97,9 @@ pub struct PhysRange {
 pub struct Console {
     /// The I/O port base of the 16550-compatible UART that hv logs to, or 0 for none.
     pub serial_port: u16,
-    /// Zero.
-    pub reserved: u16,
+    /// How long hv shows its panic screen before it resets the platform, in seconds; 0 resets at
+    /// once (`panic_seconds` in `hv.toml`).
+    pub panic_seconds: u16,
     /// The most verbose level that hv logs.
     pub log_level: LogLevel,
 }
@@ -242,6 +251,10 @@ pub struct HvMemory {
     pub partitions: u32,
     /// Zero.
     pub reserved: u32,
+    /// The persistent log region: [`PERSISTENT_LOG_PAGES`] pages that keep hv's log across a warm
+    /// reboot, which hvloader allocates at the same address on every boot and never clears; empty
+    /// if hvloader can't claim them.
+    pub persistent_log: PhysRange,
 }
 
 impl HvMemory {
@@ -280,6 +293,31 @@ pub struct RootPayloads {
     pub cmdline: PhysRange,
 }
 
+/// Settings from `hv.toml` that weaken hv's protections, so that hv starts on development
+/// platforms that lack what it requires, such as QEMU. Every flag is clear by default. Never set
+/// one on a machine whose devices or firmware aren't trusted.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnsafeSettings {
+    /// The flags that `hv.toml` set, from the constants below; the other bits are zero.
+    pub flags: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+impl UnsafeSettings {
+    /// `unsafe_vtd_without_catch_all` in `hv.toml`: hv starts even if no VT-d unit has
+    /// INCLUDE_PCI_ALL set. Then a device that no unit's device scope lists, such as one added
+    /// later, does DMA without translation and can reach any memory, hv's included. QEMU's
+    /// intel-iommu lists its devices explicitly.
+    pub const VTD_WITHOUT_CATCH_ALL: u32 = 1 << 0;
+    /// `unsafe_unlocked_platform` in `hv.toml`: hv starts even if it can't tell that firmware
+    /// closed the platform's lock bits, on a host bridge whose locks it doesn't know or with a lock
+    /// left open. Then the root may remap memory around hv, or write SMM code, which runs above
+    /// hv. QEMU's q35 has none of these locks.
+    pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
+}
+
 const _: () = {
     assert!(size_of::<PhysRange>() == 16);
     assert!(size_of::<Console>() == 8);
@@ -287,9 +325,10 @@ const _: () = {
     assert!(size_of::<MemoryDescriptor>() == 40);
     assert!(size_of::<FirmwareTables>() == 24);
     assert!(size_of::<Framebuffer>() == 48);
-    assert!(size_of::<HvMemory>() == 64);
+    assert!(size_of::<HvMemory>() == 80);
     assert!(size_of::<EntryState>() == 48);
     assert!(size_of::<RootPayloads>() == 48);
-    assert!(size_of::<BootInfo>() == 280);
+    assert!(size_of::<UnsafeSettings>() == 8);
+    assert!(size_of::<BootInfo>() == 304);
     assert!(align_of::<BootInfo>() == 8);
 };

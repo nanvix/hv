@@ -89,6 +89,9 @@ fn support(leaf: u32, subleaf: u32, host: [u32; 4]) -> (r: [u32; 4])
             host[2] as nat,
             host[3] as nat,
         ),
+        leaf == 0xd && 2 <= subleaf <= abi::xsave::MAX_COMPONENT ==> abi::xsave::layout(
+            subleaf as nat,
+        ) == (host[0] as nat, host[1] as nat, host[2] as nat, host[3] as nat),
     ensures
         abi::cpu_support((leaf as nat, subleaf as nat)) == (
             r[0] as nat,
@@ -150,6 +153,7 @@ fn admits(entry: CpuidEntry, cpu: [u32; 4]) -> (r: bool)
     proof {
         reveal(abi::features_supported);
         reveal(abi::leaf_supported);
+        reveal(abi::cpu_support);
     }
     let r = entry.result;
     if entry.leaf == 0xd {
@@ -216,7 +220,7 @@ fn offered(leaf: u32, subleaf: u32) -> (r: [u32; 4])
     if leaf == 1 {
         [0, 0, 0x76fa_3203, 0x1f8b_fbff]
     } else if leaf == 7 && subleaf == 0 {
-        [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8c81_4d1c]
+        [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c]
     } else if leaf == 7 && subleaf == 1 {
         [0x0480_1cf0, 0, 0, 0x4430]
     } else if leaf == 7 && subleaf == 2 {

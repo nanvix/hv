@@ -10,8 +10,10 @@ This page describes the contracts it runs under; how hv builds it is on the [boo
 - The root is in its children's trusted base, as in Hyper-V and Xen's dom0. It allocates their memory, runs their
   VMMs, and owns the devices behind their virtual devices.
 - The root is **confined** by hv. It can never reach hv's memory, from the CPU (EPT) or by device DMA (VT-d), and
-  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start while a chipset or
-  firmware lock bit is open, so the root can't reprogram the platform to remap memory or move the IOMMU's registers.
+  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start unless firmware closed
+  the host bridge's registers that could remap memory or move the IOMMU's registers, so the root can't reprogram the
+  platform around hv; until its table of host-bridge families lands, it refuses every real host bridge
+  ([boot](boot.md#vt-d-first), [threat model](../threat-model.md#residual-risks-and-known-limitations)).
 - A root failure is a platform failure. When the root triple-faults, or touches memory that its identity EPT leaves
   out, hv's frames or the IOMMU's registers, hv panics and resets the platform explicitly (owner decision,
   2026-12-02; [rationale](#design-rationale)). The reset is explicit because under QEMU/WHPX, a triple fault of hv
@@ -51,7 +53,10 @@ Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by
 ## The LAPIC contract
 
 The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAPIC to x2APIC before it starts the
-root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively.
+root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively. Under another
+hypervisor, whose nested VMX may hold such an interrupt until the vCPU next exits, the root also exits on PAUSE, on
+which Linux's busy loops spin, so that a busy root vCPU still gets its interrupts ([nested
+probe](../nested-probe.md), fallback 9).
 - The root stays in x2APIC mode. hv presents each x2APIC as locked, as firmware may on recent Intel CPUs
   (`IA32_ARCH_CAPABILITIES` bit 21 and `IA32_XAPIC_DISABLE_STATUS` bit 0), so an `IA32_APIC_BASE` write that would
   leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though it has no
@@ -144,7 +149,8 @@ limitation.
 - The identity EPT carries these types with IPAT = 0, so the root's PAT still applies. For example, EPT UC
   combined with PAT WC gives WC, so write-combining framebuffers work.
 - The root's MTRR reads and writes go to one shadow for the whole root, not one per vCPU, because Linux programs the
-  same MTRRs on every CPU and the identity EPT has one set of memory types. The root sees at most 16 variable ranges.
+  same MTRRs on every CPU and the identity EPT has one set of memory types. The root has the processor's variable
+  ranges: hv refuses to start on a processor with more than 16, the most that the shadow holds.
   An invalid write gets #GP. A write that changes the shadow retypes the identity EPT in two steps, each followed by
   an acknowledged invalidation of the root's translations, under hv's lock (orchestrator, 2026-12-02):
 
@@ -185,11 +191,12 @@ sequenceDiagram
     FRED (hv's VMX model assumes that FRED transitions are off);
   - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
     nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
-  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, HFI and
-    Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX force-abort, architectural LBRs,
-    HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and fields, and only their dedicated
-    leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH, HRESET's 20H, and PCONFIG's
-    1BH): the leaves they share with other features keep the rest of their enumeration;
+  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, fast
+    `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX
+    force-abort, architectural LBRs, HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and
+    fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
+    and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
+    features keep the rest of their enumeration;
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and
@@ -216,6 +223,14 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
   itself, though, so where firmware enabled SGX, a root that ignores its CPUID could still execute it. Trapping
   it, so that it raises #UD, is later hardening (`perf-hardening`), once hv's hardware model covers ENCLS exiting.
 
+These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
+memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
+states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
+policies answer as hv-spec's handlings say. That proof covers the platforms whose FADT names no SMI command port: hv
+refuses to start where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS
+request at the SMI command port, which the proof doesn't cover yet. hv-vp proves what T3 needs of the ICR's emulation:
+no physical INIT or SIPI, and IPIs only to root vCPUs.
+
 | Intercept | Why | Effect |
 |---|---|---|
 | VMX instructions | No nested virtualization in partitions | Inject #UD |
@@ -233,16 +248,19 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 | x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
-| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. The root uses s2idle, with hibernation off |
+| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), a PM1 control block outside I/O space or past its first port's bit 0, or a PM1 control block or SMI command port past port FFFFh ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively: hv executes WBINVD instead, which writes the dirty lines back first |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
+| Port I/O that wraps past FFFFh | The processor exits on it whatever the I/O bitmaps say, and past FFFFh it reaches ports from 0 again, which hv may police | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT re-enters the root active, past the instruction, because WHPX fails every entry in the HLT activity state, so the root's idle loop spins through HLT exits there ([halted state](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)); MONITOR and MWAIT are hidden |
+| PAUSE, under another hypervisor | [The LAPIC contract](#the-lapic-contract): there, the root's interrupts may wait for its vCPU's next exit | hv re-enters the root past the PAUSE |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | EPT violations | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers | A root failure: hv panics and resets the platform explicitly |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
+| Machine checks at VM entry | The root handles its own machine checks, as on bare metal ([crash diagnostics](crash-diagnostics.md#machine-checks)) | An entry that a machine check fails (exit reason 41) gets #MC, without an error code, ahead of the event that it would have delivered: an NMI or an external interrupt follows the #MC, and an exception or a software event is discarded, as the processor discards one that a machine check outranks. A machine check while the root takes another machine check would shut a processor down: hv resets the platform |
 
 ## Design rationale
 
@@ -271,8 +289,6 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 ## Open points
 
 - The `IA32_FEATURE_CONTROL` and TXT cases at boot, such as a CPU whose firmware locked VMX off (`vmx-enable`).
-- Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
-  registers in memory space: hv must police it too, or refuse to start (`root-vmx`).
 - hv-managed early microcode (not scheduled).
 
 Related: [boot](boot.md), [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md).

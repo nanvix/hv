@@ -10,6 +10,9 @@
 //! the calls over through its interfaces (`dispatch`), which report each failure with its ABI
 //! status.
 //!
+//! A child's memory (`guest`) is what hv-guest's page-table walker reads through the child's
+//! address space, from host RAM: `TranslateGva` walks a VP's page tables in it.
+//!
 //! The root partition's policies (`root`) say what the root sees and what hv does when the root
 //! touches a resource that hv owns. They're pure functions, independent of VMX and SVM, which
 //! hv's exit handlers call.
@@ -18,10 +21,20 @@
 
 extern crate alloc;
 
-// The specs and proofs use hv-hwspec, and plain builds erase them.
+// The specs and proofs use hv-hwspec, hv-paging, and hv-shootdown, and plain builds erase them.
 use hv_hwspec as _;
+use hv_paging as _;
+use hv_shootdown as _;
 
 pub mod dispatch;
+// The host tests' doubles of the ports, which fuzz/ compiles too: they sit outside src/, and name
+// this crate `hv_partition`, as fuzz/ does.
+#[cfg(test)]
+extern crate self as hv_partition;
+#[cfg(test)]
+#[path = "../doubles/mod.rs"]
+pub mod doubles;
+pub mod guest;
 pub mod partition;
 pub mod ports;
 pub mod root;
