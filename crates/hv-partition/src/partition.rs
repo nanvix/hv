@@ -30,7 +30,11 @@ use vstd::prelude::*;
 use crate::ports::spec::pool_of;
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 #[cfg(verus_only)]
+use hv_hwspec::addr::PhysMem;
+#[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
+#[cfg(verus_only)]
+use hv_paging::table::spec::agrees;
 #[cfg(verus_only)]
 use hv_shootdown::protocol::ShootdownProtocol;
 #[cfg(verus_only)]
@@ -242,7 +246,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
     /// generations, on a platform without the enlightenments' fast paths, which hv doesn't have
     /// yet: its discovery leaf for them reads as zeros. The root's generation begins at its EPT's
-    /// last memory, so its EPT is `settled`. The table keeps the shootdown port that it's given, so
+    /// last memory, so its EPT is `settled`, and with no child and nothing quarantined, physical
+    /// memory holds every table once it holds the root's current EPT memory (`mem_ok`). The table
+    /// keeps the shootdown port that it's given, so
     /// a state of hv-shootdown's protocol agrees with it once it agrees with the port's view
     /// (`agrees`). It refuses an EPT whose root table isn't
     /// one of hv's frames: no partition's EPT may share it, since CPUs tag what they cache with it
@@ -289,6 +295,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 s.ops == cpus.ops() && s.gens == cpus.gens() && s.last == cpus.last()
                     ==> table->0.agrees(s),
             table is Some ==> table->0.domain() == iommu,
+            table is Some ==> forall|pm: PhysMem|
+                #![trigger table->0.mem_ok(pm)]
+                agrees(pm, ept.history().last()) ==> table->0.mem_ok(pm),
     {
         let root_table = ept.root() / 4096;
         proof {
@@ -382,6 +391,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
             // The root's generation begins at its EPT's last memory.
             table.lemma_settled_fresh(ROOT);
+            // No child is live and nothing is quarantined, so memory holds every table once it
+            // holds the root's current EPT memory.
+            assert forall|p: PartitionId| !#[trigger] table.live(p) by {}
+            assert forall|pm: PhysMem|
+                agrees(pm, table.root.ept.history().last()) implies #[trigger] table.mem_ok(pm) by {
+                table.lemma_mem_ok_fresh(pm);
+            }
         }
         Some(table)
     }

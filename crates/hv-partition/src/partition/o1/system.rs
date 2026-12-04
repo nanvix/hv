@@ -27,7 +27,7 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::EptCaps;
 use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
 use hv_hwspec::tlb::{CombinedCached, GuestPhysCached, TlbContext, TlbState, tlb_evicts, tlb_fill};
-use hv_paging::ept::cache::dropped;
+use hv_paging::ept::cache::{dead_ok, dropped};
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::proofs::lemma_start_state;
@@ -292,6 +292,29 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             self.settled(p),
     {
+    }
+
+    /// Physical memory `pm` holds every table that hardware walks (`mem_ok`) while no child is
+    /// live and nothing is quarantined, as in the table that `new` builds, once it holds the root's
+    /// current EPT memory.
+    pub(in crate::partition) proof fn lemma_mem_ok_fresh(&self, pm: PhysMem)
+        requires
+            forall|p: PartitionId| !#[trigger] self.live(p),
+            forall|f: Frame| !#[trigger] self.quarantine@.contains_key(f),
+            agrees(pm, self.ept_history(ROOT).last()),
+        ensures
+            self.mem_ok(pm),
+    {
+        assert forall|p: PartitionId| #[trigger] self.ept_partition(p) implies agrees(
+            pm,
+            self.ept_history(p).last(),
+        ) && dead_ok(pm, self.dead()(p)) by {
+            assert forall|t: u64| !#[trigger] self.dead()(p).contains(t) by {
+                if self.dead()(p).contains(t) {
+                    assert(self.quarantine@.contains_key((t / 4096) as nat));
+                }
+            }
+        }
     }
 
     /// The machine at the run loop's start, where no CPU caches anything, is between calls
