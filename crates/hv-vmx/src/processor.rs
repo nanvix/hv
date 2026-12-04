@@ -262,7 +262,7 @@ impl Cpu {
                 block.vmcs.checked.guest.efer,
                 block.vmcs.unchecked.exception_bitmap,
             );
-            assert(block.guest().regs =~= old(block).guest().regs);
+            proofs::lemma_same_regs(*old(block), *block);
         }
     }
 
