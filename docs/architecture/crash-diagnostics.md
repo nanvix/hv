@@ -235,9 +235,12 @@ How each case is handled:
   hv-virt decodes an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check
   event"), as a machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv
   through the fatal path, with the partition and the VP in the report, followed by the machine-check registers.
-- **At a VM entry to the root** (in review, in the virt-arch and root-vmx lines): exit reason 41 injects #MC into
-  the root, without an error code, so its handler sees it as on bare metal. A second machine check while that one is
-  being delivered shuts the root down, as it would a processor.
+- **At a VM entry to the root** (in review, in the virt-arch and root-vmx lines): exit reason 41 means that the
+  entry failed, so the root didn't run. hv injects #MC into the root, without an error code, so its handler sees it
+  as on bare metal, ahead of the event that the failed entry was to inject: an NMI or an interrupt waits, and an
+  exception is discarded, as a processor discards one that a machine check outranks (a fault arises again when its
+  instruction runs again). A second machine check, before or while that #MC is delivered, shuts the root down, as
+  it would a processor.
 
 ## Counters
 
