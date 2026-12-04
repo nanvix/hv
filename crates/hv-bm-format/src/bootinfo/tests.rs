@@ -130,15 +130,33 @@ fn lays_entries_out_as_documented() {
 
 #[test]
 fn drops_a_section_that_does_not_fit_and_still_ends_the_record() {
-    assert_eq!(Writer::new(&mut [0; 15]).err(), Some(Full));
+    assert_eq!(Writer::new(&mut [0; 15]).err(), Some(Rejected::Full));
     let mut buffer = [0; 28];
     let mut writer = Writer::new(&mut buffer).unwrap();
-    assert_eq!(writer.section(Tag::DMAR, |p| p.put(&[1; 5])), Err(Full));
+    let full = Err(Rejected::Full);
+    assert_eq!(writer.section(Tag::DMAR, |p| p.put(&[1; 5])), full);
     // Without the section that didn't fit, one with 4 bytes fills the buffer but for the end.
     writer.section(Tag::DMAR, |p| p.put(&[1; 4])).unwrap();
-    assert_eq!(writer.section(Tag::CMDLINE, |_| Ok(())), Err(Full));
+    assert_eq!(writer.section(Tag::CMDLINE, |_| Ok(())), full);
     let mut expected = b"HVBMREC1".to_vec();
     expected.extend([3, 0, 0, 0, 4, 0, 0, 0, 1, 1, 1, 1]);
+    expected.extend([0; 8]);
+    assert_eq!(writer.finish(), expected);
+}
+
+#[test]
+fn writes_each_tag_once_and_leaves_the_end_marker_to_finish() {
+    let mut buffer = [0; 64];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.section(Tag::DMAR, |p| p.put(b"one")).unwrap();
+    for tag in [Tag::DMAR, Tag::END, Tag(64)] {
+        let section = writer.section(tag, |p| p.put(b"two"));
+        assert_eq!(section, Err(Rejected::Tag), "{tag:?}");
+    }
+    writer.section(Tag(63), |p| p.put(b"new")).unwrap();
+    let mut expected = b"HVBMREC1".to_vec();
+    expected.extend([3, 0, 0, 0, 3, 0, 0, 0, b'o', b'n', b'e']);
+    expected.extend([63, 0, 0, 0, 3, 0, 0, 0, b'n', b'e', b'w']);
     expected.extend([0; 8]);
     assert_eq!(writer.finish(), expected);
 }

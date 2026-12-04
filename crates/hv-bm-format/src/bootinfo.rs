@@ -132,15 +132,23 @@ pub struct MemoryMap<'a> {
     pub descriptors: &'a [u8],
 }
 
-/// A writer's buffer has no room for what it was asked to write.
+/// Why a writer leaves a section out of its record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Full;
+pub enum Rejected {
+    /// The buffer has no room for the section, short of the end marker's.
+    Full,
+    /// The record has the tag's section already, or the tag isn't one that a writer writes: from
+    /// 1 to 63. The end marker's is [`Writer::finish`]'s.
+    Tag,
+}
 
 /// Writes a record into a buffer, a whole section at a time. It keeps the buffer's last bytes for
 /// the end marker, so that a record whose sections fill the buffer still ends complete.
 pub struct Writer<'a> {
     buffer: &'a mut [u8],
     len: usize,
+    /// The tags of the sections in the record, as bits.
+    tags: u64,
 }
 
 /// The payload of the section that a [`Writer`] is writing.
@@ -149,39 +157,44 @@ pub struct Payload<'w, 'a>(&'w mut Writer<'a>);
 impl<'a> Writer<'a> {
     /// Starts a record in `buffer`, with the magic, if the buffer has room for it and the end
     /// marker.
-    pub fn new(buffer: &'a mut [u8]) -> Result<Self, Full> {
+    pub fn new(buffer: &'a mut [u8]) -> Result<Self, Rejected> {
         if buffer.len() < MAGIC.len() + HEADER {
-            return Err(Full);
+            return Err(Rejected::Full);
         }
-        let mut writer = Self { buffer, len: 0 };
+        let mut writer = Self {
+            buffer,
+            len: 0,
+            tags: 0,
+        };
         writer.reserve(MAGIC.len())?.copy_from_slice(&MAGIC);
         Ok(writer)
     }
 
-    /// Appends the section of `tag`, with what `write` puts in its payload. If the buffer has no
-    /// room for it, the record stays as it was.
+    /// Appends the section of `tag`, with what `write` puts in its payload. If the writer rejects
+    /// the section, the record stays as it was.
     pub fn section(
         &mut self,
         tag: Tag,
-        write: impl FnOnce(&mut Payload<'_, 'a>) -> Result<(), Full>,
-    ) -> Result<(), Full> {
+        write: impl FnOnce(&mut Payload<'_, 'a>) -> Result<(), Rejected>,
+    ) -> Result<(), Rejected> {
+        let bit = (1u64.checked_shl(tag.0))
+            .filter(|bit| tag != Tag::END && self.tags & bit == 0)
+            .ok_or(Rejected::Tag)?;
         let start = self.len;
         let written = self.reserve(HEADER).map(drop);
         let length = written
             .and_then(|()| write(&mut Payload(self)))
-            .and_then(|()| u32::try_from(self.len - start - HEADER).map_err(|_| Full));
-        let Ok(length) = length else {
-            self.len = start;
-            return Err(Full);
-        };
+            .and_then(|()| u32::try_from(self.len - start - HEADER).map_err(|_| Rejected::Full));
+        let length = length.inspect_err(|_| self.len = start)?;
         let mut header = Out(&mut self.buffer[start..start + HEADER]);
         header.put(&tag.0.to_le_bytes());
         header.put(&length.to_le_bytes());
+        self.tags |= bit;
         Ok(())
     }
 
     /// Appends [`Tag::BOOT_INFO`]'s section: `info`, at the physical address `address`.
-    pub fn boot_info(&mut self, address: u64, info: &BootInfo) -> Result<(), Full> {
+    pub fn boot_info(&mut self, address: u64, info: &BootInfo) -> Result<(), Rejected> {
         // SAFETY: hv_abi::boot lays BootInfo out with explicit padding only, so each of its
         // size_of::<BootInfo>() bytes is initialized.
         let bytes = unsafe {
@@ -194,7 +207,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Appends [`Tag::MEMORY_MAP`]'s section.
-    pub fn memory_map(&mut self, map: &MemoryMap<'_>) -> Result<(), Full> {
+    pub fn memory_map(&mut self, map: &MemoryMap<'_>) -> Result<(), Rejected> {
         self.section(Tag::MEMORY_MAP, |payload| {
             payload.put(&map.descriptor_size.to_le_bytes())?;
             payload.put(&map.descriptor_version.to_le_bytes())?;
@@ -204,7 +217,7 @@ impl<'a> Writer<'a> {
 
     /// Ends the record with [`Tag::END`]'s empty section, and returns it.
     pub fn finish(self) -> &'a [u8] {
-        let Self { buffer, len } = self;
+        let Self { buffer, len, .. } = self;
         let mut end = Out(&mut buffer[len..len + HEADER]);
         end.put(&Tag::END.0.to_le_bytes());
         end.put(&0u32.to_le_bytes());
@@ -212,11 +225,11 @@ impl<'a> Writer<'a> {
     }
 
     /// Takes the next `size` bytes of the buffer for the record, short of the end marker's.
-    fn reserve(&mut self, size: usize) -> Result<&mut [u8], Full> {
+    fn reserve(&mut self, size: usize) -> Result<&mut [u8], Rejected> {
         let room = self.buffer.len() - HEADER;
         let end = (self.len.checked_add(size))
             .filter(|&end| end <= room)
-            .ok_or(Full)?;
+            .ok_or(Rejected::Full)?;
         let bytes = &mut self.buffer[self.len..end];
         self.len = end;
         Ok(bytes)
@@ -224,12 +237,12 @@ impl<'a> Writer<'a> {
 }
 
 impl Payload<'_, '_> {
-    pub fn put(&mut self, bytes: &[u8]) -> Result<(), Full> {
+    pub fn put(&mut self, bytes: &[u8]) -> Result<(), Rejected> {
         self.0.reserve(bytes.len())?.copy_from_slice(bytes);
         Ok(())
     }
 
-    pub fn entry<E: Entry>(&mut self, entry: &E) -> Result<(), Full> {
+    pub fn entry<E: Entry>(&mut self, entry: &E) -> Result<(), Rejected> {
         entry.encode(self.0.reserve(E::SIZE)?);
         Ok(())
     }
