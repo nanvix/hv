@@ -16,6 +16,9 @@
 //! From them, every mapping that the CPU caches stays tagged with a partition that it holds a pair
 //! of (`lemma_hold_tags`), and, for each live pair of a partition that the hold keeps, what the CPU
 //! caches at the end is what hv-paging's model allows (`pair::lemma_hold_pair`).
+//!
+//! Each IOMMU goes through a hold by a trace of its own, which keeps its caches within the root's
+//! device domain's bound (`units`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
@@ -30,6 +33,7 @@ use super::cpu::{lemma_paired_more, paired, tags_paired};
 
 pub mod call;
 pub mod pair;
+pub mod units;
 
 verus! {
 
