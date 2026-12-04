@@ -260,16 +260,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     timeline premises, and its tags kept paired (`o1::hold`, #1281), and what a CPU caches of a kept partition at a
     hold's end (`lemma_hold_pair`, #1285), with a smaller dead set at the hold's end (#1291).
 - **In review.**
-  - hv's root EPT adapter, which forwards the port for the root EPT's memories to hv-ept's root EPT, is trusted glue
-    whose approved TRUSTED.md row assumes that hv-ept's contracts give the port's (#680, root-vmx); the root
-    partition's half of T4 rests on it. The domain adapter's sentence follows in #678. The port contracts of #1079
-    and #1086 are on the integration branch, for #678 and #680 to forward (#1118, ept-manager).
+  - hv's root EPT adapter (#680, root-vmx) and the root identity domain's adapter (#678, hypercall-core), both now
+    based on main, are trusted glue whose approved TRUSTED.md rows assume that hv-ept's and hv-iommu's contracts give
+    the ports', the items of #1079, #1086, and #1171 included. The root partition's half of T4 rests on them.
   - One CPU's `cpu_ok` at the end of a hold that changes EPTs (`lemma_hold_cpu`, #1293), ept-manager, given that the
     CPU holds no pair of a partition that the hold created, that at each fill it runs a partition of the table at
     the hold's start or end, which the run loop's glue is to give, and that each EPT is `settled` at the hold's end.
     `kept`'s clauses for each EPT's drops (#1292), on its domain conjunct (#1286), hypercall-core, over the IOMMU
-    port's drain count (#1284), ept-manager, and a clause for the children that a hold creates, which follows from
-    hypercall-core, are to give that.
+    port's drain count (#1284), ept-manager, and a clause for the children that a hold creates, with
+    `lemma_settled_kept`, which follows from hypercall-core once #1292 lands, are to give that.
 - **Open.**
   - The rest of the run loop's induction: the CPU-wide step and `system_ok`'s assembly at a hold's end, with
     `memory_ok` and the running clause there as premises, which the memory side and the run loop's glue are to give,
