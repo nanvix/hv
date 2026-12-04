@@ -36,6 +36,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_boot::regions::Region as MapRegion;
 use hv_ept::root::RootEpt;
+use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
 use hv_paging::mem::DirectMem;
 use hv_partition::root::cr::{CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
@@ -439,6 +440,9 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             continue;
         }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
+        if matches!(info.exit, Exit::CrAccess { cr: 0, .. }) && next != Next::Reset {
+            cache_disable(&block);
+        }
         match next {
             Next::Enter { raise } => {
                 if let Some(fault) = raise {
@@ -510,6 +514,25 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     block.set_cr_ownership(cr0_owned(0), cr4_owned());
     block.set_translation(record.ept, VPID);
     block
+}
+
+/// CR0's cache-disable (CD) and not-write-through (NW) bits.
+const CR0_CD: u64 = 1 << 30;
+const CR0_NW: u64 = 1 << 29;
+
+/// Gives this CPU's CR0 the cache-disable bit (CD) of the root vCPU's, after a CR0 write that
+/// exited, which the dispatcher applied to the vCPU's state only: VM entry and VM exit leave
+/// CR0.CD and CR0.NW as they are (SDM Vol. 3C, 27.3.2.1 and 28.5.1), so the CPU's are the ones
+/// that the root runs with, as after its own MOV to CR0. NW stays clear: with CD, it stops the
+/// caches' coherency (SDM Vol. 3A, table 12-5), on which hv's state that other CPUs share relies.
+fn cache_disable(block: &Block) {
+    let cr0 = cr::read_cr0();
+    let wanted = (cr0 & !(CR0_CD | CR0_NW)) | (block.reg(Reg::Cr0) & CR0_CD);
+    if wanted != cr0 {
+        // SAFETY: only CD and NW change, and caching stays coherent with NW clear: hv relies on
+        // coherent memory, not on its caches being on, and CD with NW clear is a valid CR0.
+        unsafe { cr::write_cr0(wanted) };
+    }
 }
 
 /// hv's CR0 bits in the root, PE and PG, with read shadow `shadow`: the vCPU's own, so that only
