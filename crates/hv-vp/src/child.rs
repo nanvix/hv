@@ -119,6 +119,16 @@ pub trait Host<B: ControlBlock> {
             final(rec).keeps_areas(*old(rec)),
     ;
 
+    /// Ends a dispatch that hv refused once it held the VP, before it parks the VP again (one that
+    /// shut down goes back to the caller instead): what the VMM learns of the refusal goes out
+    /// while the dispatch holds the VP, since a partition call may delete a parked VP, and with it
+    /// what the VP held, such as its VMM's page for the run.
+    fn refused(&mut self);
+
+    /// Ends a dispatch whose run stopped for `stop`, as `refused` does: before hv parks the VP
+    /// again, or hands it back shut down.
+    fn ended(&mut self, stop: Stop);
+
     /// The events asserted for the VP that wait for it.
     fn events(&mut self) -> Events;
 
