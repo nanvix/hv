@@ -36,12 +36,12 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
         block.guest().allows_exit(info.exit),
-        !(info.exit is Gated),
+        info.exit.entered(),
+        info.reason == raw.reason,
         info.interrupted is Some ==> raw.idt_vectoring_info & 0x8000_0000 != 0,
         raw.idt_vectoring_info & 0x8000_0000 != 0 ==> info.interrupted is Some
             || info.exit is Unsupported,
         info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
-        info.reason == raw.reason,
 {
     let length = raw.instruction_length;
     let interrupted = event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length);
@@ -103,11 +103,10 @@ fn exit(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
-        !(e is Gated),
+        e.entered(),
 {
     let unsupported = Exit::Unsupported { reason: raw.reason };
-    // A failed VM entry (bit 31) runs no guest. `Processor::enter` reports one that a machine check
-    // failed (basic reason 41) as `Exit::MachineCheck` without decoding it.
+    // A failed VM entry (bit 31) runs no guest.
     if raw.reason & 0x8000_0000 != 0 {
         return unsupported;
     }
@@ -179,7 +178,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
-        !(e is Gated),
+        e.entered(),
 {
     let info = raw.interruption_info;
     let unsupported = Exit::Unsupported { reason: raw.reason };
@@ -202,7 +201,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
         == 0 {
         unsupported
     } else if kind == 3 && vector == 18 {
-        Exit::MachineCheck
+        Exit::MachineCheck { entry: false }
     } else if kind == 3 {
         let q = raw.qualification;
         let payload = if vector == 1 {
@@ -230,12 +229,12 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
 }
 
 /// An exit for a control-register access, by its exit qualification (Table 30-3), if hv owns
-/// bits of the register or it's CR8.
+/// bits of the register, or it's CR8 and both CR8 exits are on (`Intercepts::cr8`).
 fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
-        !(e is Gated),
+        e.entered(),
 {
     let q = raw.qualification;
     let cr = (q & 0xf) as u8;
@@ -264,7 +263,7 @@ fn port_io(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
-        !(e is Gated),
+        e.entered(),
 {
     let q = raw.qualification;
     let size: u8 = match q & 7 {
@@ -302,7 +301,7 @@ fn msr(block: &Block, write: bool, unsupported: Exit) -> (e: Exit)
     ensures
         e.wf(),
         block.guest().allows_exit(e),
-        !(e is Gated),
+        e.entered(),
 {
     let msr = block.vmcs.gprs[1] as u32;
     if block.filter.msr_exits(msr, write) {
