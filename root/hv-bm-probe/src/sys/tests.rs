@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use super::{path, read, text};
+use super::{ONLINE, cpus, parse_cpus, path, read, text};
 use crate::testing::{file, scratch};
 
 #[test]
@@ -15,4 +15,28 @@ fn reads_under_the_root() {
     assert_eq!(read(&root, "sys/class/x/name").unwrap(), b"  name\n");
     assert!(read(&root, "/sys/class/x/other").is_err());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn lists_the_online_cpus() {
+    let root = scratch("sys-cpus");
+    file(&root, ONLINE, "0-1\n");
+    assert_eq!(cpus(&root).unwrap(), [0, 1]);
+    file(&root, ONLINE, "all\n");
+    let error = format!("{:#}", cpus(&root).unwrap_err());
+    assert!(
+        error.ends_with("holds \"all\", not a list of CPUs"),
+        "{error}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn parses_lists_of_cpus() {
+    assert_eq!(parse_cpus("0"), Some(vec![0]));
+    assert_eq!(parse_cpus("0-3,8,10-11"), Some(vec![0, 1, 2, 3, 8, 10, 11]));
+    assert_eq!(parse_cpus("1023"), Some(vec![1023]));
+    for invalid in ["", "3-1", "0-", "0,,1", "0-x", " 0", "0-1024"] {
+        assert_eq!(parse_cpus(invalid), None, "{invalid:?}");
+    }
 }
