@@ -65,6 +65,18 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   VMSAVE, CLGI, STGI, SKINIT, INVLPGA, and VMMCALL): every guest runs with EFER.SVME set, so an SVM instruction that
   a guest could run would act on the host's state, VMLOAD and VMSAVE through system-physical addresses. Every
   intercept that hv uses exists on every SVM CPU, so the intercepts that a child can't turn off map one to one.
+  Beyond the interface's intercepts, every VMCB also intercepts:
+  - SMIs, as KVM and Xen do, so SMM runs in hv's context once STGI lets the SMI in, rather than in guest mode,
+    which would rely on firmware's SMM handler coping with SVM guests. VMX's default treatment has no such exit;
+  - RDPRU, which reads APERF and MPERF at any CPL, past the MSR policy, and which hv hides, as it hides MONITORX.
+
+  INVLPGB and TLBSYNC stay disabled in every VMCB, so they raise #UD in a guest: a guest's broadcast invalidation
+  must never reach other CPUs' ASIDs.
+
+  The backend offers every exception's intercept but #TS's. A #TS exit leaves its error code undefined, and its
+  saved RIP may be the faulting instruction's or the new task's first (§15.12.11), so #TS isn't among the
+  intercepts that a block can ask for. A #DF exit leaves its error code undefined too (§15.12.9), but #DF always
+  pushes 0, so the backend reports 0.
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
   fallback. A block with that intercept, a child's, runs with virtual interrupt masking (V_INTR_MASKING), and hv
   enters it with interrupts enabled under GIF=0, so neither the guest's IF nor its CR8 can hold off the interrupt
@@ -77,6 +89,9 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
   native wherever the CPU has them. IA32_XSS bounds them to a child's own state, as on VMX, but the VMCB doesn't
   hold it, so hv switches it in software. AMD has no user-wait instructions, and its MONITORX and MWAITX share
   MONITOR's and MWAIT's intercepts and stay hidden.
+- **CET:** the VMCB holds S_CET, SSP, and ISST_ADDR, but the APM's VMRUN and #VMEXIT don't say what becomes of
+  them or of the host's. So in v0, until a model of CET under SVM exists, the backend hides CET from every guest,
+  the root included (CPUID 7.0's ECX bit 7 and EDX bit 20, and IA32_XSS's CET bits), and hv owns CR4.CET.
 
 ### Control blocks
 
@@ -179,8 +194,9 @@ The backend decodes every exit code into the interface's normalized exits:
 | Exceptions 0–31 | Exception; #MC is a machine check | #PF's address in EXITINFO2, #DB's conditions from DR6 |
 | ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, on wherever #DB is intercepted; the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
-| VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA | Virtualization instruction | hv injects #UD |
-| INIT, SHUTDOWN | Native INIT, triple fault | — |
+| VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, and RDPRU | Virtualization instruction | hv injects #UD; RDPRU joins them as an instruction that hv hides (#1362) |
+| INIT, SHUTDOWN | Native INIT, triple fault | SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
+| SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
 | Anything else, VMEXIT_INVALID | Unsupported | T8 rules out VMEXIT_INVALID |
 
 ### Instruction lengths and operands without next-RIP
@@ -195,7 +211,8 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
 - **Decode:** a small verified decoder for the intercepted instructions alone: CPUID, RDMSR, WRMSR, HLT, VMMCALL,
   XSETBV, MONITOR, MWAIT, MONITORX, MWAITX, RDPMC, WBINVD, WBNOINVD, INVD, PAUSE, MOV to or from CR0, CR4, and CR8,
   CLTS, LMSW, SMSW, and ICEBP. INT n, INT3, and INTO join them for the length of a software event whose delivery an
-  exit interrupted, which its re-injection needs.
+  exit interrupted, which its re-injection needs. It also tells apart, by opcode alone, the instructions that a
+  backend step must not run ([events](#events-without-virtual-nmis)).
   - Legacy prefixes count toward the length, and REX does only in 64-bit code: elsewhere 40h–4Fh are INC and DEC.
     F3 is part of PAUSE's and WBNOINVD's opcodes, which tells them from NOP and WBINVD.
   - Only INT n has an immediate, its vector byte, and the forms decoded have no displacement, so operand- and
@@ -237,19 +254,51 @@ instructions as on VMX.
     and no event is being delivered. VMX exits there before the guest's next instruction. The backend finds that
     point from the state that it enters the guest with, and checks again after each step:
     - a blocked NMI: the IRET intercept and the step above, whose end is the window unless the IRET faulted;
-    - an interrupt shadow (STI or MOV SS): a step over the one instruction that it covers, as over the IRET;
     - a planned injection: an NMI's delivery sets the blocking, so the IRET path follows. For any other event, the
-      backend kicks its own CPU under GIF=0 before VMRUN, as a request, so hv's NMI handler owes no guest that NMI.
-      VMRUN delivers an injected event before a pending interrupt makes the guest exit, as KVM relies on, so the
-      guest exits right after the delivery, where the backend checks again. If the exit comes first anyway, the
-      event comes back in EXITINTINFO, and its next entry goes without the kick, so the window then waits for that
-      run's exit;
+      backend kicks its own CPU after the gate check, under GIF=0, before VMRUN, as a request, so hv's NMI handler
+      owes no guest that NMI. VMRUN delivers an injected event before a pending interrupt makes the guest exit, as
+      KVM relies on, so the guest exits right after the delivery, which also ends any interrupt shadow, and the
+      backend checks again. If the exit comes first anyway, the event comes back in EXITINTINFO, and its next entry
+      goes without the kick, so the window then waits for that run's exit;
+    - an interrupt shadow (STI or MOV SS), with nothing planned: a step over the one instruction that it covers;
     - otherwise the window is open at entry, and the backend reports it without running the guest, as VMX's exit
       comes before the guest's first instruction.
 
     The backend looks for the window only for a block that asked for one, as the interface allows. The IRET
     intercept, though, stays on while hv tracks a blocked NMI, so for a block that didn't ask, the backend takes the
     IRET's exit and the step itself, and enters the guest again after another gate check, without returning an exit.
+  - **A step** runs one instruction with TF set, IA32_DEBUGCTL.BTF clear, so that TF traps after any instruction,
+    not only after a branch, and no injection planned. #DB, the guest's other exceptions, and physical interrupts
+    are intercepted for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the
+    guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
+    or SYSRET), whose TF stays; and it clears from DR6 only the single-step bit that a trap of its own set. The
+    backend decodes the instruction first, and steps only one that can't observe or keep what the step changed: its
+    trap comes right after it, and it neither saves an RFLAGS image that the guest can read later nor reads or
+    writes IA32_DEBUGCTL:
+    - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, or a far CALL or JMP outside long mode, which
+      save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next instruction; RDMSR or
+      WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; nor anything while the guest's
+      own TF and BTF are both set. That window then waits for the run's next exit;
+    - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
+      long mode), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
+      memory forms: no guest that hv runs in v0 switches tasks.
+
+    A guest that rewrites the instruction between that decode and the step, without the synchronization that the
+    architecture asks of cross-modifying code, may find the step's TF in what the new instruction saves. As with
+    the decoder's fetch ([stability](#instruction-lengths-and-operands-without-next-rip)), that stays within the
+    guest's own state.
+  - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
+    block didn't ask for:
+    - the single-step trap that the backend's TF caused is the backend's alone;
+    - an exception that the block itself intercepts is reported as the interface's exception exit, a #DB with the
+      guest's own debug conditions, as VMX would report them;
+    - one that only the step intercepts, the guest's own breakpoint or single-step trap among them, the backend
+      delivers to the guest, as the processor would have, with its CR2 or DR6;
+    - a physical interrupt that only the step intercepts, at the root, ends the step before its instruction: the
+      backend enters the guest again without the step, so the root takes the interrupt itself, and steps later;
+    - an instruction that exits by itself ends the step with that exit.
+
+    After any of these, the backend checks again at the next entry.
   - An exit that cut an NMI's delivery short leaves NMIs unblocked (the interface's rule from #785), which holds
     here by construction.
 - **Software interrupts and exceptions:** without next-RIP, VMRUN can't inject INTn, INT3, or INTO with the right
@@ -311,7 +360,8 @@ NPT is the interface's second nested-paging format, beside EPT, and reuses what 
   fresh ASIDs on its CPU, at their next VMRUN: a partition's flush, the ASIDs that ran under its nested root; a VP's,
   its ASID. A retired ASID's translations stay in the TLB, but no VMRUN uses it until the CPU has flushed every ASID
   (TLB_CONTROL 1). That happens when the CPU runs out of ASIDs, which starts a new generation, and for a flush of
-  everything.
+  everything. A CPU hands out at most 255 ASIDs per generation, whatever its ASID count, so a small table records
+  exactly what each one stands for; the cost is a flush of every ASID per 255 fresh ones.
 - **The deferral is sound** only because nothing runs in a guest ASID before the CPU's next VMRUN. The backend's
   flush states and proves it, so a later path into a guest can't break it silently. hv's own translations aren't in
   a guest ASID and are flushed as today.
@@ -348,8 +398,9 @@ The crate mirrors `hv-vmx`, with specifications, proofs, and tests in their own 
 `hv-hwspec` gains SVM models from AMD's APM Vol. 2. They follow the APM's structure and hold hardware facts only, as
 the VMX models do; a small capabilities summary is what `hv-svm` turns into the interface's capabilities. Each is a
 new model, so each goes to the owner for approval, in this order:
-1. **Capabilities and the VMCB's fields:** CPUID 8000_000Ah, and the control and save areas' fields with their
-   widths and meanings. The byte layout stays in `hv-svm`'s tests.
+1. **Capabilities, enabling SVM, and the VMCB's fields:** CPUID 8000_000Ah, with HOST_MCE_OVERRIDE; EFER.SVME,
+   VM_CR's LOCK and SVMDIS, and the host save area's address (§15.4); and the control and save areas' fields with
+   their widths and meanings. The byte layout stays in `hv-svm`'s tests.
 2. **VMRUN's consistency checks** (§15.5.1, with EVENTINJ's legality, §15.20, and nested paging's, §15.25): the
    entry-check model, SVM's analog of the VM-entry checks (T8).
 3. **NPT walks, nested page faults, and memory types** (§15.25): the nested walk over the long-mode paging model,
@@ -416,7 +467,9 @@ their owners' agreement:
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
   SVM it's the VMCB's save area, without the state that VMLOAD and VMSAVE move. That part becomes a function of the
-  backend.
+  backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386), which Linux avoids by
+  not using XSAVES there, so a child's switch on those CPUs, which uses XSAVES today, avoids it there or runs no
+  children there.
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
   policy use VMX's CR-exit model. The SVM backend reports a CR write as an exit exactly when VMX would, so those
   proofs carry over once they rest on the interface's statement of that condition rather than on VMX's model.
@@ -434,15 +487,53 @@ their owners' agreement:
 - **The interface's nested types, virt-arch-abstraction:** `hv-virt`'s rights and memory types, which `hv-vp` and
   `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
   nested-paging trait built on the format trait, waits for the chain.
-- **The speculation mitigations, a gate, world-switch, with smp-bringup for the trampoline's parts:** no guest but
+- **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
+  follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
+  AMD, the root's view and a child's also hide SVM (8000_0001h ECX bit 2, and leaf 8000_000Ah), MONITORX (ECX bit
+  29), INVLPGB and TLBSYNC (8000_0008h EBX bit 3), which every VMCB leaves disabled, RDPRU (EBX bit 4), and memory
+  encryption (leaf 8000_001Fh), which v0 doesn't give guests. Every access to the MSR map's third range reaches
+  hv's MSR policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for each AMD MSR
+  that Linux uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to
+  writes. A child's accesses there go to its VMM, as for any MSR that its policy doesn't cover.
+- **T3's statement under SVM, abstract-spec, with hwspec and acpi-root-view** (orchestrator, 2026-12-04,
+  provisional): hv-spec's platform records the backend, and T3's confinement of the root gains AMD's conjuncts
+  under SVM:
+  - hv owns EFER.SVME, as it owns CR4.VMXE on VMX;
+  - the SVM instructions raise #UD for the root, and VMMCALL is its hypercall at CPL 0, with #UD above it, as
+    VMCALL is on VMX;
+  - the AMD MSRs that the root's writes never reach (sealed): VM_CR, VM_HSAVE_PA, the SVM lock key, SMM's base,
+    address, mask, and control, the memory layout (SYSCFG, the top-of-memory registers, the I/O range registers,
+    and the configuration-space base), the microcode loader, CPUID's override registers, the TSC ratio, and SEV's;
+  - the AMD MSR bits that the root never changes (pinned): HWCR's SMM lock and its MCA-status write enable, and the
+    controls that the mitigations gate sets.
+
+  hwspec checks the list against the APM, abstract-spec states it, and acpi-root-view describes the root's AMD
+  policy and proves that it keeps the list, before the root runs under SVM.
+- **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
   hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
-  - the return-stack fill after #VMEXIT (or the VMCB's CLEAR_RAP on CPUs with ERAPS), and IBPB around VMRUN on
-    both directions of each dispatch (the owner's rule);
+  - the return-stack fill after #VMEXIT, and IBPB around VMRUN on both directions of each dispatch (the owner's
+    rule). The VMCB's CLEAR_RAP isn't needed, since no guest of hv's can run SVM;
   - SRSO;
-  - speculative store bypass: VIRT_SSBD, or SSBD through IA32_SPEC_CTRL.
+  - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP;
+  - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
+    VMRUN on the CPUs that TSA affects. VERW clears that state only with microcode that has AMD's fix, so what hv
+    does on an affected CPU without it, refusing to run children there or running them exposed, follows the
+    mitigations' rule for missing microcode, which covers every measure here that needs microcode and is still
+    open;
+  - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
+    unless the CPU says it always is;
+  - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
+    quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
+    FPDSS (Zen1), and Zen2's op-cache isolation.
 
+  The controls that these set at each CPU's start stay set: the root's MSR policy pins them ([T3's
+  statement](#cross-line-items)).
+
+  As on VMX, the parts that run at each exit protect hv from children, and indirect-branch protection and the
+  IA32_SPEC_CTRL switch cover every guest, so the gate holds the root too. The world switch's page lists the
+  measures CPU by CPU ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
   Their first step, #1341, has `hv-vp`'s mitigation choice read AMD's enumeration (CPUID 8000_0008h's EBX: IBPB,
   IBRS, STIBP, SSBD, and PSFD) beside Intel's. Until the rest lands, hv's IA32_SPEC_CTRL value on AMD is 0, which is
   safe only while no guest of that kind runs. The mitigations run before STGI, so no NMI can arrive first, and every
@@ -456,7 +547,7 @@ Every PR stays under about 400 changed lines, with proofs and tests in their own
 ```mermaid
 flowchart LR
     subgraph Models
-        M1["caps, VMCB fields"] --> M2["VMRUN checks"]
+        M1["caps, enabling, VMCB fields"] --> M2["VMRUN checks"]
         M3["NPT walks, faults, types"]
         M4["ASIDs, TLB_CONTROL"]
         M5["#VMEXIT, exit codes"]
@@ -492,12 +583,14 @@ flowchart LR
     S --> R["svm-root-smoke, then children"]
     N4 --> R
     V5 --> MIT["AMD mitigations: the gate"] --> R
+    POL["AMD leaves and MSRs in the root's policies"] --> R
 ```
 
 The probe is part 0 (#1059, #1060), the PLAN order is #1326, and `svm-probe` joins CI in #1328. AMD-Vi follows the
 root's run under SVM. The cross-line items don't: the partitions' ports, T4's cache model, the root's CR policy, the
-root's machine checks, VMMCALL in `hvdrv`, and the mitigations, which gate every guest but hv's own test guests, come
-before the root runs under SVM; T6 and the interface's nested types come before children do.
+root's machine checks, VMMCALL in `hvdrv`, AMD's leaves and MSRs in the root's policies, and the mitigations, which
+gate every guest but hv's own test guests, come before the root runs under SVM; T6, a child's view of AMD's leaves,
+and the interface's nested types come before children do.
 
 ## Open points
 
