@@ -147,7 +147,8 @@ limitation.
 - The identity EPT carries these types with IPAT = 0, so the root's PAT still applies. For example, EPT UC
   combined with PAT WC gives WC, so write-combining framebuffers work.
 - The root's MTRR reads and writes go to one shadow for the whole root, not one per vCPU, because Linux programs the
-  same MTRRs on every CPU and the identity EPT has one set of memory types. The root sees at most 16 variable ranges.
+  same MTRRs on every CPU and the identity EPT has one set of memory types. The root has the processor's variable
+  ranges: hv refuses to start on a processor with more than 16, the most that the shadow holds.
   An invalid write gets #GP. A write that changes the shadow retypes the identity EPT in two steps, each followed by
   an acknowledged invalidation of the root's translations, under hv's lock (orchestrator, 2026-12-02):
 
@@ -188,11 +189,12 @@ sequenceDiagram
     FRED (hv's VMX model assumes that FRED transitions are off);
   - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
     nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
-  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, HFI and
-    Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX force-abort, architectural LBRs,
-    HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and fields, and only their dedicated
-    leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH, HRESET's 20H, and PCONFIG's
-    1BH): the leaves they share with other features keep the rest of their enumeration;
+  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, fast
+    `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX
+    force-abort, architectural LBRs, HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and
+    fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
+    and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
+    features keep the rest of their enumeration;
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and

@@ -17,13 +17,24 @@
 //! on the mapped frames alone are allowed. `cache_ok` thus holds:
 //! - from hv's takeover on (`lemma_contexts_invalidated`, `lemma_global`);
 //! - through fills (`lemma_fill`), evictions (`lemma_evict`), and drains (`lemma_drain`);
-//! - through hides and reveals (`Iommu::lemma_cache_kept`).
+//! - through hides and reveals (`Iommu::lemma_cache_kept`), and through each of their writes
+//!   (`Iommu::lemma_write`).
 //!
-//! The lemmas relate the states before and after a hide or a reveal. In between, each of
-//! hv-paging's steps keeps the tables and writes to a table already in the tree only once, after
-//! it fills any new table, so every state that the hardware sees relates to them in the same way.
+//! Hides and reveals change the domain's tables one write at a time. Each memory that the tables
+//! pass through holds the tables of a domain like the one before or after the change, which maps
+//! only frames that one of those two maps, and it keeps the tables that the memory before the
+//! write held (`Domain::written`). So after every write, a unit's walks reach only allowed
+//! frames, and they still reach the paging-structure entries that its caches hold.
 //!
 //! Through such caches, a request reaches only allowed frames (`lemma_access`).
+//!
+//! `Iommu::dma_ok` states the invariant for each of hv's units, over the memory of every table
+//! that they walk (`Iommu::memory`): through such caches, DMA reaches only the frames that the
+//! domain maps and those hidden since the last drain (`Iommu::lemma_dma_reach`), and writes that
+//! miss those tables keep the invariant (`Iommu::lemma_dma_framed`). So do fills, evictions,
+//! drains, hides, and reveals (`Iommu::lemma_dma_fill`, `Iommu::lemma_dma_evict`,
+//! `Iommu::lemma_dma_drain`, and `Iommu::lemma_dma_kept`), and calls that keep each unit's
+//! capabilities and the root table, such as `Iommu::next_fault` (`Iommu::lemma_dma_same`).
 
 use crate::context::ROOT_DID;
 use hv_hwspec::addr::{DmaAddr, PhysAddr, PhysMem, frame_number};

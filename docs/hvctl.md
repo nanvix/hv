@@ -83,7 +83,9 @@ image = "/usr/lib/hv/payloads/hello.bin"
 
 ## The VMMs' command lines
 
-`hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. For
+`hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. With
+`--bench` in `args`, `hv-testvmm` also completes the exit-latency benchmarks' port and MMIO writes, and reports
+the round trips of the `RUN_VP` calls that end in them ([performance](perf.md)). For
 OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB
 --guest-shutdown-action exit --guest-reset-action exit:3 --guest-crash-action exit:4 --com1 stderr`,
 then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi firmware=<firmware> --x2apic on`, then `--disk
@@ -97,6 +99,12 @@ matters under nested virtualization, where every exit to the VMM is slow: mu_msv
 and turns interrupts back on before it returns from the tick, so a tick whose exits take longer than the timer's
 period lets the next tick nest, until the firmware's stack overflows. Linux switches its APIC to x2APIC mode itself
 when it runs with the HV#1 interface.
+
+`args` can name the backend too, to give it options, as `--hypervisor hv:<key>=<value>,...`; `hvctl` then leaves
+out its own `--hypervisor hv`. From the fork's commit 504b7208 on, `stimer_floor_ms=<n>` sets the shortest period
+of the guest's periodic synthetic timers, which mu_msvm's tick uses: 50 ms by default, so that slow exits don't let
+the ticks nest; more for a host whose exits are slower still; 0 for none. The root runs no other backend, so a
+manifest that names another is invalid.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service
 stops. It exits with status 3 when the guest resets, as Linux does on a reboot, and with 4 when it triple-faults.

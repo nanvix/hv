@@ -3,7 +3,10 @@
 
 use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
-use hv_abi_verus::policy::MSR_POLICY_MAX;
+use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
+use hv_abi_verus::policy::{
+    HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX,
+};
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
@@ -11,7 +14,7 @@ use hv_mm::table::FrameTable;
 
 use super::*;
 use crate::doubles::ports::{Cpus, Domain, RootMap, Space, ram};
-use crate::doubles::vps::Directory;
+use crate::doubles::vps::{Directory, HIDDEN_LEAF};
 use crate::partition::TSC_OFFSET;
 use crate::ports::vps::MAX_VPS;
 
@@ -110,6 +113,53 @@ fn msr_policy(p: u64, count: u32, reserved: u32, ranges: &[(u32, u32)]) -> Page 
     page
 }
 
+/// SET_HYPERCALL_POLICY's input for child `p`: the count `count`, the reserved field `reserved`,
+/// and `codes`.
+fn hypercall_policy(p: u64, count: u32, reserved: u32, codes: &[u16]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, count.into(), 4);
+    put(&mut page, 12, reserved.into(), 4);
+    for (k, &code) in codes.iter().enumerate() {
+        put(&mut page, 16 + 2 * k, code.into(), 2);
+    }
+    page
+}
+
+/// SET_VP_CPUID's input for VP `index` of child `p`: the count `count`, and `entries`, each a
+/// leaf, a subleaf, the flags, EAX, and the reserved field.
+fn vp_cpuid(p: u64, index: u32, count: u32, entries: &[(u32, u32, u32, u32, u32)]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, count.into(), 4);
+    for (k, &(leaf, subleaf, flags, eax, reserved)) in entries.iter().enumerate() {
+        for (off, value) in [
+            (0, leaf),
+            (4, subleaf),
+            (8, flags),
+            (12, eax),
+            (28, reserved),
+        ] {
+            put(&mut page, 16 + 32 * k + off, value.into(), 4);
+        }
+    }
+    page
+}
+
+/// GET_SUPPORTED_CPUID's input: the count `count`, the reserved field `reserved`, and `queries`,
+/// each a leaf and a subleaf.
+fn supported(count: u32, reserved: u32, queries: &[(u32, u32)]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, count.into(), 4);
+    put(&mut page, 4, reserved.into(), 4);
+    for (k, &(leaf, subleaf)) in queries.iter().enumerate() {
+        put(&mut page, 8 + 8 * k, leaf.into(), 4);
+        put(&mut page, 12 + 8 * k, subleaf.into(), 4);
+    }
+    page
+}
+
 #[test]
 fn create_vp_decodes_its_input_and_fails_with_the_status_of_its_reason() {
     let mut t = table(2);
@@ -201,6 +251,133 @@ fn set_msr_policy_reads_as_many_ranges_as_its_count_says() {
         t.msr_policy_call(pre(), &msr_policy(1, 0, 0, &[])).0,
         code::INVALID_PARTITION_STATE
     );
+}
+
+#[test]
+fn set_hypercall_policy_reads_as_many_codes_as_its_count_says() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let cases = [
+        (hypercall_policy(1, 0, 1, &[]), code::INVALID_PARAMETER),
+        (
+            hypercall_policy(1, HYPERCALL_POLICY_MAX + 1, 0, &[]),
+            code::INVALID_PARAMETER,
+        ),
+        // hv has no fast path yet, so it takes no code.
+        (
+            hypercall_policy(1, 1, 0, &[0x0002]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            hypercall_policy(1, HYPERCALL_POLICY_MAX, 0, &[]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            hypercall_policy(2, 1, 0, &[0x0002]),
+            code::INVALID_PARTITION_ID,
+        ),
+        (hypercall_policy(1, 0, 0, &[0x0002]), code::SUCCESS),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.hypercall_policy_call(pre(), &page).0, status);
+    }
+    assert_eq!(
+        PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+        Ok(())
+    );
+    let page = hypercall_policy(1, 0, 0, &[]);
+    assert_eq!(
+        t.hypercall_policy_call(pre(), &page).0,
+        code::INVALID_PARTITION_STATE
+    );
+}
+
+#[test]
+fn set_vp_cpuid_refuses_malformed_or_duplicate_entries_and_features_that_hv_cannot_virtualize() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    let ss = SUBLEAF_SIGNIFICANT;
+    let two = [(7, 0, ss, 0, 0), (7, 1, ss, 5, 0)];
+    let cases = [
+        (
+            vp_cpuid(1, 0, SET_CPUID_MAX + 1, &[]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(1, 0, 2, 0, 0)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(1, 0, 0, 0, 1)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(1, 3, 0, 0, 0)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 2, &[(7, 1, ss, 0, 0), (7, 1, ss, 5, 0)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 2, &[(7, 0, 0, 0, 0), (7, 0, 0, 5, 0)]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(HIDDEN_LEAF, 0, 0, 0, 0)]),
+            code::CPUID_FEATURE_VALIDATION_ERROR,
+        ),
+        (
+            vp_cpuid(1, 0, 1, &[(0xd, 0, ss, 1 << 17, 0)]),
+            code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
+        ),
+        (vp_cpuid(2, 0, 0, &[]), code::INVALID_PARTITION_ID),
+        (vp_cpuid(1, 1, 0, &[]), code::INVALID_VP_INDEX),
+        // The VP's first table takes a pool frame, and the pool has none.
+        (vp_cpuid(1, 0, 2, &two), code::INSUFFICIENT_MEMORY),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.cpuid_call(pre(), &page).0, status);
+    }
+    MemoryCalls::begin_reps(&mut t, pre());
+    assert_eq!(MemoryCalls::deposit(&mut t, pre(), 0x50).0, Ok(()));
+    MemoryCalls::end_reps(&mut t, pre());
+    // Only as many entries as the count says are read.
+    let malformed_third = [two[0], two[1], (1, 3, 0, 0, 1)];
+    assert_eq!(
+        t.cpuid_call(pre(), &vp_cpuid(1, 0, 2, &malformed_third)).0,
+        code::SUCCESS
+    );
+    assert_eq!(
+        PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+        Ok(())
+    );
+    assert_eq!(
+        t.cpuid_call(pre(), &vp_cpuid(1, 0, 0, &[])).0,
+        code::INVALID_PARTITION_STATE
+    );
+}
+
+#[test]
+fn get_supported_cpuid_writes_16_bytes_of_results_per_query() {
+    let t = table(1);
+    let mut out = [0xff; PAGE_SIZE];
+    for page in [
+        supported(1, 1, &[]),
+        supported(SUPPORTED_CPUID_MAX + 1, 0, &[]),
+    ] {
+        let (status, length, _) = t.supported_cpuid_call(pre(), &page, &mut out);
+        assert_eq!((status, length), (code::INVALID_PARAMETER, 0));
+    }
+    let page = supported(2, 0, &[(7, 1), (0x4000_0000, 0), (3, 3)]);
+    let (status, length, _) = t.supported_cpuid_call(pre(), &page, &mut out);
+    assert_eq!((status, length), (code::SUCCESS, 32));
+    // The double supports a leaf's own number and subleaf, and nothing in the hypervisor range.
+    assert_eq!(out[..16], [7, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(out[16..32], [0; 16]);
+    assert_eq!(out[32], 0xff);
 }
 
 #[test]
@@ -308,4 +485,30 @@ fn passes_the_abi_access_rights_both_ways() {
     );
     assert_eq!(MemoryCalls::query_gpa(&t, pre(), 1, 6), Ok(None));
     MemoryCalls::end_reps(&mut t, pre());
+}
+
+#[test]
+fn reports_the_counters_or_why_there_are_none() {
+    let mut t = table(3);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    MemoryCalls::begin_reps(&mut t, pre());
+    assert_eq!(
+        MemoryCalls::map_gpa(&mut t, pre(), 1, 0, 0x10, READ_WRITE, false).0,
+        Ok(())
+    );
+    MemoryCalls::end_reps(&mut t, pre());
+    // Stats reports the table's own counters: one mapped page, and the pool frames that hold the
+    // child's tables.
+    let counts = t.partition_counts(1).unwrap();
+    assert_eq!(counts.mapped_pages, 1);
+    assert!(counts.pool_frames > 0);
+    let stats = PartitionStats {
+        vps: counts.vps as u64,
+        mapped_pages: counts.mapped_pages,
+        pool_frames: counts.pool_frames,
+    };
+    assert_eq!(t.partition_stats(pre(), 1), Ok(stats));
+    assert_eq!(t.partition_stats(pre(), 2), Err(code::INVALID_PARTITION_ID));
+    assert_eq!(t.vp_stats(pre(), 2, 0), Err(code::INVALID_PARTITION_ID));
+    assert_eq!(t.vp_stats(pre(), 1, 0), Err(code::INVALID_VP_INDEX));
 }

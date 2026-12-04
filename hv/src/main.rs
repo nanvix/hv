@@ -18,7 +18,8 @@ mod gdt;
     feature = "test-pf",
     feature = "test-crash",
     feature = "test-hang",
-    feature = "test-mce"
+    feature = "test-mce",
+    feature = "test-dma"
 ))]
 mod hooks;
 mod idt;
@@ -147,6 +148,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     let ept = root::build(&table, &regions);
     #[cfg(feature = "test-root")]
     root::smoke::reserve(&table);
+    #[cfg(feature = "test-dma")]
+    hooks::dma::probe(&mut vtd, &table, layout.pool);
     // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
     #[cfg(not(feature = "test-root"))]
     let kernel = ept.and_then(|_| linux::load(&boot, &regions, &table));
