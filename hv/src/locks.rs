@@ -9,7 +9,7 @@
 
 use alloc::vec::Vec;
 use core::fmt;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use hv_abi::boot::UnsafeSettings;
 use hv_boot::locks::table::{self, BASE_BITS, BGSM, LOCKS, TSEGMB};
@@ -26,6 +26,10 @@ use crate::stop;
 static SMRR_BASE: AtomicU64 = AtomicU64::new(0);
 static SMRR_PHYSMASK: AtomicU64 = AtomicU64::new(0);
 
+/// Whether hv.toml's override lets hv start on a platform whose locks are open, as `check` found
+/// it, for the APs.
+static UNLOCKED: AtomicBool = AtomicBool::new(false);
+
 /// The index of the first CPU whose SMRR differs from the bootstrap processor's, if any.
 static SMRR_DIFFERS: AtomicU32 = AtomicU32::new(NONE);
 const NONE: u32 = u32::MAX;
@@ -35,6 +39,7 @@ const NONE: u32 = u32::MAX;
 /// TSEG, or if it doesn't know the host bridge, unless `unsafe_settings` lets it, with a warning.
 pub fn check(unsafe_settings: UnsafeSettings) {
     let unlocked = unlocked(unsafe_settings);
+    UNLOCKED.store(unlocked, Ordering::Relaxed);
     if unlocked {
         warning!(
             "hv.toml's unsafe_unlocked_platform is set: hv starts even if firmware left a lock \
@@ -106,11 +111,14 @@ fn smrr(unlocked: bool) {
 }
 
 /// Checks, on an AP before it comes online, that it has the SMRR that `check` recorded on the
-/// bootstrap processor, if it recorded one. `check_cpus` refuses to start if it doesn't.
-pub fn check_cpu(index: u32) {
+/// bootstrap processor, if it recorded one, and returns whether the AP may come online. An AP whose
+/// SMRR differs records it, for `check_cpus` to refuse to start, and stays offline unless hv.toml's
+/// override lets it come online: so it never runs a root vCPU, even if it gets here only after
+/// `check_cpus` ran.
+pub fn check_cpu(index: u32) -> bool {
     let mask = SMRR_PHYSMASK.load(Ordering::Acquire);
     if mask == 0 {
-        return;
+        return true;
     }
     let base = SMRR_BASE.load(Ordering::Relaxed);
     // SAFETY: as in `smrr`, on this AP, which runs on hv's IDT.
@@ -120,13 +128,16 @@ pub fn check_cpu(index: u32) {
             msr::try_read(IA32_SMRR_PHYSMASK),
         )
     };
-    if mine != (Some(base), Some(mask)) {
-        let _ = SMRR_DIFFERS.compare_exchange(NONE, index, Ordering::AcqRel, Ordering::Acquire);
+    if mine == (Some(base), Some(mask)) {
+        return true;
     }
+    let _ = SMRR_DIFFERS.compare_exchange(NONE, index, Ordering::AcqRel, Ordering::Acquire);
+    UNLOCKED.load(Ordering::Relaxed)
 }
 
-/// Refuses to start, on the bootstrap processor once the APs are online, if one of them has an
-/// SMRR other than the bootstrap processor's, unless `unsafe_settings` lets it, with a warning.
+/// Refuses to start, on the bootstrap processor once the APs are online, if an AP found that its
+/// SMRR isn't the bootstrap processor's, unless `unsafe_settings` lets it, with a warning. Such an
+/// AP stays offline either way, unless the override lets it come online.
 pub fn check_cpus(unsafe_settings: UnsafeSettings) {
     let index = SMRR_DIFFERS.load(Ordering::Acquire);
     if index != NONE {

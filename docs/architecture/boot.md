@@ -76,9 +76,9 @@ the host bridge places between TSEGMB and BGSM, the same on every CPU, which kee
 and, as defense in depth, the lock bits of GGC, PAVPC, DPR, PAM0 (which locks every PAM register), TOM, TOUUD, BDSM,
 BGSM, TSEGMB, and TOLUD. It reads them through the legacy PCI configuration ports and `rdmsr`, where an MSR that the
 processor doesn't have counts as open; each AP compares its SMRR with the bootstrap processor's before it comes
-online. hv refuses to start if a lock is open, if SMRR doesn't cover TSEG on every CPU, or if it doesn't know the
-host bridge, as on other Intel lines, servers, and AMD platforms, unless the development-only
-`unsafe_unlocked_platform` says otherwise.
+online, and one whose SMRR differs stays offline. hv refuses to start if a lock is open, if SMRR doesn't cover TSEG
+on every CPU, or if it doesn't know the host bridge, as on other Intel lines, servers, and AMD platforms, unless the
+development-only `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 refuses a DMAR without units, a unit outside PCI segment 0, the only one

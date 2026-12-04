@@ -6,7 +6,8 @@
 //! and waits for it to come online. Every AP, SMT siblings included, sets itself up with machine
 //! checks enabled where the processor has them, since the trampoline takes CR4 over from the
 //! bootstrap processor: a broadcast machine check that finds CR4.MCE clear on any thread shuts the
-//! machine down. It records whether its SMRR is the bootstrap processor's (`locks`). Then it parks.
+//! machine down. One whose SMRR isn't the bootstrap processor's stays offline (`locks`). Then it
+//! parks.
 //!
 //! An AP claims its start once it has left the trampoline, and the bootstrap processor gives up on
 //! an AP that doesn't claim it in time, with the same atomic exchange. So exactly one of them
@@ -90,8 +91,11 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     unsafe { percpu::install(cpu, stacks::ist(cpu.index)) };
     // SAFETY: the bootstrap processor built the IDT, and `install` loaded this CPU's TSS.
     unsafe { idt::load() };
-    // hv refuses to start if this CPU's SMRR isn't the bootstrap processor's (`locks::check_cpus`).
-    locks::check_cpu(cpu.index);
+    // An AP whose SMRR isn't the bootstrap processor's stays offline, and hv refuses to start
+    // (`locks::check_cpus`).
+    if !locks::check_cpu(cpu.index) {
+        park();
+    }
     // The bootstrap processor checked that the processor has an x2APIC.
     if apic::enable() {
         // SAFETY: this is the CPU's own data, it isn't online yet, it has moved onto hv's page
