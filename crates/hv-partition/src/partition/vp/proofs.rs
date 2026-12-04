@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_spec::hypercall::partition::tsc_offset_property;
-use hv_spec::hypercall::vp::{create, delete, set_state, tsc_register};
+use hv_spec::hypercall::vp::{create, delete, own_regs, page_registers, set_state, tsc_register};
 use hv_spec::hypercall::{Call, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
@@ -12,11 +12,66 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
-use super::spec::{last, names_of, only_vps, refreshed, regs_of};
+use super::spec::{last, lists, names_of, only_vps, refreshed, regs_of, written};
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
 verus! {
+
+/// The registers that `names` name aren't the hypercall page's: they're v0's.
+pub(super) proof fn lemma_names_no_page<V: Vps>(names: Seq<u32>)
+    requires
+        forall|k: int| 0 <= k < names.len() ==> V::known(#[trigger] names[k] as nat),
+    ensures
+        names_of(names).disjoint(page_registers()),
+    decreases names.len(),
+{
+    V::lemma_known_pages();
+    if names.len() > 0 {
+        let rest = names.drop_last();
+        assert forall|k: int| 0 <= k < rest.len() implies V::known(#[trigger] rest[k] as nat) by {
+            assert(rest[k] == names[k]);
+        }
+        lemma_names_no_page::<V>(rest);
+        assert(V::known(names[names.len() - 1] as nat));
+    }
+}
+
+/// The registers that `pairs` give aren't the hypercall page's, when each pair names one of v0's.
+pub(super) proof fn lemma_pairs_no_page<V: Vps>(pairs: Seq<(u32, u128)>)
+    requires
+        forall|k: int| 0 <= k < pairs.len() ==> V::known(#[trigger] pairs[k].0 as nat),
+    ensures
+        regs_of(pairs).dom().disjoint(page_registers()),
+{
+    V::lemma_known_pages();
+    assert forall|n: RegId| #[trigger]
+        regs_of(pairs).contains_key(n) implies !page_registers().contains(n) by {
+        let k = lemma_regs_of_present(pairs, n);
+    }
+}
+
+/// The registers that SetVpRegisters writes aren't the hypercall page's: its lists name v0's.
+pub(super) proof fn lemma_written_no_page<V: Vps>(
+    pairs: Seq<(u32, u128)>,
+    dirty: Seq<(u32, u128)>,
+    state: Option<u128>,
+)
+    requires
+        lists::<V>(pairs, dirty),
+    ensures
+        written(regs_of(dirty), state, regs_of(pairs)).dom().disjoint(page_registers()),
+{
+    V::lemma_known_pages();
+    lemma_pairs_no_page::<V>(pairs);
+    lemma_pairs_no_page::<V>(dirty);
+    let w = written(regs_of(dirty), state, regs_of(pairs));
+    assert forall|n: RegId| #[trigger] w.contains_key(n) implies !page_registers().contains(n) by {
+        if !regs_of(pairs).contains_key(n) && !regs_of(dirty).contains_key(n) {
+            assert(n == INTERRUPT_STATE as nat);
+        }
+    }
+}
 
 /// A table whose VP directory changed nothing that hv-spec sees, such as when a CreateVp that found
 /// no pool frame gave back the frames that it took, refines the same state.
@@ -678,6 +733,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         ),
         regs.contains_key(TSC as nat) == offset is Some,
         offset is Some ==> o == offset->0 as int,
+        regs.dom().disjoint(page_registers()),
     ensures
         after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),
 {
@@ -685,6 +741,8 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     let lin = pre.with_vp(v, vp);
     let x = Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp };
     let post = set_state(lin, v, regs, activity, o);
+    // The call writes none of the hypercall page's registers, which v0 doesn't know.
+    assert(own_regs(regs) == regs);
     let written = pre.with_vp(v, x);
     crate::partition::stats::proofs::lemma_counted_slot(before, p);
     crate::partition::stats::proofs::lemma_counted_same(before.child(p), after.child(p));
