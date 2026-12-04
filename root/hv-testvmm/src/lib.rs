@@ -21,7 +21,7 @@ use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit, Hv, MapFlags, Partition, Vp};
 
 pub use setup::PAYLOAD;
-pub use stress::{STOP, WINDOW, WINDOW_PAGES};
+pub use stress::{READY_PORT, STOP, WINDOW, WINDOW_PAGES};
 
 /// The console port: the payload prints the bytes that it writes to it.
 pub const CONSOLE_PORT: u16 = 0xe9;
@@ -145,10 +145,15 @@ fn complete(vp: &mut Vp, io: &IoPortIntercept, console: &mut impl Write) -> Resu
         }
         _ => bail!("the payload wrote to port {port:#x}"),
     }
+    skip(vp, io);
+    Ok(None)
+}
+
+/// Moves VP `vp` past the port access `io`.
+fn skip(vp: &mut Vp, io: &IoPortIntercept) {
     let registers = &mut vp.run_page().registers;
     registers.rip = io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf);
     registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
-    Ok(None)
 }
 
 /// A VM's memory: zeroed and anonymous.

@@ -70,10 +70,23 @@ fn waits_for_a_page_until_it_is_back_or_the_stress_ends() {
 }
 
 #[test]
-fn stops_churning_once_the_stress_ends() {
+fn churns_once_the_payload_is_ready_and_stops_once_the_stress_ends() {
     let (window, partition, fake) = window();
+    window.start();
     assert_eq!(churn(&partition, &window, 3).unwrap(), 3);
     assert_eq!(mapped_gpas(&fake, &partition).len(), WINDOW_PAGES);
     window.end();
     assert_eq!(churn(&partition, &window, 3).unwrap(), 0);
+}
+
+#[test]
+fn does_not_churn_before_the_payload_is_ready() {
+    let (window, partition, _fake) = window();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(Duration::from_millis(20));
+            window.end();
+        });
+        assert_eq!(churn(&partition, &window, 3).unwrap(), 0);
+    });
 }
