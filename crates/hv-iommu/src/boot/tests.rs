@@ -8,12 +8,14 @@ use super::*;
 use crate::caps::Unsupported;
 use crate::mem::VtdMem;
 use crate::regs::TE;
-use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word, host_clflush};
 
-/// Memory for tables and queues in host pages, which it reaches at their addresses.
+/// Memory for tables and queues in host pages, which it reaches at their addresses, and which
+/// flushes its writes if the host has `clflush`.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables and queues use.
-    unsafe { VtdMem::new(0, true) }
+    // SAFETY: the tests' frames are host pages that only their tables and queues use, and the
+    // memory flushes only where CPUID reports `clflush`.
+    unsafe { VtdMem::new(0, host_clflush()) }
 }
 
 /// An empty domain below 2^48 in host pages, with 1 GiB pages.
@@ -84,8 +86,8 @@ fn boot<'a>(
     let max_leaf = largest_pages(&units, QEMU_HAW_FIELD);
     let domain = Domain::new(host_mem(), HostFrames::new(1024), max_leaf, 1 << 48).unwrap();
     // SAFETY: each test gives every unit a fresh word of its own and builds no waits of its own,
-    // and its memories, `VtdMem`s, flush every write and free nothing when dropped. The
-    // simulated units walk no translation tables.
+    // and its memories, `VtdMem`s, free nothing when dropped; the simulated units read them
+    // through the CPU's caches, flushed or not. The simulated units walk no translation tables.
     unsafe {
         start(
             units,
