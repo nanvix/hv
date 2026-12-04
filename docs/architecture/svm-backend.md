@@ -404,11 +404,12 @@ These touch crates that the DispatchVp chain uses, so they wait for the chain an
   `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
   nested-paging trait built on the format trait, waits for the chain.
 - **Mitigations, world-switch:** IBPB on both directions of each dispatch (the owner's rule), IA32_SPEC_CTRL, the
-  return-stack fill after #VMEXIT, and SRSO. Their first step is AMD's enumeration: `hv-vp`'s mitigation choice
-  reads only Intel's (CPUID leaf 7 and IA32_ARCH_CAPABILITIES), while AMD reports IBPB, IBRS, STIBP, SSBD, and PSFD
-  in CPUID 8000_0008h's EBX; without it, hv finds no IBPB and doesn't switch IA32_SPEC_CTRL on AMD. The mitigations
-  run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches an LFENCE before hv's
-  first return (#1309). They land before any AMD hardware run with untrusted children; TCG can't test them.
+  return-stack fill after #VMEXIT, and SRSO. Their first step, #1341, has `hv-vp`'s mitigation choice read AMD's
+  enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS, STIBP, SSBD, and PSFD) beside Intel's, so that hv finds IBPB and
+  switches IA32_SPEC_CTRL on AMD. BHI on AMD, SRSO, the return-stack fill and IBPB around VMRUN, and VIRT_SSBD
+  follow. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one
+  reaches an LFENCE before hv's first return (#1309). They land before any AMD hardware run with untrusted children;
+  TCG can't test them.
 
 ## Work plan
 
