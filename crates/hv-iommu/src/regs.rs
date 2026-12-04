@@ -39,6 +39,8 @@ pub const FSTS: usize = 0x34;
 
 pub const FECTL: usize = 0x38;
 
+pub const PMEN: usize = 0x64;
+
 pub const IQH: usize = 0x80;
 
 pub const IQT: usize = 0x88;
@@ -66,6 +68,11 @@ pub const IRE: u32 = 1 << 25;
 
 /// FECTL_REG.IM: the unit's fault events are masked.
 pub const IM: u32 = 1 << 31;
+
+/// PMEN_REG.EPM and PRS: the protected memory regions are enabled, and the unit enforces them.
+pub const EPM: u32 = 1 << 31;
+
+pub const PRS: u32 = 1 << 0;
 
 /// The number of descriptors in an invalidation queue of one 4-KByte frame (IQA_REG.QS = 0, with
 /// 128-bit descriptors).
@@ -95,6 +102,11 @@ pub struct Hw {
     pub ver: u32,
     pub cap: u64,
     pub ecap: u64,
+    /// The platform's host address width, HAW: the DMAR's Host Address Width field plus one. The
+    /// unit reaches no memory at or above 2^HAW: it ignores those bits of RTADDR_REG and IQA_REG
+    /// (§11.4.6, §11.4.9.3), so hv keeps its root table, its queue, and its waits' status words
+    /// below.
+    pub haw: u64,
     /// RTADDR_REG.
     pub rtaddr: u64,
     /// The root table that the unit translates with: the RTADDR_REG value that the last
@@ -140,12 +152,16 @@ impl<B: Bus> Regs<B> {
         self.hw@
     }
 
-    /// Takes over the unit whose registers `bus` reaches. Firmware hands units over with no
-    /// command in progress.
+    /// Takes over the unit whose registers `bus` reaches, on a platform whose host address width
+    /// is `haw` bits. Firmware hands units over with no command in progress.
     #[verifier::external_body]
-    pub fn new(bus: B) -> (regs: Self)
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn new(bus: B, haw: u64) -> (regs: Self)
+        requires
+            12 <= haw <= 52,
         ensures
             spec::idle(regs.hw()),
+            regs.hw().haw == haw,
             regs.hw().submitted.len() == 0,
             regs.hw().completed == 0,
     {
@@ -190,11 +206,12 @@ impl<B: Bus> Regs<B> {
         self.bus.read32(GSTS)
     }
 
-    /// Writes RTADDR_REG: the root table at `rta`, in legacy mode (TTM = 00b).
+    /// Writes RTADDR_REG: the root table at `rta`, below 2^HAW, in legacy mode (TTM = 00b).
     #[verifier::external_body]
     pub fn set_rtaddr(&mut self, rta: u64)
         requires
             rta & 0xfff == 0,
+            rta >> old(self).hw().haw == 0,
             !old(self).hw().srtp,
         ensures
             final(self).hw() == (Hw { rtaddr: rta, ..old(self).hw() }),
@@ -279,6 +296,24 @@ impl<B: Bus> Regs<B> {
         self.bus.write32(FECTL, IM)
     }
 
+    /// Turns off the protected memory regions that firmware may have enabled (PMEN_REG.EPM):
+    /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows.
+    #[verifier::external_body]
+    pub fn disable_pmr(&mut self)
+        requires
+            old(self).hw().tes,
+        ensures
+            final(self).hw() == old(self).hw(),
+    {
+        self.bus.write32(PMEN, 0)
+    }
+
+    /// Reads PMEN_REG, which has no side effects.
+    #[verifier::external_body]
+    pub fn pmr_status(&self) -> u32 {
+        self.bus.read32(PMEN)
+    }
+
     /// Clears GCMD_REG.IRE, which firmware may have set: hv doesn't remap interrupts.
     /// GSTS_REG.IRES follows.
     #[verifier::external_body]
@@ -319,11 +354,12 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Writes IQA_REG, while queued invalidation is off: a queue of [`SLOTS`] 128-bit
-    /// descriptors in the frame at `frame` (QS = 0, DW = 0).
+    /// descriptors in the frame at `frame`, below 2^HAW (QS = 0, DW = 0).
     #[verifier::external_body]
     pub fn set_iqa(&mut self, frame: u64)
         requires
             frame & 0xfff == 0,
+            frame >> old(self).hw().haw == 0,
             !old(self).hw().qie,
             !old(self).hw().qies,
         ensures
@@ -350,8 +386,9 @@ impl<B: Bus> Regs<B> {
 
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
     /// tail up to `tail`, each one that the model decodes. They must fit in the queue beside
-    /// those it hasn't completed. A fence first orders hv's earlier writes to memory, queue and
-    /// tables alike, and their flushes, before the write to IQT_REG.
+    /// those it hasn't completed, and their waits must write status words below 2^HAW. A fence
+    /// first orders hv's earlier writes to memory, queue and tables alike, and their flushes,
+    /// before the write to IQT_REG.
     ///
     /// # Safety
     ///
@@ -370,6 +407,10 @@ impl<B: Bus> Regs<B> {
             tail < SLOTS,
             spec::holds_queue(queue, old(self).hw().iqa),
             spec::fits(old(self).hw(), tail),
+            spec::waits_below(
+                old(self).hw(),
+                spec::queued(queue.contents()[old(self).hw().iqa], old(self).hw().tail, tail),
+            ),
             forall|i: int|
                 0 <= i < spec::slots(old(self).hw().tail, tail) ==> crate::descriptor::spec::decode(
                     #[trigger] spec::queued(
