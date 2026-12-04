@@ -35,7 +35,6 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps as Shared;
-#[cfg(verus_only)]
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
@@ -268,15 +267,90 @@ impl Cpu {
         }
     }
 
-    /// The rest of `enter` once the run is over (`outcome`): decodes the exit and checks the state
-    /// that it saved if the guest ran, and puts back the state that `enter` prepared (`prepared`,
-    /// whose guest state `saved` holds) if that state fails the checks or falls outside the form
-    /// that hv-virt's view reads, or if the shadow failed them.
+    /// Hands back a block whose entry ran nothing, because a machine check failed it: the state
+    /// that `enter` prepared (`prepared`, whose guest state `saved` and soft registers `soft`
+    /// hold), but for the injection, which stays pending, and which this takes out of the controls.
+    fn hold(
+        &self,
+        block: &mut Block,
+        saved: &Saved,
+        soft: vmcs::Soft,
+        Ghost(prepared): Ghost<Block>,
+    )
+        requires
+            saved.guest == prepared.vmcs.checked.guest,
+            saved.gprs == prepared.vmcs.gprs,
+            saved.rsp == prepared.vmcs.unchecked.rsp,
+            saved.sysenter_cs == prepared.vmcs.unchecked.guest_sysenter_cs,
+            soft == prepared.vmcs.soft,
+            old(block).vmcs.unchecked == (vmcs::Unchecked {
+                rsp: old(block).vmcs.unchecked.rsp,
+                guest_sysenter_cs: old(block).vmcs.unchecked.guest_sysenter_cs,
+                ..prepared.vmcs.unchecked
+            }),
+            old(block).vmcs.checked.controls == prepared.vmcs.checked.controls,
+            old(block).vmcs.checked.host == prepared.vmcs.checked.host,
+            old(block).filter == prepared.filter,
+            old(block).timer == prepared.timer,
+            old(block).nested_root == prepared.nested_root,
+            old(block).vp_tag == prepared.vp_tag,
+        ensures
+            final(block).guest() == (hv_virt::guest::spec::Guest {
+                injection: None,
+                ..prepared.guest()
+            }),
+            final(block).vmcs.checked == (vmcs::Checked {
+                controls: VmcsControls {
+                    event: 0,
+                    event_error_code: 0,
+                    entry_instruction_length: 0,
+                    ..prepared.vmcs.checked.controls
+                },
+                ..prepared.vmcs.checked
+            }),
+            *final(block) == (Block {
+                vmcs: Vmcs {
+                    checked: final(block).vmcs.checked,
+                    gprs: saved.gprs,
+                    unchecked: prepared.vmcs.unchecked,
+                    soft,
+                    ..old(block).vmcs
+                },
+                ..*old(block)
+            }),
+            self.spec_valid(final(block)),
+    {
+        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
+        hide(spec::accepts);
+        block.vmcs.checked.controls.event = 0;
+        block.vmcs.checked.controls.event_error_code = 0;
+        block.vmcs.checked.controls.entry_instruction_length = 0;
+        block.vmcs.checked.guest = crate::vmcs::copy_guest(&saved.guest);
+        block.vmcs.gprs = saved.gprs;
+        block.vmcs.unchecked.rsp = saved.rsp;
+        block.vmcs.unchecked.guest_sysenter_cs = saved.sysenter_cs;
+        block.vmcs.soft = soft;
+        if !self.passes(block) {
+            stall();
+        }
+        proof {
+            assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
+            proofs::lemma_put_back(prepared, *block);
+        }
+    }
+
+    /// The rest of `enter` once the run is over (`outcome`): hands back the block that `enter`
+    /// prepared (`prepared`, whose guest state `saved` and soft registers `soft` hold) if a
+    /// machine check failed the entry, so that the guest didn't run; decodes the exit and checks
+    /// the state that it saved if the guest ran; and puts back `saved` if that state fails the
+    /// checks or falls outside the form that hv-virt's view reads, or if the shadow failed them.
     fn conclude(
         &self,
         block: &mut Block,
         outcome: Result<run::Exit, run::NotRun>,
         saved: Saved,
+        soft: vmcs::Soft,
+        planned: Option<Injection>,
         Ghost(prepared): Ghost<Block>,
     ) -> (info: ExitInfo)
         requires
@@ -294,10 +368,21 @@ impl Cpu {
             saved.gprs == prepared.vmcs.gprs,
             saved.rsp == prepared.vmcs.unchecked.rsp,
             saved.sysenter_cs == prepared.vmcs.unchecked.guest_sysenter_cs,
+            soft == prepared.vmcs.soft,
+            planned == prepared.guest().injection,
         ensures
-            final(block).placement() == (Placement { launched: true, ..prepared.placement() }),
+            final(block).placement() == (Placement {
+                launched: prepared.placement().launched || info.exit.entered(),
+                ..prepared.placement()
+            }),
             ran(prepared.guest(), final(block).guest()),
-            info.exit.entered(),
+            !info.exit.entered() ==> {
+                &&& final(block).guest() == (hv_virt::guest::spec::Guest {
+                    injection: None,
+                    ..prepared.guest()
+                })
+                &&& info.interrupted == prepared.guest().injection
+            },
             info.exit.entered() && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
             self.spec_valid(final(block)),
@@ -323,6 +408,24 @@ impl Cpu {
         hide(vmcs::spec::adopted);
         hide(view::spec::in_mode);
         hide(crate::caps::spec::requirements_met);
+        // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't run,
+        // the VMCS keeps its launch state, and what the exit saved is stale but for the exit
+        // reason (§29.8).
+        let checked_out = match outcome {
+            Ok(exit) => exit.reason == 0x8000_0029,
+            Err(_) => false,
+        };
+        if checked_out {
+            // The injection that the entry planned is still pending, and goes first at the next
+            // entry.
+            self.hold(block, &saved, soft, Ghost(prepared));
+            return ExitInfo {
+                exit: Exit::MachineCheck { entry: true },
+                insn_len: 0,
+                interrupted: planned,
+                reason: 0x8000_0029,
+            };
+        }
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
@@ -336,11 +439,6 @@ impl Cpu {
         let decoded = match outcome {
             Ok(exit) => {
                 reason = exit.reason;
-                proof {
-                    // An exit that cut an NMI's delivery short left NMIs unblocked (`run::run`).
-                    assert(run::nmi_cut_short(exit.idt_vectoring_info)
-                        ==> !block.guest().nmi_blocked);
-                }
                 self.take(&exit, block)
             },
             Err(_) => None,
@@ -390,10 +488,10 @@ impl Cpu {
                 &&& info.wf()
                 &&& old(block).guest().allows_exit(info.exit)
                 &&& info.exit.entered()
-                &&& info.reason == raw.reason
                 &&& info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(
                     raw.idt_vectoring_info,
                 )
+                &&& info.reason == raw.reason
             },
     {
         // `valid` comes from `passes`, without the checks' own definitions.
@@ -550,6 +648,13 @@ impl Processor for Cpu {
         self.ready(block);
         let ghost prepared = *block;
         let saved = save(&block.vmcs);
+        let soft = block.vmcs.soft;
+        let controls = &block.vmcs.checked.controls;
+        let planned = view::injection(
+            controls.event,
+            controls.event_error_code,
+            controls.entry_instruction_length,
+        );
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
         let ran = unsafe { run::run(&self.caps, &mut block.vmcs, &mut self.soft, block.child) };
@@ -560,12 +665,12 @@ impl Processor for Cpu {
         }
         proof {
             // The processor's own state that `valid` and `controls_ok` read is as it was on every
-            // path: the entry changed only its tags.
+            // path: the entry changed only its tags and its soft registers' state.
             assert forall|b: Block| #[trigger] self.spec_valid(&b) == old(self).spec_valid(&b) by {}
             assert forall|b: Block| #[trigger]
                 self.spec_controls_ok(&b) == old(self).spec_controls_ok(&b) by {}
         }
-        let info = self.conclude(block, ran, saved, Ghost(prepared));
+        let info = self.conclude(block, ran, saved, soft, planned, Ghost(prepared));
         proof {
             proofs::lemma_adopted_again(
                 self.caps@,
