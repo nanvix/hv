@@ -527,7 +527,7 @@ hvloader's record of what hv gets at hand-over, so that a host can replay hv's b
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
 the record; a record without it was cut short, and only its whole sections count.
 
-Sections 5 and 6 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
+Sections 5, 6 and 9 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
 configuration space, at 00:00.0, through the legacy configuration ports, and 2 for the MSRs), its index there
 (`u32`: a doubleword's offset, or the MSR's number), and its value (`u64`).
 
@@ -541,7 +541,7 @@ configuration space, at 00:00.0, through the legacy configuration ports, and 2 f
 | 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's configuration, its IDs at offset 0 included, and the bootstrap processor's MSRs. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
 | 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
-| 9 | MTRRs | Readings of IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs |
+| 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs |
 | 10 | VT-d queues | 32-byte records, one per DRHD: the register base, then IQH, IQT, and IQA (`u64` each), read where ECAP reports queued invalidation, and 0 otherwise |
 
 A native boot writes sections 2 to 6 and 8 to 10, and a boot of hv writes them all. hv's link address and image
