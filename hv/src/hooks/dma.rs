@@ -63,7 +63,11 @@ pub fn probe(vtd: &mut Vtd, table: &FrameTable, pool: Frames) {
         // Start, from RAM to the device.
         write64(bar + DMA_COMMAND, 1);
         let mut polls = 0;
-        while read32(bar + DMA_COMMAND) & 1 != 0 && polls < MAX_POLLS {
+        while read32(bar + DMA_COMMAND) & 1 != 0 {
+            if polls == MAX_POLLS {
+                error!("DMA probe: the edu's read of {owner} frame at {address:#x} didn't end");
+                return;
+            }
             polls += 1;
             hint::spin_loop();
         }
