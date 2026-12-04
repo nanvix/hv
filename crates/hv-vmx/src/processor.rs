@@ -423,6 +423,7 @@ impl Cpu {
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
         }
+        let ghost post = *block;
         // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
         let mut reason: u32 = 0;
         let decoded = match outcome {
@@ -433,6 +434,9 @@ impl Cpu {
             Err(_) => None,
         };
         if let Some(info) = decoded {
+            proof {
+                proofs::lemma_kept_view(prepared, post);
+            }
             return info;
         }
         // The shadow failed the checks, so the guest didn't run, or the state that its exit saved
@@ -444,6 +448,9 @@ impl Cpu {
         block.vmcs.unchecked.guest_sysenter_cs = saved.sysenter_cs;
         if !self.passes(block) {
             stall();
+        }
+        proof {
+            proofs::lemma_kept_view(prepared, *block);
         }
         ExitInfo {
             exit: Exit::Unsupported { reason: u32::MAX },
