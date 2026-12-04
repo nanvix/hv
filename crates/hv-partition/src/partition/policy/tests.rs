@@ -3,9 +3,14 @@
 
 use super::*;
 use crate::partition::tests::{Table, table};
+use hv_abi_verus::policy::{IPI_HYPERCALLS, REMOTE_FLUSH_HYPERCALLS};
 
 fn set_msr_policy(t: &mut Table, p: u64, ranges: &[(u32, u32)]) -> Result<(), Error> {
     t.set_msr_policy(p, ranges, Ghost::assume_new()).0
+}
+
+fn set_hypercall_policy(t: &mut Table, p: u64, codes: &[u16]) -> Result<(), Error> {
+    t.set_hypercall_policy(p, codes, Ghost::assume_new()).0
 }
 
 /// A table with child 1 in setup.
@@ -60,4 +65,42 @@ fn policies_are_set_while_a_child_is_in_setup() {
     assert_eq!(t.delete_partition(1, Ghost::assume_new()).0, Ok(()));
     assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
     assert!(!t.vps.msr_policies.contains_key(&1));
+}
+
+#[test]
+fn hypercall_policies_take_no_code_while_hv_has_no_fast_path() {
+    let mut t = child();
+    assert_eq!(set_hypercall_policy(&mut t, 1, &[]), Ok(()));
+    // Whole fast paths, part of one, and a code that no fast path takes.
+    for codes in [
+        &REMOTE_FLUSH_HYPERCALLS[..],
+        &IPI_HYPERCALLS[..],
+        &REMOTE_FLUSH_HYPERCALLS[..1],
+        &[0x0001][..],
+    ] {
+        assert_eq!(
+            set_hypercall_policy(&mut t, 1, codes),
+            Err(Error::Invalid(Reason::Parameter))
+        );
+    }
+}
+
+#[test]
+fn hypercall_policies_are_set_while_a_child_is_in_setup() {
+    let mut t = child();
+    for p in [0, 2, u64::MAX] {
+        for codes in [&[][..], &REMOTE_FLUSH_HYPERCALLS[..]] {
+            assert_eq!(
+                set_hypercall_policy(&mut t, p, codes),
+                Err(Error::Invalid(Reason::Partition))
+            );
+        }
+    }
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    for codes in [&[][..], &REMOTE_FLUSH_HYPERCALLS[..]] {
+        assert_eq!(
+            set_hypercall_policy(&mut t, 1, codes),
+            Err(Error::Invalid(Reason::State))
+        );
+    }
 }

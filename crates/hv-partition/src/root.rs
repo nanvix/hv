@@ -10,3 +10,5 @@ pub mod exits;
 pub mod io;
 pub mod msr;
 pub mod mtrr;
+#[cfg(verus_keep_ghost)]
+pub mod proofs;

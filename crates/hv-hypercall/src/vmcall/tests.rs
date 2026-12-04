@@ -1,7 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_abi_verus::diag::{HvStats, PartitionStats, VpStats};
+use hv_abi_verus::diag::{
+    EXIT_REASONS, ExitCounts, ExitStats, FrameStats, HvStats, PartitionStats, VpStats,
+};
 use hv_abi_verus::hypercall::{CallCode as C, Control, PAGE_SIZE, Status};
 use hv_abi_verus::memory::{Access, GpaPagesHeader};
 use hv_spec::hypercall::Output;
@@ -22,6 +24,8 @@ const USER: u16 = 0xf3;
 /// The only child, and hv's log.
 const CHILD: u64 = 7;
 const LOG: &[u8] = b"hv: hello";
+/// The bytes of XSAVE state that a VP's GetVpState needs.
+const STATE_SIZE: u64 = 0x1040;
 
 /// hv's components and the root's RAM, recording the calls that reach the components and the
 /// guest pages or frames of the reps that run. The rep that names `fail` fails.
@@ -207,7 +211,7 @@ impl VpCalls for Hv {
         _cpu: u32,
         regs: VmcallRegs,
         _input: &Page,
-        _output: &mut Page,
+        output: &mut Page,
     ) -> (
         Status,
         usize,
@@ -216,7 +220,20 @@ impl VpCalls for Hv {
         Ghost<State>,
         Ghost<State>,
     ) {
-        self.call(C(regs.rcx as u16));
+        let code = C(regs.rcx as u16);
+        self.call(code);
+        // GetVpState's pages are too few: it fails, and writes the size that they need.
+        if code == C::GET_VP_STATE {
+            output[..8].copy_from_slice(&STATE_SIZE.to_le_bytes());
+            return (
+                Status::INSUFFICIENT_BUFFER,
+                8,
+                pre,
+                Ghost::assume_new(),
+                pre,
+                pre,
+            );
+        }
         (Status::SUCCESS, 0, pre, Ghost::assume_new(), pre, pre)
     }
 }
@@ -235,6 +252,31 @@ impl DiagCalls for Hv {
             pool_frames: 2,
             pool_free: 3,
             log_bytes: LOG.len() as u64,
+        }
+    }
+
+    fn exit_stats(&self) -> ExitStats {
+        let mut stats = ExitStats::default();
+        stats.reasons[10] = ExitCounts {
+            root: 3,
+            children: 4,
+        };
+        stats.reasons[EXIT_REASONS - 1] = ExitCounts {
+            root: 5,
+            children: 6,
+        };
+        stats
+    }
+
+    fn frame_stats(&self) -> FrameStats {
+        FrameStats {
+            frames: 13,
+            hv: 1,
+            root: 2,
+            shared: 3,
+            pool_free: 4,
+            pool_used: 2,
+            reserved: 1,
         }
     }
 
@@ -546,9 +588,48 @@ fn reads_the_log_and_the_counters() {
     hv.write(1, &[CHILD + 1, 1 << 32]);
     let r = vmcall(&mut hv, &mut never(), stats, P, 2 * P);
     assert_eq!(r, completes(Status::INVALID_PARTITION_ID, 0));
-    hv.write(1, &[0, 3 << 32]);
+    hv.write(1, &[0, 5 << 32]);
     let r = vmcall(&mut hv, &mut never(), stats, P, 2 * P);
     assert_eq!(r, completes(Status::INVALID_PARAMETER, 0));
+}
+
+#[test]
+fn reads_the_exits_and_the_frame_census() {
+    let mut hv = Hv::new();
+    let stats = C::STATS.0 as u64;
+    hv.ram[2] = [0xee; PAGE_SIZE];
+    hv.write(1, &[0, 3 << 32]);
+    assert_eq!(
+        vmcall(&mut hv, &mut never(), stats, P, 2 * P),
+        completes(Status::SUCCESS, 0)
+    );
+    let out = &hv.ram[2];
+    let counts = |reason: usize| (read_u64(out, 16 * reason), read_u64(out, 16 * reason + 8));
+    assert_eq!(counts(10), (3, 4));
+    assert_eq!(counts(EXIT_REASONS - 1), (5, 6));
+    assert_eq!(counts(11), (0, 0));
+    assert!(out[16 * EXIT_REASONS..].iter().all(|&b| b == 0xee));
+    hv.ram[2] = [0xee; PAGE_SIZE];
+    hv.write(1, &[0, 4 << 32]);
+    assert_eq!(
+        vmcall(&mut hv, &mut never(), stats, P, 2 * P),
+        completes(Status::SUCCESS, 0)
+    );
+    let out = &hv.ram[2];
+    let census: [u64; 7] = core::array::from_fn(|k| read_u64(out, 8 * k));
+    assert_eq!(census, [13, 1, 2, 3, 4, 2, 1]);
+    assert!(out[56..].iter().all(|&b| b == 0xee));
+    // Both are hv-wide: a partition or a VP index makes the input invalid.
+    for words in [
+        [CHILD, 3 << 32],
+        [0, 3 << 32 | 1],
+        [CHILD, 4 << 32],
+        [0, 4 << 32 | 1],
+    ] {
+        hv.write(1, &words);
+        let r = vmcall(&mut hv, &mut never(), stats, P, 2 * P);
+        assert_eq!(r, completes(Status::INVALID_PARAMETER, 0));
+    }
 }
 
 #[test]
@@ -565,6 +646,17 @@ fn hands_the_vp_calls_to_their_component() {
         completes(Status::SUCCESS, 0)
     );
     assert_eq!(hv.calls(), [C::CREATE_VP.0, C::DELETE_VP.0]);
+}
+
+#[test]
+fn copies_what_a_failed_vp_call_writes() {
+    let mut hv = Hv::new();
+    let get_state = C::GET_VP_STATE.0 as u64;
+    assert_eq!(
+        vmcall(&mut hv, &mut never(), get_state, P, 2 * P),
+        completes(Status::INSUFFICIENT_BUFFER, 0)
+    );
+    assert_eq!(read_u64(&hv.ram[2], 0), STATE_SIZE);
 }
 
 #[test]

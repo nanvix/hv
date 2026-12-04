@@ -55,9 +55,12 @@ os:
     destination: /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
   - source: files/sshd-root-login.conf
     destination: /etc/ssh/sshd_config.d/45-root-login.conf
+  - source: files/hv-child-ready.service
+    destination: /etc/systemd/system/hv-child-ready.service
   services:
     enable:
     - sshd
+    - hv-child-ready
 
 scripts:
   postCustomization:

@@ -19,6 +19,7 @@
 use vstd::arithmetic::power2::pow2;
 use vstd::prelude::*;
 
+use hv_abi_verus::policy::hypercall_msr;
 use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::register_name as name;
 
@@ -321,8 +322,9 @@ pub open spec fn exception_valid(value: int) -> bool {
 
 /// Whether register `id` may hold `value` on its own, for a VP with CPUID table `t`
 /// (`abi::register_value_valid`). Each of v0's registers (`decode::vp::known_register`) has its
-/// rule; `xsave::XSAVE_REST`, whose area SET_VP_STATE checks (`xsave::area_valid`), takes any
-/// value, and other names none.
+/// rule, and so do the hypercall page's (`hypercall::vp::page_registers`): any 64-bit value, but
+/// the hypercall MSR's reserved bits; `xsave::XSAVE_REST`, whose area SET_VP_STATE checks
+/// (`xsave::area_valid`), takes any value, and other names none.
 pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
     if in_names(id, name::RAX, 0x10) || id == reg(name::CR2) || in_names(id, name::DR0, 3) || id
         == reg(name::TSC) {
@@ -374,11 +376,17 @@ pub open spec fn valid(t: Table, id: RegId, value: int) -> bool {
         interruption_valid(value)
     } else if id == reg(name::PENDING_EVENT0) {
         exception_valid(value)
+    } else if id == reg(name::PENDING_DEBUG_EXCEPTION) {
+        0 <= value < 0x20
     } else if id == reg(name::INTERNAL_ACTIVITY_STATE) || id == reg(name::PENDING_EVENT1) || id
         == reg(name::XSS) || id == reg(name::S_CET) || id == reg(name::SSP) || id == reg(
         name::INTERRUPT_SSP_TABLE_ADDR,
     ) || id == reg(name::TSC_DEADLINE) {
         value == 0
+    } else if id == reg(name::HYPERCALL) {
+        clear(value, hypercall_msr::RESERVED)
+    } else if id == reg(name::GUEST_OS_ID) {
+        fits64(value)
     } else {
         id == xsave::XSAVE_REST && 0 <= value
     }

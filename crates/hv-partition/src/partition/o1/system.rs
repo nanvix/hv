@@ -1,0 +1,265 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The machine between calls, as the run loop sees it (T4's O1, option (ii) of 2026-12-03).
+//!
+//! `system_ok` gathers what hv-partition's lemmas take of the hardware:
+//! - the table refines hv-spec's state, and the shootdown protocol's state agrees with it;
+//! - each CPU runs the partition that hv-spec says, with that partition's EPT pointer, which
+//!   locates its EPT (`eptps_ok`);
+//! - what each CPU caches is what hv-paging's model allows (`cpus_ok`);
+//! - physical memory holds every table that hardware walks, and each IOMMU's caches are within
+//!   bounds (`memory_ok`).
+//!
+//! Each hardware step between calls keeps it:
+//! - a CPU's fill of its cache (`lemma_system_fill`) or eviction from it (`lemma_system_evict`);
+//! - hardware's writes, guests' and devices' (`lemma_system_writes`);
+//! - an IOMMU's fill of its caches (`lemma_system_unit_fill`) or eviction from them
+//!   (`lemma_system_unit_evict`).
+
+use hv_hwspec::addr::PhysMem;
+use hv_hwspec::ept::EptCaps;
+use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
+use hv_hwspec::tlb::{TlbContext, TlbState, tlb_evicts, tlb_fill};
+use hv_shootdown::protocol::{Phase, ShootdownProtocol};
+use hv_shootdown::refinement::{abs_cpu, protocol_ok};
+use hv_spec::invariant::inv;
+use hv_spec::prim::*;
+use hv_spec::state::State;
+use vstd::prelude::*;
+
+use super::memory::hardware_wrote;
+use super::units::with_unit;
+use super::*;
+
+verus! {
+
+/// `tlbs`, with CPU `c`'s cache replaced by `tlb`.
+pub open spec fn with_cpu(tlbs: spec_fn(CpuId) -> TlbState, c: CpuId, tlb: TlbState) -> spec_fn(
+    CpuId,
+) -> TlbState {
+    |d: CpuId|
+        if d == c {
+            tlb
+        } else {
+            tlbs(d)
+        }
+}
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// The machine between calls:
+    /// - the table refines `st`, whose invariant holds;
+    /// - `s` is a state of the shootdown protocol whose fields that the table's lock holds are the
+    ///   table's;
+    /// - each CPU of `st` that runs a partition in `s` runs the partition that `st` says, in
+    ///   context `ctxs(c)`, the one of its next or last VM entry, with that partition's EPT
+    ///   pointer, and hv-spec's CPU is the protocol's. A CPU between two partitions runs hv: it
+    ///   fills nothing with an EPT and writes as no guest, and hv-spec catches it up when it enters
+    ///   the next one. The EPT pointers `eptp` locate each partition's EPT;
+    /// - what each CPU caches, `tlbs(c)`, is what hv-paging's model allows;
+    /// - physical memory `pm` holds every table that hardware walks, and what each IOMMU caches,
+    ///   `caches(i)`, is within bounds.
+    pub open(super) spec fn system_ok(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+    ) -> bool {
+        &&& self.refines(st)
+        &&& inv(st)
+        &&& protocol_ok(s)
+        &&& self.agrees(s)
+        &&& forall|c: CpuId| #[trigger]
+            st.cpus.contains_key(c) ==> s.local.contains_key(c) && (s.local[c].phase is Inside ==> {
+                &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
+                &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
+                &&& ctxs(c).eptp == eptp(st.running(c).partition)
+            })
+        &&& self.eptps_ok(eptp, caps)
+        &&& self.cpus_ok(s, tlbs, caps, eptp)
+        &&& self.memory_ok(pm, caches)
+    }
+
+    /// CPU `c`'s fill of its cache, from `tlbs(c)` to `tlb`, while it runs its guest, keeps
+    /// `system_ok`. `lemma_cpu_fill` takes what the run loop's hypotheses give of the partition
+    /// that `c` runs (`lemma_cache_ok`): its pair, its EPT pointer, the walks of its EPT's
+    /// memories and what physical memory holds of them. Distinct partitions' EPT roots differ
+    /// (`lemma_fill_tags`), and the protocol keeps one pair per partition on each CPU.
+    pub proof fn lemma_system_fill(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        c: CpuId,
+        tlb: TlbState,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            st.cpus.contains_key(c),
+            s.local[c].phase is Inside,
+            tlb_fill(pm, caps, ctxs(c), tlbs(c), tlb),
+        ensures
+            self.system_ok(st, s, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
+    {
+        let p = st.running(c).partition;
+        let l = s.local[c];
+        self.lemma_running(st, s, c, p);
+        self.lemma_cache_ok(st, s, tlbs, pm, caps, eptp, c, p);
+        self.lemma_fill_tags(s, c, p, caps, eptp);
+        self.cpus.lemma_view();
+        assert(l.ok(s.gens, s.last));
+        assert forall|t: nat| #[trigger] l.tlb.contains((p, t)) implies t == l.flushed_gen(p) by {
+            assert(l.tlb.contains((p, t)));
+        }
+        self.lemma_cpu_fill(
+            l,
+            s.gens,
+            tlbs(c),
+            tlb,
+            ctxs(c),
+            p,
+            pm,
+            self.dead(),
+            caps,
+            eptp,
+            self.ept_max_leaf(p),
+            self.ept_max_phys(p),
+        );
+        let tlbs2 = with_cpu(tlbs, c, tlb);
+        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok(
+            s.local[d],
+            s.gens,
+            tlbs2(d),
+            self.dead(),
+            caps,
+            eptp,
+        ) by {
+            if d != c {
+                assert(tlbs2(d) == tlbs(d));
+            }
+        }
+    }
+
+    /// CPU `c`'s evictions from its cache, from `tlbs(c)` to `tlb`, keep `system_ok`: they only
+    /// remove mappings (`lemma_cpu_evict`).
+    pub proof fn lemma_system_evict(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        c: CpuId,
+        tlb: TlbState,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            tlb_evicts(tlbs(c), tlb),
+        ensures
+            self.system_ok(st, s, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
+    {
+        let tlbs2 = with_cpu(tlbs, c, tlb);
+        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok(
+            s.local[d],
+            s.gens,
+            tlbs2(d),
+            self.dead(),
+            caps,
+            eptp,
+        ) by {
+            if d == c {
+                self.lemma_cpu_evict(s.local[d], s.gens, tlbs(c), tlb, self.dead(), caps, eptp);
+            } else {
+                assert(tlbs2(d) == tlbs(d));
+            }
+        }
+    }
+
+    /// Hardware's writes between calls, from physical memory `pm` to `pm2`, keep `system_ok`:
+    /// guests' and devices' writes miss every table (`lemma_writes`), and what the CPUs cache
+    /// doesn't depend on memory.
+    pub proof fn lemma_system_writes(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        pm2: PhysMem,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            hardware_wrote(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
+        ensures
+            self.system_ok(st, s, tlbs, ctxs, pm2, caches, caps, eptp),
+    {
+        self.lemma_writes(st, s, tlbs, pm, pm2, caps, eptp, ctxs, caches);
+    }
+
+    /// IOMMU `i`'s fill of its caches, from the tables that physical memory holds, keeps
+    /// `system_ok` (`lemma_unit_fill`).
+    pub proof fn lemma_system_unit_fill(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        i: nat,
+        cache: VtdCache,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            i < self.domain().units(),
+            vtd_fill(pm, self.domain().unit_caps(i), self.domain().unit_root(i), caches(i), cache),
+        ensures
+            self.system_ok(st, s, tlbs, ctxs, pm, with_unit(caches, i, cache), caps, eptp),
+    {
+        self.lemma_unit_fill(pm, caches, i, cache);
+    }
+
+    /// IOMMU `i`'s evictions from its caches keep `system_ok` (`lemma_unit_evict`).
+    pub proof fn lemma_system_unit_evict(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        i: nat,
+        cache: VtdCache,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            i < self.domain().units(),
+            vtd_evicts(caches(i), cache),
+        ensures
+            self.system_ok(st, s, tlbs, ctxs, pm, with_unit(caches, i, cache), caps, eptp),
+    {
+        self.lemma_unit_evict(pm, caches, i, cache);
+    }
+}
+
+} // verus!
