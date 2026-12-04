@@ -120,4 +120,45 @@ pub unsafe fn try_write(msr: u32, value: u64) -> bool
     ok != 0
 }
 
+/// Reads the MSR `msr` if the processor has it: `None` if the `rdmsr` faults with #GP, as it does
+/// for an MSR that the processor doesn't have. hv's #GP handler resumes after the `rdmsr`, through
+/// the entry that this adds to the `.hv_fixup` table, as for [`try_write`].
+///
+/// # Safety
+///
+/// If the processor has the MSR, reading it must have no side effect that can break memory safety,
+/// as for [`read`]. The processor must run on hv's IDT, whose #GP handler resumes at the fixups.
+#[verifier::external_body]
+pub unsafe fn try_read(msr: u32) -> Option<u64>
+    opens_invariants none
+    no_unwind
+{
+    let (low, high, ok): (u32, u32, u32);
+    // SAFETY: the caller guarantees that reading the MSR is harmless, and that a #GP at the
+    // `rdmsr` resumes at the label after it, with `ok` still 0.
+    unsafe {
+        asm!(
+            "xor {ok:e}, {ok:e}",
+            "2:",
+            "rdmsr",
+            "mov {ok:e}, 1",
+            "3:",
+            ".pushsection .hv_fixup, \"a\"",
+            ".balign 8",
+            ".quad 2b, 3b",
+            ".popsection",
+            ok = out(reg) ok,
+            in("ecx") msr,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack),
+        );
+    }
+    if ok != 0 {
+        Some((u64::from(high) << 32) | u64::from(low))
+    } else {
+        None
+    }
+}
+
 } // verus!

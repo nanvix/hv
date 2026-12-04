@@ -32,13 +32,19 @@ use crate::{percpu, smp, tsc};
 #[cfg(feature = "test-gp")]
 const X2APIC_ID: u32 = 0x802;
 
+/// The x2APIC MSR at the DFR's offset, which x2APIC mode doesn't have, so that a RDMSR of it raises
+/// #GP (SDM Vol. 3A §13.12.1.2), also under QEMU, which reads MSRs that it doesn't know as 0.
+#[cfg(feature = "test-gp")]
+const X2APIC_DFR: u32 = 0x80e;
+
 /// IA32_SYSENTER_CS, which every 64-bit processor has, and which hv doesn't use.
 #[cfg(feature = "test-gp")]
 const IA32_SYSENTER_CS: u32 = 0x174;
 
 /// Raises #GP with a WRMSR to the x2APIC ID register through `msr::try_write`, whose #GP hv
 /// recovers from, then rewrites IA32_SYSENTER_CS with its own value through it, and logs whether
-/// the first write was refused and the second taken.
+/// the first write was refused and the second taken. Then does the same with `msr::try_read`: a
+/// RDMSR of the DFR's x2APIC MSR, and one of IA32_SYSENTER_CS.
 #[cfg(feature = "test-gp")]
 pub fn recover_general_protection() {
     // SAFETY: the processor refuses the write, which changes nothing, and hv runs on its IDT.
@@ -48,6 +54,11 @@ pub fn recover_general_protection() {
     // SAFETY: the write puts back the MSR's own value, which changes nothing.
     let taken = unsafe { msr::try_write(IA32_SYSENTER_CS, sysenter_cs) };
     info!("try_write: x2APIC ID refused: {refused}, IA32_SYSENTER_CS taken: {taken}");
+    // SAFETY: the processor refuses the read, and hv runs on its IDT.
+    let refused = unsafe { msr::try_read(X2APIC_DFR) }.is_none();
+    // SAFETY: as above, IA32_SYSENTER_CS reads without side effects.
+    let read = unsafe { msr::try_read(IA32_SYSENTER_CS) } == Some(sysenter_cs);
+    info!("try_read: x2APIC DFR refused: {refused}, IA32_SYSENTER_CS read: {read}");
 }
 
 /// Raises #UD.
