@@ -114,7 +114,7 @@ sequenceDiagram
   which `virt_hv` refuses (below). `virt_hv` first has hv map such a range in place, which works when `hvdrv` can
   pin it for reading alone, as it can OpenVMM's RAM ([memory](memory.md#child-ram-pinning-and-mapping)), and no
   other mapping already holds its frames. If that map fails, for any reason, it maps a writable snapshot copy
-  instead, read-only for the guest, and reports an error only if that map fails too. The VMM can't tell which it
+  instead, read-only for the guest, and reports an error if it can't make or map the copy. The VMM can't tell which it
   got, so the source of every read-only range must stay unchanged while it's mapped.
   Device models and the emulator then reach guest memory through the VMM's mappings, without hv. Child RAM stays in
   the root's VT-d domain in v0, so root devices can DMA into the child's writable RAM too, and I/O to it can be
