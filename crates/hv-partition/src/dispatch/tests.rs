@@ -18,10 +18,10 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 
 use super::*;
+use crate::doubles::ports::{Cpus, Domain, RootMap, Space, ram};
+use crate::doubles::vps::{Directory, HIDDEN_LEAF, INVALID, STATE_SIZE, reset_state};
 use crate::partition::TSC_OFFSET;
-use crate::ports::mock::{Cpus, Domain, RootMap, Space, ram};
 use crate::ports::vps::MAX_VPS;
-use crate::ports::vps::mock::{Directory, HIDDEN_LEAF, INVALID, STATE_SIZE, reset_state};
 
 type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
