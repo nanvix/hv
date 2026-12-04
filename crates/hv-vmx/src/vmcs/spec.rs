@@ -17,7 +17,7 @@ use hv_hwspec::vmx::host::CR0_NW_CD;
 use vstd::prelude::*;
 
 use super::PROC_CHOSEN;
-use crate::caps::PROC2_NATIVE;
+use crate::caps::{PROC2_NATIVE, PROC2_USER_WAIT};
 
 verus! {
 
@@ -95,10 +95,22 @@ pub open spec fn real_mode(caps: VmxCaps, g: VmcsGuest) -> bool {
     &&& g.interruptibility == 0 || (g.interruptibility == 0x10 && caps.sgx)
 }
 
+/// The native-instruction controls (`PROC2_NATIVE`) that an entry of a block whose controls are `c`
+/// takes, where the processor allows them: user wait and pause only if the block has it on
+/// (`PROC2_USER_WAIT`).
+pub open spec fn native(c: VmcsControls) -> u64 {
+    if c.proc2 & 0x0400_0000 != 0 {
+        PROC2_NATIVE
+    } else {
+        PROC2_NATIVE & !PROC2_USER_WAIT
+    }
+}
+
 /// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
 /// `tag`, enters on a processor with capabilities `caps` (`vmcs::adopt`):
 /// - what the processor forces on and what hv always sets, with the native-instruction controls
-///   that the processor allows, as `vmcs::controls` builds them;
+///   that the processor allows, as `vmcs::controls` builds them, but user wait and pause only
+///   where the block has it on, as the root's blocks do and children's don't (`PROC2_USER_WAIT`);
 /// - the exits and windows that the block chose: pin-based bits 0, 3, and 5, the primary
 ///   controls in `PROC_CHOSEN`, CR8-load and CR8-store exiting together, as hv-virt's CR8 exits
 ///   (`view::spec::intercepts`), and WBINVD exiting;
@@ -113,8 +125,8 @@ pub open spec fn adopted(caps: VmxCaps, c: VmcsControls, root: u64, tag: u64) ->
         } else {
             0
         })) as u32,
-        proc2: ((caps.procbased2 & 0xffff_ffff) | 0xa2 | (PROC2_NATIVE & (caps.procbased2 >> 32))
-            | (c.proc2 as u64 & 0x40)) as u32,
+        proc2: ((caps.procbased2 & 0xffff_ffff) | 0xa2 | (native(c) & (caps.procbased2 >> 32)) | (
+        c.proc2 as u64 & 0x40)) as u32,
         exit: ((caps.exit & 0xffff_ffff) | 0x3c_0204) as u32,
         entry: ((caps.entry & 0xffff_ffff) | 0xc004) as u32,
         cr3_target_count: 0,

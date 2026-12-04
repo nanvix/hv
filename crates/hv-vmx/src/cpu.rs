@@ -407,6 +407,7 @@ fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
+        user_wait: false,
         eptp: 0,
         vpid: 0,
         io_bitmap_a: 0,

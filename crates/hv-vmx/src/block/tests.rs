@@ -8,7 +8,7 @@ use std::boxed::Box;
 use hv_virt::event::Injection;
 
 use super::*;
-use crate::caps::discover;
+use crate::caps::{PROC2_USER_WAIT, discover};
 use crate::filter::Bitmaps;
 use crate::fixtures::{NESTED, host};
 
@@ -341,6 +341,22 @@ fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
     root.set_intercepts(fewest);
     assert_eq!(proc1(&root) & 0x18_0800, 0);
     assert!(root.vmcs.check(&caps));
+}
+
+#[test]
+fn children_neither_wait_natively_nor_reach_supervisor_state() {
+    let (caps, child) = block_of(true);
+    let (_, root) = block();
+    let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
+    assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
+    let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
+    assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
+    // An entry keeps the child's user wait off, on whichever processor it runs (`vmcs::adopt`).
+    let adopted = |b: &Block| {
+        let c = vmcs::adopt(&caps, &b.vmcs.checked.controls, 0x20_0000, 1);
+        u64::from(c.proc2) & PROC2_USER_WAIT
+    };
+    assert_eq!((adopted(&child), adopted(&root)), (0, PROC2_USER_WAIT));
 }
 
 #[test]
