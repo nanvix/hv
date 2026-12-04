@@ -279,7 +279,8 @@ Nothing hangs for good:
 - each step has a timeout, after which the runner reboots into native Linux;
 - the platform's watchdog resets a machine that stops: hvloader arms it right before it hands over, and the OS
   feeds it;
-- the plan's limits on boots and minutes end any loop;
+- the plan's limits on boots and minutes end any loop that the runner sees, and hvloader's own limit ends one that
+  it doesn't, as when native Linux hangs before the runner starts;
 - a plan or a state that doesn't parse ends the run: the runner packs what it has and powers off.
 
 ### The stick
@@ -301,6 +302,7 @@ never sets a development-only setting, and its root command line has `hv.bm.stag
 [ladder]
 default = "native"        # the stage without a one-shot; without the key, hv, as on the USB image
 watchdog_seconds = 600    # arms the platform's watchdog right before hand-over; 0 or absent: not armed
+max_boots = 48            # powers off instead of booting once HVRESULTS holds this many boots
 ```
 
 On every boot, hvloader:
@@ -308,7 +310,9 @@ On every boot, hvloader:
 1. reads `\EFI\hv\oneshot`, if there is one, and deletes it, with the deletion flushed to the stick before it acts,
    so that a boot that resets, hangs into the watchdog, or stops on a fatal error doesn't come back to that choice;
 2. finds `HVRESULTS` by its volume label, on the disk that it booted from only, and makes the boot's directory there
-   with its record (below);
+   with its record (below). If it can't, or if `HVRESULTS` already holds `max_boots` boots' directories, it powers
+   the machine off instead of booting it. That ends a loop that no runner sees, such as native Linux hanging before
+   the runner starts, and the watchdog resetting it, again and again;
 3. boots the one-shot's stage, or the default. If a variant fails before hand-over, as for a missing `hv.toml` or
    `hv.elf`, hvloader logs why and boots the default instead, since returning to the firmware could boot the
    machine's own OS. Only if the default fails too does it return to the firmware.
@@ -332,7 +336,8 @@ The runner, hvloader, the probe, and the report share these formats, and this se
 - Integers in binary files are little-endian.
 - Every TOML and JSON file has a `format` key, 1 for the formats below; a reader refuses a format it doesn't know.
 - The names of runs, steps, variants, and tests are 1 to 32 lowercase letters, digits, and `-`, starting with a
-  letter or a digit, since they become file names.
+  letter or a digit, and none is one of Windows' reserved device names (`con`, `prn`, `aux`, `nul`, `com1` to
+  `com9`, and `lpt1` to `lpt9`), since they become file names, on the stick and on the hosts that read a bundle.
 - Times are RFC 3339 strings in UTC, from the OS's clock. The machine's clock may be off, so a report compares
   durations, never absolute times.
 - Every file is written as `<name>.tmp`, flushed, and then renamed, so a reset loses at most the file being
@@ -425,8 +430,7 @@ When the plan names a new run, the runner first moves the previous run's boot di
 
 Each boot gets a directory, named by four decimal digits from `0000`. hvloader makes it on every boot, native or hv,
 before it hands over: the number after the highest directory there, or `0000`. It passes the number on as
-`hv.bm.seq=<seq>`. Without that parameter, as when hvloader couldn't reach `HVRESULTS`, the runner makes the next
-directory itself.
+`hv.bm.seq=<seq>`. Without that parameter, the runner makes the next directory itself.
 
 | File | Written by | Contents |
 |---|---|---|
@@ -482,8 +486,8 @@ The probe runs hv's own refusal checks on the machine's records, and lists them 
 {
   "format": 1,
   "checks": [
-    { "id": "x2apic", "verdict": "pass", "message": null, "detail": null },
-    { "id": "vtd-catch-all", "verdict": "refuse", "message": "hv refuses to start: …", "detail": "…" }
+    { "id": "x2apic", "verdict": "pass", "stops": true, "message": null, "detail": null },
+    { "id": "vtd-catch-all", "verdict": "refuse", "stops": true, "message": "hv refuses …", "detail": "…" }
   ],
   "children_on_every_cpu": true,
   "cpus_without_children": []
@@ -492,12 +496,16 @@ The probe runs hv's own refusal checks on the machine's records, and lists them 
 
 - `verdict` is `pass`, `refuse`, or `unknown`, which marks a check that only hvloader's record can decide, such as
   the frame table's: the replay decides it.
-- `message` is the line that hv would log, after `hv: error: `. The report looks for the predicted refusals in hv's
-  log, in order, and flags each one that hv didn't log, and each refusal that hv logged but the probe didn't
-  predict. Not every refusal stops hv: one that keeps the root from booting lets hv run on without it.
+- `stops` says whether the check's refusal stops hv. Each one does, except those that only keep the root from
+  booting, after which hv runs on without it.
+- `message` is the line that hv would log, after `hv: error: `.
 - `children_on_every_cpu` says whether every CPU enumerates the bootstrap processor's IA32_SPEC_CTRL controls, which
-  hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by x2APIC ID, as
-  hv's log names them.
+  hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by x2APIC ID.
+
+The report compares the checks with hv's log in order, up to the first refusal that stopped hv, since hv runs no
+check after it. A predicted refusal that hv didn't log is a mismatch, and so is a refusal that hv logged where the
+probe predicted `pass`. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the
+report matches the predictions' IDs with.
 
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.
