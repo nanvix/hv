@@ -263,7 +263,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   CPU-support model behind the CPUID policy (#812, #823, hv-abi-v0 and hypercall-core). What a child's block must
   give hv, virt-arch-abstraction: hv owns CR0's CD and NW and CR4's KL, CET, PKS, UINTR, and FRED (#646), CR8
   accesses exit (#591), and a block reports which bits of CR0 and CR4 hv owns, with what the guest reads of them,
-  and its nested root (#766). hv-virt's docs say which instructions a child runs natively, and why they reach only its
+  and its nested root (#766), so that the register calls and DispatchVp's register page report what the child reads.
+  hv-virt's docs say which instructions a child runs natively, and why they reach only its
   own state (#655): the user-wait instructions raise #UD, which turning user wait off in children's blocks gives
   (#651, vmx-enable, in review), and XSAVES and XRSTORS run under the child's own IA32_XSS, which the world switch
   loads (#636, in review).
