@@ -72,7 +72,8 @@ impl Binding {
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it checks it: not shut down, and its control block
 /// passes the entry checks. It runs the VP only if the checks pass, and either way parks it again
-/// with its control block clear, so that any CPU may load it next. It counts the runs in the slot.
+/// with its control block clear, so that any CPU may load it next. It counts the runs that entered
+/// the VP in the slot.
 /// The directory keeps every parked record idle for CPUs with capabilities `caps`. Since the slot's
 /// key names its VP in the directory, `binding`, the CPU's only one, keeps telling apart the VPs
 /// that ran on the CPU.
@@ -126,11 +127,12 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if binding.stale(key, rec.last_cpu) {
             cpu.flush(Flush::Vp(CHILD_VPID));
         }
-        let (stop, handled) = run(cpu, rec, host);
+        let (stop, handled, entered) = run(cpu, rec, host);
         cpu.clear(&mut rec.block);
         rec.last_cpu = Some(binding.cpu);
-        let interrupted = matches!(stop, Stop::Interrupted);
-        slot.count(interrupted, handled);
+        if entered {
+            slot.count(matches!(stop, Stop::Interrupted), handled);
+        }
         stop
     };
     binding.last = Some(key);
