@@ -22,6 +22,9 @@ use hv_smp::lock::{TicketLock, Unconstrained};
 /// The allocator over the boot pool; `None` until [`init`] hands it the pool.
 static POOL: TicketLock<Option<Bump>, Unconstrained> = TicketLock::new(None);
 
+/// The boot pool's frames, the first one and the one past the last; both 0 until [`init`].
+static SPAN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
 /// What [`virt`] adds to a physical address: 0 while hv runs on the entry page tables, and the
 /// direct map's base once it runs on its own ([`use_direct_map`]).
 static OFFSET: AtomicU64 = AtomicU64::new(0);
@@ -34,9 +37,20 @@ static HEAP: Heap = Heap;
 
 /// Hands the boot pool, the frames `pool` that validation located, to the heap.
 pub fn init(pool: Frames) {
+    SPAN[0].store(pool.start, Ordering::Relaxed);
+    SPAN[1].store(pool.end, Ordering::Relaxed);
     let mut guard = POOL.lock();
     *guard.get_mut() = Some(Bump::new(pool.start * PAGE_SIZE, pool.end * PAGE_SIZE));
     guard.unlock();
+}
+
+/// The boot pool's frames, `r.0` up to `r.1`: every frame that the heap and [`alloc_frames`] hand
+/// out lies among them.
+pub fn pool_span() -> (u64, u64) {
+    (
+        SPAN[0].load(Ordering::Relaxed),
+        SPAN[1].load(Ordering::Relaxed),
+    )
 }
 
 /// Takes `pages` contiguous frames from the boot pool for good, and returns the first one's
