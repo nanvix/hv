@@ -53,7 +53,8 @@ impl Memory {
         };
         (0..count).filter_map(move |index| {
             // SAFETY: the memory map is identity-mapped, and hvloader wrote `size` bytes of
-            // descriptors there, `descriptor_size` bytes apart.
+            // descriptors there, `stride` bytes apart. Each read stays within them: `stride` is at
+            // least a descriptor's size, and `index < size / stride`.
             let descriptor = unsafe {
                 ((self.base + index * self.stride) as *const MemoryDescriptor).read_unaligned()
             };
