@@ -9,7 +9,8 @@
 //! until it exits, and each exit handled by hv-vp's verified dispatcher with the CPU's own
 //! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
 //! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
-//! and hv counts each exit (`stats`).
+//! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
+//! next entry, except while a vCPU waits for its SIPI (`watchdog`).
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
 //! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
 //! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
@@ -58,7 +59,7 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, sipi, stats, stop, vmx};
+use crate::{apic, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -295,11 +296,15 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             signal::Next::Park => {
+                // A vCPU that waits for its SIPI is the root's, as a processor in the
+                // wait-for-SIPI state is: the watchdog doesn't time hv meanwhile.
+                watchdog::leave();
                 if latch::park(latch, &mut block, &mut local, bsp, signature, &sipi::Spin)
                     == signal::Next::Reset
                 {
                     reset(index, "INIT at the bootstrap processor's vCPU");
                 }
+                watchdog::enter();
                 // A vCPU that waits for a SIPI drops the NMIs that reach it.
                 local.nmi = false;
                 NMIS[index].store(false, Ordering::Relaxed);
@@ -328,7 +333,13 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
+        stop::park_if_stopping();
+        watchdog::leave();
         let info = vmx.enter(&mut block);
+        // Back in hv, even when the gate held the entry back: the watchdog times the work that
+        // the gate left to the loop too, and this CPU checks the others.
+        watchdog::enter();
+        watchdog::check();
         interrupted = info.interrupted;
         if info.exit == Exit::Gated {
             continue;
