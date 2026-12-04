@@ -4,12 +4,14 @@
 use super::*;
 use crate::descriptor::{iotlb_domain, wait};
 use crate::mem::VtdMem;
-use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word, host_clflush};
 
-/// Memory for tables in host pages, which it reaches at their addresses.
+/// Memory for tables in host pages, which it reaches at their addresses, and which flushes its
+/// writes if the host has `clflush`.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables and queues use.
-    unsafe { VtdMem::new(0, true) }
+    // SAFETY: the tests' frames are host pages that only their tables and queues use, and the
+    // memory flushes only where CPUID reports `clflush`.
+    unsafe { VtdMem::new(0, host_clflush()) }
 }
 
 #[test]
@@ -17,17 +19,18 @@ fn drains_every_unit_after_a_hide() {
     let sims = [Sim::default(), Sim::default()];
     let words = [Word::alloc(), Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
     let mut domain = Domain::new(host_mem(), HostFrames::new(16), 3, 1 << 48).unwrap();
     assert_eq!(domain.map(0, 0x8_0000), Ok(()));
-    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
     let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
     for (sim, word) in sims.iter().zip(&words) {
         let frame = queues.alloc().unwrap();
         let mut queue = host_mem();
         queue.adopt(frame);
         let root = iommu.root();
-        // SAFETY: the test builds no waits of its own.
+        // SAFETY: each unit gets a fresh word of its own, the test builds no waits of its own,
+        // and its memories, `VtdMem`s, flush every write and free nothing when dropped. The
+        // simulated units walk no translation tables.
         let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
         iommu.add(unit.unwrap());
         assert_eq!(sim.rta.get(), root);
@@ -50,24 +53,25 @@ fn reports_each_units_faults_in_turn() {
     let sims = [Sim::default(), Sim::default()];
     let words = [Word::alloc(), Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
-    let domain = Domain::new(host_mem(), HostFrames::new(1), 3, 1 << 48).unwrap();
-    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let mut domain = Domain::new(host_mem(), HostFrames::new(3), 3, 1 << 48).unwrap();
+    let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
     let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
     for (sim, word) in sims.iter().zip(&words) {
         let frame = queues.alloc().unwrap();
         let mut queue = host_mem();
         queue.adopt(frame);
         let root = iommu.root();
-        // SAFETY: the test builds no waits of its own.
+        // SAFETY: each unit gets a fresh word of its own, the test builds no waits of its own,
+        // and its memories, `VtdMem`s, flush every write and free nothing when dropped. The
+        // simulated units walk no translation tables.
         let unit = unsafe { Unit::start(sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
         iommu.add(unit.unwrap());
     }
     assert_eq!(iommu.next_fault(), None);
-    // Unit 0's one record holds a read from 00:03.0, so it drops the next fault; unit 1 records a
-    // write.
+    // Unit 0's one record holds a read from 00:03.0, so it drops the next fault, from 00:02.0;
+    // unit 1 records a write.
     sims[0].record_fault(0x1000, 1 << 62 | 6 << 32 | 0x18);
-    sims[0].record_fault(0x2000, 6 << 32 | 0x18);
+    sims[0].record_fault(0x2000, 6 << 32 | 0x10);
     sims[1].record_fault(0x3000, 5 << 32 | 0x10);
     let read = Fault {
         source_id: 0x18,
@@ -105,15 +109,16 @@ fn reports_a_unit_that_doesnt_drain() {
     let sim = Sim::default();
     let word = Word::alloc();
     let mut queues = HostFrames::new(1);
-    let mut frames = HostFrames::new(2);
-    let domain = Domain::new(host_mem(), HostFrames::new(1), 3, 1 << 48).unwrap();
-    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let mut domain = Domain::new(host_mem(), HostFrames::new(3), 3, 1 << 48).unwrap();
+    let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
     let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
     let frame = queues.alloc().unwrap();
     let mut queue = host_mem();
     queue.adopt(frame);
     let root = iommu.root();
-    // SAFETY: the test builds no waits of its own.
+    // SAFETY: the unit gets a fresh word, the test builds no waits of its own, and its memories,
+    // `VtdMem`s, flush every write and free nothing when dropped. The simulated unit walks no
+    // translation tables.
     let unit = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, queue, frame, word.status(), root) };
     iommu.add(unit.unwrap());
     sim.stuck.set(true);

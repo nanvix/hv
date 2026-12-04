@@ -35,6 +35,9 @@ pub struct Record<B> {
     /// The delivery that the VP's next entry makes first: one that an exit interrupted, or an
     /// exception that hv reflects or raises (the ABI's pending-interruption register).
     pub redo: Option<Injection>,
+    /// The exception that the VMM asks hv to deliver at the VP's next entry, as an emulator raises
+    /// it: the ABI's pending event 0, in its TLFS format (`PendingException`), or 0 if none.
+    pub event0: u128,
     /// The VP's task priority (CR8), from 0 to 15: virtual, since the root owns the physical one.
     pub cr8: u8,
     /// The CPU that ran the VP last, while the translations that it may hold for the VP under the
@@ -67,8 +70,9 @@ pub struct Record<B> {
 impl<B> Record<B> {
     /// The record of a VP whose control block is `block`, with run page `run_page`, and the XSAVE
     /// area and the CPUID table at physical addresses `xsave` and `cpuid`, which `xsave_perm` and
-    /// `cpuid_perm` reach. The VP has no delivery to redo, a task priority of 0, no CPU that ran
-    /// it, the reset values of XCR0, the switched MSRs, and the MTRRs, and an empty CPUID table.
+    /// `cpuid_perm` reach. The VP has no delivery to redo and no pending event, a task priority of
+    /// 0, no CPU that ran it, the reset values of XCR0, the switched MSRs, and the MTRRs, and an
+    /// empty CPUID table.
     pub fn new(
         block: B,
         run_page: [u64; 2],
@@ -80,6 +84,7 @@ impl<B> Record<B> {
         ensures
             r.block == block,
             r.redo is None,
+            r.event0 == 0,
             r.cr8 == 0,
             r.last_cpu is None,
             r.run_page == run_page,
@@ -99,6 +104,7 @@ impl<B> Record<B> {
         Record {
             block,
             redo: None,
+            event0: 0,
             cr8: 0,
             last_cpu: None,
             run_page,
