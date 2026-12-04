@@ -146,8 +146,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   windows, MCHBAR, and PCIEXBAR have no lock bit: on the families that have it, MSR_BIOS_DONE's IA_UNTRUSTED makes
   them, with every other host-bridge register that the OS may write, read-only outside SMM, and the check is to
   require it, since v0's bare metal is to support only those families (provisional, pending the owner). A
-  development-only override (`unsafe_unlocked_platform`), which every QEMU scenario sets, waives the check, so under
-  it the lock bits are an assumption about the platform (vtd-iommu).
+  development-only override (`unsafe_unlocked_platform`) waives the check, so under it the lock bits are an
+  assumption about the platform. Every QEMU scenario sets it, but `platform-locks`, which leaves it unset to check
+  the refusal (vtd-iommu).
 - **Open.**
   - If the owner extends v0's bare metal to families without IA_UNTRUSTED, their VT-d windows, MCHBAR, and PCIEXBAR
     need a root policy that denies the root's writes to them, which T3's intercepts (`intercepts::confines`) would
