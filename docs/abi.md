@@ -488,8 +488,22 @@ end:
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS (the
   hypercall page's are `HvRegisterGuestOsId`, 0009_0002h, and `HvRegisterHypercall`, 0009_0001h), and as new
   `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
-- **Flushes.** When a flush returns, none of its target VPs can use a translation that it cached before the call.
-  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole.
+- **Flushes.** hv takes the flush calls as OpenVMM's hypercall dispatcher (`hv1_hypercall`) parses them, so the
+  forwarded and the fast paths agree. The space forms are simple calls whose input is the address space, the
+  flags, and the processor mask, or, in the `Ex` form, a sparse VP set, with its banks in the variable header. The
+  list forms are rep calls with the same header, whose reps are guest-virtual ranges. The targets are the VPs whose
+  indexes the mask or the set names, or every VP of the partition with `HV_FLUSH_ALL_PROCESSORS`; an index without
+  a VP is ignored. When the call returns, none of its targets can use a translation that it cached before the call.
+  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole, whatever the address
+  space, the ranges, and the flags say. It completes every rep at once, so a list form returns its rep count as the
+  reps completed. A call fails, and flushes nothing:
+  - with `INVALID_HYPERCALL_INPUT` for rep fields or a variable header in a call that takes none, a list form's rep
+    count of zero or start index not below its count, a fast form's input beyond what its registers hold (RDX, R8,
+    and XMM0 to XMM5 in the 64-bit form, 112 bytes; one register pair, 16 bytes, in the 32-bit form), or an input
+    that crosses its page or can't be read;
+  - with `INVALID_ALIGNMENT` for an input page address that isn't 8-byte aligned;
+  - with `INVALID_PARAMETER` for a VP set that isn't in the sparse format or whose banks don't match its mask, a
+    reserved flag, or a target VTL other than 0.
 - **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
   ICR write in physical destination mode. The call's target VTL must be 0, the only VTL that children have.
 
