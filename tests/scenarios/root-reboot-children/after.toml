@@ -1,0 +1,12 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The root-reboot-children scenario's partition after the reboot, as left.toml (docs/hvctl.md): a
+# name of its own, since the first boot's manifests may still be installed.
+name = "after"
+vmm = "testvmm"
+memory_mib = 16
+
+[boot]
+mode = "flat"
+image = "/run/hv-esp/hv-test/child-payload.bin"

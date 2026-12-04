@@ -103,3 +103,38 @@ fn invalid_state_fails_the_checks() {
         assert!(!vmcs.check(&caps), "case {i}");
     }
 }
+
+#[test]
+fn an_entry_takes_the_processors_controls_and_the_blocks_choices() {
+    let caps = discover(&NESTED).unwrap();
+    let mut c = controls(&caps, &root_choice());
+    // The block chose external-interrupt exiting and the interrupt window, and CR8-load exiting
+    // without CR8-store exiting; another processor's controls left a TSC multiplier and a
+    // CR3-target value behind.
+    c.pin |= 1;
+    c.proc1 |= 0x8_0004;
+    c.tsc_multiplier = 3;
+    c.cr3_target_count = 1;
+    let a = adopt(&caps, &c, 0x20_0000, 7);
+    assert_eq!((a.pin & 0x29, a.proc1 & 4), (0x29, 4));
+    // CR8 exits go together, as hv-virt's CR8 intercept does.
+    assert_eq!(a.proc1 & 0x18_0000, 0);
+    // What the processor forces on comes back: nested VMX forces HLT, MWAIT, and MONITOR exiting.
+    assert_eq!(a.proc1 & 0x2000_0480, 0x2000_0480);
+    assert_eq!((a.tsc_multiplier, a.cr3_target_count), (0, 0));
+    assert_eq!((a.eptp, a.vpid), (0x20_001e, 7));
+    assert_eq!(
+        (a.io_bitmap_a, a.io_bitmap_b, a.msr_bitmap),
+        (c.io_bitmap_a, c.io_bitmap_b, c.msr_bitmap)
+    );
+    let checked = Checked {
+        controls: a,
+        host: host(),
+        guest: real_mode_guest(&caps, 0x8000, 0),
+    };
+    assert!(Vmcs::new(0x0040_0000, checked, unchecked()).check(&caps));
+    // A nested root that isn't page-aligned, or a tag beyond the VPIDs, gives no EPT or VPID, so
+    // the entry fails the checks.
+    let a = adopt(&caps, &c, 0x20_0800, 0x1_0000);
+    assert_eq!((a.eptp, a.vpid), (0, 0));
+}
