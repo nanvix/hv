@@ -178,7 +178,7 @@ fn policy() -> Policy {
         xss: Some(0x1800),
     };
     let io = io::Config {
-        com1: true,
+        console: Some(0x3f8),
         pm1a: Some(Pm1 {
             port: 0x604,
             len: 2,
