@@ -162,7 +162,7 @@ sequenceDiagram
     participant V as Verified crates
     participant A as Each AP
     L->>B: main(BootInfo), on the entry page tables
-    B->>B: copy BootInfo, GDT and TSS, IDT, CR4.MCE
+    B->>B: copy BootInfo, GDT and TSS, IDT, CR4.MCE, CR0.CD and NW clear
     B->>V: hv-boot: validate BootInfo, the memory map, and the command line
     B->>V: hv-boot's bump allocator under hv-smp's ticket lock: the boot pool
     B->>V: hv-boot: check the host bridge's locks
@@ -176,7 +176,7 @@ sequenceDiagram
     A->>V: hv-vmx: VMXON (cpu::enter)
     A-->>B: online
     B->>V: hv-smp's mailbox: an NMI kick round trip with each CPU
-    B->>B: share the root's record (root::share), then stop (main) or enter the root (#742, in review)
+    B->>B: share the root's record (root::share), then enter the root at its kernel's entry (#742)
     A->>A: a root AP that runs guests: the root run loop, parked until the root's SIPI (#610)
 ```
 
@@ -184,6 +184,7 @@ sequenceDiagram
 |---|---|---|---|
 | Entry | none | hvloader passes the address of a BootInfo in identity-mapped memory; `main` copies it out and checks its magic and version before it trusts any field | TRUSTED: hv's boot sequence, hvloader; every scenario |
 | Descriptor tables | none | The GDT, TSS and GS base, then the IDT, before anything can fault; CR4.MCE only once the IDT handles #MC | TRUSTED: GDT and TSS, IDT, per-CPU data; the exception scenarios |
+| Caches | none | CR0.CD and CR0.NW cleared, after a WBINVD, before the log starts and before the APs copy this CR0 through the trampoline, so every CPU runs with its caches on and coherent, and the root never runs with NW (T3's `cr0_clear`, #1289) | TRUSTED: hv's boot sequence; boot-smoke checks that both read clear |
 | BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
 | Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open` (`table::known` and `smrr_covers` in review) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
@@ -211,7 +212,7 @@ Nothing checks:
 - that nothing allocates before `memory::init`;
 - the order itself, beyond boot-smoke and smp-smoke running it end to end.
 
-On `main`, the bootstrap processor stops (`stop::done`) after the kick round trips, once it has:
+On `main`, after the kick round trips, the bootstrap processor has:
 - checked the platform's locks (#1257, #1262);
 - published, once the APs are online, the capabilities that the CPUs that run guests share (`hv_vmx::offer::meet`):
   those online then whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`); any other CPU,
@@ -220,11 +221,13 @@ On `main`, the bootstrap processor stops (`stop::done`) after the kick round tri
   sizes (#549);
 - built the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it (#607), and
   published the root's policies and intercept filter (#608), in the record that the root's vCPUs share
-  (`root::share`).
+  (`root::share`);
+- loaded the root kernel that hvloader brought into the root's RAM, through hv-boot's verified Linux boot protocol
+  (#742).
 
-Each AP with the root role that runs guests runs its root vCPU, parked until the root's SIPI (#610). `stop::fatal`
-reports and resets once, with the first caller winning (#866, #906). In review: #742 loads the root's kernel, which
-the bootstrap processor enters.
+It then runs its root vCPU from the kernel's 64-bit entry point (#742), and each AP with the root role that runs
+guests runs its root vCPU, parked until the root's SIPI (#610). Without a kernel, or where hv runs no root, it stops
+(`stop::done`). `stop::fatal` reports and resets once, with the first caller winning (#866, #906).
 
 ## NMIs and VM exits
 
@@ -254,9 +257,9 @@ which reads the exit and the guest state back.
   - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
   - its EPT and bitmaps give the guest only what it may use;
   - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked;
-  - while hv switches IA32_SPEC_CTRL, the NMI handler loads hv's value before anything else (#668), or no NMI
-    arrives while guests run (`Cpu::set_mitigations`' contract, #665); #728, the production caller, merges after
-    #668.
+  - while hv switches IA32_SPEC_CTRL, the NMI handler loads hv's value before anything else (#668, on main), or no
+    NMI arrives while guests run (`Cpu::set_mitigations`' contract, #665); #728, the production caller, is in
+    review.
 - Checked by:
   - the trust report: only `run`'s file and hv-intrinsics' wrappers name VMWRITE, VMLAUNCH and VMRESUME (#1102),
     and review checks that those files open no other way to them;
@@ -268,9 +271,9 @@ which reads the exit and the guest state back.
 ## The root run loop
 
 `hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608, and #610, on main, with INIT
-and SIPI from the #398 line. In review: #624 and #759, CR0's mode switches in #684 and #685, and the MTRR arm in
-#758. On main, the root APs that run guests run the loop, and the bootstrap processor enters the root once #742
-loads the root's kernel.
+and SIPI from the #398 line, the re-INIT round (#624), the latch's taker (#759), CR0's mode switches (#684, #685),
+and the root kernel's entry (#742), all on main. In review: the MTRR arm (#758). The root APs that run guests run
+the loop, and the bootstrap processor enters the root at its kernel's entry.
 
 - **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT and the MTRR shadow over the
   frame table (#607). It takes the table as `frames::table` built it, after `vtd::start`, so VT-d keeps devices out
@@ -313,7 +316,7 @@ loads the root's kernel.
 |---|---|
 | Only this CPU touches its VMCS region and block | Review; TRUSTED: hv's root partition |
 | The record is written once, before it's published, and never changes after | Review; smp-smoke, root-smoke |
-| The gate is cleared (SeqCst) before the latch and the owed NMI are taken, and the entry checks it last, inside the entry window (#572). An NMI in the window is rewound to the window's start (#615), so the work that its kick brought gates the entry; the rewind requires that nothing the NMI handler serves loads, clears or writes a VMCS, or touches `vm_enter`'s frame. Until #615 merges, that work waits for the vCPU's next exit | The protocol: `hv_vp::signal::window`'s proof (#575). The rewind's requirement: review. root-smoke's INIT/SIPI rounds and NMIs run the paths, but don't establish the ordering |
+| The gate is cleared (SeqCst) before the latch and the owed NMI are taken, and the entry checks it last, inside the entry window (#572). An NMI in the window is rewound to the window's start (#615), so the work that its kick brought gates the entry; the rewind requires that nothing the NMI handler serves loads, clears or writes a VMCS, or touches `vm_enter`'s frame | The protocol: `hv_vp::signal::window`'s proof (#575). The rewind's requirement: review. root-smoke's INIT/SIPI rounds and NMIs run the paths, but don't establish the ordering |
 | An NMI exit reaches hv's NMI handler with NMIs still blocked; its `iretq` unblocks them | Review; root-smoke |
 | The NMIs that reach a vCPU waiting for its SIPI are dropped before each take of its latch; later ones stay owed | Review; root-smoke |
 | The intercepts pass the entry checks: PAUSE exiting only where forced, or nested and available | root-smoke |
