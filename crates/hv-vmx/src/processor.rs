@@ -484,7 +484,7 @@ impl Processor for Cpu {
                 stall();
             }
             proof {
-                assert(block.guest().regs =~= old(block).guest().regs);
+                proofs::lemma_put_back(prepared, *block);
             }
             return ExitInfo { exit: Exit::Gated, insn_len: 0, interrupted: planned, reason: 0 };
         }
