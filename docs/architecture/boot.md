@@ -69,12 +69,12 @@ clear on any thread shuts the machine down. It then parks the sibling in hv for 
 hv first checks the platform's lock bits (owner decision, 2026-12-01). Firmware locks the host bridge's registers
 that place memory (GGC, PAVPC, DPR, TOM, TOUUD, BDSM, BGSM, TSEGMB, TOLUD, and REMAPBASE, REMAPLIMIT, and
 MESEG_MASK where present), and MSR_LT_LOCK_MEMORY, and it closes SMRAM: SMRAMC's D_LCK where present, and SMRR
-valid over a range. hv reads them through the legacy PCI configuration ports and `rdmsr`, by the host bridge's
-datasheet family, which hv-boot's table gives from its PCI IDs. On the families that have it, MSR_BIOS_DONE's
-IA_UNTRUSTED closes the memory-map registers instead. hv refuses to start if a lock is open, or if it doesn't know
-the host bridge, as on servers and AMD platforms, unless the development-only `unsafe_unlocked_platform` says
-otherwise. The families' table isn't on `main` yet ([open points](#open-points)), so for now hv refuses every host
-bridge without that setting.
+valid over a range. hv reads them through the legacy PCI configuration ports and `rdmsr`, where an MSR that the
+processor doesn't have counts as open, by the host bridge's datasheet family, which hv-boot's table gives from its
+PCI IDs. On the families that have it, MSR_BIOS_DONE's IA_UNTRUSTED closes the memory-map registers instead. hv
+refuses to start if a lock is open, or if it doesn't know the host bridge, as on servers and AMD platforms, unless
+the development-only `unsafe_unlocked_platform` says otherwise. The families' table isn't on `main` yet ([open
+points](#open-points)), so for now hv refuses every host bridge without that setting.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 refuses a DMAR without units, a unit outside PCI segment 0, the only one
