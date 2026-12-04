@@ -824,6 +824,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).shut_claim(p as nat, index as nat, c),
         ensures
             final(self).refines(_pre@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
     {
         let i = match self.slot(p) {
             Some(i) => i,
