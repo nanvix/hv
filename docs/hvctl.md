@@ -86,9 +86,17 @@ image = "/usr/lib/hv/payloads/hello.bin"
 `hvctl exec` runs `/usr/bin/hv-testvmm --memory-mib <memory_mib> <args> <image>` for a flat payload. For
 OpenVMM, it runs `/usr/bin/openvmm --hypervisor hv --processors <vcpus> --memory <memory_mib>MB
 --guest-shutdown-action exit --guest-reset-action exit:3 --guest-crash-action exit:4 --com1 stderr`,
-then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi firmware=<firmware>`, then `--disk file:<path>[,ro]`
-for each disk, `--net <backend>` for each NIC, and `args`. Disks and NICs are VMBus devices, which need OpenVMM's
-HV#1 interface: UEFI boots enable it, and `hvctl` adds `--hv` to a direct boot that has any, unless `args` does.
+then `--kernel`, `--initrd`, and `--cmdline`, or `--uefi firmware=<firmware> --x2apic on`, then `--disk
+file:<path>[,ro]` for each disk, `--net <backend>` for each NIC, and `args`. Disks and NICs are VMBus devices, which
+need OpenVMM's HV#1 interface: UEFI boots enable it, and `hvctl` adds `--hv` to a direct boot that has any, unless
+`args` does.
+
+A UEFI boot's APIC starts in x2APIC mode, unless `args` sets `--x2apic`. The firmware's APIC accesses are then MSR
+exits, which carry their values, rather than accesses to the APIC's page, which the VMM must decode and emulate. That
+matters under nested virtualization, where every exit to the VMM is slow: mu_msvm acknowledges each timer tick first
+and turns interrupts back on before it returns from the tick, so a tick whose exits take longer than the timer's
+period lets the next tick nest, until the firmware's stack overflows. Linux switches its APIC to x2APIC mode itself
+when it runs with the HV#1 interface.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service
 stops. It exits with status 3 when the guest resets, as Linux does on a reboot, and with 4 when it triple-faults.
