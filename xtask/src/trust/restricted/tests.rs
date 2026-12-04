@@ -107,7 +107,26 @@ fn enter(x: u8) {
         union => (),
         _ => unsafe { core::arch::asm!("vmresume") },
     }
+    match x {
+        #[cfg(test)]
+        union if x > 1 => (),
+        _ => unsafe { core::arch::asm!("vmlaunch") },
+    }
+    match x {
+        #[cfg(test)]
+        union if <u8 as Default>::default() == x => (),
+        _ => unsafe { core::arch::asm!("vmwrite") },
+    }
+    match x {
+        #[cfg(test)]
+        union if { x > 1 } => (),
+        _ => unsafe { core::arch::asm!("vmresume") },
+    }
 }
+#[cfg(test)]
+union Words<T> { vmwrite: T }
+#[cfg(test)]
+union Bytes where u8: Copy { vmlaunch: u8 }
 macro_rules! inner {
     (#![$f:path]) => { unsafe { $f(0, 0) } };
 }
@@ -119,7 +138,10 @@ inner!(#![hv_intrinsics::vmx::vmwrite]);
             (6, "vmwrite", false),
             (7, "vmlaunch", false),
             (11, "vmresume", true),
-            (17, "vmwrite", false)
+            (16, "vmlaunch", true),
+            (21, "vmwrite", true),
+            (26, "vmresume", true),
+            (36, "vmwrite", false)
         ]
     );
 }

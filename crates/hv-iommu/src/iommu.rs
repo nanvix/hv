@@ -6,6 +6,7 @@
 //! frames from the domain and then drains every unit; a withdrawal reveals frames, which needs
 //! neither memory nor an invalidation.
 
+use crate::caps::{AW_4_LEVEL, Caps};
 use crate::command::Timeout;
 use crate::context::ROOT_DID;
 use crate::descriptor;
@@ -18,8 +19,6 @@ use alloc::vec::Vec;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use vstd::prelude::*;
 
-#[cfg(verus_only)]
-use crate::caps::{AW_4_LEVEL, Caps};
 #[cfg(verus_only)]
 use crate::descriptor::spec::{Desc, IotlbInvalidation, decode, drain_all};
 #[cfg(verus_only)]
@@ -49,6 +48,19 @@ pub open spec fn fits(caps: Caps, limit: u64, max_leaf: u64) -> bool {
     &&& bit(caps.sagaw, AW_4_LEVEL)
     &&& max_leaf >= 2 ==> caps.page_2m
     &&& max_leaf >= 3 ==> caps.page_1g
+}
+
+/// Checks that a unit with capabilities `caps` can translate with tables and pages below `limit`,
+/// and pages of up to `max_leaf` levels.
+pub fn check_fits(caps: &Caps, limit: u64, max_leaf: u64) -> (ok: bool)
+    ensures
+        ok == fits(*caps, limit, max_leaf),
+{
+    if caps.haw < 12 || caps.haw > 52 || limit > 1u64 << caps.haw {
+        return false;
+    }
+    caps.sagaw & (1u64 << AW_4_LEVEL) != 0 && (max_leaf < 2 || caps.page_2m) && (max_leaf < 3
+        || caps.page_1g)
 }
 
 /// hv's units, its tables below `limit`, the identity domain that they reference, and the

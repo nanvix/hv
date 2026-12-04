@@ -503,11 +503,16 @@ pub open spec fn register_value_valid(
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
 /// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
 /// included, and the TSC frequency leaf the frequency that hv calibrated then. v0 offers no
-/// features, and the root may make every call.
+/// features, and the root may make every call. The fast-path leaf reports the enlightenments'
+/// fast paths that hv has, and an hv that has any reports it as its highest leaf.
 pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
-            discovery::LEAF_MAX as nat,
+            if platform.fast_paths == 0 {
+                discovery::LEAF_MAX as nat
+            } else {
+                discovery::LEAF_FAST_PATHS as nat
+            },
             discovery::SIGNATURE@[0] as nat,
             discovery::SIGNATURE@[1] as nat,
             discovery::SIGNATURE@[2] as nat,
@@ -520,6 +525,8 @@ pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat
         (max_vps(), guest_width(), platform.partition_cap, 0)
     } else if leaf == discovery::LEAF_TSC_FREQUENCY as nat {
         (platform.tsc_frequency % pow2(32), platform.tsc_frequency / pow2(32), 0, 0)
+    } else if leaf == discovery::LEAF_FAST_PATHS as nat {
+        (platform.fast_paths, 0, 0, 0)
     } else {
         (0, 0, 0, 0)
     }
