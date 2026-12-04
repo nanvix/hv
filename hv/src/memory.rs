@@ -46,6 +46,14 @@ pub fn alloc_frames(pages: u64) -> Option<u64> {
     take(pages.checked_mul(PAGE_SIZE)?, PAGE_SIZE)
 }
 
+/// The bytes of the boot pool that hv hasn't taken yet, before any alignment.
+pub fn available() -> u64 {
+    let guard = POOL.lock();
+    let left = guard.get().as_ref().map_or(0, Bump::left);
+    guard.unlock();
+    left
+}
+
 /// The address through which hv reaches the physical address `phys` of RAM: its identity address
 /// on the entry page tables, whose identity map covers RAM, and its address in the direct map on
 /// hv's own.
