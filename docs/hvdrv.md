@@ -82,6 +82,7 @@ at a time.
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
 | `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version and features, the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
+| `GET_INFO_EX` | `InfoEx` | From version 1: what the discovery leaves report beyond `Info`: the enlightenment fast paths that hv has (`fast_paths`, hv-abi's `FastPaths`; 0 from an hv whose leaves end before theirs) | None |
 | `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
@@ -95,7 +96,9 @@ at a time.
 
 Every argument is a `repr(C)` struct whose size the ioctl number encodes (type `0xB9`, which Linux's registry leaves
 unused). Its reserved fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output. A later
-version of the interface adds ioctls, and `GET_INFO` reports the version.
+version of the interface adds ioctls, and `GET_INFO` reports the version. Version 1 is additive: it adds `GET_INFO_EX`,
+since a field added to `Info` would change `GET_INFO`'s number, and `GET_INFO` and every other ioctl of version 0 stay
+as they are. A caller that finds version 0 treats `InfoEx` as zeros.
 
 **Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.

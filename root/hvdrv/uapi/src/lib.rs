@@ -24,8 +24,8 @@
 pub const DEVICE: &str = "/dev/hv";
 
 /// This interface's version, which [`GET_INFO`] reports. A later version adds ioctls, and doesn't
-/// change what this version's mean.
-pub const VERSION: u32 = 0;
+/// change what this version's mean. Version 1 adds [`GET_INFO_EX`].
+pub const VERSION: u32 = 1;
 
 /// The ioctl type of `/dev/hv`, which Linux's ioctl registry leaves unused, next to `/dev/mshv`'s
 /// `0xB8`.
@@ -60,6 +60,8 @@ pub const GET_VP_STATE: u32 = ioc(READ | WRITE, 0x09, size_of::<VpState>());
 pub const SET_VP_STATE: u32 = ioc(READ | WRITE, 0x0a, size_of::<VpState>());
 /// [`Hvcall`]: makes one of the hypercalls in [`HVCALLS`], with the caller's input and output.
 pub const HVCALL: u32 = ioc(READ | WRITE, 0x0b, size_of::<Hvcall>());
+/// [`InfoEx`]: what hv's discovery leaves report beyond [`Info`]. From version 1 on.
+pub const GET_INFO_EX: u32 = ioc(READ, 0x0c, size_of::<InfoEx>());
 
 /// The page size.
 pub const PAGE_SIZE: usize = 4096;
@@ -103,6 +105,17 @@ pub struct Info {
     pub max_partitions: u32,
     /// The TSC's frequency, in Hz.
     pub tsc_frequency: u64,
+}
+
+/// [`GET_INFO_EX`]'s output: what hv's discovery leaves report beyond [`Info`]. A later version
+/// fills reserved fields instead of resizing it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InfoEx {
+    /// The Hyper-V enlightenment fast paths that hv has, as hv-abi's `FastPaths`: the leaf's
+    /// value, or 0 from an hv whose discovery leaves end before it.
+    pub fast_paths: u32,
+    pub reserved: [u32; 7],
 }
 
 /// [`CREATE_PARTITION`]'s argument.
@@ -245,6 +258,7 @@ const fn ioc(direction: u32, number: u32, size: usize) -> u32 {
 
 const _: () = {
     assert!(size_of::<Info>() == 32);
+    assert!(size_of::<InfoEx>() == 32);
     assert!(size_of::<CreatePartition>() == 24);
     assert!(size_of::<Partition>() == 16);
     assert!(size_of::<MapGpa>() == 40);
