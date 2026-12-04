@@ -201,7 +201,7 @@ pub trait Processor {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },
-            !(info.exit is Gated) && info.interrupted == Some(Injection::Nmi)
+            info.exit.entered() && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
