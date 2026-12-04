@@ -77,9 +77,10 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// that a triple fault shut down, in the run or before it, comes back to the caller instead,
 /// claimed as running on `cpu`: the caller parks it shut (`Slot::park_shut`) and keeps its token,
 /// and until then a partition call finds it running rather than waiting for it. A slot whose VP is
-/// parked shut refuses the dispatch with nothing to return. It counts the runs in the slot. The
-/// directory keeps every parked record idle for CPUs with capabilities `caps`. Since the slot's key
-/// names its VP in the directory, `binding` keeps telling apart the VPs that ran on the CPU.
+/// parked shut refuses the dispatch with nothing to return. It counts the runs that entered the VP
+/// in the slot. The directory keeps every parked record idle for CPUs with capabilities `caps`.
+/// Since the slot's key names its VP in the directory, `binding` keeps telling apart the VPs that
+/// ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -139,11 +140,12 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if binding.stale(key, rec.last_cpu) {
             cpu.flush(Flush::Vp(CHILD_VPID));
         }
-        let (stop, handled) = run(cpu, rec, host);
+        let (stop, handled, entered) = run(cpu, rec, host);
         cpu.clear(&mut rec.block);
         rec.last_cpu = Some(binding.cpu);
-        let interrupted = matches!(stop, Stop::Interrupted);
-        slot.count(interrupted, handled);
+        if entered {
+            slot.count(matches!(stop, Stop::Interrupted), handled);
+        }
         stop
     };
     binding.last = Some(key);
