@@ -36,6 +36,10 @@ pub open spec fn decode(i: Inputs) -> Hypercall {
         simple(Call::Stats { scope: StatsScope::Partition { partition } })
     } else if scope == stats_scope::VP.0 {
         simple(Call::Stats { scope: StatsScope::Vp { vp: VpRef { partition, index } } })
+    } else if scope == stats_scope::EXITS.0 && partition == 0 && index == 0 {
+        simple(Call::Stats { scope: StatsScope::Exits })
+    } else if scope == stats_scope::FRAMES.0 && partition == 0 && index == 0 {
+        simple(Call::Stats { scope: StatsScope::Frames })
     } else {
         invalid(i)
     }
