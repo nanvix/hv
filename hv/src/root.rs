@@ -58,7 +58,7 @@ use hv_vp::icr;
 use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
 
-pub use ept::RootSpace;
+pub use ept::{RootSpace, ept_width};
 pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};

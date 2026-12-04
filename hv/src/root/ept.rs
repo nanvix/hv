@@ -154,6 +154,20 @@ impl ports::RootEpt for RootSpace {
     }
 }
 
+/// The address width of the root's EPT, which bounds the frames that the root may reach: the
+/// physical-address width that VMX discovery reports (MAXPHYADDR less TME-MK's key-ID bits), and
+/// at most 48 bits, which a 4-level EPT translates (`GPA_END`). The frame table covers no frame
+/// beyond it (`frames::table`), so the EPT maps every frame that the table lets the root reach.
+/// `None` where the processor lacks what hv needs from VMX, which leaves hv no root to run.
+pub fn ept_width() -> Option<u32> {
+    let vmx = hv_vmx::caps::discover(&hv_vmx::cpu::read_raw()).ok()?;
+    Some(
+        vmx.offer()
+            .phys_width
+            .min(u64::from(GPA_END.trailing_zeros())) as u32,
+    )
+}
+
 /// Builds the root's identity EPT over the frames below the frame `table`'s limit and the width
 /// that an EPT entry's address may have, with the memory map's `regions`, and the root's MTRRs,
 /// which start out as this processor's. Returns the EPT and a copy of the MTRRs, or `None` if the
@@ -188,7 +202,18 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootSpace, Mt
         stop::fatal(|| error!("hv refuses to start: MAXPHYADDR is {maxphyaddr} bits"));
     };
     let end = (1u64 << width.min(48)).min(GPA_END) / PAGE_SIZE;
-    let spans = spans(table, regions, table.frames().min(end));
+    // The EPT must map every frame that the table lets the root reach (`hv_partition`'s
+    // `root_identity`), which `frames::table` keeps below the EPT's width (`ept_width`).
+    if table.frames() > end {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: the frame table reaches frame {:#x}, past the root EPT's {:#x}",
+                table.frames(),
+                end
+            )
+        });
+    }
+    let spans = spans(table, regions, table.frames());
     let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, |values| {
         Typed::new(&spans, values).collect()
     });
