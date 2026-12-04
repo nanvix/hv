@@ -15,6 +15,7 @@ use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
 use crate::offer;
+use crate::run::SoftSwitch;
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
@@ -222,7 +223,8 @@ pub(crate) fn stall()
     }
 }
 
-/// A processor in VMX root operation (`enter`), with the host state that its VMCSs return to.
+/// A processor in VMX root operation (`enter`), with the host state that its VMCSs return to. It's
+/// hv-virt's `Processor` for VMX (`processor`).
 pub struct Cpu {
     pub(crate) caps: Caps,
     pub(crate) vmxon: u64,
@@ -232,6 +234,12 @@ pub struct Cpu {
     /// The capabilities that every CPU shares (`offer::meet`), which hv-virt's generic code sees:
     /// this processor's own until hv narrows them (`share`).
     pub(crate) shared: virt::Caps,
+    /// The physical address of the current VMCS.
+    pub(crate) current: Option<u64>,
+    /// The EPT roots under which the processor may cache translations (`Processor::cached`).
+    pub(crate) tags: Ghost<Set<u64>>,
+    /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
+    pub(crate) soft: SoftSwitch,
 }
 
 impl Cpu {
@@ -240,7 +248,12 @@ impl Cpu {
     /// `rehost`).
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
-        crate::processor::spec::cpu_ok(self.caps@, self.shared, self.host)
+        crate::processor::spec::cpu_ok(
+            self.caps@,
+            self.caps.spec_hypervisor(),
+            self.shared,
+            self.host,
+        )
     }
 
     /// The processor's VMX capabilities.
@@ -330,17 +343,21 @@ pub fn copy_host(h: &VmcsHost) -> (r: VmcsHost)
 /// `region`, whose physical address is `pa`, with the VMCS revision identifier, executes VMXON
 /// with it, and then drops every translation that the processor caches from EPT. It takes the
 /// processor's host state with its tables, `tables`. A processor that hv can't use stays outside
-/// VMX operation, and the error says why.
+/// VMX operation, and the error says why. A usable one has no current VMCS, and no EPT root under
+/// which it may cache translations.
 ///
 /// # Safety
 ///
 /// hv runs on this processor at CPL 0 in 64-bit mode, outside VMX operation, with the descriptor
 /// tables in `tables` loaded and its GS base at its per-CPU data, and `pa` is the physical address
 /// of `region`, which nothing else uses while the processor is in VMX operation.
-pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> Result<
+pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTables) -> (r: Result<
     Cpu,
     Unusable,
-> {
+>)
+    ensures
+        r is Ok ==> r->Ok_0.spec_current() is None && r->Ok_0.spec_cached() == Set::<u64>::empty(),
+{
     let caps = prepare()?;
     region.0[0] = caps.revision();
     // SAFETY: `prepare` succeeded, the region starts with the revision identifier, and the caller
@@ -363,7 +380,19 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
     proof {
         use_type_invariant(&caps);
     }
-    Ok(Cpu { caps, vmxon: pa, index, host, host_sysenter_cs: host_sysenter_cs(), shared })
+    Ok(
+        Cpu {
+            caps,
+            vmxon: pa,
+            index,
+            host,
+            host_sysenter_cs: host_sysenter_cs(),
+            shared,
+            current: None,
+            tags: Ghost(Set::empty()),
+            soft: SoftSwitch::new(),
+        },
+    )
 }
 
 /// Whether host state `h` passes the VM-entry checks on a processor with capabilities `caps`
@@ -378,13 +407,14 @@ fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
+        user_wait: false,
         eptp: 0,
         vpid: 0,
         io_bitmap_a: 0,
         io_bitmap_b: 0,
         msr_bitmap: 0,
     };
-    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0);
+    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0, false);
     crate::checks::host::host_state_ok(caps, &c, h)
 }
 

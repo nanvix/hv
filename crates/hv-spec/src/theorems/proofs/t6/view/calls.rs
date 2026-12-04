@@ -297,8 +297,12 @@ pub proof fn lemma_observed_effect(
             );
             assert(s2.vp(vp) == s1.vp(vp));
             lemma_view_with_vp(s1, s2, p, vp, i1.vp(vp));
-            let (r1, r2) = (i1.with_vp(vp, t1.vp(vp)), i2.with_vp(vp, t2.vp(vp)));
-            lemma_view_with_vp(i1, i2, p, vp, t1.vp(vp));
+            let (f1, f2) = (crate::exit::flush::fresh(i1, vp), crate::exit::flush::fresh(i2, vp));
+            crate::exit::proofs::lemma_fresh_shape(i1, vp);
+            crate::exit::proofs::lemma_fresh_shape(i2, vp);
+            lemma_view_with_partition(i1, i2, p, f1.partitions[p], f2.partitions[p]);
+            let (r1, r2) = (f1.with_vp(vp, t1.vp(vp)), f2.with_vp(vp, t2.vp(vp)));
+            lemma_view_with_vp(f1, f2, p, vp, t1.vp(vp));
             lemma_view_cpu(r1, r2, p, cpu, t1.cpus[cpu], t2.cpus[cpu]);
             assert(t1 == State { cpus: r1.cpus.insert(cpu, t1.cpus[cpu]), ..r1 });
             assert(t2 == State { cpus: r2.cpus.insert(cpu, t2.cpus[cpu]), ..r2 });
@@ -307,7 +311,11 @@ pub proof fn lemma_observed_effect(
             assert(s2.vp(vp) == s1.vp(vp));
             let (u1, u2) = (s1.with_vp(vp, t1.vp(vp)), s2.with_vp(vp, t2.vp(vp)));
             lemma_view_with_vp(s1, s2, p, vp, t1.vp(vp));
-            if regs.contains_key(crate::hypercall::vp::tsc_register()) {
+            if regs.contains_key(crate::hypercall::vp::tsc_register()) || !regs.dom().disjoint(
+                crate::hypercall::vp::page_registers(),
+            ) {
+                assert(t1.partitions =~= u1.partitions.insert(p, t1.partitions[p]));
+                assert(t2.partitions =~= u2.partitions.insert(p, t2.partitions[p]));
                 lemma_view_with_partition(u1, u2, p, t1.partitions[p], t2.partitions[p]);
             }
         },

@@ -8,8 +8,8 @@ use std::boxed::Box;
 use hv_virt::event::Injection;
 
 use super::*;
-use crate::caps::discover;
-use crate::filter::Bitmaps;
+use crate::caps::{PROC2_USER_WAIT, Raw, discover};
+use crate::filter::{Bitmaps, IoBitmaps, MsrBitmap};
 use crate::fixtures::{NESTED, host};
 
 /// A block under nested VMX, with a filter that intercepts only the MSRs it doesn't cover.
@@ -48,6 +48,24 @@ fn a_new_block_holds_a_real_mode_guest() {
         assert_eq!(block.read(r), v);
     }
     assert_eq!(block.vmcs.checked.controls.msr_bitmap, 0x30_2000);
+}
+
+#[test]
+fn a_split_filter_points_the_controls_at_both_parts() {
+    let (caps, mut block) = translated();
+    let io: &'static IoBitmaps = Box::leak(Box::new(IoBitmaps {
+        words: [u64::MAX; 1024],
+    }));
+    let msr: &'static MsrBitmap = Box::leak(Box::new(MsrBitmap { words: [0; 512] }));
+    // SAFETY: the test never hands the filter or the block to a processor.
+    let filter = unsafe { Filter::split(io, 0x50_0000, msr, 0x60_3000) };
+    block.set_filter(&filter);
+    let c = &block.vmcs.checked.controls;
+    assert_eq!(
+        (c.io_bitmap_a, c.io_bitmap_b, c.msr_bitmap),
+        (0x50_0000, 0x50_1000, 0x60_3000)
+    );
+    assert!(block.vmcs.check(&caps));
 }
 
 #[test]
@@ -324,6 +342,72 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
         (1 << 1) | (1 << 17) | (1 << 18)
     );
     assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
+    let (caps, mut child) = block_of(true);
+    let (_, mut root) = translated();
+    let proc1 = |b: &Block| b.vmcs.checked.controls.proc1;
+    // Both use TSC offsetting (bit 3), with no offset until one is set.
+    assert_eq!((proc1(&child) & 8, proc1(&root) & 8), (8, 8));
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0);
+    child.set_tsc_offset(0x1000);
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0x1000);
+    child.set_translation(0x20_0000, 2);
+    // Nested VMX forces HLT, MWAIT, and MONITOR exiting on.
+    let fewest = Intercepts {
+        external_interrupt: false,
+        nmi: true,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        rdpmc: false,
+        cr8: false,
+        exceptions: 0,
+    };
+    // A child's intercepts bring RDPMC exiting (bit 11) and CR8-load and CR8-store exiting (19,
+    // 20); the root's don't.
+    child.set_intercepts(fewest.for_child());
+    assert_eq!(proc1(&child) & 0x18_0800, 0x18_0800);
+    assert!(child.vmcs.check(&caps));
+    root.set_intercepts(fewest);
+    assert_eq!(proc1(&root) & 0x18_0800, 0);
+    assert!(root.vmcs.check(&caps));
+}
+
+#[test]
+fn children_neither_wait_natively_nor_reach_supervisor_state() {
+    let (caps, child) = block_of(true);
+    let (_, mut root) = block();
+    let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
+    assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
+    let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
+    assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
+    // An entry keeps the child's user wait off, on whichever processor it runs (`vmcs::adopt`).
+    let adopted = |b: &Block| {
+        let c = vmcs::adopt(&caps, &b.vmcs.checked.controls, 0x20_0000, 1, !b.child);
+        u64::from(c.proc2) & PROC2_USER_WAIT
+    };
+    assert_eq!((adopted(&child), adopted(&root)), (0, PROC2_USER_WAIT));
+    // The choice is the block's, not its controls': a root block that ran on a processor without
+    // user wait and pause, whose controls then lack them, gets them back on one that has them.
+    let without = discover(&Raw {
+        procbased2: NESTED.procbased2 & !(PROC2_USER_WAIT << 32),
+        ..NESTED
+    })
+    .unwrap();
+    root.vmcs.checked.controls = vmcs::adopt(
+        &without,
+        &root.vmcs.checked.controls,
+        0x20_0000,
+        1,
+        !root.child,
+    );
+    assert_eq!(user_wait(&root), 0);
+    assert_eq!(adopted(&root), PROC2_USER_WAIT);
 }
 
 #[test]

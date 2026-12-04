@@ -5,10 +5,13 @@
 //! physical-address limit.
 
 use alloc::vec::Vec;
+#[cfg(verus_only)]
+use hv_spec::state::FrameState;
 use vstd::prelude::*;
 
 pub mod build;
 pub mod dmar;
+pub mod platform;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod scan;
@@ -48,10 +51,13 @@ pub enum Error {
 }
 
 /// The owner of each frame below the limit. A frame below `codes.len()` has a 2-byte code; the
-/// frames from there to the limit are MMIO or nothing at all, and `Reserved`.
+/// frames from there to the limit are MMIO or nothing at all, and `Reserved`. The table keeps how
+/// many frames are hv's and the root's as it changes them, so that the census needn't scan it.
 pub struct FrameTable {
     codes: Vec<u16>,
     limit: u64,
+    hv: u64,
+    root: u64,
 }
 
 // The codes: four fixed ones, then one per child for `Shared`, and one per partition for a pool
@@ -75,6 +81,28 @@ impl FrameTable {
             frames == self.spec_frames(),
     {
         self.limit
+    }
+
+    /// The number of hv's frames, which the table keeps: as `count(Owner::Hv, frames())`, without
+    /// the scan.
+    pub fn hv_count(&self) -> (n: u64)
+        requires
+            self.wf(),
+        ensures
+            n as nat == scan::spec::count(self@, FrameState::Hv, self.spec_frames()),
+    {
+        self.hv
+    }
+
+    /// The number of the root's frames, which the table keeps: as `count(Owner::Root, frames())`,
+    /// without the scan.
+    pub fn root_count(&self) -> (n: u64)
+        requires
+            self.wf(),
+        ensures
+            n as nat == scan::spec::count(self@, FrameState::Root, self.spec_frames()),
+    {
+        self.root
     }
 
     /// The owner of `frame`.
@@ -126,12 +154,46 @@ impl FrameTable {
             final(self).spec_frames() == old(self).spec_frames(),
             final(self)@ == old(self)@.insert(frame as nat, owner@),
     {
-        let ghost before = *self;
         let code = encode(owner);
+        self.write(frame, code);
+    }
+
+    /// Gives `frame`, which has a code, the owner that `code` stands for, and keeps the counts of
+    /// hv's frames and the root's.
+    fn write(&mut self, frame: u64, code: u16)
+        requires
+            old(self).inv(),
+            old(self).counted(),
+            frame < old(self).codes@.len(),
+            spec::valid_code(code),
+        ensures
+            final(self).inv(),
+            final(self).counted(),
+            final(self).limit == old(self).limit,
+            final(self).codes@.len() == old(self).codes@.len(),
+            final(self)@ == old(self)@.insert(frame as nat, spec::state_of(code)),
+    {
+        let ghost before = *self;
+        let previous = self.codes[frame as usize];
         self.codes[frame as usize] = code;
+        let ghost written = *self;
         proof {
-            proofs::lemma_set(before, *self, frame as int, code);
+            proofs::lemma_set(before, written, frame as int, code);
+            proofs::lemma_recounted(before, written, frame as nat, previous, code);
         }
+        if previous != code {
+            if previous == HV {
+                self.hv -= 1;
+            } else if previous == ROOT {
+                self.root -= 1;
+            }
+            if code == HV {
+                self.hv += 1;
+            } else if code == ROOT {
+                self.root += 1;
+            }
+        }
+        assert(self@ =~= written@);
     }
 }
 

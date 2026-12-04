@@ -10,6 +10,7 @@ mod ap;
 mod apic;
 mod entry;
 mod exception;
+mod frames;
 mod gdt;
 #[cfg(any(
     feature = "test-gp",
@@ -17,7 +18,9 @@ mod gdt;
     feature = "test-pf",
     feature = "test-crash",
     feature = "test-hang",
-    feature = "test-mce"
+    feature = "test-mce",
+    feature = "test-dma",
+    feature = "test-takeover"
 ))]
 mod hooks;
 mod idt;
@@ -38,6 +41,7 @@ mod validation;
 mod vmx;
 #[cfg(feature = "test-vmx")]
 mod vmx_smoke;
+mod vtd;
 mod watchdog;
 
 use core::panic::PanicInfo;
@@ -62,9 +66,10 @@ const CPUID_MCE: u32 = 1 << 7;
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
-/// from the ACPI tables, moves to its own page tables, logs a summary of the BootInfo, starts the
-/// other CPUs, checks that NMI kicks reach every CPU and that the root's INIT and SIPI start and
-/// restart the vCPUs of its APs, and then stops.
+/// from the ACPI tables, builds its frame table, brings VT-d up, starts the pool that the root
+/// deposits frames into, moves to its own page tables, logs a summary of the BootInfo, starts the
+/// other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that VT-d recorded,
+/// checks that the root's INIT and SIPI start and restart the vCPUs of its APs, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -109,18 +114,31 @@ extern "C" fn main(boot_info: u64) -> ! {
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
-    {
+    let dmar = {
         let memory = acpi::Memory::new(&boot);
         let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
         survey(&tables, boot.entry.identity_end);
-    }
+        vtd::parse(tables.dmar, boot.entry.identity_end)
+    };
+    let table = frames::table(&regions, &layout, &dmar);
+    // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
+    // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
+    // hv's page tables come after it.
+    let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    #[cfg(feature = "test-takeover")]
+    hooks::takeover::retake(&mut vtd, &dmar, &table, layout.pool);
+    #[cfg(feature = "test-dma")]
+    hooks::dma::probe(&mut vtd, &table, layout.pool);
+    frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
     };
-    paging::enter(paging::build(&boot, &layout, &regions, &stacks));
+    let mut extra = vtd::segments(&dmar);
+    extra.extend_from_slice(&stacks);
+    paging::enter(paging::build(&boot, &layout, &regions, &extra));
     // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
     unsafe { percpu::adopt_stacks() };
     info!("running on hv's page tables");
@@ -166,6 +184,7 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    vtd::log_faults(&mut vtd);
     // With the APs online, the panic must stop them too.
     #[cfg(feature = "test-crash")]
     hooks::crash_on_first_boot(_boot);

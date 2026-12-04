@@ -120,6 +120,25 @@ impl Manifest {
         self.vp_cpus.as_deref().map(cpu_list).transpose()
     }
 
+    /// The backend that `args` names for OpenVMM, with its options, such as
+    /// `hv:stimer_floor_ms=0`, from `--hypervisor <spec>` or `--hypervisor=<spec>`.
+    pub fn hypervisor(&self) -> Result<Option<&str>> {
+        let mut spec = None;
+        let mut args = self.args.iter();
+        while let Some(arg) = args.next() {
+            let value = if arg == "--hypervisor" {
+                args.next().context("--hypervisor has no value")?.as_str()
+            } else if let Some(value) = arg.strip_prefix("--hypervisor=") {
+                value
+            } else {
+                continue;
+            };
+            ensure!(spec.is_none(), "args sets --hypervisor twice");
+            spec = Some(value);
+        }
+        Ok(spec)
+    }
+
     fn check(&self) -> Result<()> {
         ensure!(self.vcpus >= 1, "vcpus must be at least 1");
         ensure!(self.memory_mib >= 1, "memory_mib must be at least 1");
@@ -132,7 +151,15 @@ impl Manifest {
                     "hv-testvmm has no disks or NICs"
                 );
             }
-            (Vmm::Openvmm, Boot::Direct { .. } | Boot::Uefi { .. }) => {}
+            (Vmm::Openvmm, Boot::Direct { .. } | Boot::Uefi { .. }) => {
+                if let Some(spec) = self.hypervisor()? {
+                    let backend = spec.split_once(':').map_or(spec, |(backend, _)| backend);
+                    ensure!(
+                        backend == "hv",
+                        "the root runs OpenVMM's hv backend only, not --hypervisor {spec:?}"
+                    );
+                }
+            }
             (Vmm::Testvmm, _) => bail!("hv-testvmm boots only flat payloads (mode = \"flat\")"),
             (Vmm::Openvmm, _) => bail!("OpenVMM boots \"direct\" or \"uefi\", not flat payloads"),
         }

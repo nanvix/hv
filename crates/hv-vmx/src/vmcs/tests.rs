@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::caps::{PROC2_NATIVE, discover};
+use crate::caps::{PROC2_NATIVE, PROC2_USER_WAIT, discover};
 use crate::fixtures::{NESTED, host, root_choice};
 
 fn unchecked() -> Unchecked {
@@ -18,6 +18,7 @@ fn unchecked() -> Unchecked {
         cr4_mask: 0,
         cr4_read_shadow: 0,
         tsc_offset: 0,
+        xss_exiting: 0,
     }
 }
 
@@ -49,11 +50,18 @@ fn a_child_with_every_exit_passes_the_checks() {
     let choice = Choice {
         external_interrupts: true,
         idle_exits: true,
+        user_wait: false,
         ..root_choice()
     };
     let vmcs = real_mode(&caps, &choice);
     assert!(vmcs.check(&caps));
     assert_eq!(vmcs.checked.controls.pin & 0x29, 0x29);
+    // Nested VMX allows every native-instruction control, and a child's VMCS sets all but user
+    // wait and pause.
+    assert_eq!(
+        u64::from(vmcs.checked.controls.proc2) & PROC2_NATIVE,
+        PROC2_NATIVE & !PROC2_USER_WAIT
+    );
 }
 
 type Change = fn(&mut Vmcs);
@@ -107,7 +115,7 @@ fn an_entry_takes_the_processors_controls_and_the_blocks_choices() {
     c.proc1 |= 0x8_0004;
     c.tsc_multiplier = 3;
     c.cr3_target_count = 1;
-    let a = adopt(&caps, &c, 0x20_0000, 7);
+    let a = adopt(&caps, &c, 0x20_0000, 7, true);
     assert_eq!((a.pin & 0x29, a.proc1 & 4), (0x29, 4));
     // CR8 exits go together, as hv-virt's CR8 intercept does.
     assert_eq!(a.proc1 & 0x18_0000, 0);
@@ -127,6 +135,6 @@ fn an_entry_takes_the_processors_controls_and_the_blocks_choices() {
     assert!(Vmcs::new(0x0040_0000, checked, unchecked()).check(&caps));
     // A nested root that isn't page-aligned, or a tag beyond the VPIDs, gives no EPT or VPID, so
     // the entry fails the checks.
-    let a = adopt(&caps, &c, 0x20_0800, 0x1_0000);
+    let a = adopt(&caps, &c, 0x20_0800, 0x1_0000, true);
     assert_eq!((a.eptp, a.vpid), (0, 0));
 }
