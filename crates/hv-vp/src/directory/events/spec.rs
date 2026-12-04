@@ -1,11 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a read of a slot's event words reports, and how many bits the words hold.
+//! What a read of a slot's event words reports, how reads relate to the words' history, and how
+//! many bits the words hold.
 
 use vstd::prelude::*;
 
-use super::NMI;
+use super::protocol::{grown, within};
+use super::{Entry, NMI, WORDS};
 
 verus! {
 
@@ -67,5 +69,34 @@ pub open spec fn low(n: nat) -> u64 {
 
 /// A word with every bit set.
 pub open spec const ALL: u64 = 0xffff_ffff_ffff_ffff;
+
+/// No write cleared bits between the history's entries `a` and `b`.
+pub open spec fn quiet(a: Entry, b: Entry) -> bool {
+    a.value().clears == b.value().clears
+}
+
+/// The history's entry `b` is from no earlier than `a`, and if no write cleared bits between them,
+/// bits only joined the words.
+pub open spec fn after(a: Entry, b: Entry) -> bool {
+    &&& a.instance_id() == b.instance_id()
+    &&& a.key() <= b.key()
+    &&& a.value().clears <= b.value().clears
+    &&& quiet(a, b) ==> grown(a.value().words, b.value().words)
+}
+
+/// A read of every word once, in order, found `values`, from its first read, at the history's
+/// entry `first`, to its last, at `last`: if no write cleared bits meanwhile, each value holds the
+/// word's bits at `first`, and its bits are in the word at `last`.
+pub open spec fn collected(values: Seq<u64>, first: Entry, last: Entry) -> bool {
+    &&& values.len() == WORDS
+    &&& first.value().words.len() == WORDS
+    &&& last.value().words.len() == WORDS
+    &&& after(first, last)
+    &&& quiet(first, last) ==> forall|i: int|
+        0 <= i < WORDS ==> within(first.value().words[i], #[trigger] values[i]) && within(
+            values[i],
+            last.value().words[i],
+        )
+}
 
 } // verus!

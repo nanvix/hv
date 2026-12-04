@@ -8,9 +8,9 @@ use vstd::prelude::*;
 
 use vstd::std_specs::bits::{axiom_u64_leading_zeros, u64_leading_zeros};
 
-use super::WORDS;
 use super::protocol::{grown, within};
-use super::spec::{ALL, asserted, count, highest, low, ones, vectors};
+use super::spec::{ALL, after, asserted, collected, count, highest, low, ones, quiet, vectors};
+use super::{Entry, WORDS};
 
 verus! {
 
@@ -200,6 +200,104 @@ pub proof fn lemma_none(words: Seq<u64>)
         }
     }
     assert(vectors(words) =~= Set::<nat>::empty());
+}
+
+/// Event words grow from themselves.
+pub proof fn lemma_grown_refl(a: Seq<u64>)
+    requires
+        a.len() == WORDS,
+    ensures
+        grown(a, a),
+{
+    assert forall|i: int| 0 <= i < WORDS implies within(#[trigger] a[i], a[i]) by {
+        lemma_within(a[i], a[i], 0);
+    }
+}
+
+/// Growing is transitive.
+pub proof fn lemma_grown_trans(a: Seq<u64>, b: Seq<u64>, c: Seq<u64>)
+    requires
+        grown(a, b),
+        grown(b, c),
+    ensures
+        grown(a, c),
+{
+    assert forall|i: int| 0 <= i < WORDS implies within(#[trigger] a[i], c[i]) by {
+        lemma_within_order(a[i], b[i], c[i]);
+    }
+}
+
+/// An entry is after itself.
+pub proof fn lemma_after_refl(a: Entry)
+    requires
+        a.value().words.len() == WORDS,
+    ensures
+        after(a, a),
+{
+    lemma_grown_refl(a.value().words);
+}
+
+/// `after` is transitive, and with no clearing write between the outer entries, there was none
+/// between either pair.
+pub proof fn lemma_after_trans(a: Entry, b: Entry, c: Entry)
+    requires
+        after(a, b),
+        after(b, c),
+    ensures
+        after(a, c),
+        quiet(a, c) ==> quiet(a, b) && quiet(b, c),
+{
+    if quiet(a, c) {
+        lemma_grown_trans(a.value().words, b.value().words, c.value().words);
+    }
+}
+
+/// Reads of the words in order, each at an entry after the one before, found the values that
+/// `collected` describes.
+pub proof fn lemma_collected(
+    e0: Entry,
+    e1: Entry,
+    e2: Entry,
+    e3: Entry,
+    e4: Entry,
+    values: Seq<u64>,
+)
+    requires
+        values.len() == WORDS,
+        after(e0, e1),
+        after(e1, e2),
+        after(e2, e3),
+        after(e3, e4),
+        e0.value().words.len() == WORDS && e0.value().words[0] == values[0],
+        e1.value().words.len() == WORDS && e1.value().words[1] == values[1],
+        e2.value().words.len() == WORDS && e2.value().words[2] == values[2],
+        e3.value().words.len() == WORDS && e3.value().words[3] == values[3],
+        e4.value().words.len() == WORDS && e4.value().words[4] == values[4],
+    ensures
+        collected(values, e0, e4),
+{
+    lemma_after_trans(e0, e1, e2);
+    lemma_after_trans(e0, e2, e3);
+    lemma_after_trans(e0, e3, e4);
+    lemma_after_trans(e1, e2, e3);
+    lemma_after_trans(e1, e3, e4);
+    lemma_after_trans(e2, e3, e4);
+    if quiet(e0, e4) {
+        lemma_after_refl(e0);
+        lemma_after_refl(e4);
+        let (w0, w4) = (e0.value().words, e4.value().words);
+        assert(within(w0[0], values[0]) && within(values[0], w4[0]));
+        assert(within(w0[1], values[1]) && within(values[1], w4[1]));
+        assert(within(w0[2], values[2]) && within(values[2], w4[2]));
+        assert(within(w0[3], values[3]) && within(values[3], w4[3]));
+        assert(within(w0[4], values[4]) && within(values[4], w4[4]));
+        assert forall|i: int| 0 <= i < WORDS implies within(w0[i], #[trigger] values[i]) && within(
+            values[i],
+            w4[i],
+        ) by {
+            assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
+        }
+    }
 }
 
 } // verus!

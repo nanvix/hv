@@ -31,10 +31,15 @@ pub mod spec;
 mod tests;
 
 #[cfg(verus_only)]
-use proofs::{lemma_highest, lemma_none};
+use proofs::{
+    lemma_after_refl, lemma_after_trans, lemma_collected, lemma_count_full, lemma_count_grown,
+    lemma_highest, lemma_none, lemma_within_order,
+};
 use protocol::EventProtocol;
 #[cfg(verus_only)]
-use spec::{highest, vectors};
+use protocol::within;
+#[cfg(verus_only)]
+use spec::{ALL, after, collected, count, highest, quiet, vectors};
 
 verus! {
 
@@ -43,6 +48,13 @@ pub const WORDS: usize = 5;
 
 /// The word that says whether an NMI is asserted: 1 if so, else 0.
 pub const NMI: usize = 0;
+
+/// The most reads of every word that `EventWords::snapshot` makes: one more than the bits that
+/// the words hold.
+pub const COLLECTS: u64 = 64 * WORDS as u64 + 1;
+
+/// An entry of a slot's history: the words at one logical time.
+pub type Entry = EventProtocol::history;
 
 /// The word that holds external interrupt `vector`, as its bit `vector % 64`.
 pub fn vector_word(vector: u8) -> (i: usize)
@@ -125,14 +137,6 @@ impl EventWord {
         EventWord { value: AtomicU64::new(Ghost((instance, index)), 0, token), instance, index }
     }
 
-    /// The word, as one read finds it.
-    fn get(&self) -> u64 {
-        proof {
-            use_type_invariant(self);
-        }
-        atomic_with_ghost!(&self.value => load(); ghost g => {})
-    }
-
     /// Sets the bits of `bits`, as one write that `clock` counts.
     fn set(&self, bits: u64, Tracked(clock): Tracked<&ClockInvariant>)
         requires
@@ -190,6 +194,67 @@ impl EventWord {
             }
         );
     }
+
+    /// The word, as one read finds it, with the history's entry for the time of the read, which
+    /// comes after `prev`, if any: `clock` counts the writes.
+    fn read(
+        &self,
+        Tracked(clock): Tracked<&ClockInvariant>,
+        Tracked(prev): Tracked<Option<Entry>>,
+    ) -> (r: (u64, Tracked<Entry>))
+        requires
+            clock.constant() == self.instance_id(),
+            clock.namespace() == CLOCK,
+            prev matches Some(p) ==> p.instance_id() == self.instance_id(),
+        ensures
+            r.1@.instance_id() == self.instance_id(),
+            r.1@.value().words.len() == WORDS,
+            r.1@.value().words[self.index() as int] == r.0,
+            prev matches Some(p) ==> after(p, r.1@),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let tracked credit = create_open_invariant_credit();
+        let tracked mut seen: Option<Entry> = None;
+        let value =
+            atomic_with_ghost!(
+            &self.value => load();
+            returning value;
+            ghost g => {
+                open_atomic_invariant_in_proof!(credit => clock => ticks => {
+                    let tracked (time, now, latest) = ticks;
+                    self.instance.borrow().current(self.index@, &g, &now);
+                    self.instance.borrow().latest(latest.key(), &time, &now, &latest);
+                    if prev is Some {
+                        let tracked p = prev.tracked_unwrap();
+                        self.instance.borrow().latest(p.key(), &time, &now, &p);
+                        self.instance.borrow().only_grew(p.key(), latest.key(), &p, &latest);
+                    }
+                    seen = Some(latest);
+                    ticks = (time, now, latest);
+                });
+            }
+        );
+        (value, Tracked(seen.tracked_unwrap()))
+    }
+}
+
+/// Two reads of every word found the same values.
+fn same(a: &[u64; WORDS], b: &[u64; WORDS]) -> (r: bool)
+    ensures
+        r == (a@ == b@),
+{
+    let r = a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] && a[4] == b[4];
+    proof {
+        if r {
+            assert forall|i: int| 0 <= i < WORDS implies a@[i] == b@[i] by {
+                assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
+            }
+            assert(a@ =~= b@);
+        }
+    }
+    r
 }
 
 /// The highest external interrupt that the words `words` assert, if any.
@@ -288,12 +353,9 @@ impl EventWords {
         EventWords { words, clock: Tracked(clock), instance: Tracked(instance) }
     }
 
-    /// Word `i`, as one read finds it.
-    pub fn get(&self, i: usize) -> u64
-        requires
-            i < WORDS,
-    {
-        self.words[i].get()
+    /// The words' protocol instance.
+    pub closed spec fn instance_id(&self) -> InstanceId {
+        self.instance@.id()
     }
 
     /// Sets the bits of `bits` in word `i`, as one write.
@@ -329,6 +391,121 @@ impl EventWords {
             self.unset(i, u64::MAX);
             i += 1;
         }
+    }
+
+    /// Reads every word once, in order, after the history's entry `prev`, if any: the values that
+    /// it found, and the entries for its first and last reads.
+    fn collect(&self, prev: Tracked<Option<Entry>>) -> (r: ([u64; WORDS], Tracked<(Entry, Entry)>))
+        requires
+            prev@ matches Some(p) ==> p.instance_id() == self.instance_id(),
+        ensures
+            r.1@.0.instance_id() == self.instance_id(),
+            collected(r.0@, r.1@.0, r.1@.1),
+            prev@ matches Some(p) ==> after(p, r.1@.0),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let (v0, Tracked(e0)) = self.words[0].read(Tracked(self.clock.borrow()), prev);
+        let (v1, Tracked(e1)) = self.words[1].read(Tracked(self.clock.borrow()), Tracked(Some(e0)));
+        let (v2, Tracked(e2)) = self.words[2].read(Tracked(self.clock.borrow()), Tracked(Some(e1)));
+        let (v3, Tracked(e3)) = self.words[3].read(Tracked(self.clock.borrow()), Tracked(Some(e2)));
+        let (v4, Tracked(e4)) = self.words[4].read(Tracked(self.clock.borrow()), Tracked(Some(e3)));
+        let values = [v0, v1, v2, v3, v4];
+        proof {
+            assert(values@[0] == v0 && values@[1] == v1 && values@[2] == v2 && values@[3] == v3
+                && values@[4] == v4);
+            lemma_collected(e0, e1, e2, e3, e4, values@);
+        }
+        (values, Tracked((e0, e4)))
+    }
+
+    /// The words as they all were at one time, which it reads every word at least twice to find:
+    /// the values, and the history's entries for its first read, for that time, and for its last
+    /// read. If no write cleared bits between its first and last reads, the words held the values
+    /// at that time. Other CPUs set bits while it reads, so it reads every word again until two
+    /// reads agree: with no bits cleared meanwhile, a read that differs from the one before found
+    /// more bits, so if `COLLECTS` reads come to pass, the words hold every bit.
+    pub fn snapshot(&self) -> (r: ([u64; WORDS], Tracked<(Entry, Entry, Entry)>))
+        ensures
+            r.1@.0.instance_id() == self.instance_id(),
+            after(r.1@.0, r.1@.1),
+            after(r.1@.1, r.1@.2),
+            quiet(r.1@.0, r.1@.2) ==> r.1@.1.value().words == r.0@,
+    {
+        let (mut last, Tracked(ends)) = self.collect(Tracked(None));
+        let tracked first = ends.0;
+        let tracked mut start = ends.0;
+        let tracked mut end = ends.1;
+        proof {
+            lemma_after_refl(first);
+        }
+        let mut k: u64 = 1;
+        while k < COLLECTS
+            invariant
+                1 <= k <= COLLECTS,
+                first.instance_id() == self.instance_id(),
+                after(first, start),
+                collected(last@, start, end),
+                quiet(first, end) ==> count(last@) >= k - 1,
+            decreases COLLECTS - k,
+        {
+            let (next, Tracked(ends)) = self.collect(Tracked(Some(end)));
+            let tracked from = ends.0;
+            let tracked to = ends.1;
+            proof {
+                lemma_after_trans(first, start, end);
+                lemma_after_trans(end, from, to);
+                lemma_after_trans(first, end, to);
+                if quiet(first, to) {
+                    // No write cleared bits from the first read on, so the words only gained bits
+                    // from the last read to the next.
+                    assert forall|i: int| 0 <= i < WORDS implies within(
+                        #[trigger] last@[i],
+                        next@[i],
+                    ) && within(end.value().words[i], next@[i]) by {
+                        lemma_within_order(last@[i], end.value().words[i], from.value().words[i]);
+                        lemma_within_order(end.value().words[i], from.value().words[i], next@[i]);
+                        lemma_within_order(last@[i], from.value().words[i], next@[i]);
+                    }
+                }
+            }
+            if same(&next, &last) {
+                proof {
+                    if quiet(first, to) {
+                        assert forall|i: int| 0 <= i < WORDS implies end.value().words[i]
+                            == #[trigger] last@[i] by {
+                            lemma_within_order(end.value().words[i], last@[i], last@[i]);
+                        }
+                        assert(end.value().words =~= last@);
+                    }
+                }
+                return (last, Tracked((first, end, to)));
+            }
+            proof {
+                if quiet(first, to) {
+                    lemma_count_grown(last@, next@);
+                }
+                lemma_after_trans(first, end, from);
+                start = from;
+                end = to;
+            }
+            last = next;
+            k += 1;
+        }
+        proof {
+            lemma_after_trans(first, start, end);
+            lemma_after_refl(end);
+            if quiet(first, end) {
+                lemma_count_full(last@);
+                assert forall|i: int| 0 <= i < WORDS implies end.value().words[i]
+                    == #[trigger] last@[i] by {
+                    lemma_within_order(end.value().words[i], ALL, 0);
+                }
+                assert(end.value().words =~= last@);
+            }
+        }
+        (last, Tracked((first, end, end)))
     }
 }
 
