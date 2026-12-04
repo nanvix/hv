@@ -16,8 +16,8 @@
 //!
 //! Every table of every EPT is in one of hv's frames, and between calls no table is dropped and
 //! unreleased. So guests' writes keep `mem_ok` (`lemma_guest_writes`). A child's tables are in its
-//! pool frames (`wf`). The root's are in hv's own memory, but the root EPT's port doesn't name its
-//! tables yet, so that's this module's hypothesis (`root_tables_hv`).
+//! pool frames, and the root's in its reserve, which `Partitions::new` checks is in hv's own memory
+//! (`wf`).
 
 use hv_hwspec::addr::{AccessKind, PhysAddr, PhysMem, frame_number};
 use hv_hwspec::ept::{EptCaps, EptResult, EptTranslation, ept_phys_addr};
@@ -66,32 +66,24 @@ pub open spec fn guests_wrote(
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
-    /// Every table of the root's EPT is in a frame of hv's own memory, as the root table is
-    /// (#1023). The root's EPT takes its tables from hv's own memory, but its port doesn't name
-    /// them yet, so this is a hypothesis.
-    pub open(super) spec fn root_tables_hv(&self) -> bool {
-        forall|a: u64| #[trigger]
-            self.root.ept.history().last().contains_key(a) ==> {
-                &&& a % 4096 == 0
-                &&& self.frames@.contains_key((a / 4096) as nat)
-                &&& self.frames@[(a / 4096) as nat] is Hv
-            }
-    }
-
     /// Between calls, every table of partition `p`'s current EPT memory is in one of hv's frames:
-    /// a child's in its pool frames, which hold its metadata, and the root's in hv's own memory.
+    /// a child's in its pool frames, which hold its metadata, and the root's in its reserve, which
+    /// the table's invariant keeps in hv's own memory.
     pub proof fn lemma_tables_hv(&self, st: State, p: PartitionId, t: u64)
         requires
             self.refines(st),
-            self.root_tables_hv(),
             self.ept_partition(p),
             self.ept_history(p).last().contains_key(t),
         ensures
             t % 4096 == 0,
             st.hv_owned((t / 4096) as nat),
     {
-        if p != ROOT {
-            let f = (t / 4096) as nat;
+        let f = (t / 4096) as nat;
+        if p == ROOT {
+            self.root.ept.lemma_tables();
+            assert(self.root.ept.tables().contains(f));
+            assert(self.root.ept.reserve().contains(f));
+        } else {
             self.child(p).space.lemma_tables();
             assert(self.child(p).space.tables().contains(f));
             assert(self.metadata(p).contains(f));
@@ -298,7 +290,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.eptps_ok(eptp, caps),
             self.mem_ok(pm),
             self.cpus_ok(s, tlbs, caps, eptp),
-            self.root_tables_hv(),
             guests_wrote(st, pm, pm2, caps, tlbs, ctxs),
         ensures
             self.mem_ok(pm2),

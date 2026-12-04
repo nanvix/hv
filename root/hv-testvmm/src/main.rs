@@ -22,6 +22,10 @@ struct Cli {
     /// The partition's memory, in MiB
     #[arg(long, default_value_t = 16)]
     memory_mib: u64,
+    /// Runs map-payload under the map stress: unmaps a guest page and maps it back ROUNDS times
+    /// while the payload runs, and checks that the payload never reaches an unmapped page
+    #[arg(long, value_name = "ROUNDS")]
+    map_stress: Option<u32>,
     /// The payload's flat image
     payload: PathBuf,
 }
@@ -41,6 +45,10 @@ fn run(cli: &Cli) -> Result<u8> {
     let image =
         fs::read(payload).with_context(|| format!("failed to read {}", payload.display()))?;
     let hv = Hv::open()?;
-    let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
-    vm.run(&mut io::stdout().lock())
+    let Some(rounds) = cli.map_stress else {
+        let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
+        return vm.run(&mut io::stdout().lock());
+    };
+    let mut vm = TestVm::with_window(&hv, cli.memory_mib, &image)?;
+    vm.run_map_stress(rounds, &mut io::stdout().lock())
 }

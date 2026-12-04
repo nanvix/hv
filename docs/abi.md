@@ -9,8 +9,9 @@ layouts of its exit messages and register page, so that OpenVMM's `virt_hv` reus
 and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor's ABI (PLAN.md §2.2).
 
 - The `hv-abi` crate is the normative definition of the encodings: one module per part (`discovery`, `hypercall`,
-  `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, and `boot`). Its
-  documentation states each call's inputs, outputs, and failures.
+  `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, `boot`, and, for the
+  [fast paths](#enlightenment-fast-paths), `tlfs`). Its documentation states each call's inputs, outputs, and
+  failures.
 - `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module (in
   review) ties the encodings to those transitions. Verified crates, hv-spec among them, reach hv-abi's types and
   constants through `hv-abi-verus`, whose constants are checked against hv-abi at compile time.
@@ -441,10 +442,10 @@ no kick call.
 
 > **Status: defined in hv-abi, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle
 > parts of the Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)).
-> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`,
-> and `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`), and discovery announces each fast
-> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` fails with
-> `INVALID_HYPERCALL_CODE`, as any unknown call does.
+> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
+> `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
+> that hv handles), and discovery announces each fast path once hv implements it. Until then the leaf below reads as
+> zero, and `SetHypercallPolicy` fails with `INVALID_HYPERCALL_CODE`, as any unknown call does.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
 partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its
@@ -478,11 +479,13 @@ end:
   bytes. hv then raises #UD itself for a child's VMCALL outside protected mode, above CPL 0, or while the page is
   disabled, as the TLFS says, and the VMM sees only the other calls.
 - **Handled hypercalls.** A child's VMCALL that the TLFS allows, and whose TLFS call code is in its partition's
-  hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, with the TLFS's checks of its
-  control word and inputs, and completes it as a VMM would ([exit messages](#exit-messages)): the result in RAX, or
-  in EDX:EAX in the 32-bit form, any fast outputs, and RIP past the VMCALL. Every other allowed VMCALL exits with
-  `HYPERCALL_INTERCEPT`, as in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS
-  VP index too.
+  hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, and checks its control word and
+  input as OpenVMM's hypercall dispatcher (`hv1_hypercall`) does, which ignores the control word's reserved bits. It
+  completes the call as a VMM would ([exit messages](#exit-messages)): the result in RAX, or in EDX:EAX in the 32-bit
+  form, any fast outputs, and RIP past the VMCALL. A call that fails reports its rep start index as the reps
+  completed if its input's fields fail it, and zero if anything before them does: its control word, or its input's
+  size, place, or reading, as `hv1_hypercall` does. Every other allowed VMCALL exits with `HYPERCALL_INTERCEPT`, as
+  in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS VP index too.
 - **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
@@ -494,8 +497,22 @@ end:
   reserved bit, the lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves
   it, writes the page as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame
   there.
-- **Flushes.** When a flush returns, none of its target VPs can use a translation that it cached before the call.
-  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole.
+- **Flushes.** hv takes the flush calls as OpenVMM's hypercall dispatcher (`hv1_hypercall`) parses them, so the
+  forwarded and the fast paths agree. The space forms are simple calls whose input is the address space, the
+  flags, and the processor mask, or, in the `Ex` form, a sparse VP set, with its banks in the variable header. The
+  list forms are rep calls with the same header, whose reps are guest-virtual ranges. The targets are the VPs whose
+  indexes the mask or the set names, or every VP of the partition with `HV_FLUSH_ALL_PROCESSORS`; an index without
+  a VP is ignored. When the call returns, none of its targets can use a translation that it cached before the call.
+  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole, whatever the address
+  space, the ranges, and the flags say. It completes every rep at once, so a list form returns its rep count as the
+  reps completed. A call fails, and flushes nothing:
+  - with `INVALID_HYPERCALL_INPUT` for rep fields or a variable header in a call that takes none, a list form's rep
+    count of zero or start index not below its count, a fast form's input beyond what its registers hold (RDX, R8,
+    and XMM0 to XMM5 in the 64-bit form, 112 bytes; one register pair, 16 bytes, in the 32-bit form), or an input
+    that crosses its page or can't be read;
+  - with `INVALID_ALIGNMENT` for an input page address that isn't 8-byte aligned;
+  - with `INVALID_PARAMETER` for a VP set that isn't in the sparse format or whose banks don't match its mask, a
+    reserved flag, or a target VTL other than 0.
 - **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
   ICR write in physical destination mode. The call's target VTL must be 0, the only VTL that children have.
 
