@@ -8,16 +8,31 @@
 use vstd::prelude::*;
 
 use crate::fixed::Fixed;
+use crate::ipi::{Delivery, Dest, delivery_mode};
 use crate::regs::{Lvt, Reg, VERSION};
 
 #[cfg(verus_only)]
-use crate::fixed::spec::power_up_state;
+use crate::fixed::proofs::lemma_fixed_wf;
+#[cfg(verus_only)]
+use crate::ipi::spec::dest_matches;
 #[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index, masked_lvt, read_allows, write_allows};
+use hv_hwspec::lapic::Lapic;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::regs::{lvt_status_bits, lvt_writable_bits, writable};
+use hv_hwspec::lapic::access::{
+    Apic, LVT_MASK, lvt_index, masked_lvt, read_allows, reserved_access_allows, write_allows,
+};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::mode::{init, power_up, transition_allows};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::regs::{
+    lvt_status_bits, lvt_writable_bits, rdmsr_faults, writable, wrmsr_faults, x2apic_reg, xapic_reg,
+};
+#[cfg(verus_only)]
+use hv_hwspec::msr::ApicMode;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -58,14 +73,14 @@ pub enum Effect {
 
 /// The logical x2APIC ID that x2APIC mode derives from x2APIC ID `id`: the cluster ID, the ID's
 /// bits 19:4, in bits 31:16, and the bit that the ID's bits 3:0 select in bits 15:0.
-pub fn logical_id(id: u32) -> (r: u64)
+pub fn logical_id(id: u32) -> (r: u32)
     ensures
-        r == hv_hwspec::apic::logical_id(id),
+        r as u64 == hv_hwspec::apic::logical_id(id),
 {
     proof {
         lemma_logical_id(id);
     }
-    (((id as u64 & 0xf_fff0) >> 4u64) << 16u64) | (1u64 << (id as u64 & 0xf))
+    (((id & 0xf_fff0) >> 4u32) << 16u32) | (1u32 << (id & 0xf))
 }
 
 /// The index of LVT entry `e` in `Registers::lvt`: the model's index, but for the CMCI entry,
@@ -102,23 +117,13 @@ fn lvt_bits(e: Lvt) -> (r: (u64, u64))
 }
 
 impl Registers {
-    /// The registers after power-up or reset of the VP whose x2APIC ID is `id` (SDM Vol. 3A
-    /// §13.4.7.1): the xAPIC ID is the ID's bits 7:0, the fixed-interrupt state is
+    /// The registers after power-up or reset of the VP whose x2APIC ID is `id`, as the model gives
+    /// them (§13.4.7.1): the xAPIC ID is the ID's bits 7:0, the fixed-interrupt state is
     /// `Fixed::power_up`'s, the ESR, the LDR, and the ICR are 0, the DFR reads all ones, and every
     /// LVT entry is masked.
     pub fn power_up(id: u32) -> (r: Self)
         ensures
-            r@ == (Apic {
-                x2apic_id: id,
-                xapic_id: id as u8,
-                version: VERSION,
-                ints: power_up_state(),
-                esr: 0,
-                ldr: 0,
-                dfr: 0xf000_0000,
-                icr: 0,
-                lvt: Seq::new(7, |_i: int| LVT_MASK),
-            }),
+            r@ == power_up(id, VERSION),
     {
         let r = Registers {
             x2apic_id: id,
@@ -130,8 +135,91 @@ impl Registers {
             icr: 0,
             lvt: [0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000],
         };
+        proof {
+            lemma_power_up(id);
+        }
         assert(r@.lvt =~= Seq::new(7, |_i: int| LVT_MASK));
         r
+    }
+
+    /// An INIT, or a change of mode to or from the disabled state: the IDs stay, and every other
+    /// register takes its power-up value (§13.4.7.3, §13.12.5.1).
+    pub fn init(&mut self)
+        ensures
+            final(self)@ == init(old(self)@),
+    {
+        let xapic_id = self.xapic_id;
+        *self = Registers::power_up(self.x2apic_id);
+        self.xapic_id = xapic_id;
+    }
+
+    /// The change from xAPIC to x2APIC mode: the registers keep their values, but the LDR, the
+    /// xAPIC ID, and ICR bits 63:32, which the SDM doesn't preserve, take their power-up values
+    /// (§13.12.5.1).
+    pub fn to_x2apic(&mut self)
+        ensures
+            transition_allows(old(self)@, ApicMode::XApic, ApicMode::X2Apic, final(self)@),
+    {
+        proof {
+            lemma_x2apic_icr(self.icr);
+            lemma_fixed_wf(self.fixed);
+        }
+        self.ldr = 0;
+        self.xapic_id = self.x2apic_id as u8;
+        self.icr &= 0xffff_ffff;
+    }
+
+    /// What the IPI send path needs of this vLAPIC: its IDs, its LDR and DFR, and whether it's
+    /// software-enabled.
+    pub fn dest(&self) -> (r: Dest)
+        ensures
+            dest_matches(r, self@),
+    {
+        Dest {
+            x2apic_id: self.x2apic_id,
+            xapic_id: self.xapic_id,
+            ldr: self.ldr,
+            dfr: self.dfr,
+            enabled: self.fixed.software_enabled(),
+        }
+    }
+
+    /// Records the errors that sending the IPI with ICR value `icr`, in x2APIC mode (if `x2apic`)
+    /// or in xAPIC mode, detects: a send-illegal-vector error for a fixed or lowest-priority IPI
+    /// with vector 0 to 15. The vLAPIC sends lowest-priority IPIs, so the IPI goes out.
+    pub fn send(&mut self, icr: u64, x2apic: bool)
+        ensures
+            send_allows(old(self)@.ints.errors, icr, x2apic, true, final(self)@.ints.errors),
+            final(self)@ == (Apic {
+                ints: Lapic { errors: final(self)@.ints.errors, ..old(self)@.ints },
+                ..old(self)@
+            }),
+    {
+        proof {
+            lemma_vector(icr);
+        }
+        let mode = delivery_mode(icr, x2apic);
+        if matches!(mode, Some(Delivery::Fixed) | Some(Delivery::LowestPriority)) && icr & 0xff
+            < 16 {
+            self.fixed.record_error(0x20);
+        }
+    }
+
+    /// Takes the IPI with ICR value `icr`, in x2APIC mode (if `x2apic`) or in xAPIC mode, as one of
+    /// its receivers: a fixed or lowest-priority IPI as an edge-triggered fixed interrupt with the
+    /// ICR's vector. The other delivery modes leave the registers as they are, for the VP to act
+    /// on.
+    pub fn accept(&mut self, icr: u64, x2apic: bool)
+        ensures
+            receive_allows(old(self)@, final(self)@, icr, x2apic),
+    {
+        proof {
+            lemma_vector(icr);
+        }
+        let mode = delivery_mode(icr, x2apic);
+        if matches!(mode, Some(Delivery::Fixed) | Some(Delivery::LowestPriority)) {
+            self.fixed.receive(icr as u8, false);
+        }
     }
 
     /// What reading `r` returns, in x2APIC mode (if `x2apic`) or in xAPIC mode. An x2APIC ICR read
@@ -144,42 +232,53 @@ impl Registers {
         ensures
             read_allows(self@, r@, x2apic, value),
     {
+        if x2apic && matches!(r, Reg::Icr) {
+            self.icr
+        } else {
+            self.read32(r, x2apic) as u64
+        }
+    }
+
+    /// `read`, for the registers that 32 bits hold: all but the x2APIC ICR.
+    fn read32(&self, r: Reg, x2apic: bool) -> (value: u32)
+        requires
+            word_in_range(Some(r)),
+            !(x2apic && r is Icr),
+        ensures
+            read_allows(self@, r@, x2apic, value as u64),
+    {
+        proof {
+            lemma_reads(self.xapic_id, self.icr);
+        }
         match r {
             Reg::Id => if x2apic {
-                self.x2apic_id as u64
+                self.x2apic_id
             } else {
-                (self.xapic_id as u64) << 24u64
+                (self.xapic_id as u32) << 24u32
             },
-            Reg::Version => VERSION as u64,
-            Reg::Tpr => self.fixed.tpr() as u64,
-            Reg::Ppr => self.fixed.ppr() as u64,
+            Reg::Version => VERSION,
+            Reg::Tpr => self.fixed.tpr() as u32,
+            Reg::Ppr => self.fixed.ppr() as u32,
             Reg::Ldr => if x2apic {
                 logical_id(self.x2apic_id)
             } else {
-                self.ldr as u64
+                self.ldr
             },
-            Reg::Dfr => (self.dfr | 0x0fff_ffff) as u64,
-            Reg::Svr => self.fixed.svr() as u64,
-            Reg::Isr(k) => self.fixed.isr().word(k) as u64,
-            Reg::Tmr(k) => self.fixed.tmr().word(k) as u64,
-            Reg::Irr(k) => self.fixed.irr().word(k) as u64,
-            Reg::Esr => self.esr as u64,
+            Reg::Dfr => self.dfr | 0x0fff_ffff,
+            Reg::Svr => self.fixed.svr(),
+            Reg::Isr(k) => self.fixed.isr().word(k),
+            Reg::Tmr(k) => self.fixed.tmr().word(k),
+            Reg::Irr(k) => self.fixed.irr().word(k),
+            Reg::Esr => self.esr,
             Reg::Lvt(e) => {
                 let value = self.lvt[lvt_slot(e)];
                 proof {
                     lemma_u32_wide(value);
                 }
-                value as u64
+                value
             },
-            Reg::Icr => if x2apic {
-                self.icr
-            } else {
-                proof {
-                    lemma_icr_read(self.icr);
-                }
-                self.icr & 0xffff_efff
-            },
-            Reg::IcrHigh => self.icr >> 32u64,
+            Reg::Icr => (self.icr & 0xffff_efff) as u32,
+            Reg::IcrHigh => (self.icr >> 32u64) as u32,
             Reg::Eoi | Reg::SelfIpi | Reg::InitialCount | Reg::CurrentCount | Reg::Dcr => 0,
         }
     }
@@ -285,6 +384,67 @@ impl Registers {
             | Reg::Tmr(_)
             | Reg::Irr(_)
             | Reg::CurrentCount => Effect::None,
+        }
+    }
+
+    /// RDMSR of `msr` in x2APIC mode: `None` if it raises #GP, and otherwise the value read.
+    pub fn rdmsr(&self, msr: u32) -> (r: Option<u64>)
+        ensures
+            r is None <==> rdmsr_faults(VERSION, msr),
+            r matches Some(value) ==> read_allows(
+                self@,
+                x2apic_reg(VERSION, msr).unwrap(),
+                true,
+                value,
+            ),
+    {
+        let reg = Reg::rdmsr(msr)?;
+        Some(self.read(reg, true))
+    }
+
+    /// WRMSR of `value` to `msr` in x2APIC mode: `None` if it raises #GP, which changes nothing,
+    /// and otherwise the write's effect.
+    pub fn wrmsr(&mut self, msr: u32, value: u64) -> (r: Option<Effect>)
+        ensures
+            r is None <==> wrmsr_faults(VERSION, msr, value),
+            r is None ==> final(self)@ == old(self)@,
+            r matches Some(e) ==> write_allows(
+                old(self)@,
+                final(self)@,
+                x2apic_reg(VERSION, msr).unwrap(),
+                true,
+                value,
+                e@,
+            ),
+    {
+        let reg = Reg::wrmsr(msr, value)?;
+        Some(self.write(reg, true, value))
+    }
+
+    /// A read of index `i` of the xAPIC page, at offset `16 * i`, in xAPIC mode: the register's
+    /// value, or 0 at a reserved offset.
+    pub fn xapic_read(&self, i: u64) -> (value: u32)
+        ensures
+            xapic_reg(VERSION, i) matches Some(r) ==> read_allows(self@, r, false, value as u64),
+    {
+        match Reg::xapic(i) {
+            Some(reg) => self.read32(reg, false),
+            None => 0,
+        }
+    }
+
+    /// A write of `value` to index `i` of the xAPIC page in xAPIC mode, and its effect. A write
+    /// to a reserved offset changes nothing.
+    pub fn xapic_write(&mut self, i: u64, value: u32) -> (e: Effect)
+        ensures
+            match xapic_reg(VERSION, i) {
+                Some(r) => write_allows(old(self)@, final(self)@, r, false, value as u64, e@),
+                None => reserved_access_allows(old(self)@, final(self)@) && e is None,
+            },
+    {
+        match Reg::xapic(i) {
+            Some(reg) => self.write(reg, false, value as u64),
+            None => Effect::None,
         }
     }
 }

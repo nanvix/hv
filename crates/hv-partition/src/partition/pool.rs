@@ -102,6 +102,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::coverage::lemma_covers_root_same(before, *self);
                 super::pool_side::lemma_hidden_same(before, *self);
                 super::o1::table::lemma_discs_root(before, *self);
+                super::o1::release::lemma_unreached_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -131,6 +132,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     self.root.ept.max_phys(),
                 );
                 super::o1::table::lemma_discs_root(before, *self);
+                super::o1::release::lemma_unreached_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -161,6 +163,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     self.root.ept.max_phys(),
                 );
                 super::o1::table::lemma_discs_root(before, *self);
+                super::o1::release::lemma_unreached_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -187,6 +190,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::coverage::lemma_covers_root_bump(before, *self);
             super::pool_side::lemma_hidden_deposited(before, *self, frame as nat);
             super::o1::table::lemma_discs_root(before, *self);
+            super::o1::release::lemma_unreached_kept(before, *self);
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
         }
         (Ok(()), Ghost(deposit(pre@, frame as nat)))
@@ -254,6 +258,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::coverage::lemma_covers_root_grow(before, *self);
             super::pool_side::lemma_hidden_withdrawn(before, *self, frame as nat);
             super::o1::table::lemma_discs_root(before, *self);
+            super::o1::release::lemma_unreached_kept(before, *self);
             proofs::lemma_withdrawn(before, *self, pre@, frame as nat);
         }
         (Ok(frame), Ghost(withdraw(pre@, frame as nat)))

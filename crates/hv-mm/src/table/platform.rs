@@ -165,12 +165,12 @@ fn hv_ranges(layout: &Layout) -> (ranges: Vec<Range>)
     assert(frames@ =~= layout.hv());
     let mut ranges: Vec<Range> = Vec::new();
     let mut i = 0;
-    while i < 8
+    while i < frames.len()
         invariant
-            i <= 8,
+            i <= frames@.len(),
             frames@ == layout.hv(),
             ranges@ == spec::nonempty(frames@.take(i as int)),
-        decreases 8 - i,
+        decreases frames@.len() - i,
     {
         let held = frames[i];
         assert(frames@.take(i + 1).drop_last() =~= frames@.take(i as int));
@@ -179,7 +179,7 @@ fn hv_ranges(layout: &Layout) -> (ranges: Vec<Range>)
         }
         i += 1;
     }
-    assert(frames@.take(8) =~= frames@);
+    assert(frames@.take(frames@.len() as int) =~= frames@);
     ranges
 }
 

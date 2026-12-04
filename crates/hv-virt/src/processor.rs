@@ -169,8 +169,9 @@ pub trait Processor {
     /// the block valid, which a backend can make sure of without trusting the hardware: VMX checks
     /// the state that the exit saved and, should a check fail, puts back the guest state from
     /// before the entry and reports an unsupported exit. A backend may hold the entry back when hv
-    /// has work for the CPU (`Exit::Gated`): then nothing runs, the block keeps its launch state,
-    /// and the planned injection comes back as interrupted.
+    /// has work for the CPU (`Exit::Gated`), and a machine check may fail it (`Exit::MachineCheck`
+    /// with `entry`): then nothing runs, the block keeps its launch state, and the planned
+    /// injection comes back as interrupted (`Exit::entered`).
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -188,11 +189,11 @@ pub trait Processor {
             final(self).current() == old(self).current(),
             final(self).cached() == old(self).cached().insert(old(block).guest().nested_root),
             final(block).placement() == (Placement {
-                launched: old(block).placement().launched || !(info.exit is Gated),
+                launched: old(block).placement().launched || info.exit.entered(),
                 ..old(block).placement()
             }),
             ran(old(block).guest(), final(block).guest()),
-            info.exit is Gated ==> {
+            !info.exit.entered() ==> {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },
