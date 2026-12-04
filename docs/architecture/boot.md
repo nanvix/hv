@@ -21,9 +21,11 @@ its deposit pool, the most partitions that it holds, the root's included, and ho
 before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
 most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
-of being ignored. One more setting is for development platforms only and weakens hv's protections:
+of being ignored. Two more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
-as on QEMU. It's off by default, and hv logs a warning on every boot with it, whatever the log level.
+as on QEMU, and `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
+platform's lock bits, as on QEMU's q35, which has none. They're off by default, and hv logs a warning on every boot
+with each, whatever the log level.
 
 ## End-to-end sequence
 
@@ -41,7 +43,7 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open (planned)
+    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>parse ACPI (DMAR first), reserve RMRR and ACPI regions
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: own page tables
@@ -64,10 +66,18 @@ clear on any thread shuts the machine down. It then parks the sibling in hv for 
 
 ## VT-d first
 
-hv parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It is
-to check that firmware locked the chipset registers that could remap memory or move the IOMMU's registers, and to
-refuse to start if a lock bit is open; that check isn't implemented yet ([open points](#open-points)). It refuses a
-DMAR without units, a unit outside PCI segment 0, the only one
+hv first checks the platform's lock bits (owner decision, 2026-12-01). Firmware locks the host bridge's registers
+that place memory (GGC, PAVPC, DPR, TOM, TOUUD, BDSM, BGSM, TSEGMB, TOLUD, and REMAPBASE, REMAPLIMIT, and
+MESEG_MASK where present), and MSR_LT_LOCK_MEMORY, and it closes SMRAM: SMRAMC's D_LCK where present, and SMRR
+valid over a range. hv reads them through the legacy PCI configuration ports and `rdmsr`, by the host bridge's
+datasheet family, which hv-boot's table gives from its PCI IDs. On the families that have it, MSR_BIOS_DONE's
+IA_UNTRUSTED closes the memory-map registers instead. hv refuses to start if a lock is open, or if it doesn't know
+the host bridge, as on servers and AMD platforms, unless the development-only `unsafe_unlocked_platform` says
+otherwise. The families' table isn't on `main` yet ([open points](#open-points)), so for now hv refuses every host
+bridge without that setting.
+
+hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
+refuses a DMAR without units, a unit outside PCI segment 0, the only one
 that v0 drives, and register bases that are 0, not 4-KByte-aligned, or shared by two units. It also refuses to
 start unless every unit drains and needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
 of version 2 or later always drains, and an older one must drain on request (CAP.DRD and DWD), which hv then always
@@ -101,7 +111,9 @@ starts; at run time, a deposit hides each page from the domain itself.
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
   memory, so the exposed window ends before hv builds anything it relies on.
-- An open lock bit would let the root reprogram the chipset around hv's protections, so hv is not to start at all.
+- An open lock bit would let the root remap memory around hv, or write SMM code, which runs above hv, so hv doesn't
+  start at all. The IOMMU's register windows, MCHBAR, and PCIEXBAR have no lock bit: keeping the root from moving
+  them is the root's policy's work (`root-vmx`).
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
 - Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without
@@ -415,8 +427,8 @@ services.
 
 ## Open points
 
-- The lock-bit check itself, which isn't implemented yet: which lock bits hv checks, and the explicit dev-only
-  override that QEMU needs if q35 leaves them open (`vtd-iommu`).
+- The lock-bit check's families' table, by datasheet family, which the owner approves as a hardware model
+  (`vtd-iommu`). Until it lands, hv refuses every host bridge unless `unsafe_unlocked_platform` is set.
 - Turning firmware's protected memory regions (PMEN_REG) off once translation is on; QEMU's unit has none
   (`vtd-iommu`).
 - The register state that INIT and SIPI give a root vCPU (`root-vmx`).
