@@ -273,24 +273,26 @@ fn fails_the_map_stress_when_the_payload_stops_before_its_rounds() {
         assert!(error.to_string().contains(early), "{error}");
     }
     // While the stress has a page unmapped: rounds that never end leave one unmapped, in turn.
-    let fake = fake();
-    let (mut vm, id) = stress_vm(&fake);
-    fake.on_run(id, 0, |run| *run.message = out(READY_PORT, 0, PAYLOAD));
-    let watch = fake.clone();
-    fake.on_run(id, 0, move |run| {
-        let window = (0..WINDOW_PAGES as u64).map(|page| WINDOW + page * 0x1000);
-        let window: Vec<_> = window.collect();
-        while window
-            .iter()
-            .all(|gpa| watch.mappings(id).iter().any(|m| m.gpa == *gpa))
-        {
-            thread::yield_now();
-        }
-        *run.message = out(0xf4, 0, PAYLOAD + 1);
-    });
-    let error = vm.run_map_stress(u32::MAX, &mut Vec::new()).unwrap_err();
-    assert!(error.to_string().contains(early), "{error}");
-    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+    {
+        let fake = fake();
+        let (mut vm, id) = stress_vm(&fake);
+        fake.on_run(id, 0, |run| *run.message = out(READY_PORT, 0, PAYLOAD));
+        let watch = fake.clone();
+        fake.on_run(id, 0, move |run| {
+            let window = (0..WINDOW_PAGES as u64).map(|page| WINDOW + page * 0x1000);
+            let window: Vec<_> = window.collect();
+            while window
+                .iter()
+                .all(|gpa| watch.mappings(id).iter().any(|m| m.gpa == *gpa))
+            {
+                thread::yield_now();
+            }
+            *run.message = out(0xf4, 0, PAYLOAD + 1);
+        });
+        let error = vm.run_map_stress(u32::MAX, &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains(early), "{error}");
+        assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+    }
     // At once, with a console whose flush at the payload's exit lasts until the rounds are done:
     // 256 rounds outlast the VMM's reading of the exit.
     let fake = fake();
