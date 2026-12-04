@@ -164,6 +164,7 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
             error!("hv refuses to start: the processor has no CLFLUSH for VT-d's tables")
         });
     }
+    // One frame, by its physical address, for the units' status words: unit `i`'s is its `i`-th.
     let Some(words) = memory::alloc_frames(1) else {
         stop::fatal(|| error!("the boot pool can't spare VT-d's status words"))
     };
@@ -183,9 +184,10 @@ pub fn start(dmar: &Dmar, table: &FrameTable, pool: hv_boot::info::Frames) -> Vt
             // reports CLFLUSH (checked above).
             mem: unsafe { VtdMem::new(0, true) },
             frame,
-            // SAFETY: the word lies in the boot pool, hv's memory for good, which no partition
-            // reaches and which the identity domain leaves out. Only this unit's queue names it,
-            // which `boot::start` turns on with registers of its own.
+            // SAFETY: the boot pool is identity-mapped for good, as for `mem`, so `word` maps the
+            // word. The word is hv's memory for good, which no partition reaches and which the
+            // identity domain leaves out. Only this unit's queue names it, which `boot::start`
+            // turns on with registers of its own.
             status: unsafe { Status::new(word as usize, word) },
         });
     }
