@@ -372,6 +372,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& forall|f: Frame| #[trigger]
             self.root.ept.reserve().contains(f) ==> self.frames@.contains_key(f)
                 && self.frames@[f] is Hv
+        &&& forall|f: Frame| #[trigger]
+            self.root.iommu.reserve().contains(f) ==> self.frames@.contains_key(f)
+                && self.frames@[f] is Hv
         &&& self.root.iommu.wf()
         &&& forall|f: Frame|
             #![trigger self.frames@[f]]
@@ -543,6 +546,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// The root's MTRR values, which the memory types of its EPT follow.
     pub open(super) spec fn mtrrs(&self) -> E::Mtrrs {
         self.root.ept.mtrrs()
+    }
+
+    /// The root's identity device domain, which every device uses.
+    pub open(super) spec fn domain(&self) -> I {
+        self.root.iommu
     }
 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
