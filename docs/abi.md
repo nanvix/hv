@@ -155,6 +155,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0401h` | `GetSupportedCpuid` | Simple | Up to 256 (leaf, subleaf) queries → one result per query |
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
+| `0404h` | `SetHypercallPolicy` | Simple | Child, up to 2040 TLFS call codes (additive: [fast paths](#enlightenment-fast-paths)) |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
 | `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, hv's exits, or the frame census) → its counters |
 
