@@ -495,8 +495,10 @@ impl Child<'_> {
 
     /// The VP's CPUID results for `leaf` and `subleaf`: its table's entry for the subleaf, else
     /// for the leaf, else zeros, with OSXSAVE and OSPKE following CR4, whose bits hv doesn't own,
-    /// and the XSAVE sizes of leaf 0Dh from the CPU, which has the VP's XCR0 and IA32_XSS in place.
+    /// and leaf 0Dh's XSAVE sizes from the CPU, which has the VP's XCR0 and IA32_XSS in place:
+    /// subleaf 0's EBX, and subleaf 1's where its EAX reports XSAVEC or XSAVES (docs/abi.md).
     fn cpuid(&self, rec: &Record<Block>, leaf: u32, subleaf: u32) -> [u32; 4] {
+        const XSAVEC_OR_XSAVES: u32 = (1 << 1) | (1 << 3);
         let table = memory::virt(rec.cpuid).cast::<CpuidEntry>();
         let mut found = None;
         for k in 0..(rec.cpuid_len as usize).min(CPUID_ENTRIES) {
@@ -515,7 +517,8 @@ impl Child<'_> {
         match (leaf, subleaf) {
             (1, _) => r[2] = (r[2] & !(1 << 27)) | (((cr4 >> 18) as u32 & 1) << 27),
             (7, 0) => r[2] = (r[2] & !(1 << 4)) | (((cr4 >> 22) as u32 & 1) << 4),
-            (0xd, 0 | 1) => r[1] = cpu::cpuid(0xd, subleaf).ebx,
+            (0xd, 0) => r[1] = cpu::cpuid(0xd, 0).ebx,
+            (0xd, 1) if r[0] & XSAVEC_OR_XSAVES != 0 => r[1] = cpu::cpuid(0xd, 1).ebx,
             _ => {}
         }
         r
@@ -529,6 +532,21 @@ impl Child<'_> {
 
 impl Host<Block> for Child<'_> {
     fn inputs(&mut self, rec: &Record<Block>) -> Option<Inputs> {
+        // `run` checked the partition before the dispatch held the VP, so the partition may have
+        // been deleted and its identifier reused meanwhile. Now the held VP keeps the partition, so
+        // its phase and MSR policy are read again.
+        let partition = u64::from(self.partition);
+        match self.vps.phase(partition) {
+            Phase::Finalized => self.policy = self.vps.msrs(partition),
+            Phase::None => {
+                self.bad = Status::INVALID_PARTITION_ID;
+                return None;
+            }
+            Phase::Setup => {
+                self.bad = Status::INVALID_PARTITION_STATE;
+                return None;
+            }
+        }
         self.run_page = rec.run_page;
         self.nested_root = rec.block.nested_root();
         let (control, registers) = (self.control(), self.registers());
