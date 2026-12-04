@@ -224,6 +224,7 @@ check.
 | `hv_intrinsics::port::read_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `in al, dx` | The serial console polls its UART |
 | `hv_intrinsics::port::read_u32` | `crates/hv-intrinsics/src/port.rs` | Executes `in eax, dx` | The ACPI PM timer reads of TSC calibration |
 | `hv_intrinsics::port::write_u8` | `crates/hv-intrinsics/src/port.rs` | Executes `out dx, al` | The serial console and isa-debug-exit |
+| `hv_intrinsics::port::write_u32` | `crates/hv-intrinsics/src/port.rs` | Executes `out dx, eax` | Review; the lock check at boot writes CONFIG_ADDRESS with it to read the host bridge's configuration space |
 | `hv_intrinsics::segment::load_gdt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lgdt` | Boot loads hv's GDT |
 | `hv_intrinsics::segment::load_idt` | `crates/hv-intrinsics/src/segment.rs` | Executes `lidt` | Boot loads hv's IDT; the exception scenarios |
 | `hv_intrinsics::segment::load_tr` | `crates/hv-intrinsics/src/segment.rs` | Executes `ltr` | Boot loads hv's TSS; IST stacks in the exception scenarios |

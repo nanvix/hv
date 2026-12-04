@@ -60,4 +60,20 @@ pub unsafe fn write_u8(port: u16, value: u8)
     unsafe { asm!("out dx, al", in("dx") port, in("al") value, options(nostack, preserves_flags)) };
 }
 
+/// Writes the doubleword `value` to I/O port `port`.
+///
+/// # Safety
+///
+/// The write must have no side effect that can break memory safety, such as a DMA transfer into
+/// memory that hv uses.
+#[verifier::external_body]
+pub unsafe fn write_u32(port: u16, value: u32)
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that the write is harmless.
+    unsafe { asm!("out dx, eax", in("dx") port, in("eax") value, options(nostack, preserves_flags))
+    };
+}
+
 } // verus!
