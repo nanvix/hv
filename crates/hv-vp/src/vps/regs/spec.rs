@@ -16,7 +16,9 @@ use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::guest::{Reg, Segment};
 
+use super::super::xsave::spec::mxcsr_loaded;
 use super::Loc;
+use crate::exits::OWNED_CR4;
 use crate::record::Record;
 
 verus! {
@@ -341,6 +343,83 @@ pub open spec fn at<B: ControlBlock>(rec: Record<B>, l: Loc) -> int {
 /// The value of register `n`, by its TLFS name, in record `rec`.
 pub open spec fn value<B: ControlBlock>(rec: Record<B>, n: nat) -> int {
     at(rec, loc(n))
+}
+
+/// Place `l` can hold `value` as it is: a 64-bit place holds 64 bits, a control-block register
+/// what it fits, CR4 none of the bits that hv owns, a table register no bits below its limit,
+/// CR8 four bits, the interruption state two, the pending interruption what a delivery gives
+/// (`pending_wf`), and the registers that v0 holds at zero only zero.
+pub open spec fn fits(l: Loc, value: int) -> bool {
+    match l {
+        Loc::Cr0 | Loc::Msr(_) | Loc::Mtrr(_) | Loc::Xcr0 => 0 <= value < 0x1_0000_0000_0000_0000,
+        Loc::Cr4 => 0 <= value < 0x1_0000_0000_0000_0000 && value as u64 & OWNED_CR4 == 0,
+        Loc::Block(r) => 0 <= value < 0x1_0000_0000_0000_0000 && r.fits(value as u64),
+        Loc::Segment(_) | Loc::Xmm(_) | Loc::Event => 0 <= value
+            < 0x1_0000_0000_0000_0000_0000_0000_0000_0000,
+        Loc::Table(_) => 0 <= value < 0x1_0000_0000_0000_0000_0000_0000_0000_0000 && value
+            % 0x1_0000_0000_0000 == 0,
+        Loc::Interrupt => 0 <= value < 4,
+        Loc::Cr8 => 0 <= value < 16,
+        Loc::Pending => 0 <= value < 0x1_0000_0000_0000_0000 && pending_wf(value as u64),
+        Loc::Zero => value == 0,
+    }
+}
+
+/// The record's parts that a register write keeps: where its control block stands, its
+/// intercepts and activity, hv's ownership of the child's CR0 and CR4 bits, CR8's range, its
+/// areas, and the bytes of its XSAVE area that no XMM register holds, but SSE's bit of
+/// XSTATE_BV, which only turns on, and MXCSR's, which keep the value that XSAVE_REST reads; the
+/// control block's VP tag; and the control block's registers that no register name reaches,
+/// IA32_DEBUGCTL and the ones that don't exist.
+pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
+    let (g, h) = (old.block.guest(), new.block.guest());
+    &&& new.block.placement() == old.block.placement()
+    &&& h.activity == g.activity
+    &&& h.intercepts == g.intercepts
+    &&& g.child_owned() ==> h.child_owned()
+    &&& old.cr8 < 16 ==> new.cr8 < 16
+    &&& new.run_page == old.run_page
+    &&& new.last_cpu == old.last_cpu
+    &&& new.limits == old.limits
+    &&& new.keeps_areas(old)
+    &&& new.cpuid_perm == old.cpuid_perm
+    &&& area(new).len() == area(old).len()
+    &&& forall|k: int|
+        0 <= k < area(old).len() && !(160 <= k < 416) && k != 512 && !mxcsr_byte(k)
+            ==> #[trigger] area(new)[k] == area(old)[k]
+    &&& area(new)[512] & 0xfd == area(old)[512] & 0xfd
+    &&& forall|k: int|
+        24 <= k < 28 ==> #[trigger] mxcsr_loaded(area(new), k) == mxcsr_loaded(area(old), k)
+    &&& h.vp_tag == g.vp_tag
+    &&& h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl)
+    &&& forall|r: Reg| !r.wf() ==> #[trigger] h.reg(r) == g.reg(r)
+}
+
+/// Record `new` is `old` with place `l` set to `value`, which it fits: every other place reads as
+/// before, and a write to another place leaves CR0 and CR4 as the control block holds them, with
+/// hv's ownership of their bits.
+pub open spec fn moved<B: ControlBlock>(
+    old: Record<B>,
+    new: Record<B>,
+    l: Loc,
+    value: int,
+) -> bool {
+    let (g, h) = (old.block.guest(), new.block.guest());
+    &&& at(new, l) == value
+    &&& forall|m: Loc| #![trigger at(new, m)] placed(m) && m != l ==> at(new, m) == at(old, m)
+    &&& l != Loc::Cr0 ==> h.reg(Reg::Cr0) == g.reg(Reg::Cr0) && h.cr0_owned == g.cr0_owned
+    &&& l != Loc::Cr4 ==> h.reg(Reg::Cr4) == g.reg(Reg::Cr4) && h.cr4_owned == g.cr4_owned
+    &&& kept(old, new)
+}
+
+/// Record `new` is `old` with register `n` set to `value`, which its place fits.
+pub open spec fn written<B: ControlBlock>(
+    old: Record<B>,
+    new: Record<B>,
+    n: nat,
+    value: int,
+) -> bool {
+    moved(old, new, loc(n), value)
 }
 
 /// The names of the registers that a record holds: every register of v0's but the TSC, whose
