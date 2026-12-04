@@ -5,11 +5,12 @@
 //! a root VP, policies, exits, and CPU answers that the input chooses. The policies' answers come
 //! from hv-partition, which the `root` target checks against root-partition.md; this target checks
 //! what hv-vp does with them, against a model of the instructions as the SDM has them:
-//! - an instruction that hv completes leaves its results where the SDM puts them, as CPUID does
-//!   in EAX, EBX, ECX, and EDX, zero-extended. hv moves RIP past the instruction, wrapping at 32
-//!   bits outside 64-bit mode, ends the STI or MOV SS blocking, makes the single-step trap pending
-//!   under RFLAGS.TF without IA32_DEBUGCTL.BTF, and clears RFLAGS.RF;
-//! - CPUID takes EAX and ECX, and XSETBV ECX and EDX:EAX;
+//! - an instruction that hv completes leaves its results where the SDM puts them: CPUID's in EAX,
+//!   EBX, ECX, and EDX, and RDMSR's in EDX:EAX, zero-extended; IN's in AL or AX, or zero-extended
+//!   in EAX. hv moves RIP past the instruction, wrapping at 32 bits outside 64-bit mode, ends the
+//!   STI or MOV SS blocking, makes the single-step trap pending under RFLAGS.TF without
+//!   IA32_DEBUGCTL.BTF, and clears RFLAGS.RF;
+//! - CPUID takes EAX and ECX, XSETBV ECX and EDX:EAX, WRMSR EDX:EAX, and OUT AL, AX, or EAX;
 //! - a fault leaves RIP on the instruction and sets RFLAGS.RF: #GP with error code 0, or none in
 //!   real mode, and #UD;
 //! - the instructions that the root's policies decide raise #UD, run as WBINVD, halt the VP in
@@ -17,9 +18,12 @@
 //!   or reset the platform; WBINVD and PAUSE complete;
 //! - a CR4 write that exits raises #GP, and any other control-register access that exits resets
 //!   the platform;
+//! - a WRMSR that hv makes for the root completes if the CPU takes it, and raises #GP otherwise;
+//!   an access of an MSR that doesn't exit, string I/O that hv forwards, and port I/O of a size
+//!   that no instruction has go to the caller;
 //! - the CPU is asked for what the exit needs and no more, as `Platform`'s preconditions allow;
-//! - the hypercall, resets, and the exits that aren't the root's instructions go to the caller,
-//!   with the VP unchanged;
+//! - the hypercall, the ICR, the MTRRs, resets, and the exits that aren't the root's instructions
+//!   go to the caller, with the VP unchanged;
 //! - no register changes but these.
 //!
 //! The VP is hv-virt's mock control block (crates/hv-virt/tests/mock), which asserts the trait's
@@ -37,6 +41,8 @@ use hv_virt::guest::{Activity, Reg, Segment};
 use hv_vp::root::{Next, Platform, Policy, handle};
 
 use crate::root::Config;
+use crate::root::io::{Port, Ports};
+use crate::root::msrs::{Env, Msr};
 
 #[path = "../../crates/hv-virt/tests/mock/mod.rs"]
 #[allow(dead_code)]
@@ -115,11 +121,13 @@ struct Start {
     nmi_blocked: bool,
 }
 
-/// The root's CPUID and XCR0 policies (`Policy`), the XCR0 states that the CPU supports, which the
-/// root's view takes its own from, and whether the backend enters a VP in the HLT activity state.
+/// The root's policies (`Policy`), the XCR0 states that the CPU supports, which the root's view
+/// takes its own from, and whether the backend enters a VP in the HLT activity state.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 struct Policies {
     cpuid: Config,
+    msr: Env,
+    io: Ports,
     xcr0: u64,
     supported: u64,
     discovery: [[u32; 4]; 6],
@@ -127,24 +135,51 @@ struct Policies {
 }
 
 /// An exit: the RAX, RCX, and RDX that the root sets first, if it sets them, what exits, the
-/// instruction's length, and the CPU's CPUID results.
+/// instruction's length, and what the CPU answers: CPUID's results, whether it takes a WRMSR, and
+/// what an IN reads.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 struct Step {
     operands: Option<[u64; 3]>,
     kind: Kind,
     len: u8,
     native: [u32; 4],
+    taken: bool,
+    input: u32,
 }
 
-/// What exits: CPUID, XSETBV, one of `EVENTS` or of `INSTRUCTIONS`, mod their number, or a
-/// control-register access.
+/// What exits: CPUID, XSETBV, one of `EVENTS` or of `INSTRUCTIONS`, mod their number, a
+/// control-register access, an MSR access, or port I/O.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
 enum Kind {
     Cpuid,
     Xsetbv,
     Event(u8),
     Instruction(u8),
-    Cr { cr: u8, op: Op },
+    Cr {
+        cr: u8,
+        op: Op,
+    },
+    Msr {
+        msr: Msr,
+        write: bool,
+    },
+    Io {
+        port: Port,
+        size: Width,
+        write: bool,
+        string: bool,
+        rep: bool,
+    },
+}
+
+/// A port access's size, as the backend decodes it: 1, 2, or 4 bytes, or another that no
+/// instruction has.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
+enum Width {
+    Byte,
+    Word,
+    Dword,
+    Odd(u8),
 }
 
 /// A control-register access (`CrOp`): a MOV to or from it, with the general register, CLTS, or
@@ -197,29 +232,14 @@ impl Start {
 }
 
 impl Policies {
-    /// The root's policies, with the MSR and port policies of a CPU without the MSRs that they
-    /// report and of a platform without ports that hv owns or polices: no exit here reaches them.
     fn policy(&self) -> Policy {
         let discovery = self
             .discovery
             .map(|[eax, ebx, ecx, edx]| Regs { eax, ebx, ecx, edx });
         Policy {
             cpuid: self.cpuid.cpuid(),
-            msr: msr::Env {
-                feature_control: 0,
-                arch_capabilities: 0,
-                core_capabilities: None,
-                misc_enable: 0,
-                apic_base: 0,
-                xss: None,
-            },
-            io: io::Config {
-                com1: false,
-                pm1a: None,
-                pm1b: None,
-                s5: None,
-                smi: None,
-            },
+            msr: self.msr.env(),
+            io: self.io.config(),
             xcr0: self.xcr0 & self.supported,
             discovery,
             halt_state: self.halt_state,
@@ -228,7 +248,7 @@ impl Policies {
 }
 
 impl Kind {
-    fn exit(self) -> Exit {
+    fn exit(self, ports: &io::Config) -> Exit {
         match self {
             Kind::Cpuid => Exit::Cpuid,
             Kind::Xsetbv => Exit::Xsetbv,
@@ -242,6 +262,28 @@ impl Kind {
                     Op::Clts => CrOp::Clts,
                     Op::Lmsw(source) => CrOp::Lmsw { source },
                 },
+            },
+            Kind::Msr { msr, write } => Exit::Msr {
+                msr: msr.value(),
+                write,
+            },
+            Kind::Io {
+                port,
+                size,
+                write,
+                string,
+                rep,
+            } => Exit::PortIo {
+                port: port.value(ports),
+                size: match size {
+                    Width::Byte => 1,
+                    Width::Word => 2,
+                    Width::Dword => 4,
+                    Width::Odd(n) => n,
+                },
+                write,
+                string,
+                rep,
             },
         }
     }
@@ -275,7 +317,7 @@ impl Platform for Cpu<'_> {
 
     fn write_msr(&mut self, msr: u32, value: u64) -> bool {
         self.calls.push(Call::WriteMsr(msr, value));
-        true
+        self.step.taken
     }
 
     fn xsetbv(&mut self, value: u64) {
@@ -297,7 +339,7 @@ impl Platform for Cpu<'_> {
     fn port_in(&mut self, port: u16, size: u32) -> u32 {
         assert!(matches!(size, 1 | 2 | 4), "IN of {size} bytes");
         self.calls.push(Call::In(port, size));
-        0
+        self.step.input
     }
 
     fn port_out(&mut self, port: u16, size: u32, value: u32) {
@@ -432,6 +474,14 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
             }
             _ => (vp.fault(13, true), vec![]),
         },
+        Exit::Msr { msr: m, write } => model_msr(vp, len, m, write.then_some(edx_eax), p, step),
+        Exit::PortIo {
+            port,
+            size,
+            write,
+            string,
+            ..
+        } => model_io(vp, len, (port, u32::from(size), write, string), p, step),
         Exit::CrAccess {
             cr: 4,
             op: CrOp::Write { .. },
@@ -485,6 +535,101 @@ fn decided(vp: &mut Vp, len: u8, e: decisions::Exit, halt_state: bool) -> (Next,
     }
 }
 
+/// What hv does with the root's RDMSR (`value` is `None`) or WRMSR of `value` to MSR `m`: an MSR
+/// that doesn't exit goes to the caller, and the policy's answer otherwise says whether hv
+/// completes the instruction, writes the MSR on the CPU, hands it to the MTRRs' shadow or the
+/// ICR's emulation, or raises #GP.
+fn model_msr(
+    vp: &mut Vp,
+    len: u8,
+    m: u32,
+    value: Option<u64>,
+    p: &Policy,
+    step: &Step,
+) -> (Next, Vec<Call>) {
+    if !msr::exits(m, value.is_some()) {
+        return (Next::Other, vec![]);
+    }
+    match msr::handle(m, value, &p.msr) {
+        msr::Outcome::Value(v) => {
+            vp.set(Reg::Gpr(0), v & 0xffff_ffff);
+            vp.set(Reg::Gpr(2), v >> 32);
+            vp.complete(len);
+            (ENTER, vec![])
+        }
+        msr::Outcome::Done => {
+            vp.complete(len);
+            (ENTER, vec![])
+        }
+        msr::Outcome::DebugCtl(v) => {
+            vp.set(Reg::DebugCtl, v);
+            vp.complete(len);
+            (ENTER, vec![])
+        }
+        msr::Outcome::WriteMsr(v) => {
+            let next = if step.taken {
+                vp.complete(len);
+                ENTER
+            } else {
+                vp.fault(13, true)
+            };
+            (next, vec![Call::WriteMsr(m, v)])
+        }
+        msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, vec![]),
+        // Only a write gets here: the policy leaves the ICR's reads native.
+        msr::Outcome::Icr => (Next::Icr(value.unwrap_or_default()), vec![]),
+        msr::Outcome::Gp => (vp.fault(13, true), vec![]),
+    }
+}
+
+/// What hv does with the root's port access `(port, size, write, string)`: an access of a size
+/// that no instruction has goes to the caller, and the policy's answer otherwise says whether hv
+/// raises #GP, leaves string I/O to the caller, answers an IN or drops an OUT itself, or forwards
+/// the access to the CPU.
+fn model_io(
+    vp: &mut Vp,
+    len: u8,
+    (port, size, write, string): (u16, u32, bool, bool),
+    p: &Policy,
+    step: &Step,
+) -> (Next, Vec<Call>) {
+    if !matches!(size, 1 | 2 | 4) {
+        return (Next::Other, vec![]);
+    }
+    // AL, AX, or EAX; an IN of EAX zero-extends into RAX, and one of AL or AX keeps the rest.
+    let mask = u64::MAX >> (64 - 8 * size);
+    let rax = vp.reg(Reg::Gpr(0));
+    let into = |v: u32| match size {
+        4 => u64::from(v),
+        _ => (rax & !mask) | (u64::from(v) & mask),
+    };
+    let value = write.then_some((rax & mask) as u32);
+    match io::handle(port, size, value, string, &p.io) {
+        io::Outcome::Gp => (vp.fault(13, true), vec![]),
+        _ if string => (Next::Other, vec![]),
+        io::Outcome::Value(v) => {
+            vp.set(Reg::Gpr(0), into(v));
+            vp.complete(len);
+            (ENTER, vec![])
+        }
+        io::Outcome::Dropped => {
+            vp.complete(len);
+            (ENTER, vec![])
+        }
+        io::Outcome::Forward => {
+            let call = match value {
+                Some(v) => Call::Out(port, size, v),
+                None => {
+                    vp.set(Reg::Gpr(0), into(step.input));
+                    Call::In(port, size)
+                }
+            };
+            vp.complete(len);
+            (ENTER, vec![call])
+        }
+    }
+}
+
 /// Runs `input`'s exits through hv-vp's handler, and checks each against the model.
 pub fn run(input: Input) {
     let policy = input.policies.policy();
@@ -496,7 +641,7 @@ pub fn run(input: Input) {
             }
         }
         let info = ExitInfo {
-            exit: step.kind.exit(),
+            exit: step.kind.exit(&policy.io),
             insn_len: step.len,
             interrupted: None,
             reason: 0,

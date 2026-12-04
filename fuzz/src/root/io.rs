@@ -9,13 +9,12 @@
 //! - COM1 reads return all ones and its writes are dropped;
 //! - a write that sets SLP_EN in a PM1 control register is dropped unless its sleep type is the
 //!   platform's S5, and every such write is dropped without one;
-//! - an access that wraps past FFFFh raises #GP, and so does string I/O to a port that hv owns or
-//!   polices;
+//! - string I/O to a port that hv owns or polices, or that wraps past FFFFh, raises #GP;
 //! - every other access is the root's own, and whatever hv doesn't forward exits to it.
 //!
-//! An access that wraps past FFFFh would touch ports 0 and up, as the SDM has it (Vol. 3C,
-//! 26.1.3), where hv may police ports, so hv refuses it whatever it would touch there. The model's
-//! platforms have no SMI command port, where hv drops the root's S4BIOS requests too.
+//! An access that wraps past FFFFh touches ports 0 and up, as the SDM has it (Vol. 3C, 26.1.3).
+//! hv forwards a plain IN or OUT that wraps, so that it touches no port that hv polices there, the
+//! model keeps the PM1 control registers at port 4 and up (#608 makes a wrapping access raise #GP).
 
 use arbitrary::Arbitrary;
 use hv_partition::root::io::{self, Outcome};
@@ -33,29 +32,28 @@ const SLP_TYP_SHIFT: u32 = 2;
 const FIRST_PM1: u32 = 4;
 
 /// What the root's port I/O depends on (`io::Config`): whether hv's console owns COM1, the PM1a
-/// and PM1b control registers, and the PM1a and PM1b sleep types of S5, if the DSDT has \_S5_. The
-/// platform has no SMI command port.
+/// and PM1b control registers, and the PM1a and PM1b sleep types of S5, if the DSDT has \_S5_.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-pub(super) struct Ports {
-    pub(super) com1: bool,
-    pub(super) pm1a: Option<Pm1>,
-    pub(super) pm1b: Option<Pm1>,
-    pub(super) s5: Option<(u8, u8)>,
+pub(crate) struct Ports {
+    pub(crate) com1: bool,
+    pub(crate) pm1a: Option<Pm1>,
+    pub(crate) pm1b: Option<Pm1>,
+    pub(crate) s5: Option<(u8, u8)>,
 }
 
 /// A PM1 control register: its first port and its length (the FADT's PM1x_CNT_BLK and
 /// PM1_CNT_LEN). The model makes it at least the 2 bytes that ACPI requires and hv's proof of T3
 /// assumes (`lemma_confines`), and moves it to port `FIRST_PM1` and up, so that it ends by FFFFh.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-pub(super) struct Pm1 {
-    pub(super) port: u16,
-    pub(super) len: u8,
+pub(crate) struct Pm1 {
+    pub(crate) port: u16,
+    pub(crate) len: u8,
 }
 
 /// A port: within 4 ports of COM1 (3F4H to 403H), or of the PM1a or PM1b control register's first
 /// port, or any.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-pub(super) enum Port {
+pub(crate) enum Port {
     Com1(u8),
     Pm1a(u8),
     Pm1b(u8),
@@ -83,19 +81,19 @@ impl Pm1 {
 }
 
 impl Ports {
-    fn config(self) -> io::Config {
+    /// The policy's configuration, with the model's PM1 registers (`Pm1`).
+    pub(crate) fn config(self) -> io::Config {
         io::Config {
             com1: self.com1,
             pm1a: self.pm1a.map(Pm1::register),
             pm1b: self.pm1b.map(Pm1::register),
             s5: self.s5,
-            smi: None,
         }
     }
 }
 
 impl Port {
-    fn value(self, c: &io::Config) -> u16 {
+    pub(crate) fn value(self, c: &io::Config) -> u16 {
         let near = |first: u16, n: u8| first.wrapping_sub(4).wrapping_add(u16::from(n % 16));
         let first = |register: Option<io::Pm1>| register.map_or(0, |r| r.port);
         match self {
@@ -145,12 +143,9 @@ fn expected(port: u16, size: u32, write: Option<u32>, string: bool, c: &io::Conf
             (false, Some(_)) => Outcome::Dropped,
         };
     }
-    if wraps {
-        return Outcome::Gp;
-    }
     if string {
         let polices = ports.iter().any(|&p| exits(p, c));
-        return if polices {
+        return if wraps || polices {
             Outcome::Gp
         } else {
             Outcome::Forward
