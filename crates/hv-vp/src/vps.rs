@@ -18,6 +18,7 @@
 //! the port parks one that any of hv's CPUs may load.
 
 use alloc::vec::Vec;
+use vstd::pervasive::unreached;
 use vstd::prelude::*;
 
 use hv_mm::frames::Frames;
@@ -35,7 +36,11 @@ use crate::directory::spec::key as slot_key;
 use crate::directory::{self, Directory, MAX_VPS, Records};
 use crate::record::Record;
 #[cfg(verus_only)]
+use policy::spec::limits_ok;
+#[cfg(verus_only)]
 use spec::{distinct, with_frames};
+#[cfg(verus_only)]
+use xsave::spec::{features_ok, lemma_limits_features};
 
 pub mod blocks;
 pub mod page;
@@ -280,6 +285,69 @@ fn release_frames(frames: &mut Frames, p: u16, fs: [u64; 4])
     release_one(frames, p, fs[1]);
     release_one(frames, p, fs[2]);
     release_one(frames, p, fs[3]);
+}
+
+#[allow(dead_code, reason = "the port's implementation, the top of this stack, calls them")]
+impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
+    /// The XSAVE components of VP `i` of partition `p`, which exists.
+    fn features(&self, p: u16, i: u32) -> (f: u64)
+        requires
+            self.inv(),
+            self.present(p as nat, i as nat),
+        ensures
+            f == self.entry(p as nat, i as nat).limits.features,
+            features_ok(self.vps_of(p as nat)[i as nat].cpuid, f),
+    {
+        self.limits(p, i).features
+    }
+
+    /// The limits that the CPUID table of VP `i` of partition `p`, which exists, sets.
+    fn limits(&self, p: u16, i: u32) -> (l: Limits)
+        requires
+            self.inv(),
+            self.present(p as nat, i as nat),
+        ensures
+            l == self.entry(p as nat, i as nat).limits,
+            limits_ok(self.vps_of(p as nat)[i as nat].cpuid, l),
+            features_ok(self.vps_of(p as nat)[i as nat].cpuid, l.features),
+    {
+        proof {
+            proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+            assert(self.part_wf(p as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+            lemma_limits_features(
+                self.vps_of(p as nat)[i as nat].cpuid,
+                self.entry(p as nat, i as nat).limits,
+            );
+        }
+        match &self.entries[key(p, i)] {
+            Some(e) => e.limits,
+            None => unreached(),
+        }
+    }
+
+    /// The record of VP `i` of partition `p`, which the port owns.
+    fn record(&self, p: u16, i: u32) -> (r: &Record<B>)
+        requires
+            self.inv(),
+            self.present(p as nat, i as nat),
+            self.owned(p as nat, i as nat),
+        ensures
+            *r == self.entry(p as nat, i as nat).claim->Some_0.record(),
+    {
+        proof {
+            proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+            assert(self.part_wf(p as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        match &self.entries[key(p, i)] {
+            Some(e) => match &e.claim {
+                Some(c) => c.get(),
+                None => unreached(),
+            },
+            None => unreached(),
+        }
+    }
 }
 
 } // verus!
