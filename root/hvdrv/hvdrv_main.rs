@@ -82,4 +82,5 @@ const _: () = {
     assert!(uapi::GET_VP_STATE == _IOWR::<uapi::VpState>(ty, 0x09));
     assert!(uapi::SET_VP_STATE == _IOWR::<uapi::VpState>(ty, 0x0a));
     assert!(uapi::HVCALL == _IOWR::<uapi::Hvcall>(ty, 0x0b));
+    assert!(uapi::GET_INFO_EX == _IOR::<uapi::InfoEx>(ty, 0x0c));
 };
