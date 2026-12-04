@@ -213,7 +213,8 @@ changes at run time (and which QEMU 11.1 under WHPX misreports).
 Every dispatch applies IBPB in both directions, from the root to the child and back, as defense in depth: enhanced
 IBRS doesn't separate guests, and the root is a guest of hv too. Every partition change also applies VERW where
 needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the BHI mitigation. Each CPU chooses them from its own
-CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate differently:
+CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate differently. Intel enumerates IBPB and the
+controls of `IA32_SPEC_CTRL` in CPUID leaf 7, and AMD in leaf 8000_0008h, so hv reads both:
 
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|

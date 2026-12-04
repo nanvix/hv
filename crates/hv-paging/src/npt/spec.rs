@@ -1,0 +1,72 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The meaning and the encoding of NPT entries, bit by bit: those of x86-64 entries (`x64::spec`),
+//! with U/S, A, and D set, G clear, and the mark in bit 11.
+
+use vstd::prelude::*;
+
+pub use crate::x64::spec::{is_page, page_addr_mask, pat_index};
+
+use super::*;
+
+verus! {
+
+/// What `entry` means at `level`: absent unless P (bit 0) is set; a page's entry carries its R/W
+/// (bit 1) and NX (bit 63) flags, its PAT index, and the mark (bit 11).
+pub open spec fn interp(entry: u64, level: nat) -> Entry<Attrs> {
+    if entry & 1 == 0 {
+        Entry::Absent
+    } else if is_page(entry, level) {
+        Entry::Page {
+            addr: entry & page_addr_mask(level),
+            attrs: Attrs {
+                writable: entry & 0x2 != 0,
+                no_execute: entry >> 63 != 0,
+                pat: pat_index(entry, level) as u8,
+                mark: entry & 0x800 != 0,
+            },
+        }
+    } else {
+        Entry::Table { addr: entry & 0x000f_ffff_ffff_f000 }
+    }
+}
+
+/// The flags of an entry at `level` that maps a page with `attrs`: P, U/S, A, and D (bits 0, 2,
+/// 5, and 6), PS above level 1, and the attributes.
+pub open spec fn page_flags(attrs: Attrs, level: nat) -> u64 {
+    let pat = attrs.pat as u64;
+    let writable: u64 = if attrs.writable {
+        0x2
+    } else {
+        0
+    };
+    let size: u64 = if level == 1 {
+        (pat & 4) << 5
+    } else {
+        0x80 | ((pat & 4) << 10)
+    };
+    let mark: u64 = if attrs.mark {
+        0x800
+    } else {
+        0
+    };
+    let no_execute: u64 = if attrs.no_execute {
+        0x8000_0000_0000_0000
+    } else {
+        0
+    };
+    0x65 | writable | ((pat & 3) << 3) | size | mark | no_execute
+}
+
+/// The entry that hv writes for `e` at `level`: 0 when absent, P, R/W, U/S, and A for a table, and
+/// the page's flags for a page.
+pub open spec fn encoding(e: Entry<Attrs>, level: nat) -> u64 {
+    match e {
+        Entry::Absent => 0,
+        Entry::Table { addr } => addr | 0x27,
+        Entry::Page { addr, attrs } => addr | page_flags(attrs, level),
+    }
+}
+
+} // verus!
