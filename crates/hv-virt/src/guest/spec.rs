@@ -46,6 +46,27 @@ pub struct Guest {
     pub vp_tag: u64,
 }
 
+/// A guest's state as a backend's entry checks read it, without hv's controls: its registers,
+/// activity, and blocking (`Guest::state`, `Processor::accepts`).
+pub struct GuestState {
+    pub reg: spec_fn(Reg) -> u64,
+    pub activity: Activity,
+    pub shadow: bool,
+    pub nmi_blocked: bool,
+}
+
+impl GuestState {
+    /// The guest pages in 32-bit PAE mode: CR0.PG and CR4.PAE set, outside IA-32e mode
+    /// (IA32_EFER.LMA clear). The entry checks then also read the page-directory pointers that
+    /// the processor holds beside the registers (VMX: the PDPTEs), so hv refuses such a VP state
+    /// in v0 rather than accept it by its registers alone.
+    pub open spec fn pae(self) -> bool {
+        &&& (self.reg)(Reg::Cr0) & 0x8000_0000 != 0
+        &&& (self.reg)(Reg::Cr4) & 0x20 != 0
+        &&& (self.reg)(Reg::Efer) & 0x400 == 0
+    }
+}
+
 impl Guest {
     pub open spec fn reg(self, r: Reg) -> u64 {
         if self.regs.contains_key(r) {
@@ -57,6 +78,16 @@ impl Guest {
 
     pub open spec fn with_reg(self, r: Reg, v: u64) -> Guest {
         Guest { regs: self.regs.insert(r, v), ..self }
+    }
+
+    /// The guest's state as the entry checks read it, without hv's controls (`GuestState`).
+    pub open spec fn state(self) -> GuestState {
+        GuestState {
+            reg: |r: Reg| self.reg(r),
+            activity: self.activity,
+            shadow: self.shadow,
+            nmi_blocked: self.nmi_blocked,
+        }
     }
 
     /// What blocks events: RFLAGS.IF (bit 9), the shadow, and NMI blocking.
@@ -87,7 +118,8 @@ impl Guest {
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
     /// while on, the windows and the guest timer only when requested, MSR accesses and port I/O
     /// only where the filter intercepts them, and control-register accesses only to CR8 while its
-    /// exits are on, or to CR0 or CR4 while hv owns some of its bits.
+    /// exits are on, or to CR0 or CR4 while hv owns some of its bits. A machine check exits during
+    /// a run only where the exception bitmap has #MC, but can fail any entry.
     pub open spec fn allows_exit(self, e: Exit) -> bool {
         match e {
             Exit::ExternalInterrupt => self.intercepts.external_interrupt,
@@ -100,6 +132,8 @@ impl Guest {
             Exit::Rdpmc => self.intercepts.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && self.intercepts.exceptions & (1u32
                 << vector) != 0,
+            Exit::MachineCheck { entry } => entry || self.intercepts.exceptions & (1u32 << 18u8)
+                != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer is Some,

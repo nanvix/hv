@@ -21,8 +21,14 @@
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
 //!   policy, natively or through an exit to hv, and the others exit to the VMM. hv can handle
 //!   [`HANDLEABLE_MSRS`]: those whose state it switches, and `IA32_PRED_CMD`, which it emulates. A
-//!   new child's policy holds all of them.
+//!   new child's policy holds all of them outside [`HYPERVISOR_MSRS`].
+//! - **Hypercalls** are per partition too, once hv has Hyper-V enlightenment fast paths, which a
+//!   child's VMM opts into during setup ([`FAST_PATHS`]; not in v0, docs/abi.md, "Enlightenment
+//!   fast paths"). hv then handles a child's TLFS hypercalls in its partition's hypercall policy,
+//!   and the fast paths' synthetic MSRs in its MSR policy, and the VMM gets the others. A new
+//!   child's policies hold none of them.
 
+use super::discovery::FastPaths;
 use super::hypercall::{CallCode, PAGE_SIZE};
 use super::partition::PartitionId;
 use super::vp::VpIndex;
@@ -52,8 +58,19 @@ impl CallCode {
     /// setup with the MSRs in the ranges. Fails with `INVALID_PARAMETER` (reserved bits, `count`
     /// above [`MSR_POLICY_MAX`], a range that ends before it starts, or an MSR outside
     /// [`HANDLEABLE_MSRS`]), `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE`
-    /// (finalized).
+    /// (finalized). With fast paths (not in v0), it also fails with `INVALID_PARAMETER` for part
+    /// of a fast path's synthetic MSRs, or for those of a fast path whose needs the partition
+    /// doesn't meet ([`FastPath`]).
     pub const SET_MSR_POLICY: Self = Self(0x0403);
+    /// [`HypercallPolicyHeader`], then `count` [`TlfsCallCode`]s. Replaces the hypercall policy of
+    /// a child in setup with the codes: the TLFS hypercalls that hv handles for the child rather
+    /// than forward to its VMM ([`FAST_PATHS`]). A new child's is empty, and `FINALIZE_PARTITION`
+    /// fixes it. Fails with `INVALID_PARAMETER` (reserved bits, `count` above
+    /// [`HYPERCALL_POLICY_MAX`], a code of no fast path that discovery reports, part of a fast
+    /// path's codes, or a fast path whose needs the partition doesn't meet),
+    /// `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE` (finalized). Not in v0:
+    /// an hv without fast paths fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
+    pub const SET_HYPERCALL_POLICY: Self = Self(0x0404);
 }
 
 /// The input header of `GET_SUPPORTED_CPUID`.
@@ -134,6 +151,39 @@ pub struct MsrRange {
     pub last: u32,
 }
 
+/// The input header of `SET_HYPERCALL_POLICY`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HypercallPolicyHeader {
+    pub partition: PartitionId,
+    /// The number of codes.
+    pub count: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+/// A TLFS hypercall's call code, which a child's VMCALL carries in its control word. The TLFS's
+/// codes and hv's own [`CallCode`]s may share numbers: a child's VMCALL is always a TLFS
+/// hypercall, and only the root makes hv's calls (docs/abi.md, "Calling convention").
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TlfsCallCode(pub u16);
+
+impl TlfsCallCode {
+    /// `HvCallFlushVirtualAddressSpace`.
+    pub const FLUSH_VIRTUAL_ADDRESS_SPACE: Self = Self(0x0002);
+    /// `HvCallFlushVirtualAddressList`.
+    pub const FLUSH_VIRTUAL_ADDRESS_LIST: Self = Self(0x0003);
+    /// `HvCallSendSyntheticClusterIpi`.
+    pub const SEND_SYNTHETIC_CLUSTER_IPI: Self = Self(0x000b);
+    /// `HvCallFlushVirtualAddressSpaceEx`.
+    pub const FLUSH_VIRTUAL_ADDRESS_SPACE_EX: Self = Self(0x0013);
+    /// `HvCallFlushVirtualAddressListEx`.
+    pub const FLUSH_VIRTUAL_ADDRESS_LIST_EX: Self = Self(0x0014);
+    /// `HvCallSendSyntheticClusterIpiEx`.
+    pub const SEND_SYNTHETIC_CLUSTER_IPI_EX: Self = Self(0x0015);
+}
+
 /// The most queries of `GET_SUPPORTED_CPUID`: its results fill the output page.
 pub const SUPPORTED_CPUID_MAX: u32 = (PAGE_SIZE / size_of::<CpuidResult>()) as u32;
 /// The most entries of `SET_VP_CPUID`: they fill the input page.
@@ -142,12 +192,16 @@ pub const SET_CPUID_MAX: u32 =
 /// The most ranges of `SET_MSR_POLICY`: they fill the input page.
 pub const MSR_POLICY_MAX: u32 =
     ((PAGE_SIZE - size_of::<MsrPolicyHeader>()) / size_of::<MsrRange>()) as u32;
+/// The most codes of `SET_HYPERCALL_POLICY`: they fill the input page.
+pub const HYPERCALL_POLICY_MAX: u32 =
+    ((PAGE_SIZE - size_of::<HypercallPolicyHeader>()) / size_of::<TlfsCallCode>()) as u32;
 
 /// The MSRs that hv can handle for a child: those whose state VM transitions or hv switch at
 /// every world switch, and `IA32_PRED_CMD`, a command MSR that hv emulates. A child's write of 1
 /// to `IA32_PRED_CMD` runs IBPB, and a write of 0 does nothing. Any other value, and every read,
 /// raise #GP, as do all its accesses on a CPU without IBPB. A new child's MSR policy holds all of
-/// them, and `SET_MSR_POLICY` takes only these. The list only grows, at its end.
+/// them outside [`HYPERVISOR_MSRS`], and `SET_MSR_POLICY` takes only these. The list only grows,
+/// at its end, with the synthetic MSRs of the fast paths that hv has among the additions.
 pub const HANDLEABLE_MSRS: [u32; 17] = [
     0x174,       // IA32_SYSENTER_CS
     0x175,       // IA32_SYSENTER_ESP
@@ -167,6 +221,115 @@ pub const HANDLEABLE_MSRS: [u32; 17] = [
     0xc000_0103, // IA32_TSC_AUX
     0x49,        // IA32_PRED_CMD
 ];
+
+/// The hypervisor range of MSRs, where the Hyper-V interface's synthetic MSRs are. A new child's
+/// MSR policy holds none of them, so a VMM gets their accesses unless it opts into a fast path.
+pub const HYPERVISOR_MSRS: MsrRange = MsrRange {
+    first: 0x4000_0000,
+    last: 0x4fff_ffff,
+};
+
+/// `HV_X64_MSR_GUEST_OS_ID`: the guest's identity, a plain value that it sets before it enables
+/// its hypercall page.
+pub const MSR_GUEST_OS_ID: u32 = 0x4000_0000;
+/// `HV_X64_MSR_HYPERCALL`: the hypercall page's guest page, and whether it's enabled, as a
+/// [`HypercallMsr`].
+pub const MSR_HYPERCALL: u32 = 0x4000_0001;
+
+/// A value of `HV_X64_MSR_HYPERCALL`: TLFS `HV_X64_MSR_HYPERCALL_CONTENTS`. A write that sets a
+/// [`Self::RESERVED`] bit, or any write while [`Self::LOCKED`] is set, raises #GP. A write that
+/// enables the page, or moves it, writes the page into the frame that the child maps at its guest
+/// page, and raises #GP without a change if the child maps none there.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HypercallMsr(pub u64);
+
+impl HypercallMsr {
+    /// The page is enabled.
+    pub const ENABLE: u64 = 1 << 0;
+    /// The guest's writes to the MSR raise #GP while it's set.
+    pub const LOCKED: u64 = 1 << 1;
+    /// The bits that must be zero.
+    pub const RESERVED: u64 = 0xffc;
+    /// The page's guest page number is the value shifted right by this.
+    pub const PAGE_SHIFT: u32 = 12;
+}
+
+/// A Hyper-V enlightenment fast path: TLFS hypercalls and synthetic MSRs that hv handles for a
+/// child, all of them or none, once its VMM puts them into the partition's hypercall and MSR
+/// policies during setup. A policy that names a fast path whose needs the partition doesn't meet
+/// fails, and so does `FINALIZE_PARTITION` with a hypercall policy that isn't empty while the MSR
+/// policy lacks the hypercall page's MSRs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FastPath {
+    /// Its bit in the discovery leaf's EAX ([`super::discovery::LEAF_FAST_PATHS`]).
+    pub bit: FastPaths,
+    /// The TLFS hypercalls that hv handles.
+    pub hypercalls: &'static [TlfsCallCode],
+    /// The synthetic MSRs that hv handles.
+    pub msrs: &'static [u32],
+    /// The fast paths that the partition needs too.
+    pub needs: FastPaths,
+    /// Whether the partition needs hv's own local APICs (stage B,
+    /// [`super::discovery::Features::APIC`]).
+    pub needs_apic: bool,
+}
+
+/// hv's Hyper-V enlightenment fast paths, fast path `n` at index `n` (docs/abi.md, "Enlightenment
+/// fast paths"). Discovery reports the ones that hv has, none in v0. The list only grows, at its
+/// end.
+pub const FAST_PATHS: [FastPath; 3] = [
+    // hv writes the hypercall page in place when the guest enables it, and raises #UD for a
+    // VMCALL outside protected mode, above CPL 0, or while the page is disabled.
+    FastPath {
+        bit: FastPaths::HYPERCALL_PAGE,
+        hypercalls: &[],
+        msrs: &[MSR_GUEST_OS_ID, MSR_HYPERCALL],
+        needs: FastPaths(0),
+        needs_apic: false,
+    },
+    // When a flush returns, none of its targets uses a translation that it cached before the call.
+    FastPath {
+        bit: FastPaths::REMOTE_FLUSH,
+        hypercalls: &[
+            TlfsCallCode::FLUSH_VIRTUAL_ADDRESS_SPACE,
+            TlfsCallCode::FLUSH_VIRTUAL_ADDRESS_LIST,
+            TlfsCallCode::FLUSH_VIRTUAL_ADDRESS_SPACE_EX,
+            TlfsCallCode::FLUSH_VIRTUAL_ADDRESS_LIST_EX,
+        ],
+        msrs: &[],
+        needs: FastPaths::HYPERCALL_PAGE,
+        needs_apic: false,
+    },
+    // Each target's local APIC accepts the vector, from 16 to 255, as from an x2APIC ICR write in
+    // physical destination mode.
+    FastPath {
+        bit: FastPaths::IPI,
+        hypercalls: &[
+            TlfsCallCode::SEND_SYNTHETIC_CLUSTER_IPI,
+            TlfsCallCode::SEND_SYNTHETIC_CLUSTER_IPI_EX,
+        ],
+        msrs: &[],
+        needs: FastPaths::HYPERCALL_PAGE,
+        needs_apic: true,
+    },
+];
+
+// Fast path `n` has bit `n`, needs only fast paths before it, and takes synthetic MSRs alone.
+const _: () = {
+    let mut n = 0;
+    while n < FAST_PATHS.len() {
+        let path = FAST_PATHS[n];
+        assert!(path.bit.0 == 1 << n);
+        assert!(path.needs.0 & !(path.bit.0 - 1) == 0);
+        let mut i = 0;
+        while i < path.msrs.len() {
+            assert!(HYPERVISOR_MSRS.first <= path.msrs[i] && path.msrs[i] <= HYPERVISOR_MSRS.last);
+            i += 1;
+        }
+        n += 1;
+    }
+};
 
 /// Leaf 1's feature bits, by register (EAX, EBX, ECX, EDX): ECX's and EDX's, but OSXSAVE (ECX
 /// bit 27), which follows CR4, and the hypervisor bit (ECX bit 31), which the VMM sets for its
@@ -299,5 +462,9 @@ const _: () = {
     assert!(size_of::<CpuidEntry>() == 32);
     assert!(size_of::<MsrPolicyHeader>() == 16);
     assert!(size_of::<MsrRange>() == 8);
+    assert!(size_of::<HypercallPolicyHeader>() == 16);
+    assert!(size_of::<TlfsCallCode>() == 2);
+    assert!(size_of::<HypercallMsr>() == 8);
     assert!(SUPPORTED_CPUID_MAX == 256 && SET_CPUID_MAX == 127 && MSR_POLICY_MAX == 510);
+    assert!(HYPERCALL_POLICY_MAX == 2040);
 };
