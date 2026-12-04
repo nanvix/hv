@@ -793,6 +793,43 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat)))
     }
 
+    /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down, in its
+    /// run or before it (`Vps::Shut`).
+    pub closed spec fn shut_claim(&self, p: nat, i: nat, c: V::Shut) -> bool {
+        self.vps.shut_claim(p, i, c)
+    }
+
+    /// Parks VP `index` of child `p`, which a triple fault shut down, in a dispatch's run or before
+    /// it (a dispatch that finds the VP shut down returns it without entering it), with what the
+    /// dispatch kept of it, `c`: no dispatch takes the VP until a call revives it under the lock.
+    /// hv's DispatchVp glue calls it under the lock after such a dispatch, on the dispatching CPU.
+    /// Parking changes nothing in the table's view: the model's DispatchVp already took effect, so
+    /// the table still refines `_pre`.
+    pub fn park_shut(&mut self, p: u64, index: u32, c: V::Shut, _pre: Ghost<State>)
+        requires
+            old(self).refines(_pre@),
+            _pre@.is_child(p as nat),
+            _pre@.partitions[p as nat].phase is Finalized,
+            _pre@.has_vp(VpRef { partition: p as nat, index: index as nat }),
+            old(self).shut_claim(p as nat, index as nat, c),
+        ensures
+            final(self).refines(_pre@),
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return,
+        };
+        proof {
+            assert(_pre@.partitions[p as nat] == self.child_view(p as nat));
+            assert(self.vps.phase(p as nat) == self.phase(p as nat));
+        }
+        let ghost before = *self;
+        self.vps.park_shut(i as u16, index, c);
+        proof {
+            proofs::lemma_kept(before, *self, _pre@);
+        }
+    }
+
     /// TranslateGva: translates guest-virtual page `gva_page` as an access with the checks `flags`
     /// by VP `index` of child `p` would in the VP's state, as the VP's register page shows it: the
     /// fields that the VMM changed there, which the call reads from its copy of the page, `page`,
