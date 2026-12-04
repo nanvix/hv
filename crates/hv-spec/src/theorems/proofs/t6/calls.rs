@@ -50,6 +50,66 @@ pub proof fn lemma_part_agree_remove(a: Partition, b: Partition, foreign: bool, 
     assert(a.vps.remove(i).dom() =~= b.vps.remove(i).dom());
 }
 
+/// SetVpState keeps states agreeing: it writes the registers that it names to the VP, the TSC
+/// offset to the VP's partition, and the hypercall page's registers to its page, which is
+/// registers too outside `p`.
+pub proof fn lemma_t6_set_state(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    vp: VpRef,
+    regs: Regs,
+    activity: Activity,
+    offset: int,
+)
+    requires
+        agree(s1, s2, p),
+        s1.has_vp(vp),
+    ensures
+        agree(
+            vp::set_state(s1, vp, regs, activity, offset),
+            vp::set_state(s2, vp, regs, activity, offset),
+            p,
+        ),
+{
+    let (u1, u2) = (s1.vp(vp), s2.vp(vp));
+    let set = vp::own_regs(regs).remove(vp::tsc_register());
+    lemma_agree_vp(s1, s2, p, vp);
+    let (x1, x2) = (
+        Vp { regs: u1.regs.union_prefer_right(set), activity, ..u1 },
+        Vp { regs: u2.regs.union_prefer_right(set), activity, ..u2 },
+    );
+    lemma_agree_with_vp(s1, s2, p, vp, x1, x2);
+    let (w1, w2) = (s1.with_vp(vp, x1), s2.with_vp(vp, x2));
+    let q = vp.partition;
+    let (y1, y2) = if regs.contains_key(vp::tsc_register()) {
+        // Writing the TSC sets the partition's TSC offset, which the call's output reports.
+        lemma_agree_part(w1, w2, p, q);
+        let (a, b) = (w1.partitions[q], w2.partitions[q]);
+        let prop = partition::tsc_offset_property();
+        let (a2, b2) = (
+            Partition { props: a.props.insert(prop, offset), ..a },
+            Partition { props: b.props.insert(prop, offset), ..b },
+        );
+        lemma_agree_with_partition(w1, w2, p, q, a2, b2);
+        (w1.with_partition(q, a2), w2.with_partition(q, b2))
+    } else {
+        (w1, w2)
+    };
+    if !regs.dom().disjoint(vp::page_registers()) {
+        lemma_agree_part(y1, y2, p, q);
+        let (c, d) = (y1.partitions[q], y2.partitions[q]);
+        lemma_agree_with_partition(
+            y1,
+            y2,
+            p,
+            q,
+            Partition { hypercall_page: vp::set_page(c.hypercall_page, regs), ..c },
+            Partition { hypercall_page: vp::set_page(d.hypercall_page, regs), ..d },
+        );
+    }
+}
+
 /// A valid simple call's effect keeps states agreeing.
 pub proof fn lemma_t6_effect(
     s1: State,
@@ -76,6 +136,10 @@ pub proof fn lemma_t6_effect(
                 phase: Phase::Setup,
                 props: partition::default_props(),
                 policy: Policy { msrs: partition::default_msrs() },
+                hypercall_policy: Set::empty(),
+                hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+                stale: Set::empty(),
+                flushes: Map::empty(),
                 aspace: Map::empty(),
                 large: Set::empty(),
                 vps: Map::empty(),
@@ -111,6 +175,15 @@ pub proof fn lemma_t6_effect(
             let (a, b) = (s1.partitions[partition], s2.partitions[partition]);
             let policy = Policy { msrs };
             let (a2, b2) = (Partition { policy, ..a }, Partition { policy, ..b });
+            lemma_agree_with_partition(s1, s2, p, partition, a2, b2);
+        },
+        Call::SetHypercallPolicy { partition, codes } => {
+            lemma_agree_part(s1, s2, p, partition);
+            let (a, b) = (s1.partitions[partition], s2.partitions[partition]);
+            let (a2, b2) = (
+                Partition { hypercall_policy: codes, ..a },
+                Partition { hypercall_policy: codes, ..b },
+            );
             lemma_agree_with_partition(s1, s2, p, partition, a2, b2);
         },
         Call::FinalizePartition { partition } => {
@@ -153,7 +226,7 @@ pub proof fn lemma_t6_effect(
             lemma_agree_fields(w1, w2, p, t1, t2);
         },
         Call::DispatchVp { vp, dirty, event } => {
-            // The VMM's inputs, then the VP's run state, then the CPU.
+            // The VMM's inputs, then the VP's mark, then its run state, then the CPU.
             let (u1, u2) = (s1.vp(vp), s2.vp(vp));
             let (x1, x2) = (
                 vp::take_inputs(s1, vp, dirty, event),
@@ -175,34 +248,22 @@ pub proof fn lemma_t6_effect(
                 Vp { regs: u1.regs.union_prefer_right(dirty), events: ev1, ..u1 },
                 Vp { regs: u2.regs.union_prefer_right(dirty), events: ev2, ..u2 },
             );
-            lemma_agree_vp(x1, x2, p, vp);
-            lemma_agree_part(x1, x2, p, vp.partition);
+            let (z1, z2) = (crate::exit::flush::fresh(x1, vp), crate::exit::flush::fresh(x2, vp));
+            if vp.partition == p {
+                assert(x1.partitions[p].vps =~= x2.partitions[p].vps);
+            }
+            crate::exit::proofs::lemma_fresh_shape(x1, vp);
+            crate::exit::proofs::lemma_fresh_shape(x2, vp);
+            lemma_agree_flush_shaped(x1, x2, p, vp.partition, z1, z2);
+            lemma_agree_vp(z1, z2, p, vp);
+            lemma_agree_part(z1, z2, p, vp.partition);
             let run = RunState::Running { cpu };
-            let (y1, y2) = (Vp { run, ..x1.vp(vp) }, Vp { run, ..x2.vp(vp) });
-            lemma_agree_with_vp(x1, x2, p, vp, y1, y2);
-            lemma_agree_fields(x1.with_vp(vp, y1), x2.with_vp(vp, y2), p, t1, t2);
+            let (y1, y2) = (Vp { run, ..z1.vp(vp) }, Vp { run, ..z2.vp(vp) });
+            lemma_agree_with_vp(z1, z2, p, vp, y1, y2);
+            lemma_agree_fields(z1.with_vp(vp, y1), z2.with_vp(vp, y2), p, t1, t2);
         },
         Call::SetVpState { vp, regs, activity } => {
-            let (u1, u2) = (s1.vp(vp), s2.vp(vp));
-            let set = regs.remove(vp::tsc_register());
-            lemma_agree_vp(s1, s2, p, vp);
-            let (x1, x2) = (
-                Vp { regs: u1.regs.union_prefer_right(set), activity, ..u1 },
-                Vp { regs: u2.regs.union_prefer_right(set), activity, ..u2 },
-            );
-            lemma_agree_with_vp(s1, s2, p, vp, x1, x2);
-            let (w1, w2) = (s1.with_vp(vp, x1), s2.with_vp(vp, x2));
-            if regs.contains_key(vp::tsc_register()) {
-                // Writing the TSC sets the partition's TSC offset, which the call's output reports.
-                lemma_agree_part(w1, w2, p, vp.partition);
-                let (a, b) = (w1.partitions[vp.partition], w2.partitions[vp.partition]);
-                let prop = partition::tsc_offset_property();
-                let (a2, b2) = (
-                    Partition { props: a.props.insert(prop, out->value), ..a },
-                    Partition { props: b.props.insert(prop, out->value), ..b },
-                );
-                lemma_agree_with_partition(w1, w2, p, vp.partition, a2, b2);
-            }
+            lemma_t6_set_state(s1, s2, p, vp, regs, activity, out->value);
         },
         Call::SetVpCpuid { vp, entries } => {
             let (u1, u2) = (s1.vp(vp), s2.vp(vp));

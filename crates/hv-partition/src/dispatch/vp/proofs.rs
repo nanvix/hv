@@ -3,9 +3,13 @@
 
 use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::translate_flags;
+use hv_abi_verus::hypercall::status::UNKNOWN_REGISTER_NAME;
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
-use hv_abi_verus::policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID};
+use hv_abi_verus::policy::call_code::{
+    GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
+};
 use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
+use hv_abi_verus::vp::GET_REGISTERS_MAX;
 use hv_abi_verus::vp::call_code::{
     CREATE_VP, DELETE_VP, DISPATCH_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS,
     SET_VP_STATE,
@@ -16,11 +20,17 @@ use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::event::decode as decode_event;
 use hv_spec::abi::decode::policy::decode as decode_policy;
-use hv_spec::abi::decode::policy::{cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges};
-use hv_spec::abi::decode::vp::decode as decode_vp;
-use hv_spec::abi::decode::vp::{assocs, dirty_wf, entry_valid, names as decode_names};
-use hv_spec::abi::decode::{Inputs, decode as abi_decode, form, generic_failure, invalid, value};
-use hv_spec::abi::decode::{le_u16, le_u32};
+use hv_spec::abi::decode::policy::{
+    cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
+};
+use hv_spec::abi::decode::vp::{
+    assocs, decode as decode_vp, dirty_wf, entry_valid, has_run_page, known_register,
+    names as decode_names, vp_dirty, vp_register,
+};
+use hv_spec::abi::decode::{
+    Inputs, decode as abi_decode, form, generic_failure, header_vp, invalid, le_u16, le_u32,
+    malformed, value,
+};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::encode::{reg_bytes, register_values};
@@ -28,9 +38,11 @@ use hv_spec::abi::explain::in_use;
 use hv_spec::abi::{U64_RANGE, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::runs_settle;
+use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
 use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, tsc_register, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
+use hv_spec::invariant::inv;
 use hv_spec::prim::Regs;
 use hv_spec::prim::{CpuId, Frame, RegId, VpRef};
 use hv_spec::state::{CpuidKey, State, Vp};
@@ -40,7 +52,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
-use crate::partition::spec::{pool_moves, root_ram};
+use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
 use crate::partition::vp::spec::{names_of, pairs_valid, regs_of, valid_all};
 use crate::partition::{Error, Reason};
@@ -234,6 +246,23 @@ pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat
     }
 }
 
+/// The first `n` codes of `codes`, which are the first `n` codes of policy input page `p`, are the
+/// page's first `n` TLFS call codes.
+pub(super) proof fn lemma_tlfs_codes(p: Seq<u8>, codes: Seq<u16>, n: nat)
+    requires
+        n <= codes.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] codes[j] == le_u16(p, 16 + 2 * j),
+    ensures
+        code_set(codes.take(n as int)) == tlfs_codes(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_tlfs_codes(p, codes, (n - 1) as nat);
+        assert(codes.take(n as int).drop_last() =~= codes.take(n - 1));
+        assert(codes.take(n as int).last() == codes[n - 1]);
+    }
+}
+
 /// The CPUID table of the first `n` entries of `entries`, which are the first `n` entries of
 /// SET_VP_CPUID input page `p`, is the one that the page's first `n` entries give.
 pub(super) proof fn lemma_cpuid_entries(p: Seq<u8>, entries: Seq<CpuidEntry>, n: nat)
@@ -323,7 +352,12 @@ pub(super) proof fn lemma_le_bytes_split(x: nat, a: nat, b: nat)
         assert(pow(256, 0) == 1) by {
             reveal(pow);
         }
-        assert(x / pow(256, 0) as nat == x);
+        // With the module's other facts in context, the division by one needs its own query.
+        let p = pow(256, 0);
+        assert(x / p as nat == x) by (nonlinear_arith)
+            requires
+                p == 1,
+        ;
         assert(le_bytes(x, 0) =~= Seq::<u8>::empty());
         assert(le_bytes(x, 0) + le_bytes(x, b) =~= le_bytes(x, b));
     } else {
@@ -390,6 +424,73 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
         lemma_names(p, names, (n - 1) as nat);
         assert(names.take(n as int).drop_last() =~= names.take(n - 1));
     }
+}
+
+/// The registers that the register calls name for VP `v` in `s` are v0's: hv keeps no child's
+/// hypercall page (hv-spec's `lemma_no_page_kept`), whose registers a VP could name otherwise.
+pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
+    requires
+        inv(s),
+    ensures
+        forall|n: nat| #[trigger] vp_register(s, v, n) == known_register(n),
+{
+    if s.is_child(v.partition) {
+        lemma_no_page_kept(s, v.partition);
+    }
+}
+
+/// GET_VP_REGISTERS' decoding in `s` of input `i`, whose count is at most `GET_REGISTERS_MAX` and
+/// whose names are v0's: invalid for a malformed register page of a VP with a run page, and
+/// otherwise a read of the names' registers, with the register page's dirty ones.
+pub open spec fn get_registers_call(s: State, i: Inputs) -> Hypercall {
+    let v = header_vp(i.page);
+    if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else {
+        Hypercall::Simple {
+            call: Call::GetVpState {
+                vp: v,
+                ids: decode_names(i.page, le_u32(i.page, 12) as nat),
+                dirty: vp_dirty(s, i, v),
+            },
+        }
+    }
+}
+
+/// GET_VP_REGISTERS with more names than `GET_REGISTERS_MAX` doesn't decode.
+pub(super) proof fn lemma_get_registers_count(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        le_u32(i.page, 12) > GET_REGISTERS_MAX,
+    ensures
+        decode_vp(s, i) == invalid(i),
+{
+}
+
+/// GET_VP_REGISTERS whose name `k` isn't one of its VP's registers fails with
+/// `UNKNOWN_REGISTER_NAME`.
+pub(super) proof fn lemma_get_registers_unknown(s: State, i: Inputs, k: int)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        0 <= k < le_u32(i.page, 12) <= GET_REGISTERS_MAX,
+        !vp_register(s, header_vp(i.page), le_u32(i.page, 16 + 4 * k) as nat),
+    ensures
+        decode_vp(s, i) == malformed(i.rcx, UNKNOWN_REGISTER_NAME),
+{
+}
+
+/// GET_VP_REGISTERS whose names are all v0's decodes as `get_registers_call`.
+pub(super) proof fn lemma_get_registers_known(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        le_u32(i.page, 12) <= GET_REGISTERS_MAX,
+        forall|k: int|
+            0 <= k < le_u32(i.page, 12) ==> known_register(
+                #[trigger] le_u32(i.page, 16 + 4 * k) as nat,
+            ),
+    ensures
+        decode_vp(s, i) == get_registers_call(s, i),
+{
 }
 
 /// The registers that the first `n` of `pairs` give, which are the first `n` `RegisterAssoc`s of
@@ -539,7 +640,7 @@ pub(super) proof fn lemma_vp_codes(s: State, i: Inputs)
             ||| c == value(GET_VP_STATE) || c == value(SET_VP_STATE)
             ||| c == value(TRANSLATE_GVA) || c == value(ASSERT_INTERRUPT)
             ||| c == value(GET_SUPPORTED_CPUID) || c == value(SET_VP_CPUID)
-            ||| c == value(SET_MSR_POLICY)
+            ||| c == value(SET_MSR_POLICY) || c == value(SET_HYPERCALL_POLICY)
         }),
 {
     assert(form(code(i.rcx)) is Some);
@@ -597,7 +698,7 @@ pub(super) proof fn lemma_no_output(s: State, i: Inputs, st: Status, out: Output
             ||| c == value(CREATE_VP) || c == value(DELETE_VP)
             ||| c == value(SET_VP_REGISTERS) || c == value(SET_VP_STATE)
             ||| c == value(ASSERT_INTERRUPT) || c == value(SET_VP_CPUID)
-            ||| c == value(SET_MSR_POLICY)
+            ||| c == value(SET_MSR_POLICY) || c == value(SET_HYPERCALL_POLICY)
         }),
     ensures
         simple_wrote(s, i, decode_vp(s, i), st, out, page, 0),
