@@ -1,0 +1,52 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A child's triple fault stops that child alone (docs/PLAN.md section 9.4, `child-tests`). hv boots
+# the Azure Linux root, and the root's command line starts child-triple-fault/driver.sh from hv's
+# ESP once the root has booted. The driver starts a steady child, hv-testvmm running
+# child-payload, and once that ticks, a faulty one, hv-testvmm running fault-payload, which
+# triple-faults on purpose. hv stops the faulty child's VP, and its VMM reports the triple fault
+# and ends, while the steady child ticks on to its exit and the root runs on; once both are gone,
+# hv holds as many children as before. The driver ends the run through isa-debug-exit with 0x30,
+# or 0x31 after a line that says what failed.
+#
+# This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and DispatchVp
+# (`hypercall-core`, `world-switch`), hvdrv (`hvdrv-module`), and the root image's hv-tools. Both
+# payloads come on hv's ESP, built from this tree. Until the root boots, the run ends without the
+# driver's exit value.
+timeout-secs = 600
+debug-exit = 0x30
+vmx = true
+smp = 2
+memory-mib = 2048
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-triple-fault/driver.sh"
+'hv-test/steady.toml' = "tests/scenarios/child-triple-fault/steady.toml"
+'hv-test/faulty.toml' = "tests/scenarios/child-triple-fault/faulty.toml"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+
+[esp.payloads]
+'hv-test/child-payload.bin' = "child-payload"
+'hv-test/fault-payload.bin' = "fault-payload"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# systemd boots to multi-user.target, and its kernel-command-line unit starts the driver as a unit
+# of its own (child-linux.toml). printk.devkmsg=on lets the driver write every line to the kernel
+# log, which /dev/kmsg's rate limit would thin out.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-triple-fault'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-triple-fault: the root booted",
+    "hv-test: child-triple-fault: /dev/hv is there",
+    "hv-test: child-triple-fault: the steady child ticks",
+    "hv-test: child-triple-fault: the faulty child triple-faulted, and its VMM ended",
+    "hv-test: child-triple-fault: the steady child ran on to its exit",
+    "hv-test: child-triple-fault: passed",
+]

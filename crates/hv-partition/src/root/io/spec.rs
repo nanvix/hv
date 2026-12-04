@@ -82,9 +82,10 @@ pub open spec fn ones(size: u32) -> u32
 /// an OUT of `write` otherwise, which exits: an access that touches COM1 while hv owns it reads
 /// all ones or is dropped; a write to a PM1 control register that requests a sleep state other
 /// than S5 is dropped, as is a write of the S4BIOS request to the SMI command port; hv performs any
-/// other access as the root issued it. String I/O to COM1, a PM1 control register, or the SMI
-/// command port, or that wraps past port FFFFh, raises #GP, since hv doesn't emulate INS and OUTS,
-/// and every filter intercepts an access that wraps.
+/// other access as the root issued it. An access that wraps past port FFFFh raises #GP: every
+/// filter intercepts it, and the ports that it reaches from 0 again could be ones that hv polices.
+/// So does string I/O to COM1, a PM1 control register, or the SMI command port, since hv doesn't
+/// emulate INS and OUTS.
 pub open spec fn handle(
     port: u16,
     size: u32,
@@ -107,9 +108,11 @@ pub open spec fn handle(
         } else {
             Outcome::Dropped
         }
+    } else if port as int + size as int > PORTS as int {
+        Outcome::Gp
     } else if string {
-        if port as int + size as int > PORTS as int || in_pm1(c.pm1a, port as int, size as int)
-            || in_pm1(c.pm1b, port as int, size as int) || in_smi(c.smi, port as int, size as int) {
+        if in_pm1(c.pm1a, port as int, size as int) || in_pm1(c.pm1b, port as int, size as int)
+            || in_smi(c.smi, port as int, size as int) {
             Outcome::Gp
         } else {
             Outcome::Forward
