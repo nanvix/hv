@@ -107,7 +107,7 @@ pub open spec fn real_mode(caps: VmxCaps, g: VmcsGuest) -> bool {
 pub open spec fn adopted(caps: VmxCaps, c: VmcsControls, root: u64, tag: u64) -> VmcsControls {
     VmcsControls {
         pin: ((caps.pinbased & 0xffff_ffff) | (c.pin as u64 & 0x29)) as u32,
-        proc1: ((caps.procbased & 0xffff_ffff) | 0x9200_0000 | (c.proc1 as u64 & PROC_CHOSEN) | (
+        proc1: ((caps.procbased & 0xffff_ffff) | 0x9200_0008 | (c.proc1 as u64 & PROC_CHOSEN) | (
         if c.proc1 & 0x18_0000 == 0x18_0000 {
             0x18_0000u64
         } else {
