@@ -41,7 +41,7 @@ const XSAVES: u32 = 1 << 3;
 /// What the root's policies need of the platform, which the bootstrap processor finds at boot.
 #[derive(Clone, Copy)]
 pub struct Facts {
-    /// The root's port policy: COM1 while hv's console is there, and the ACPI sleep controls.
+    /// The root's port policy: the UART of hv's serial console, and the ACPI sleep controls.
     pub io: io::Config,
     /// The TSC's frequency in Hz, which the discovery leaves report.
     pub tsc_hz: u64,
@@ -50,15 +50,16 @@ pub struct Facts {
     pub partition_cap: u32,
 }
 
-/// The root's port policy, for hv's console on port `serial_port` and the FADT `fadt`, whose
-/// DSDT `memory` holds. Stops hv where the policy couldn't police a register that requests a sleep
-/// state: a sleep control register (hardware-reduced ACPI), whose layout it doesn't know, in any
-/// address space; a PM1 control register outside I/O space; or one shorter than ACPI allows, whose
-/// byte that requests a sleep state it couldn't tell. The firmware's S4BIOS request goes through
-/// the SMI command port, which the policy polices wherever the FADT names one.
+/// The root's port policy, for hv's serial console on the UART at base port `serial_port`, none if
+/// 0, as hv's log drives it, and the FADT `fadt`, whose DSDT `memory` holds. Stops hv where the
+/// policy couldn't police a register that requests a sleep state: a sleep control register
+/// (hardware-reduced ACPI), whose layout it doesn't know, in any address space; a PM1 control
+/// register outside I/O space; or one shorter than ACPI allows, whose byte that requests a sleep
+/// state it couldn't tell. The firmware's S4BIOS request goes through the SMI command port, which
+/// the policy polices wherever the FADT names one.
 pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io::Config {
     let mut config = io::Config {
-        com1: serial_port == io::COM1,
+        console: (serial_port != 0).then_some(serial_port),
         pm1a: None,
         pm1b: None,
         s5: None,
