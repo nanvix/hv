@@ -14,7 +14,7 @@ use crate::child::MAX_GFN;
 use crate::child::proofs::lemma_gpa;
 use crate::child::spec::{old_or_new_pages, page_of, translations};
 use hv_paging::ept::{Attrs, Ept};
-use hv_paging::format::page_size;
+use hv_paging::format::{MAX_PHYS, page_size};
 use hv_paging::mem::TableMem;
 use hv_paging::table::Leaf;
 use hv_paging::table::spec::{disciplined, growing, low, same_page, steps, translates, walk};
@@ -994,6 +994,21 @@ pub proof fn lemma_history<M: TableMem>(ept: RootEpt<M>)
         ept.table().spec_max_leaf() <= 3,
 {
     ept.table().lemma_disciplined_start();
+}
+
+/// The current memory of the history holds exactly the EPT's tables, at aligned addresses below
+/// 2^52: what the root's port says of them, for T4's O1.
+pub proof fn lemma_tables<M: TableMem>(ept: RootEpt<M>)
+    requires
+        ept.wf(),
+        ept.table().synced(),
+    ensures
+        0 < ept.history().len(),
+        ept.history().last().dom() == ept.frames(),
+        forall|t: u64| #[trigger] ept.frames().contains(t) ==> t % 0x1000 == 0 && t < MAX_PHYS,
+{
+    ept.table().lemma_frames();
+    ept.table().lemma_frames_ok();
 }
 
 /// Retyping frames keeps the root's pages: only memory types change.

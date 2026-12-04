@@ -36,7 +36,8 @@ pub fn read_tsc() -> u64
     no_unwind
 {
     let (low, high): (u32, u32);
-    // SAFETY: `rdtsc` only reads the time-stamp counter, which CR4.TSD = 0 allows at CPL 0.
+    // SAFETY: `rdtsc` only reads the time-stamp counter. CR4.TSD restricts it only at CPL > 0, so
+    // hv, at CPL 0, may run it whatever CR4.TSD says.
     unsafe {
         asm!("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }
@@ -54,7 +55,8 @@ pub fn read_tsc_ordered() -> u64
 {
     let (low, high): (u32, u32);
     // SAFETY: `lfence` only orders the processor's instructions, and `rdtsc` only reads the
-    // time-stamp counter, which CR4.TSD = 0 allows at CPL 0.
+    // time-stamp counter. CR4.TSD restricts `rdtsc` only at CPL > 0, so hv, at CPL 0, may run it
+    // whatever CR4.TSD says.
     unsafe {
         asm!(
             "lfence",

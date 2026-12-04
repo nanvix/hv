@@ -1,11 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! T6 over the model: no step carries the registers of VPs outside a child into what the child
-//! sees. Two states agree for child `p` when they differ at most in the registers of VPs outside
-//! `p`, which is what `erase_foreign_regs` forgets. Every step keeps them agreeing: the steps
-//! outside hv's handlers, exits and injection (`exits`), simple calls (`calls`), and rep calls
-//! (`reps`). So T6 holds for every step of the model (`lemma_t6`).
+//! T6 over the model. What child `p` observes is its view (`observe`): every step keeps two
+//! states that `p` can't tell apart so (`view::observed::lemma_t6_view`), every step that `p`
+//! doesn't take part in keeps its view (`view::unobserved::lemma_unobserved`), and what hv returns
+//! for a call on `p`'s behalf reads no other partition's registers (`returned`). Beneath them, the
+//! model's transitions keep other partitions' registers where they are (`lemma_regs_kept`): two
+//! states that differ only in the registers of VPs outside `p`, which is what
+//! `erase_foreign_regs` forgets, still do after the same step, for the steps outside hv's
+//! handlers, exits and injection (`exits`), simple calls (`calls`), and rep calls (`reps`).
 use vstd::prelude::*;
 
 use super::super::*;
@@ -16,6 +19,7 @@ use crate::state::proofs::lemma_running;
 pub mod calls;
 pub mod exits;
 pub mod reps;
+pub mod returned;
 pub mod view;
 
 verus! {
@@ -302,17 +306,47 @@ pub proof fn lemma_t6_step(s1: State, s2: State, p: PartitionId, step: Step, t1:
     }
 }
 
-/// T6 holds for every step of the model: states that differ only in the registers of VPs outside
-/// a child still do after the same step.
+/// The model's transitions keep other partitions' registers where they are: two states that differ
+/// only in the registers of VPs outside child `p` still do after the same step. This was T6's
+/// first statement. hv can't meet its premise, since its choices for other partitions depend on
+/// their registers: whether and what it injects into another partition's VP depends on that VP's
+/// interruptibility, and the event then leaves that VP's pending events, so the two runs differ
+/// beyond registers without `p` seeing any of it. T6 is stated over `p`'s view instead.
+pub proof fn lemma_regs_kept(p: PartitionId, s1: State, s2: State, step: Step, t1: State, t2: State)
+    requires
+        p != ROOT,
+        inv(s1),
+        inv(s2),
+        erase_foreign_regs(s1, p) == erase_foreign_regs(s2, p),
+        next(s1, t1, step),
+        next(s2, t2, step),
+    ensures
+        erase_foreign_regs(t1, p) == erase_foreign_regs(t2, p),
+{
+    lemma_erase_agree(s1, s2, p);
+    lemma_t6_step(s1, s2, p, step, t1, t2);
+    lemma_erase_agree(t1, t2, p);
+}
+
+/// T6 holds for every step of the model: from states that a child can't tell apart, the same
+/// step leads to states that it can't tell apart.
 pub proof fn lemma_t6(p: PartitionId, s1: State, s2: State, step: Step, t1: State, t2: State)
     ensures
         t6_cpu_state_isolation(p, s1, s2, step, t1, t2),
 {
-    if p != ROOT && inv(s1) && inv(s2) && erase_foreign_regs(s1, p) == erase_foreign_regs(s2, p)
-        && next(s1, t1, step) && next(s2, t2, step) {
-        lemma_erase_agree(s1, s2, p);
-        lemma_t6_step(s1, s2, p, step, t1, t2);
-        lemma_erase_agree(t1, t2, p);
+    if p != ROOT && inv(s1) && inv(s2) && observe(s1, p) == observe(s2, p) && next(s1, t1, step)
+        && next(s2, t2, step) {
+        view::observed::lemma_t6_view(s1, s2, step, t1, t2, p);
+    }
+}
+
+/// T6 holds for every step that a child doesn't take part in: it keeps the child's view.
+pub proof fn lemma_t6_unobserved(p: PartitionId, s: State, step: Step, t: State)
+    ensures
+        t6_unobserved(p, s, step, t),
+{
+    if p != ROOT && inv(s) && next(s, t, step) && !observed(s, step, p) {
+        view::unobserved::lemma_unobserved(s, step, t, p);
     }
 }
 
