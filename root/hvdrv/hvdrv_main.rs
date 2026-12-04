@@ -26,11 +26,18 @@ mod uapi;
 mod cpu;
 
 mod bytes;
+mod deposits;
 mod device;
 mod discovery;
 mod helpers;
 mod hypercall;
+mod memory;
 mod partition;
+mod passthrough;
+mod retry;
+mod run;
+mod state;
+mod vp;
 
 module! {
     type: HvDrv,
@@ -75,4 +82,5 @@ const _: () = {
     assert!(uapi::GET_VP_STATE == _IOWR::<uapi::VpState>(ty, 0x09));
     assert!(uapi::SET_VP_STATE == _IOWR::<uapi::VpState>(ty, 0x0a));
     assert!(uapi::HVCALL == _IOWR::<uapi::Hvcall>(ty, 0x0b));
+    assert!(uapi::GET_INFO_EX == _IOR::<uapi::InfoEx>(ty, 0x0c));
 };
