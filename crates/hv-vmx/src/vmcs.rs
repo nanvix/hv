@@ -7,7 +7,9 @@
 //! The fields that VM entry checks are hwspec's `Vmcs`. The VMX backend writes them to the
 //! hardware VMCS before each entry and reads the guest state back after each exit, so they are the
 //! state that the processor enters with and that `check` validates (T8). The fields that VM entry
-//! doesn't check live beside them.
+//! doesn't check live beside them. A block that moves between processors enters with the controls
+//! that the processor running it forces on and allows, and from its own only what hv-virt chose
+//! (`adopt`).
 
 use hv_hwspec::vmx::controls::VmcsControls;
 pub use hv_hwspec::vmx::entry::Vmcs as Checked;
@@ -199,6 +201,59 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
         event: 0,
         event_error_code: 0,
         entry_instruction_length: 0,
+    }
+}
+
+/// The primary processor-based controls that a block chooses one by one (`view`): interrupt-window
+/// exiting (bit 2), HLT, MWAIT, and RDPMC exiting (bits 7, 10, and 11), NMI-window exiting (bit
+/// 22), and MONITOR and PAUSE exiting (bits 29 and 30). CR8-load and CR8-store exiting (bits 19
+/// and 20) go together, as hv-virt's CR8 exits.
+pub const PROC_CHOSEN: u64 = 0x6040_0c84;
+
+/// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
+/// `tag`, enters on a processor with capabilities `caps` (`spec::adopted`). A block moves between
+/// processors, so an entry takes what the processor forces on and allows from its own
+/// capabilities, and from the block only the exits, windows, addresses, and injection that hv-virt
+/// chose.
+pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsControls)
+    ensures
+        r == spec::adopted(caps@, *c, root, tag),
+{
+    let vmx = caps.vmx();
+    let cr8: u64 = if c.proc1 & 0x18_0000 == 0x18_0000 {
+        0x18_0000
+    } else {
+        0
+    };
+    VmcsControls {
+        pin: ((vmx.pinbased & 0xffff_ffff) | (c.pin as u64 & 0x29)) as u32,
+        proc1: ((vmx.procbased & 0xffff_ffff) | PROC_ALWAYS | (c.proc1 as u64 & PROC_CHOSEN)
+            | cr8) as u32,
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (PROC2_NATIVE & (vmx.procbased2
+            >> 32)) | (c.proc2 as u64 & 0x40)) as u32,
+        exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
+        entry: ((vmx.entry & 0xffff_ffff) | ENTRY_ALWAYS) as u32,
+        cr3_target_count: 0,
+        io_bitmap_a: c.io_bitmap_a,
+        io_bitmap_b: c.io_bitmap_b,
+        msr_bitmap: c.msr_bitmap,
+        vpid: if tag <= 0xffff {
+            tag as u16
+        } else {
+            0
+        },
+        eptp: if root & 0xfff == 0 {
+            root | 0x1e
+        } else {
+            0
+        },
+        tsc_multiplier: 0,
+        exit_msr_store_count: 0,
+        exit_msr_load_count: 0,
+        entry_msr_load_count: 0,
+        event: c.event,
+        event_error_code: c.event_error_code,
+        entry_instruction_length: c.entry_instruction_length,
     }
 }
 
