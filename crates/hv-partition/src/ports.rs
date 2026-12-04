@@ -1001,10 +1001,14 @@ pub trait Iommu: Sized {
     /// invalidation names.
     spec fn did(&self) -> u64;
 
-    /// `new` keeps what this domain had: the same IOMMUs, with their capabilities and root
-    /// tables, the same tables and bound, and every entry of its tables that references a table
-    /// (hv-iommu's `kept_by`). Hides, reveals, drains, even timed-out ones, and fault reads each
-    /// keep it.
+    /// `new` keeps what this domain had (hv-iommu's `kept_by`):
+    /// - as many IOMMUs, each with the same capabilities and root-table address (hv-iommu's
+    ///   `like_units`), and nothing more of them: drains and fault reads change their other state;
+    /// - the same VT-d root and context tables, and the same bound;
+    /// - the identity domain's root, and every entry of its paging structures that links a table.
+    ///   Hides may add tables to those structures, as when a hide splits a large page.
+    ///
+    /// Hides, reveals, drains, even timed-out ones, and fault reads each keep it.
     spec fn kept_by(&self, new: &Self) -> bool;
 
     /// How many drains have succeeded: hv-iommu's ghost count, which only `drain` changes.
@@ -1277,9 +1281,10 @@ pub trait Iommu: Sized {
 }
 
 /// Domain `new` has the IOMMUs of domain `old`, with their capabilities and root tables, and tags
-/// its entries in their caches with the same domain-id: what `hide`, `reveal`, `next_fault` and a
-/// drain that succeeds ensure. Their contracts spell it out, since a trait's contracts can't name a
-/// function over the trait itself.
+/// its entries in their caches with the same domain-id: what `hide`, `reveal`, `next_fault` and
+/// `drain` ensure, a drain that times out included, though only one that succeeds keeps `wf`.
+/// Their contracts spell it out, since a trait's contracts can't name a function over the trait
+/// itself.
 pub open spec fn same_units<I: Iommu>(old: &I, new: &I) -> bool {
     &&& new.did() == old.did()
     &&& new.units() == old.units()

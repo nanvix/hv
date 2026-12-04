@@ -174,7 +174,7 @@ pub(super) proof fn lemma_clean_ok(
 }
 
 /// `tlb_ok` reads only the memories up to `n`, so a history that extends `h` from there keeps it.
-proof fn lemma_prefix(
+pub(super) proof fn lemma_prefix(
     tlb: TlbState,
     h: Seq<Map<u64, Seq<u64>>>,
     h2: Seq<Map<u64, Seq<u64>>>,
