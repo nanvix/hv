@@ -64,7 +64,7 @@ pub proof fn lemma_unobserved_exit(s: State, step: Step, t: State, p: PartitionI
             let v = s.running(cpu);
             if t == crate::exit::to_root(s, cpu, exit, info) {
                 lemma_keeps_view_to_root(s, p, cpu, exit, info);
-            } else if crate::exit::page_exit(v, exit) {
+            } else if crate::exit::page_exit(v, exit) || exit is FastCall || exit is FlushDone {
                 assert(t.partitions =~= s.partitions.insert(
                     v.partition,
                     t.partitions[v.partition],
@@ -130,10 +130,17 @@ pub proof fn lemma_unobserved_effect(
         },
         Call::DispatchVp { vp, dirty, event } => {
             let inputs = crate::hypercall::vp::take_inputs(s, vp, dirty, event);
-            let running = inputs.with_vp(vp, t.vp(vp));
+            let cleared = crate::exit::flush::fresh(inputs, vp);
+            let running = cleared.with_vp(vp, t.vp(vp));
             lemma_keeps_view_vp(s, p, vp, inputs.vp(vp));
-            lemma_keeps_view_vp(inputs, p, vp, t.vp(vp));
-            lemma_keeps_view_trans(s, inputs, running, p);
+            assert(cleared.partitions =~= inputs.partitions.insert(
+                vp.partition,
+                cleared.partitions[vp.partition],
+            ));
+            lemma_keeps_view_other(inputs, cleared, p, vp.partition);
+            lemma_keeps_view_trans(s, inputs, cleared, p);
+            lemma_keeps_view_vp(cleared, p, vp, t.vp(vp));
+            lemma_keeps_view_trans(s, cleared, running, p);
             lemma_keeps_view_cpu(running, p, cpu, t.cpus[cpu]);
             lemma_keeps_view_trans(s, running, t, p);
         },
