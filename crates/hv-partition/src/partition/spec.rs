@@ -548,6 +548,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.root.ept.mtrrs()
     }
 
+    /// The root's identity device domain, which every device uses.
+    pub open(super) spec fn domain(&self) -> I {
+        self.root.iommu
+    }
+
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
     /// default. hv takes none of the enlightenments' fast paths yet, so its hypercall policy is
