@@ -109,6 +109,8 @@ fn refuses_other_accesses_to_the_bench_page() {
         fake.on_run(id, 0, move |run| *run.message = access);
         let error = vm.run_bench(&mut Vec::new()).unwrap_err().to_string();
         assert!(error.contains("bench page"), "{error}");
+        // The error names the address accessed, not only the instruction's.
+        assert!(error.contains(&format!("{BENCH_MMIO:#x}")), "{error}");
     }
     // Another unmapped page isn't the bench device's.
     let elsewhere = unmapped(BENCH_MMIO - 0x1000, AccessType::WRITE, PAYLOAD);

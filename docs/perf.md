@@ -31,6 +31,9 @@ perf: <metric> n=<samples> median=<cycles> p99=<cycles> unit=tsc
 perf: tsc-frequency hz=<frequency>
 ```
 
+Both programs take the median as the sorted samples' element n/2 (the upper one for an even n), and the 99th
+percentile as their element ⌊99n/100⌋: the nearest rank's, or the one above it when n is a multiple of 100.
+
 A child's TSC runs at the root's rate, so cycles convert to time with the frequency that `hv-testvmm` prints,
 which hv's discovery leaves report (hvdrv's `GET_INFO`). To run the benchmarks on a root that hv hosts, with
 `hv-tools` installed, build the payload's flat image as `hv-tools` builds `child-payload`'s

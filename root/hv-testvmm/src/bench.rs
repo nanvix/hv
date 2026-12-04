@@ -90,11 +90,14 @@ impl TestVm {
     /// Completes a write to the bench page with [`MMIO_WRITE`]. hv's memory intercepts carry no
     /// instruction bytes, so hv-testvmm reads them at RIP, which the page tables map one to one.
     fn complete_mmio(&mut self, memory: &MemoryIntercept) -> Result<()> {
-        let rip = memory.header.rip;
+        let (rip, gpa) = (memory.header.rip, memory.gpa);
         let mut bytes = [0; MMIO_WRITE.len()];
         let fetched = self.memory.read(rip, &mut bytes);
         if memory.header.access_type != AccessType::WRITE || !fetched || bytes != MMIO_WRITE {
-            bail!("the payload accessed the bench page at {rip:#x} other than with mov [rdi], eax");
+            bail!(
+                "the payload's instruction at {rip:#x} accessed {gpa:#x}, in the bench page, other \
+                 than with mov [rdi], eax"
+            );
         }
         let registers = &mut self.vp.run_page().registers;
         registers.rip = rip + MMIO_WRITE.len() as u64;
@@ -104,7 +107,10 @@ impl TestVm {
 }
 
 /// Writes the line of `samples`, `perf: <metric> n=<samples> median=<cycles> p99=<cycles>
-/// unit=tsc`, as perf-payload writes its own; nothing if there are none.
+/// unit=tsc`, as perf-payload writes its own; nothing if there are none. As perf-payload's, the
+/// median is the sorted samples' element `n / 2`, the upper one for an even `n`, and the 99th
+/// percentile their element `n * 99 / 100`: the nearest rank's, or the one above it when `n` is a
+/// multiple of 100.
 pub fn report(out: &mut impl Write, metric: &str, samples: &mut [u64]) -> io::Result<()> {
     let n = samples.len();
     if n == 0 {
