@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use super::{Effect, Registers, logical_id};
+use crate::local::{Pin, Signal};
 use crate::regs::{Lvt, Reg, VERSION};
 
 #[test]
@@ -146,4 +147,55 @@ fn x2apic_switch_and_init() {
     assert_eq!(r.read(Reg::Svr, true), 0xff);
     assert_eq!(r.read(Reg::Id, true), 0x21);
     assert_eq!(r.read(Reg::Id, false), 0x21 << 24);
+}
+
+#[test]
+fn local_interrupts() {
+    let mut r = Registers::power_up(0);
+    // Every entry starts masked, so the pins deliver nothing.
+    assert_eq!(r.lint(Pin::Lint0), None);
+    assert_eq!(r.write(Reg::Svr, true, 0x1ff), Effect::None);
+    // LINT0 in ExtINT mode and LINT1 in NMI mode, as firmware sets them up for the PIC.
+    assert_eq!(r.write(Reg::Lvt(Lvt::Lint0), true, 0x700), Effect::None);
+    assert_eq!(r.write(Reg::Lvt(Lvt::Lint1), true, 0x400), Effect::None);
+    assert_eq!(r.lint(Pin::Lint0), Some(Signal::ExtInt));
+    assert_eq!(r.lint(Pin::Lint1), Some(Signal::Nmi));
+    // Fixed entries deliver their vectors, LINT0's with its trigger mode and LINT1's
+    // edge-triggered.
+    assert_eq!(r.write(Reg::Lvt(Lvt::Lint0), true, 0x8030), Effect::None);
+    assert_eq!(r.write(Reg::Lvt(Lvt::Lint1), true, 0x8031), Effect::None);
+    assert_eq!(r.lint(Pin::Lint0), None);
+    assert_eq!(r.lint(Pin::Lint1), None);
+    assert_eq!(r.read(Reg::Irr(1), true), 0b11 << 16);
+    assert_eq!(r.read(Reg::Tmr(1), true), 0b01 << 16);
+    // A reserved delivery mode delivers nothing.
+    assert_eq!(r.write(Reg::Lvt(Lvt::Lint1), true, 0x600), Effect::None);
+    assert_eq!(r.lint(Pin::Lint1), None);
+}
+
+#[test]
+fn error_interrupt() {
+    let mut r = Registers::power_up(0);
+    assert_eq!(r.write(Reg::Svr, true, 0x1ff), Effect::None);
+    assert_eq!(r.write(Reg::Lvt(Lvt::Error), true, 0xfe), Effect::None);
+    // The first error since the last ESR write raises the error interrupt.
+    let before = r.errors();
+    assert_eq!(r.write(Reg::SelfIpi, true, 0x5), Effect::None);
+    r.raise_error(before);
+    assert_eq!(r.read(Reg::Irr(7), true), 1 << 30);
+    // Later errors don't, until an ESR write rearms it.
+    r.fixed.dispatch(0xfe);
+    let before = r.errors();
+    r.send(0x5, true);
+    r.raise_error(before);
+    assert_eq!(r.read(Reg::Irr(7), true), 0);
+    assert_eq!(r.write(Reg::Esr, true, 0), Effect::None);
+    assert_eq!(r.read(Reg::Esr, true), 0x60);
+    // A masked error entry delivers nothing, and the errors are still recorded.
+    assert_eq!(r.write(Reg::Lvt(Lvt::Error), true, 0x1_00fe), Effect::None);
+    let before = r.errors();
+    r.send(0x5, true);
+    r.raise_error(before);
+    assert_eq!(r.read(Reg::Irr(7), true), 0);
+    assert_eq!(r.errors(), 0x20);
 }

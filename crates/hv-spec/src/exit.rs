@@ -69,10 +69,10 @@ pub enum Exit {
     /// The VMX preemption timer.
     PreemptionTimer,
     /// One of the root's other intercepts (§4.3, §4.7): MTRR accesses, microcode loads
-    /// (blocked), ACPI sleep requests (refused), GETSEC, INVD, the hidden COM1 ports, ICR writes,
-    /// which hv emulates, accesses to frames that hv keeps, and the HLT, MWAIT, and MONITOR exits
-    /// that nested VMX forces (hv resumes the root halted, and hides MONITOR and MWAIT), plus PAUSE
-    /// and WBINVD where enabled.
+    /// (blocked), ACPI sleep requests (refused), GETSEC, INVD, the hidden ports of hv's serial
+    /// console, ICR writes, which hv emulates, accesses to frames that hv keeps, and the HLT,
+    /// MWAIT, and MONITOR exits that nested VMX forces (hv resumes the root halted, and hides
+    /// MONITOR and MWAIT), plus PAUSE and WBINVD where enabled.
     RootIntercept,
     /// Any other exit that hv handles itself. At a child: MONITOR, MWAIT, and GETSEC, which CPUID
     /// hides, so they get #UD; RDPMC, which gets #GP, since children have no PMU; and INVD,
