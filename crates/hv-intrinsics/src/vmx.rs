@@ -344,6 +344,14 @@ pub open spec fn kept(fields: Map<u32, u64>) -> Map<u32, u64> {
     fields.restrict(fields.dom().filter(|f: u32| survives(f)))
 }
 
+/// Whether the model records a VMREAD of field `f`: a whole field (bit 0 is 0, as for `writable`)
+/// that isn't a read-only data field (bits 11:10 of its encoding are 1, Appendix B). VM exits write
+/// those, such as the exit reason, and so does every VMX instruction that fails with VMfailValid,
+/// in the VM-instruction error field (§33.2), so a read of one tells nothing that lasts.
+pub open spec fn recorded(f: u32) -> bool {
+    f as int % 2 == 0 && (f as int / 1024) % 4 != 1
+}
+
 /// Whether VMWRITE writes `value` to field `f` whole, so that the field then holds `value`
 /// (§33.3 VMWRITE, Appendix B):
 /// - `f` names a whole field: bit 0 is 0, where 1 names the high half of a 64-bit field;
@@ -365,14 +373,15 @@ pub fn is_writable(f: u32, value: u64) -> (r: bool)
     f & 1 == 0 && (width != 0 || value < 0x1_0000) && (width != 2 || value < 0x1_0000_0000)
 }
 
-/// What hv knows a VMCS to hold (ghost): the values of fields that hv wrote with `vmwrite` since
-/// the model was made (`Held::unknown`), and that no entry through `vmlaunch` or `vmresume` changed
-/// since (`kept`).
-/// hv keeps one with each VMCS and passes it to every VMWRITE and entry of that VMCS, so that it
-/// follows the VMCS.
+/// What hv knows a VMCS to hold (ghost): the values of fields that hv wrote with `vmwrite` or read
+/// with `vmread` since the model was made (`Held::unknown`), and that no entry through `vmlaunch`
+/// or `vmresume` changed since (`kept`).
+/// hv keeps one with each VMCS and passes it to every VMREAD, VMWRITE, and entry of that VMCS, so
+/// that it follows the VMCS.
 ///
 /// The model is trusted (docs/TRUSTED.md):
 /// - VMWRITE writes the field, if the write is `writable`.
+/// - VMREAD returns what the field holds, which the model then has, if the read is `recorded`.
 /// - An entry, whether the guest runs and exits, the entry fails, or the gate holds it back, keeps
 ///   every control and host-state field but the `volatile` ones.
 /// - VMCLEAR and VMPTRLD keep every field. That holds when another processor loads the VMCS too,
@@ -589,9 +598,27 @@ pub unsafe fn vmptrld(vmcs: u64) -> Result<(), VmFail>
     status(cf, zf)
 }
 
-/// Reads the field with encoding `field` of the current VMCS (§33.3 VMREAD, Appendix B).
+/// Reads the field with encoding `field` of the current VMCS (§33.3 VMREAD, Appendix B), which
+/// `held` models. A read changes no field. VMREAD returns what the field holds, zero-extended from
+/// its width, so a read of a whole field gives a value that fits it (`writable`): for a `recorded`
+/// read, that's `held`'s value for the field, if `held` has it, and `held` then has the field with
+/// that value. Any other successful read leaves `held` as it was. After a failure, which may write
+/// the VM-instruction error field, `held` claims nothing.
+///
+/// # Safety
+///
+/// `held` is the model of the current VMCS, if there is one (`vmwrite`).
 #[verifier::external_body]
-pub fn vmread(field: u32) -> Result<u64, VmFail>
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub unsafe fn vmread(field: u32, held: &mut Held) -> (r: Result<u64, VmFail>)
+    ensures
+        r matches Ok(v) ==> (recorded(field) ==> {
+            &&& writable(field, v)
+            &&& old(held).fields().contains_key(field) ==> v == old(held).fields()[field]
+            &&& final(held).fields() == old(held).fields().insert(field, v)
+        }),
+        r is Ok && !recorded(field) ==> final(held).fields() == old(held).fields(),
+        r is Err ==> final(held).fields() == Map::<u32, u64>::empty(),
     opens_invariants none
     no_unwind
 {

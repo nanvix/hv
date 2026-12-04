@@ -358,4 +358,18 @@ pub proof fn lemma_stable_insert(m: Map<u32, u64>, e: u32, x: u64)
 {
 }
 
+/// A read that the model records returns the model's value for a field that the model has, so it
+/// keeps both copies.
+pub proof fn lemma_read_keeps(m: Map<u32, u64>, e: u32, v: u64)
+    requires
+        m.contains_key(e) ==> v == m[e],
+    ensures
+        forall|s: Stable| #[trigger] stable_known(m, s) ==> stable_known(m.insert(e, v), s),
+        forall|k: HostKey| #[trigger] host_known(m, k) ==> host_known(m.insert(e, v), k),
+{
+    if m.contains_key(e) {
+        assert(m.insert(e, v) =~= m);
+    }
+}
+
 } // verus!
