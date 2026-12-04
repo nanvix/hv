@@ -31,6 +31,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.frames@[t.root.ept.root_table()] is Hv,
         forall|f: Frame| #[trigger]
             t.root.ept.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
+        forall|f: Frame| #[trigger]
+            t.root.iommu.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
         t.root.iommu.wf(),
         t.root.ept.view() == root_identity(t.frames@, Perms::all()),
         t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
@@ -211,6 +213,7 @@ pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt
     requires
         before.wf(),
         after.root.iommu.wf(),
+        after.root.iommu.reserve() == before.root.iommu.reserve(),
         after.root.iommu.view() == before.root.iommu.view(),
         after.root.iommu.hidden() == before.root.iommu.hidden(),
         after.root.iommu.stale() == before.root.iommu.stale(),
@@ -361,6 +364,9 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.refines(finalize(pre, p)),
 {
     let post = finalize(pre, p);
+    // hv-partition keeps no hypercall policy yet, so the child meets every fast path's needs.
+    assert(pre.partitions[p] == before.child_view(p));
+    hv_spec::hypercall::fast_path::proofs::lemma_needs_met_plain(pre.partitions[p]);
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
         if q != p {
