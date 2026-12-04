@@ -24,7 +24,7 @@ pub(crate) enum Names {
 pub(crate) const VP_OFFSET: usize = 8;
 
 /// The calls, in `uapi::HVCALLS`' order.
-const CALLS: [(CallCode, Names); 11] = [
+const CALLS: [(CallCode, Names); 12] = [
     (CallCode::GET_PARTITION_PROPERTY, Names::PartitionOrRoot),
     (CallCode::SET_PARTITION_PROPERTY, Names::Partition),
     (CallCode::GET_VP_REGISTERS, Names::IdleVp),
@@ -35,6 +35,7 @@ const CALLS: [(CallCode, Names); 11] = [
     (CallCode::GET_SUPPORTED_CPUID, Names::Nothing),
     (CallCode::SET_VP_CPUID, Names::IdleVp),
     (CallCode::SET_MSR_POLICY, Names::Partition),
+    (CallCode::SET_HYPERCALL_POLICY, Names::Partition),
     (CallCode::LOG_READ, Names::Nothing),
     (CallCode::STATS, Names::PartitionOrRoot),
 ];

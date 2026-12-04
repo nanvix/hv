@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Writes the seed corpora, fuzz/corpus/hypercalls/ and fuzz/corpus/vmcall/, from the seeds that
+//! Writes the seed corpora, fuzz/corpus/hypercalls/, vmcall/, and root/, from the seeds that
 //! `hv_fuzz` lists: `cargo run --manifest-path fuzz/Cargo.toml --no-default-features --example
 //! seeds`.
 
@@ -31,5 +31,7 @@ fn main() -> io::Result<()> {
     write(
         "vmcall",
         vmcall.map(|(name, input)| (name, input.to_bytes())),
-    )
+    )?;
+    let root = hv_fuzz::root::seeds().into_iter();
+    write("root", root.map(|(name, input)| (name, input.to_bytes())))
 }
