@@ -109,10 +109,11 @@ sequenceDiagram
   makes read-only, such as the PC's shadow of its firmware below 1 MiB, since OpenVMM's ROMs are device regions,
   which `virt_hv` refuses (below). `virt_hv` maps such a range in place when `hvdrv` can pin it for reading alone,
   as it can OpenVMM's RAM ([memory](memory.md#child-ram-pinning-and-mapping)). Otherwise, as when `hvdrv` refuses
-  the memory or another mapping already holds its frames, it maps a writable snapshot copy, read-only for the
-  guest, whose source must stay unchanged while the copy is mapped. Device models and the emulator then reach guest
-  memory through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root devices can
-  DMA into it too, and I/O to RAM that's mapped in place, not from a copy, can be zero-copy.
+  the memory or another mapping already holds its frames, it maps a writable snapshot copy, read-only for the guest.
+  The VMM can't tell which it got, so the source of every read-only range must stay unchanged while it's mapped.
+  Device models and the emulator then reach guest memory through the VMM's mappings, without hv. Child RAM stays in
+  the root's VT-d domain in v0, so root devices can DMA into the child's writable RAM too, and I/O to it can be
+  zero-copy.
 - **What can be guest memory:** so that `hvdrv` can pin it long-term for writing, the VMM allocates child RAM as
   anonymous, memfd, or hugetlbfs memory, shared or not, but never as a shared mapping of a regular file, which Linux
   doesn't pin that way. `hvdrv` pins a snapshot of the pages, so in v0 the VMM unmaps a range from the child before
