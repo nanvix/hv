@@ -23,10 +23,13 @@ fn runs_every_collector_and_sums_them_up() {
     let ctx = ctx(&dir);
     assert!(run(&ctx, &[("fine", fine)]).unwrap());
     assert!(!run(&ctx, &[("broken", broken), ("fine", fine)]).unwrap());
-    let expected = json!([
-        {"collector": "broken", "result": "no sysfs"},
-        {"collector": "fine", "result": "ok"},
-    ]);
+    let expected = json!({
+        "format": 1,
+        "collectors": [
+            {"collector": "broken", "result": "no sysfs"},
+            {"collector": "fine", "result": "ok"},
+        ],
+    });
     assert_eq!(json(&dir, "summary.json"), expected);
     fs::remove_dir_all(dir).unwrap();
 }

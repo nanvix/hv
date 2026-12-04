@@ -53,7 +53,13 @@ type Collector = fn(&Ctx) -> Result<()>;
 /// The collectors, by name, in the order they run.
 const COLLECTORS: &[(&str, Collector)] = &[("firmware", firmware::collect)];
 
-/// A collector's outcome, in summary.json.
+/// summary.json: each collector's outcome, in the order they ran.
+#[derive(Serialize)]
+struct Summary<'a> {
+    collectors: Vec<Outcome<'a>>,
+}
+
+/// A collector's outcome.
 #[derive(Serialize)]
 struct Outcome<'a> {
     collector: &'a str,
@@ -91,6 +97,10 @@ fn run(ctx: &Ctx, collectors: &[(&str, Collector)]) -> Result<bool> {
         };
         outcomes.push(Outcome { collector, result });
     }
-    ctx.out.json("summary.json", &outcomes)?;
-    Ok(outcomes.iter().all(|outcome| outcome.result == "ok"))
+    let ok = outcomes.iter().all(|outcome| outcome.result == "ok");
+    let summary = Summary {
+        collectors: outcomes,
+    };
+    ctx.out.json("summary.json", &summary)?;
+    Ok(ok)
 }

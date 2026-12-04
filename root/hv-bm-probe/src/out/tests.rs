@@ -24,7 +24,7 @@ fn writes_each_file_whole_in_new_directories() {
 }
 
 #[test]
-fn writes_json_with_a_last_newline() {
+fn writes_json_with_its_format_first_and_a_last_newline() {
     #[derive(Serialize)]
     struct Record {
         cpu: u32,
@@ -32,10 +32,8 @@ fn writes_json_with_a_last_newline() {
     let dir = scratch("out-json");
     let out = Out::new(dir.clone());
     out.json("r.json", &Record { cpu: 3 }).unwrap();
-    assert_eq!(
-        fs::read_to_string(dir.join("r.json")).unwrap(),
-        "{\n  \"cpu\": 3\n}\n"
-    );
+    let text = fs::read_to_string(dir.join("r.json")).unwrap();
+    assert_eq!(text, "{\n  \"format\": 1,\n  \"cpu\": 3\n}\n");
     fs::remove_dir_all(dir).unwrap();
 }
 

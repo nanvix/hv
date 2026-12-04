@@ -15,9 +15,21 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
+/// The version of the records' formats, which every JSON record carries as its `format` key: a
+/// reader refuses a format it doesn't know (docs/bare-metal.md, "Formats").
+pub const FORMAT: u32 = 1;
+
 /// The output directory.
 pub struct Out {
     dir: PathBuf,
+}
+
+/// A JSON record, with its format's version.
+#[derive(Serialize)]
+struct Versioned<'a, T> {
+    format: u32,
+    #[serde(flatten)]
+    record: &'a T,
 }
 
 impl Out {
@@ -47,9 +59,14 @@ impl Out {
         self.bytes(name, text.as_bytes())
     }
 
-    /// Writes `value` to `name`, as pretty-printed JSON.
-    pub fn json(&self, name: &str, value: &impl Serialize) -> Result<()> {
-        let mut text = serde_json::to_string_pretty(value)
+    /// Writes `record`, which serializes as a JSON object, to `name`, as pretty-printed JSON whose
+    /// `format` key comes first.
+    pub fn json(&self, name: &str, record: &impl Serialize) -> Result<()> {
+        let versioned = Versioned {
+            format: FORMAT,
+            record,
+        };
+        let mut text = serde_json::to_string_pretty(&versioned)
             .with_context(|| format!("failed to encode {name}"))?;
         text.push('\n');
         self.text(name, &text)
