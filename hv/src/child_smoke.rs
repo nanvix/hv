@@ -136,13 +136,16 @@ impl FilterPolicy for Ports {
 }
 
 /// hv's side of the child's runs: no events or windows, translations that never change, NMIs
-/// that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts the CPUIDs that
-/// it answered in a dispatch, and keeps the raw reason of the dispatch's last exit that reached the
-/// processor.
+/// that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts, in a dispatch,
+/// the CPUIDs that it answered, the entries, and the exits that reached the processor, and keeps
+/// the raw reason of the last of those exits, and whether it was an NMI's.
 #[derive(Default)]
 struct Smoke {
     cpuids: u32,
+    entries: u32,
+    exits: u32,
     last: Option<u32>,
+    last_nmi: bool,
 }
 
 impl Host<Block> for Smoke {
@@ -175,13 +178,18 @@ impl Host<Block> for Smoke {
 
     // The smoke's runs are short, and its CPUs aren't the root's yet, so neither the watchdog nor
     // the exit statistics follow them.
-    fn entering(&mut self) {}
+    fn entering(&mut self) {
+        self.entries += 1;
+    }
 
     fn exited(&mut self, reason: u32) {
+        self.exits += 1;
         self.last = Some(reason);
+        self.last_nmi = false;
     }
 
     fn nmi(&mut self) {
+        self.last_nmi = true;
         // SAFETY: the loop calls this right after the NMI's exit, before anything unblocks NMIs.
         unsafe { crate::root::reflect_nmi() };
     }
@@ -303,13 +311,15 @@ fn directory() -> &'static Directory<Record<Block>, Image> {
     }
 }
 
-/// What a dispatch did: why hv stopped, how many CPUIDs hv answered, and the raw reason of the last
-/// exit that reached the processor, if any did.
+/// What a dispatch did: why hv stopped, how many CPUIDs hv answered, the raw reason of the last
+/// exit that reached the processor, if any did, and whether its last entry ran the VP, which then
+/// exited for an exception: an exit of basic reason 0 that no NMI caused.
 #[derive(Clone, Copy, Debug)]
 struct Ran {
     stop: Stop,
     cpuids: u32,
     last: Option<u32>,
+    by_exception: bool,
 }
 
 /// Dispatches the child's VP `vp` on the CPU with index `index`, `vmx`, which remembers the children
@@ -327,6 +337,9 @@ fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Ran {
             stop,
             cpuids: host.cpuids,
             last: host.last,
+            by_exception: host.entries == host.exits
+                && !host.last_nmi
+                && host.last.is_some_and(|r| r & 0xffff == 0),
         },
         Err(refused) => stop::fatal(|| error!("child: CPU {index}: refused: {refused:?}")),
     }
@@ -503,7 +516,8 @@ const DR6_B0: u64 = 1 << 0;
 /// Dispatches the child's second VP on `cpu`, which ends up in a #DB delivery loop: each #DB that
 /// hv reflects raises another as the processor delivers it. Each dispatch must still return the CPU
 /// to the root, through hv's bounds: after a reflected exception that interrupted a delivery, or
-/// after 64 exits that hv handled. DR6 then shows the breakpoint's hits.
+/// after 64 exits that hv handled. `LOOP_RUNS` dispatches that those bounds ended must come back,
+/// and DR6 then shows the breakpoint's hits.
 ///
 /// # Safety
 ///
@@ -518,11 +532,23 @@ pub unsafe fn delivery_loop(cpu: &PerCpu) {
         cpu: u64::from(index),
         last: None,
     };
-    for _ in 0..LOOP_RUNS {
-        let stop = go_vp(index, vmx, &mut binding, 1).stop;
-        if stop != Stop::Interrupted {
-            stop::fatal(|| error!("child: CPU {index}: the delivery loop stopped with {stop:?}"));
+    // A physical interrupt, an NMI, or a held-back entry can end a dispatch too: only the
+    // dispatches that hv's bounds ended, after an exception's exit, count, and the others go again.
+    let mut runs = 0;
+    for _ in 0..LOOP_RUNS * 16 {
+        let ran = go_vp(index, vmx, &mut binding, 1);
+        if ran.stop != Stop::Interrupted {
+            stop::fatal(|| error!("child: CPU {index}: the delivery loop stopped with {ran:?}"));
         }
+        if ran.by_exception {
+            runs += 1;
+            if runs == LOOP_RUNS {
+                break;
+            }
+        }
+    }
+    if runs < LOOP_RUNS {
+        stop::fatal(|| error!("child: CPU {index}: the delivery loop's runs were cut short"));
     }
     let slot = directory().slot(0, 1);
     let Ok(mut vp) = slot.hold(u64::from(index)) else {
