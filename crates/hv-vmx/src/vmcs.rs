@@ -293,10 +293,11 @@ pub const PROC_CHOSEN: u64 = 0x6040_0c84;
 /// `tag`, enters on a processor with capabilities `caps` (`spec::adopted`). A block moves between
 /// processors, so an entry takes what the processor forces on and allows from its own
 /// capabilities, and from the block only the exits, windows, addresses, and injection that hv-virt
-/// chose, and whether user wait and pause run natively (`spec::native`).
-pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsControls)
+/// chose, and whether user wait and pause run natively (`user_wait`, `spec::native`).
+pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64, user_wait: bool) -> (r:
+    VmcsControls)
     ensures
-        r == spec::adopted(caps@, *c, root, tag),
+        r == spec::adopted(caps@, *c, root, tag, user_wait),
 {
     let vmx = caps.vmx();
     let cr8: u64 = if c.proc1 & 0x18_0000 == 0x18_0000 {
@@ -304,8 +305,10 @@ pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsCont
     } else {
         0
     };
-    // A child's block keeps user wait and pause off (`Block::new`), wherever it runs.
-    let native = if c.proc2 & 0x0400_0000 != 0 {
+    // A child's block keeps user wait and pause off (`Block::new`), wherever it runs. The choice
+    // comes from the block rather than from `c`, which lacks them after an entry on a processor
+    // that doesn't allow them, so that the root's blocks get them back where it does.
+    let native = if user_wait {
         PROC2_NATIVE
     } else {
         PROC2_NATIVE & !PROC2_USER_WAIT
