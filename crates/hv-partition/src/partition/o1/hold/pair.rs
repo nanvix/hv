@@ -262,45 +262,36 @@ proof fn lemma_hold_trace(
     }
 }
 
-/// The tables that read as not present while memory `k` is current, counting those that hv's
-/// changes dropped from memory `m` on after those that they dropped from memory `n` on, before
-/// `m`: no more than those dropped from `n` on.
-proof fn lemma_dead_at_from(
+/// The tables that read as not present while memory `k` is current, counted from memory `m` on
+/// with `d1` and `e1`, are among those counted from memory `n` on with `d0` and `e0`, when `d1` is
+/// within `d0` and `e0` takes every table that hv's changes dropped from `n` up to `k`.
+proof fn lemma_dead_at_within(
     h: Seq<Map<u64, Seq<u64>>>,
     n: int,
     m: int,
     k: int,
     root: u64,
-    dead0: Set<u64>,
-    dead2: Set<u64>,
+    d1: Set<u64>,
+    e1: Set<u64>,
+    d0: Set<u64>,
+    e0: Set<u64>,
 )
     requires
         n <= m <= k,
+        d1 <= d0,
+        forall|i: int, t: u64| n <= i < k && #[trigger] dropped(h, i, root, t) ==> e0.contains(t),
     ensures
-        dead_at(h, m, k, root, dead_at(h, n, m, root, dead0, dead2), dead2) <= dead_at(
-            h,
-            n,
-            k,
-            root,
-            dead0,
-            dead2,
-        ),
+        dead_at(h, m, k, root, d1, e1) <= dead_at(h, n, k, root, d0, e0),
 {
-    let dm = dead_at(h, n, m, root, dead0, dead2);
-    assert forall|t: u64| #[trigger] dead_at(h, m, k, root, dm, dead2).contains(t) implies dead_at(
+    assert forall|t: u64| #[trigger] dead_at(h, m, k, root, d1, e1).contains(t) implies dead_at(
         h,
         n,
         k,
         root,
-        dead0,
-        dead2,
+        d0,
+        e0,
     ).contains(t) by {
-        if dm.contains(t) {
-            if !dead0.contains(t) {
-                let i = choose|i: int| n <= i < m && #[trigger] dropped(h, i, root, t);
-                assert(dropped(h, i, root, t));
-            }
-        } else {
+        if !d1.contains(t) {
             let i = choose|i: int| m <= i < k && #[trigger] dropped(h, i, root, t);
             assert(dropped(h, i, root, t));
         }
@@ -309,7 +300,9 @@ proof fn lemma_dead_at_from(
 
 /// What a CPU caches of partition `p`, which a hold keeps, at the hold's end, for a live pair
 /// `(p, g)` of its own then, is what hv-paging's model allows at the hold's last memory of p's EPT,
-/// `h`, with `dead2` taking the tables that the hold dropped.
+/// `h`, with the tables of `dead_end` dead: those that hv's changes dropped since generation `g`
+/// began, and those that were dead at the hold's start (`dead0`). `dead2` takes every table that
+/// the hold dropped.
 ///
 /// What it takes of the hold's start, besides the trace and the timeline:
 /// - hv-shootdown's `Local::ok`: the CPU's pairs of `p` are at the generation that it flushed `p`
@@ -334,6 +327,7 @@ pub proof fn lemma_hold_pair(
     h: Seq<Map<u64, Seq<u64>>>,
     dead0: Set<u64>,
     dead2: Set<u64>,
+    dead_end: Set<u64>,
     max_leaf: nat,
     max_phys: u64,
     pms: spec_fn(int) -> PhysMem,
@@ -384,13 +378,17 @@ pub proof fn lemma_hold_pair(
         forall|k: int, t: u64|
             (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped(h, k, eptrta(eptp(p)), t)
                 ==> dead2.contains(t),
+        dead0 <= dead_end,
+        forall|k: int, t: u64|
+            (tl.start)(p, g) <= k < (tl.n2)(p) && #[trigger] dropped(h, k, eptrta(eptp(p)), t)
+                ==> dead_end.contains(t),
         forall|j: int|
             0 <= j < tr.len && #[trigger] (tr.steps)(j) is Fill ==> match (tr.ls)(j).phase {
                 Phase::Inside { p: q } => q == p || eptrta(eptp(q)) != eptrta(eptp(p)),
                 _ => true,
             },
     ensures
-        tlb_ok((tr.tlbs)(tr.len), h, (tl.n2)(p), (tl.start)(p, g), dead2, caps, eptp(p)),
+        tlb_ok((tr.tlbs)(tr.len), h, (tl.n2)(p), (tl.start)(p, g), dead_end, caps, eptp(p)),
 {
     let e = eptp(p);
     let root = eptrta(e);
@@ -418,24 +416,23 @@ pub proof fn lemma_hold_pair(
         let at2 = |j: int| atp(j + f);
         let pm2 = |j: int| (tr.pm)(j + f);
         let cx2 = |j: int| cx(j + f);
-        let dm = dead_at(h, n, m, root, dead0, dead2);
-        lemma_clean_ok(tlbs(f), h, m, fi, dm, caps, e);
+        let none = Set::<u64>::empty();
+        lemma_clean_ok(tlbs(f), h, m, fi, none, caps, e);
         // From step f on, each step's physical memory reads the tables dropped from memory m on
         // as not present, as it does those dropped from the hold's start on.
         assert forall|j: int| 0 <= j < len - f implies agrees(#[trigger] pm2(j), h[at2(j)])
-            && dead_ok(pm2(j), dead_at(h, m, at2(j), root, dm, dead2)) by {
+            && dead_ok(pm2(j), dead_at(h, m, at2(j), root, none, dead_end)) by {
             assert(agrees((tr.pm)(j + f), h[(tl.at)(p, j + f)]));
             if f > 0 {
                 assert((tl.at)(p, f - 1) <= (tl.at)(p, j + f));
             }
-            lemma_dead_at_from(h, n, m, (tl.at)(p, j + f), root, dead0, dead2);
+            lemma_dead_at_within(h, n, m, (tl.at)(p, j + f), root, none, dead_end, dead0, dead2);
         }
         assert forall|j: int| 0 <= j < len - f implies (#[trigger] cx2(j)).eptp == e || eptrta(
             cx2(j).eptp,
         ) != root by {
             assert(cx2(j) == cx(j + f));
         }
-        assert forall|t: u64| #[trigger] dm.contains(t) implies dead2.contains(t) by {}
         lemma_trace(
             tlbs2,
             at2,
@@ -445,8 +442,8 @@ pub proof fn lemma_hold_pair(
             m,
             n2,
             fi,
-            dm,
-            dead2,
+            none,
+            dead_end,
             caps,
             e,
             max_leaf,
@@ -466,6 +463,11 @@ pub proof fn lemma_hold_pair(
         assert((tr.ls)(0).tlb.contains((p, t0)));
         lemma_hold_running(tr, caps, eptp, tl, p, g, len);
         assert(live_pair((tr.ls)(0), tl.gens0, p, g));
+        assert forall|j: int| 0 <= j < len implies agrees(#[trigger] (tr.pm)(j), h[atp(j)])
+            && dead_ok((tr.pm)(j), dead_at(h, n, atp(j), root, dead0, dead_end)) by {
+            assert(agrees((tr.pm)(j), h[(tl.at)(p, j)]));
+            lemma_dead_at_within(h, n, n, (tl.at)(p, j), root, dead0, dead_end, dead0, dead2);
+        }
         lemma_trace(
             tlbs,
             atp,
@@ -476,7 +478,7 @@ pub proof fn lemma_hold_pair(
             n2,
             fi,
             dead0,
-            dead2,
+            dead_end,
             caps,
             e,
             max_leaf,
