@@ -8,8 +8,6 @@
 //! The bootstrap processor finds the platform's part at boot (`Facts`), and each CPU reads its
 //! own values as it starts its root vCPU.
 
-use core::sync::atomic::Ordering;
-
 use hv_abi::discovery::{GUEST_WIDTH, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION};
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas::{self, GenericAddress};
@@ -25,7 +23,7 @@ use hv_vp::root::Policy;
 
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
-use crate::stop;
+use crate::{stop, vmx};
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
@@ -118,8 +116,9 @@ pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io
 
 /// A PM1 control register of `len` bytes, at the I/O port that the FADT's extended field
 /// `extended`, which the FADT calls `name`, gives, or else its legacy field `legacy`: none if
-/// neither names one. Stops hv if the extended field names a register outside I/O space, which the
-/// port policy couldn't police.
+/// neither names one. Stops hv if the extended field names a register outside I/O space, or one
+/// that starts past its first port's bit 0, which the port policy couldn't police: it reads SLP_EN
+/// in the register's second byte.
 fn pm1(name: &str, legacy: u32, extended: Option<GenericAddress>, len: u16) -> Option<Pm1> {
     let port = match extended {
         Some(block) if block.address != 0 => {
@@ -129,6 +128,15 @@ fn pm1(name: &str, legacy: u32, extended: Option<GenericAddress>, len: u16) -> O
                         "hv refuses to start: the FADT's {name}, at {:#x} in address space {}, is \
                          a sleep register that hv doesn't police",
                         block.address, block.space_id
+                    )
+                });
+            }
+            if block.bit_offset != 0 {
+                stop::fatal(|| {
+                    error!(
+                        "hv refuses to start: the FADT's {name}, at port {:#x}, starts at bit {}, \
+                         a sleep register that hv doesn't police",
+                        block.address, block.bit_offset
                     )
                 });
             }
@@ -220,11 +228,11 @@ fn discovery(tsc_hz: u64) -> [Regs; 6] {
 
 /// For each topology level type, 1 (SMT) to 6 (die group), that CPUID leaf 1FH, or else 0BH,
 /// lists, the number of the root's logical processors in `cpu`'s domain at that level: the CPUs
-/// that run root vCPUs, the root-role CPUs that came online as in the ICR emulation's table
-/// (`sipi::root_cpus`), whose x2APIC IDs agree with `cpu`'s above the level's shift. 0 for the
-/// others keeps the CPU's own counts. The processor has a leaf where the maximum basic leaf
-/// reaches it and its subleaf 0 reports a nonzero EBX[15:0], as the SDM detects leaves 1FH and
-/// 0BH: a processor may report 1FH empty and list its topology in 0BH.
+/// that run root vCPUs, the root-role CPUs that run guests (`vmx::runs_guests`), as in the ICR
+/// emulation's table (`sipi::root_cpus`), whose x2APIC IDs agree with `cpu`'s above the level's
+/// shift. 0 for the others keeps the CPU's own counts. The processor has a leaf where the maximum
+/// basic leaf reaches it and its subleaf 0 reports a nonzero EBX[15:0], as the SDM detects leaves
+/// 1FH and 0BH: a processor may report 1FH empty and list its topology in 0BH.
 fn topology(cpu: &PerCpu) -> [u16; 6] {
     let mut counts = [0; 6];
     let max = cpu::cpuid(0, 0).eax;
@@ -244,7 +252,7 @@ fn topology(cpu: &PerCpu) -> [u16; 6] {
                 .iter()
                 .filter(|c| {
                     c.role == Role::Root
-                        && c.online.load(Ordering::Acquire)
+                        && vmx::runs_guests(c.index)
                         && c.apic_id >> shift == cpu.apic_id >> shift
                 })
                 .count();
