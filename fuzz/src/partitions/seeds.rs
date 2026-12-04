@@ -3,14 +3,12 @@
 
 //! The seed corpus, fuzz/corpus/hypercalls/: the scenarios of hv-partition's tests, as inputs.
 //!
-//! [`Input::to_bytes`] gives the bytes that libFuzzer passes for an input: the inverse of the
-//! decoding that `arbitrary` 1.5 derives, where an integer is its little-endian bytes, a `bool`
-//! its low bit, an enum's variant the `u32` that scales to the variant's index, and a `Vec` its
-//! elements, each after a `true`, then a `false`. `cargo run --manifest-path fuzz/Cargo.toml
-//! --no-default-features --example seeds` writes the corpus, and the tests check that it decodes
-//! into these inputs and is up to date.
+//! [`Input::to_bytes`] gives the bytes that libFuzzer passes for an input ([`Encoder`]). `cargo run
+//! --manifest-path fuzz/Cargo.toml --no-default-features --example seeds` writes the corpus, and
+//! the tests check that it decodes into these inputs and is up to date.
 
 use super::{Call, Frame, Gfn, Input, Partition, Property, RepCall};
+use crate::encode::Encoder;
 
 const ROOT: Partition = Partition::Slot(0);
 const READ: u8 = 1;
@@ -666,7 +664,7 @@ impl Gfn {
 }
 
 impl Frame {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         match self {
             Frame::Ram(frame) => {
                 out.variant(0, 4);
@@ -685,47 +683,5 @@ impl Frame {
                 out.u64(*frame);
             }
         }
-    }
-}
-
-/// The bytes that `arbitrary`'s derived decoding reads back as what was written.
-#[derive(Default)]
-struct Encoder(Vec<u8>);
-
-impl Encoder {
-    fn u8(&mut self, value: u8) {
-        self.0.push(value);
-    }
-
-    fn u16(&mut self, value: u16) {
-        self.0.extend(value.to_le_bytes());
-    }
-
-    fn u32(&mut self, value: u32) {
-        self.0.extend(value.to_le_bytes());
-    }
-
-    fn u64(&mut self, value: u64) {
-        self.0.extend(value.to_le_bytes());
-    }
-
-    fn bool(&mut self, value: bool) {
-        self.u8(u8::from(value));
-    }
-
-    /// Variant `index` of an enum of `count` variants: the least `u32` that the derived decoding
-    /// scales to it, `(u32 * count) >> 32`.
-    fn variant(&mut self, index: u64, count: u64) {
-        let value = (index << 32).div_ceil(count);
-        self.u32(u32::try_from(value).expect("a variant's index is below the count"));
-    }
-
-    /// `items`, each after a `true`, then a `false`.
-    fn items<T>(&mut self, items: &[T], encode: impl Fn(&T, &mut Self)) {
-        for item in items {
-            self.bool(true);
-            encode(item, self);
-        }
-        self.bool(false);
     }
 }
