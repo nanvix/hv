@@ -16,6 +16,7 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `debug-exit` | The value (0x01 to 0x7f) that the guest writes to isa-debug-exit when it passes. QEMU then exits with `(value << 1) \| 1`. QEMU ends the VM asynchronously, so the guest should halt after the write. A scenario has either `debug-exit` or `shutdown = true` |
 | `shutdown` | Whether the guest passes by ending QEMU itself, with status 0, instead of writing isa-debug-exit (default `false`): it powers off, or it resets, which ends QEMU because xtask passes `-no-reboot`. Such a scenario needs serial markers, one of them not empty: they tell the power-off from the reset (Linux logs `reboot: Power down` or `reboot: Restarting system`), and either from a guest that died early |
 | `vmx` | Whether the guest needs VT-x (default `false`). These scenarios run only on WHPX with QEMU 11.2 or later. On WHPX, guests get `-cpu host`, except under QEMU 11.1, which hides VMX (`-cpu host,-vmx`) because OVMF faults when it's exposed; on TCG, they get `-cpu max` |
+| `svm` | Whether the guest needs AMD-V (SVM) with nested paging (default `false`; not with `vmx`). On TCG, these scenarios get `-cpu max,+svm,+npt`: TCG runs SVM with nested paging, but not next-RIP saving, decode assists, flush-by-ASID, or virtual NMIs (docs/PLAN.md section 7.6). On WHPX, they get `-cpu host`, which exposes nested SVM on an AMD host |
 | `smp`, `memory-mib` | vCPUs and memory (default 1 and 512) |
 | `hv-features` | Cargo features to build hv with (default none), such as a test hook: `["test-ud"]` |
 | `qemu-args` | More QEMU arguments, appended last, so they can override xtask's: for example, `["-action", "reboot=reset"]` makes a reset reboot the guest, where xtask's `-no-reboot` would end QEMU |
@@ -25,7 +26,8 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[esp.payloads]` | Flat test payloads on the ESP, for the partitions that a driver in the root runs, each an ESP path and a bare-metal package, for example `'hv-test/child-payload.bin' = "child-payload"`. The package's flat image goes there, as in `[esp.kernels]` |
 | `[kernel] package` | A bare-metal package that QEMU boots directly with `-kernel`, through its Xen PVH note, under QEMU's own firmware (SeaBIOS) instead of OVMF and an ESP. Such a scenario can't have an `[esp]` |
 | `[kernel] image` | Instead of `package`: a Linux kernel image, relative to the repository root, such as the minimal child's `target/images/minimal/vmlinuz` from `cargo xtask images`, which QEMU boots the same way through the Linux boot protocol |
-| `[kernel] cmdline` | The command line that QEMU passes to that package or image (`-append`) |
+| `[kernel] manifest` | Instead of `package`: a bare-metal crate that is a workspace of its own, such as the SVM probe's `tests/probes/svm-probe/Cargo.toml`, relative to the repository root. xtask builds it for `x86_64-unknown-none`, with its own lock file, and QEMU boots its ELF as a package's |
+| `[kernel] cmdline` | The command line that QEMU passes to that package, image, or crate (`-append`) |
 | `[kernel] initrd` | A bare-metal package whose flat image (as in `[esp.kernels]`) QEMU passes as the initrd (`-initrd`): the PVH start info's first module |
 | `[kernel] initrd-image` | Instead of `initrd`: an initrd, relative to the repository root, such as `target/images/minimal/initramfs.img` |
 | `[root] disk` | A root disk image, such as `target/images/root.raw` from `cargo xtask images`, which QEMU attaches as an NVMe disk with `snapshot=on`, so the run's writes are discarded |
@@ -38,10 +40,12 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 
 QEMU's DMAR lists its devices explicitly and has no catch-all VT-d unit (INCLUDE_PCI_ALL), so hv
 refuses to start under QEMU unless hv.toml sets the development-only `unsafe_vtd_without_catch_all =
-true` under `[hv]` (docs/architecture/boot.md, "VT-d first"). Every scenario's hv.toml must set it.
+true` under `[hv]` (docs/architecture/boot.md, "VT-d first"). Nor does QEMU's q35 host bridge have the lock bits
+that hv checks, so hv also refuses unless hv.toml sets `unsafe_unlocked_platform = true`. Every scenario's hv.toml
+must set both.
 The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do crash-reboot's, vtd-unsafe-quiet's
-(which logs errors only, to check that hv still warns about the setting), and the hv.toml that `[root] boot`
-generates. Only vtd-catch-all leaves it out, to check the refusal.
+(which logs errors only, to check that hv still warns about each setting), and the hv.toml that `[root] boot`
+generates. Only vtd-catch-all leaves out the first, and platform-locks the second, to check each refusal.
 
 A failed run prints the last lines of both serial logs.
 

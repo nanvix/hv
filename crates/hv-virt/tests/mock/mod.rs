@@ -405,6 +405,7 @@ impl Processor for Cpu {
                 ..run.exit
             };
         }
+        let halted = block.activity == Activity::Halted;
         block.entered.push(block.activity);
         let injected = block.injection.take();
         block.injected.extend(injected);
@@ -413,6 +414,7 @@ impl Processor for Cpu {
             (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
             (Reg::Cr4, block.cr4_owned.mask, block.reg(Reg::Cr4)),
         ];
+        let debugctl = block.reg(Reg::DebugCtl);
         for (r, v) in run.writes {
             block.set_reg(r, v);
         }
@@ -423,6 +425,14 @@ impl Processor for Cpu {
                 "a run that changes owned bits"
             );
         }
+        assert!(
+            !block.child || block.reg(Reg::DebugCtl) & !debugctl == 0,
+            "a run that sets a child's DEBUGCTL bits"
+        );
+        assert!(
+            !block.child || halted || block.activity != Activity::Halted,
+            "a run that halts a child"
+        );
         // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
         // blocking when an exit cut the delivery short.
         if injected == Some(Injection::Nmi) {

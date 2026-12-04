@@ -80,9 +80,10 @@ pub fn build(boot: &BootInfo, layout: &Layout, regions: &[Region], extra: &[Segm
 }
 
 /// Makes the processor that calls it run on hv's page tables, whose root is at `root`, with the
-/// protections that their entries assume: PAT's power-up memory types, no execution where an entry
-/// says so (EFER.NXE), no supervisor writes to read-only pages (CR0.WP), no supervisor access to
-/// user pages (SMEP and SMAP, where the processor has them), and global translations (CR4.PGE).
+/// protections that their entries assume: hv's PAT, whose entries 0 and 3, the only ones that hv's
+/// entries use, hold their power-up memory types, no execution where an entry says so
+/// (EFER.NXE), no supervisor writes to read-only pages (CR0.WP), no supervisor access to user
+/// pages (SMEP and SMAP, where the processor has them), and global translations (CR4.PGE).
 pub fn enter(root: u64) {
     let features = cpu::cpuid(7, 0).ebx;
     let mut protections = CR4_PGE;
@@ -104,6 +105,7 @@ pub fn enter(root: u64) {
     // windows: those stay uncacheable, as the MTRRs make device memory on the entry tables.
     // Elsewhere the MTRRs decide every page's memory type, so a page that may hold dirty cache
     // lines (write-back) stays write-back, and no cache needs flushing (SDM Vol. 3A §14.12.4).
+    // Entries 4 and 5, which this PAT makes WC and WP for NPT's leaves, map nothing of either.
     unsafe {
         cr::write_cr4(cr4 & !CR4_PGE);
         msr::write(IA32_PAT, hv::PAT);

@@ -12,6 +12,7 @@
 //! partitions = 256            # the most partitions, the root's included (256 by default)
 //! panic_seconds = 30          # how long hv shows its panic screen before it resets (30 by default)
 //! unsafe_vtd_without_catch_all = false  # development only, unsafe: see below
+//! unsafe_unlocked_platform = false      # development only, unsafe: see below
 //!
 //! [root]
 //! kernel = '\EFI\hv\vmlinuz'  # required: the root partition's kernel, a bzImage
@@ -22,7 +23,7 @@
 //! Paths are absolute on the boot volume: they start with `\`. `initrd` is optional, and `cmdline`
 //! is empty by default. `deposit_mib` is at most 256 times `reserve_mib`, since hv keeps the
 //! deposit pool's free list in the memory it reserves. `partitions` is from 1 to 16384, and hvloader
-//! reserves 21 KiB for each on top of `reserve_mib` ([`Hv::reserve`]). `panic_seconds` is from 0,
+//! reserves 50 KiB for each on top of `reserve_mib` ([`Hv::reserve`]). `panic_seconds` is from 0,
 //! which resets at once, to 65535. The file is UTF-8, possibly with a
 //! byte-order mark, in the TOML subset of [`crate::toml`]. Unknown and repeated tables and keys
 //! are errors.
@@ -32,6 +33,13 @@
 //! starts even if no VT-d unit has INCLUDE_PCI_ALL set, so a device that no unit lists does DMA
 //! without translation and can reach any memory, hv's included. hv logs a warning on every boot
 //! with it, whatever `log` says. Never set it on a machine whose devices aren't trusted.
+//!
+//! `unsafe_unlocked_platform = true` is for development platforms only too, such as QEMU, whose
+//! host bridge has none of the lock bits that firmware sets on real platforms. It weakens hv's
+//! protections: hv then starts even if it can't tell that firmware locked the registers that
+//! place memory and closed SMRAM, so the root may remap memory around hv, or write SMM code, which
+//! runs above hv. hv logs a warning on every boot with it, whatever `log` says. Never set it on a
+//! machine whose root isn't trusted.
 
 use alloc::format;
 use alloc::string::String;
@@ -66,6 +74,9 @@ pub struct Hv {
     pub panic_seconds: u16,
     /// Whether hv starts when no VT-d unit has INCLUDE_PCI_ALL set: development only, and unsafe.
     pub unsafe_vtd_without_catch_all: bool,
+    /// Whether hv starts when it can't tell that firmware closed the platform's lock bits:
+    /// development only, and unsafe.
+    pub unsafe_unlocked_platform: bool,
 }
 
 impl Hv {
@@ -142,6 +153,7 @@ struct Draft {
     partitions: Option<u32>,
     panic_seconds: Option<u16>,
     unsafe_vtd_without_catch_all: Option<bool>,
+    unsafe_unlocked_platform: Option<bool>,
     kernel: Option<String>,
     initrd: Option<String>,
     cmdline: Option<String>,
@@ -178,6 +190,11 @@ impl Draft {
                 &name,
                 boolean(value).ok_or("`true` or `false`"),
             ),
+            "hv.unsafe_unlocked_platform" => put(
+                &mut self.unsafe_unlocked_platform,
+                &name,
+                boolean(value).ok_or("`true` or `false`"),
+            ),
             "root.kernel" => put(&mut self.kernel, &name, path(value)),
             "root.initrd" => put(&mut self.initrd, &name, path(value)),
             "root.cmdline" => put(&mut self.cmdline, &name, string(value).ok_or("a string")),
@@ -208,6 +225,7 @@ impl Draft {
                 partitions: self.partitions.unwrap_or(DEFAULT_PARTITIONS),
                 panic_seconds: self.panic_seconds.unwrap_or(DEFAULT_PANIC_SECONDS),
                 unsafe_vtd_without_catch_all: self.unsafe_vtd_without_catch_all.unwrap_or(false),
+                unsafe_unlocked_platform: self.unsafe_unlocked_platform.unwrap_or(false),
             },
             root: Root {
                 kernel: self.kernel.ok_or_else(|| missing("root.kernel"))?,

@@ -153,7 +153,8 @@ At first, child interrupts are emulated by the VMM: OpenVMM's user-mode LAPIC, p
 hv injects the interrupts and NMIs that the VMM selects at dispatch time, and re-checks them at VM entry. When the VMM
 asks for an interrupt or NMI window, hv exits to it once the VP can take the event.
 - Device threads assert interrupts into the user-mode APIC, then kick the target VP.
-- HLT exits go to the VMM, which waits on its APIC timers and events.
+- HLT exits go to the VMM, which waits on its APIC timers and events. hv forces HLT exiting for children on every
+  platform, so each halt of an idle child is a round trip to the VMM, and its wake-up costs the VMM's scan and kick.
 - The user-mode APIC has no TSC-deadline mode, so `virt_hv` hides that feature in the child's CPUID.
 - Guest memory is accessed through OpenVMM's guest-memory layer over the pinned mappings, and GVAs are translated in
   user mode, by a walk of the child's page tables.
@@ -239,8 +240,8 @@ Under QEMU/WHPX, hv's development setup, nested VMX lacks some VMX features
 - **No VMX preemption timer.** hv doesn't need it to bound how long a child runs: a dispatch ends on any physical
   interrupt, so the root's own LAPIC timer, through external-interrupt exits, gets the CPU back whenever the root
   needs it. Stage B's TSC-deadline timers need another path there.
-- **HLT, MWAIT, and MONITOR exits are forced on.** A child's HLT exits anyway, so forcing HLT exiting changes
-  nothing for children. hv never enters a VP in the HLT activity state there: WHPX advertises it, but every VM entry
+- **HLT, MWAIT, and MONITOR exits are forced on.** hv forces HLT exiting for children anyway, so this changes
+  nothing for them. hv never enters a VP in the HLT activity state there: WHPX advertises it, but every VM entry
   in it fails ([virtualization interface](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)).
   hv leaves MONITOR and MWAIT out of the CPUID it offers children there, and injects #UD if a child executes them
   anyway, as for VMX instructions. The root's side is on the [root partition](root-partition.md#intercepts) page.
