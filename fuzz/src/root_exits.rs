@@ -18,7 +18,9 @@
 //!   or reset the platform; WBINVD and PAUSE complete;
 //! - a MOV to CR0 that exits writes CR0 as the processor does (SDM Vol. 2B, MOV): the bits that
 //!   CR0 defines, of the register's low 32 bits outside 64-bit mode, with ET set, and
-//!   IA32_EFER.LMA becomes LME ANDed with PG. It raises #GP where the processor does, and where it
+//!   IA32_EFER.LMA becomes LME ANDed with PG. NW goes to CR0's read shadow only, with PE and PG,
+//!   where the root reads it back: the CPU never has it, since with CD it would stop the caches'
+//!   coherency (SDM Vol. 3A, table 12-5). It raises #GP where the processor does, and where it
 //!   would clear NE, which VMX operation fixes; a switch to PAE paging resets the platform, and a
 //!   write that toggles PG has hv flush the VP's translations. LMSW loads PE, MP, EM, and TS, but
 //!   never clears PE;
@@ -372,13 +374,15 @@ impl Platform for Cpu<'_> {
     }
 }
 
-/// What the model has of the root VP: every register (`Reg`), its activity, and its blocking.
+/// What the model has of the root VP: every register (`Reg`), its activity, its blocking, and
+/// CR0's read shadow.
 #[derive(Clone, Debug, PartialEq)]
 struct Vp {
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     shadow: bool,
     nmi_blocked: bool,
+    cr0_shadow: u64,
 }
 
 impl Vp {
@@ -426,6 +430,7 @@ impl Vp {
             activity: block.activity(),
             shadow: blocking.shadow,
             nmi_blocked: blocking.nmi_blocked,
+            cr0_shadow: block.cr_ownership().0.shadow,
         }
     }
 
@@ -574,7 +579,9 @@ fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
         return Next::Reset;
     }
     vp.complete(len);
-    vp.set(Reg::Cr0, (value & CR0_BITS) | ET);
+    let cr0 = (value & CR0_BITS) | ET;
+    vp.set(Reg::Cr0, cr0 & !NW);
+    vp.cr0_shadow = cr0 & (PE | NW | PG);
     let lma = if efer & LME != 0 && set(PG) { LMA } else { 0 };
     vp.set(Reg::Efer, (efer & !LMA) | lma);
     if set(PG) == paging {
