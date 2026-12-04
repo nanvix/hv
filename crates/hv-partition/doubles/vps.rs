@@ -13,6 +13,7 @@ use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
 use hv_partition::ports::NoMemory;
@@ -41,6 +42,8 @@ pub struct Directory {
     pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
     /// The VP that the lock holder holds.
     pub held: Option<(u16, u32)>,
+    /// The VPs' register pages, as the VMM wrote them; a VP without one has a zeroed page.
+    pub register_pages: BTreeMap<(u16, u32), Page>,
     /// The host's TSC.
     pub tsc: u64,
     /// The children's TSC offsets.
@@ -215,6 +218,16 @@ impl Vps for Directory {
 
     fn release(&mut self) {
         assert!(self.held.take().is_some());
+    }
+
+    fn copy_registers(&self, p: u16, i: u32, page: &mut Page) {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        *page = self
+            .register_pages
+            .get(&(p, i))
+            .copied()
+            .unwrap_or([0; 4096]);
     }
 
     fn get(&self, p: u16, i: u32, name: u32) -> u128 {
