@@ -30,6 +30,7 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
+pub mod child;
 pub mod cpuid;
 pub mod decode;
 pub mod encode;
