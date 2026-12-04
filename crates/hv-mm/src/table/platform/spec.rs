@@ -90,4 +90,27 @@ pub open spec fn platform(
     )
 }
 
+/// Every frame of `frames` is in `m`, and hv's.
+pub open spec fn hv_frames(m: Map<Frame, FrameState>, frames: Seq<Frames>) -> bool {
+    forall|i: int, f: nat|
+        #![trigger frames[i], m[f]]
+        0 <= i < frames.len() && frames[i].contains(f) ==> m.contains_key(f) && m[f] is Hv
+}
+
+/// One of `regions` holds frame `f`, and it's RAM.
+pub open spec fn ram(regions: Seq<hv_boot::regions::Region>, f: nat) -> bool {
+    exists|j: int|
+        #![trigger regions[j]]
+        0 <= j < regions.len() && regions[j].start <= f < regions[j].end() && regions[j].kind
+            == Kind::Ram
+}
+
+/// A frame of `m` is the root's only if `regions` lists it as RAM.
+pub open spec fn root_ram(
+    m: Map<Frame, FrameState>,
+    regions: Seq<hv_boot::regions::Region>,
+) -> bool {
+    forall|f: Frame| m.contains_key(f) && (#[trigger] m[f]) is Root ==> ram(regions, f)
+}
+
 } // verus!
