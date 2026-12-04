@@ -6,10 +6,11 @@
 //! reads what each CPU enumerates, feeds it in, and applies the results.
 //!
 //! Each CPU enumerates itself as it starts, before it comes online (`enumerate`). Once the APs are
-//! online, the bootstrap processor folds their records into hv's IA32_SPEC_CTRL, one value for
-//! every CPU (`mitigation::SpecCtrl`, `share`). Each CPU then checks that it can take the value,
-//! has its NMI handler run with it, and hands its mitigations to hv-vmx's entry and exit before it
-//! first enters a guest (`apply`). IBPB on each partition change is DispatchVp's (`ibpb`).
+//! online, the bootstrap processor has hv-vp choose hv's IA32_SPEC_CTRL from their records, one
+//! value for every CPU (`mitigation::SpecCtrl::shared`, `share`). Each CPU then checks that it can
+//! take the value, has its NMI handler run with it, and hands its mitigations to hv-vmx's entry and
+//! exit before it first enters a guest (`apply`). IBPB on each partition change is DispatchVp's
+//! (`ibpb`).
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
@@ -98,17 +99,25 @@ fn enumerated(index: usize) -> Enumerated {
     }
 }
 
-/// Folds what the online CPUs enumerated into hv's IA32_SPEC_CTRL (`SpecCtrl`), which each CPU
-/// then takes (`apply`). The bootstrap processor runs this once the APs are online, and before any
-/// CPU enters a guest.
+/// Has hv-vp's verified `SpecCtrl::shared` choose hv's IA32_SPEC_CTRL from what the online CPUs
+/// enumerated, which each CPU then takes (`apply`): a CPU that lacks the MSR where another has it
+/// can't take it, and runs no guest. The bootstrap processor runs this once the APs are online, and
+/// before any CPU enters a guest.
 pub fn share() {
-    let mut allowed = SpecCtrl::ANY;
+    let mut cpus = [Enumerated {
+        leaf7_edx: 0,
+        leaf7_2_edx: 0,
+        arch_capabilities: 0,
+    }; MAX_CPUS];
+    let mut n = 0;
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
     {
-        allowed = allowed.with(enumerated(cpu.index as usize));
+        cpus[n] = enumerated(cpu.index as usize);
+        n += 1;
     }
+    let allowed = SpecCtrl::shared(&cpus[..n]);
     match allowed.value() {
         Some(value) => info!("mitigations: hv's IA32_SPEC_CTRL is {value:#x}"),
         None => info!("mitigations: hv leaves IA32_SPEC_CTRL alone"),

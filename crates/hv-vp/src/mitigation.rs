@@ -32,8 +32,18 @@ verus! {
 /// CPUID.(EAX=7,ECX=0):EDX's MD_CLEAR: VERW clears the CPU's buffers.
 pub const MD_CLEAR: u32 = 1 << 10;
 
-/// CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB: IA32_PRED_CMD has IBPB.
+/// CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB: IA32_PRED_CMD has IBPB, and IA32_SPEC_CTRL has IBRS.
 pub const IBRS_IBPB: u32 = 1 << 26;
+
+/// CPUID.(EAX=7,ECX=0):EDX's STIBP: IA32_SPEC_CTRL has STIBP.
+pub const STIBP: u32 = 1 << 27;
+
+/// CPUID.(EAX=7,ECX=0):EDX's SSBD: IA32_SPEC_CTRL has SSBD.
+pub const SSBD: u32 = 1 << 31;
+
+/// CPUID.(EAX=7,ECX=0):EDX's bits of which any one enumerates IA32_SPEC_CTRL: IBRS_IBPB, STIBP, and
+/// SSBD.
+pub const SPEC_CTRL_MSR: u32 = IBRS_IBPB | STIBP | SSBD;
 
 /// CPUID.(EAX=7,ECX=0):EDX's L1D_FLUSH: IA32_FLUSH_CMD has L1D_FLUSH.
 pub const L1D_FLUSH: u32 = 1 << 28;
@@ -113,7 +123,8 @@ pub struct Mitigations {
 
 /// What hv's IA32_SPEC_CTRL can hold, given the CPUs seen so far: it's one value on every CPU, so
 /// that hv's NMI handler can restore it anywhere. It exists if every CPU has the MSR, and sets IBRS
-/// if every CPU has enhanced IBRS, and BHI_DIS_S if every CPU has BHI_CTRL.
+/// if every CPU has enhanced IBRS, and BHI_DIS_S if every CPU has BHI_CTRL. hv's value is what the
+/// CPUs that have the MSR can hold (`shared`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpecCtrl {
     pub msr: bool,
@@ -193,7 +204,7 @@ impl SpecCtrl {
     /// CPU `e` has every control that the value sets: the MSR, enhanced IBRS for IBRS, and
     /// BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
     pub open spec fn admits(self, e: Enumerated) -> bool {
-        &&& self.msr ==> e.leaf7_edx & IBRS_IBPB != 0
+        &&& self.msr ==> e.leaf7_edx & SPEC_CTRL_MSR != 0
         &&& self.ibrs ==> e.caps() & IBRS_ALL != 0
         &&& self.bhi_dis_s ==> e.leaf7_2_edx & BHI_CTRL != 0
     }
@@ -202,7 +213,7 @@ impl SpecCtrl {
     /// that could hold it before.
     pub fn with(self, e: Enumerated) -> (r: SpecCtrl)
         ensures
-            r.msr == (self.msr && e.leaf7_edx & IBRS_IBPB != 0),
+            r.msr == (self.msr && e.leaf7_edx & SPEC_CTRL_MSR != 0),
             r.ibrs == (self.ibrs && e.caps() & IBRS_ALL != 0),
             r.bhi_dis_s == (self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0),
             r.admits(e),
@@ -214,10 +225,63 @@ impl SpecCtrl {
             0
         };
         SpecCtrl {
-            msr: self.msr && e.leaf7_edx & IBRS_IBPB != 0,
+            msr: self.msr && e.leaf7_edx & SPEC_CTRL_MSR != 0,
             ibrs: self.ibrs && caps & IBRS_ALL != 0,
             bhi_dis_s: self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0,
         }
+    }
+
+    /// hv's IA32_SPEC_CTRL for the CPUs that enumerate `cpus`: what every one of them that has the
+    /// MSR can hold, so that hv switches the MSR wherever a CPU has it. A CPU that lacks it where
+    /// another has it can't take the value (`covers`), so it runs no guest: were the value left
+    /// off on every CPU instead, a guest's native writes of the MSR would stay in hv and reach the
+    /// next partition.
+    pub fn shared(cpus: &[Enumerated]) -> (s: SpecCtrl)
+        ensures
+            forall|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR != 0
+                    ==> s.admits(cpus@[i]),
+            (exists|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR != 0)
+                ==> s.msr,
+            (forall|i: int|
+                0 <= i < cpus.len() ==> (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR == 0)
+                ==> forall|i: int| 0 <= i < cpus.len() ==> s.admits(#[trigger] cpus@[i]),
+    {
+        let mut any = false;
+        let mut i: usize = 0;
+        while i < cpus.len()
+            invariant
+                i <= cpus.len(),
+                any == exists|j: int|
+                    0 <= j < i && (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0,
+            decreases cpus.len() - i,
+        {
+            if cpus[i].leaf7_edx & SPEC_CTRL_MSR != 0 {
+                any = true;
+            }
+            i += 1;
+        }
+        let mut s = SpecCtrl::ANY;
+        let mut k: usize = 0;
+        while k < cpus.len()
+            invariant
+                k <= cpus.len(),
+                any == exists|j: int|
+                    0 <= j < cpus.len() && (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0,
+                any ==> s.msr,
+                forall|j: int|
+                    0 <= j < k && (!any || (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0)
+                        ==> s.admits(cpus@[j]),
+            decreases cpus.len() - k,
+        {
+            let e = cpus[k];
+            if !any || e.leaf7_edx & SPEC_CTRL_MSR != 0 {
+                s = s.with(e);
+            }
+            k += 1;
+        }
+        s
     }
 
     /// Whether CPU `e` can hold hv's value: a CPU that wasn't seen may lack one of its controls,
@@ -231,11 +295,12 @@ impl SpecCtrl {
         } else {
             0
         };
-        (!self.msr || e.leaf7_edx & IBRS_IBPB != 0) && (!self.ibrs || caps & IBRS_ALL != 0) && (
+        (!self.msr || e.leaf7_edx & SPEC_CTRL_MSR != 0) && (!self.ibrs || caps & IBRS_ALL != 0) && (
         !self.bhi_dis_s || e.leaf7_2_edx & BHI_CTRL != 0)
     }
 
-    /// hv's IA32_SPEC_CTRL, or `None` if some CPU lacks the MSR, so that hv leaves it alone.
+    /// hv's IA32_SPEC_CTRL, or `None` where the CPUs lack the MSR (`shared`: where none has it), so
+    /// that hv leaves it alone.
     pub fn value(self) -> (v: Option<u64>)
         ensures
             v == if self.msr {

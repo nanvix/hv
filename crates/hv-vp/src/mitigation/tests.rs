@@ -108,3 +108,42 @@ fn a_cpu_that_lacks_a_control_of_hvs_value_cannot_take_it() {
     );
     assert!(seen.with(late).covers(late) && seen.with(late).covers(p_core));
 }
+
+#[test]
+fn a_cpu_with_only_stibp_or_ssbd_has_the_msr_but_no_ibpb() {
+    for bit in [STIBP, SSBD] {
+        let e = Enumerated {
+            leaf7_edx: bit,
+            leaf7_2_edx: 0,
+            arch_capabilities: 0,
+        };
+        let value = SpecCtrl::ANY.with(e);
+        assert_eq!(value.value(), Some(0), "CPUID.7.0:EDX {bit:#x}");
+        assert!(value.covers(e));
+        assert!(!e.choose().ibpb);
+    }
+}
+
+#[test]
+fn a_cpu_without_the_msr_runs_no_guest_where_another_has_it() {
+    let p_core = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    let no_msr = Enumerated {
+        leaf7_edx: LEAF7 & !IBRS_IBPB,
+        leaf7_2_edx: 0,
+        arch_capabilities: 0,
+    };
+    let mixed = SpecCtrl::shared(&[no_msr, p_core]);
+    assert_eq!(
+        mixed.value(),
+        Some(SPEC_CTRL_IBRS | SPEC_CTRL_BHI_DIS_S),
+        "the MSR is switched where it exists"
+    );
+    assert!(mixed.covers(p_core) && !mixed.covers(no_msr));
+    let none = SpecCtrl::shared(&[no_msr, no_msr]);
+    assert_eq!(none.value(), None);
+    assert!(none.covers(no_msr));
+}
