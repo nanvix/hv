@@ -1155,7 +1155,12 @@ pub trait Iommu: Sized {
             final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             old(self).kept_by(final(self)),
-            same_units(old(self), final(self)),
+            final(self).did() == old(self).did(),
+            final(self).units() == old(self).units(),
+            forall|i: nat|
+                i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                    self,
+                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
             match r {
                 Ok(()) => {
                     &&& final(self).view() == old(self).view().remove(frame as nat)
@@ -1179,7 +1184,12 @@ pub trait Iommu: Sized {
             final(self).reserve() == old(self).reserve(),
             final(self).wf(),
             old(self).kept_by(final(self)),
-            same_units(old(self), final(self)),
+            final(self).did() == old(self).did(),
+            final(self).units() == old(self).units(),
+            forall|i: nat|
+                i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                    self,
+                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
             final(self).view() == old(self).view().insert(
                 frame as nat,
                 Mapping { frame: frame as nat, perms: Perms::dma() },
@@ -1200,10 +1210,16 @@ pub trait Iommu: Sized {
             final(self).reserve() == old(self).reserve(),
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
-            r is Ok ==> final(self).wf() && final(self).stale().is_empty() && same_units(
-                old(self),
-                final(self),
-            ),
+            r is Ok ==> {
+                &&& final(self).wf()
+                &&& final(self).stale().is_empty()
+                &&& final(self).did() == old(self).did()
+                &&& final(self).units() == old(self).units()
+                &&& forall|i: nat|
+                    i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                        self,
+                    ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i)
+            },
     ;
 
     /// Takes one fault that an IOMMU recorded, if any, and clears its record. The domain doesn't
@@ -1217,12 +1233,19 @@ pub trait Iommu: Sized {
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
-            same_units(old(self), final(self)),
+            final(self).did() == old(self).did(),
+            final(self).units() == old(self).units(),
+            forall|i: nat|
+                i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                    self,
+                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
     ;
 }
 
 /// Domain `new` has the IOMMUs of domain `old`, with their capabilities and root tables, and tags
-/// its entries in their caches with the same domain-id.
+/// its entries in their caches with the same domain-id: what `hide`, `reveal`, `next_fault` and a
+/// drain that succeeds ensure. Their contracts spell it out, since a trait's contracts can't name a
+/// function over the trait itself.
 pub open spec fn same_units<I: Iommu>(old: &I, new: &I) -> bool {
     &&& new.did() == old.did()
     &&& new.units() == old.units()
