@@ -43,7 +43,7 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>parse ACPI (DMAR first)<br/>frame table, with the RMRR and ACPI regions reserved
+    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: the root's EPT<br/>the root kernel's boot setup, on the entry identity map
@@ -86,11 +86,11 @@ asks for: that is how QEMU's intel-iommu, which reports version 1.0, passes. hv 
 (CAP.CM, as virtual IOMMUs report it), which may cache non-present entries, units without queued invalidation or
 4-level second-stage tables, and units whose maximum guest address width (CAP.MGAW) is under 30 bits, narrower than
 the 1-GiB pages that its IOTLB model covers, or narrower than the frames that the identity domain maps, which devices
-then couldn't all reach. It
-also refuses to start unless one unit is the catch-all, whose DMAR entry covers every PCI device that no other unit
-lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated. QEMU's DMAR lists its devices
-explicitly instead, so a development-only `hv.toml` override, off by default and documented as unsafe, lets hv
-start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the root identity domain,
+then couldn't all reach. It also refuses to start unless one unit is the catch-all, whose DMAR entry covers every
+PCI device that no other unit lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated.
+QEMU's DMAR lists its devices explicitly instead, so a development-only `hv.toml` override, off by default and
+documented as unsafe, lets hv start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the
+root identity domain,
 which maps every frame below the end of the memory that the platform describes, except hv's (orchestrator
 decision, provisional, 2026-12-04). That end is the highest among the first 4 GiB, the memory map's RAM and hv's
 regions (the frame table's span), and the RMRRs, or the address width that the domain translates if that's lower.
@@ -99,7 +99,9 @@ pages could make them outgrow the boot pool. hv still refuses to start where the
 4-KiB pages and a very large memory ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). A device's DMA
 above that end, such as peer-to-peer DMA to another device's high BAR, faults, as under Linux's identity domain.
 The unit records the fault, and hv logs it at the end of boot; the Stats and LogRead glue that also logs faults at
-run time is in review. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
+run time is in review. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. Once translation
+is on, each unit also turns off the protected memory regions that firmware may have left enabled (PMEN_REG), since
+hv's tables protect memory from then on. ATS, PRI,
 and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
 writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: the root's
 identity EPT, its own page tables, VMCSs. It writes the root's boot blocks after VT-d is up too, although they're in
@@ -203,7 +205,10 @@ physical placement from its addresses. The linker layout itself is part of the [
 Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
 whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its serial
-console and the log ring, with BootInfo's console settings once its magic and version match. These tables live in
+console and the log ring, with BootInfo's console settings once its magic and version match. Before the log, it
+turns caching on: firmware may leave CR0.CD or CR0.NW set, and with CD, NW stops the caches' coherency, on which
+the state that hv's CPUs share relies, so hv clears both, after a WBINVD, and logs that they read clear. The APs
+take this CR0 over, and VM entries never load either bit, so no CPU and no guest runs with NW. These tables live in
 hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo; if the
 record is invalid, hv logs why and stops. Only then does it start the GOP console, which clears the framebuffer at
 once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
@@ -357,7 +362,8 @@ hv delivers the signals through the target CPU's mailbox ([root partition](root-
 the sender latches each signal in the target's per-CPU INIT/SIPI latch, which keeps their order, posts a mailbox
 request, and kicks the target with an NMI. The target applies the latch at its next safe point, so applying it
 equals applying the signals in the order they were sent. The sender never waits for that: the mailbox's
-acknowledgment means that the target received the request.
+acknowledgment means that the target received the request. A verified protocol shows that the target takes every
+latched signal once, in the order in which the latch got them.
 
 A kick can land while the target is between its last look at the latch and the entry into its root vCPU, which
 would then run with the signal latched and nothing to make it exit, as an AP that Linux took offline, halted with
@@ -450,9 +456,8 @@ services.
 
 - The lock-bit check's families' table, by datasheet family, which the owner approves as a hardware model
   (`vtd-iommu`). Until it lands, hv refuses every host bridge unless `unsafe_unlocked_platform` is set.
-- Turning firmware's protected memory regions (PMEN_REG) off once translation is on; QEMU's unit has none
-  (`vtd-iommu`).
 - The register state that INIT and SIPI give a root vCPU (`root-vmx`).
-- Exercising firmware VT-d takeover on the bare-metal test machine if QEMU can't (`vtd-iommu`).
+- Exercising firmware VT-d takeover on the bare-metal test machine if QEMU can't, and the protected memory regions'
+  turn-off, which QEMU's unit, having none, can't show (`vtd-iommu`).
 
 Related: [root partition](root-partition.md), [memory](memory.md), [consoles and logging](consoles-and-logging.md).
