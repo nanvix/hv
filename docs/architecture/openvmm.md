@@ -210,6 +210,9 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   register page, the VMM writes it to the run page, one event per run, and asks hv for an interrupt or NMI window
   for each event that it leaves pending. hv checks the event again against the VP's live state when it enters the
   VP.
+- A timer that comes due again during the scan, as a timer shorter than a scan does, doesn't keep the VP from
+  running: the VP runs, with a wakeup set 1 ms later that kicks it back to a scan. So the timer's work, the APIC
+  timer's or a synthetic timer's, runs within about 1 ms, even for a child that runs without exits.
 - hv injects external interrupts only from vector 16 on, so the VMM drops a PIC interrupt whose vector the guest
   put below 16, as a real-mode BIOS does, and ends it on its PIC, as the guest's EOI would. The VMM holds the
   PICs from the interrupt's acknowledgment until it has ended it, so no other VP's access to them comes between.

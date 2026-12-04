@@ -11,6 +11,8 @@
 
 use core::arch::{asm, naked_asm};
 use core::mem::offset_of;
+use core::ptr;
+use core::sync::atomic::AtomicU32;
 use vstd::prelude::*;
 
 /// The VMCS field encoding of the host RSP (Appendix B.4.4), which the entry trampoline sets.
@@ -23,15 +25,31 @@ const _: () = assert!(core::mem::size_of::<Gprs>() == 16 * 8 && offset_of!(Gprs,
 verus! {
 
 /// Enters the guest of the current VMCS, with VMLAUNCH if `resume` is 0 and VMRESUME otherwise,
-/// after loading its general-purpose registers from `gprs`. Returns 1 on VMfailInvalid and 2 on
-/// VMfailValid. Otherwise the next VM exit returns 0 from here through `vm_exit`, with the guest's
-/// registers saved in `gprs`: the trampoline points the host RSP field at its own stack frame, which
-/// holds hv's callee-saved registers and `gprs`. The labels avoid the digits 0 and 1, which Intel
-/// syntax reads as binary in `1b`-style references.
+/// after loading its general-purpose registers from `gprs`, unless the gate at `gate` isn't 0 (a
+/// null `gate` is no gate). Returns 1 on VMfailInvalid, 2 on VMfailValid, and 3 for a gate that
+/// isn't 0. Otherwise the next VM exit returns 0 from here through `vm_exit`, with the guest's
+/// registers saved in `gprs`: the trampoline points the host RSP field at its own stack frame,
+/// which holds `gprs`, `resume`, `gate`, and hv's callee-saved registers. The labels avoid the
+/// digits 0 and 1, which Intel syntax reads as binary in `1b`-style references.
+///
+/// The entry window, from `hv_entry_window_start` to `hv_entry_window_end`, is restartable: it
+/// reads the gate, then loads the guest's registers and enters, and it reads everything it uses
+/// from the frame, at RSP, which it doesn't change, and stores nothing. hv's NMI handler moves an
+/// NMI that interrupts the window back to its start, so the gate's check repeats after the NMI,
+/// and a gate that the NMI's handling set keeps hv from entering. A VMLAUNCH that failed leaves its
+/// `jmp` in the window, and the repeat fails the same way.
+///
+/// # Safety
+///
+/// As for its callers, `vmlaunch` and `vmresume`: the current VMCS's host-state fields hold this
+/// processor's state, with `exit_rip()` in the host RIP field (this sets the host RSP field to its
+/// own frame); its controls and guest state keep the guest within what it may use; `gprs` points
+/// to the guest's registers, valid for reads and writes until it returns; and `gate` is null or
+/// points to a gate that stays valid for reads until it returns.
 #[verifier::external]
 // `#[unsafe(naked)]`, spelled so that verusfmt 0.7.4 can parse it.
 #[cfg_attr(all(), unsafe(naked))]
-unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64) -> u64 {
+unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64, gate: *const AtomicU32) -> u64 {
     naked_asm!(
         "push rbp",
         "push rbx",
@@ -39,12 +57,23 @@ unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64) -> u64 {
         "push r13",
         "push r14",
         "push r15",
+        "push rdx",
+        "push rsi",
         "push rdi",
         "mov rax, {host_rsp}",
         "vmwrite rax, rsp",
         "jbe 3f",
-        // TEST picks VMLAUNCH or VMRESUME; the loads keep its flags. RDI, the pointer, goes last.
-        "test rsi, rsi",
+        ".global hv_entry_window_start",
+        "hv_entry_window_start:",
+        "mov rax, [rsp + 16]",
+        "test rax, rax",
+        "jz 6f",
+        "cmp dword ptr [rax], 0",
+        "jne 5f",
+        "6:",
+        "mov rdi, [rsp]",
+        // CMP picks VMLAUNCH or VMRESUME; the loads keep its flags. RDI, the pointer, goes last.
+        "cmp qword ptr [rsp + 8], 0",
         "mov rax, [rdi]",
         "mov rcx, [rdi + 8]",
         "mov rdx, [rdi + 16]",
@@ -65,13 +94,15 @@ unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64) -> u64 {
         "jmp 3f",
         "2:",
         "vmresume",
+        ".global hv_entry_window_end",
+        "hv_entry_window_end:",
         // The entry failed: CF for VMfailInvalid, ZF for VMfailValid.
         "3:",
         "mov eax, 1",
         "jc 4f",
         "mov eax, 2",
         "4:",
-        "add rsp, 8",
+        "add rsp, 24",
         "pop r15",
         "pop r14",
         "pop r13",
@@ -79,6 +110,10 @@ unsafe extern "sysv64" fn vm_enter(gprs: *mut Gprs, resume: u64) -> u64 {
         "pop rbx",
         "pop rbp",
         "ret",
+        // The gate is closed: no entry.
+        "5:",
+        "mov eax, 3",
+        "jmp 4b",
         host_rsp = const HOST_RSP,
     );
 }
@@ -108,7 +143,7 @@ unsafe extern "sysv64" fn vm_exit() {
         "mov [rdi + 120], r15",
         "pop rax",
         "mov [rdi + 56], rax",
-        "add rsp, 8",
+        "add rsp, 24",
         "pop r15",
         "pop r14",
         "pop r13",
@@ -127,6 +162,15 @@ pub enum VmFail {
     Invalid,
     /// VMfailValid (ZF = 1): the current VMCS's VM-instruction error field holds the reason.
     Valid,
+}
+
+/// What a VM entry that didn't fail did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// The guest ran until its next VM exit.
+    Exited,
+    /// The gate wasn't 0, so hv didn't enter the guest.
+    Gated,
 }
 
 /// A guest's general-purpose registers by number: RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, and R8
@@ -348,9 +392,11 @@ pub fn exit_rip() -> u64
 }
 
 /// Launches the guest of the current VMCS, whose launch state is clear, with its general-purpose
-/// registers from `gprs` (§33.3 VMLAUNCH). Returns `Ok` at the next VM exit, with the guest's
-/// registers saved in `gprs`, or the failure of an entry that didn't happen. An entry that fails
-/// the checks on the guest state also exits, with bit 31 of the exit reason set (§29.8).
+/// registers from `gprs` (§33.3 VMLAUNCH), unless `gate` holds a value other than 0 (`vm_enter`;
+/// `None` for no gate). Returns `Exited` at the next VM exit, with the guest's registers saved in
+/// `gprs`, `Gated` if the gate kept hv from entering, or the failure of an entry that didn't
+/// happen. An entry that fails the checks on the guest state also exits, with bit 31 of the exit
+/// reason set (§29.8).
 ///
 /// # Safety
 ///
@@ -358,17 +404,14 @@ pub fn exit_rip() -> u64
 /// the host RIP field, so that the VM exit resumes hv; this wrapper sets the host RSP field. The
 /// VMCS's controls and guest state keep the guest within what it may use.
 #[verifier::external_body]
-pub unsafe fn vmlaunch(gprs: &mut Gprs) -> Result<(), VmFail>
+pub unsafe fn vmlaunch(gprs: &mut Gprs, gate: Option<&AtomicU32>) -> Result<Entry, VmFail>
     opens_invariants none
     no_unwind
 {
     // SAFETY: the caller guarantees that the VMCS's host state returns to `vm_exit` and that its
-    // guest state is sound; the trampoline saves and restores hv's callee-saved registers.
-    match unsafe { vm_enter(gprs, 0) } {
-        0 => Ok(()),
-        1 => Err(VmFail::Invalid),
-        _ => Err(VmFail::Valid),
-    }
+    // guest state is sound; the trampoline saves and restores hv's callee-saved registers, and
+    // only reads the gate, atomically.
+    entry(unsafe { vm_enter(gprs, 0, gate.map_or(ptr::null(), ptr::from_ref)) })
 }
 
 /// Resumes the guest of the current VMCS, whose launch state is launched, as `vmlaunch` does
@@ -378,15 +421,21 @@ pub unsafe fn vmlaunch(gprs: &mut Gprs) -> Result<(), VmFail>
 ///
 /// As for `vmlaunch`.
 #[verifier::external_body]
-pub unsafe fn vmresume(gprs: &mut Gprs) -> Result<(), VmFail>
+pub unsafe fn vmresume(gprs: &mut Gprs, gate: Option<&AtomicU32>) -> Result<Entry, VmFail>
     opens_invariants none
     no_unwind
 {
     // SAFETY: as for `vmlaunch`.
-    match unsafe { vm_enter(gprs, 1) } {
-        0 => Ok(()),
+    entry(unsafe { vm_enter(gprs, 1, gate.map_or(ptr::null(), ptr::from_ref)) })
+}
+
+/// What `vm_enter`'s result `r` reports.
+fn entry(r: u64) -> Result<Entry, VmFail> {
+    match r {
+        0 => Ok(Entry::Exited),
         1 => Err(VmFail::Invalid),
-        _ => Err(VmFail::Valid),
+        2 => Err(VmFail::Valid),
+        _ => Ok(Entry::Gated),
     }
 }
 

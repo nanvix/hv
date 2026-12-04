@@ -678,6 +678,31 @@ pub(crate) proof fn lemma_controls_ok(
     assert(host_state_ok(caps, p, host));
 }
 
+/// What `enter` hands back when the guest didn't run: the view of the block that it entered with,
+/// but for the injection, which the entry took out of the controls (`Exit::entered`).
+pub(crate) proof fn lemma_put_back(pre: Block, post: Block)
+    requires
+        post.vmcs.checked.guest == pre.vmcs.checked.guest,
+        post.vmcs.gprs == pre.vmcs.gprs,
+        post.vmcs.unchecked == pre.vmcs.unchecked,
+        post.vmcs.soft == pre.vmcs.soft,
+        post.vmcs.checked.controls == (VmcsControls {
+            event: 0,
+            event_error_code: 0,
+            entry_instruction_length: 0,
+            ..pre.vmcs.checked.controls
+        }),
+        post.filter == pre.filter,
+        post.timer == pre.timer,
+        post.nested_root == pre.nested_root,
+        post.vp_tag == pre.vp_tag,
+    ensures
+        post.guest() == (hv_virt::guest::spec::Guest { injection: None, ..pre.guest() }),
+{
+    assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
+    assert(post.guest().regs =~= pre.guest().regs);
+}
+
 /// A run keeps every part of a block's view that the guest can't change (`ran`), when it kept the
 /// VMCS fields that the view reads beside the guest state, the bits of CR0 and CR4 that hv owns,
 /// and the controls, but for the injection that the entry took out of them.

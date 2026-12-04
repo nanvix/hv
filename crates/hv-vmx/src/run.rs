@@ -22,9 +22,11 @@
 //! registers that differ from what the processor holds are written, since a write to CR2 or a
 //! debug register serializes, and a root's entries and exits touch none while no child runs.
 
+use core::sync::atomic::AtomicU32;
+
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
-use hv_intrinsics::vmx::{self, Gprs, VmFail};
+use hv_intrinsics::vmx::{self, Entry, Gprs, VmFail};
 use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
 
@@ -195,6 +197,8 @@ pub enum NotRun {
     Invalid,
     /// A VMX instruction failed.
     Failed(VmFail),
+    /// The CPU's gate kept hv from entering the guest: hv has work for the CPU first.
+    Gated,
 }
 
 /// What a VM exit reports (§30.2).
@@ -521,9 +525,10 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 }
 
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
-/// VMRESUME while it's launched, if it passes the VM-entry checks and its controls use only the
-/// fields that `run` writes; then returns the guest's next exit, with the guest's state read back
-/// into `vmcs`. A VM entry that fails after the checks leaves the launch state as it was (§29.8).
+/// VMRESUME while it's launched, if it passes the VM-entry checks, its controls use only the
+/// fields that `run` writes, and `gate` holds 0 at the entry (`None` for no gate,
+/// `vmx::vmlaunch`); then returns the guest's next exit, with the guest's state read back into
+/// `vmcs`. A VM entry that fails after the checks leaves the launch state as it was (§29.8).
 ///
 /// The shadow's controls stay as the caller set them, since `run` writes them all again before
 /// the next entry. A VM exit also updates two VM-entry controls in the VMCS (§30.2): it clears the
@@ -539,17 +544,20 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// `run` also switches the guest's soft registers through `soft`, the processor's: it loads a
 /// child's (`child`) before the entry and saves them after the guest ran, and for the root, it
 /// loads the ones that hv set since the root last ran, after the root's own come back from a
-/// child's (module docs).
+/// child's (module docs). A gated entry leaves the soft registers in `vmcs` as they were.
 ///
 /// # Safety
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
 /// what it may use. `soft` is this processor's.
-pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs, soft: &mut SoftSwitch, child: bool) -> (r: Result<
-    Exit,
-    NotRun,
->)
+pub unsafe fn run(
+    caps: &Caps,
+    vmcs: &mut Vmcs,
+    gate: Option<&AtomicU32>,
+    soft: &mut SoftSwitch,
+    child: bool,
+) -> (r: Result<Exit, NotRun>)
     ensures
         spec::kept(*old(vmcs), *final(vmcs)),
         r is Ok ==> hv_hwspec::vmx::entry::vm_entry_checks_pass(
@@ -558,6 +566,7 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs, soft: &mut SoftSwitch, child: bo
             old(vmcs).launched,
             old(vmcs).launched,
         ),
+        r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
         // T8 at the hardware: unless `run` refused the shadow, and so executed no VMLAUNCH or
         // VMRESUME, the VMCS that its entry finds, the shadow written over whatever the VMCS held
         // before, passes the VM-entry checks (`spec::ran`, and `proofs::lemma_t8` for hv-spec's T8).
@@ -593,13 +602,15 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs, soft: &mut SoftSwitch, child: bo
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
         if launched {
-            vmx::vmresume(&mut gprs)
+            vmx::vmresume(&mut gprs, gate)
         } else {
-            vmx::vmlaunch(&mut gprs)
+            vmx::vmlaunch(&mut gprs, gate)
         }
     };
-    if let Err(failed) = entered {
-        return Err(NotRun::Failed(failed));
+    match entered {
+        Ok(Entry::Exited) => {},
+        Ok(Entry::Gated) => return Err(NotRun::Gated),
+        Err(failed) => return Err(NotRun::Failed(failed)),
     }
     vmcs.gprs = gprs.regs;
     save_soft(vmcs, soft, child);

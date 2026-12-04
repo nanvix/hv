@@ -17,8 +17,8 @@ use hv_spec::abi::decode::policy::{
     cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
 };
 use hv_spec::abi::decode::vp::{
-    decode as decode_vp, dirty_wf, has_run_page, known_register, names as decode_names, vp_dirty,
-    vp_register,
+    assocs, decode as decode_vp, dirty_wf, entry_valid, has_run_page, known_register,
+    names as decode_names, vp_dirty, vp_register,
 };
 use hv_spec::abi::decode::{Inputs, header_vp, invalid, le_u16, le_u32, malformed, value};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
@@ -29,22 +29,23 @@ use hv_spec::abi::{U64_RANGE, reg_value};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, tsc_register};
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, tsc_register, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
 use hv_spec::invariant::inv;
 use hv_spec::prim::Regs;
-use hv_spec::prim::{Frame, VpRef};
-use hv_spec::state::{CpuidKey, State};
+use hv_spec::prim::{Frame, RegId, VpRef};
+use hv_spec::state::{CpuidKey, State, Vp};
 use vstd::arithmetic::div_mod::lemma_div_denominator;
 use vstd::arithmetic::power::{lemma_pow_positive, pow};
 use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
-use super::super::spec::{entry_at, range_at, refused, result_bytes, result_status};
+use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
 use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
-use crate::partition::vp::spec::names_of;
+use crate::partition::vp::spec::{names_of, pairs_valid, regs_of, valid_all};
 use crate::partition::{Error, Reason};
+use crate::ports::Vps;
 use crate::ports::spec::{cpuid_of, msr_set};
 use crate::ports::vps::{CpuidEntry, MAX_VPS};
 
@@ -337,9 +338,12 @@ pub(super) proof fn lemma_le_bytes_split(x: nat, a: nat, b: nat)
 {
     lemma_pow_positive(256, a);
     if a == 0 {
-        reveal(pow);
+        assert(pow(256, 0) == 1) by {
+            reveal(pow);
+        }
+        assert(x / pow(256, 0) as nat == x);
         assert(le_bytes(x, 0) =~= Seq::<u8>::empty());
-        assert(le_bytes(x, b) =~= le_bytes(x, 0) + le_bytes(x / pow(256, 0) as nat, b));
+        assert(le_bytes(x, 0) + le_bytes(x, b) =~= le_bytes(x, b));
     } else {
         let m = (a - 1) as nat;
         lemma_le_bytes_split(x / 256, m, b);
@@ -471,6 +475,70 @@ pub(super) proof fn lemma_get_registers_known(s: State, i: Inputs)
     ensures
         decode_vp(s, i) == get_registers_call(s, i),
 {
+}
+
+/// The registers that the first `n` of `pairs` give, which are the first `n` `RegisterAssoc`s of
+/// SET_VP_REGISTERS' input page `p`, are the ones that the page's give.
+pub(super) proof fn lemma_assocs(p: Seq<u8>, pairs: Seq<(u32, u128)>, n: nat)
+    requires
+        n <= pairs.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] pairs[j] == assoc_at(p, j),
+    ensures
+        regs_of(pairs.take(n as int)) == assocs(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_assocs(p, pairs, (n - 1) as nat);
+        assert(pairs.take(n as int).drop_last() =~= pairs.take(n - 1));
+        assert(pairs[n - 1] == assoc_at(p, n - 1));
+    }
+}
+
+/// The `n` `pairs` of SET_VP_REGISTERS' input page `p` are all values that VP `vp` may hold, as
+/// the port checks them, exactly when every `RegisterAssoc` holds one, as hv-spec says.
+pub(super) proof fn lemma_pairs_valid<V: Vps>(vp: Vp, p: Seq<u8>, pairs: Seq<(u32, u128)>, n: nat)
+    requires
+        pairs.len() == n,
+        forall|j: int| 0 <= j < n ==> #[trigger] pairs[j] == assoc_at(p, j),
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+    ensures
+        pairs_valid::<V>(vp.cpuid, pairs) <==> forall|k: int|
+            0 <= k < n ==> #[trigger] entry_valid(vp, p, k),
+{
+    if pairs_valid::<V>(vp.cpuid, pairs) {
+        assert forall|k: int| 0 <= k < n implies #[trigger] entry_valid(vp, p, k) by {
+            lemma_entry_valid::<V>(vp, p, pairs, k);
+        }
+    }
+    if forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(vp, p, k) {
+        assert forall|k: int| 0 <= k < pairs.len() implies V::value_valid(
+            vp.cpuid,
+            #[trigger] pairs[k].0 as nat,
+            pairs[k].1 as int,
+        ) by {
+            lemma_entry_valid::<V>(vp, p, pairs, k);
+        }
+    }
+}
+
+/// Pair `k` of SET_VP_REGISTERS' input page `p`, `pairs[k]`, holds a value that VP `vp` may hold,
+/// as the port checks it, exactly when its `RegisterAssoc` does, as hv-spec says.
+proof fn lemma_entry_valid<V: Vps>(vp: Vp, p: Seq<u8>, pairs: Seq<(u32, u128)>, k: int)
+    requires
+        0 <= k < pairs.len(),
+        pairs[k] == assoc_at(p, k),
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+    ensures
+        entry_valid(vp, p, k) == V::value_valid(vp.cpuid, pairs[k].0 as nat, pairs[k].1 as int),
+{
+    reveal(values_valid);
+    let (id, value) = (pairs[k].0 as nat, pairs[k].1 as int);
+    let one = Map::<RegId, int>::empty().insert(id, value);
+    assert(values_valid(vp, one) == valid_all::<V>(vp.cpuid, one));
+    assert(one.contains_key(id) && one[id] == value);
+    assert(one.dom() =~= set![id]);
 }
 
 /// GET_VP_REGISTERS' values take 16 bytes each.

@@ -142,6 +142,18 @@ pub open spec fn valid_all<V: Vps>(cpuid: Map<CpuidKey, (nat, nat, nat, nat)>, r
     forall|n: RegId| #[trigger] regs.contains_key(n) ==> V::value_valid(cpuid, n, regs[n])
 }
 
+/// A VP with CPUID table `cpuid` may hold each of the input's `pairs`, later ones for a name
+/// included: SetVpRegisters checks every pair before it writes any (hv-spec's
+/// `decode::vp::written`).
+pub open spec fn pairs_valid<V: Vps>(
+    cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
+    pairs: Seq<(u32, u128)>,
+) -> bool {
+    forall|k: int|
+        #![trigger pairs[k]]
+        0 <= k < pairs.len() ==> V::value_valid(cpuid, pairs[k].0 as nat, pairs[k].1 as int)
+}
+
 /// SetVpRegisters' lists: the input's `pairs` name registers that v0 knows, and the register
 /// page's dirty fields `dirty` name distinct ones that v0 knows, but neither the TSC nor the
 /// interrupt state.
