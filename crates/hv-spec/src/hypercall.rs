@@ -315,7 +315,9 @@ pub open spec fn valid(s: State, call: Call) -> bool {
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {
-            vp::idle_child_vp(s, vp) && vp::values_valid(s.vp(vp), regs)
+            &&& vp::idle_child_vp(s, vp)
+            &&& vp::values_valid(s.vp(vp), regs)
+            &&& vp::page_regs_valid(s.partitions[vp.partition], regs)
         },
         Call::SetVpCpuid { vp, entries } => {
             &&& partition::in_setup(s, vp.partition)
@@ -379,7 +381,8 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
 /// on guest memory, and LogRead's and Stats' on hv's log and counters, which the model leaves
 /// out; guest-pt-walker specifies TranslateGva against hv-hwspec. A VP's TSC is the host's TSC
 /// plus its partition's offset, so GetVpState may read any TSC, and SetVpState reports the
-/// offset it sets.
+/// offset it sets. GetVpState reads the hypercall page's registers from the VP's partition
+/// (`vp::read_regs`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
         Call::CreatePartition => out is Partition && partition::unused(s, out->id),
@@ -389,9 +392,7 @@ pub open spec fn output(s: State, call: Call, out: Output) -> bool {
         Call::GetVpState { vp, ids, dirty } => {
             let tsc = vp::tsc_register();
             &&& out is State
-            &&& out->regs.remove(tsc) == s.vp(vp).regs.union_prefer_right(dirty).restrict(
-                ids,
-            ).remove(tsc)
+            &&& out->regs.remove(tsc) == vp::read_regs(s, vp, ids, dirty).remove(tsc)
             &&& out->regs.contains_key(tsc) == ids.contains(tsc)
         },
         Call::SetVpState { vp: _, regs, activity: _ } => if regs.contains_key(vp::tsc_register()) {
