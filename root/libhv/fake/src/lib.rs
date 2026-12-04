@@ -297,6 +297,18 @@ fn fail(arg_status: &mut u16, kind: io::ErrorKind, status: Status) -> io::Result
     Err(kind.into())
 }
 
+/// The error of an ioctl that hvdrv's version doesn't know: ENOTTY on Linux, where hvdrv runs,
+/// and an unsupported request where the fake runs without Linux's error numbers.
+fn unknown_ioctl() -> io::Error {
+    /// Linux's ENOTTY.
+    const ENOTTY: i32 = 25;
+    if cfg!(target_os = "linux") {
+        io::Error::from_raw_os_error(ENOTTY)
+    } else {
+        io::ErrorKind::Unsupported.into()
+    }
+}
+
 /// The `status` field of `ioctl`'s argument, if it has one.
 fn status<'a>(ioctl: &'a mut Ioctl<'_>) -> Option<&'a mut u16> {
     match ioctl {
@@ -382,9 +394,9 @@ unsafe impl Device for FakeHv {
         match ioctl {
             Ioctl::GetInfo(info) => *info = state.info,
             Ioctl::GetInfoEx(extended) => {
-                // hvdrv's version 0 doesn't know the ioctl (ENOTTY).
+                // hvdrv's version 0 doesn't know the ioctl.
                 if state.info.version < 1 {
-                    return Err(io::ErrorKind::Unsupported.into());
+                    return Err(unknown_ioctl());
                 }
                 *extended = uapi::InfoEx {
                     fast_paths: state.fast_paths.0,
