@@ -794,9 +794,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.shut_claim(p, i, c)
     }
 
-    /// Parks VP `index` of child `p`, which a dispatch on another CPU ran until a triple fault shut
-    /// it down, with what the dispatch kept of it, `c`: no dispatch takes the VP until a call
-    /// revives it under the lock. hv's DispatchVp glue calls it under the lock after such a run.
+    /// Parks VP `index` of child `p`, which a dispatch ran until a triple fault shut it down, with
+    /// what the dispatch kept of it, `c`: no dispatch takes the VP until a call revives it under
+    /// the lock. hv's DispatchVp glue calls it under the lock after such a run, on the CPU that ran
+    /// it.
     /// The model's DispatchVp already took effect, so the table still refines `_pre`.
     pub fn park_shut(&mut self, p: u64, index: u32, c: V::Shut, _pre: Ghost<State>)
         requires
