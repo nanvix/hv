@@ -307,18 +307,24 @@ new model, so each goes to the owner for approval, in this order:
 
 ## Scenarios and CI
 
-- **`svm-probe`:** the probe, booted by `cargo xtask qemu` under TCG with `-cpu max,+svm,+npt`, as a step of CI's
-  checks. It proves that the hosted runners' QEMU runs nested SVM.
-- **`svm-smoke`:** hv itself on `max,+svm,+npt`, one stage per layer as it lands. Each stage logs a line that the
-  scenario matches, which the layer's owner confirms:
-  1. SVM detected and enabled on every CPU;
-  2. a flat test guest run through the VMCB layer, without the root (a test feature, like VMX's): CPUID, HLT, and I/O
-     exits, lengths from the decoder, and an injected event;
-  3. the test guest under NPT: a nested fault on an unmapped page, then a remap with the deferred flush;
-  4. the root under SVM, with the root smoke test's checks over the identity NPT;
-  5. children, once the DispatchVp chain is on `main`.
-- **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush. A manual run under WHPX on
-  the AMD development host goes first; a bare-metal AMD run follows ([bare metal](../bare-metal.md)).
+Every SVM scenario sets the scenario key `svm`, so one `cargo xtask qemu` command runs it under TCG
+(`-cpu max,+svm,+npt`) in CI and under WHPX (`-cpu host`) on the AMD development host. A scenario passes when its
+guest or hook exits through QEMU's debug-exit port with success and the log lines that its layer's owner names
+appear on COM1.
+- **`svm-probe`:** the probe, as a step of CI's checks. It proves that the hosted runners' QEMU runs nested SVM, and
+  can move to the nightly runs once the stages below run in CI.
+- **hv's SVM stages,** one scenario each, added as their layers land. Earlier ones keep running, so a failure names
+  its layer, and each runs as a step of CI's checks:
+  1. `svm-smoke`: SVM detected and enabled on every CPU, four of them, without a guest;
+  2. `svm-guest`: a flat test guest run through the VMCB layer, without the root (a test feature, like VMX's):
+     CPUID, HLT, and I/O exits, lengths from the decoder, and an injected event; then the same guest under NPT, with
+     a nested fault on an unmapped page and a remap with the deferred flush;
+  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT;
+  4. children: the child scenarios gain SVM variants once the DispatchVp chain is on `main`.
+- **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
+  shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
+  WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
+  ([bare metal](../bare-metal.md)).
 
 ## AMD-Vi
 
@@ -331,9 +337,11 @@ a dev-only override, as VMX's QEMU scenarios do without a catch-all VT-d unit.
 ## Cross-line items
 
 These touch crates that the DispatchVp chain uses, so they wait for the chain and for their owners' agreement:
-- **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches names VMX's
-  VM-transition model. Under SVM, VMRUN and #VMEXIT switch a different set (CR2 and DR6 are in the VMCB; the VMLOAD
-  set isn't switched by VMRUN). The split becomes a function of the backend.
+- **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
+  DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
+  others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
+  SVM it's the VMCB's save area, without the state that VMLOAD and VMSAVE move. That part becomes a function of the
+  backend.
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
   policy use VMX's CR-exit model. Under SVM, every intercepted CR access exits.
 - **The hypercall instruction, hv-abi-v0 and hvdrv:** AMD runs VMMCALL; VMCALL raises #UD. `hvdrv` and `libhv` use
@@ -342,9 +350,11 @@ These touch crates that the DispatchVp chain uses, so they wait for the chain an
   `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
   nested-paging trait built on the format trait, waits for the chain.
 - **Mitigations, world-switch:** IBPB on both directions of each dispatch (the owner's rule), IA32_SPEC_CTRL, the
-  return-stack fill after #VMEXIT, and SRSO. They run before STGI, so no NMI can arrive first. Every path out of a
-  conditional mitigation reaches an LFENCE before hv's first return (#1309). They land before any AMD hardware run
-  with untrusted children; TCG can't test them.
+  return-stack fill after #VMEXIT, and SRSO. Their first step is AMD's enumeration: `hv-vp`'s mitigation choice
+  reads only Intel's (CPUID leaf 7 and IA32_ARCH_CAPABILITIES), while AMD reports IBPB, IBRS, STIBP, SSBD, and PSFD
+  in CPUID 8000_0008h's EBX; without it, hv finds no IBPB and doesn't switch IA32_SPEC_CTRL on AMD. The mitigations
+  run before STGI, so no NMI can arrive first, and every path out of a conditional one reaches an LFENCE before hv's
+  first return (#1309). They land before any AMD hardware run with untrusted children; TCG can't test them.
 
 ## Work plan
 
@@ -381,14 +391,14 @@ flowchart LR
     M3 --> N4
     M4 --> N6
     V10 --> N6
-    P["svm-probe in CI"] --> S["svm-smoke stages"]
+    P["svm-probe in CI"] --> S["SVM scenario stages"]
     W --> S
     V10 --> S
     N4 --> S
 ```
 
-The probe is part 0 (#1059, #1060), and the PLAN order is #1326. AMD-Vi and the cross-line items follow the root's
-run under SVM.
+The probe is part 0 (#1059, #1060), the PLAN order is #1326, and `svm-probe` joins CI in #1328. AMD-Vi and the
+cross-line items follow the root's run under SVM.
 
 ## Open points
 
