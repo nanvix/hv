@@ -250,12 +250,12 @@ pub open spec fn frame_ok(a: u64, width: u64) -> bool {
     a & 0xfff == 0 && a >> width == 0
 }
 
-/// The bitmaps of a filter at `pa`, I/O bitmaps A and B and the MSR bitmap in the three frames
-/// from `pa`, lie below 2^`width` (`ControlBlock::filter_wf`).
-pub open spec fn filter_frames_ok(pa: u64, width: u64) -> bool {
-    &&& frame_ok(pa, width)
-    &&& frame_ok((pa + 0x1000) as u64, width)
-    &&& frame_ok((pa + 0x2000) as u64, width)
+/// The bitmaps of a filter whose I/O bitmaps A and B are the two frames from `io_pa` and whose MSR
+/// bitmap is the frame at `msr_pa` lie below 2^`width` (`ControlBlock::filter_wf`).
+pub open spec fn filter_frames_ok(io_pa: u64, msr_pa: u64, width: u64) -> bool {
+    &&& frame_ok(io_pa, width)
+    &&& frame_ok((io_pa + 0x1000) as u64, width)
+    &&& frame_ok(msr_pa, width)
 }
 
 impl Block {
