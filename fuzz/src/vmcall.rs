@@ -67,8 +67,8 @@ struct Vmcall {
     r8: Register,
     privilege: Privilege,
     /// What the root writes to the start of the frame that RDX names, if it's the root's RAM,
-    /// before the call: its input page, for a call that has one.
-    input: Vec<u8>,
+    /// before the call: its input page's 8-byte words, for a call that has one.
+    input: Vec<u64>,
     /// A rep call's deadline passes at the check after this many, at each of its runs; or never.
     deadline: Option<u8>,
     /// The identity maps' and the IOTLB drain's failures during the call; none if `None`.
@@ -197,11 +197,13 @@ impl Hv {
             .or_insert_with(|| Box::new([0; PAGE_SIZE]))
     }
 
-    /// The root writes `bytes` to the start of frame `frame`, if that's its RAM.
-    fn write(&mut self, frame: u64, bytes: &[u8]) {
+    /// The root writes `words` to the start of frame `frame`, if that's its RAM.
+    fn write(&mut self, frame: u64, words: &[u64]) {
         if self.table.root_ram(frame) {
-            let length = bytes.len().min(PAGE_SIZE);
-            self.page(frame)[..length].copy_from_slice(&bytes[..length]);
+            let page = self.page(frame);
+            for (slot, word) in page.chunks_exact_mut(8).zip(words) {
+                slot.copy_from_slice(&word.to_le_bytes());
+            }
         }
     }
 
