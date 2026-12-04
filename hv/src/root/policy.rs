@@ -228,11 +228,11 @@ fn discovery(tsc_hz: u64) -> [Regs; 6] {
 
 /// For each topology level type, 1 (SMT) to 6 (die group), that CPUID leaf 1FH, or else 0BH,
 /// lists, the number of the root's logical processors in `cpu`'s domain at that level: the CPUs
-/// that run root vCPUs, the root-role CPUs that run guests (`vmx::runs_guests`), as in the ICR
-/// emulation's table (`sipi::root_cpus`), whose x2APIC IDs agree with `cpu`'s above the level's
-/// shift. 0 for the others keeps the CPU's own counts. The processor has a leaf where the maximum
-/// basic leaf reaches it and its subleaf 0 reports a nonzero EBX[15:0], as the SDM detects leaves
-/// 1FH and 0BH: a processor may report 1FH empty and list its topology in 0BH.
+/// that run root vCPUs, the root-role CPUs that run guests (`vmx::runs_guests`), whose x2APIC IDs
+/// agree with `cpu`'s above the level's shift. 0 for the others keeps the CPU's own counts. The
+/// processor has a leaf where the maximum basic leaf reaches it and its subleaf 0 reports a nonzero
+/// EBX[15:0], as the SDM detects leaves 1FH and 0BH: a processor may report 1FH empty and list its
+/// topology in 0BH.
 fn topology(cpu: &PerCpu) -> [u16; 6] {
     let mut counts = [0; 6];
     let max = cpu::cpuid(0, 0).eax;
