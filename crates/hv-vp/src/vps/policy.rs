@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a child's VPs may hold: so far, the MSRs that hv can handle for a child, and the policy
-//! words that the directory keeps of them.
+//! What a child's VPs may hold and see: so far, the MSRs that hv can handle for a child, the
+//! policy words that the directory keeps of them, and the CPUID results that hv can virtualize and
+//! accepts (`cpuid`).
 
 use vstd::prelude::*;
 
@@ -18,12 +19,15 @@ use proofs::*;
 #[cfg(verus_only)]
 use spec::*;
 
+pub mod cpuid;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
+
+pub use cpuid::{allowed, supported};
 
 verus! {
 
