@@ -18,8 +18,8 @@ impl CallCode {
     /// with the register page's dirty fields in place of hv's copy, as the calls that read
     /// registers see them. The walk only reads: it doesn't set accessed or dirty bits. A walk
     /// that fails isn't a failed call: its [`TranslateResult`] says why. Fails with
-    /// `INVALID_PARAMETER` (reserved bits), `INVALID_PARTITION_ID` (not a child),
-    /// `INVALID_VP_INDEX`, or `INVALID_VP_STATE` (running).
+    /// `INVALID_PARAMETER` (reserved bits, or a reserved dirty bit in the register page),
+    /// `INVALID_PARTITION_ID` (not a child), `INVALID_VP_INDEX`, or `INVALID_VP_STATE` (running).
     pub const TRANSLATE_GVA: Self = Self(0x0301);
     /// [`AssertInterruptInput`]. Makes an NMI or a fixed interrupt pending for a VP of a child,
     /// whatever the VP's state; asserting an event that is already pending changes nothing. If

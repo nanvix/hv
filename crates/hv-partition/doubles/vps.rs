@@ -12,10 +12,16 @@ use core::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use super::*;
-use crate::partition::Phase;
+use hv_abi_verus::diag::VpStats;
+use hv_abi_verus::policy::XSAVE_COMPONENTS;
 use hv_abi_verus::register::RegisterName;
 use hv_abi_verus::register::register_name as name;
+use hv_hypercall::page::Page;
+use hv_mm::frames::Frames;
+use hv_partition::partition::Phase;
+use hv_partition::ports::vps::*;
+use hv_partition::ports::{AddressSpace, NoMemory};
+use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and its child's EPT root.
@@ -81,6 +87,11 @@ pub const HANDLEABLE: [u32; 4] = [0x174, 0x175, 0x176, 0xc000_0080];
 
 /// The leaf that the double refuses in a CPUID table, Intel PT's.
 pub const HIDDEN_LEAF: u32 = 0x14;
+
+/// AMX's XSAVE components, its tile configuration (XTILECFG, component 17) and its tile data
+/// (XTILEDATA, component 18), whose state hv doesn't switch: the double refuses them where leaf
+/// 0Dh lists the components, in its subleaf 0.
+pub const AMX: u32 = (1 << 17) | (1 << 18);
 
 /// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
 pub const RFLAGS: u32 = 0x0002_0011;
@@ -210,9 +221,9 @@ impl Vps for Directory {
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
         self.regs.remove(&(p, i));
+        self.halted.remove(&(p, i));
         self.events.remove(&(p, i));
         self.cpuid.remove(&(p, i));
-        self.halted.remove(&(p, i));
         self.states.remove(&(p, i));
         if let Some(record) = self.records.remove(&(p, i)) {
             for frame in record.frames {
@@ -449,8 +460,10 @@ impl Vps for Directory {
     }
 
     fn allowed(&self, entry: CpuidEntry) -> bool {
-        // Intel PT, and AMX's tile data among the XSAVE components.
-        entry.leaf != HIDDEN_LEAF && !(entry.leaf == 0xd && entry.result[0] & (1 << 17) != 0)
+        // Intel PT, and AMX's components in leaf 0Dh's subleaf 0, by the subleaf's entry or the
+        // leaf's entry for every subleaf.
+        let components = entry.leaf == 0xd && (entry.subleaf == 0 || !entry.significant);
+        entry.leaf != HIDDEN_LEAF && !(components && entry.result[0] & AMX != 0)
     }
 
     fn supported_cpuid(&self, leaf: u32, subleaf: u32) -> [u32; 4] {
@@ -475,11 +488,29 @@ impl Vps for Directory {
             let frame = frames.take(p).map_err(|_| NoMemory)?;
             self.records.get_mut(&(p, i)).unwrap().frames.push(frame);
         }
+        let before = features(self.cpuid.get(&(p, i)));
         let table = self.cpuid.entry((p, i)).or_default();
         for entry in entries {
             let subleaf = entry.significant.then_some(entry.subleaf);
             table.insert((entry.leaf, subleaf), entry.result);
         }
+        // A change in the XSAVE components that the table enables resets XFEM (hv-spec's
+        // `cpuid_reset_regs`).
+        if features(self.cpuid.get(&(p, i))) != before
+            && let Some(regs) = self.regs.get_mut(&(p, i))
+        {
+            regs.remove(&XFEM);
+        }
         Ok(())
     }
+}
+
+/// The XSAVE components that CPUID table `table` enables, as hv-spec's `xsave::features` has them:
+/// x87 and SSE, and those that leaf 0Dh gives for subleaf 0, by its entry for the subleaf or else
+/// its entry for every subleaf, that a child may use.
+fn features(table: Option<&CpuidTable>) -> u64 {
+    let eax = table
+        .and_then(|t| t.get(&(0xd, Some(0))).or_else(|| t.get(&(0xd, None))))
+        .map_or(0, |r| r[0]);
+    (3 | u64::from(eax)) & XSAVE_COMPONENTS
 }
