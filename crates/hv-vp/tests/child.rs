@@ -903,12 +903,12 @@ fn a_pending_exception_event_becomes_the_next_entrys_delivery() {
     assert_eq!(real.redo, Some(gp), "no error code in real mode");
     let mut db = record();
     db.block.set_reg(Reg::Dr6, 0xffff_0ff0);
-    db.event0 = 1 | (1 << 16) | (0x4000 << 64);
+    db.event0 = 1 | (1 << 16) | (0x1_0000_4010 << 64);
     assert!(take_event(&mut db));
     assert_eq!(
         db.block.reg(Reg::Dr6),
         0xffff_4ff0,
-        "a #DB records BS in DR6"
+        "a #DB records BS in DR6, and not its parameter's bits that report no condition"
     );
     let mut none = record();
     let before = (none.redo, none.block.reg(Reg::Cr2));

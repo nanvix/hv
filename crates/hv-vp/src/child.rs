@@ -24,7 +24,7 @@ use hv_virt::exit::{Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflect, reflection};
+use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 
 use crate::inputs::Inputs;
 use crate::record::Record;
@@ -250,9 +250,11 @@ pub open spec fn both_pending<B>(rec: Record<B>) -> bool {
 /// (hv-abi's `PendingException`), into the delivery that the VP's next entry makes first, as hv
 /// delivers an exception that it reflects (hv-virt's `reflect`): the event's vector, its error code
 /// where the event delivers one, but not in real mode, where no exception pushes one, and its
-/// parameter as the exception's payload, which a #DB records in DR6 and a #PF in CR2. The event is
-/// no longer pending then. False, with nothing changed, if a delivery already waits: a VP holds at
-/// most one of the two (`both_pending`).
+/// parameter as the exception's payload, which a #PF records in CR2 and a #DB in DR6. A #DB's
+/// parameter reports debug conditions only, as hv-vmx takes a #DB's exit qualification: hv ignores
+/// its bits outside `DEBUG_CONDITIONS`, which would clear DR6's fixed bits or set its reserved high
+/// half. The event is no longer pending then. False, with nothing changed, if a delivery already
+/// waits: a VP holds at most one of the two (`both_pending`).
 pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
     requires
         old(rec).wf(),
@@ -289,12 +291,15 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
     } else {
         None
     };
-    let exception = Exit::Exception {
-        vector: vector as u8,
-        error_code,
-        payload: (event >> 64) as u64,
-        software: false,
+    let parameter = (event >> 64) as u64;
+    let payload = if vector == 1 {
+        parameter & DEBUG_CONDITIONS
+    } else if vector == 14 {
+        parameter
+    } else {
+        0
     };
+    let exception = Exit::Exception { vector: vector as u8, error_code, payload, software: false };
     let (now, recorded) = reflect(exception, 0, recorded_by(&rec.block));
     record(&mut rec.block, recorded);
     rec.redo = Some(now);
