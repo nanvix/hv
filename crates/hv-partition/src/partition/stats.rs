@@ -2,15 +2,16 @@
 // Licensed under the MIT License.
 
 //! What GetStats reports of the partitions, the pool, and the VPs (hv-abi's `HvStats`,
-//! `PartitionStats`, and `VpStats`). hv-abi fixes none of the values, and a call on anything but a
-//! child, or on a VP that it doesn't have, fails. A child's counts are its address space's
-//! (`spec::counted_child`), which its memory calls keep: the guest frames that it maps, which its
-//! view holds, and the pool frames that hold its tables. So what Stats says of a child's memory
-//! depends only on its view and on the pool (T6). Its VPs, and their counters, are the VP
-//! directory's, whose dispatches keep the counters.
+//! `PartitionStats`, and `VpStats`), and of the frame table (hv-abi's `FrameStats`). hv-abi fixes
+//! none of the values, and a call on anything but a child, or on a VP that it doesn't have, fails.
+//! A child's counts are its address space's (`spec::counted_child`), which its memory calls keep:
+//! the guest frames that it maps, which its view holds, and the pool frames that hold its tables.
+//! So what Stats says of a child's memory depends only on its view and on the pool (T6). Its VPs,
+//! and their counters, are the VP directory's, whose dispatches keep the counters.
 
 use super::*;
 use hv_abi_verus::diag::VpStats;
+use hv_mm::frames::Census;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
 
@@ -90,6 +91,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let free = self.frames.free_len() as u64;
         let used = self.frames.used_len() as u64;
         Counts { partitions, pool_frames: adjust(free, used, 0), pool_free: free }
+    }
+
+    /// The frame table's census: how many of its frames each owner holds, in constant time.
+    pub fn census(&self) -> (census: Census)
+        requires
+            self.wf(),
+        ensures
+            census.frames == census.hv + census.root + census.shared + census.pool_free
+                + census.pool_used + census.reserved,
+    {
+        self.frames.census()
     }
 
     /// Child `p`'s counts, or `None` if `p` isn't a child: its VPs, the guest frames that its
