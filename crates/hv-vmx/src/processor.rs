@@ -14,7 +14,9 @@
 //! failed the checks, or fell outside the form that hv-virt's view reads (`Block::is_canonical`),
 //! the block keeps the state it entered with and the exit is unsupported, so the block stays
 //! valid without trusting the processor. A VMX instruction that fails although its operands are
-//! sound never returns: the processor stops there.
+//! sound never returns: the processor stops there. An entry that the processor's gate holds back
+//! (`Cpu::set_gate`) runs nothing and reports `Exit::Gated`: the block keeps its launch state, and
+//! the injection that the entry planned comes back as the interrupted event, which hv redelivers.
 //!
 //! The entry checks on a canonical block split into the ones on its controls and the processor's
 //! host state (`controls_ok`) and the ones on its guest's view (`accepts`, `spec::accepts`), so
@@ -267,7 +269,8 @@ impl Cpu {
         }
     }
 
-    /// Hands back a block whose entry ran nothing, because a machine check failed it: the state
+    /// Hands back a block whose entry ran nothing, because the gate held it back or a machine check
+    /// failed it: the state
     /// that `enter` prepared (`prepared`, whose guest state `saved` and soft registers `soft`
     /// hold), but for the injection, which stays pending, and which this takes out of the controls.
     fn hold(
@@ -340,8 +343,8 @@ impl Cpu {
     }
 
     /// The rest of `enter` once the run is over (`outcome`): hands back the block that `enter`
-    /// prepared (`prepared`, whose guest state `saved` and soft registers `soft` hold) if a
-    /// machine check failed the entry, so that the guest didn't run; decodes the exit and checks
+    /// prepared (`prepared`, whose guest state `saved` and soft registers `soft` hold) if the
+    /// gate held the entry back or a machine check failed it, so that the guest didn't run; decodes the exit and checks
     /// the state that it saved if the guest ran; and puts back `saved` if that state fails the
     /// checks or falls outside the form that hv-virt's view reads, or if the shadow failed them.
     fn conclude(
@@ -415,16 +418,18 @@ impl Cpu {
             Ok(exit) => exit.reason == 0x8000_0029,
             Err(_) => false,
         };
-        if checked_out {
+        // Nor does a gated entry run the guest, or deliver anything.
+        let gated = matches!(outcome, Err(run::NotRun::Gated));
+        if checked_out || gated {
             // The injection that the entry planned is still pending, and goes first at the next
             // entry.
             self.hold(block, &saved, soft, Ghost(prepared));
-            return ExitInfo {
-                exit: Exit::MachineCheck { entry: true },
-                insn_len: 0,
-                interrupted: planned,
-                reason: 0x8000_0029,
+            let (exit, reason) = if gated {
+                (Exit::Gated, 0)
+            } else {
+                (Exit::MachineCheck { entry: true }, 0x8000_0029)
             };
+            return ExitInfo { exit, insn_len: 0, interrupted: planned, reason };
         }
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
@@ -657,7 +662,9 @@ impl Processor for Cpu {
         );
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
-        let ran = unsafe { run::run(&self.caps, &mut block.vmcs, &mut self.soft, block.child) };
+        let ran = unsafe {
+            run::run(&self.caps, &mut block.vmcs, self.gate, &mut self.soft, block.child)
+        };
         if matches!(ran, Err(run::NotRun::Failed(_))) {
             // A VMX instruction failed although the shadow passed the checks, which leaves the
             // VMCS's launch state unknown: the processor stops there.

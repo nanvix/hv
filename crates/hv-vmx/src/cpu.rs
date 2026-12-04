@@ -5,6 +5,8 @@
 //! hv-intrinsics' trusted wrappers: reading the processor's VMX capabilities, preparing it for
 //! VMX operation, entering it, and the host state that its VMCSs return to.
 
+use core::sync::atomic::AtomicU32;
+
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::cr;
@@ -239,6 +241,8 @@ pub struct Cpu {
     pub(crate) current: Option<u64>,
     /// The EPT roots under which the processor may cache translations (`Processor::cached`).
     pub(crate) tags: Ghost<Set<u64>>,
+    /// The processor's gate (`set_gate`), if it has one.
+    pub(crate) gate: Option<&'static AtomicU32>,
     /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
     pub(crate) soft: SoftSwitch,
 }
@@ -308,6 +312,17 @@ impl Cpu {
             }
         }
         self.shared = met;
+    }
+
+    /// Makes `gate` the processor's gate: from then on, `Processor`'s entries enter a guest only
+    /// while it holds 0 (`vmx::vmlaunch`). hv's work for the processor that must come before the
+    /// next entry sets it, and the entry's restartable window checks it last, so that hv takes
+    /// that work first.
+    pub fn set_gate(&mut self, gate: &'static AtomicU32) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.gate = Some(gate);
     }
 }
 
@@ -391,6 +406,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             shared,
             current: None,
             tags: Ghost(Set::empty()),
+            gate: None,
             soft: SoftSwitch::new(),
         },
     )
