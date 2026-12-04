@@ -139,18 +139,19 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   sleep control register, a PM1 control register outside I/O space or past its first port's bit 0, or a PM1_CNT_LEN
   below 2 (#608), and a PM1 control register or an SMI command port at an I/O address past FFFFh (#1268), root-vmx;
   the verified port policy also polices the S4BIOS request at the SMI command port (`io::Config.smi`, #608). One root
-  VMCS per CPU that runs guests, with the root's EPT and filter (#610), root-vmx. hv-vp's ICR emulation sends no
+  VMCS per root CPU that runs guests, with the root's EPT and filter (#610), root-vmx. hv-vp's ICR emulation sends no
   physical INIT or SIPI, which it delivers as signals to root vCPUs instead, and its IPIs reach only CPUs that run
   root vCPUs (`ipi_confined`, #1135), acpi-root-view, since the ICR's table of root CPUs (`sipi::root_cpus`) holds
-  only the CPUs that run guests (`vmx::runs_guests`), which are those that run root vCPUs (#610). The VT-d side, as in
-  T2 (#544), vtd-iommu. The lock bits' boot check, which the invariant's `locked` needs, so that the root can't change
-  how memory decodes or bypass the IOMMUs: once BootInfo is validated and the boot pool is up, before ACPI, the frame
-  table, VT-d, and the APs, hv reads the host bridge's locks and refuses to start while one is open or while it
-  doesn't know the host bridge (#1257), over hv-boot's verified check of their values (#1254), and a lock MSR that the
-  processor lacks counts as open (#1262), vtd-iommu. It knows no chipset family yet, so without the development-only
-  override (`unsafe_unlocked_platform`) it refuses every real host bridge, and wherever it starts without the
-  override, `locked` holds vacuously. Under the override, which every QEMU scenario sets but `platform-locks`, which
-  leaves it unset to check the refusal, the lock bits are an assumption about the platform.
+  only the CPUs with the root role that run guests (`Role::Root` and `vmx::runs_guests`), which are those that run
+  root vCPUs (#610). The VT-d side, as in T2 (#544), vtd-iommu. The lock bits' boot check, which the invariant's
+  `locked` needs, so that the root can't change how memory decodes or bypass the IOMMUs: once BootInfo is validated
+  and the boot pool is up, before ACPI, the frame table, VT-d, and the APs, hv reads the host bridge's locks and
+  refuses to start while one is open or while it doesn't know the host bridge (#1257), over hv-boot's verified check
+  of their values (#1254), and a lock MSR that the processor lacks counts as open (#1262), vtd-iommu. It knows no
+  chipset family yet, so without the development-only override (`unsafe_unlocked_platform`) it refuses every real host
+  bridge, and wherever it starts without the override, `locked` holds vacuously. Under the override, which every QEMU
+  scenario sets but `platform-locks`, which leaves it unset to check the refusal, the lock bits are an assumption
+  about the platform.
 - **In review.**
   - The glue that applies the root's MTRR writes (#758), root-vmx. hv-partition's verified port policy hides hv's
     serial console's UART on whichever COM port hv.toml picks, not only COM1 (`io::Config.console`, #1266,

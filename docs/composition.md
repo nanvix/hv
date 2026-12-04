@@ -26,16 +26,16 @@ updates this page, as it updates TRUSTED.md's rows.
 state. It's taken at boundaries where no CPU is between a hypercall's linearization point and the end of its
 shootdown. hv's execution divides into transitions as follows. That each one meets `refines` is the composition
 that stays unproven; see each path's "Nothing checks".
-- **The start** is the state in which boot has handed every CPU that runs guests to its root VP (#607, #608, and
-  #610, on main):
+- **The start** is the state in which boot has handed every root CPU that runs guests to its root VP (#607, #608,
+  and #610, on main):
   - the bootstrap processor is about to enter the root;
-  - each AP that runs guests (`vmx::runs_guests`) runs its root VP, parked in wait-for-SIPI, and any other AP halts
-    in `ap::park`;
+  - each AP with the root role (`Role::Root`) that runs guests (`vmx::runs_guests`), as `sipi::root_cpus` counts
+    them, runs its root VP, parked in wait-for-SIPI, and any other AP, such as an SMT sibling, halts in `ap::park`;
   - nothing is cached yet: no TLB or IOTLB entries, and no flushed generations.
 
-  That state abstracts to `init`: one running root VP per CPU that runs guests, which are the model's CPUs, with no
-  events and no run pages. `init` leaves the activity open, so parked APs count. Its platform holds the boot facts
-  that hv checked or set:
+  That state abstracts to `init`: one running root VP per root CPU that runs guests, which are the model's CPUs,
+  with no events and no run pages. `init` leaves the activity open, so parked APs count. Its platform holds the boot
+  facts that hv checked or set:
   - the lock bits are closed (`locked`). hv refuses to start while one is open, or while it doesn't know the host
     bridge (#1254, #1257), and a lock MSR that the processor lacks counts as open (#1262). It knows no chipset family
     yet, so it refuses every real one, and wherever it starts without the development-only override, which every
@@ -158,7 +158,7 @@ sequenceDiagram
     A-->>B: online
     B->>V: hv-smp's mailbox: an NMI kick round trip with each CPU
     B->>B: share the root's record (root::share), then stop (main) or enter the root (#742, in review)
-    A->>A: the root run loop, its vCPU parked until the root's SIPI (#610)
+    A->>A: a root AP that runs guests: the root run loop, parked until the root's SIPI (#610)
 ```
 
 | Step | Verified contracts | Obligations of the wiring | Checked by |
@@ -203,9 +203,9 @@ On `main`, the bootstrap processor stops (`stop::done`) after the kick round tri
   published the root's policies and intercept filter (#608), in the record that the root's vCPUs share
   (`root::share`).
 
-Each AP that runs guests runs its root vCPU, parked until the root's SIPI (#610). `stop::fatal` reports and resets
-once, with the first caller winning (#866, #906). In review: #742 loads the root's kernel, which the bootstrap
-processor enters.
+Each AP with the root role that runs guests runs its root vCPU, parked until the root's SIPI (#610). `stop::fatal`
+reports and resets once, with the first caller winning (#866, #906). In review: #742 loads the root's kernel, which
+the bootstrap processor enters.
 
 ## NMIs and VM exits
 
@@ -250,20 +250,20 @@ which reads the exit and the guest state back.
 
 `hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608, and #610, on main, with INIT
 and SIPI from the #398 line. In review: #624 and #759, CR0's mode switches in #684 and #685, and the MTRR arm in
-#758. On main, the APs that run guests run the loop, and the bootstrap processor enters the root once #742 loads
-the root's kernel.
+#758. On main, the root APs that run guests run the loop, and the bootstrap processor enters the root once #742
+loads the root's kernel.
 
 - **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT and the MTRR shadow over the
   frame table (#607). It takes the table as `frames::table` built it, after `vtd::start`, so VT-d keeps devices out
   of hv's memory before the EPT exists. Once the APs are online and their capabilities shared, `root::share`
   publishes one record: the EPT root, the shared capabilities, the intercept filter, and the platform facts. It's
   claimed with AcqRel and published with Release.
-- **On every CPU.** `root::run(cpu, start)` returns at once on a CPU that doesn't run guests (`vmx::runs_guests`):
-  one out of VMX operation, one whose entry capabilities differ from the bootstrap processor's, or one that came
-  online late. That CPU halts in `ap::park` and runs no root VP. On the others, it waits for the record (Acquire),
-  adopts the shared capabilities, and builds its block on its own VMCS region: intercepts, CR ownership, the EPT,
-  and VPID 1. It applies the INIT state and loads the block; the bootstrap processor also takes the loader's entry
-  (#742).
+- **On every root CPU.** Only a CPU with the root role (`Role::Root`) calls `root::run(cpu, start)`, and it returns
+  at once on one that doesn't run guests (`vmx::runs_guests`): one out of VMX operation, one whose entry
+  capabilities differ from the bootstrap processor's, or one that came online late. That CPU, like an SMT sibling,
+  halts in `ap::park` and runs no root VP. On the others, it waits for the record (Acquire), adopts the shared
+  capabilities, and builds its block on its own VMCS region: intercepts, CR ownership, the EPT, and VPID 1. It
+  applies the INIT state and loads the block; the bootstrap processor also takes the loader's entry (#742).
 - **The loop.** Each turn:
   1. clears the entry gate (SeqCst), then takes the INIT/SIPI latch and any NMI owed to the root. A vCPU that waits
      for its SIPI is parked at the loop's top: it first waits until its latch holds signals, at once if a SIPI is
