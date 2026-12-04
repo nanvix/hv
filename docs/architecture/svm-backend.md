@@ -258,14 +258,25 @@ instructions as on VMX.
     The backend looks for the window only for a block that asked for one, as the interface allows. The IRET
     intercept, though, stays on while hv tracks a blocked NMI, so for a block that didn't ask, the backend takes the
     IRET's exit and the step itself, and enters the guest again after another gate check, without returning an exit.
-  - **A step** sets TF for one instruction, with #DB and the guest's other exceptions intercepted, then puts the
-    guest's own TF back. The single-step trap that the backend's TF caused is the backend's alone. Whatever else
-    the step catches goes where it would have gone without the step: an exception that the block itself
-    intercepts is reported as the interface's exception exit, a #DB with the guest's own debug conditions, as VMX
-    would report them; one that only the step intercepts, the guest's own breakpoint or single-step trap among
-    them, the backend delivers to the guest, as the processor would have, with its CR2 or DR6, so no exit reaches
-    the interface that the block didn't ask for. An instruction that exits by itself ends the step with that exit.
-    Either way, the backend checks again at the next entry.
+  - **A step** runs one instruction with TF set and IA32_DEBUGCTL.BTF clear, so that TF traps after any
+    instruction, not only after a branch. #DB, the guest's other exceptions, and physical interrupts are intercepted
+    for it, so nothing is delivered with the step's TF in its frame, and afterwards the backend puts the guest's own
+    TF, BTF, and DR6 back. Before the interrupt shadow's step, the backend decodes the instruction, and doesn't step
+    one that saves an RFLAGS image that the guest can read later (PUSHF, SYSCALL, INT n, or a task switch), nor
+    anything while the guest's own TF and BTF are both set; that window then waits for the run's next exit. The
+    IRET is always stepped: it saves no image, and it's a branch.
+  - What a step catches goes where it would have gone without the step, so no exit reaches the interface that the
+    block didn't ask for:
+    - the single-step trap that the backend's TF caused is the backend's alone;
+    - an exception that the block itself intercepts is reported as the interface's exception exit, a #DB with the
+      guest's own debug conditions, as VMX would report them;
+    - one that only the step intercepts, the guest's own breakpoint or single-step trap among them, the backend
+      delivers to the guest, as the processor would have, with its CR2 or DR6;
+    - a physical interrupt that only the step intercepts, at the root, ends the step before its instruction: the
+      backend enters the guest again without the step, so the root takes the interrupt itself, and steps later;
+    - an instruction that exits by itself ends the step with that exit.
+
+    After any of these, the backend checks again at the next entry.
   - An exit that cut an NMI's delivery short leaves NMIs unblocked (the interface's rule from #785), which holds
     here by construction.
 - **Software interrupts and exceptions:** without next-RIP, VMRUN can't inject INTn, INT3, or INTO with the right
@@ -468,7 +479,10 @@ their owners' agreement:
   - SRSO;
   - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP;
   - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
-    VMRUN on the CPUs that TSA affects.
+    VMRUN on the CPUs that TSA affects. VERW clears that state only with microcode that has AMD's fix, so what hv
+    does on an affected CPU without it, refusing to run children there or running them exposed, follows the
+    mitigations' rule for missing microcode, which covers every measure here that needs microcode and is still
+    open.
 
   As on VMX, the parts that run at each exit protect hv from children, and indirect-branch protection and the
   IA32_SPEC_CTRL switch cover every guest, so the gate holds the root too. The world switch's page lists the
