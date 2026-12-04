@@ -84,14 +84,17 @@ than a VMCB field:
   the state that VMLOAD and VMSAVE move (FS, GS, TR, and LDTR with their hidden parts, KernelGsBase, STAR, LSTAR,
   CSTAR, SFMASK, and the SYSENTER MSRs), which the backend moves around each VMRUN; and DR0 to DR3, XCR0, IA32_XSS,
   and the other MSRs that no VMRUN switches, which are switched in software, as on VMX ([T6](#cross-line-items)).
-- **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks. A block that owns CR0 bits always has the
-  selective CR0 write intercept, which exits when MOV to CR0 or LMSW changes a bit other than TS or MP. It has the
-  full CR0 read and write intercepts only while an owned bit's shadow differs from the VMCB's CR0, as KVM does; those
-  also catch SMSW and CLTS. CR4, which has no selective intercept, works the same way with its full intercepts. The
-  backend completes, itself, exactly the accesses that VMX would run natively: reads, which return the shadow's
-  bits where hv owns them, and writes that leave every owned bit as its shadow has it. It reports every other write
-  as the interface's CR-access exit, which hv's handlers take as on VMX. This costs exits that VMX avoids, only for
-  the registers where hv owns bits.
+- **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks, so the backend picks intercepts per block:
+  - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0 or
+    LMSW changes a bit other than TS or MP. It has the full CR0 write intercept, which also catches CLTS, if it owns
+    TS or MP, or while an owned bit's shadow differs from the VMCB's CR0. A block that owns CR4 bits has the CR4
+    write intercept, since CR4 has no selective one.
+  - **Reads:** the CR0 read intercept, which also catches SMSW, and the CR4 read intercept are on only while an owned
+    bit's shadow differs from the VMCB's register, as KVM does; otherwise the register holds what a read returns.
+  - The backend completes, itself, exactly the accesses that VMX would run natively: reads, which return the
+    shadow's bits where hv owns them, and writes that leave every owned bit as its shadow has it. It reports every
+    other write as the interface's CR-access exit, which hv's handlers take as on VMX. This costs exits that VMX
+    avoids, only for the registers where hv owns bits.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
   the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX.
 - **Activity:** the VMCB has no activity state, so every entry starts the guest active. A guest that halts
@@ -189,8 +192,8 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
     address-size prefixes don't change a length; only the prefix count and the 15-byte limit do.
   - MOV to or from a control register ignores ModRM's mod field: it's always the register form, three bytes after
     its prefixes. ModRM's fields name the control register and the general register.
-  - LMSW and SMSW are decoded in their register forms. Their memory forms exit only for an LMSW that changes PE or
-    EM, or while an owned bit's shadow differs, and v0 refuses them as unsupported; ModRM's addressing forms can join
+  - LMSW and SMSW are decoded in their register forms. Their memory forms exit only while the full CR0 intercepts are
+    on, or for an LMSW that changes PE or EM, and v0 refuses them as unsupported; ModRM's addressing forms can join
     the decoder if a guest needs them.
   - On AMD, LOCK MOV CR0 is the alternate encoding of MOV CR8, so a CR8 exit may carry LOCK.
 - **Refusal:** if the fetch fails, or the bytes aren't an instruction of the kind that the exit names, the exit is
@@ -215,9 +218,12 @@ instructions as on VMX.
   does, and reports it as the view's blocking:
   - set when an injected NMI's delivery completes;
   - cleared when the guest's IRET completes, or when it raises a fault that the guest takes, since an IRET unblocks
-    NMIs even when it faults. While hv tracks a blocked NMI, the IRET intercept is on, and after the IRET exit the
-    backend steps the guest over the IRET, with the guest's exceptions intercepted for the step. A nested fault
-    during the step leaves the IRET to run again, still blocked. The step's end is the NMI window.
+    NMIs even when it faults. While hv tracks a blocked NMI, the IRET intercept is on, whether or not the block asked
+    for an NMI window, and after the IRET exit the backend steps the guest over the IRET, with the guest's exceptions
+    intercepted for the step. A nested fault during the step leaves the IRET to run again, still blocked.
+  - The step's end is the NMI window. The backend reports it only to a block that asked for an NMI window, as the
+    interface allows; otherwise it takes the IRET's exit and the step itself, and enters the guest again after
+    another gate check, without returning an exit.
   - An exit that cut an NMI's delivery short leaves NMIs unblocked (the interface's rule from #785), which holds
     here by construction.
 - **Software interrupts and exceptions:** without next-RIP, VMRUN can't inject INTn, INT3, or INTO with the right
@@ -382,7 +388,8 @@ These touch crates that the DispatchVp chain uses, so they wait for the chain an
   SVM it's the VMCB's save area, without the state that VMLOAD and VMSAVE move. That part becomes a function of the
   backend.
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
-  policy use VMX's CR-exit model. Under SVM, every intercepted CR access exits.
+  policy use VMX's CR-exit model. The SVM backend reports a CR write as an exit exactly when VMX would, so those
+  proofs carry over once they rest on the interface's statement of that condition rather than on VMX's model.
 - **The partitions' address-space ports, root-vmx and hypercall-dispatch:** `hv-partition`'s ports to the table
   managers state their contracts in EPT's terms, as do T4's histories. They become generic over the nested format
   before the root's identity NPT runs. T4's cache model follows (`hv-paging`'s EPT cache and trace, and
@@ -446,8 +453,10 @@ flowchart LR
     N4 --> S
 ```
 
-The probe is part 0 (#1059, #1060), the PLAN order is #1326, and `svm-probe` joins CI in #1328. AMD-Vi and the
-cross-line items follow the root's run under SVM.
+The probe is part 0 (#1059, #1060), the PLAN order is #1326, and `svm-probe` joins CI in #1328. AMD-Vi follows the
+root's run under SVM. The cross-line items don't: the partitions' ports, T4's cache model, the root's CR policy, the
+root's machine checks, and VMMCALL in `hvdrv` come before the root runs under SVM; T6, the mitigations, and the
+interface's nested types come before children do.
 
 ## Open points
 
