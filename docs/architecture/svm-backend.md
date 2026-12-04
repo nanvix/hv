@@ -246,29 +246,31 @@ instructions as on VMX.
     and no event is being delivered. VMX exits there before the guest's next instruction. The backend finds that
     point from the state that it enters the guest with, and checks again after each step:
     - a blocked NMI: the IRET intercept and the step above, whose end is the window unless the IRET faulted;
-    - an interrupt shadow (STI or MOV SS): a step over the one instruction that it covers, as over the IRET;
     - a planned injection: an NMI's delivery sets the blocking, so the IRET path follows. For any other event, the
       backend kicks its own CPU after the gate check, under GIF=0, before VMRUN, as a request, so hv's NMI handler
       owes no guest that NMI. VMRUN delivers an injected event before a pending interrupt makes the guest exit, as
-      KVM relies on, so the guest exits right after the delivery, where the backend checks again. If the exit comes
-      first anyway, the event comes back in EXITINTINFO, and its next entry goes without the kick, so the window then
-      waits for that run's exit;
+      KVM relies on, so the guest exits right after the delivery, which also ends any interrupt shadow, and the
+      backend checks again. If the exit comes first anyway, the event comes back in EXITINTINFO, and its next entry
+      goes without the kick, so the window then waits for that run's exit;
+    - an interrupt shadow (STI or MOV SS), with nothing planned: a step over the one instruction that it covers;
     - otherwise the window is open at entry, and the backend reports it without running the guest, as VMX's exit
       comes before the guest's first instruction.
 
     The backend looks for the window only for a block that asked for one, as the interface allows. The IRET
     intercept, though, stays on while hv tracks a blocked NMI, so for a block that didn't ask, the backend takes the
     IRET's exit and the step itself, and enters the guest again after another gate check, without returning an exit.
-  - **A step** runs one instruction with TF set and IA32_DEBUGCTL.BTF clear, so that TF traps after any
-    instruction, not only after a branch. #DB, the guest's other exceptions, and physical interrupts are intercepted
-    for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the guest's own BTF
-    back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF, or SYSRET), whose TF
-    stays; and it clears from DR6 only the single-step bit that a trap of its own set. The backend decodes the
-    instruction first, and steps only one whose trap comes right after it and that saves no RFLAGS image that the
-    guest can read later:
+  - **A step** runs one instruction with TF set, IA32_DEBUGCTL.BTF clear, so that TF traps after any instruction,
+    not only after a branch, and no injection planned. #DB, the guest's other exceptions, and physical interrupts
+    are intercepted for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the
+    guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
+    or SYSRET), whose TF stays; and it clears from DR6 only the single-step bit that a trap of its own set. The
+    backend decodes the instruction first, and steps only one that can't observe or keep what the step changed: its
+    trap comes right after it, and it neither saves an RFLAGS image that the guest can read later nor reads or
+    writes IA32_DEBUGCTL:
     - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, or a far CALL or JMP outside long mode, which
-      save an image or can switch tasks, nor MOV SS or POP SS, which hold the trap past the next instruction, nor
-      anything while the guest's own TF and BTF are both set. That window then waits for the run's next exit;
+      save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next instruction; RDMSR or
+      WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; nor anything while the guest's
+      own TF and BTF are both set. That window then waits for the run's next exit;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
       long mode), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
       memory forms: no guest that hv runs in v0 switches tasks.
