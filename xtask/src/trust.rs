@@ -455,8 +455,8 @@ fn restricted_references(workspace: &Workspace) -> Result<BTreeMap<String, Found
             let file = workspace.root.join(&location);
             let source = fs::read_to_string(&file)
                 .with_context(|| format!("failed to read {}", file.display()))?;
-            let scan =
-                references(&source).with_context(|| format!("failed to tokenize {location}"))?;
+            let scan = references(&source, package.verified)
+                .with_context(|| format!("failed to tokenize {location}"))?;
             found.insert(location, scan);
         }
         for file in workspace::files(&package.dir, &["s", "S"])? {
