@@ -336,11 +336,13 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         stop::park_if_stopping();
         watchdog::leave();
         let info = vmx.enter(&mut block);
+        // Back in hv, even when the gate held the entry back: the watchdog times the work that
+        // the gate left to the loop too.
+        watchdog::enter();
         interrupted = info.interrupted;
         if info.exit == Exit::Gated {
             continue;
         }
-        watchdog::enter();
         stats::exit(true, info.reason);
         watchdog::check();
         if info.exit == Exit::MachineCheck {
