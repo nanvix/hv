@@ -63,7 +63,7 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, shootdown, sipi, stats, stop, vmx, watchdog};
+use crate::{apic, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -329,6 +329,12 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     };
     let caps = record.caps;
     vmx.share(caps);
+    // SAFETY: this is the CPU's own VMX state, before the CPU first enters a guest, and the
+    // bootstrap processor shared the mitigations before it published the record.
+    if !unsafe { mitigation::apply(cpu, vmx) } {
+        error!("root vCPU {index}: none, the CPU can't take hv's speculation controls");
+        return;
+    }
     vmx.set_gate(&GATES[index]);
     let policy = policy::new(cpu, &record.facts, &caps);
     let mut native = platform::Native {

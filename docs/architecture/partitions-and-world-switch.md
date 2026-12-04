@@ -221,7 +221,14 @@ CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate di
 | L1D flush | L1TF affects it, and VM entries don't skip the flush | Right before every entry into a child |
 | VERW | Its buffers or register files can leak (MDS, TAA, MMIO stale data, RFDS), and VERW clears them | As the last instruction before every entry into a child |
 | RSB fill | Always | After every exit from a child, before hv's first return |
-| BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where the CPU has it; else a branch-history clear after every exit from a child |
+| BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where every CPU has it; else a branch-history clear after every exit from a child, which hv's NMI entry runs too, for an NMI that comes before the exit's |
+| IBRS | Every CPU has enhanced IBRS | Set in the speculation controls that hv runs with, so a guest's branch training can't steer hv's indirect branches |
+
+hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler restores wherever the NMI lands, so a
+control goes in it only where every CPU has it. hv leaves the register alone only where no CPU has it: a CPU that lacks it,
+where another has it, runs no guest, since a guest's native writes of the register would otherwise stay in hv and
+reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
+value's controls, or if it has the register where hv leaves it alone.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then

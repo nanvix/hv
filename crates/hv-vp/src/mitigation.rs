@@ -14,8 +14,13 @@
 //! - VERW, as the last instruction before every entry into a child, on CPUs whose buffers or
 //!   register files can leak to it (MDS, TAA, MMIO stale data, RFDS), when VERW clears them.
 //! - The RSB fill, after every exit from a child, before hv's first return.
-//! - BHI: with BHI_DIS_S where the CPU has it, in the speculation controls that hv runs with,
-//!   or else a clear of the branch history after every exit from a child.
+//! - BHI: with BHI_DIS_S in hv's IA32_SPEC_CTRL where every CPU has it, or else a clear of the
+//!   branch history after every exit from a child, on CPUs that BHI affects.
+//! - IBRS, in hv's IA32_SPEC_CTRL where every CPU has enhanced IBRS: a guest's branch training
+//!   then can't steer hv's indirect branches.
+//!
+//! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
+//! runs with it, can restore it on any CPU.
 
 use vstd::prelude::*;
 
@@ -27,8 +32,18 @@ verus! {
 /// CPUID.(EAX=7,ECX=0):EDX's MD_CLEAR: VERW clears the CPU's buffers.
 pub const MD_CLEAR: u32 = 1 << 10;
 
-/// CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB: IA32_PRED_CMD has IBPB.
+/// CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB: IA32_PRED_CMD has IBPB, and IA32_SPEC_CTRL has IBRS.
 pub const IBRS_IBPB: u32 = 1 << 26;
+
+/// CPUID.(EAX=7,ECX=0):EDX's STIBP: IA32_SPEC_CTRL has STIBP.
+pub const STIBP: u32 = 1 << 27;
+
+/// CPUID.(EAX=7,ECX=0):EDX's SSBD: IA32_SPEC_CTRL has SSBD.
+pub const SSBD: u32 = 1 << 31;
+
+/// CPUID.(EAX=7,ECX=0):EDX's bits of which any one enumerates IA32_SPEC_CTRL: IBRS_IBPB, STIBP, and
+/// SSBD.
+pub const SPEC_CTRL_MSR: u32 = IBRS_IBPB | STIBP | SSBD;
 
 /// CPUID.(EAX=7,ECX=0):EDX's L1D_FLUSH: IA32_FLUSH_CMD has L1D_FLUSH.
 pub const L1D_FLUSH: u32 = 1 << 28;
@@ -41,6 +56,9 @@ pub const BHI_CTRL: u32 = 1 << 4;
 
 /// IA32_ARCH_CAPABILITIES's RDCL_NO: L1TF doesn't affect the CPU.
 pub const RDCL_NO: u64 = 1 << 0;
+
+/// IA32_ARCH_CAPABILITIES's IBRS_ALL: the CPU has enhanced IBRS.
+pub const IBRS_ALL: u64 = 1 << 1;
 
 /// IA32_ARCH_CAPABILITIES's SKIP_L1DFL_VMENTRY: a VMM needn't flush L1D before VM entries.
 pub const SKIP_L1DFL_VMENTRY: u64 = 1 << 3;
@@ -66,6 +84,12 @@ pub const RFDS_NO: u64 = 1 << 27;
 
 /// IA32_ARCH_CAPABILITIES's RFDS_CLEAR: VERW clears the register files too.
 pub const RFDS_CLEAR: u64 = 1 << 28;
+
+/// IA32_SPEC_CTRL's IBRS: with enhanced IBRS, a guest's branch training can't steer hv.
+pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
+
+/// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
+pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 
 /// What a CPU enumerates for its mitigations: CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX,
 /// and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist.
@@ -95,6 +119,17 @@ pub struct Mitigations {
     pub verw: bool,
     pub rsb_fill: bool,
     pub bhi: Bhi,
+}
+
+/// What hv's IA32_SPEC_CTRL can hold, given the CPUs seen so far: it's one value on every CPU, so
+/// that hv's NMI handler can restore it anywhere. It exists if every CPU has the MSR, and sets IBRS
+/// if every CPU has enhanced IBRS, and BHI_DIS_S if every CPU has BHI_CTRL. hv's value is what the
+/// CPUs that have the MSR can hold (`shared`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecCtrl {
+    pub msr: bool,
+    pub ibrs: bool,
+    pub bhi_dis_s: bool,
 }
 
 impl Enumerated {
@@ -158,6 +193,177 @@ impl Enumerated {
             verw,
             rsb_fill: true,
             bhi,
+        }
+    }
+}
+
+impl SpecCtrl {
+    /// Before any CPU is seen: every feature, as far as anything says.
+    pub const ANY: SpecCtrl = SpecCtrl { msr: true, ibrs: true, bhi_dis_s: true };
+
+    /// CPU `e` has every control that the value sets: the MSR, enhanced IBRS for IBRS, and
+    /// BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
+    pub open spec fn admits(self, e: Enumerated) -> bool {
+        &&& self.msr ==> e.leaf7_edx & SPEC_CTRL_MSR != 0
+        &&& self.ibrs ==> e.caps() & IBRS_ALL != 0
+        &&& self.bhi_dis_s ==> e.leaf7_2_edx & BHI_CTRL != 0
+    }
+
+    /// CPU `e` can run guests with hv's value: it holds the value (`admits`), and it has the MSR
+    /// only where hv switches it. Where hv leaves the MSR alone, a guest's native writes of it
+    /// would stay in hv, and reach the next partition.
+    pub open spec fn fits(self, e: Enumerated) -> bool {
+        &&& self.admits(e)
+        &&& !self.msr ==> e.leaf7_edx & SPEC_CTRL_MSR == 0
+    }
+
+    /// What the value can hold once CPU `e` is seen too: `e` can hold it, and so can every CPU
+    /// that could hold it before.
+    pub fn with(self, e: Enumerated) -> (r: SpecCtrl)
+        ensures
+            r.msr == (self.msr && e.leaf7_edx & SPEC_CTRL_MSR != 0),
+            r.ibrs == (self.ibrs && e.caps() & IBRS_ALL != 0),
+            r.bhi_dis_s == (self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0),
+            r.admits(e),
+            forall|f: Enumerated| self.admits(f) ==> #[trigger] r.admits(f),
+    {
+        let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
+            e.arch_capabilities
+        } else {
+            0
+        };
+        SpecCtrl {
+            msr: self.msr && e.leaf7_edx & SPEC_CTRL_MSR != 0,
+            ibrs: self.ibrs && caps & IBRS_ALL != 0,
+            bhi_dis_s: self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0,
+        }
+    }
+
+    /// hv's IA32_SPEC_CTRL for the CPUs that enumerate `cpus`: what every one of them that has the
+    /// MSR can hold, so that hv switches the MSR wherever a CPU has it. A CPU that lacks it where
+    /// another has it can't take the value (`covers`), so it runs no guest: were the value left
+    /// off on every CPU instead, a guest's native writes of the MSR would stay in hv and reach the
+    /// next partition. For the same reason, where none of `cpus` has the MSR, a CPU that comes
+    /// online later with it can't take the value either.
+    pub fn shared(cpus: &[Enumerated]) -> (s: SpecCtrl)
+        ensures
+            forall|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR != 0
+                    ==> s.fits(cpus@[i]),
+            (exists|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR != 0)
+                ==> s.msr,
+            (forall|i: int|
+                0 <= i < cpus.len() ==> (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR == 0)
+                ==> forall|i: int| 0 <= i < cpus.len() ==> s.fits(#[trigger] cpus@[i]),
+    {
+        let mut any = false;
+        let mut i: usize = 0;
+        while i < cpus.len()
+            invariant
+                i <= cpus.len(),
+                any == exists|j: int|
+                    0 <= j < i && (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0,
+            decreases cpus.len() - i,
+        {
+            if cpus[i].leaf7_edx & SPEC_CTRL_MSR != 0 {
+                any = true;
+            }
+            i += 1;
+        }
+        let mut s = SpecCtrl::ANY;
+        let mut k: usize = 0;
+        while k < cpus.len()
+            invariant
+                k <= cpus.len(),
+                any == exists|j: int|
+                    0 <= j < cpus.len() && (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0,
+                any ==> s.msr,
+                forall|j: int|
+                    0 <= j < k && (!any || (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0)
+                        ==> s.admits(cpus@[j]),
+            decreases cpus.len() - k,
+        {
+            let e = cpus[k];
+            if !any || e.leaf7_edx & SPEC_CTRL_MSR != 0 {
+                s = s.with(e);
+            }
+            k += 1;
+        }
+        s
+    }
+
+    /// Whether CPU `e` can run guests with hv's value (`fits`). A CPU that wasn't seen may lack one
+    /// of its controls, where hv's entry and exit would load the value, or have the MSR where hv
+    /// leaves it alone, which would keep its guests' writes of the MSR in hv. Either way, it must
+    /// not run guests.
+    pub fn covers(self, e: Enumerated) -> (r: bool)
+        ensures
+            r == self.fits(e),
+    {
+        let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
+            e.arch_capabilities
+        } else {
+            0
+        };
+        (!self.msr || e.leaf7_edx & SPEC_CTRL_MSR != 0) && (!self.ibrs || caps & IBRS_ALL != 0) && (
+        !self.bhi_dis_s || e.leaf7_2_edx & BHI_CTRL != 0) && (self.msr || e.leaf7_edx
+            & SPEC_CTRL_MSR == 0)
+    }
+
+    /// hv's IA32_SPEC_CTRL, or `None` where the CPUs lack the MSR (`shared`: where none has it), so
+    /// that hv leaves it alone.
+    pub fn value(self) -> (v: Option<u64>)
+        ensures
+            v == if self.msr {
+                Some(
+                    (if self.ibrs {
+                        SPEC_CTRL_IBRS
+                    } else {
+                        0
+                    }) | (if self.bhi_dis_s {
+                        SPEC_CTRL_BHI_DIS_S
+                    } else {
+                        0
+                    }),
+                )
+            } else {
+                None
+            },
+    {
+        if !self.msr {
+            return None;
+        }
+        let ibrs = if self.ibrs {
+            SPEC_CTRL_IBRS
+        } else {
+            0
+        };
+        let bhi = if self.bhi_dis_s {
+            SPEC_CTRL_BHI_DIS_S
+        } else {
+            0
+        };
+        Some(ibrs | bhi)
+    }
+}
+
+impl Mitigations {
+    /// Whether the CPU clears the branch history after every exit from a child, when hv runs with
+    /// IA32_SPEC_CTRL `spec_ctrl`: where BHI affects it and `spec_ctrl` doesn't set BHI_DIS_S.
+    pub fn clears_bhb(self, spec_ctrl: Option<u64>) -> (c: bool)
+        ensures
+            c == match self.bhi {
+                Bhi::None => false,
+                _ => !(spec_ctrl matches Some(v) && v & SPEC_CTRL_BHI_DIS_S != 0),
+            },
+    {
+        match self.bhi {
+            Bhi::None => false,
+            _ => match spec_ctrl {
+                Some(v) => v & SPEC_CTRL_BHI_DIS_S == 0,
+                None => true,
+            },
         }
     }
 }
