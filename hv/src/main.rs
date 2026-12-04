@@ -18,7 +18,8 @@ mod gdt;
     feature = "test-pf",
     feature = "test-crash",
     feature = "test-hang",
-    feature = "test-mce"
+    feature = "test-mce",
+    feature = "test-dma"
 ))]
 mod hooks;
 mod idt;
@@ -126,6 +127,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
     let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    #[cfg(feature = "test-dma")]
+    hooks::dma::probe(&mut vtd, &table, layout.pool);
     frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
