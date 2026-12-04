@@ -1,5 +1,20 @@
 use super::scenario::{Exit, Serial};
-use super::{check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, version};
+use super::{
+    check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, root_cmdline,
+    version,
+};
+
+#[test]
+fn the_roots_cmdline_skips_linuxs_timer_check() {
+    // After the disk's command line, so that the scenario's own arguments, such as a quoted
+    // `systemd.run`, still come last.
+    let disk = "root=PARTUUID=0f1e console=ttyS1,115200";
+    assert_eq!(
+        root_cmdline(disk, Some("systemd.unit=multi-user.target")),
+        "root=PARTUUID=0f1e console=ttyS1,115200 no_timer_check systemd.unit=multi-user.target"
+    );
+    assert_eq!(root_cmdline(disk, None), format!("{disk} no_timer_check"));
+}
 
 #[test]
 fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {

@@ -359,13 +359,25 @@ fn esp_files(
 /// passes them the disk's command line and the scenario's arguments.
 fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
-    let cmdline = [
-        boot.cmdline.as_str(),
-        root.cmdline.as_deref().unwrap_or_default(),
-    ]
-    .join(" ");
-    let toml = hv_toml(cmdline.trim())?;
+    let cmdline = root_cmdline(&boot.cmdline, root.cmdline.as_deref());
+    let toml = hv_toml(&cmdline)?;
     Ok(boot.files(toml))
+}
+
+/// The root's command line in a scenario: the disk's, then `no_timer_check`, then the scenario's
+/// arguments, if any.
+///
+/// At boot, Linux checks that the PIT's ticks reach it through the I/O APIC: more than 4 must arrive
+/// within 40,000,000,000/HZ TSC cycles, which it waits before it knows the TSC's frequency. Under
+/// nested virtualization on a loaded host, QEMU's ticks can come that late, and the root then panics
+/// with "IO-APIC + timer doesn't work!", although the route works. Only the scenarios skip the
+/// check: the disk's own command line, which the bare-metal image boots with (`cargo xtask image
+/// usb`), keeps it.
+fn root_cmdline(disk: &str, scenario: Option<&str>) -> String {
+    [disk, "no_timer_check", scenario.unwrap_or_default()]
+        .join(" ")
+        .trim()
+        .to_owned()
 }
 
 /// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It
