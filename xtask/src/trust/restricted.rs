@@ -320,9 +320,9 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
 /// What the outer attributes of the item that starts at `i` in `tokens` make of it ([`Mark`]), and
 /// where it ends, if they make it something and, past its qualifiers, it declares something, such
 /// as a function, a module, an impl, or an import, which ends where the trust report's reading of
-/// items says ([`end`]). A statement, a field, an arm, or a macro invocation under such attributes
-/// counts as code, so that a misread end never hides what follows it. `verified` says whether the
-/// file is a verified crate's ([`references`]).
+/// items says, past a signature's macros ([`item_end`]). A statement, a field, an arm, or a macro
+/// invocation under such attributes counts as code, so that a misread end never hides what follows
+/// it. `verified` says whether the file is a verified crate's ([`references`]).
 fn marked_item(tokens: &[TokenTree], i: usize, verified: bool) -> Option<(Mark, usize)> {
     let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
     let (mut k, mut test, mut input) = (i, false, false);
@@ -372,20 +372,35 @@ fn marked_item(tokens: &[TokenTree], i: usize, verified: bool) -> Option<(Mark, 
         || (!inline_const && !name && ITEMS.contains(&keyword.as_str()))
         || (start..k).any(|q| text(q) == "extern");
     declares.then(|| {
-        (
-            mark,
-            end(
-                tokens,
-                k,
-                !const_fn && matches!(keyword.as_str(), "const" | "static" | "type"),
-                const_fn
-                    || matches!(
-                        keyword.as_str(),
-                        "fn" | "impl" | "trait" | "struct" | "enum" | "union"
-                    ),
-            ),
-        )
+        let at_semicolon = !const_fn && matches!(keyword.as_str(), "const" | "static" | "type");
+        let generics = const_fn
+            || matches!(
+                keyword.as_str(),
+                "fn" | "impl" | "trait" | "struct" | "enum" | "union"
+            );
+        (mark, item_end(tokens, k, at_semicolon, generics))
     })
+}
+
+/// Where the item that starts at `start` in `tokens` ends, as [`end`] reads it with `at_semicolon`
+/// and `generics`, but past the braces of a macro in its signature, as in `-> unit!{}`, which
+/// `end` would take for the item's body.
+fn item_end(tokens: &[TokenTree], start: usize, at_semicolon: bool, generics: bool) -> usize {
+    let mut last = end(tokens, start, at_semicolon, generics);
+    loop {
+        // The braces that `end` stopped after, before any `;`, if a macro takes them: `name!{}`.
+        let semicolon = last > 0 && is_punct(tokens, last - 1, ';');
+        let braces = last.saturating_sub(1 + usize::from(semicolon));
+        let invoked = braces >= 2
+            && is_group(tokens, braces, Delimiter::Brace)
+            && is_punct(tokens, braces - 1, '!')
+            && matches!(tokens[braces - 2], TokenTree::Ident(_));
+        let next = end(tokens, braces + 1, at_semicolon, generics);
+        if !invoked || next <= last {
+            return last;
+        }
+        last = next;
+    }
 }
 
 /// Whether `attribute`, the tokens in an attribute's brackets, may be an attribute macro's: it isn't

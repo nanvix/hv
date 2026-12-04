@@ -251,7 +251,8 @@ fn an_attribute_macro_gets_its_item_and_its_tokens_as_input() {
     // An attribute macro gets its item before the `cfg`s inside it, and may drop one or put a module
     // in a file, but not before the item's own; it gets its attribute's tokens too. Only rustc's
     // inert attributes are no macros: an import can shadow the prelude's `derive`, and under
-    // `#![no_implicit_prelude]`, a tool's path is any path.
+    // `#![no_implicit_prelude]`, a tool's path is any path. An item ends past its signature's
+    // macros, as in `-> unit!{}`.
     let source = r#"
 #[entry]
 fn main() {
@@ -275,6 +276,11 @@ fn tool() {
     #[cfg(test)]
     fn helper() { hv_intrinsics::vmx::vm_enter(); }
 }
+#[rewrite]
+fn signature() -> unit!{} {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vmresume(); }
+}
 #[inline]
 #[unsafe(no_mangle)]
 #[cfg_attr(test, allow(dead_code))]
@@ -284,7 +290,7 @@ fn kept() {
 }
 #[entry]
 #[cfg(test)]
-fn test_only() { hv_intrinsics::vmx::vm_enter(); }
+fn test_only() -> unit!{} { hv_intrinsics::vmx::vm_enter(); }
 "#;
     let scan = |source: &str, verified| {
         let found = references(source, verified).expect("the source tokenizes");
@@ -298,6 +304,7 @@ fn test_only() { hv_intrinsics::vmx::vm_enter(); }
         (10, "vmresume"),
         (16, "vmwrite"),
         (22, "vm_enter"),
+        (27, "vmresume"),
     ];
     assert_eq!(scan(source, false), (uses, vec![(8, "mod".to_owned())]));
     // In a verified crate, no attribute macro but Verus's runs.
