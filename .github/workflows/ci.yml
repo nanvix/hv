@@ -112,12 +112,19 @@ jobs:
         run: cargo xtask qemu boot-smoke --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+      # The nested-SVM probe: TCG runs SVM with nested paging, which M8's SVM scenarios need here.
+      - name: svm-probe
+        id: svm-probe
+        if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
+        run: cargo xtask qemu svm-probe --accel tcg
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
-        if: ${{ !cancelled() && steps.boot-smoke.outcome == 'failure' }}
+        if: ${{ !cancelled() && (steps.boot-smoke.outcome == 'failure' || steps.svm-probe.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: boot-smoke-logs
-          path: target/qemu/boot-smoke/*.log
+          name: scenario-logs
+          path: target/qemu/*/*.log
           retention-days: 7
 
       # Each check's outcome, in the job's summary: success, failure, or skipped.
@@ -132,6 +139,7 @@ jobs:
             echo "| build | $BUILD |"
             echo "| test | $TEST |"
             echo "| boot-smoke | $BOOT_SMOKE |"
+            echo "| svm-probe | $SVM_PROBE |"
           } >> "$GITHUB_STEP_SUMMARY"
         env:
           TRUST_REPORT: ${{ steps.trust-report.outcome }}
@@ -139,6 +147,7 @@ jobs:
           BUILD: ${{ steps.build.outcome }}
           TEST: ${{ steps.test.outcome }}
           BOOT_SMOKE: ${{ steps.boot-smoke.outcome }}
+          SVM_PROBE: ${{ steps.svm-probe.outcome }}
 
   verify:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
