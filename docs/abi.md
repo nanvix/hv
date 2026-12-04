@@ -439,14 +439,16 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: designed, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle parts of the
-> Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
-> doesn't use them sees v0 unchanged. hv-abi gains their definitions, and discovery announces each fast path, as hv
-> implements them. Until then the leaf below reads as zero, and `SetHypercallPolicy` fails with
+> **Status: defined in hv-abi, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle
+> parts of the Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)).
+> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`,
+> and `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`), and discovery announces each fast
+> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` fails with
 > `INVALID_HYPERCALL_CODE`, as any unknown call does.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
-partition whose VMM opts in during setup. hv-abi lists the fast paths, and the list only grows, at its end:
+partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its
+end:
 
 | Bit | Fast path | TLFS hypercalls | Synthetic MSRs | Needs |
 |---|---|---|---|---|
@@ -461,17 +463,20 @@ partition whose VMM opts in during setup. hv-abi lists the fast paths, and the l
   ones as in v0. `SetMsrPolicy` also fails with `INVALID_PARAMETER` for a policy that holds part of a fast path's
   MSRs, or those of a fast path that needs stage B in a partition without it.
 - **The hypercall policy.** `SetHypercallPolicy` (`0404h`, simple) takes a child in setup and a list of TLFS call
-  codes, which replace the child's hypercall policy, empty when the partition is created. `FinalizePartition` fixes
-  it with the MSR policy. It fails with `INVALID_PARTITION_ID` if the partition isn't a child,
-  `INVALID_PARTITION_STATE` once it's finalized, and `INVALID_PARAMETER` for a reserved bit, for a code that no fast
-  path of hv's takes, for part of a fast path's codes, or for a fast path that needs stage B in a partition without
-  it. `FinalizePartition` fails with `INVALID_PARAMETER` if the hypercall policy isn't empty but the MSR policy
-  lacks the hypercall page's MSRs.
-- **The hypercall page.** hv handles the two MSRs as the TLFS defines them, for the partition as a whole: the page
-  can be enabled only while the guest OS ID isn't zero, and clearing the guest OS ID disables it. When the guest
-  enables it, hv writes the page's code, the CPU's hypercall instruction and a RET, in place into the guest page
-  that the MSR names, as the VMM's emulator does in step 1. hv then raises #UD itself for a child's VMCALL outside
-  protected mode, above CPL 0, or while the page is disabled, as the TLFS says, and the VMM sees only the other calls.
+  codes: a 16-byte header with the partition and the count, then up to 2040 two-byte codes. They replace the child's
+  hypercall policy, empty when the partition is created. `FinalizePartition` fixes it with the MSR policy. It fails
+  with `INVALID_PARTITION_ID` if the partition isn't a child, `INVALID_PARTITION_STATE` once it's finalized, and
+  `INVALID_PARAMETER` for a reserved bit, a count above 2040, a code that no fast path of hv's takes, part of a fast
+  path's codes, or a fast path that needs stage B in a partition without it. `FinalizePartition` fails with
+  `INVALID_PARAMETER` if the hypercall policy isn't empty but the MSR policy lacks the hypercall page's MSRs.
+- **The hypercall page.** hv handles the two MSRs for the partition as a whole, as OpenVMM's emulator does in step 1,
+  so that the two paths match. The guest OS ID is a plain value. A write to the hypercall MSR raises #GP if it sets
+  a reserved bit, or if the MSR's lock bit is set. A write that enables the page, or moves it, writes the
+  emulator's page in place into the frame that the child maps at the guest page that it names: the CPU's hypercall
+  instruction and a RET at its start, among INT3s. The write is atomic with respect to the partition's mapping
+  calls, and if the child maps no frame there, it raises #GP and changes nothing. Disabling the page leaves its
+  bytes. hv then raises #UD itself for a child's VMCALL outside protected mode, above CPL 0, or while the page is
+  disabled, as the TLFS says, and the VMM sees only the other calls.
 - **Handled hypercalls.** A child's VMCALL that the TLFS allows, and whose TLFS call code is in its partition's
   hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, with the TLFS's checks of its
   control word and inputs, and completes it as a VMM would ([exit messages](#exit-messages)): the result in RAX, or
