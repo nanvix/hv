@@ -260,6 +260,50 @@ impl Cpu {
         }
     }
 
+    /// What a gated entry leaves: the block that `enter` prepared (`prepared`), but for the soft
+    /// registers' bookkeeping, which `run` reset, and for the injection, which stays pending and
+    /// which this takes out of the controls.
+    fn held_back(&self, block: &mut Block, Ghost(prepared): Ghost<Block>)
+        requires
+            old(block).vmcs == (Vmcs { soft_set: old(block).vmcs.soft_set, ..prepared.vmcs }),
+            *old(block) == (Block { vmcs: old(block).vmcs, ..prepared }),
+        ensures
+            final(block).guest() == (hv_virt::guest::spec::Guest {
+                injection: None,
+                ..prepared.guest()
+            }),
+            final(block).vmcs.checked.controls == (VmcsControls {
+                event: 0,
+                event_error_code: 0,
+                entry_instruction_length: 0,
+                ..prepared.vmcs.checked.controls
+            }),
+            final(block).vmcs.checked.guest == prepared.vmcs.checked.guest,
+            *final(block) == (Block {
+                vmcs: Vmcs {
+                    checked: vmcs::Checked {
+                        controls: final(block).vmcs.checked.controls,
+                        ..old(block).vmcs.checked
+                    },
+                    ..old(block).vmcs
+                },
+                ..*old(block)
+            }),
+            self.spec_valid(final(block)),
+    {
+        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
+        hide(spec::accepts);
+        block.vmcs.checked.controls.event = 0;
+        block.vmcs.checked.controls.event_error_code = 0;
+        block.vmcs.checked.controls.entry_instruction_length = 0;
+        if !self.passes(block) {
+            stall();
+        }
+        proof {
+            proofs::lemma_put_back(prepared, *block);
+        }
+    }
+
     /// Decodes the exit that `raw` describes (`exits::decode`), and puts the guest state that it
     /// saved in the form that hv-virt's view reads (`block::canonicalize`), which leaves the view as
     /// it was: `None` if that state isn't canonical, or fails the entry checks here.
@@ -455,6 +499,22 @@ impl Processor for Cpu {
             // VMCS's launch state unknown: the processor stops there.
             stall();
         }
+        if matches!(ran, Err(run::NotRun::Gated)) {
+            // A gated entry ran nothing and delivered nothing: the injection that it planned is
+            // still pending, and goes first at the next entry.
+            self.held_back(block, Ghost(prepared));
+            proof {
+                proofs::lemma_adopted_again(
+                    self.caps@,
+                    entered,
+                    block.vmcs.checked.controls,
+                    block.nested_root,
+                    block.vp_tag,
+                    old(block).vmcs.checked.guest.efer,
+                );
+            }
+            return ExitInfo { exit: Exit::Gated, insn_len: 0, interrupted: planned, reason: 0 };
+        }
         // A machine check failed the entry (basic reason 41 with bit 31): the guest didn't run,
         // the VMCS keeps its launch state, and what the exit saved is stale but for the exit
         // reason (§29.8).
@@ -463,11 +523,12 @@ impl Processor for Cpu {
             Ok(exit) => exit.reason == 0x8000_0029,
             Err(_) => false,
         };
-        // Nor does a gated entry run the guest, or deliver anything.
-        let gated = matches!(ran, Err(run::NotRun::Gated));
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
+        if !checked_out {
+            block.launched = true;
+        }
         proof {
             assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
             proofs::lemma_adopted_again(
@@ -479,11 +540,7 @@ impl Processor for Cpu {
                 old(block).vmcs.checked.guest.efer,
             );
         }
-        if !gated && !checked_out {
-            block.launched = true;
-        }
         // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
-
         let mut reason: u32 = 0;
         let decoded = match ran {
             Ok(exit) => {
@@ -499,34 +556,30 @@ impl Processor for Cpu {
         if let Some(info) = decoded {
             return info;
         }
-        // The shadow failed the checks, the gate held the entry back, or a machine check failed
-        // it, so the guest didn't run, or the state that its exit saved fails the checks or falls
-        // outside the form that hv-virt's view reads.
+        // The shadow failed the checks, so the guest didn't run, or the state that its exit saved
+        // fails them or falls outside the form that hv-virt's view reads, or a machine check
+        // failed the entry.
 
         block.vmcs.checked.guest = saved.guest;
         block.vmcs.gprs = saved.gprs;
         block.vmcs.unchecked.rsp = saved.rsp;
         block.vmcs.unchecked.guest_sysenter_cs = saved.sysenter_cs;
-        let held = gated || checked_out;
-        if held {
-            // The guest didn't run, so its soft registers are the ones it entered with.
-            block.vmcs.soft = soft;
-        }
         if !self.passes(block) {
             stall();
         }
-        if held {
-            // The injection that the entry planned is still pending, and goes first at the next
-            // entry.
+        if checked_out {
+            // The guest didn't run, so its soft registers are the ones it entered with, and the
+            // injection that the entry planned is still pending.
+            block.vmcs.soft = soft;
             proof {
                 proofs::lemma_put_back(prepared, *block);
             }
-            let exit = if gated {
-                Exit::Gated
-            } else {
-                Exit::MachineCheck { entry: true }
+            return ExitInfo {
+                exit: Exit::MachineCheck { entry: true },
+                insn_len: 0,
+                interrupted: planned,
+                reason,
             };
-            return ExitInfo { exit, insn_len: 0, interrupted: planned, reason };
         }
         ExitInfo {
             exit: Exit::Unsupported { reason: u32::MAX },
