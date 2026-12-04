@@ -47,15 +47,15 @@ use hv_spec::state::root_identity;
 use hv_spec::system::init;
 #[cfg(verus_only)]
 use spec::{
-    abi_properties, map_refused, pended, pends, pool_moves, released, retyped, root_ram, started,
-    unlink,
+    abi_properties, incarnated, map_refused, pended, pends, pool_moves, released, retyped,
+    root_ram, started, unlink,
 };
 
 #[cfg(verus_keep_ghost)]
 mod coverage;
 pub mod memory;
 #[cfg(verus_keep_ghost)]
-mod o1;
+pub(crate) mod o1;
 pub mod policy;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
@@ -184,6 +184,9 @@ pub struct Partitions<A, S, E, I, V> {
     /// For each partition, the memory of its EPT that was current when hv last released the tables
     /// that its changes dropped: every table that they dropped since is quarantined (T4).
     released: Ghost<spec_fn(PartitionId) -> nat>,
+    /// How many children have held each identifier: a child that takes one after a deletion is
+    /// another child, whose EPT is new (`o1::call`).
+    incarnations: Ghost<spec_fn(PartitionId) -> nat>,
 }
 
 /// Whether the frame table marks every frame from `start` up to `end` as hv's.
@@ -345,6 +348,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             vps,
             root_flushed: Ghost(generation),
             released: Ghost(|p: PartitionId| current),
+            incarnations: Ghost(|p: PartitionId| 0nat),
         };
         proof {
             assert forall|s: State|
@@ -389,6 +393,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).wf(),
         ensures
             final(self).wf(),
+            o1::call::kept(*final(self), *old(self)),
             forall|s: State|
                 #![trigger final(self).refines(s)]
                 old(self).refines(s) ==> final(self).refines(s),
@@ -400,6 +405,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let fault = self.root.iommu.next_fault();
         proof {
             proofs::lemma_faults_taken(before, *self);
+            o1::call::lemma_kept_root(before, *self);
         }
         fault
     }
@@ -469,6 +475,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
             match r.0 {
                 Ok(id) => {
                     &&& valid(pre@, Call::CreatePartition)
@@ -506,6 +513,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proof {
                     proofs::lemma_caches_kept(before, *self);
                     proofs::lemma_frames_kept(before, *self, pre@);
+                    o1::call::lemma_kept_root(before, *self);
                 }
                 return (Err(Error::InsufficientMemory), pre);
             },
@@ -533,6 +541,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         // Its changes count from its EPT's current memory on, as if just released.
         self.released = Ghost(self.releasing(id as nat));
+        // It's another child than any that held its identifier before.
+        self.incarnations = Ghost(incarnated(self.incarnations@, id as nat));
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             self.child(id as nat).space.lemma_empty();
@@ -551,6 +561,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.child(id as nat).space.lemma_tables();
             o1::drops::lemma_drops_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
+            o1::call::lemma_kept_create(before, *self, id as nat);
         }
         (Ok(id as u64), Ghost(post))
     }
@@ -615,6 +626,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             abi_properties(),
         ensures
             final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
             ({
                 let call = Call::SetProperty {
                     partition: p as nat,
@@ -667,6 +679,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
+            o1::call::lemma_kept_root(before, *self);
         }
         (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
     }
@@ -681,6 +694,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
             match r.0 {
                 Ok(()) => {
                     &&& valid(pre@, Call::FinalizePartition { partition: p as nat })
@@ -721,6 +735,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
+            o1::call::lemma_kept_root(before, *self);
         }
         (Ok(()), Ghost(finalize(pre@, p as nat)))
     }
@@ -737,6 +752,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
             match r.0 {
                 Ok(()) => {
                     &&& valid(pre@, Call::DeletePartition { partition: p as nat })
@@ -778,6 +794,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_none_quarantined(before);
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_delete(before, *self, child, pre@, p as nat);
+            o1::call::lemma_kept_root(before, *self);
         }
         (Ok(()), Ghost(delete(pre@, p as nat)))
     }

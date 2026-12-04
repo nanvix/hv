@@ -27,6 +27,8 @@ use hv_spec::state::State;
 use hv_spec::state::TlbEntry;
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use crate::partition::o1::call;
 use crate::partition::{Error, Partitions, Reason};
 use crate::ports::{AddressSpace, Iommu, Rights, RootEpt, Shootdown, Vps};
 
@@ -137,16 +139,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
         self.lemma_t4_caches(st, reads);
     }
 
-    /// Every pair of tables for now: what the run loop's invariant needs of the table's calls
-    /// (`o1::call::kept`) comes with the lemmas that use it.
+    /// The table that the calls left keeps what the run loop's invariant needs of the one that
+    /// they found: each partition still in it keeps its EPT's root and bounds, a history that grew
+    /// by disciplined steps, its generations and its releases, and each new child is a later one
+    /// (`o1::call::kept`).
     open spec fn kept(&self, old: &Self) -> bool {
-        true
+        call::kept(*self, *old)
     }
 
     proof fn lemma_kept_refl(&self) {
+        call::lemma_kept_refl(*self);
     }
 
     proof fn lemma_kept_trans(&self, mid: &Self, old: &Self) {
+        call::lemma_kept_trans(*self, *mid, *old);
     }
 }
 
@@ -271,6 +277,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> MemoryCalls fo
     fn begin_reps(&mut self, _s: Ghost<State>) {
         proof {
             self.lemma_begin_reps(_s@);
+            call::lemma_kept_refl(*self);
         }
     }
 
