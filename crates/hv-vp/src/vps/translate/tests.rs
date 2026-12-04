@@ -226,6 +226,30 @@ fn pae_paging_reads_the_pdptes_from_the_table_that_cr3_locates() {
 }
 
 #[test]
+fn pae_paging_refuses_the_pdptes_that_mov_to_cr3_refuses() {
+    // As above, PDPTE 0 maps page 3; then present PDPTE 1 sets bit 1, which PDPTEs reserve.
+    let vp = VpRegs {
+        cr3: 0x5020,
+        efer: 0,
+        ..long_mode(0)
+    };
+    let mut m = Memory::default();
+    m.write(0x5020, 0x6000 | P);
+    m.write(0x6000, 0x7000 | P | RW | US);
+    m.write(0x7000 + 8 * 3, 0xa_bc000 | P | RW | US);
+    m.write(0x5028, 0x8000 | P | RW);
+    assert_eq!(
+        translate_gva(&FEATURES, &m, &vp, 3, 0),
+        (code::INVALID_PAGE_TABLE_FLAGS.0, 0)
+    );
+    m.write(0x5028, 0x8000 | P);
+    assert_eq!(
+        translate_gva(&FEATURES, &m, &vp, 3, 0),
+        (code::SUCCESS.0, 0xabc)
+    );
+}
+
+#[test]
 fn a_dirty_field_replaces_the_vp_s_own() {
     let dirty = [(name::RFLAGS.0, 0x40002), (name::SS.0, 0xf3u128 << 112)];
     assert_eq!(dirty_value(&dirty, name::SS.0), Some(0xf3 << 112));

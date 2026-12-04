@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 
 use super::*;
+use crate::doubles::vps::HIDDEN_LEAF;
 use crate::partition::tests::{Table, table};
-use crate::ports::vps::mock::HIDDEN_LEAF;
 
 /// An entry for leaf `leaf`, for subleaf `subleaf` if there's one, whose EAX is `eax`.
 fn entry(leaf: u32, subleaf: Option<u32>, eax: u32) -> CpuidEntry {
@@ -90,9 +90,9 @@ fn entries_refuse_features_that_hv_cannot_virtualize() {
         set_vp_cpuid(&mut t, 1, 0, &hidden),
         Err(Error::Invalid(Reason::Cpuid))
     );
-    // AMX's tile data, an XSAVE component that hv doesn't switch.
+    // AMX's tile data (XTILEDATA), an XSAVE component that hv doesn't switch.
     assert_eq!(
-        set_vp_cpuid(&mut t, 1, 0, &[entry(0xd, Some(0), 1 << 17)]),
+        set_vp_cpuid(&mut t, 1, 0, &[entry(0xd, Some(0), 1 << 18)]),
         Err(Error::Invalid(Reason::CpuidXsave))
     );
     assert!(table_of(&t).is_empty());
@@ -119,4 +119,22 @@ fn tables_are_set_while_a_child_is_in_setup() {
         Err(Error::Invalid(Reason::State))
     );
     assert!(table_of(&t).is_empty());
+}
+
+/// XFEM's register name (hv-abi's `RegisterName::XFEM`).
+const XFEM: u32 = 0x0004_0005;
+
+#[test]
+fn a_change_in_the_xsave_components_resets_xfem() {
+    let mut t = vp(1);
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &[entry(0xd, None, 7)]), Ok(()));
+    t.vps.set(1, 0, XFEM, 7);
+    // The same components, now from the subleaf's own entry, keep XFEM.
+    let same = [entry(0xd, Some(0), 7)];
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &same), Ok(()));
+    assert_eq!(t.vps.get(1, 0, XFEM), 7);
+    // Fewer components reset it.
+    let fewer = [entry(0xd, Some(0), 3)];
+    assert_eq!(set_vp_cpuid(&mut t, 1, 0, &fewer), Ok(()));
+    assert_eq!(t.vps.get(1, 0, XFEM), 1);
 }
