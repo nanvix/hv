@@ -1,12 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::event::translate_flags;
 use hv_abi_verus::policy::call_code::SET_VP_CPUID;
 use hv_hypercall::call::spec::simple_ran;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::policy::decode as decode_policy;
-use hv_spec::abi::decode::policy::{cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges};
-use hv_spec::abi::decode::{Inputs, invalid, le_u32, value};
+use hv_spec::abi::decode::policy::{
+    cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
+};
+use hv_spec::abi::decode::{Inputs, invalid, le_u16, le_u32, value};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::explain::in_use;
@@ -20,7 +23,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{entry_at, range_at, refused, result_bytes, result_status};
-use crate::partition::spec::{pool_moves, root_ram};
+use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
 use crate::partition::{Error, Reason};
 use crate::ports::spec::{cpuid_of, msr_set};
@@ -41,9 +44,12 @@ pub(super) proof fn lemma_max_vps()
 pub(super) proof fn lemma_ran(pre: State, post: State, call: Call, r: Result<(), Error>)
     requires
         !(call is DispatchVp),
-        output(pre, call, Output::None),
         match r {
-            Ok(()) => valid(pre, call) && pool_moves(effect(pre, 0, call, Output::None, 0), post),
+            Ok(()) => {
+                &&& valid(pre, call)
+                &&& output(pre, call, Output::None)
+                &&& pool_moves(effect(pre, 0, call, Output::None, 0), post)
+            },
             Err(e) => post == pre && match e {
                 Error::Invalid(reason) => !valid(pre, call) && refused(pre, call, reason),
                 Error::InsufficientMemory => valid(pre, call) && needs_memory(call),
@@ -149,6 +155,20 @@ pub(super) proof fn lemma_cpuid_refused(
     }
 }
 
+/// The checks of a TRANSLATE_GVA that sets no reserved flag are its four defined flags.
+pub(super) proof fn lemma_translate_flags(flags: u64)
+    requires
+        flags & translate_flags::RESERVED == 0,
+    ensures
+        flags < 16,
+{
+    assert(translate_flags::RESERVED == !15u64) by (compute_only);
+    assert(flags < 16) by (bit_vector)
+        requires
+            flags & !15u64 == 0,
+    ;
+}
+
 /// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input
 /// page `p`, are the MSRs of the page's first `n` ranges.
 pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat)
@@ -162,6 +182,23 @@ pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat
     if n > 0 {
         lemma_msr_ranges(p, ranges, (n - 1) as nat);
         assert(ranges.take(n as int).drop_last() =~= ranges.take(n - 1));
+    }
+}
+
+/// The first `n` codes of `codes`, which are the first `n` codes of policy input page `p`, are the
+/// page's first `n` TLFS call codes.
+pub(super) proof fn lemma_tlfs_codes(p: Seq<u8>, codes: Seq<u16>, n: nat)
+    requires
+        n <= codes.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] codes[j] == le_u16(p, 16 + 2 * j),
+    ensures
+        code_set(codes.take(n as int)) == tlfs_codes(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_tlfs_codes(p, codes, (n - 1) as nat);
+        assert(codes.take(n as int).drop_last() =~= codes.take(n - 1));
+        assert(codes.take(n as int).last() == codes[n - 1]);
     }
 }
 

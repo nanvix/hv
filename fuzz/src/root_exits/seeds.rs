@@ -8,7 +8,7 @@
 //! --manifest-path fuzz/Cargo.toml --no-default-features --example seeds` writes the corpus, and
 //! the tests check that it decodes into these inputs and is up to date.
 
-use super::{EVENTS, Input, Kind, Policies, Start, Step};
+use super::{EVENTS, INSTRUCTIONS, Input, Kind, Op, Policies, Start, Step};
 use crate::encode::Encoder;
 use crate::root::Config;
 
@@ -44,6 +44,7 @@ fn policies() -> Policies {
         xcr0: 0x2e7,
         supported: 0x6_02e7,
         discovery,
+        halt_state: true,
     }
 }
 
@@ -77,7 +78,18 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         step(Some([0x7, 1, 0]), Kind::Xsetbv, 3),
     ];
     let events = (0..EVENTS.len() as u8).map(|n| step(None, Kind::Event(n), 3));
-    let once = || vec![step(None, Kind::Cpuid, 2)];
+    let instructions = (0..INSTRUCTIONS.len() as u8).map(|n| step(None, Kind::Instruction(n), 3));
+    let cr = |cr, op| step(None, Kind::Cr { cr, op }, 3);
+    let crs = vec![
+        cr(4, Op::Write(0)),
+        cr(3, Op::Read(0)),
+        cr(0, Op::Write(1)),
+        cr(0, Op::Clts),
+        cr(0, Op::Lmsw(0x1)),
+    ];
+    // HLT is `INSTRUCTIONS`' fourth, and the VMX instructions its third.
+    let hlt = || step(None, Kind::Instruction(3), 1);
+    let once = || vec![step(None, Kind::Cpuid, 2), hlt()];
     // A root AP's vCPU after its SIPI, in real mode, where #GP pushes no error code.
     let real = Start {
         cr0: 0x6000_0010,
@@ -109,18 +121,29 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         policies: policies(),
         steps,
     };
+    let active = Input {
+        policies: Policies {
+            halt_state: false,
+            ..policies()
+        },
+        ..run(ROOT, vec![hlt()])
+    };
+    let faults = vec![
+        step(rax(0x1f), Kind::Xsetbv, 3),
+        step(None, Kind::Instruction(2), 3),
+    ];
     vec![
         ("cpuid", run(ROOT, cpuid)),
         ("rip-wraps", run(wrapped, once())),
         ("xsetbv", run(ROOT, xsetbv)),
-        (
-            "real-mode",
-            run(real, vec![step(rax(0x1f), Kind::Xsetbv, 3)]),
-        ),
+        ("real-mode", run(real, faults)),
         ("events", run(ROOT, events.collect())),
+        ("instructions", run(ROOT, instructions.collect())),
+        ("control-registers", run(ROOT, crs)),
         ("single-step", run(traced, once())),
         ("single-step-btf", run(branches, once())),
         ("rf", run(rf, once())),
+        ("hlt-active", active),
     ]
 }
 
@@ -158,6 +181,7 @@ impl Policies {
         for value in self.discovery.as_flattened() {
             out.u32(*value);
         }
+        out.bool(self.halt_state);
     }
 }
 
@@ -169,11 +193,34 @@ impl Step {
             }
         });
         match self.kind {
-            Kind::Cpuid => out.variant(0, 3),
-            Kind::Xsetbv => out.variant(1, 3),
+            Kind::Cpuid => out.variant(0, 5),
+            Kind::Xsetbv => out.variant(1, 5),
             Kind::Event(n) => {
-                out.variant(2, 3);
+                out.variant(2, 5);
                 out.u8(n);
+            }
+            Kind::Instruction(n) => {
+                out.variant(3, 5);
+                out.u8(n);
+            }
+            Kind::Cr { cr, op } => {
+                out.variant(4, 5);
+                out.u8(cr);
+                match op {
+                    Op::Write(gpr) => {
+                        out.variant(0, 4);
+                        out.u8(gpr);
+                    }
+                    Op::Read(gpr) => {
+                        out.variant(1, 4);
+                        out.u8(gpr);
+                    }
+                    Op::Clts => out.variant(2, 4),
+                    Op::Lmsw(source) => {
+                        out.variant(3, 4);
+                        out.u16(source);
+                    }
+                }
             }
         }
         out.u8(self.len);

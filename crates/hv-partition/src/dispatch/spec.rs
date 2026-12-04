@@ -1,16 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
-
 use hv_abi_verus::hypercall::{Status, status as code};
 use hv_spec::abi::decode::le_u32;
 use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
 use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
+use hv_spec::hypercall::fast_path::hypercall_policy_valid;
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
-use hv_spec::hypercall::{Call, Rep};
-use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES};
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, values_valid};
+use hv_spec::hypercall::{Call, Rep, StatsScope};
+use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES, VpRef};
 use hv_spec::state::{CpuidKey, State};
 use vstd::prelude::*;
 
@@ -70,6 +70,17 @@ pub open spec fn result_bytes(r: [u32; 4]) -> Seq<u8> {
     )
 }
 
+/// What `reason` says about `s` when the table refuses a call that needs VP `v` idle: `v` isn't a
+/// child's VP, or a dispatch runs it.
+pub open spec fn idle_refused(s: State, v: VpRef, reason: Reason) -> bool {
+    match reason {
+        Reason::Partition => !s.is_child(v.partition),
+        Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
+        Reason::VpState => s.is_child(v.partition) && s.has_vp(v) && !(s.vp(v).run is Idle),
+        _ => false,
+    }
+}
+
 /// What `reason` says about `s` when the table refuses call `call`.
 pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
     match call {
@@ -101,6 +112,16 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::Parameter => in_setup(s, partition) && !msrs.subset_of(handleable_msrs()),
             _ => false,
         },
+        Call::SetHypercallPolicy { partition, codes } => match reason {
+            Reason::Partition => !s.is_child(partition),
+            Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
+            Reason::Parameter => in_setup(s, partition) && !hypercall_policy_valid(
+                s,
+                partition,
+                codes,
+            ),
+            _ => false,
+        },
         Call::CreateVp { vp: v, run_page } => match reason {
             Reason::Partition => !s.is_child(v.partition),
             Reason::State => s.is_child(v.partition)
@@ -128,7 +149,35 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
                 entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && key.leaf == 0xd,
             _ => false,
         },
+        Call::DeleteVp { vp: v } => idle_refused(s, v, reason),
+        Call::GetVpState { vp: v, ids: _, dirty: _ } => idle_refused(s, v, reason),
+        Call::TranslateGva { vp: v, gva: _ } => idle_refused(s, v, reason),
+        Call::SetVpState { vp: v, regs, activity: _ } => match reason {
+            Reason::RegisterValue => s.is_child(v.partition) && s.has_vp(v) && !values_valid(
+                s.vp(v),
+                regs,
+            ),
+            _ => idle_refused(s, v, reason),
+        },
         _ => false,
+    }
+}
+
+/// What `reason` says about `s` when the table refuses a Stats call of `scope`: the scope names a
+/// partition that isn't a child, or a VP that the child doesn't have.
+pub open spec fn stats_refused(s: State, scope: StatsScope, reason: Reason) -> bool {
+    match scope {
+        StatsScope::Hv => false,
+        StatsScope::Partition { partition } => reason == Reason::Partition && !s.is_child(
+            partition,
+        ),
+        StatsScope::Vp { vp: v } => match reason {
+            Reason::Partition => !s.is_child(v.partition),
+            Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
+            _ => false,
+        },
+        StatsScope::Exits => false,
+        StatsScope::Frames => false,
     }
 }
 
