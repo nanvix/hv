@@ -65,7 +65,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; the vLAPIC's models M1 to M3, its vector sets, and its register accesses | What blocks a child's events; the rest of the vLAPIC | The slot's snapshot; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices; what a child's block gives hv | hv-vp's register split and its refinement to the model; VP-call reasons; a child's CPUID in verified code | The other handled exits |
 | [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher; the first VP calls, the CPUID calls, and TranslateGva; the memory calls' adapter; Stats' scopes | Hookup; the other VP calls; DispatchVp's run and inputs; shut-down VPs; TranslateGva's result; the enlightenments' fast paths | DispatchVp's run and exit; TranslateGva's walk against that result |
-| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states; the entry checks' split; hv-vmx's block and exit decoding; the root's signals | Backend; root and child VMCSs; reset states; DispatchVp's acceptance; completion's single-step trap; the review facts as checks | What the checks can't see; states after the root's CR0 mode switches |
+| [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states; the entry checks' split; hv-vmx's block and exit decoding; the root's signals; only that path names the entry instructions; the field encodings as a test | Backend; root and child VMCSs; reset states; DispatchVp's acceptance; completion's single-step trap | What the checks can't see; states after the root's CR0 mode switches |
 | [T9](#t9-panic-and-ub-freedom) | Verus on every verified crate; trust report | — | Trusted code by review only |
 
 ## T1 and T10: children and their memory
@@ -400,7 +400,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   hv-virt names them, and hv-virt's `ControlBlock` for the VMCS shadow (#353, #400, #401, #402), and the decoding of
   VM exits into hv-virt's, defensive, so that `enter`'s exit postconditions hold by proof alone (#416), vmx-enable.
   The root's INIT and SIPI delivered through the latches, and the gated entry window that applies every acknowledged
-  request (#398, #575), root-vmx.
+  request (#398, #575), root-vmx. The trust report checks that only hv-intrinsics' VMX wrappers and hv-vmx's `run`
+  name VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline, as identifiers or in assembly, TRUSTED.md's restricted
+  names, and that the code that it checks comes from no source that it doesn't read (#1102), xtask-build-test. A
+  test checks each VMCS field encoding in `vmcs::field` against a second transcription of the SDM's (#1110),
+  xtask-build-test.
 - **In review.**
   - The rest of hv-vmx's backend for hv-virt: the entry split's adoption for VMX (the stack under #423: adopted
     controls, canonical exit states, `accepts` and its proofs, and the CPU's invariant), #423's `Processor`
@@ -421,16 +425,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and the register's VMCS mapping (#974, #998), vmx-enable.
   - The single-step trap after an instruction that hv completes: since no setter sets it (#969, #998), hv-vp's
     completion sets it when TF is set and BTF is clear, for the root and children alike (#1008, world-switch).
-  - The review facts below as checks, xtask-build-test: the trust report fails when the code of hv's binaries names
-    VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline outside the files that TRUSTED.md lists (#1102), and a
-    test checks each VMCS field encoding against a second transcription of the SDM's (#1110).
 - **Open.**
-  - Review facts that connect the proofs to the hardware: only the checked path executes VMWRITE, VMLAUNCH, and
-    VMRESUME, and the field encodings match the SDM's (vmx-enable). Once #1102 and #1110 land, review still covers
-    what the trust report can't see: instruction bytes that assembly encodes as raw bytes, assembly that a macro
-    builds or passes on, and any source that the report's scan doesn't read, such as Rust that hv's glue includes.
-    It also covers the table row that each encoding later added to `vmcs::field` needs in #1110's test, which has no
-    coverage check.
+  - Review facts that connect the proofs to the hardware: the field encodings match the SDM's (vmx-enable), which
+    #1110's second transcription and a cross-check against Linux's `enum vmcs_field` (2026-12-03) back, and each
+    encoding later added to `vmcs::field` needs its row in #1110's test, which has no coverage check. Review also
+    covers what the trust report can't see: instruction bytes that assembly encodes as raw bytes, and an assembly
+    macro that a macro's metavariable names.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions
