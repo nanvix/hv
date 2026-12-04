@@ -1,0 +1,127 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A run's bundle, as the runner and hvloader write it (docs/bare-metal.md, "Formats"). A report
+//! is for runs that went wrong, so this reads leniently: only the plan must parse, and any other
+//! file that's missing or doesn't parse becomes a problem that the report lists. Every text that
+//! a report may quote is scrubbed as it's read.
+
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::scrub;
+
+/// The version of the formats that this reads.
+const FORMAT: u64 = 1;
+
+/// `plan.toml`.
+#[derive(Deserialize)]
+pub struct Plan {
+    pub format: u64,
+    pub run: String,
+    pub budget_minutes: u64,
+    pub max_boots: u64,
+    #[serde(rename = "step", default)]
+    pub steps: Vec<Step>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Step {
+    pub name: String,
+    pub stage: String,
+    pub variant: Option<String>,
+    #[serde(default = "up")]
+    pub expect: String,
+}
+
+fn up() -> String {
+    "up".into()
+}
+
+/// `state.json`.
+#[derive(Deserialize)]
+pub struct State {
+    pub run: String,
+    pub step: usize,
+    #[serde(default)]
+    pub step_boots: Vec<u32>,
+    pub status: String,
+    #[serde(default)]
+    pub results: Vec<StepResult>,
+    pub end: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct StepResult {
+    pub step: String,
+    pub result: String,
+    #[serde(default)]
+    pub boots: Vec<u32>,
+    pub reason: Option<String>,
+}
+
+pub struct Bundle {
+    pub plan: Plan,
+    pub state: Option<State>,
+    /// What couldn't be read, each naming its file within the bundle.
+    pub problems: Vec<String>,
+}
+
+impl Bundle {
+    /// Reads the unpacked bundle in `dir`.
+    pub fn load(dir: &Path) -> Result<Self> {
+        let text = fs::read_to_string(dir.join("plan.toml"))
+            .with_context(|| format!("{} holds no plan.toml", dir.display()))?;
+        let plan: Plan = toml::from_str(&text).context("plan.toml")?;
+        ensure!(
+            plan.format == FORMAT,
+            "plan.toml has format {}, not {FORMAT}",
+            plan.format
+        );
+        let mut problems = Vec::new();
+        let mut state: Option<State> = json(dir, "state.json", &mut problems);
+        if let Some(state) = &mut state {
+            for result in &mut state.results {
+                scrub(&mut result.reason);
+            }
+            if state.run != plan.run {
+                let why = format!("state.json: its run is {}, not {}", state.run, plan.run);
+                problems.push(why);
+            }
+        }
+        let problems = problems.iter().map(|p| scrub::line(p)).collect();
+        Ok(Self {
+            plan,
+            state,
+            problems,
+        })
+    }
+}
+
+/// The JSON file at `path` in `dir`, if it parses with the formats' version; else a problem.
+fn json<T: DeserializeOwned>(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<T> {
+    let parse = || -> Result<T> {
+        let value: Value = serde_json::from_str(&fs::read_to_string(dir.join(path))?)?;
+        let format = value.get("format").and_then(Value::as_u64);
+        let shown = format.map_or("missing".to_owned(), |format| format.to_string());
+        ensure!(
+            format == Some(FORMAT),
+            "its format is {shown}, not {FORMAT}"
+        );
+        Ok(serde_json::from_value(value)?)
+    };
+    parse()
+        .map_err(|error| problems.push(format!("{path}: {error:#}")))
+        .ok()
+}
+
+fn scrub(text: &mut Option<String>) {
+    if let Some(text) = text {
+        *text = scrub::line(text);
+    }
+}

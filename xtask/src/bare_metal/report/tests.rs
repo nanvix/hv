@@ -1,0 +1,107 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use std::path::PathBuf;
+use std::{env, fs, process};
+
+use super::super::bundle::Bundle;
+use super::{facts, markdown};
+
+const PLAN: &str = r#"
+format = 1
+run = "lab-a-001"
+budget_minutes = 90
+max_boots = 24
+
+[[step]]
+name = "probe"
+stage = "native"
+tests = ["probe"]
+timeout_minutes = 10
+
+[[step]]
+name = "hv-release"
+stage = "hv"
+variant = "release"
+tests = ["root-checks"]
+timeout_minutes = 15
+
+[[step]]
+name = "crash-replay"
+stage = "hv"
+variant = "test-crash"
+expect = "panic-then-replay"
+timeout_minutes = 10
+
+[[step]]
+name = "hv-debug"
+stage = "hv"
+variant = "debug"
+timeout_minutes = 15
+"#;
+
+/// A run that stopped in its third step, after a probe that passed and a boot of hv whose root
+/// found no network.
+const STATE: &str = r#"{ "format": 1, "run": "lab-a-002", "boots": 3, "step": 2, "attempt": 0,
+  "test": 0, "step_boots": [2], "status": "launched", "end": null, "results": [
+    { "step": "probe", "result": "passed", "boots": [0], "reason": null },
+    { "step": "hv-release", "result": "failed", "boots": [1],
+      "reason": "root-checks: eth0 (02:00:00:aa:bb:cc) got no address" } ] }"#;
+
+/// A bundle in a scratch directory of the test's own.
+fn bundle(test: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = env::temp_dir().join(format!("hv-xtask-bare-metal-{test}-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    for (path, text) in files {
+        fs::write(dir.join(path), text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn reports_each_step_with_its_result() {
+    let dir = bundle("steps", &[("plan.toml", PLAN), ("state.json", STATE)]);
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    let results: Vec<_> = (facts.steps.iter())
+        .map(|step| (step.result, step.boots))
+        .collect();
+    let expected = [
+        ("passed", &[0][..]),
+        ("failed", &[1]),
+        ("launched", &[2]),
+        ("not run", &[]),
+    ];
+    assert_eq!(results, expected);
+    assert_eq!(
+        facts.problems,
+        ["state.json: its run is lab-a-002, not lab-a-001"]
+    );
+    let md = markdown(&facts);
+    for line in [
+        "| `hv-release` | hv | release | up | failed | 0001 | root-checks: eth0 (<mac>) got no address |",
+        "| `crash-replay` | hv | test-crash | panic-then-replay | launched | 0002 | - |",
+        "| `hv-debug` | hv | debug | up | not run | - | - |",
+    ] {
+        assert!(md.contains(line), "{line}\n\nnot in:\n{md}");
+    }
+    let json = serde_json::to_value(&facts).unwrap();
+    assert_eq!(json["steps"][1]["variant"], "release");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn needs_a_plan_of_its_format_but_not_a_state() {
+    let other = PLAN.replace("format = 1", "format = 2");
+    let dir = bundle("plan", &[("plan.toml", &other), ("state.json", "{")]);
+    let error = Bundle::load(&dir).err().unwrap();
+    assert!(error.to_string().contains("format 2"), "{error:#}");
+    fs::write(dir.join("plan.toml"), PLAN).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    assert!(bundle.state.is_none());
+    assert!(bundle.problems[0].starts_with("state.json: "));
+    fs::remove_file(dir.join("plan.toml")).unwrap();
+    assert!(Bundle::load(&dir).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+}

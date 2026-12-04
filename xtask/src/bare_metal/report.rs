@@ -1,0 +1,134 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A bundle's report (docs/bare-metal.md, "Reports"): `report.md` for people and agents, and
+//! `facts.json`, the same facts for tools.
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+
+use super::bundle::{Bundle, Step};
+
+#[derive(Serialize)]
+struct Facts<'a> {
+    format: u64,
+    run: &'a str,
+    /// Why the run ended, as the state says, or null if it says nothing.
+    end: Option<&'a str>,
+    budget_minutes: u64,
+    max_boots: u64,
+    steps: Vec<StepFacts<'a>>,
+    problems: &'a [String],
+}
+
+#[derive(Serialize)]
+struct StepFacts<'a> {
+    #[serde(flatten)]
+    step: &'a Step,
+    /// The step's result in the state; for the step that the run stopped in, its status; or "not
+    /// run".
+    result: &'a str,
+    boots: &'a [u32],
+    reason: Option<&'a str>,
+}
+
+/// Writes `bundle`'s report to `out`.
+pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
+    let facts = facts(bundle);
+    fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    fs::write(
+        out.join("facts.json"),
+        serde_json::to_string_pretty(&facts)? + "\n",
+    )?;
+    fs::write(out.join("report.md"), markdown(&facts))?;
+    Ok(())
+}
+
+fn facts(bundle: &Bundle) -> Facts<'_> {
+    let state = bundle.state.as_ref();
+    let steps = bundle.plan.steps.iter().enumerate().map(|(index, step)| {
+        let result = state.and_then(|state| state.results.iter().rfind(|r| r.step == step.name));
+        let (result, boots, reason) = match (result, state) {
+            (Some(r), _) => (r.result.as_str(), r.boots.as_slice(), r.reason.as_deref()),
+            (None, Some(s)) if s.step == index && s.end.is_none() => {
+                (s.status.as_str(), s.step_boots.as_slice(), None)
+            }
+            _ => ("not run", &[][..], None),
+        };
+        StepFacts {
+            step,
+            result,
+            boots,
+            reason,
+        }
+    });
+    Facts {
+        format: 1,
+        run: &bundle.plan.run,
+        end: state.and_then(|state| state.end.as_deref()),
+        budget_minutes: bundle.plan.budget_minutes,
+        max_boots: bundle.plan.max_boots,
+        steps: steps.collect(),
+        problems: &bundle.problems,
+    }
+}
+
+fn markdown(facts: &Facts) -> String {
+    let mut md = format!("# Bare-metal run `{}`\n\n", facts.run);
+    let end = facts.end.unwrap_or("none recorded");
+    let (max, budget) = (facts.max_boots, facts.budget_minutes);
+    let _ = writeln!(
+        md,
+        "- End: {end}\n- Limits: {max} boots, {budget} minutes\n"
+    );
+    md += "## Steps\n\n| Step | Stage | Variant | Expect | Result | Boots | First error |\n";
+    md += "|---|---|---|---|---|---|---|\n";
+    for StepFacts {
+        step,
+        result,
+        boots,
+        reason,
+    } in &facts.steps
+    {
+        let (name, stage, expect) = (&step.name, &step.stage, &step.expect);
+        let variant = or_none(step.variant.as_deref());
+        let (boots, reason) = (seqs(boots), cell(*reason));
+        let _ = writeln!(
+            md,
+            "| `{name}` | {stage} | {variant} | {expect} | {result} | {boots} | {reason} |"
+        );
+    }
+    md += "\n## Problems reading the bundle\n\n";
+    for problem in facts.problems {
+        let _ = writeln!(md, "- {problem}");
+    }
+    if facts.problems.is_empty() {
+        md += "None.\n";
+    }
+    md
+}
+
+fn or_none(text: Option<&str>) -> &str {
+    text.unwrap_or("-")
+}
+
+fn seqs(boots: &[u32]) -> String {
+    let seqs: Vec<_> = boots.iter().map(|seq| format!("{seq:04}")).collect();
+    if seqs.is_empty() {
+        "-".to_owned()
+    } else {
+        seqs.join(", ")
+    }
+}
+
+/// `text` as a table cell, which a `|` or a line break would end.
+fn cell(text: Option<&str>) -> String {
+    or_none(text).replace('|', "\\|").replace(['\r', '\n'], " ")
+}
+
+#[cfg(test)]
+mod tests;
