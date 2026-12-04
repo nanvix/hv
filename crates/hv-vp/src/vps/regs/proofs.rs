@@ -804,8 +804,10 @@ proof fn lemma_reset_segment<B: ControlBlock>(r: Record<B>, s: Segment)
 }
 
 /// A new VP's control block is in real mode as RESET leaves a processor (hv-virt's `real_mode`),
-/// with the bits that VMX operation keeps set: VM entry accepts it (hv-vmx's `vmcs::spec::
-/// real_mode`).
+/// with the bits that VMX operation keeps set. That's only the producer's premise: before VM entry
+/// accepts the block, hv-vmx's bridge (`block::proofs::lemma_view_passes`) also needs valid
+/// IA32_PAT, SYSENTER MSRs, and IA32_DEBUGCTL, the block's state beyond the view, and the entry's
+/// controls.
 pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
     requires
         reset_record(r),
