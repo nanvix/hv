@@ -235,7 +235,9 @@ the #398 line and #684/#685, and the MTRR arm in #758.
 - **The loop.** Each turn:
   1. clears the entry gate (SeqCst), then takes the INIT/SIPI latch and any NMI owed to the root;
   2. plans the event to inject;
-  3. checks the block, then enters it, and starts the turn again after a gated entry;
+  3. checks the block, stops for good once another CPU has reported a fatal error (`stop::park_if_stopping`),
+     then enters it, and starts the turn again after a gated entry; the watchdog times each stay in hv between
+     entries, except while a vCPU waits for its SIPI;
   4. handles the exit: ICR writes, MTRR writes, VMCALLs (below), resets, and NMI exits, which go to hv's NMI
      handler through `int 2`.
 - **Verified contracts.**
@@ -247,6 +249,11 @@ the #398 line and #684/#685, and the MTRR arm in #758.
   - hv-ept: `root`.
   - What the wiring meets: a VMCS region of the CPU's own, with the revision identifier; the block loaded before
     the first entry; an entry only after `check` returned true (T8).
+  - The INIT and SIPI states meet the premises of hv-vmx's `block::proofs::lemma_view_passes` (#965): each block
+    comes from `Block::new` and changes only through the setters, so it's canonical, and INIT writes the pending
+    debug exceptions as 0 with DR7 at 400H, which a SIPI keeps, so their bit 12 is clear. The entry check that the
+    loop runs before every entry then passes on them. That's liveness: T8 itself rests on `check` before every
+    entry.
 
 | Obligation | Checked by |
 |---|---|

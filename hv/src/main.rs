@@ -76,8 +76,8 @@ const CPUID_XSAVE: u32 = 1 << 26;
 /// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, starts the
 /// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
 /// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
-/// VT-d recorded, checks that the root's INIT and SIPI start and restart the vCPUs of its APs,
-/// shares what the root's vCPUs need, and then stops.
+/// VT-d recorded, and shares what the root's vCPUs need. Then it stops, since nothing loads the
+/// root kernel yet.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -193,7 +193,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::recover_general_protection();
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
-    // SAFETY: the APs are online, and parked: none holds its VMX state yet.
+    // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
+    // comes after this: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
@@ -216,7 +217,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
-    sipi::smoke();
     root::share(
         ept,
         root::Facts {
