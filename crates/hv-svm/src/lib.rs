@@ -15,4 +15,5 @@
 mod bits;
 pub mod caps;
 pub mod filter;
+pub mod intercepts;
 pub mod vmcb;
