@@ -338,7 +338,9 @@ pub trait Vps: Sized {
     /// A VP of a child in setup never runs; a dispatch that only checks a finalized child's VP
     /// holds it briefly, and the deletion waits for it. If the VP runs, nothing changes, and the
     /// CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP before it returns.
-    /// A VP that a triple fault shut down doesn't run.
+    /// A VP whose view is shut down doesn't run. One that a triple fault shut down while the view
+    /// still shows it otherwise may still be kept by its dispatch until hv's glue parks it
+    /// (`park_shut`), so the deletion may still find it running.
     fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -389,8 +391,10 @@ pub trait Vps: Sized {
     /// and pending events are refreshed from its record, and its pending events come from the
     /// VMM. If the VP runs, nothing changes, and the CPU that runs it isn't `me`, the caller's,
     /// since a dispatch parks its VP before it returns. A VP of a child in setup needs no hold. A
-    /// VP that a triple fault shut down doesn't run: no dispatch takes it until a call revives it
-    /// under the lock, so its hold keeps its view and can only add pending events.
+    /// VP whose view is shut down doesn't run: no dispatch takes it until a call revives it under
+    /// the lock, so its hold keeps its view and can only add pending events. One that a triple
+    /// fault shut down while the view still shows it otherwise may still be kept by its dispatch
+    /// until hv's glue parks it (`park_shut`), so the hold may still find it running.
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),

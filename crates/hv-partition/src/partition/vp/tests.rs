@@ -844,12 +844,19 @@ fn state_calls_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
 fn a_shut_vp_that_the_glue_parks_no_longer_runs() {
     let mut t = vp();
     assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
-    // A dispatch on CPU 3 ran VP 0 until a triple fault shut it down, and kept it.
+    // A dispatch on CPU 3 ran VP 0 until a triple fault shut it down, and kept it, with its RIP
+    // and a pending interrupt.
+    t.vps.regs.insert((1, 0), [(RIP, 0x1234)].into());
+    t.vps.events.insert((1, 0), [0x30].into());
     t.vps.running.insert((1, 0), 3);
     assert_eq!(
         get_vp_registers(&mut t, 1, 0, &[RIP], &[]),
         Err(Error::Invalid(Reason::VpState))
     );
+    // Parked, the VP no longer runs, and it keeps its registers and pending events.
     t.park_shut(1, 0, (), Ghost::assume_new());
-    assert!(get_vp_registers(&mut t, 1, 0, &[RIP], &[]).is_ok());
+    let rip: Vec<u128> = [0x1234].into();
+    assert_eq!(get_vp_registers(&mut t, 1, 0, &[RIP], &[]), Ok(rip));
+    let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
+    assert_eq!(pending, [0x30]);
 }
