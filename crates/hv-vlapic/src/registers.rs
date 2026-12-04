@@ -1,0 +1,428 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The vLAPIC's registers, but the timer's: what reading them returns and what writing them does,
+//! in either mode, verified against hv-hwspec's model of the local APIC's register reads and
+//! writes (`hv_hwspec::lapic::access`).
+
+use vstd::prelude::*;
+
+use crate::fixed::Fixed;
+use crate::ipi::{Delivery, Dest, delivery_mode};
+use crate::regs::{Lvt, Reg, VERSION};
+
+#[cfg(verus_only)]
+use crate::fixed::spec::power_up_state;
+#[cfg(verus_only)]
+use crate::ipi::spec::dest_matches;
+#[cfg(verus_only)]
+use crate::regs::spec::word_in_range;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::Lapic;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::access::{
+    Apic, LVT_MASK, lvt_index, masked_lvt, read_allows, reserved_access_allows, write_allows,
+};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::regs::{
+    lvt_status_bits, lvt_writable_bits, rdmsr_faults, writable, wrmsr_faults, x2apic_reg, xapic_reg,
+};
+
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
+mod spec;
+#[cfg(test)]
+mod tests;
+
+#[cfg(verus_only)]
+use proofs::*;
+
+verus! {
+
+/// The vLAPIC's registers, but the timer's. Their view is hv-hwspec's `lapic::access::Apic`.
+pub struct Registers {
+    x2apic_id: u32,
+    xapic_id: u8,
+    fixed: Fixed,
+    esr: u32,
+    ldr: u32,
+    dfr: u32,
+    icr: u64,
+    /// The LVT entries, in `Lvt`'s order.
+    lvt: [u32; 6],
+}
+
+/// What a register write does besides changing the registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// An EOI message for this vector, for the I/O APICs.
+    EoiBroadcast(u8),
+    /// The IPI that this ICR value describes, to send.
+    Ipi(u64),
+    /// A write of this value to a timer register, for the timer.
+    Timer(Reg, u32),
+}
+
+/// The logical x2APIC ID that x2APIC mode derives from x2APIC ID `id`: the cluster ID, the ID's
+/// bits 19:4, in bits 31:16, and the bit that the ID's bits 3:0 select in bits 15:0.
+pub fn logical_id(id: u32) -> (r: u32)
+    ensures
+        r as u64 == hv_hwspec::apic::logical_id(id),
+{
+    proof {
+        lemma_logical_id(id);
+    }
+    (((id & 0xf_fff0) >> 4u32) << 16u32) | (1u32 << (id & 0xf))
+}
+
+/// The index of LVT entry `e` in `Registers::lvt`: the model's index, but for the CMCI entry,
+/// which the vLAPIC doesn't have.
+fn lvt_slot(e: Lvt) -> (r: usize)
+    ensures
+        r < 6,
+        r + 1 == lvt_index(e@),
+{
+    match e {
+        Lvt::Timer => 0,
+        Lvt::Thermal => 1,
+        Lvt::Perf => 2,
+        Lvt::Lint0 => 3,
+        Lvt::Lint1 => 4,
+        Lvt::Error => 5,
+    }
+}
+
+/// The bits of LVT entry `e` that software can write, and its read-only status bits.
+fn lvt_bits(e: Lvt) -> (r: (u64, u64))
+    ensures
+        r == (lvt_writable_bits(e@), lvt_status_bits(e@)),
+{
+    proof {
+        lemma_lvt_bits();
+    }
+    match e {
+        Lvt::Timer => (0x7_00ff, 0x1000),
+        Lvt::Error => (0x1_00ff, 0x1000),
+        Lvt::Lint0 | Lvt::Lint1 => (0x1_a7ff, 0x5000),
+        Lvt::Thermal | Lvt::Perf => (0x1_07ff, 0x1000),
+    }
+}
+
+impl Registers {
+    /// The registers after power-up or reset of the VP whose x2APIC ID is `id` (SDM Vol. 3A
+    /// §13.4.7.1): the xAPIC ID is the ID's bits 7:0, the fixed-interrupt state is
+    /// `Fixed::power_up`'s, the ESR, the LDR, and the ICR are 0, the DFR reads all ones, and every
+    /// LVT entry is masked.
+    pub fn power_up(id: u32) -> (r: Self)
+        ensures
+            r@ == (Apic {
+                x2apic_id: id,
+                xapic_id: id as u8,
+                version: VERSION,
+                ints: power_up_state(),
+                esr: 0,
+                ldr: 0,
+                dfr: 0xf000_0000,
+                icr: 0,
+                lvt: Seq::new(7, |_i: int| LVT_MASK),
+            }),
+    {
+        let r = Registers {
+            x2apic_id: id,
+            xapic_id: id as u8,
+            fixed: Fixed::power_up(),
+            esr: 0,
+            ldr: 0,
+            dfr: 0xf000_0000,
+            icr: 0,
+            lvt: [0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000],
+        };
+        assert(r@.lvt =~= Seq::new(7, |_i: int| LVT_MASK));
+        r
+    }
+
+    /// What the IPI send path needs of this vLAPIC: its IDs, its LDR and DFR, and whether it's
+    /// software-enabled.
+    pub fn dest(&self) -> (r: Dest)
+        ensures
+            dest_matches(r, self@),
+    {
+        Dest {
+            x2apic_id: self.x2apic_id,
+            xapic_id: self.xapic_id,
+            ldr: self.ldr,
+            dfr: self.dfr,
+            enabled: self.fixed.software_enabled(),
+        }
+    }
+
+    /// Records the errors that sending the IPI with ICR value `icr`, in x2APIC mode (if `x2apic`)
+    /// or in xAPIC mode, detects: a send-illegal-vector error for a fixed or lowest-priority IPI
+    /// with vector 0 to 15. The vLAPIC sends lowest-priority IPIs, so the IPI goes out.
+    pub fn send(&mut self, icr: u64, x2apic: bool)
+        ensures
+            send_allows(old(self)@.ints.errors, icr, x2apic, true, final(self)@.ints.errors),
+            final(self)@ == (Apic {
+                ints: Lapic { errors: final(self)@.ints.errors, ..old(self)@.ints },
+                ..old(self)@
+            }),
+    {
+        proof {
+            lemma_vector(icr);
+        }
+        let mode = delivery_mode(icr, x2apic);
+        if matches!(mode, Some(Delivery::Fixed) | Some(Delivery::LowestPriority)) && icr & 0xff
+            < 16 {
+            self.fixed.record_error(0x20);
+        }
+    }
+
+    /// Takes the IPI with ICR value `icr`, in x2APIC mode (if `x2apic`) or in xAPIC mode, as one of
+    /// its receivers: a fixed or lowest-priority IPI as an edge-triggered fixed interrupt with the
+    /// ICR's vector. The other delivery modes leave the registers as they are, for the VP to act
+    /// on.
+    pub fn accept(&mut self, icr: u64, x2apic: bool)
+        ensures
+            receive_allows(old(self)@, final(self)@, icr, x2apic),
+    {
+        proof {
+            lemma_vector(icr);
+        }
+        let mode = delivery_mode(icr, x2apic);
+        if matches!(mode, Some(Delivery::Fixed) | Some(Delivery::LowestPriority)) {
+            self.fixed.receive(icr as u8, false);
+        }
+    }
+
+    /// What reading `r` returns, in x2APIC mode (if `x2apic`) or in xAPIC mode. An x2APIC ICR read
+    /// returns the last write, and an xAPIC one reports the IPI delivered. The write-only
+    /// registers, which only xAPIC mode lets software read, read 0, and so do the timer
+    /// registers until the vLAPIC has its timer.
+    pub fn read(&self, r: Reg, x2apic: bool) -> (value: u64)
+        requires
+            word_in_range(Some(r)),
+        ensures
+            read_allows(self@, r@, x2apic, value),
+    {
+        if x2apic && matches!(r, Reg::Icr) {
+            self.icr
+        } else {
+            self.read32(r, x2apic) as u64
+        }
+    }
+
+    /// `read`, for the registers that 32 bits hold: all but the x2APIC ICR.
+    fn read32(&self, r: Reg, x2apic: bool) -> (value: u32)
+        requires
+            word_in_range(Some(r)),
+            !(x2apic && r is Icr),
+        ensures
+            read_allows(self@, r@, x2apic, value as u64),
+    {
+        proof {
+            lemma_reads(self.xapic_id, self.icr);
+        }
+        match r {
+            Reg::Id => if x2apic {
+                self.x2apic_id
+            } else {
+                (self.xapic_id as u32) << 24u32
+            },
+            Reg::Version => VERSION,
+            Reg::Tpr => self.fixed.tpr() as u32,
+            Reg::Ppr => self.fixed.ppr() as u32,
+            Reg::Ldr => if x2apic {
+                logical_id(self.x2apic_id)
+            } else {
+                self.ldr
+            },
+            Reg::Dfr => self.dfr | 0x0fff_ffff,
+            Reg::Svr => self.fixed.svr(),
+            Reg::Isr(k) => self.fixed.isr().word(k),
+            Reg::Tmr(k) => self.fixed.tmr().word(k),
+            Reg::Irr(k) => self.fixed.irr().word(k),
+            Reg::Esr => self.esr,
+            Reg::Lvt(e) => {
+                let value = self.lvt[lvt_slot(e)];
+                proof {
+                    lemma_u32_wide(value);
+                }
+                value
+            },
+            Reg::Icr => (self.icr & 0xffff_efff) as u32,
+            Reg::IcrHigh => (self.icr >> 32u64) as u32,
+            Reg::Eoi | Reg::SelfIpi | Reg::InitialCount | Reg::CurrentCount | Reg::Dcr => 0,
+        }
+    }
+
+    /// Writes `value` to `r`, in x2APIC mode (if `x2apic`) or in xAPIC mode, for a write that
+    /// reaches `r` without a fault, and returns the write's effect. Writes to the xAPIC ID are
+    /// ignored.
+    pub fn write(&mut self, r: Reg, x2apic: bool, value: u64) -> (e: Effect)
+        requires
+            x2apic ==> writable(r@, true) && !(r is Dfr) && !(r is IcrHigh),
+            !x2apic ==> !(r is SelfIpi),
+        ensures
+            write_allows(old(self)@, final(self)@, r@, x2apic, value, e@),
+    {
+        let reserved = r.reserved_bits();
+        let kept = value & 0xffff_ffff & !reserved;
+        proof {
+            lemma_writes(value, reserved);
+        }
+        match r {
+            Reg::Tpr => {
+                self.fixed.set_tpr(value as u8);
+                Effect::None
+            },
+            Reg::Eoi => match self.fixed.eoi() {
+                Some(vector) => Effect::EoiBroadcast(vector),
+                None => Effect::None,
+            },
+            Reg::Esr => {
+                self.esr = self.fixed.take_errors();
+                Effect::None
+            },
+            Reg::Svr => {
+                self.fixed.set_svr(kept as u32);
+                if kept & 1u64 << 8u64 == 0 {
+                    let l = self.lvt;
+                    self.lvt = [
+                        l[0] | 0x1_0000,
+                        l[1] | 0x1_0000,
+                        l[2] | 0x1_0000,
+                        l[3] | 0x1_0000,
+                        l[4] | 0x1_0000,
+                        l[5] | 0x1_0000,
+                    ];
+                    assert(self@.lvt =~= masked_lvt(old(self)@.lvt));
+                }
+                Effect::None
+            },
+            Reg::Lvt(entry) => {
+                let slot = lvt_slot(entry);
+                let (writable_bits, status_bits) = lvt_bits(entry);
+                proof {
+                    lemma_lvt_bits();
+                    lemma_low_bits(value, writable_bits);
+                }
+                let status = self.lvt[slot] as u64 & status_bits;
+                let written = ((value & writable_bits) | status) as u32;
+                self.lvt[slot] = if self.fixed.software_enabled() {
+                    written
+                } else {
+                    written | 0x1_0000
+                };
+                assert(self@.lvt =~= old(self)@.lvt.update(
+                    lvt_index(entry@),
+                    self.lvt@[slot as int],
+                ));
+                Effect::None
+            },
+            Reg::Ldr => {
+                self.ldr = (value & 0xff00_0000) as u32;
+                Effect::None
+            },
+            Reg::Dfr => {
+                self.dfr = (value & 0xf000_0000) as u32;
+                Effect::None
+            },
+            Reg::Icr => {
+                let icr = if x2apic {
+                    value
+                } else {
+                    (self.icr & 0xffff_ffff_0000_0000) | (kept & !0x1000)
+                };
+                self.icr = icr;
+                Effect::Ipi(icr)
+            },
+            Reg::IcrHigh => {
+                self.icr = (self.icr & 0xffff_ffff) | ((value & 0xff00_0000) << 32u64);
+                Effect::None
+            },
+            Reg::SelfIpi => {
+                let vector = value as u8;
+                if vector < 16 {
+                    self.fixed.record_error(0x20);
+                }
+                self.fixed.receive(vector, false);
+                Effect::None
+            },
+            Reg::InitialCount | Reg::Dcr => Effect::Timer(r, kept as u32),
+            Reg::Id
+            | Reg::Version
+            | Reg::Ppr
+            | Reg::Isr(_)
+            | Reg::Tmr(_)
+            | Reg::Irr(_)
+            | Reg::CurrentCount => Effect::None,
+        }
+    }
+
+    /// RDMSR of `msr` in x2APIC mode: `None` if it raises #GP, and otherwise the value read.
+    pub fn rdmsr(&self, msr: u32) -> (r: Option<u64>)
+        ensures
+            r is None <==> rdmsr_faults(VERSION, msr),
+            r matches Some(value) ==> read_allows(
+                self@,
+                x2apic_reg(VERSION, msr).unwrap(),
+                true,
+                value,
+            ),
+    {
+        let reg = Reg::rdmsr(msr)?;
+        Some(self.read(reg, true))
+    }
+
+    /// WRMSR of `value` to `msr` in x2APIC mode: `None` if it raises #GP, which changes nothing,
+    /// and otherwise the write's effect.
+    pub fn wrmsr(&mut self, msr: u32, value: u64) -> (r: Option<Effect>)
+        ensures
+            r is None <==> wrmsr_faults(VERSION, msr, value),
+            r is None ==> final(self)@ == old(self)@,
+            r matches Some(e) ==> write_allows(
+                old(self)@,
+                final(self)@,
+                x2apic_reg(VERSION, msr).unwrap(),
+                true,
+                value,
+                e@,
+            ),
+    {
+        let reg = Reg::wrmsr(msr, value)?;
+        Some(self.write(reg, true, value))
+    }
+
+    /// A read of index `i` of the xAPIC page, at offset `16 * i`, in xAPIC mode: the register's
+    /// value, or 0 at a reserved offset.
+    pub fn xapic_read(&self, i: u64) -> (value: u32)
+        ensures
+            xapic_reg(VERSION, i) matches Some(r) ==> read_allows(self@, r, false, value as u64),
+    {
+        match Reg::xapic(i) {
+            Some(reg) => self.read32(reg, false),
+            None => 0,
+        }
+    }
+
+    /// A write of `value` to index `i` of the xAPIC page in xAPIC mode, and its effect. A write
+    /// to a reserved offset changes nothing.
+    pub fn xapic_write(&mut self, i: u64, value: u32) -> (e: Effect)
+        ensures
+            match xapic_reg(VERSION, i) {
+                Some(r) => write_allows(old(self)@, final(self)@, r, false, value as u64, e@),
+                None => reserved_access_allows(old(self)@, final(self)@) && e is None,
+            },
+    {
+        match Reg::xapic(i) {
+            Some(reg) => self.write(reg, false, value as u64),
+            None => Effect::None,
+        }
+    }
+}
+
+} // verus!
