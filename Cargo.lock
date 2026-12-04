@@ -387,6 +387,8 @@ dependencies = [
 name = "hv-svm"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
+ "hv-virt",
  "vstd",
 ]
 
