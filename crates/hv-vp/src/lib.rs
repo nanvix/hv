@@ -10,8 +10,9 @@
 
 extern crate alloc;
 
-// The specs and proofs use hv-hwspec, and plain builds erase them.
+// The specs and proofs use hv-hwspec and hv-spec, and plain builds erase them.
 use hv_hwspec as _;
+use hv_spec as _;
 
 pub mod directory;
 pub mod icr;

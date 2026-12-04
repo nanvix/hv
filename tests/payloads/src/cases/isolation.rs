@@ -6,6 +6,8 @@
 //! cases check each call's own refusals; this one checks what keeps the partitions apart:
 //! - the VP calls refuse the root, a child that doesn't exist, a VP that doesn't exist, an index
 //!   above the VP limit, and a VP that exists already;
+//! - SetVpRegisters refuses a value that is invalid on its own, and then sets none of the call's
+//!   registers (`registers`);
 //! - CreateVp refuses a run page that isn't root RAM that it may use: a page in hv's pool, a frame
 //!   above RAM, a page that a child maps, another VP's run page, and one page as both of a run
 //!   page's pages; and a VP's run page can't be mapped into a child or deposited;
@@ -13,6 +15,8 @@
 //! - a map that names one root page in two reps maps it once, and keeps the first rep;
 //! - after all of that, a new child gets a VP and a mapping, and once the children are gone hv's
 //!   pool gives back exactly the pages that the case deposited, each once.
+
+mod registers;
 
 use hv_abi::hypercall::{CallCode, Control, Status};
 use hv_abi::memory::{Access, WITHDRAW_MAX_REPS};
@@ -71,6 +75,7 @@ pub fn run(h: &mut Harness) {
         return;
     };
     vp_ids(h, first);
+    registers::check(h, first);
     run_pages(h, first, second);
     pages(h, first, second);
     let unmapped = unmap(first, SHARED_PAGE) == Status::SUCCESS
