@@ -3,15 +3,21 @@
 
 //! The children's policies (§4.8): the MSRs that hv handles for a child, while its VPs' accesses to
 //! the others exit to the VMM. A child's VMM sets them while the child is in setup, and the VP
-//! directory holds them for the VPs' dispatches, which don't take the lock.
+//! directory holds them for the VPs' dispatches, which don't take the lock. The hypercall policy,
+//! the TLFS hypercalls that hv handles for a child through the enlightenments' fast paths, stays
+//! empty: hv has none of the fast paths yet.
 
+#[cfg(verus_only)]
+use super::spec::code_set;
 use super::*;
 #[cfg(verus_only)]
 use crate::ports::spec::msr_set;
 #[cfg(verus_only)]
+use hv_spec::hypercall::fast_path::hypercall_policy_valid;
+#[cfg(verus_only)]
 use hv_spec::hypercall::fast_path::proofs::lemma_msr_policy_plain;
 #[cfg(verus_only)]
-use hv_spec::hypercall::partition::{handleable_msrs, set_msr_policy};
+use hv_spec::hypercall::partition::{handleable_msrs, set_hypercall_policy, set_msr_policy};
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -106,6 +112,64 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             lemma_msr_policy_plain(pre@, p as nat, msr_set(ranges@));
         }
         (Ok(()), Ghost(set_msr_policy(pre@, p as nat, msr_set(ranges@))))
+    }
+
+    /// SetHypercallPolicy: child `p`, which is in setup, has hv handle the TLFS hypercalls of
+    /// `codes` for its VPs, the calls of fast paths that hv has, each fast path's whole. hv has
+    /// none yet, so it refuses every code, and a child keeps the empty policy that it starts with.
+    pub fn set_hypercall_policy(&mut self, p: u64, codes: &[u16], pre: Ghost<State>) -> (r: (
+        Result<(), Error>,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.1@),
+            ({
+                let set = code_set(codes@);
+                let call = Call::SetHypercallPolicy { partition: p as nat, codes: set };
+                match r.0 {
+                    Ok(()) => {
+                        &&& valid(pre@, call)
+                        &&& r.1@ == set_hypercall_policy(pre@, p as nat, set)
+                    },
+                    Err(e) => {
+                        &&& !valid(pre@, call)
+                        &&& r.1@ == pre@
+                        &&& match e {
+                            Error::Invalid(Reason::Partition) => !pre@.is_child(p as nat),
+                            Error::Invalid(Reason::State) => pre@.is_child(p as nat)
+                                && pre@.partitions[p as nat].phase is Finalized,
+                            Error::Invalid(Reason::Parameter) => in_setup(pre@, p as nat)
+                                && !hypercall_policy_valid(pre@, p as nat, set),
+                            _ => false,
+                        }
+                    },
+                }
+            }),
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return (Err(Error::Invalid(Reason::Partition)), pre),
+        };
+        match self.child_at(i).phase {
+            Phase::Setup => {},
+            Phase::Finalized => return (Err(Error::Invalid(Reason::State)), pre),
+        }
+        proof {
+            assert(pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if !codes.is_empty() {
+            proof {
+                proofs::lemma_no_fast_paths(pre@, p as nat, codes@);
+            }
+            return (Err(Error::Invalid(Reason::Parameter)), pre);
+        }
+        proof {
+            proofs::lemma_hypercall_policy_kept(pre@, p as nat);
+        }
+        (Ok(()), pre)
     }
 }
 

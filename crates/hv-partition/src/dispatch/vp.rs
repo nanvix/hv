@@ -9,18 +9,20 @@
 
 use hv_abi_verus::event::interrupt_type;
 use hv_abi_verus::hypercall::{Status, status as code};
-use hv_abi_verus::policy::MSR_POLICY_MAX;
+use hv_abi_verus::policy::{HYPERCALL_POLICY_MAX, MSR_POLICY_MAX};
 #[cfg(verus_only)]
 use hv_abi_verus::{
-    event::call_code::ASSERT_INTERRUPT, policy::call_code::SET_MSR_POLICY, vp::call_code::CREATE_VP,
+    event::call_code::ASSERT_INTERRUPT,
+    policy::call_code::{SET_HYPERCALL_POLICY, SET_MSR_POLICY},
+    vp::call_code::CREATE_VP,
 };
 #[cfg(verus_only)]
 use hv_hypercall::call::spec::simple_ran;
-use hv_hypercall::page::{Page, read_u32, read_u64};
+use hv_hypercall::page::{Page, read_u16, read_u32, read_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
 #[cfg(verus_only)]
-use hv_spec::abi::decode::{self, Inputs, le_u32, le_u64, value};
+use hv_spec::abi::decode::{self, Inputs, le_u16, le_u32, le_u64, value};
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
@@ -200,6 +202,61 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         proof {
             let msrs = decode::policy::msr_ranges(input@, count as nat);
             let call = Call::SetMsrPolicy { partition: le_u64(input@, 0) as nat, msrs };
+            proofs::lemma_ran(pre@, post@, call, r);
+        }
+        (status_of(r), post)
+    }
+
+    /// SET_HYPERCALL_POLICY from input page `input`: the child at offset 0, and as many TLFS call
+    /// codes after the header, two bytes each, as the count at 8 says, up to
+    /// `HYPERCALL_POLICY_MAX`; the reserved field at 12 must be zero.
+    pub fn hypercall_policy_call(&mut self, pre: Ghost<State>, input: &Page) -> (r: (
+        Status,
+        Ghost<State>,
+    ))
+        requires
+            old(self).refines(pre@),
+            inv(pre@),
+        ensures
+            final(self).refines(r.1@),
+            forall|i: Inputs|
+                i.page == input@ && call_code(i.rcx) == value(SET_HYPERCALL_POLICY) ==> simple_ran(
+                    pre@,
+                    r.1@,
+                    #[trigger] decode::policy::decode(i),
+                    r.0,
+                    Output::None,
+                ),
+    {
+        let count = read_u32(input, 8);
+        if read_u32(input, 12) != 0 || count > HYPERCALL_POLICY_MAX {
+            return (code::INVALID_PARAMETER, pre);
+        }
+        let mut codes = [0u16;HYPERCALL_POLICY_MAX as usize];
+        let mut k: usize = 0;
+        while k < count as usize
+            invariant
+                self.refines(pre@),
+                count == le_u32(input@, 8),
+                le_u32(input@, 12) == 0,
+                count <= HYPERCALL_POLICY_MAX,
+                k <= count,
+                codes@.len() == HYPERCALL_POLICY_MAX,
+                forall|j: int| 0 <= j < k ==> #[trigger] codes@[j] == le_u16(input@, 16 + 2 * j),
+            decreases count - k,
+        {
+            codes[k] = read_u16(input, 16 + 2 * k);
+            k += 1;
+        }
+        let all: &[u16] = &codes;
+        let codes = &all[..count as usize];
+        proof {
+            proofs::lemma_tlfs_codes(input@, all@, count as nat);
+        }
+        let (r, post) = self.set_hypercall_policy(read_u64(input, 0), codes, pre);
+        proof {
+            let codes = decode::policy::tlfs_codes(input@, count as nat);
+            let call = Call::SetHypercallPolicy { partition: le_u64(input@, 0) as nat, codes };
             proofs::lemma_ran(pre@, post@, call, r);
         }
         (status_of(r), post)

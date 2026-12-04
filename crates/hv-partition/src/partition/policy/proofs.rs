@@ -1,9 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::hypercall::partition::set_msr_policy;
+use hv_spec::hypercall::fast_path::{calls, has, hypercall_policy_valid};
+use hv_spec::hypercall::partition::{in_setup, set_hypercall_policy, set_msr_policy};
+use hv_spec::hypercall::{Call, valid};
 use hv_spec::prim::*;
-use hv_spec::state::{Policy, State};
+use hv_spec::state::{Partition, Policy, State};
+use vstd::arithmetic::power2::{lemma_pow2_pos, pow2};
 use vstd::prelude::*;
 
 use super::super::spec::*;
@@ -103,6 +106,40 @@ pub(super) proof fn lemma_msr_policy<A: AddressSpace, S: Shootdown, E: RootEpt, 
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+}
+
+/// On a platform without fast paths, a hypercall policy with a code isn't valid: no fast path of
+/// hv's takes the code.
+pub(super) proof fn lemma_no_fast_paths(s: State, p: PartitionId, codes: Seq<u16>)
+    requires
+        s.platform.fast_paths == 0,
+        codes.len() > 0,
+    ensures
+        !hypercall_policy_valid(s, p, code_set(codes)),
+{
+    assert(code_set(codes).contains(codes.last() as nat));
+    assert forall|f: nat| !#[trigger] has(s.platform, f) by {
+        lemma_pow2_pos(f);
+        assert(0nat / pow2(f) == 0) by (nonlinear_arith)
+            requires
+                pow2(f) > 0,
+        ;
+    }
+}
+
+/// SetHypercallPolicy with no code is valid for child `p` in setup, and keeps the state if the
+/// child's policy is the empty one.
+pub(super) proof fn lemma_hypercall_policy_kept(s: State, p: PartitionId)
+    requires
+        in_setup(s, p),
+        s.partitions[p].hypercall_policy == Set::<nat>::empty(),
+    ensures
+        valid(s, Call::SetHypercallPolicy { partition: p, codes: Set::empty() }),
+        set_hypercall_policy(s, p, Set::empty()) == s,
+{
+    assert forall|f: nat| #[trigger] calls(f).disjoint(Set::<nat>::empty()) by {}
+    assert(Partition { hypercall_policy: Set::empty(), ..s.partitions[p] } == s.partitions[p]);
+    assert(s.partitions.insert(p, s.partitions[p]) =~= s.partitions);
 }
 
 } // verus!

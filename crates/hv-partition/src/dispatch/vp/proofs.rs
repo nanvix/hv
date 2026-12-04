@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 use hv_hypercall::call::spec::simple_ran;
-use hv_spec::abi::decode::policy::msr_ranges;
+use hv_spec::abi::decode::le_u16;
+use hv_spec::abi::decode::policy::{msr_ranges, tlfs_codes};
 use hv_spec::abi::explain::in_use;
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::hypercall::vp::max_vps;
@@ -13,7 +14,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{range_at, refused, result_status};
-use crate::partition::spec::{pool_moves, root_ram};
+use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
 use crate::partition::{Error, Reason};
 use crate::ports::spec::msr_set;
@@ -116,6 +117,23 @@ pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat
     if n > 0 {
         lemma_msr_ranges(p, ranges, (n - 1) as nat);
         assert(ranges.take(n as int).drop_last() =~= ranges.take(n - 1));
+    }
+}
+
+/// The first `n` codes of `codes`, which are the first `n` codes of policy input page `p`, are the
+/// page's first `n` TLFS call codes.
+pub(super) proof fn lemma_tlfs_codes(p: Seq<u8>, codes: Seq<u16>, n: nat)
+    requires
+        n <= codes.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] codes[j] == le_u16(p, 16 + 2 * j),
+    ensures
+        code_set(codes.take(n as int)) == tlfs_codes(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_tlfs_codes(p, codes, (n - 1) as nat);
+        assert(codes.take(n as int).drop_last() =~= codes.take(n - 1));
+        assert(codes.take(n as int).last() == codes[n - 1]);
     }
 }
 
