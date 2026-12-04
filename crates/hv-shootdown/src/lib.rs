@@ -127,6 +127,7 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
                 &&& r.slots[p].wf()
                 &&& r.slots[p].id() == p
                 &&& r.slots[p].op() is Free
+                &&& r.slots[p].last() == 0
                 &&& r.slots[p].instance_id() == r.shootdown.instance_id()
                 &&& r.slots[p].cpus() == Set::<nat>::range(0, cpus as nat)
             },
@@ -227,6 +228,7 @@ pub fn new(cpus: usize, ids: u16) -> (r: Parts)
                     &&& slots[q].wf()
                     &&& slots[q].id() == q
                     &&& slots[q].op() is Free
+                    &&& slots[q].last() == 0
                     &&& slots[q].instance_id() == instance.id()
                     &&& slots[q].cpus() == Set::<nat>::range(0, cpus as nat)
                 },

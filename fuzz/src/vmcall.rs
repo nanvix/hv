@@ -8,9 +8,12 @@
 //! Where `hypercalls` makes hv-partition's calls with arguments already decoded, this target starts
 //! from the VMCALL itself: the privilege check, the control word, the pages' alignment and frames,
 //! the input page's decoding, a rep call's reps, start index, and deadline, and the result in RAX.
-//! The partition, memory, and pool calls run on the table through hv-partition's own handlers; the
-//! diagnostics calls read a fixed log and zeroed counters; and the VP, translation, event, and
-//! policy calls fail, until hv-partition implements them. A run checks:
+//! The partition, memory, and pool calls run on the table through hv-partition's own handlers, and
+//! so do the VP, translation, event, and policy calls (`VpCalls`), over hv-partition's VP
+//! directory double, which keeps its own copy of the root's pages: the pages that these calls read
+//! besides their input page, and those that GetVpState writes. The diagnostics calls read a fixed
+//! log, zeroed counters for hv, its exits, and its frames, and the table's counters for its
+//! children and their VPs. A run checks:
 //! - no panic or overflow, and the doubles' assertions on the ports' preconditions;
 //! - a VMCALL from a CPL above 0 gets #UD, and only such a VMCALL does;
 //! - DispatchVp, and only it, goes to the world switch, with RDX and R8 as its partition and VP;
@@ -21,7 +24,8 @@
 //!   isn't a rep call; for a rep call, its start index, or more up to its rep count, which a
 //!   success reaches;
 //! - CreatePartition's output names a child that the table has, and GetPartitionProperty's is the
-//!   property's value in the table.
+//!   property's value in the table;
+//! - a successful CreateVp adds a VP to its child, and a successful DeleteVp removes one.
 //!
 //! An IOTLB drain that times out ends the run, as it stops hv.
 
@@ -36,7 +40,6 @@ use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootP
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::vmcall::{Return, VmcallRegs, handle};
-use hv_partition::partition::TSC_OFFSET;
 use hv_spec::hypercall::Output;
 use hv_spec::state::State;
 use vstd::prelude::Ghost;
@@ -332,16 +335,14 @@ impl MemoryCalls for Hv {
     }
 }
 
-/// hv-partition doesn't implement the VP, translation, event, and policy calls yet: each fails,
-/// with no output.
 impl VpCalls for Hv {
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
-        _cpu: u32,
-        _regs: VmcallRegs,
-        _input: &Page,
-        _output: &mut Page,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
     ) -> (
         Status,
         usize,
@@ -350,8 +351,7 @@ impl VpCalls for Hv {
         Ghost<State>,
         Ghost<State>,
     ) {
-        let status = Status::INVALID_PARTITION_ID;
-        (status, 0, pre, Ghost::assume_new(), pre, pre)
+        VpCalls::vp_call(&mut self.table, pre, cpu, regs, input, output)
     }
 }
 
@@ -376,19 +376,12 @@ impl DiagCalls for Hv {
         FrameStats::default()
     }
 
-    fn partition_stats(
-        &self,
-        _pre: Ghost<State>,
-        partition: u64,
-    ) -> Result<PartitionStats, Status> {
-        match self.table.partition_counts(partition) {
-            Some(_) => Ok(PartitionStats::default()),
-            None => Err(Status::INVALID_PARTITION_ID),
-        }
+    fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> Result<PartitionStats, Status> {
+        self.table.partition_stats(pre, partition)
     }
 
-    fn vp_stats(&self, _pre: Ghost<State>, _partition: u64, _vp: u32) -> Result<VpStats, Status> {
-        Err(Status::INVALID_VP_INDEX)
+    fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status> {
+        self.table.vp_stats(pre, partition, vp)
     }
 }
 
@@ -491,16 +484,22 @@ fn vmcall(hv: &mut Hv, handles: &Handles, call: &Vmcall) -> bool {
     }
 }
 
-/// The children that `table` has, of the 15 that a run's slots can hold.
-fn children(table: &Table) -> Vec<u64> {
-    let child = |&p: &u64| table.get_property(p, TSC_OFFSET).is_ok();
-    (1..16).filter(child).collect()
+/// The children that `table` has, of the 15 that a run's slots can hold, each with its VPs.
+fn children(table: &Table) -> BTreeMap<u64, u32> {
+    let vps = |p| Some((p, table.partition_counts(p)?.vps));
+    (1..16).filter_map(vps).collect()
 }
 
 /// Checks how hv returns to the root from its VMCALL with `regs`, during which the rep call's
 /// deadline passed if `passed`, and before which the table had the children `before`; and returns
 /// the control word with which the root runs it again, if the call continues.
-fn check(hv: &Hv, regs: VmcallRegs, ret: Return, passed: bool, before: &[u64]) -> Option<u64> {
+fn check(
+    hv: &Hv,
+    regs: VmcallRegs,
+    ret: Return,
+    passed: bool,
+    before: &BTreeMap<u64, u32>,
+) -> Option<u64> {
     let user = (regs.ss_attributes >> 5) & 3 != 0;
     assert_eq!(ret == Return::Ud, user);
     let dispatch = u64::from(CallCode::DISPATCH_VP.0) | Word::FAST;
@@ -545,15 +544,24 @@ fn check(hv: &Hv, regs: VmcallRegs, ret: Return, passed: bool, before: &[u64]) -
 
 /// Checks the output of a successful call with `regs` and code `code`, before which the table had
 /// the children `before`, against the table.
-fn check_output(hv: &Hv, regs: VmcallRegs, code: u16, before: &[u64]) {
+fn check_output(hv: &Hv, regs: VmcallRegs, code: u16, before: &BTreeMap<u64, u32>) {
     let (input, output) = (regs.rdx / PAGE_SIZE as u64, regs.r8 / PAGE_SIZE as u64);
     let value = u64::from_le_bytes(hv.read(output, 0));
+    let after = children(&hv.table);
     if code == CallCode::CREATE_PARTITION.0 {
         // A child that the table didn't have before the call.
-        assert!(!before.contains(&value) && children(&hv.table).contains(&value));
+        assert!(!before.contains_key(&value) && after.contains_key(&value));
     } else if code == CallCode::GET_PARTITION_PROPERTY.0 {
         let partition = u64::from_le_bytes(hv.read(input, 0));
         let property = u32::from_le_bytes(hv.read(input, 8));
         assert_eq!(hv.table.get_property(partition, property), Ok(value));
+    } else if code == CallCode::CREATE_VP.0 {
+        let partition = u64::from_le_bytes(hv.read(input, 0));
+        let one_more = before.get(&partition).map(|vps| vps + 1);
+        assert_eq!(after.get(&partition).copied(), one_more);
+    } else if code == CallCode::DELETE_VP.0 {
+        // A fast call, whose RDX is the child.
+        let one_more = after.get(&regs.rdx).map(|vps| vps + 1);
+        assert_eq!(one_more, before.get(&regs.rdx).copied());
     }
 }

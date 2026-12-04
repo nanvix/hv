@@ -176,4 +176,20 @@ pub proof fn lemma_timer_mode(entry: u32)
     assert((entry as u64 & 0x6_0000) >> 17u64 == (entry as u64 >> 17u64) & 3) by (bit_vector);
 }
 
+/// The delivery mode, bits 10:8, and the trigger mode, bit 15, of a LINT0 or LINT1 entry, as the
+/// shifts and masks that the vLAPIC computes with.
+pub proof fn lemma_lint_entry(entry: u32)
+    ensures
+        bits(entry as u64, 10, 8) == ((entry >> 8u32) & 7) as u64,
+        bit(entry as u64, 15) == (entry & 0x8000 != 0),
+{
+    assert(mask(10, 8) == 0x700 && 1u64 << 15u64 == 0x8000) by (compute);
+    let x = entry as u64;
+    assert((x & 0x700) >> 8u64 == ((entry >> 8u32) & 7) as u64 && (x & 0x8000 != 0) == (entry
+        & 0x8000 != 0)) by (bit_vector)
+        requires
+            x == entry as u64,
+    ;
+}
+
 } // verus!

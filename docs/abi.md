@@ -207,7 +207,9 @@ run page) or hv returns the CPU with nothing for the VMM (interrupted: hvdrv tak
 dispatches again). hv returns that way when a physical interrupt arrives, and at two bounds that keep a child from
 holding a CPU in hv: after it reflects an exception whose exit interrupted another event's delivery, which stays
 pending for the next dispatch, and after 64 exits in a row that it handled itself. `DispatchVp` fails before
-finalization and for a running or shut-down VP. The register and state calls need an idle VP. `SetVpRegisters`
+finalization and for a running or shut-down VP, and with `FEATURE_UNAVAILABLE` on a CPU that can't run children:
+one whose controls of `IA32_SPEC_CTRL` aren't the boot CPU's, since a child's value of the register moves with its
+VP (real CPUs enumerate the same controls on every core). The register and state calls need an idle VP. `SetVpRegisters`
 sets all its values or none. The set calls check each value on its own (reserved bits, the VP's CPUID features);
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
 `INVALID_REGISTER_VALUE` without entering the VP, so a VMM can restore state in any order. In v0, `DispatchVp` also
@@ -547,7 +549,8 @@ firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); t
 hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
 16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; the
 root's payloads (kernel, initramfs, command line); and development-only settings that weaken hv's protections, all
-clear by default (`unsafe_vtd_without_catch_all` in `hv.toml`). hv rejects a record whose magic or version it doesn't
+clear by default (`unsafe_vtd_without_catch_all` and `unsafe_unlocked_platform` in `hv.toml`). hv rejects a record
+whose magic or version it doesn't
 know.
 
 The persistent log region is 17 pages of RAM that keep hv's log across a warm reset
