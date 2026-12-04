@@ -14,8 +14,9 @@
 //! generation after it, and every other change only gains frames, or keeps the tables. A deleted
 //! child's identifier is reused, so the table counts the children that held each one
 //! (`incarnation`): a child that the hold created is a later one, of which the table that it found
-//! knew nothing. The root's identity domain keeps its IOMMUs and the links between its tables, and
-//! until a drain succeeds, DMA reaches every frame that it reached.
+//! knew nothing, and its generation begins at its EPT's last memory. The root's identity domain
+//! keeps its IOMMUs and the links between its tables, and until a drain succeeds, DMA reaches
+//! every frame that it reached.
 
 use hv_paging::ept::Ept;
 use hv_paging::ept::cache::dropped;
@@ -80,8 +81,9 @@ pub(in crate::partition) open spec fn domain_kept<I: Iommu>(old: I, new: I) -> b
 
 /// Table `t2`, which a hold of the lock left, keeps what the run loop's invariant needs of table
 /// `t`, which it found: every partition of `t` that's still in `t2` keeps its EPT, every other
-/// child of `t2` is a later incarnation of its identifier, and the root's identity domain keeps
-/// its IOMMUs and its tables' links.
+/// child of `t2` is a later incarnation of its identifier, which no change has dropped a table of
+/// since its current generation began, and the root's identity domain keeps its IOMMUs and its
+/// tables' links.
 pub open(in crate::partition) spec fn kept<
     A: AddressSpace,
     S: Shootdown,
@@ -93,6 +95,7 @@ pub open(in crate::partition) spec fn kept<
     &&& forall|p: PartitionId| #[trigger] t2.same_partition(t, p) ==> t2.ept_kept(t, p)
     &&& forall|p: PartitionId|
         t2.live(p) && !#[trigger] t2.same_partition(t, p) ==> t2.incarnation(p) > t.incarnation(p)
+            && t2.settled(p)
     &&& domain_kept(t.domain(), t2.domain())
 }
 
@@ -137,16 +140,58 @@ pub proof fn lemma_kept_trans<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     }
     assert forall|p: PartitionId|
         t3.live(p) && !#[trigger] t3.same_partition(t1, p) implies t3.incarnation(p)
-        > t1.incarnation(p) by {
+        > t1.incarnation(p) && t3.settled(p) by {
         assert(t3.incarnation(p) >= t2.incarnation(p));
         assert(t2.incarnation(p) >= t1.incarnation(p));
         if t3.same_partition(t2, p) {
+            // A child that the first hold created, which the second kept.
             assert(t2.live(p) && !t2.same_partition(t1, p));
+            lemma_settled_kept(t3, t2, p);
         } else {
             assert(t3.incarnation(p) > t2.incarnation(p));
         }
     }
     lemma_domain_kept_trans(t1.domain(), t2.domain(), t3.domain());
+}
+
+/// A partition that no change had dropped a table of since its current generation began stays so
+/// through a hold that keeps its EPT: the hold's own changes dropped none since then ((M)), and a
+/// generation that the hold began begins after the changes of `t` ((N)).
+pub(in crate::partition) proof fn lemma_settled_kept<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(t2: Partitions<A, S, E, I, V>, t: Partitions<A, S, E, I, V>, p: PartitionId)
+    requires
+        t.settled(p),
+        t2.ept_kept(t, p),
+    ensures
+        t2.settled(p),
+{
+    let (h, h2) = (t.ept_history(p), t2.ept_history(p));
+    let rta = t2.ept_rta(p);
+    let s2 = t2.start(p, t2.generation(p));
+    assert forall|k: int, f: u64| s2 <= k < h2.len() - 1 implies !#[trigger] dropped(
+        h2,
+        k,
+        rta,
+        f,
+    ) by {
+        if k < h.len() - 1 {
+            // The change from memory k is t's: t2's history extends t's.
+            assert(h2[k] == h[k]);
+            assert(h2[k + 1] == h[k + 1]);
+            if t2.generation(p) == t.generation(p) {
+                assert(s2 == t.start(p, t.generation(p)));
+                assert(!dropped(h, k, rta, f));
+            } else {
+                // p's current generation began in the hold, at t's last memory or later.
+                assert(h.len() - 1 <= s2);
+            }
+        }
+    }
 }
 
 /// A domain keeps through two holds what it keeps through each.
@@ -538,7 +583,8 @@ pub(in crate::partition) proof fn lemma_kept_child<
 }
 
 /// A step that creates child `id`, keeping every other partition's EPT, generation and release,
-/// and the domain, keeps `kept`: `id` is a later incarnation of its identifier.
+/// and the domain, keeps `kept`: `id` is a later incarnation of its identifier, whose generation
+/// begins at its EPT's last memory.
 pub(in crate::partition) proof fn lemma_kept_create<
     A: AddressSpace,
     S: Shootdown,
@@ -559,9 +605,14 @@ pub(in crate::partition) proof fn lemma_kept_create<
         forall|q: PartitionId| q != id ==> #[trigger] after.released_at(q) == before.released_at(q),
         after.incarnations@ == incarnated(before.incarnations@, id),
         domain_kept(before.domain(), after.domain()),
+        after.child(id).space.wf(),
+        after.start(id, after.generation(id)) == after.child(id).space.memories().len() - 1,
     ensures
         kept(after, before),
 {
+    // The new child's generation begins at its EPT's last memory, so it's settled.
+    after.child(id).space.lemma_history();
+    assert(after.settled(id));
     assert forall|q: PartitionId| #[trigger] after.same_partition(before, q) implies after.ept_kept(
         before,
         q,
