@@ -212,8 +212,9 @@ fn run_vmcs(index: u32, vmx: &Cpu) {
 fn enter(index: u32, caps: &Caps, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let launched = vmcs.launched;
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
-    // guest's code page. There's no gate. No child ran on this CPU yet, so a fresh switch describes
-    // its soft registers: they're the root's.
+    // guest's code page. Its bitmaps intercept nothing, which is safe only because the guest's
+    // code is hv's own and runs nothing but CPUID and VMCALL. There's no gate. No child ran on
+    // this CPU yet, so a fresh switch describes its soft registers: they're the root's.
     match unsafe { run::run(caps, vmcs, None, &mut SoftSwitch::new(), false) } {
         Ok(exit) if exit.reason == reason => {
             info!(

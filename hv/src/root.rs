@@ -9,7 +9,8 @@
 //! until it exits, and each exit handled by hv-vp's verified dispatcher with the CPU's own
 //! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
 //! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
-//! and hv counts each exit (`stats`).
+//! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
+//! next entry (`watchdog`).
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them.
 //!
 //! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
@@ -52,7 +53,7 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, sipi, stats, stop, vmx};
+use crate::{apic, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -286,11 +287,15 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             signal::Next::Park => {
+                // A vCPU that waits for its SIPI is the root's, as a processor in the
+                // wait-for-SIPI state is: the watchdog doesn't time hv meanwhile.
+                watchdog::leave();
                 if latch::park(latch, &mut block, &mut local, bsp, signature, &sipi::Spin)
                     == signal::Next::Reset
                 {
                     reset(index, "INIT at the bootstrap processor's vCPU");
                 }
+                watchdog::enter();
                 // A vCPU that waits for a SIPI drops the NMIs that reach it.
                 local.nmi = false;
                 NMIS[index].store(false, Ordering::Relaxed);
@@ -312,12 +317,15 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
+        watchdog::leave();
         let info = vmx.enter(&mut block);
         interrupted = info.interrupted;
         if info.exit == Exit::Gated {
             continue;
         }
+        watchdog::enter();
         stats::exit(true, info.reason);
+        watchdog::check();
         if info.exit == Exit::MachineCheck {
             interrupted = Some(machine_check(index, &block, info, &mut local, &mut held));
             continue;
