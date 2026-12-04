@@ -77,6 +77,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if self.root.drain {
             if self.root.iommu.drain().is_err() {
                 proof {
+                    super::o1::call::lemma_domain_same(mid.root.iommu, self.root.iommu);
                     super::o1::call::lemma_kept_root(mid, *self);
                     super::o1::call::lemma_kept_trans(*self, mid, before);
                 }
