@@ -222,14 +222,15 @@ fn discovery(tsc_hz: u64) -> [Regs; 6] {
 /// lists, the number of the root's logical processors in `cpu`'s domain at that level: the CPUs
 /// that run root vCPUs, the root-role CPUs that came online as in the ICR emulation's table
 /// (`sipi::root_cpus`), whose x2APIC IDs agree with `cpu`'s above the level's shift. 0 for the
-/// others keeps the CPU's own counts.
+/// others keeps the CPU's own counts. The processor has a leaf where the maximum basic leaf
+/// reaches it and its subleaf 0 reports a nonzero EBX[15:0], as the SDM detects leaves 1FH and
+/// 0BH: a processor may report 1FH empty and list its topology in 0BH.
 fn topology(cpu: &PerCpu) -> [u16; 6] {
     let mut counts = [0; 6];
     let max = cpu::cpuid(0, 0).eax;
-    let leaf = match max {
-        0x1f.. => 0x1f,
-        0xb.. => 0xb,
-        _ => return counts,
+    let listed = |leaf: u32| max >= leaf && cpu::cpuid(leaf, 0).ebx & 0xffff != 0;
+    let Some(leaf) = [0x1f, 0xb].into_iter().find(|&leaf| listed(leaf)) else {
+        return counts;
     };
     for subleaf in 0..u32::from(u8::MAX) {
         let r = cpu::cpuid(leaf, subleaf);
