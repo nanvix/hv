@@ -105,7 +105,9 @@ fn read(cpu: &dyn Cpu, n: u32) -> io::Result<Leaves> {
             continue;
         }
         let last = cpu.cpuid(n, first, 0)?[EAX];
-        let count = last.checked_sub(first).map_or(1, |past| past.min(RANGE - 1) + 1);
+        let count = last
+            .checked_sub(first)
+            .map_or(1, |past| past.min(RANGE - 1) + 1);
         for leaf in first..first + count {
             read_leaf(cpu, n, leaf, &mut leaves)?;
         }

@@ -58,7 +58,15 @@ fn machine(dir: &Path, cpu: FakeCpu) -> Ctx {
 #[test]
 fn reads_each_leafs_subleaves_as_the_leaf_says() {
     let leaves = read(&hybrid(), 1).unwrap();
-    for read in [(4, 1), (7, 1), (7, 2), (0xb, 1), (0xd, 9), (0x1e, 1), (0x1f, 0)] {
+    for read in [
+        (4, 1),
+        (7, 1),
+        (7, 2),
+        (0xb, 1),
+        (0xd, 9),
+        (0x1e, 1),
+        (0x1f, 0),
+    ] {
         assert!(leaves.contains_key(&read), "{read:x?}");
     }
     for skipped in [(4, 2), (4, 3), (7, 3), (0xb, 2), (0xd, 2), (0x4000_0000, 0)] {
