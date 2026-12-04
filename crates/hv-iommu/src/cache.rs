@@ -34,7 +34,9 @@
 //! miss those tables keep the invariant (`Iommu::lemma_dma_framed`). So do fills, evictions,
 //! drains, hides, and reveals (`Iommu::lemma_dma_fill`, `Iommu::lemma_dma_evict`,
 //! `Iommu::lemma_dma_drain`, and `Iommu::lemma_dma_kept`), and calls that keep each unit's
-//! capabilities and the root table, such as `Iommu::next_fault` (`Iommu::lemma_dma_same`).
+//! capabilities and the root table, such as `Iommu::next_fault` (`Iommu::lemma_dma_same`). It
+//! holds from a unit's takeover on, once the unit completes its global IOTLB invalidation
+//! (`Iommu::lemma_dma_global`).
 
 use crate::context::ROOT_DID;
 use hv_hwspec::addr::{DmaAddr, PhysAddr, PhysMem, frame_number};
