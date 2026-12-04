@@ -70,10 +70,10 @@ flowchart LR
 
 - The CPU, chipset, and IOMMU behave as Intel specifies and as `hv-hwspec` models them. Firmware, SMM, and
   microcode are trustworthy.
-- The lock bits that hv is to check at boot cover every chipset and firmware register that could remap memory and
-  that has one. The registers that have none, the IOMMU's register windows, MCHBAR, and PCIEXBAR, are left to a root
-  policy over the host bridge's registers, which is planned ([residual
-  risks](#residual-risks-and-known-limitations)). hv doesn't police the root's PCI configuration accesses beyond that.
+- On the host bridges that hv accepts, the locks that it checks at boot cover every chipset and firmware register
+  that could remap memory or move the IOMMU's registers, as the host bridge's datasheet says: its lock bits, and
+  MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register read-only outside SMM. hv doesn't police the
+  root's PCI configuration accesses beyond that.
 - No malicious DMA happens between the loader's start and the moment hv enables VT-d, unless firmware's pre-boot
   DMA protection covers that window and hv takes it over. If hv can't take firmware's VT-d over, as when firmware's
   invalidation queue won't stop, it refuses to start (owner decision, 2026-12-03).
@@ -101,7 +101,7 @@ flowchart LR
 | A child reaches the root's private memory | A child's EPT maps only frames it owns or shares with the root | T10 |
 | A child, the root, or a device reaches hv's memory | No EPT or VT-d mapping of hv frames; VT-d first at boot, on every unit that the DMAR lists, and hv refuses to start where it can't drive them all, such as a DMAR without units, a unit outside PCI segment 0, or unusable register bases ([boot](architecture/boot.md#vt-d-first)); a catch-all unit on bare metal, without which hv refuses to start, so that no device bypasses VT-d; ATS, PRI, and PASID off; IOTLB drain on deposit; a root access to hv's frames or the IOMMU's registers resets the platform | T2, T3; `root-dma-isolation` |
 | The root points the CPU at hv's memory, or a child's, through an MSR that takes an address, such as Processor Trace's output, the debug store, or the hardware-feedback table | Default-deny MSR policy: an MSR outside the table that hv reviewed gets #GP, and the root's CPUID hides the features that need one | T3's share for the root's intercepts, which the root's MSR and port policies are proven to meet, for now on platforms whose only sleep registers are PM1 control registers in I/O space and whose FADT names no SMI command port ([root partition](architecture/root-partition.md#intercepts)); verified exit handlers |
-| The root reprograms the chipset to remap memory or move the IOMMU | hv is to refuse to start while a chipset or firmware lock bit is open, a boot check that's in review; a root policy is to keep the root from moving the registers that have no lock bit, the IOMMU's register windows, MCHBAR, and PCIEXBAR, which is planned ([residual risks](#residual-risks-and-known-limitations)) | Boot check and root policy, once they land |
+| The root reprograms the chipset to remap memory or move the IOMMU | hv refuses to start unless firmware closed the host bridge's registers, which it checks by the host bridge's family: on the families that it's to accept, MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register read-only outside SMM, the IOMMU's register windows, MCHBAR, and PCIEXBAR included, and the lock bits that they still have. It refuses a host bridge whose family it doesn't know, which, until its table of families lands, is every one ([residual risks](#residual-risks-and-known-limitations)) | Boot check |
 | A stale translation is used after an unmap returns | EPT generations, acknowledged NMI kicks, INVEPT before re-entry, IOTLB drain; EPT and VPID tags reused only after every CPU has invalidated them; each partition's cached translations carry its EPT root, so the VPID that all children share never mixes partitions | T4 |
 | An interrupt reaches the wrong VP | Only a VP's own VMM, or its partition's vLAPIC, injects into it | T5 |
 | Register state leaks across a world switch | Switch obligations from the allowlist; features masked until fully switched | T6, stated over what each child observes ([verification](architecture/verification.md#the-abstract-model)) |
@@ -122,10 +122,11 @@ flowchart LR
 
 ## Residual risks and known limitations
 
-- **Chipset confinement:** hv doesn't check the platform's lock bits at boot yet (in review), and nothing keeps the
-  root from moving the registers that have no lock bit: the IOMMU's register windows, MCHBAR, and PCIEXBAR (a root
-  policy over the host bridge's registers is planned, in `root-vmx`). Until both land, the root could
-  remap memory, or move a VT-d unit's registers and program the unit itself, past hv's protections.
+- **Host bridges:** until hv's table of host-bridge families lands, a hardware model for the owner to approve, hv
+  refuses every real host bridge. The table is to accept Intel's client families from the 12th generation on, once
+  firmware has set their IA_UNTRUSTED and closed their lock bits. Older families, whose MCHBAR, PCIEXBAR, and IOMMU
+  register windows have no lock, stay refused: supporting them would need a root policy over the host bridge's
+  registers, which v0 doesn't have (a question for the owner).
 - **No interrupt remapping yet.** A device can send arbitrary interrupt messages, including NMIs and INITs, to any
   CPU. hv treats an NMI that no mailbox explains as the root's, and it drops a native INIT, because the root's INIT
   and SIPI reach hv only through the ICR intercept. So this threatens the root's availability, not hv's memory.
@@ -140,8 +141,8 @@ flowchart LR
   `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
 - **Test settings:** local QEMU/WHPX runs may weaken mitigations, for example with WHPX's `ssd=off`, with the
-  dev-only override of the lock-bit check (in review), which QEMU's q35 machine needs since it has no lock bits, or
-  with the dev-only override that lets hv start without a catch-all VT-d unit, which QEMU's DMAR lacks.
+  dev-only override of the host-bridge check, which QEMU's q35 machine needs since it has no such locks, or with the
+  dev-only override that lets hv start without a catch-all VT-d unit, which QEMU's DMAR lacks.
 - **Boot authenticity:** whoever controls the boot medium controls hv.
 - **Resource channels:** every partition shares hv's deposit pool, its partition identifiers, its frame table, and
   the frames that VPs' run pages may take, so the root's calls on one child's behalf can change the outcomes of its

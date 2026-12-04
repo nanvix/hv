@@ -59,8 +59,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Theorem | Proved on main | In review | Open, with no pull request yet |
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps | — | T4's gaps |
-| [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot; the boot table from the platform's description | The root EPT's runs at boot | Boot inputs are trusted; the lock bits' check |
-| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; VT-d | Root VMCS and filter | The SMI command port; the lock bits' check |
+| [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot; the boot table from the platform's description | The root EPT's runs at boot | Boot inputs are trusted; the chipset families' table |
+| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; VT-d; the lock bits' check, which fails closed | Root VMCS and filter | The SMI command port; the chipset families' table |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's steps | The run loop's other steps; the adapters | The run loop's induction; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; NMIs unblocked after a cut-short delivery; the vLAPIC's models M1 to M3 and of its modes and timer, its vector sets, its register accesses, its IPIs, IA32_APIC_BASE, and its timer | What blocks a child's events; the slot's snapshot and its ghost view; the vLAPIC's local interrupts | The snapshot's use in the child loop; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices; what a child's block gives hv; hv-vp's register split | The split's software-switched registers, and its refinement to the model; VP-call reasons; a child's CPUID in verified code | The other handled exits |
@@ -111,8 +111,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   hv's wiring builds the frame table with `FrameTable::boot` (#544) but doesn't call `FrameTable::from_platform`
   yet, a switch that is frame-ownership's follow-up. It leaves trusted only the raw reads: the memory map's
   descriptors in BootInfo, each RMRR's base and limit and each DRHD's base and size field in the DMAR, and CPUID
-  80000008H:EAX, plus the glue's call. Nothing on main checks the chipset and firmware lock bits yet, which keep the
-  root from changing how memory decodes (T3's Open).
+  80000008H:EAX, plus the glue's call. hv checks the chipset's lock bits at boot, which keep the root from changing
+  how memory decodes, and refuses every real host bridge until the table of the families that it accepts lands
+  (T3).
 
 ## T3: root confinement
 
@@ -134,15 +135,27 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   control registers in I/O space (`pm1_only`, which #608's boot check gives) and whose FADT names no SMI command
   port. hv-vp's ICR emulation sends no physical INIT or SIPI, which it delivers as signals to root vCPUs instead, and
   its IPIs reach only CPUs that run root vCPUs (`ipi_confined`, #1135), acpi-root-view. The VT-d side, as in T2
-  (#544), vtd-iommu.
+  (#544), vtd-iommu. The lock bits' boot check, which the invariant's `locked` needs, so that the root can't change
+  how memory decodes or bypass the IOMMUs: right after BootInfo's validation, before ACPI, the frame table, VT-d, and
+  the APs, hv reads the host bridge's locks and refuses to start while one is open or while it doesn't know the host
+  bridge (#1257), over hv-boot's verified check of their values (#1254), vtd-iommu. It knows no chipset family yet,
+  so without the development-only override (`unsafe_unlocked_platform`) it refuses every real host bridge, and
+  wherever it starts without the override, `locked` holds vacuously. Under the override, which every QEMU scenario
+  sets but `platform-locks`, which leaves it unset to check the refusal, the lock bits are an assumption about the
+  platform.
 - **In review.** The intercept filter, with boot's refusal of sleep registers that hv doesn't police: a sleep
   control register, or a PM1 control register outside I/O space (#608); one root VMCS per CPU with that EPT and
   filter (#610); and the glue that applies the root's MTRR writes (#758), root-vmx.
 - **Open.**
-  - The lock bits' boot check: the invariant records the chipset and firmware lock bits as closed, so that the root
-    can't change how memory decodes or bypass the IOMMUs through what they fix, and hv is to refuse to start while
-    one is open. Nothing on main checks them yet (planned; #1250 records it), so until that check lands T2 and T3
-    rest on the platform's firmware having closed them.
+  - The table of the chipset families that hv accepts, a hardware model for the owner, which makes the lock check a
+    real one: on each family, MSR_BIOS_DONE's IA_UNTRUSTED and its package bits, which make the host bridge's
+    memory-map registers, MCHBAR, PCIEXBAR, and the VT-d windows read-only outside SMM, though they have no lock
+    bit; a valid SMRR; and the lock bits of GGC, PAVPC, DPR, PAM0, TOM, TOUUD, BDSM, BGSM, TSEGMB, and TOLUD
+    (vtd-iommu, next). v0's bare metal is to support only the families with IA_UNTRUSTED (provisional, pending the
+    owner).
+  - If the owner extends v0's bare metal to families without IA_UNTRUSTED, their VT-d windows, MCHBAR, and PCIEXBAR
+    need a root policy that denies the root's writes to them, which T3's intercepts (`intercepts::confines`) would
+    then state (root-vmx and acpi-root-view).
   - The root EPT's runs come from trusted boot glue (#607), and the adapter from hv-partition's root port to hv-ept
     is trusted glue too (#680).
   - #1104's proof for platforms whose FADT names an SMI command port, under the policy for that port that #608 adds
@@ -572,10 +585,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#827, #832, #836, #878, #897, #933). They describe a processor with TSC-deadline mode, which a child that uses the
   vLAPIC must then see in its CPUID.
 - **One-direction soundness** of the entry-check model (T8), within the conditions listed under T8.
-- **The platform.** All CPUs share the XSAVE layout, 5-level paging, and their CPUID features. Until hv checks them,
-  the chipset and firmware lock bits are closed: the invariant records them as a boot precondition, which hv is to
-  establish by refusing to start while one is open, but nothing on main checks them yet (#1250 marks the check as
-  planned).
+- **The platform.** All CPUs share the XSAVE layout, 5-level paging, and their CPUID features. hv checks the lock
+  bits at boot (T3), and until the table of the chipset families that it accepts lands, it refuses every real host
+  bridge; under the development-only override, they stay an assumption. The host bridge's registers that have no
+  lock bit (the VT-d windows, MCHBAR, PCIEXBAR) stay in place under MSR_BIOS_DONE's IA_UNTRUSTED, which the table is
+  to require, since v0's bare metal is to support only the families that have it (provisional, pending the owner).
 - **Owner decisions that set the scope.** Children trust the root, so its devices may DMA into child RAM (T1, T3).
   Children share one VPID (T4). ACPI is strict (T3). T6 compares what a child observes, and the resource channels
   and timing lie outside it (approved on 2026-12-03, #994). Hardware page walks may read their levels at different
