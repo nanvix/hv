@@ -1,18 +1,37 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Writes the seed corpus, fuzz/corpus/hypercalls/, from the seeds that `hv_fuzz` lists:
-//! `cargo run --manifest-path fuzz/Cargo.toml --no-default-features --example seeds`.
+//! Writes the seed corpora, fuzz/corpus/hypercalls/, vmcall/, and root/, from the seeds that
+//! `hv_fuzz` lists: `cargo run --manifest-path fuzz/Cargo.toml --no-default-features --example
+//! seeds`.
 
 use std::fs;
 use std::io;
 use std::path::Path;
 
-fn main() -> io::Result<()> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus/hypercalls");
+/// Writes each seed's bytes to fuzz/corpus/`target`/, under its name.
+fn write(target: &str, seeds: impl IntoIterator<Item = (&'static str, Vec<u8>)>) -> io::Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("corpus")
+        .join(target);
     fs::create_dir_all(&dir)?;
-    for (name, input) in hv_fuzz::partitions::seeds() {
-        fs::write(dir.join(name), input.to_bytes())?;
+    for (name, bytes) in seeds {
+        fs::write(dir.join(name), bytes)?;
     }
     Ok(())
+}
+
+fn main() -> io::Result<()> {
+    let hypercalls = hv_fuzz::partitions::seeds().into_iter();
+    write(
+        "hypercalls",
+        hypercalls.map(|(name, input)| (name, input.to_bytes())),
+    )?;
+    let vmcall = hv_fuzz::vmcall::seeds().into_iter();
+    write(
+        "vmcall",
+        vmcall.map(|(name, input)| (name, input.to_bytes())),
+    )?;
+    let root = hv_fuzz::root::seeds().into_iter();
+    write("root", root.map(|(name, input)| (name, input.to_bytes())))
 }

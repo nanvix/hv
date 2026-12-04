@@ -1,0 +1,15 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The map-stress scenario's partition (docs/hvctl.md): hv-testvmm runs the flat test payload
+# map-payload (tests/map-payload) under its map stress, 256 rounds of unmapping a page of the
+# payload's window and mapping it back. The scenario puts the payload on hv's ESP, built from this
+# tree.
+name = "stress"
+vmm = "testvmm"
+memory_mib = 16
+args = ["--map-stress", "256"]
+
+[boot]
+mode = "flat"
+image = "/run/hv-esp/hv-test/map-payload.bin"

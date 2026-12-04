@@ -56,6 +56,34 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   entry here, when an entry for a Rust item no longer matches the code, when an entry appears twice, or when two
   trusted items in one file share a path, since their one entry (path and file) would then stand for both. For a
   hardware-model entry, the check is that its module still exists.
+- Some names are restricted, because a review fact that a theorem rests on is about where they're used. T8's, that
+  only hv-vmx's checked path executes VMWRITE, VMLAUNCH, and VMRESUME, restricts those three mnemonics,
+  hv-intrinsics' wrappers of the same names (`vmwrite`, `vmlaunch`, `vmresume`), and the entry trampoline,
+  `vm_enter`. Only the files that the [restricted names](#restricted-names) table lists may use them. The trust
+  report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace packages
+  that they build on, with all their features, compile outside `#[cfg(test)]` modules and items (an attribute in
+  another macro's input, or in an attribute's own tokens, exempts nothing; outside the verified crates, where
+  nothing keeps the name Verus's, `verus!` is another macro, and the item under an attribute that may be a macro's,
+  being none of rustc's inert attributes, such as uefi's `#[entry]`, a `#[derive]` that an import could shadow, or
+  a tool's path, which `#![no_implicit_prelude]` makes a plain path, is that macro's input, where a module counts
+  as declared in a macro), and the `.s` and `.S` files in those packages. A use is an identifier, raw or not, or a
+  word, in any case and with or without an
+  AT&T size suffix (`vmwriteq`), of a string literal that `asm!`, `global_asm!`, or `naked_asm!` is given, or of an
+  assembly file; comments, doc comments among them, and other literals hold none. CI fails on a use in a file that
+  the table doesn't list for it, and on a listed name that its file no longer uses. It also fails where that code
+  comes from a source that the report doesn't read: `include!` (the identifier `include`, raw or not), a module
+  declared outside a module's items, such as in a function or a macro, an assembly macro renamed with `as`, and in
+  an assembly macro's arguments, a template that isn't a string literal (what `concat!`, `include_str!`, or a
+  metavariable gives), or a directive that includes a file (`.include`, `#include`, `.incbin`), which also counts
+  in an assembly file. Listing a file is a trusted-base change, which needs the orchestrator's approval. A listed
+  file mustn't open another way in, such as a public `write_field` that executes VMWRITE: a function there that
+  executes or calls a restricted name, directly or through the file's other functions, is restricted itself, so
+  its name joins the report's list (`RESTRICTED` in `xtask/src/trust/restricted.rs`) and its callers' files join
+  the table. The exceptions are a function private to the file that runs only on the listed paths, as `run.rs`'s
+  `put` and `write_fields` do, and the checked path's entry, `hv_vmx::run::run`, which checks the VMCS before it
+  writes it or enters. Reviewing a change to a listed file includes checking this. The report reads tokens, so an
+  instruction that assembly encodes as raw bytes (`.byte 0x0f, 0x01, 0xc2`), and an assembly macro that a
+  metavariable names (`$asm!("vmlaunch")`), escape it: review still covers those.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
   approvals on 2026-12-02:
@@ -81,6 +109,16 @@ policy, and the [verification architecture](architecture/verification.md) shows 
     orchestrator (2026-12-02)".
   - **Digest:** the owner gets a daily digest of the rows added on `main`.
 - A PR that verifies a trusted item, or removes it, deletes its entry in the same PR.
+
+## Restricted names
+
+The files that may use a restricted name (see the policy), each with the names that it uses, separated by commas.
+The trust report fails if a file stops using a name that its row lists.
+
+| Location | Names | Why it may use them |
+|---|---|---|
+| `crates/hv-intrinsics/src/vmx.rs` | `vm_enter`, `vmlaunch`, `vmresume`, `vmwrite` | The wrappers themselves (T8): `vmwrite` executes VMWRITE, and `vmlaunch` and `vmresume` call the entry trampoline, `vm_enter`, which executes VMLAUNCH or VMRESUME. The trampoline also writes the host RSP field, which no VM-entry check reads |
+| `crates/hv-vmx/src/run.rs` | `vmlaunch`, `vmresume`, `vmwrite` | The checked path (T8): `run` writes the VMCS, through `put`, and enters the guest only after the shadow passes the VM-entry checks |
 
 ## Entry format
 
@@ -286,6 +324,8 @@ Entries name a model's module (for example `hv_hwspec::paging`), not its individ
 | `hv_hwspec::lapic::regs` | `crates/hv-hwspec/src/lapic/regs.rs` | The local APIC's register interface: which register each x2APIC MSR and xAPIC page offset names, with the LVT entries that the version register's max-LVT-entry field implies; which registers are read-only or write-only; which bits a write must leave clear; and when RDMSR and WRMSR raise #GP in x2APIC mode. It describes a processor with TSC-deadline mode, as hv's vLAPIC is, whose LVT timer entry's mode is bits 18:17; without it, bit 18 would be reserved. xAPIC accesses other than 32-bit ones at multiples of 16 are left out | Review against SDM Vol. 3A §13.4.1, Table 13-1, §13.4.8, §13.5.1, §13.5.4.1, Figure 13-8, §13.9, Figure 13-10, §13.12.1.2, §13.12.1.3, §13.12.2, and Table 13-6; `lapic::regs::proofs` shows that WRMSR to the ICR faults exactly when `apic::icr_reserved_clear` says |
 | `hv_hwspec::lapic::access` | `crates/hv-hwspec/src/lapic/access.rs` | What the local APIC's registers read and what writes to them do, in either mode: the IDs, the LDR, and the DFR, where an xAPIC ID write may or may not take effect; the PPR within `ppr_allows`; the ISR, TMR, and IRR words; the ESR's latch; the SVR, whose software disable masks every LVT entry; the LVT entries' writable and status bits; EOIs and their broadcasts; the ICR's halves and the IPI that each ICR write sends, where the x2APIC ICR reads an unspecified value; SELF IPI as a self-targeted fixed interrupt; and reserved xAPIC offsets. The timer registers and the error interrupt are left to later models | Review against SDM Vol. 3A §13.4.6, §13.4.7.2, §13.4.8, §13.5.1, §13.5.3, §13.6.2.2, §13.8.5, §13.9, §13.12.9 to §13.12.11, and Tables 13-1 and 13-6; `lapic::access::proofs` shows that a TPR read returns the last write and that an ESR write latches the errors detected before it |
 | `hv_hwspec::lapic::ipi` | `crates/hv-hwspec/src/lapic/ipi.rs` | IPIs in either mode: the delivery modes, with lowest priority in xAPIC mode only; which APICs an xAPIC-mode IPI addresses, by xAPIC ID or FFH in physical mode, by the flat or cluster model of the logical ID in logical mode, with an MDA of FFH broadcasting, and by shorthand, while x2APIC mode addresses as `apic` says; which addressed APICs receive it: all of them, one for lowest priority, chosen by the platform, and any for the combinations that Table 13-3 marks invalid and lowest-priority broadcasts; the sender's send-illegal-vector error, and the redirectable-IPI error of a sender that can't send lowest-priority IPIs, a model-specific ability; and that receivers take fixed and lowest-priority IPIs as edge-triggered interrupts. The SDM's undefined cases (an MDA of FFH for logical ID 0, DFR models other than flat and cluster, reserved delivery modes) are left open or deliver nothing | Review against SDM Vol. 3A §13.5.3, §13.6.1, §13.6.2, §13.8.4, §13.12.9, §13.12.10, and Table 13-3; `lapic::ipi::proofs` shows that x2APIC mode decodes the delivery mode as `apic` does, that the self shorthand addresses only the sender, and that at most one APIC receives a lowest-priority IPI |
+| `hv_hwspec::lapic::mode` | `crates/hv-hwspec/src/lapic/mode.rs` | The local APIC's registers across power-up or reset, INIT, and changes of IA32_APIC_BASE's mode: the power-up values (the xAPIC ID from the x2APIC ID's bits 7:0, the vector registers, TPR, ESR, LDR, and ICR 0, the SVR FFH, the DFR all ones, and every LVT entry masked); INIT, which keeps the mode and the ID and resets every other register; xAPIC to x2APIC mode, which keeps every register but the LDR, the xAPIC ID, and ICR bits 63:32; and the transitions to and from the disabled state, which keep only the IDs; and which interface each mode offers: the x2APIC MSRs (800H to BFFH) only in x2APIC mode, where the other modes raise #GP for them, and the xAPIC page only in xAPIC mode. The timer registers are left to the timer model | Review against SDM Vol. 3A §13.4.3, §13.4.7.1, §13.4.7.3, §13.12.1.2, §13.12.2, §13.12.5.1, Table 13-7, and Figure 13-27; `lapic::mode::proofs` shows that the power-up and INIT states are well formed, that INIT keeps the IDs, and that a second INIT changes nothing |
+| `hv_hwspec::lapic::timer` | `crates/hv-hwspec/src/lapic/timer.rs` | The local APIC timer's TSC-deadline mode: the timer modes that the LVT timer entry selects; IA32_TSC_DEADLINE, which arms the timer with a nonzero value and disarms it with 0 in TSC-deadline mode, and reads 0 and ignores writes in the one-shot and periodic modes; disarming on a change of timer mode; the expiry once the TSC reaches the deadline, which disarms the timer and delivers the LVT timer entry's vector unless the entry is masked; and the current-count register, which reads 0 in TSC-deadline mode. The one-shot and periodic modes, and the spurious interrupts of races, are left out | Review against SDM Vol. 3A §13.5.4, §13.5.4.1, Table 13-2, and Figure 13-8; `lapic::timer::proofs` shows that IA32_TSC_DEADLINE reads back in TSC-deadline mode and that an unmasked expiry disarms the timer |
 | `hv_hwspec::msr` | `crates/hv-hwspec/src/msr.rs` | When WRMSR to the MSRs whose writes hv checks raises #GP: IA32_APIC_BASE's reserved bits, its modes and the transitions between them, and the x2APIC lock (IA32_XAPIC_DISABLE_STATUS), and IA32_XSS without XSAVES or with unsupported bits | Review against SDM Vol. 3A §13.4.4 and §13.12.5, Vol. 1 §13.3, and Vol. 4 Table 2-2; `msr::proofs` shows that a locked x2APIC stays in x2APIC mode |
 | `hv_hwspec::regs` | `crates/hv-hwspec/src/regs.rs` | Which registers a VM entry loads, which a VM exit saves and overwrites, and which neither touches, so that software must switch them (T6), for the modeled controls. A register that a transition changes only in part counts as untouched; a segment register's value leaves out the fields of an unusable segment, which transitions may leave undefined and software can't observe; and a save counts only where the control settings guarantee it | Review against SDM Vol. 3C §29.3.2, §30.3, §30.5, and Table 27-14, and the MSR indices in SDM Vol. 4 |
 | `hv_hwspec::init` | `crates/hv-hwspec/src/init.rs` | The processor state after INIT and after a SIPI: the value that INIT gives each register or that it keeps, with the LDTR and TR attribute types, MPX's BNDCSR state component, the shadow-stack pointer, and the CET MSRs left open, since the SDM doesn't give them; that an AP waits for a SIPI after INIT and the BSP doesn't; and the real-mode start (CS and RIP) that a SIPI gives. The local APIC's registers after INIT aren't modeled | Review against SDM Vol. 3A §12.1, Table 12-1 row by row, §11.4, §13.4.7.3, and §13.12.5.1; `init::proofs` shows that INIT is idempotent and overwrites what a SIPI sets |
