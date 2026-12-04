@@ -91,6 +91,10 @@ const CHILD_CODE: [u8; 7] = [0xe6, 0xe9, 0xf4, 0x0f, 0xa2, 0xeb, 0xfc];
 const LOOP_IP: u64 = 0x800;
 const LOOP_IVT: u64 = 0x400;
 
+/// The guest-physical address of the child's code page, which is its real-mode CS and SS base: VM
+/// entry requires those bases to fit in 32 bits, and hv's image may be anywhere.
+const CODE_GPA: u64 = 0x1000;
+
 /// The second VP's code: MOV EAX, imm32, the linear address of its table's #DB entry, which `build`
 /// fills in; MOV DR0, EAX; MOV EAX, F0001h, a 4-byte read or write breakpoint in DR0 (DR7's L0,
 /// R/W0, and LEN0); MOV DR7, EAX; INT1, which raises #DB; JMP $. Each #DB's delivery reads the
@@ -215,18 +219,18 @@ impl Host<Block> for Smoke {
     }
 }
 
-/// Builds the child on the bootstrap processor, `vmx`: its EPT, which maps its code page to
-/// itself, its bitmaps, and its two VPs, each with its control block and its record, idle in
-/// partition 0's slots 0 and 1 of the directory. The first runs the code at the page's start, and
-/// the second the delivery loop at `LOOP_IP`, with its interrupt table at `LOOP_IVT` and its stack
-/// at the page's end.
+/// Builds the child on the bootstrap processor, `vmx`: its EPT, which maps guest-physical
+/// `CODE_GPA` to its code page, its bitmaps, and its two VPs, each with its control block and its
+/// record, idle in partition 0's slots 0 and 1 of the directory. The first runs the code at the
+/// page's start, and the second the delivery loop at `LOOP_IP`, with its interrupt table at
+/// `LOOP_IVT` and its stack at the page's end.
 fn build(vmx: &Cpu) {
     let code = page(CODE);
     let entries = [
-        (EPT_PML4, (code >> 39) & 0x1ff, page(EPT_PDPT) | 0x7),
-        (EPT_PDPT, (code >> 30) & 0x1ff, page(EPT_PD) | 0x7),
-        (EPT_PD, (code >> 21) & 0x1ff, page(EPT_PT) | 0x7),
-        (EPT_PT, (code >> 12) & 0x1ff, code | 0x37),
+        (EPT_PML4, (CODE_GPA >> 39) & 0x1ff, page(EPT_PDPT) | 0x7),
+        (EPT_PDPT, (CODE_GPA >> 30) & 0x1ff, page(EPT_PD) | 0x7),
+        (EPT_PD, (CODE_GPA >> 21) & 0x1ff, page(EPT_PT) | 0x7),
+        (EPT_PT, (CODE_GPA >> 12) & 0x1ff, code | 0x37),
     ];
     let pages = &raw mut PAGES;
     for (table, index, entry) in entries {
@@ -238,7 +242,7 @@ fn build(vmx: &Cpu) {
     bytes[..CHILD_CODE.len()].copy_from_slice(&CHILD_CODE);
     let at = LOOP_IP as usize;
     bytes[at..at + LOOP_CODE.len()].copy_from_slice(&LOOP_CODE);
-    let entry = (code + LOOP_IVT + 4) as u32;
+    let entry = (CODE_GPA + LOOP_IVT + 4) as u32;
     bytes[at + 2..at + 6].copy_from_slice(&entry.to_le_bytes());
     let bitmaps = &raw mut BITMAPS;
     // SAFETY: as above, for the child's bitmaps.
@@ -246,13 +250,13 @@ fn build(vmx: &Cpu) {
     // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
     let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
     let directory = Directory::new(1, crate::percpu::cpus().len() as u64);
-    let first = child_block(vmx, &filter, &raw mut VMCS, code);
+    let first = child_block(vmx, &filter, &raw mut VMCS);
     park(&directory, 0, &raw mut RECORD, first);
-    let mut looping = child_block(vmx, &filter, &raw mut LOOP_VMCS, code);
+    let mut looping = child_block(vmx, &filter, &raw mut LOOP_VMCS);
     looping.set_reg(Reg::Rip, LOOP_IP);
-    looping.set_reg(Reg::Base(Segment::Ss), code);
+    looping.set_reg(Reg::Base(Segment::Ss), CODE_GPA);
     looping.set_reg(Reg::Gpr(4), 0x1000);
-    looping.set_reg(Reg::IdtrBase, code + LOOP_IVT);
+    looping.set_reg(Reg::IdtrBase, CODE_GPA + LOOP_IVT);
     looping.set_reg(Reg::IdtrLimit, 0x3ff);
     park(&directory, 1, &raw mut LOOP_RECORD, looping);
     let directory_slot = &raw mut DIRECTORY;
@@ -262,9 +266,9 @@ fn build(vmx: &Cpu) {
 }
 
 /// A child VP's control block in VMCS region `region`, on the bootstrap processor, `vmx`: with the
-/// child's EPT, filter, forced intercepts, and hv's ownership of its CR0 and CR4 bits, in real
-/// mode with its code segment at `code`.
-fn child_block(vmx: &Cpu, filter: &Filter, region: *mut Region, code: u64) -> Block {
+/// child's EPT, filter, forced intercepts, HLT exiting, which a CPU may allow without forcing it,
+/// and hv's ownership of its CR0 and CR4 bits, in real mode with its code segment at `CODE_GPA`.
+fn child_block(vmx: &Cpu, filter: &Filter, region: *mut Region) -> Block {
     // SAFETY: no CPU uses the VP's VMCS region yet.
     unsafe { (*region).0[0] = vmx.caps().revision() };
     let (host, _) = vmx.host();
@@ -272,16 +276,18 @@ fn child_block(vmx: &Cpu, filter: &Filter, region: *mut Region, code: u64) -> Bl
     // no other block uses it.
     let mut block = unsafe { Block::new(vmx.caps(), host, physical(region as u64), filter, true) };
     block.set_translation(page(EPT_PML4), CHILD_VPID);
+    // The child's HLT must exit, as `run` expects.
     block.set_intercepts(
         Intercepts {
             nmi: true,
+            hlt: true,
             ..vmx.capabilities().forced
         }
         .for_child(),
     );
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
-    block.set_reg(Reg::Base(Segment::Cs), code);
+    block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
     block
 }
 
