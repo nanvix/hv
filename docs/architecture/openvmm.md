@@ -227,8 +227,8 @@ VP state that hv keeps. `virt_hv` will pick the stage for each partition when it
 ## The Hyper-V interface
 
 With OpenVMM's `--hv` option, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards: the hypercall page, the
-VP index, the reference counter, the TSC's and the APIC timer's frequencies, the invariant-TSC control, and the
-SynIC, through which VMBus passes its messages and events.
+VP index, the reference counter, the TSC's frequency, the invariant-TSC control, and the SynIC, through which VMBus
+passes its messages and events. The user-mode APIC answers its timer's frequency.
 - **The SynIC:** its message and event flags pages, and its synthetic timers in direct mode. Their interrupts go to
   the VP's user-mode APIC. A VP's queue holds at most 4096 messages for each SINT, so a child that never takes its
   messages can't grow the VMM's memory without bound; a message to a full queue, to a VP that doesn't exist, or to a
