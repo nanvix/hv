@@ -9,8 +9,9 @@ layouts of its exit messages and register page, so that OpenVMM's `virt_hv` reus
 and their semantics are hv's own: hv doesn't implement the Microsoft Hypervisor's ABI (PLAN.md §2.2).
 
 - The `hv-abi` crate is the normative definition of the encodings: one module per part (`discovery`, `hypercall`,
-  `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, and `boot`). Its
-  documentation states each call's inputs, outputs, and failures.
+  `partition`, `memory`, `vp`, `register`, `event`, `policy`, `diag`, `run_page`, `message`, `boot`, and, for the
+  [fast paths](#enlightenment-fast-paths), `tlfs`). Its documentation states each call's inputs, outputs, and
+  failures.
 - `hv-spec` specifies the semantics: every call is a transition of its abstract model, and its `abi` module (in
   review) ties the encodings to those transitions. Verified crates, hv-spec among them, reach hv-abi's types and
   constants through `hv-abi-verus`, whose constants are checked against hv-abi at compile time.
@@ -441,10 +442,10 @@ no kick call.
 
 > **Status: defined in hv-abi, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle
 > parts of the Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)).
-> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`,
-> and `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`), and discovery announces each fast
-> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` fails with
-> `INVALID_HYPERCALL_CODE`, as any unknown call does.
+> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
+> `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
+> that hv handles), and discovery announces each fast path once hv implements it. Until then the leaf below reads as
+> zero, and `SetHypercallPolicy` fails with `INVALID_HYPERCALL_CODE`, as any unknown call does.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
 partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its
@@ -478,11 +479,13 @@ end:
   bytes. hv then raises #UD itself for a child's VMCALL outside protected mode, above CPL 0, or while the page is
   disabled, as the TLFS says, and the VMM sees only the other calls.
 - **Handled hypercalls.** A child's VMCALL that the TLFS allows, and whose TLFS call code is in its partition's
-  hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, with the TLFS's checks of its
-  control word and inputs, and completes it as a VMM would ([exit messages](#exit-messages)): the result in RAX, or
-  in EDX:EAX in the 32-bit form, any fast outputs, and RIP past the VMCALL. Every other allowed VMCALL exits with
-  `HYPERCALL_INTERCEPT`, as in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS
-  VP index too.
+  hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, and checks its control word and
+  input as OpenVMM's hypercall dispatcher (`hv1_hypercall`) does, which ignores the control word's reserved bits. It
+  completes the call as a VMM would ([exit messages](#exit-messages)): the result in RAX, or in EDX:EAX in the 32-bit
+  form, any fast outputs, and RIP past the VMCALL. A call that fails reports its rep start index as the reps
+  completed if its input's fields fail it, and zero if anything before them does: its control word, or its input's
+  size, place, or reading, as `hv1_hypercall` does. Every other allowed VMCALL exits with `HYPERCALL_INTERCEPT`, as
+  in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS VP index too.
 - **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
   that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
