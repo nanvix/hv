@@ -3,10 +3,12 @@
 
 //! hv-bm, the bare-metal stick's runner (docs/bare-metal.md, "Unattended runs"): it boots the test
 //! machine through a plan's steps, natively and under hv's variants, with no one at the keyboard,
-//! and keeps each boot's evidence on the stick's HVRESULTS volume. This crate holds its formats,
-//! starting with the plan, which says what to run.
+//! and keeps each boot's evidence on the stick's HVRESULTS volume. This crate holds its formats: the
+//! plan, which says what to run, and the run's state, which the runner rewrites as it goes.
 
 pub mod plan;
+pub mod state;
+pub mod time;
 
 /// The version of the formats that this runner reads and writes, their `format` key.
 pub const FORMAT: u32 = 1;
