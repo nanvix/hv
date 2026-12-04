@@ -105,11 +105,12 @@ sequenceDiagram
   `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
-  always readable, and writable or executable as asked. A range that the guest may not write, such as a ROM, is
-  mapped from a writable copy, read-only for the guest, until `virt_hv` maps the ranges that `hvdrv` pins for reading
-  alone directly ([memory](memory.md#child-ram-pinning-and-mapping)). Device models and the emulator then reach
-  guest memory through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root
-  devices can DMA into it too, and I/O can be zero-copy.
+  always readable, and writable or executable as asked. A range that the guest may not write is RAM that the chipset
+  makes read-only, such as the PC's shadow of its firmware below 1 MiB, since OpenVMM's ROMs are device regions,
+  which `virt_hv` refuses (below). It's mapped from a writable copy, read-only for the guest, until `virt_hv` maps
+  the ranges that `hvdrv` pins for reading alone directly ([memory](memory.md#child-ram-pinning-and-mapping)).
+  Device models and the emulator then reach guest memory through the VMM's mappings, without hv. Child RAM stays in
+  the root's VT-d domain in v0, so root devices can DMA into it too, and I/O can be zero-copy.
 - **What can be guest memory:** so that `hvdrv` can pin it long-term for writing, the VMM allocates child RAM as
   anonymous, memfd, or hugetlbfs memory, shared or not, but never as a shared mapping of a regular file, which Linux
   doesn't pin that way. `hvdrv` pins a snapshot of the pages, so in v0 the VMM unmaps a range from the child before
@@ -156,7 +157,9 @@ flowchart TB
   - string port I/O, and MMIO, either to an unmapped address or without the access right, go to the instruction
     emulator, which reaches the devices or the APIC. It walks the child's page tables in user mode, starting from
     the translation in hv's message when it has one, and it raises the exceptions that it finds through hv's
-    pending-event register;
+    pending-event register. It holds the guest-memory map from its check of an address to its access there, so no
+    map or unmap, from another VP or a device, comes between them, and lets go before it calls a device, which may
+    change the mappings itself;
   - MSRs: the backend answers the MSRs that Linux reads at boot, as OpenVMM answers its guests elsewhere. The MTRRs
     go to hv's MTRR registers, and the others, such as the feature-control and machine-check MSRs, read as a
     processor without VMX or machine-check banks would. Every other MSR gets #GP, raised through hv's pending-event
