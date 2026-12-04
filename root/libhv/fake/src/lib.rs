@@ -18,9 +18,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use libhv::hv_abi::diag::{ExitStats, FrameStats};
+use libhv::hv_abi::discovery::FastPaths;
 use libhv::hv_abi::event::InterruptType;
 use libhv::hv_abi::hypercall::Status;
-use libhv::hv_abi::policy::{CpuidEntry, CpuidResult, MsrRange};
+use libhv::hv_abi::policy::{CpuidEntry, CpuidResult, MsrRange, TlfsCallCode};
 use libhv::hv_abi::register::RegisterName;
 use libhv::uapi;
 use libhv::{Device, Ioctl, RunPage};
@@ -57,6 +58,8 @@ struct State {
     exits: ExitStats,
     /// hv's census of its frames, which `STATS` reports for its frames scope.
     frames: FrameStats,
+    /// hv's Hyper-V enlightenment fast paths: none, as in v0, unless a test gives it some.
+    fast_paths: FastPaths,
 }
 
 impl FakeHv {
@@ -82,6 +85,7 @@ impl FakeHv {
             host_cpuid: BTreeMap::new(),
             exits: ExitStats::default(),
             frames: FrameStats::default(),
+            fast_paths: FastPaths::default(),
         };
         Self {
             state: Arc::new(Mutex::new(state)),
@@ -175,6 +179,18 @@ impl FakeHv {
     /// The partition's MSR policy.
     pub fn msr_policy(&self, partition: u64) -> Vec<MsrRange> {
         self.state().partitions[&partition].msr_policy.clone()
+    }
+
+    /// Gives hv the fast paths in `paths` (docs/abi.md, "Enlightenment fast paths"):
+    /// `SET_HYPERCALL_POLICY`, which an hv without fast paths doesn't know, then takes their
+    /// TLFS hypercalls, and `SET_MSR_POLICY` their synthetic MSRs.
+    pub fn set_fast_paths(&self, paths: FastPaths) {
+        self.state().fast_paths = paths;
+    }
+
+    /// The partition's hypercall policy.
+    pub fn hypercall_policy(&self, partition: u64) -> Vec<TlfsCallCode> {
+        self.state().partitions[&partition].hypercall_policy.clone()
     }
 
     /// The events asserted for the VP, in order: their types and vectors.

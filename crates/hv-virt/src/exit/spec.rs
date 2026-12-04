@@ -97,9 +97,9 @@ pub open spec fn model_exit(
         } else {
             None
         },
-        Exit::Msr { msr, .. } => Some(
+        Exit::Msr { msr, write } => Some(
             if covered {
-                model::Exit::Msr { msr: msr as nat }
+                model::Exit::Msr { msr: msr as nat, write }
             } else if root {
                 model::Exit::RootIntercept
             } else {
