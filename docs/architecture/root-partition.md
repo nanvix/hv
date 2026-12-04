@@ -10,10 +10,10 @@ This page describes the contracts it runs under; how hv builds it is on the [boo
 - The root is in its children's trusted base, as in Hyper-V and Xen's dom0. It allocates their memory, runs their
   VMMs, and owns the devices behind their virtual devices.
 - The root is **confined** by hv. It can never reach hv's memory, from the CPU (EPT) or by device DMA (VT-d), and
-  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv is to refuse to start while a chipset or
-  firmware lock bit is open, so that the root can't reprogram the platform to remap memory or move the IOMMU's
-  registers; that boot check isn't implemented yet
-  ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
+  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start unless firmware closed
+  the host bridge's registers that could remap memory or move the IOMMU's registers, so the root can't reprogram the
+  platform around hv; until its table of host-bridge families lands, it refuses every real host bridge
+  ([boot](boot.md#vt-d-first), [threat model](../threat-model.md#residual-risks-and-known-limitations)).
 - A root failure is a platform failure. When the root triple-faults, or touches memory that its identity EPT leaves
   out, hv's frames or the IOMMU's registers, hv panics and resets the platform explicitly (owner decision,
   2026-12-02; [rationale](#design-rationale)). The reset is explicit because under QEMU/WHPX, a triple fault of hv
@@ -53,7 +53,8 @@ Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by
 ## The LAPIC contract
 
 The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAPIC to x2APIC before it starts the
-root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively. Under another
+root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively; on a processor
+that forces it on, hv runs no root, since an interrupt that exits would exit again at each entry. Under another
 hypervisor, whose nested VMX may hold such an interrupt until the vCPU next exits, the root also exits on PAUSE, on
 which Linux's busy loops spin, so that a busy root vCPU still gets its interrupts ([nested
 probe](../nested-probe.md), fallback 9).
@@ -248,7 +249,7 @@ no physical INIT or SIPI, and IPIs only to root vCPUs.
 | x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
-| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), or a PM1 control block outside I/O space ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
+| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), a PM1 control block outside I/O space or past its first port's bit 0, or a PM1 control block or SMI command port past port FFFFh ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively: hv executes WBINVD instead, which writes the dirty lines back first |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
