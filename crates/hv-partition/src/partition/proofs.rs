@@ -27,6 +27,12 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.frames.wf(),
         t.frames@ == s.frames,
         t.root.ept.wf(),
+        t.frames@.contains_key(t.root.ept.root_table()),
+        t.frames@[t.root.ept.root_table()] is Hv,
+        forall|f: Frame| #[trigger]
+            t.root.ept.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
+        forall|f: Frame| #[trigger]
+            t.root.iommu.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
         t.root.iommu.wf(),
         t.root.ept.view() == root_identity(t.frames@, Perms::all()),
         t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
@@ -49,13 +55,17 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     ensures
         t.refines(s),
 {
+    assert(counted(t.children@)) by {
+        reveal(counted);
+    }
     assert forall|p: PartitionId| #[trigger] pool_of(t.frames@, p) == t.metadata(p) by {
         assert(pool_of(t.frames@, p) =~= Set::empty());
     }
     assert forall|p: PartitionId| #[trigger] t.vps.phase(p) == t.phase(p) by {}
     assert forall|p: PartitionId, i: nat|
         #![trigger t.vps.vps(p)[i]]
-        t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle by {
+        t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle && i
+        < crate::ports::vps::MAX_VPS by {
         assert(t.vps.vps(p).dom().is_empty());
     }
     assert forall|p: PartitionId| p != ROOT implies (#[trigger] s.partitions.contains_key(p)
@@ -203,6 +213,7 @@ pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt
     requires
         before.wf(),
         after.root.iommu.wf(),
+        after.root.iommu.reserve() == before.root.iommu.reserve(),
         after.root.iommu.view() == before.root.iommu.view(),
         after.root.iommu.hidden() == before.root.iommu.hidden(),
         after.root.iommu.stale() == before.root.iommu.stale(),
@@ -265,6 +276,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         forall|q: nat| q != id ==> #[trigger] after.cpus.generation(q) == before.cpus.generation(q),
         forall|q: nat| q != id ==> #[trigger] after.cpus.pending(q) == before.cpus.pending(q),
         after.children@ == before.children@.update(id as int, after.children@[id as int]),
+        counted(after.children@),
         after.live(id),
         after.child(id).phase == Phase::Setup,
         after.child(id).tsc_offset is None,
@@ -275,6 +287,7 @@ pub(super) proof fn lemma_create<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         after.caches_safe(),
         rephased(before.vps, after.vps, id, Some(hv_spec::state::Phase::Setup)),
         after.vps.tsc_offset(id) == 0,
+        after.vps.msrs(id) is None,
     ensures
         output(pre, Call::CreatePartition, Output::Partition { id }),
         pool_moves(create(pre, id), State { frames: after.frames@, ..create(pre, id) }),
@@ -337,6 +350,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == Phase::Finalized,
         after.child(p).space == before.child(p).space,
@@ -344,6 +358,7 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.caches_safe(),
         rephased(before.vps, after.vps, p, Some(hv_spec::state::Phase::Finalized)),
         after.vps.tsc_offset(p) == before.vps.tsc_offset(p),
+        after.vps.msrs(p) == before.vps.msrs(p),
     ensures
         valid(pre, Call::FinalizePartition { partition: p }),
         after.refines(finalize(pre, p)),
@@ -393,6 +408,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.cpus == before.cpus,
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, after.children@[p as int]),
+        counted(after.children@),
         after.live(p),
         after.child(p).phase == before.child(p).phase,
         after.child(p).space == before.child(p).space,
@@ -404,6 +420,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.vps.held() == before.vps.held(),
         after.vps.tsc_offset(p) == value as u64,
         forall|q: nat| q != p ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         0 <= value < 0x1_0000_0000_0000_0000,
         after.caches_safe(),
     ensures
@@ -464,6 +481,7 @@ pub(super) proof fn lemma_delete<A: AddressSpace, S: Shootdown, E: RootEpt, I: I
         forall|q: nat| #[trigger] after.cpus.pending(q) == before.cpus.pending(q),
         after.pending == before.pending,
         after.children@ == before.children@.update(p as int, None),
+        counted(after.children@),
         retabled(before.frames@, after.frames@, p, child.space.tables(), Set::empty()),
         after.caches_safe(),
         rephased(before.vps, after.vps, p, None),
@@ -607,6 +625,8 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
     lemma_quarantine_kept(before, after);
     coverage::lemma_covers_kept(before, after);
     pool_side::lemma_hidden_kept(before, after);
+    super::o1::table::lemma_discs_kept(before, after);
+    super::o1::release::lemma_unreached_kept(before, after);
 }
 
 /// With no invalidation pending, no frame is quarantined.
@@ -730,6 +750,8 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
     }
     coverage::lemma_covers_kept(before, after);
     pool_side::lemma_hidden_kept(before, after);
+    super::o1::table::lemma_discs_kept(before, after);
+    super::o1::release::lemma_unreached_kept(before, after);
 }
 
 /// A frame is a VP's run page exactly when it's in the run page of one of the VP directory's VPs:

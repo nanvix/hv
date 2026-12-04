@@ -12,7 +12,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::lemma_retabled_hides;
 use super::super::spec::*;
-use super::spec::{last, names_of, refreshed, regs_of};
+use super::spec::{last, names_of, only_vps, refreshed, regs_of};
 use super::*;
 use crate::ports::spec::{pool_of, retabled};
 
@@ -33,6 +33,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -59,6 +60,8 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
 }
 
 /// A new VP of child `v.partition`, with run page `pages`, whose records took free pool frames,
@@ -74,11 +77,13 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         before.refines(pre),
         inv(pre),
         before.live(v.partition),
+        v.index < MAX_VPS,
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -158,7 +163,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     assert(after.vps.vps(p).contains_key(v.index));
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -190,6 +195,8 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_taken(before, after, pre);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
 }
 
 /// Deleting VP `v`, which the lock holder's view shows idle, once its records returned to the free
@@ -209,6 +216,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat|
@@ -273,7 +281,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
     }
     assert(pre.routes =~= Set::empty());
@@ -306,6 +314,8 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
 }
 
 /// `names_of` holds each name in the list.
@@ -496,6 +506,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.vps.wf(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -554,7 +565,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -572,6 +583,8 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
 }
 
 /// Once the lock holder held VP `v`, `pre` with the VP refreshed from its record is where a call on
@@ -653,6 +666,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
         forall|q: nat|
             q != v.partition ==> #[trigger] after.vps.tsc_offset(q) == before.vps.tsc_offset(q),
+        forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         after.vps.tsc_offset(v.partition) == tsc_offset_of(after.child(v.partition).tsc_offset),
         after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
             v.index,
@@ -668,6 +682,13 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     let x = Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp };
     let post = set_state(lin, v, regs, activity, o);
     let written = pre.with_vp(v, x);
+    crate::partition::stats::proofs::lemma_counted_slot(before, p);
+    crate::partition::stats::proofs::lemma_counted_same(before.child(p), after.child(p));
+    crate::partition::stats::proofs::lemma_counted_update(
+        before.children@,
+        p as int,
+        after.children@[p as int],
+    );
     assert(pre.partitions[p] == before.child_view(p));
     assert(lin.vp(v) == vp);
     assert(lin.with_vp(v, x).partitions[p].vps =~= written.partitions[p].vps);
@@ -703,7 +724,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -736,6 +757,82 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
     crate::partition::pool_side::lemma_hidden_kept(before, after);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
+}
+
+/// A table whose VP directory changed only VP `v`, to `vp`, with the same run state, refines `pre`
+/// with the VP so.
+pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    before: Partitions<A, S, E, I, V>,
+    after: Partitions<A, S, E, I, V>,
+    pre: State,
+    v: VpRef,
+    vp: Vp,
+)
+    requires
+        before.refines(pre),
+        before.live(v.partition),
+        before.vps.vps(v.partition).contains_key(v.index),
+        after == (Partitions { vps: after.vps, ..before }),
+        only_vps(before.vps, after.vps, v.partition),
+        after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(v.index, vp),
+        vp.run == before.vps.vps(v.partition)[v.index].run,
+    ensures
+        after.refines(pre.with_vp(v, vp)),
+{
+    let p = v.partition;
+    let post = pre.with_vp(v, vp);
+    assert(pre.partitions[p] == before.child_view(p));
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] pool_of(after.frames@, q) == after.metadata(q) by {
+        assert(pool_of(before.frames@, q) == before.metadata(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
+        assert(before.vps.phase(q) == before.phase(q));
+    }
+    assert(after.vps.vps(p).dom() =~= before.vps.vps(p).dom());
+    assert forall|q: PartitionId|
+        #![trigger after.vps.vps(q)]
+        after.vps.vps(q).is_empty() implies after.vps.metadata(q).is_empty() by {
+        if q == p {
+            assert(after.vps.vps(q).contains_key(v.index));
+        }
+    }
+    assert forall|q: PartitionId| #![trigger after.vps.vps(q)] !after.live(q) implies after.vps.vps(
+        q,
+    ).is_empty() by {
+        assert(!before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(
+        q,
+    ).space.tables().disjoint(after.vps.metadata(q)) by {
+        assert(before.live(q));
+    }
+    assert forall|q: PartitionId, i: nat|
+        #![trigger after.vps.vps(q)[i]]
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
+        if q != p || i != v.index {
+            assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
+        }
+    }
+    assert forall|q: PartitionId| q != ROOT implies (#[trigger] post.partitions.contains_key(q)
+        <==> after.live(q)) by {
+        assert(pre.partitions.contains_key(q) <==> before.live(q));
+    }
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies post.partitions[q]
+        == after.child_view(q) by {
+        assert(before.live(q));
+        if q == p {
+            assert(post.partitions[q].vps =~= after.vps.vps(q));
+        }
+    }
+    crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_hidden_kept(before, after);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
 }
 
 } // verus!
