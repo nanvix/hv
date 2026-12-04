@@ -54,7 +54,9 @@ pub struct Control {
     /// The virtual interrupt controls: V_TPR, V_IRQ, V_INTR_PRIO, V_IGN_TPR, V_INTR_MASKING, and
     /// V_INTR_VECTOR among them.
     pub virtual_interrupt: u64,
-    /// The guest's interrupt shadow (bit 0), and whether it may take interrupts (bit 1).
+    /// The guest's interrupt shadow (bit 0), and, for SEV-ES guests alone, a copy of its RFLAGS.IF
+    /// (GUEST_INTERRUPT_MASK, bit 1). hv runs no SEV-ES guest, so its guests' IF is the save area's
+    /// RFLAGS.IF.
     pub interrupt_state: u64,
     /// What #VMEXIT reports: the exit code, EXITINFO1, EXITINFO2, and the event whose delivery the
     /// exit interrupted (EXITINTINFO).
