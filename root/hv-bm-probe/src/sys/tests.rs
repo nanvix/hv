@@ -3,7 +3,7 @@
 
 use std::fs;
 
-use super::{ONLINE, cpus, exists, parse_cpus, path, read, text};
+use super::{Cpu, Native, ONLINE, cpus, exists, parse_cpus, path, read, text};
 use crate::testing::{file, scratch};
 
 #[test]
@@ -63,4 +63,18 @@ fn parses_lists_of_cpus() {
     for invalid in ["", "3-1", "0-", "0,,1", "0-x", " 0", "0-1024"] {
         assert_eq!(parse_cpus(invalid), None, "{invalid:?}");
     }
+}
+
+#[test]
+fn reads_an_msr_at_its_index_in_the_cpus_msr_file() {
+    let root = scratch("sys-msr");
+    let mut msrs = vec![0; 0x18];
+    msrs[0x10..].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    file(&root, "/dev/cpu/1/msr", msrs);
+    let native = Native { root: root.clone() };
+    assert_eq!(native.rdmsr(1, 0x10).unwrap(), Some(0x1122_3344_5566_7788));
+    assert!(native.rdmsr(1, 0x14).is_err());
+    let error = native.rdmsr(2, 0x10).unwrap_err().to_string();
+    assert_eq!(error, "no /dev/cpu/2/msr: is Linux's msr module loaded?");
+    fs::remove_dir_all(root).unwrap();
 }

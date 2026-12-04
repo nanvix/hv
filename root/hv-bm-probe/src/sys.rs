@@ -1,16 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The machine, read-only: its files, under a root that tests point at a fixture tree, and CPUID on
-//! each of its logical CPUs, through `Cpu`, which tests fake. A file that doesn't exist means the
-//! machine doesn't have what it would report, so it reads as `None`; any other failure is an error,
-//! which names the file.
+//! The machine, read-only: its files, under a root that tests point at a fixture tree, and CPUID and
+//! RDMSR on each of its logical CPUs, through `Cpu`, which tests fake. A file that doesn't exist
+//! means the machine doesn't have what it would report, so it reads as `None`; any other failure is
+//! an error, which names the file.
 
 #[cfg(test)]
 mod tests;
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -76,20 +77,41 @@ fn parse_cpus(list: &str) -> Option<Vec<u32>> {
     Some(cpus)
 }
 
-/// CPUID on a given logical CPU.
+/// CPUID and RDMSR on a given logical CPU.
 pub trait Cpu {
     /// CPUID's EAX, EBX, ECX, and EDX for `leaf` and `subleaf`, on CPU `cpu`.
     fn cpuid(&self, cpu: u32, leaf: u32, subleaf: u32) -> io::Result<[u32; 4]>;
+
+    /// MSR `index` on CPU `cpu`, or `None` if the CPU doesn't have it: RDMSR faults.
+    fn rdmsr(&self, cpu: u32, index: u32) -> io::Result<Option<u64>>;
 }
 
-/// The machine's own CPUs: CPUID runs on the CPU that the probe has pinned itself to.
-pub struct Native;
+/// The machine's own CPUs: CPUID runs on the CPU that the probe has pinned itself to, and RDMSR
+/// through Linux's `msr` module, whose `/dev/cpu/<N>/msr` under `root` the probe only reads.
+pub struct Native {
+    pub root: PathBuf,
+}
 
 impl Cpu for Native {
     fn cpuid(&self, cpu: u32, leaf: u32, subleaf: u32) -> io::Result<[u32; 4]> {
         pin(cpu)?;
         let result = core::arch::x86_64::__cpuid_count(leaf, subleaf);
         Ok([result.eax, result.ebx, result.ecx, result.edx])
+    }
+
+    fn rdmsr(&self, cpu: u32, index: u32) -> io::Result<Option<u64>> {
+        let device = format!("/dev/cpu/{cpu}/msr");
+        let file = File::open(path(&self.root, &device)).map_err(|error| match error.kind() {
+            ErrorKind::NotFound => io::Error::other(format!("no {device}: is Linux's msr module loaded?")),
+            _ => error,
+        })?;
+        let mut value = [0; 8];
+        match file.read_exact_at(&mut value, index.into()) {
+            Ok(()) => Ok(Some(u64::from_le_bytes(value))),
+            // The module answers EIO when RDMSR faults.
+            Err(error) if error.raw_os_error() == Some(libc::EIO) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 

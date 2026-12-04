@@ -1,9 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Each logical CPU's CPUID, its leaves whole, in `cpuid/cpu<N>.txt`. Hybrid parts enumerate by
-//! core type, and what hv decides from CPUID, such as which CPUs run children, can then differ
-//! between CPUs, so every CPU's leaves are recorded.
+//! Each logical CPU's CPUID: its leaves whole, in `cpuid/cpu<N>.txt`, and in cpu.json what hv reads
+//! of them: the CPU's identity, and the inputs of hv's choice of speculation mitigations (hv-vp's
+//! `mitigation::Enumerated`), IA32_ARCH_CAPABILITIES included. Hybrid parts enumerate those by
+//! core type, and only the CPUs that enumerate the boot CPU's controls of IA32_SPEC_CTRL run
+//! children, so they're recorded per CPU.
 
 #[cfg(test)]
 mod tests;
@@ -12,15 +14,19 @@ use std::collections::BTreeMap;
 use std::io;
 
 use anyhow::{Result, bail};
+use serde::Serialize;
 
 use crate::Ctx;
+use crate::out::hex;
 use crate::sys::{self, Cpu};
 
 /// CPUID's records, by leaf and subleaf: EAX, EBX, ECX, and EDX.
 type Leaves = BTreeMap<(u32, u32), [u32; 4]>;
 
 const EAX: usize = 0;
+const EBX: usize = 1;
 const ECX: usize = 2;
+const EDX: usize = 3;
 
 /// The first leaves of CPUID's ranges, the basic, the hypervisor's, and the extended leaves, whose
 /// EAX gives their range's last leaf.
@@ -33,6 +39,14 @@ const RANGE: u32 = 0x100;
 
 /// CPUID.1:ECX[31]: a hypervisor runs the CPU, and has leaves of its own.
 const HYPERVISOR_PRESENT: u32 = 1 << 31;
+
+/// CPUID.(EAX=7,ECX=0):EDX[15]: the part is hybrid, and CPUID.1AH gives each CPU's core type.
+const HYBRID: u32 = 1 << 15;
+
+/// CPUID.(EAX=7,ECX=0):EDX[29]: the CPU has IA32_ARCH_CAPABILITIES.
+const ARCH_CAPABILITIES: u32 = 1 << 29;
+
+const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 
 /// Which of a leaf's subleaves past 0 the probe reads. It always reads subleaf 0.
 #[derive(Clone, Copy)]
@@ -79,18 +93,69 @@ impl Subleaves {
     }
 }
 
-/// Writes each online CPU's leaves to `cpuid/cpu<N>.txt`. A CPU whose CPUID fails is left out, and
-/// fails the collector once the others are written.
+/// What cpu.json says of a CPU, with its registers in hexadecimal.
+#[derive(Serialize)]
+struct Record {
+    cpu: u32,
+    /// CPUID.0's vendor, such as "GenuineIntel".
+    vendor: String,
+    /// CPUID.1:EAX, the processor's signature, and its family, model, and stepping.
+    signature: String,
+    family: u32,
+    model: u32,
+    stepping: u32,
+    /// The microcode's revision, as Linux reports it, if it does: it may not in a VM.
+    microcode: Option<String>,
+    /// The CPU's x2APIC ID, from CPUID.1FH, or else 0BH, if the CPU has either.
+    x2apic_id: Option<u32>,
+    /// On a hybrid part, the core type, CPUID.1AH:EAX[31:24]: 0x20 for an E-core (Intel Atom),
+    /// 0x40 for a P-core (Intel Core).
+    core_type: Option<String>,
+    /// CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and CPUID.80000008H:EBX, which hv's choice
+    /// of mitigations reads. A leaf or subleaf that the CPU doesn't have reads as 0.
+    leaf7_edx: String,
+    leaf7_2_edx: String,
+    leaf8000_0008_ebx: String,
+    /// IA32_ARCH_CAPABILITIES, if CPUID enumerates it and RDMSR reads it.
+    arch_capabilities: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Cpus {
+    cpus: Vec<Record>,
+}
+
+/// Writes each online CPU's leaves to `cpuid/cpu<N>.txt`, and cpu.json. A CPU whose CPUID fails is
+/// left out, and an MSR that can't be read is null; either fails the collector once the records are
+/// written.
 pub fn collect(ctx: &Ctx) -> Result<()> {
+    let mut records = Vec::new();
     let mut failed = Vec::new();
     for n in sys::cpus(&ctx.root)? {
-        match read(ctx.cpu.as_ref(), n) {
-            Ok(leaves) => ctx.out.text(&format!("cpuid/cpu{n}.txt"), &dump(&leaves))?,
-            Err(error) => failed.push(format!("CPU {n} ({error})")),
+        let leaves = match read(ctx.cpu.as_ref(), n) {
+            Ok(leaves) => leaves,
+            Err(error) => {
+                failed.push(format!("CPU {n}'s CPUID ({error})"));
+                continue;
+            }
+        };
+        ctx.out.text(&format!("cpuid/cpu{n}.txt"), &dump(&leaves))?;
+        let microcode = sys::text(
+            &ctx.root,
+            &format!("/sys/devices/system/cpu/cpu{n}/microcode/version"),
+        )?;
+        let mut record = record(n, &leaves, microcode);
+        if register(&leaves, 7, 0, EDX) & ARCH_CAPABILITIES != 0 {
+            match ctx.cpu.rdmsr(n, IA32_ARCH_CAPABILITIES) {
+                Ok(value) => record.arch_capabilities = value.map(hex),
+                Err(error) => failed.push(format!("CPU {n}'s IA32_ARCH_CAPABILITIES ({error})")),
+            }
         }
+        records.push(record);
     }
+    ctx.out.json("cpu.json", &Cpus { cpus: records })?;
     if !failed.is_empty() {
-        bail!("CPUID failed on {}", failed.join(", "));
+        bail!("failed to read {}", failed.join(", "));
     }
     Ok(())
 }
@@ -156,4 +221,56 @@ fn dump(leaves: &Leaves) -> String {
         .iter()
         .map(|(key, registers)| line(key, registers))
         .collect()
+}
+
+/// CPU `n`'s record, from its leaves and its microcode's revision.
+fn record(n: u32, leaves: &Leaves, microcode: Option<String>) -> Record {
+    let vendor: Vec<u8> = [EBX, EDX, ECX]
+        .into_iter()
+        .flat_map(|index| register(leaves, 0, 0, index).to_le_bytes())
+        .collect();
+    let signature = register(leaves, 1, 0, EAX);
+    let (family, model) = family_model(signature);
+    let x2apic_id = [0x1f, 0xb]
+        .into_iter()
+        .find(|&leaf| register(leaves, leaf, 0, EBX) != 0)
+        .map(|leaf| register(leaves, leaf, 0, EDX));
+    let hybrid = register(leaves, 7, 0, EDX) & HYBRID != 0;
+    Record {
+        cpu: n,
+        vendor: String::from_utf8_lossy(&vendor).into_owned(),
+        signature: hex(signature),
+        family,
+        model,
+        stepping: signature & 0xf,
+        microcode,
+        x2apic_id,
+        core_type: hybrid.then(|| hex(register(leaves, 0x1a, 0, EAX) >> 24)),
+        leaf7_edx: hex(register(leaves, 7, 0, EDX)),
+        leaf7_2_edx: hex(register(leaves, 7, 2, EDX)),
+        leaf8000_0008_ebx: hex(register(leaves, EXTENDED + 8, 0, EBX)),
+        arch_capabilities: None,
+    }
+}
+
+/// The family and model of the processor signature `signature`, as the SDM combines its fields:
+/// the extended family counts only with family 0xF, and the extended model only with family 6 or
+/// 0xF.
+fn family_model(signature: u32) -> (u32, u32) {
+    let family = (signature >> 8) & 0xf;
+    let model = (signature >> 4) & 0xf;
+    let extended_model = (signature >> 16) & 0xf;
+    let extended_family = (signature >> 20) & 0xff;
+    (
+        if family == 0xf {
+            family + extended_family
+        } else {
+            family
+        },
+        if family == 6 || family == 0xf {
+            (extended_model << 4) | model
+        } else {
+            model
+        },
+    )
 }
