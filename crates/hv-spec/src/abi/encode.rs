@@ -5,8 +5,8 @@
 //! of hv-abi's output types. A simple call writes its output page, and `GET_VP_STATE` the pages
 //! that its input lists too. A withdrawing or querying rep writes its 8-byte element of its call's
 //! output page. Of the failed calls, only a `GET_VP_STATE` whose pages are too small writes an
-//! output: the state's size. The outputs that the model leaves open (`TranslateGva`'s, `LogRead`'s,
-//! and `Stats`') are as their handlers produce them.
+//! output: the state's size. The outputs that the model leaves open (`LogRead`'s and `Stats`') are
+//! as their handlers produce them.
 use vstd::prelude::*;
 
 use hv_abi_verus::memory::access;
@@ -105,6 +105,8 @@ pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Se
             register_values(i.page, regs, le_u32(i.page, 12) as nat)
         },
         (Call::GetSupportedCpuid { .. }, Output::Cpuid { results }) => cpuid_results(results),
+        (Call::TranslateGva { .. }, Output::Translation { result, page }) => le_bytes(result, 4)
+            + le_bytes(0, 4) + le_bytes(page, 8),
         _ => Seq::empty(),
     }
 }
