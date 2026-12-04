@@ -111,10 +111,11 @@ sequenceDiagram
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write is RAM that the chipset
   makes read-only, such as the PC's shadow of its firmware below 1 MiB, since OpenVMM's ROMs are device regions,
-  which `virt_hv` refuses (below). `virt_hv` maps such a range in place when `hvdrv` can pin it for reading alone,
-  as it can OpenVMM's RAM ([memory](memory.md#child-ram-pinning-and-mapping)). Otherwise, as when `hvdrv` refuses
-  the memory or another mapping already holds its frames, it maps a writable snapshot copy, read-only for the guest.
-  The VMM can't tell which it got, so the source of every read-only range must stay unchanged while it's mapped.
+  which `virt_hv` refuses (below). `virt_hv` first has hv map such a range in place, which works when `hvdrv` can
+  pin it for reading alone, as it can OpenVMM's RAM ([memory](memory.md#child-ram-pinning-and-mapping)), and no
+  other mapping already holds its frames. If that map fails, for any reason, it maps a writable snapshot copy
+  instead, read-only for the guest, and reports an error only if that map fails too. The VMM can't tell which it
+  got, so the source of every read-only range must stay unchanged while it's mapped.
   Device models and the emulator then reach guest memory through the VMM's mappings, without hv. Child RAM stays in
   the root's VT-d domain in v0, so root devices can DMA into the child's writable RAM too, and I/O to it can be
   zero-copy.
