@@ -683,9 +683,11 @@ impl Host<Block> for Child<'_> {
             write: access.write,
             execute: access.execute,
         };
-        // The walk ends before this CPU's next entry refreshes its generation
-        // (`shootdown::enter`), so no table that it reaches leaves the pool meanwhile.
-        ept::allows(&space::direct_load(), self.nested_root, gpa, access)
+        // The CPU holds its shootdown refresh back while it walks (`shootdown::withheld`): it acks
+        // no unmap before the walk ends, so no table that the walk reaches leaves the pool
+        // meanwhile.
+        let root = self.nested_root;
+        shootdown::withheld(|| ept::allows(&space::direct_load(), root, gpa, access))
     }
 
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {

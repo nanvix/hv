@@ -4,8 +4,8 @@
 //! hv's diagnostics: its log, and the counters of hv, of a partition, and of a VP.
 
 use hv_abi::diag::{
-    ExitStats, HvStats, LOG_READ_MAX, LogReadHeader, LogReadInput, PartitionStats, StatsInput,
-    StatsScope, VpStats,
+    ExitStats, FrameStats, HvStats, LOG_READ_MAX, LogReadHeader, LogReadInput, PartitionStats,
+    StatsInput, StatsScope, VpStats,
 };
 use hv_abi::hypercall::CallCode;
 use hv_abi::partition::PartitionId;
@@ -81,6 +81,16 @@ impl Hv {
             PartitionId::ROOT,
             VpIndex(0),
             StatsScope::EXITS,
+        )
+    }
+
+    /// The census of the frames that hv's frame table covers, by owner.
+    pub fn frame_stats(&self) -> Result<FrameStats> {
+        stats(
+            &*self.device,
+            PartitionId::ROOT,
+            VpIndex(0),
+            StatsScope::FRAMES,
         )
     }
 }

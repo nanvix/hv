@@ -44,10 +44,6 @@ pub fn exit(root: bool, reason: u32) {
 
 /// The CPUs' counts, added up for the `Stats` call. The CPUs go on counting meanwhile, so while
 /// VPs run, the sums aren't a snapshot.
-#[allow(
-    dead_code,
-    reason = "the Stats call's glue calls it, on the hypercall line"
-)]
 pub fn exits() -> ExitStats {
     let mut stats = ExitStats::default();
     for cpu in percpu::cpus() {
