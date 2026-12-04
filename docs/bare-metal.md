@@ -18,8 +18,13 @@ The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3
 
 These apply to every step on the bare-metal test machine.
 
-1. **Ask the owner first.** Every firmware change, boot-order change, and boot of hv needs the owner's approval,
-   each time.
+1. **Ask the owner first.** Every firmware change and boot-order change needs the owner's approval, each time.
+   Booting hv needs one standing approval per iteration, which the owner gives on that iteration's packet:
+   - its plan, with its number of boots and its time budget;
+   - the image's SHA-256, and, for a stick that updates itself, that of the signed manifest that it applies.
+
+   The approval covers every boot of that plan on that image, and nothing else: a new image, a new manifest, or a
+   new plan needs a new approval.
 2. **Have the disk-encryption recovery key at hand** (for example, BitLocker's) before any firmware or boot change.
    Booting anything else changes TPM measurements, which can trigger recovery.
 3. **Never mount the machine's internal NVMe (or any internal disk) read-write** from the hv root. hv boots only
@@ -27,6 +32,25 @@ These apply to every step on the bare-metal test machine.
 4. **Confirm that the machine's device policy allows** booting a custom hypervisor and turning Secure Boot off.
 5. **Keep a way back:** write down the firmware settings before changing them, and check that the machine still
    boots its own OS without the USB stick.
+6. **Bring no internal disk up in an unattended run.** Run unattended only an image that:
+   - keeps Linux's drivers for internal storage from loading, in its boots with hv and without (at least `nvme`,
+     `ahci`, `vmd`, `mmc_block`, and `ufshcd_pci`, and any other that the machine's storage controllers need), so
+     that neither the root nor a probe ever sees an internal disk;
+   - mounts only partitions of the stick it booted from, found by their GUIDs.
+7. **Suspend any TPM-bound disk encryption for the session.** If the machine's own OS uses BitLocker or another
+   TPM-bound disk encryption, suspend it from that OS, with no automatic resume, before the session's first
+   firmware change, and keep the recovery key at hand anyway (rule 2). Suspending it usually leaves the disk's key
+   on the disk in the clear, so anyone who can boot the machine can read that disk: keep the machine under physical
+   control until it's resumed, once the settings are restored (rule 8).
+   For BitLocker on the OS volume, `manage-bde -protectors -disable C: -RebootCount 0` suspends it, and
+   `manage-bde -protectors -enable C:` resumes it.
+8. **Restore everything at the session's end:**
+   - the boot order;
+   - Secure Boot, as it was before the session;
+   - every other setting written down under rule 5.
+
+   Then check that the machine boots its own OS without the stick, and resume the disk encryption that rule 7
+   suspended, if any.
 
 ## Machine record
 
@@ -45,12 +69,12 @@ serial numbers, asset tags, and anything else that identifies the machine.
 
 ## Prerequisites
 
-- [ ] The owner has approved this bring-up session.
+- [ ] The owner has approved this bring-up session and, for its boots of hv, the iteration's packet (rule 1).
 - [ ] The machine's device policy allows booting unsigned code and a custom hypervisor, and turning Secure Boot
       off (PLAN.md §3.3). A managed machine may forbid either, or report it.
 - [ ] The disk-encryption recovery key of every internal disk is at hand, and the firmware settings are written
       down. Firmware changes and booting the USB stick change the TPM's measurements, so the machine's own OS may
-      ask for the key on its next boot.
+      ask for the key on its next boot. Any TPM-bound disk encryption is suspended for the session (rule 7).
 - [ ] A USB stick of 8 GB or more whose contents may be lost.
 - [ ] The USB image is built and written to the stick ([below](#the-usb-image)).
 - [ ] A way to see the consoles: the display shows hvloader, hv, and the root; a serial port or IPMI SOL, if the
@@ -135,8 +159,10 @@ to the end.
       and hv protects its memory from device DMA with them before it builds anything that it relies on.
 - [ ] Secure Boot off. hvloader, hv, `kernel-hv`, and `hvdrv` are unsigned for now; signing comes with a later
       todo, before any boot with Secure Boot (PLAN.md §7.3).
-- [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. Prefer
-      the one-time boot menu over changing the boot order.
+- [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. For one
+      attended boot, prefer the one-time boot menu over changing the boot order. An unattended run reboots many
+      times, so it needs the stick first in the boot order for the session, with the owner's approval; restore the
+      order at the session's end (rule 8).
 
 ## Booting
 
@@ -619,8 +645,9 @@ rules before they're committed.
 ## Recovery
 
 1. Power off, and remove the USB stick: the machine boots its own OS.
-2. Restore the firmware settings that were written down, including Secure Boot.
-3. If disk-encryption recovery starts, enter the recovery key.
+2. Restore the firmware settings that were written down, including the boot order and Secure Boot (rule 8).
+3. If disk-encryption recovery starts, enter the recovery key. Once the machine's own OS is up, resume the disk
+   encryption that rule 7 suspended, if any.
 
 ## Findings
 

@@ -74,4 +74,58 @@ pub open spec fn reserved(m: Map<Frame, FrameState>, rmrrs: Seq<Rmrr>) -> bool {
             ==> m.contains_key(f) && m[f] is Reserved
 }
 
+/// The first frame past the memory that the platform describes: the table's first `span` frames,
+/// and the frames that the valid ones among `rmrrs` touch.
+pub open spec fn described(span: nat, rmrrs: Seq<Rmrr>) -> nat
+    decreases rmrrs.len(),
+{
+    if rmrrs.len() == 0 {
+        span
+    } else {
+        let rest = described(span, rmrrs.drop_last());
+        let last = rmrrs.last();
+        if last.valid() && last.spec_frames().end() > rest {
+            last.spec_frames().end()
+        } else {
+            rest
+        }
+    }
+}
+
+/// The widest DMA addresses, in bits, that both the remapping units of a DMAR whose Host Address
+/// Width field is `haw` and the root identity domain's tables translate.
+pub open spec fn domain_bits(haw: u8) -> u64 {
+    if haw + 1 < DOMAIN_BITS {
+        (haw + 1) as u64
+    } else {
+        DOMAIN_BITS
+    }
+}
+
+/// The frames below the widest addresses that the units and the domain translate, or the first
+/// frame alone if those are narrower than a frame.
+pub open spec fn width_frames(haw: u8) -> u64 {
+    if domain_bits(haw) < 12 {
+        1
+    } else {
+        1u64 << ((domain_bits(haw) - 12) as u64)
+    }
+}
+
+/// The root identity domain's bound for a table with `limit` frames, of which the first `span`
+/// have codes, on the units of a DMAR with `haw` and `rmrrs` (`FrameTable::domain_bound`): the
+/// lowest of the limit, the units' and the domain's width, and the memory that the platform
+/// describes.
+pub open spec fn domain_bound(limit: nat, span: nat, haw: u8, rmrrs: Seq<Rmrr>) -> nat {
+    let width = width_frames(haw) as nat;
+    let described = described(span, rmrrs);
+    if limit <= width && limit <= described {
+        limit
+    } else if width <= described {
+        width
+    } else {
+        described
+    }
+}
+
 } // verus!

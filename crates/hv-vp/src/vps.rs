@@ -2,16 +2,1768 @@
 // Licensed under the MIT License.
 
 //! The partition table's port to the children's VPs (hv-partition's `Vps`), over the directory
-//! that DispatchVp reads without the table's lock (`directory`): so far, what it needs of hv's
-//! glue beside the directory's records, and a child VP's control block, which it builds on that
-//! (`blocks`), what a child's VPs may hold (`policy`), where a VP's record holds each register
-//! (`regs`), its XSAVE area (`xsave`), and TranslateGva's walk of a VP's page tables
-//! (`translate`).
+//! that DispatchVp reads without the table's lock (`directory`).
+//!
+//! The port keeps, under the table's lock, each partition slot's phase, TSC offset, and MSR
+//! policy, which it also publishes in the directory for DispatchVp, and each VP's slot, frames,
+//! and run page. A VP's record, in pool frames that CreateVp takes from its partition's deposits,
+//! holds its control block, the registers that hv switches beside it, its XSAVE area, and its
+//! CPUID table. The port owns a VP's record while the VP's partition is in setup, and while a call
+//! holds the VP: FinalizePartition parks every record in its slot, where DispatchVp takes it.
+//!
+//! The VPs' view is the lock holder's (hv-partition's `ports::vps`): the port refreshes a VP's
+//! registers and activity from its record when it holds the VP. The proofs (`spec`, `proofs`)
+//! keep each VP's view the one that its record gives while the port owns the record
+//! (`regs::spec::agrees`), each partition's metadata the frames of its VPs, and every record that
+//! the port parks one that any of hv's CPUs may load.
+
+use alloc::vec::Vec;
+use vstd::pervasive::unreached;
+use vstd::prelude::*;
+use vstd::raw_ptr::{PointsTo, ptr_mut_write};
+
+use hv_abi_verus::diag::VpStats;
+use hv_hypercall::page::Page;
+use hv_mm::frames::Frames;
+#[cfg(verus_only)]
+use hv_mm::table::PARTITIONS;
+use hv_partition::guest::SpaceMemory;
+#[cfg(verus_only)]
+use hv_partition::ports::spec::{cpuid_of, msr_set, pool_of, retabled};
+use hv_partition::ports::vps::{CpuidEntry, Running, Vps};
+use hv_partition::ports::{AddressSpace, NoMemory};
+#[cfg(verus_only)]
+use hv_spec::abi;
+#[cfg(verus_only)]
+use hv_spec::abi::decode::vp::{known_register, xsave_regs};
+#[cfg(verus_only)]
+use hv_spec::hypercall::partition::handleable_msrs;
+#[cfg(verus_only)]
+use hv_spec::hypercall::supported_cpuid;
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
+use hv_spec::prim::Frame;
+#[cfg(verus_only)]
+use hv_spec::prim::VpRef;
+use hv_spec::state::Vp;
+#[cfg(verus_only)]
+use hv_spec::state::{CpuidKey, Event, FrameState, IrqSource};
+use hv_virt::block::ControlBlock;
+
+#[cfg(verus_only)]
+use crate::directory::slot::MAX_CPUS;
+use crate::directory::slot::{Claim, Observed, ShutRecord, Slot};
+#[cfg(verus_only)]
+use crate::directory::spec::key as slot_key;
+use crate::directory::{self, Directory, MAX_VPS, Records};
+use crate::record::{CpuidTable, Record, XsaveArea};
+#[cfg(verus_only)]
+use policy::spec::{lemma_limits_reset, limits_ok};
+#[cfg(verus_only)]
+use regs::spec::{lemma_agrees, lemma_agrees_events, lemma_refreshed, refreshed, reset_vp};
+#[cfg(verus_only)]
+use spec::{distinct, frame_set, unclaimed, with_frames};
+#[cfg(verus_only)]
+use xsave::spec::{features_ok, lemma_limits_features};
 
 pub mod blocks;
+pub mod page;
 pub mod policy;
+#[cfg(verus_keep_ghost)]
+mod proofs;
 pub mod regs;
-pub mod translate;
+#[cfg(verus_keep_ghost)]
+mod spec;
+#[cfg(test)]
+mod tests;
+mod translate;
 pub mod xsave;
 
 pub use blocks::Blocks;
+use policy::Limits;
+use translate::{Paging, VpRegs, translate_gva};
+
+verus! {
+
+/// The pool frames of a VP's records: the record, its control block's region, its XSAVE area, and
+/// its CPUID table.
+pub const VP_FRAMES: u64 = 4;
+
+/// A VP that exists: its slot in the directory, the pool frames of its records, by page number
+/// (`VP_FRAMES`' order), its run page, the limits that its CPUID table sets, and the claim on its
+/// record while the port owns it: in setup, and while the lock holder holds the VP. A VP that a
+/// triple fault shut down parks shut, and its entry keeps the slot's token for the parked record
+/// (`shut`), which the next hold redeems. Its view may be `stale` if a dispatch, not the port,
+/// parked the record: the port hasn't seen the run that shut the VP down.
+struct Entry<B: 'static, M: Records<Record<B>> + 'static> {
+    slot: &'static Slot<Record<B>, M>,
+    frames: [u64; 4],
+    run_page: [u64; 2],
+    limits: Limits,
+    claim: Option<Claim<Record<B>, M>>,
+    shut: bool,
+    stale: bool,
+    token: Tracked<Option<ShutRecord<Record<B>, M>>>,
+}
+
+/// The port.
+pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> {
+    directory: &'static Directory<Record<B>, M>,
+    /// Each partition slot's phase and TSC offset.
+    phases: Vec<directory::Phase>,
+    offsets: Vec<u64>,
+    /// The VPs, by their slot's key.
+    entries: Vec<Option<Entry<B, M>>>,
+    /// Each partition slot's VP high-water mark: its VPs' indices are below it.
+    tops: Vec<u32>,
+    /// The partition high-water mark: only the partition slots below it have VPs. With `tops`, it
+    /// keeps the scans of every VP to the slots that VPs may hold.
+    ptop: usize,
+    /// The VP that the lock holder holds, whose entry holds the claim on its record.
+    held: Option<(u16, u32)>,
+    /// The paging features of hv's CPUs, with which TranslateGva walks.
+    paging: Paging,
+    // Only ghost code reads them, and plain builds erase ghost code.
+    #[allow(dead_code)]
+    vps: Ghost<Map<nat, Map<nat, Vp>>>,
+    /// Each partition's metadata: its VPs' pool frames, and the VP that each belongs to.
+    #[allow(dead_code)]
+    owners: Ghost<Map<nat, Map<Frame, nat>>>,
+    #[allow(dead_code)]
+    msrs: Ghost<Map<nat, Option<Set<nat>>>>,
+}
+
+/// Stops hv on this CPU for good: the directory contradicts the port.
+#[verifier::exec_allows_no_decreases_clause]
+#[allow(clippy::empty_loop, reason = "verified code has no spin-loop hint, and the CPU stops here")]
+fn stop()
+    ensures
+        false,
+{
+    loop {
+    }
+}
+
+/// The slot key of VP `i` of partition `p`.
+fn key(p: u16, i: u32) -> (k: usize)
+    requires
+        i < MAX_VPS,
+    ensures
+        k == slot_key(p as nat, i as nat),
+{
+    p as usize * MAX_VPS as usize + i as usize
+}
+
+/// Gives frame `f`, which partition `p`'s pool holds, back to the free pool.
+fn release_one(frames: &mut Frames, p: u16, f: u64)
+    requires
+        old(frames).wf(),
+        p < PARTITIONS,
+        old(frames)@.contains_key(f as nat),
+        old(frames)@[f as nat] == (FrameState::HvPool { user: Some(p as nat) }),
+    ensures
+        final(frames).wf(),
+        final(frames).capacity() == old(frames).capacity(),
+        final(frames)@ == old(frames)@.insert(f as nat, FrameState::HvPool { user: None }),
+{
+    let _ = frames.release(f, p);
+}
+
+/// Takes a free frame of the pool for partition `p`, whose physical address a slot word can hold,
+/// or nothing, changing nothing. Frame 0 is the only free frame that a slot word can't hold. A take
+/// that finds such a frame on top of the pool's free frames takes the next one instead, and puts
+/// the first back on top, so a frame 0 that the root deposits keeps no other frame from its VPs.
+fn take_one(frames: &mut Frames, p: u16) -> (r: Option<u64>)
+    requires
+        old(frames).wf(),
+        p < PARTITIONS,
+    ensures
+        final(frames).wf(),
+        final(frames).capacity() == old(frames).capacity(),
+        match r {
+            Some(f) => {
+                &&& 0 < f < 0x100_0000_0000
+                &&& old(frames)@.contains_key(f as nat)
+                &&& old(frames)@[f as nat] == (FrameState::HvPool { user: None })
+                &&& final(frames)@ == old(frames)@.insert(
+                    f as nat,
+                    FrameState::HvPool { user: Some(p as nat) },
+                )
+            },
+            None => final(frames)@ == old(frames)@,
+        },
+{
+    let f = match frames.take(p) {
+        Ok(f) => f,
+        Err(_) => return None,
+    };
+    if 0 < f && f < 0x100_0000_0000 {
+        return Some(f);
+    }
+    let ghost mid = frames@;
+    let next = frames.take(p);
+    proof {
+        if let Ok(g) = next {
+            assert(mid[g as nat] == (FrameState::HvPool { user: None }));
+            assert(g != f);
+        }
+    }
+    release_one(frames, p, f);
+    match next {
+        Ok(g) => {
+            if 0 < g && g < 0x100_0000_0000 {
+                proof {
+                    assert(frames@ =~= old(frames)@.insert(
+                        g as nat,
+                        FrameState::HvPool { user: Some(p as nat) },
+                    ));
+                }
+                Some(g)
+            } else {
+                release_one(frames, p, g);
+                proof {
+                    assert(frames@ =~= old(frames)@);
+                }
+                None
+            }
+        },
+        Err(_) => {
+            proof {
+                assert(frames@ =~= old(frames)@);
+            }
+            None
+        },
+    }
+}
+
+/// Takes `VP_FRAMES` distinct free frames of the pool for partition `p`, whose physical addresses
+/// a slot word can hold, or nothing, changing nothing.
+fn take_frames(frames: &mut Frames, p: u16) -> (r: Option<[u64; 4]>)
+    requires
+        old(frames).wf(),
+        p < PARTITIONS,
+    ensures
+        final(frames).wf(),
+        final(frames).capacity() == old(frames).capacity(),
+        match r {
+            Some(t) => {
+                &&& distinct(t)
+                &&& forall|j: int|
+                    0 <= j < 4 ==> 0 < #[trigger] t[j] < 0x100_0000_0000 && old(
+                        frames,
+                    )@.contains_key(t[j] as nat) && old(frames)@[t[j] as nat] == (
+                    FrameState::HvPool { user: None })
+                &&& final(frames)@ == with_frames(
+                    old(frames)@,
+                    t,
+                    FrameState::HvPool { user: Some(p as nat) },
+                )
+            },
+            None => final(frames)@ == old(frames)@,
+        },
+{
+    let ghost orig = frames@;
+    let f0 = take_one(frames, p)?;
+    let f1 = match take_one(frames, p) {
+        Some(f) => f,
+        None => {
+            release_one(frames, p, f0);
+            proof {
+                assert(frames@ =~= orig);
+            }
+            return None;
+        },
+    };
+    let f2 = match take_one(frames, p) {
+        Some(f) => f,
+        None => {
+            release_one(frames, p, f1);
+            release_one(frames, p, f0);
+            proof {
+                assert(frames@ =~= orig);
+            }
+            return None;
+        },
+    };
+    let f3 = match take_one(frames, p) {
+        Some(f) => f,
+        None => {
+            release_one(frames, p, f2);
+            release_one(frames, p, f1);
+            release_one(frames, p, f0);
+            proof {
+                assert(frames@ =~= orig);
+            }
+            return None;
+        },
+    };
+    let mut t = [0u64;4];
+    t[0] = f0;
+    t[1] = f1;
+    t[2] = f2;
+    t[3] = f3;
+    Some(t)
+}
+
+/// Gives frames `fs`, distinct, which partition `p`'s pool holds, back to the free pool.
+fn release_frames(frames: &mut Frames, p: u16, fs: [u64; 4])
+    requires
+        old(frames).wf(),
+        p < PARTITIONS,
+        distinct(fs),
+        forall|j: int|
+            0 <= j < 4 ==> old(frames)@.contains_key(#[trigger] fs[j] as nat) && old(
+                frames,
+            )@[fs[j] as nat] == (FrameState::HvPool { user: Some(p as nat) }),
+    ensures
+        final(frames).wf(),
+        final(frames).capacity() == old(frames).capacity(),
+        final(frames)@ == with_frames(old(frames)@, fs, FrameState::HvPool { user: None }),
+{
+    proof {
+        assert(old(frames)@.contains_key(fs[0] as nat));
+        assert(old(frames)@.contains_key(fs[1] as nat));
+        assert(old(frames)@.contains_key(fs[2] as nat));
+        assert(old(frames)@.contains_key(fs[3] as nat));
+    }
+    release_one(frames, p, fs[0]);
+    release_one(frames, p, fs[1]);
+    release_one(frames, p, fs[2]);
+    release_one(frames, p, fs[3]);
+}
+
+impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Children<B, M> {
+    /// The port over `directory`, whose partitions and VPs are none, for the partition slots below
+    /// `capacity`. `M` deems a record parked when it can be an idle VP's that hv's CPUs may run,
+    /// and it reaches its areas, as DispatchVp requires.
+    pub fn new(directory: &'static Directory<Record<B>, M>, capacity: u16) -> (c: Self)
+        requires
+            directory.wf(),
+            directory.cpus() <= MAX_CPUS,
+            capacity <= directory.len(),
+            forall|r: Record<B>| #[trigger] M::parked(r) == (r.idle(M::caps()) && r.areas::<M>()),
+        ensures
+            c.wf(),
+            c.held() is None,
+            c.cpus() == directory.cpus(),
+            forall|p: nat| #[trigger] c.phase(p) is None,
+            forall|p: nat| #[trigger] c.vps(p).is_empty(),
+            forall|p: nat| #[trigger] c.metadata(p).is_empty(),
+    {
+        let n = capacity as usize;
+        let mut phases: Vec<directory::Phase> = Vec::with_capacity(n);
+        let mut offsets: Vec<u64> = Vec::with_capacity(n);
+        let mut tops: Vec<u32> = Vec::with_capacity(n);
+        let mut p: usize = 0;
+        while p < n
+            invariant
+                p <= n,
+                phases@.len() == p,
+                offsets@.len() == p,
+                tops@.len() == p,
+                forall|q: int| 0 <= q < p ==> #[trigger] phases@[q] == directory::Phase::None,
+                forall|q: int| 0 <= q < p ==> #[trigger] tops@[q] == 0,
+            decreases n - p,
+        {
+            phases.push(directory::Phase::None);
+            offsets.push(0);
+            tops.push(0);
+            p += 1;
+        }
+        proof {
+            assert(n * MAX_VPS <= 0xffff * MAX_VPS) by (nonlinear_arith)
+                requires
+                    n <= 0xffff,
+            ;
+        }
+        let keys = n * MAX_VPS as usize;
+        let mut entries: Vec<Option<Entry<B, M>>> = Vec::with_capacity(keys);
+        let mut k: usize = 0;
+        while k < keys
+            invariant
+                k <= keys,
+                entries@.len() == k,
+                forall|j: int| 0 <= j < k ==> #[trigger] entries@[j] is None,
+            decreases keys - k,
+        {
+            entries.push(None);
+            k += 1;
+        }
+        let c = Children {
+            directory,
+            phases,
+            offsets,
+            entries,
+            tops,
+            ptop: 0,
+            held: None,
+            paging: Paging::new::<B, M>(),
+            vps: Ghost(Map::empty()),
+            owners: Ghost(Map::empty()),
+            msrs: Ghost(Map::empty()),
+        };
+        proof {
+            assert forall|q: nat, i: nat| !#[trigger] c.present(q, i) by {
+                if q < c.phases@.len() && i < MAX_VPS {
+                    proofs::lemma_key_range(q, i, c.phases@.len());
+                }
+            }
+            assert forall|q: nat| #[trigger] c.part_wf(q) by {
+                assert forall|i: nat| !#[trigger] c.present(q, i) by {}
+            }
+            assert forall|q: nat| #[trigger] c.vps(q).is_empty() by {
+                assert(c.vps(q).dom() =~= Set::empty());
+            }
+            assert forall|q: nat| #[trigger] c.metadata(q).is_empty() by {
+                assert(c.metadata(q) =~= Set::empty());
+            }
+        }
+        c
+    }
+
+    /// The XSAVE components of VP `i` of partition `p`, which exists.
+    fn features(&self, p: u16, i: u32) -> (f: u64)
+        requires
+            self.inv(),
+            self.present(p as nat, i as nat),
+        ensures
+            f == self.entry(p as nat, i as nat).limits.features,
+            features_ok(self.vps_of(p as nat)[i as nat].cpuid, f),
+    {
+        self.limits(p, i).features
+    }
+
+    /// The limits that the CPUID table of VP `i` of partition `p`, which exists, sets.
+    fn limits(&self, p: u16, i: u32) -> (l: Limits)
+        requires
+            self.inv(),
+            self.present(p as nat, i as nat),
+        ensures
+            l == self.entry(p as nat, i as nat).limits,
+            limits_ok(self.vps_of(p as nat)[i as nat].cpuid, l),
+            features_ok(self.vps_of(p as nat)[i as nat].cpuid, l.features),
+    {
+        proof {
+            proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+            assert(self.part_wf(p as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+            lemma_limits_features(
+                self.vps_of(p as nat)[i as nat].cpuid,
+                self.entry(p as nat, i as nat).limits,
+            );
+        }
+        match &self.entries[key(p, i)] {
+            Some(e) => e.limits,
+            None => unreached(),
+        }
+    }
+
+    /// The record of VP `i` of partition `p`, which the port owns.
+    fn record(&self, p: u16, i: u32) -> (r: &Record<B>)
+        requires
+            self.inv(),
+            self.present(p as nat, i as nat),
+            self.owned(p as nat, i as nat),
+        ensures
+            *r == self.entry(p as nat, i as nat).claim->Some_0.record(),
+    {
+        proof {
+            proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+            assert(self.part_wf(p as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        match &self.entries[key(p, i)] {
+            Some(e) => match &e.claim {
+                Some(c) => c.get(),
+                None => unreached(),
+            },
+            None => unreached(),
+        }
+    }
+}
+
+impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps for Children<
+    B,
+    M,
+> {
+    closed spec fn phase(&self, p: nat) -> Option<hv_spec::state::Phase> {
+        if p < self.phases.len() {
+            match self.phases[p as int] {
+                directory::Phase::Setup => Some(hv_spec::state::Phase::Setup),
+                directory::Phase::Finalized => Some(hv_spec::state::Phase::Finalized),
+                directory::Phase::None => None,
+            }
+        } else {
+            None
+        }
+    }
+
+    closed spec fn vps(&self, p: nat) -> Map<nat, Vp> {
+        self.vps_of(p)
+    }
+
+    closed spec fn metadata(&self, p: nat) -> Set<Frame> {
+        self.owners_of(p).dom()
+    }
+
+    closed spec fn held(&self) -> Option<VpRef> {
+        match self.held {
+            Some((p, i)) => Some(VpRef { partition: p as nat, index: i as nat }),
+            None => None,
+        }
+    }
+
+    closed spec fn cpus(&self) -> nat {
+        self.directory.cpus()
+    }
+
+    closed spec fn tsc_offset(&self, p: nat) -> u64 {
+        if p < self.offsets.len() {
+            self.offsets[p as int]
+        } else {
+            0
+        }
+    }
+
+    closed spec fn msrs(&self, p: nat) -> Option<Set<nat>> {
+        if self.msrs@.contains_key(p) {
+            self.msrs@[p]
+        } else {
+            None
+        }
+    }
+
+    open spec fn handleable() -> Set<nat> {
+        handleable_msrs()
+    }
+
+    open spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool {
+        hv_spec::hypercall::vp::cpuid_allowed(key, result)
+    }
+
+    open spec fn supported(query: (nat, nat)) -> (nat, nat, nat, nat) {
+        supported_cpuid(query)
+    }
+
+    open spec fn known(n: nat) -> bool {
+        known_register(n)
+    }
+
+    open spec fn reset_value(n: nat) -> int {
+        abi::reset_value(n)
+    }
+
+    open spec fn value_valid(
+        cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
+        n: nat,
+        value: int,
+    ) -> bool {
+        policy::value_valid(cpuid, n, value)
+    }
+
+    closed spec fn wf(&self) -> bool {
+        self.inv()
+    }
+
+    type Shut = Claim<Record<B>, M>;
+
+    closed spec fn shut_claim(&self, p: nat, i: nat, c: Claim<Record<B>, M>) -> bool {
+        &&& self.present(p, i)
+        &&& self.entry(p, i).slot.owns(c)
+        &&& M::parked(c.record())
+    }
+
+    proof fn lemma_abi() {
+    }
+
+    proof fn lemma_known_pages() {
+        assert forall|n: nat| #[trigger] Self::known(n) implies !page_registers().contains(n) by {
+            if page_registers().contains(n) {
+                assert(n == 0x0009_0001 || n == 0x0009_0002);
+                assert(!known_register(0x0009_0001) && !known_register(0x0009_0002));
+            }
+        }
+    }
+
+    fn open(&mut self, p: u16) {
+        if p as usize >= self.phases.len() {
+            stop();
+        }
+        let ghost before = *self;
+        self.phases.set(p as usize, directory::Phase::Setup);
+        self.offsets.set(p as usize, 0);
+        self.msrs = Ghost(self.msrs@.insert(p as nat, None));
+        self.directory.set_tsc_offset(p as u64, 0);
+        self.directory.set_msrs(p as u64, policy::all());
+        self.directory.set_phase(p as u64, directory::Phase::Setup);
+        proof {
+            let q = p as nat;
+            assert(before.part_wf(q));
+            assert forall|i: nat| !#[trigger] before.present(q, i) by {
+                if before.present(q, i) {
+                    assert(before.entry_wf(q, i));
+                }
+            }
+            assert forall|f: Frame| !#[trigger] before.owners_of(q).contains_key(f) by {
+                if before.owners_of(q).contains_key(f) {
+                    assert(before.owned_frame(q, f));
+                }
+            }
+            assert forall|i: nat| !#[trigger] self.present(q, i) by {
+                assert(!before.present(q, i));
+            }
+            assert forall|i: nat| !#[trigger] self.vps_of(q).contains_key(i) by {
+                assert(before.vps_of(q).contains_key(i) == before.present(q, i));
+            }
+            assert forall|f: Frame| !#[trigger] self.owners_of(q).contains_key(f) by {
+                assert(!before.owners_of(q).contains_key(f));
+            }
+            assert(self.part_wf(q));
+            Self::lemma_others(before, *self, q);
+            assert forall|q2: nat| #[trigger] self.part_wf(q2) by {
+                if q2 != q {
+                    assert(self.part_wf(q2));
+                }
+            }
+            if let Some((hp, hi)) = self.held {
+                assert(before.present(hp as nat, hi as nat));
+            }
+            assert forall|q2: nat, j: nat| #[trigger] self.present(q2, j) implies before.present(
+                q2,
+                j,
+            ) by {}
+            Self::lemma_bounds_kept(before, *self);
+        }
+    }
+
+    fn finalize(&mut self, p: u16) {
+        let ghost before = *self;
+        let ghost q = p as nat;
+        let mut i: u32 = 0;
+        while i < MAX_VPS as u32
+            invariant
+                i <= MAX_VPS,
+                before.inv(),
+                q == p,
+                q < before.phases@.len(),
+                before.phases@[q as int] == directory::Phase::Setup,
+                self.directory == before.directory,
+                self.phases@ == before.phases@,
+                self.offsets@ == before.offsets@,
+                self.tops@ == before.tops@,
+                self.ptop == before.ptop,
+                self.held == before.held,
+                self.vps@ == before.vps@,
+                self.owners@ == before.owners@,
+                self.msrs@ == before.msrs@,
+                self.entries@.len() == before.entries@.len(),
+                forall|k: int|
+                    0 <= k < before.entries@.len() && !(slot_key(q, 0) <= k < slot_key(q, 0)
+                        + MAX_VPS) ==> #[trigger] self.entries@[k] == before.entries@[k],
+                forall|j: nat|
+                    i <= j < MAX_VPS ==> #[trigger] self.entries@[slot_key(q, j) as int]
+                        == before.entries@[slot_key(q, j) as int],
+                forall|j: nat|
+                    j < i ==> #[trigger] self.entries@[slot_key(q, j) as int] == unclaimed(
+                        before.entries@[slot_key(q, j) as int],
+                    ),
+            decreases MAX_VPS - i,
+        {
+            proof {
+                proofs::lemma_key_range(q, i as nat, before.phases@.len());
+                assert(before.part_wf(q));
+                if before.present(q, i as nat) {
+                    assert(before.entry_wf(q, i as nat));
+                }
+            }
+            let k = key(p, i);
+            let taken = self.entries[k].take();
+            if let Some(mut e) = taken {
+                if let Some(c) = e.claim.take() {
+                    e.slot.park(c);
+                }
+                self.entries.set(k, Some(e));
+            }
+            proof {
+                assert forall|k2: int|
+                    0 <= k2 < before.entries@.len() && !(slot_key(q, 0) <= k2 < slot_key(q, 0)
+                        + MAX_VPS) implies #[trigger] self.entries@[k2] == before.entries@[k2] by {
+                    assert(k2 != k);
+                }
+                assert forall|j: nat|
+                    i + 1 <= j < MAX_VPS implies #[trigger] self.entries@[slot_key(q, j) as int]
+                    == before.entries@[slot_key(q, j) as int] by {
+                    proofs::lemma_key_range(q, j, before.phases@.len());
+                }
+                assert forall|j: nat| j < i + 1 implies #[trigger] self.entries@[slot_key(
+                    q,
+                    j,
+                ) as int] == unclaimed(before.entries@[slot_key(q, j) as int]) by {
+                    proofs::lemma_key_range(q, j, before.phases@.len());
+                }
+            }
+            i += 1;
+        }
+        self.phases.set(p as usize, directory::Phase::Finalized);
+        self.directory.set_phase(p as u64, directory::Phase::Finalized);
+        proof {
+            assert(before.part_wf(q));
+            assert forall|j: nat| !#[trigger] self.holds_vp(q, j) by {
+                if let Some((hp, hi)) = self.held {
+                    if hp as nat == q {
+                        assert(before.phases@[hp as int] == directory::Phase::Finalized);
+                    }
+                }
+            }
+            assert forall|j: nat|
+                #![trigger self.vps_of(q).contains_key(j)]
+                #![trigger self.present(q, j)]
+                self.vps_of(q).contains_key(j) == self.present(q, j) by {
+                assert(before.vps_of(q).contains_key(j) == before.present(q, j));
+                if j < MAX_VPS {
+                    assert(self.entries@[slot_key(q, j) as int] == unclaimed(
+                        before.entries@[slot_key(q, j) as int],
+                    ));
+                }
+            }
+            assert forall|j: nat| #[trigger] self.present(q, j) implies self.entry_wf(q, j) by {
+                assert(self.entries@[slot_key(q, j) as int] == unclaimed(
+                    before.entries@[slot_key(q, j) as int],
+                ));
+                assert(before.present(q, j));
+                assert(before.entry_wf(q, j));
+            }
+            assert forall|f: Frame| #[trigger]
+                self.owners_of(q).contains_key(f) implies self.owned_frame(q, f) by {
+                assert(before.owned_frame(q, f));
+                let j = before.owners_of(q)[f];
+                assert(self.entries@[slot_key(q, j) as int] == unclaimed(
+                    before.entries@[slot_key(q, j) as int],
+                ));
+            }
+            assert(self.part_wf(q));
+            Self::lemma_others(before, *self, q);
+            assert forall|q2: nat| #[trigger] self.part_wf(q2) by {
+                if q2 != q {
+                    assert(self.part_wf(q2));
+                }
+            }
+            if let Some((hp, hi)) = self.held {
+                assert(before.present(hp as nat, hi as nat));
+                assert(hp as nat != q);
+                proofs::lemma_key_range(hp as nat, hi as nat, before.phases@.len());
+                proofs::lemma_key_range(q, 0, before.phases@.len());
+                assert(self.entries@[slot_key(hp as nat, hi as nat) as int]
+                    == before.entries@[slot_key(hp as nat, hi as nat) as int]);
+            }
+            assert forall|q2: nat, j: nat| #[trigger] self.present(q2, j) implies before.present(
+                q2,
+                j,
+            ) by {
+                proofs::lemma_key_range(q2, j, before.phases@.len());
+                proofs::lemma_key_range(q, 0, before.phases@.len());
+                if q2 == q {
+                    assert(self.entries@[slot_key(q, j) as int] == unclaimed(
+                        before.entries@[slot_key(q, j) as int],
+                    ));
+                } else {
+                    assert(self.entries@[slot_key(q2, j) as int] == before.entries@[slot_key(
+                        q2,
+                        j,
+                    ) as int]);
+                }
+            }
+            Self::lemma_bounds_kept(before, *self);
+        }
+    }
+
+    fn close(&mut self, p: u16) {
+        let ghost before = *self;
+        proof {
+            let q = p as nat;
+            assert(before.part_wf(q));
+            assert forall|i: nat| !#[trigger] before.present(q, i) by {
+                if before.present(q, i) {
+                    assert(before.vps_of(q).contains_key(i));
+                    assert(before.vps_of(q).dom().contains(i));
+                }
+            }
+        }
+        self.phases.set(p as usize, directory::Phase::None);
+        self.directory.set_phase(p as u64, directory::Phase::None);
+        // The partition slot has no VPs: lower the high-water marks past the slots without any.
+        self.tops.set(p as usize, 0);
+        let mut top = self.ptop;
+        while top > 0 && self.tops[top - 1] == 0
+            invariant
+                top <= self.ptop <= self.tops@.len(),
+                forall|q: nat, j: nat| #[trigger]
+                    before.present(q, j) ==> q < top && j < self.tops@[q as int],
+            decreases top,
+        {
+            top -= 1;
+        }
+        self.ptop = top;
+        proof {
+            let q = p as nat;
+            assert forall|f: Frame| !#[trigger] before.owners_of(q).contains_key(f) by {
+                if before.owners_of(q).contains_key(f) {
+                    assert(before.owned_frame(q, f));
+                }
+            }
+            assert forall|i: nat| !#[trigger] self.present(q, i) by {
+                assert(!before.present(q, i));
+            }
+            assert forall|i: nat| !#[trigger] self.vps_of(q).contains_key(i) by {
+                assert(before.vps_of(q).contains_key(i) == before.present(q, i));
+            }
+            assert forall|f: Frame| !#[trigger] self.owners_of(q).contains_key(f) by {
+                assert(!before.owners_of(q).contains_key(f));
+            }
+            assert(self.part_wf(q));
+            Self::lemma_others(before, *self, q);
+            assert forall|q2: nat| #[trigger] self.part_wf(q2) by {
+                if q2 != q {
+                    assert(self.part_wf(q2));
+                }
+            }
+            if let Some((hp, hi)) = self.held {
+                assert(before.present(hp as nat, hi as nat));
+            }
+            assert forall|q2: nat, j: nat| #[trigger] self.present(q2, j) implies q2 < self.ptop
+                && j < self.tops@[q2 as int] by {
+                assert(before.present(q2, j));
+            }
+        }
+    }
+
+    fn is_empty(&self, p: u16) -> (empty: bool) {
+        proof {
+            assert(self.part_wf(p as nat));
+        }
+        if p as usize >= self.phases.len() {
+            proof {
+                assert(self.vps_of(p as nat).dom() =~= Set::empty()) by {
+                    assert forall|i: nat| !#[trigger] self.vps_of(p as nat).contains_key(i) by {
+                        assert(!self.present(p as nat, i));
+                    }
+                }
+            }
+            return true;
+        }
+        let mut i: u32 = 0;
+        while i < MAX_VPS as u32
+            invariant
+                i <= MAX_VPS,
+                self.inv(),
+                p < self.phases@.len(),
+                forall|j: nat| j < i ==> !#[trigger] self.present(p as nat, j),
+            decreases MAX_VPS - i,
+        {
+            proof {
+                proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+            }
+            if self.entries[key(p, i)].is_some() {
+                proof {
+                    assert(self.present(p as nat, i as nat));
+                    assert(self.part_wf(p as nat));
+                    assert(self.vps_of(p as nat).dom().contains(i as nat));
+                }
+                return false;
+            }
+            i += 1;
+        }
+        proof {
+            assert(self.vps_of(p as nat).dom() =~= Set::empty()) by {
+                assert forall|j: nat| !#[trigger] self.vps_of(p as nat).contains_key(j) by {
+                    assert(self.vps_of(p as nat).contains_key(j) == self.present(p as nat, j));
+                }
+            }
+        }
+        true
+    }
+
+    fn exists(&self, p: u16, i: u32) -> (exists: bool) {
+        proof {
+            assert(self.part_wf(p as nat));
+        }
+        if (p as usize) < self.phases.len() && i < MAX_VPS as u32 {
+            proof {
+                proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+            }
+            let r = self.entries[key(p, i)].is_some();
+            proof {
+                assert(r == self.present(p as nat, i as nat));
+            }
+            r
+        } else {
+            proof {
+                assert(!self.present(p as nat, i as nat));
+            }
+            false
+        }
+    }
+
+    fn vp_count(&self, p: u16) -> u32 {
+        if p as usize >= self.phases.len() {
+            return 0;
+        }
+        let mut n: u32 = 0;
+        let mut i: u32 = 0;
+        while i < MAX_VPS as u32
+            invariant
+                i <= MAX_VPS,
+                n <= i,
+                self.inv(),
+                p < self.phases@.len(),
+            decreases MAX_VPS - i,
+        {
+            proof {
+                proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+            }
+            if self.entries[key(p, i)].is_some() {
+                n += 1;
+            }
+            i += 1;
+        }
+        n
+    }
+
+    fn vp_frames(&self, p: u16) -> (n: u64) {
+        let ghost owners = self.owners_of(p as nat);
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(spec::below(owners, 0) =~= Set::<Frame>::empty());
+        }
+        if p as usize >= self.phases.len() {
+            proof {
+                assert(owners.dom() =~= Set::<Frame>::empty());
+            }
+            return 0;
+        }
+        let mut n: u64 = 0;
+        let mut i: u32 = 0;
+        while i < MAX_VPS as u32
+            invariant
+                i <= MAX_VPS,
+                n <= i as u64 * VP_FRAMES,
+                self.inv(),
+                p < self.phases@.len(),
+                owners == self.owners_of(p as nat),
+                spec::below(owners, i as nat).finite(),
+                n as nat == spec::below(owners, i as nat).len(),
+            decreases MAX_VPS - i,
+        {
+            proof {
+                proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+                Self::lemma_frames_below(*self, p as nat, i as nat);
+            }
+            if self.entries[key(p, i)].is_some() {
+                n += VP_FRAMES;
+            }
+            i += 1;
+        }
+        proof {
+            assert(spec::below(owners, MAX_VPS as nat) =~= owners.dom()) by {
+                assert forall|f: Frame| #[trigger] owners.contains_key(f) implies owners[f]
+                    < MAX_VPS by {
+                    assert(self.owned_frame(p as nat, f));
+                }
+            }
+        }
+        n
+    }
+
+    fn stats(&self, p: u16, i: u32) -> VpStats {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+        }
+        let s = self.directory.slot(p as u64, i as u64).stats();
+        VpStats {
+            dispatches: s.dispatches,
+            vmm_exits: s.vmm_exits,
+            interrupted: s.interrupted,
+            hv_exits: s.hv_exits,
+        }
+    }
+
+    fn in_run_page(&self, frame: u64) -> (r: bool) {
+        let mut p: usize = 0;
+        while p < self.ptop
+            invariant
+                p <= self.ptop,
+                self.inv(),
+                forall|q: nat, j: nat|
+                    q < p && #[trigger] self.vps_of(q).contains_key(j) ==> !self.vps_of(
+                        q,
+                    )[j].run_page.contains(frame as nat),
+            decreases self.ptop - p,
+        {
+            proof {
+                assert(self.part_wf(p as nat));
+            }
+            let top = self.tops[p];
+            let mut i: u32 = 0;
+            while i < top
+                invariant
+                    i <= top <= MAX_VPS,
+                    top == self.tops@[p as int],
+                    p < self.ptop,
+                    self.inv(),
+                    self.part_wf(p as nat),
+                    forall|j: nat|
+                        j < i && #[trigger] self.vps_of(p as nat).contains_key(j) ==> !self.vps_of(
+                            p as nat,
+                        )[j].run_page.contains(frame as nat),
+                decreases top - i,
+            {
+                proof {
+                    proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+                }
+                if let Some(e) = &self.entries[key(p as u16, i)] {
+                    proof {
+                        assert(self.present(p as nat, i as nat));
+                        assert(self.entry_wf(p as nat, i as nat));
+                    }
+                    if e.run_page[0] == frame || e.run_page[1] == frame {
+                        proof {
+                            assert(self.vps(p as nat).contains_key(i as nat));
+                            assert(self.vps(p as nat)[i as nat].run_page.contains(frame as nat));
+                        }
+                        return true;
+                    }
+                }
+                i += 1;
+            }
+            proof {
+                assert forall|j: nat| #[trigger]
+                    self.vps_of(p as nat).contains_key(j) implies !self.vps_of(
+                    p as nat,
+                )[j].run_page.contains(frame as nat) by {
+                    assert(self.present(p as nat, j));
+                }
+            }
+            p += 1;
+        }
+        proof {
+            assert forall|q: nat, j: nat| #[trigger] self.vps(q).contains_key(j) implies !self.vps(
+                q,
+            )[j].run_page.contains(frame as nat) by {
+                assert(self.part_wf(q));
+                assert(self.present(q, j));
+            }
+        }
+        false
+    }
+
+    fn create(&mut self, frames: &mut Frames, p: u16, i: u32, ept: u64, run_page: [u64; 2]) -> (r:
+        Result<(), NoMemory>) {
+        let ghost before = *self;
+        let ghost fbefore = frames@;
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(!before.present(p as nat, i as nat));
+        }
+        let t = match take_frames(frames, p) {
+            Some(t) => t,
+            None => return Err(NoMemory),
+        };
+        let (record_at, block_at, xsave_at, cpuid_at) = (
+            t[0] << 12,
+            t[1] << 12,
+            t[2] << 12,
+            t[3] << 12,
+        );
+        proof {
+            proofs::lemma_address(t[0]);
+        }
+        // SAFETY: the frames were just taken from the pool for these records, one each.
+        let xsave_perm = unsafe { M::take::<XsaveArea>(xsave_at) };
+        // SAFETY: as above.
+        let cpuid_perm = unsafe { M::take::<CpuidTable>(cpuid_at) };
+        // SAFETY: as above, for the control block's region.
+        let record = unsafe {
+            regs::build::<B, M>(block_at, ept, run_page, xsave_at, xsave_perm, cpuid_at, cpuid_perm)
+        };
+        // SAFETY: as above, for the record.
+        let Tracked(mut perm): Tracked<PointsTo<Record<B>>> = unsafe {
+            M::take::<Record<B>>(record_at)
+        };
+        ptr_mut_write(M::exec_page::<Record<B>>(record_at), Tracked(&mut perm), record);
+        let slot = self.directory.slot(p as u64, i as u64);
+        match slot.create(record_at, Tracked(perm)) {
+            Ok(claim) => {
+                let k = key(p, i);
+                proof {
+                    proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+                }
+                self.entries.set(
+                    k,
+                    Some(
+                        Entry {
+                            slot,
+                            frames: t,
+                            run_page,
+                            limits: policy::RESET_LIMITS,
+                            claim: Some(claim),
+                            shut: false,
+                            stale: false,
+                            token: Tracked(None),
+                        },
+                    ),
+                );
+                if self.tops[p as usize] <= i {
+                    self.tops.set(p as usize, i + 1);
+                }
+                if self.ptop <= p as usize {
+                    self.ptop = p as usize + 1;
+                }
+                let ghost vp = reset_vp(run_page);
+                self.vps = Ghost(
+                    self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp)),
+                );
+                self.owners = Ghost(
+                    self.owners@.insert(
+                        p as nat,
+                        self.owners_of(p as nat).insert(t[0] as nat, i as nat).insert(
+                            t[1] as nat,
+                            i as nat,
+                        ).insert(t[2] as nat, i as nat).insert(t[3] as nat, i as nat),
+                    ),
+                );
+                proof {
+                    let (q, j) = (p as nat, i as nat);
+                    lemma_limits_reset();
+                    assert forall|m: int| 0 <= m < 4 implies !before.owners_of(q).contains_key(
+                        #[trigger] t[m] as nat,
+                    ) by {
+                        if before.owners_of(q).contains_key(t[m] as nat) {
+                            assert(pool_of(fbefore, q).contains(t[m] as nat));
+                        }
+                    }
+                    assert(self.entry_wf(q, j));
+                    Self::lemma_bounds_grown(before, *self, q, j);
+                    Self::lemma_created(before, *self, q, j, vp);
+                    let (from, to) = (before.owners_of(q).dom(), self.owners_of(q).dom());
+                    assert forall|f: Frame| #[trigger]
+                        to.contains(f) && !from.contains(f) implies fbefore.contains_key(f)
+                        && fbefore[f] == (FrameState::HvPool { user: None }) by {
+                        assert(frame_set(t).contains(f));
+                    }
+                    assert(retabled(fbefore, frames@, q, from, to));
+                }
+                Ok(())
+            },
+            Err(_) => {
+                release_frames(frames, p, t);
+                proof {
+                    assert(frames@ =~= fbefore);
+                }
+                Err(NoMemory)
+            },
+        }
+    }
+
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>) {
+        let ghost before = *self;
+        let ghost fbefore = frames@;
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        let k = key(p, i);
+        let e = match self.entries[k].take() {
+            Some(e) => e,
+            None => unreached(),
+        };
+        let Entry {
+            slot: s,
+            frames: owned,
+            run_page: rp,
+            limits: lim,
+            claim: cl,
+            shut: sh,
+            stale: st,
+            token: tok,
+        } = e;
+        let claim = match cl {
+            Some(c) => c,
+            None => if sh {
+                let Tracked(opt) = tok;
+                let tracked t = opt.tracked_unwrap();
+                s.hold_shut(Tracked(t))
+            } else {
+                match s.hold(me as u64) {
+                    Ok(c) => c,
+                    Err(Observed::Running { cpu }) => {
+                        self.entries.set(
+                            k,
+                            Some(
+                                Entry {
+                                    slot: s,
+                                    frames: owned,
+                                    run_page: rp,
+                                    limits: lim,
+                                    claim: None,
+                                    shut: sh,
+                                    stale: st,
+                                    token: tok,
+                                },
+                            ),
+                        );
+                        proof {
+                            assert(self.entries@ =~= before.entries@);
+                            Self::lemma_unchanged(before, *self);
+                        }
+                        return Err(Running { cpu: cpu as u32 });
+                    },
+                    Err(_) => {
+                        stop();
+                        unreached()
+                    },
+                }
+            },
+        };
+        let _ = s.discard(claim);
+        proof {
+            let q = p as nat;
+            assert(before.owns_frame(q, owned[0], i as nat));
+            assert(before.owns_frame(q, owned[1], i as nat));
+            assert(before.owns_frame(q, owned[2], i as nat));
+            assert(before.owns_frame(q, owned[3], i as nat));
+            assert forall|j: int| 0 <= j < 4 implies fbefore.contains_key(
+                #[trigger] owned[j] as nat,
+            ) && fbefore[owned[j] as nat] == (FrameState::HvPool { user: Some(q) }) by {
+                assert(pool_of(fbefore, q).contains(owned[j] as nat));
+            }
+        }
+        release_frames(frames, p, owned);
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).remove(i as nat)));
+        self.owners = Ghost(
+            self.owners@.insert(p as nat, self.owners_of(p as nat).remove_keys(frame_set(owned))),
+        );
+        proof {
+            let q = p as nat;
+            Self::lemma_deleted(before, *self, q, i as nat);
+            let (from, to) = (before.owners_of(q).dom(), self.owners_of(q).dom());
+            assert(to =~= from.difference(frame_set(owned)));
+            assert(retabled(fbefore, frames@, q, from, to));
+            assert(self.vps(q).is_empty() ==> self.metadata(q).is_empty());
+        }
+        Ok(())
+    }
+
+    fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>) {
+        let ghost before = *self;
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        let k = key(p, i);
+        let mut e = match self.entries[k].take() {
+            Some(e) => e,
+            None => unreached(),
+        };
+        if e.shut {
+            // The VP is parked shut: its token redeems the record that was parked, which no
+            // dispatch ran since. A view that the port parked agrees with it, and stays.
+            let Entry {
+                slot: s,
+                frames: owned,
+                run_page: rp,
+                limits: lim,
+                claim: _,
+                shut: _,
+                stale: _stale,
+                token: tok,
+            } = e;
+            let Tracked(opt) = tok;
+            let tracked t = opt.tracked_unwrap();
+            let c = s.hold_shut(Tracked(t));
+            let ghost vp = before.vps_of(p as nat)[i as nat];
+            let ghost vp2 = if _stale {
+                refreshed(vp, lim.features, c.record())
+            } else {
+                vp
+            };
+            proof {
+                lemma_refreshed(vp, lim.features, c.record());
+            }
+            self.entries.set(
+                k,
+                Some(
+                    Entry {
+                        slot: s,
+                        frames: owned,
+                        run_page: rp,
+                        limits: lim,
+                        claim: Some(c),
+                        shut: false,
+                        stale: false,
+                        token: Tracked(None),
+                    },
+                ),
+            );
+            self.held = Some((p, i));
+            self.vps = Ghost(
+                self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
+            );
+            proof {
+                assert(self.entry_wf(p as nat, i as nat));
+                Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+            }
+            return Ok(());
+        }
+        match e.slot.hold(me as u64) {
+            Ok(c) => {
+                let ghost vp = before.vps_of(p as nat)[i as nat];
+                let ghost vp2 = refreshed(vp, e.limits.features, c.record());
+                proof {
+                    lemma_refreshed(vp, e.limits.features, c.record());
+                }
+                e.claim = Some(c);
+                self.entries.set(k, Some(e));
+                self.held = Some((p, i));
+                self.vps = Ghost(
+                    self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
+                );
+                proof {
+                    assert(self.entry_wf(p as nat, i as nat));
+                    Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                }
+                Ok(())
+            },
+            Err(Observed::Running { cpu }) => {
+                self.entries.set(k, Some(e));
+                proof {
+                    assert(self.entries@ =~= before.entries@);
+                    Self::lemma_unchanged(before, *self);
+                }
+                Err(Running { cpu: cpu as u32 })
+            },
+            Err(_) => {
+                stop();
+                unreached()
+            },
+        }
+    }
+
+    fn release(&mut self) {
+        let ghost before = *self;
+        let (p, i) = match self.held {
+            Some(h) => h,
+            None => unreached(),
+        };
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        let k = key(p, i);
+        let mut e = match self.entries[k].take() {
+            Some(e) => e,
+            None => unreached(),
+        };
+        if let Some(c) = e.claim.take() {
+            // A VP that a triple fault shut down parks shut: no dispatch takes it until a call
+            // revives it, and the port keeps the token for the record.
+            let a = c.get().block.activity();
+            proof {
+                lemma_agrees(before.vps_of(p as nat)[i as nat], e.limits.features, c.record());
+            }
+            if let hv_virt::guest::Activity::Shutdown = a {
+                let Tracked(t) = e.slot.park_shut(c);
+                e.shut = true;
+                e.stale = false;
+                e.token = Tracked(Some(t));
+            } else {
+                e.slot.park(c);
+            }
+        }
+        self.entries.set(k, Some(e));
+        self.held = None;
+        let ghost vp = before.vps_of(p as nat)[i as nat];
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp)));
+        proof {
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
+            Self::lemma_same_view(before, p as nat, i as nat);
+        }
+    }
+
+    fn park_shut(&mut self, p: u16, i: u32, c: Claim<Record<B>, M>) {
+        let ghost before = *self;
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        let k = key(p, i);
+        let mut e = match self.entries[k].take() {
+            Some(e) => e,
+            None => unreached(),
+        };
+        if e.shut {
+            // A dispatch ran the VP, so it wasn't parked shut.
+            stop();
+        }
+        let Tracked(t) = e.slot.park_shut(c);
+        e.shut = true;
+        e.stale = true;
+        e.token = Tracked(Some(t));
+        self.entries.set(k, Some(e));
+        let ghost vp = before.vps_of(p as nat)[i as nat];
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp)));
+        proof {
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
+            Self::lemma_same_view(before, p as nat, i as nat);
+        }
+    }
+
+    fn copy_registers(&self, p: u16, i: u32, page: &mut Page) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, self.phases@.len());
+        }
+        if let Some(e) = &self.entries[key(p, i)] {
+            M::read_root(e.run_page[1], page);
+        }
+    }
+
+    fn rewrite_page(&self, p: u16, i: u32) -> (r: Ghost<Seq<u8>>) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        let rec = self.record(p, i);
+        // SAFETY: CreateVp checked that the VP's run page is the root's RAM, and the partition
+        // table keeps it the root's while the VP exists (`in_run_page`).
+        let r = unsafe { page::rewrite::<B, M>(rec) };
+        proof {
+            let vp = self.vps_of(p as nat)[i as nat];
+            lemma_agrees(vp, self.entry(p as nat, i as nat).limits.features, *rec);
+            page::lemma_shows_view(r@, *rec, vp.regs);
+        }
+        r
+    }
+
+    fn get(&self, p: u16, i: u32, n: u32) -> (value: u128) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        let features = self.features(p, i);
+        let rec = self.record(p, i);
+        regs::get::<B, M>(rec, features, n, Ghost(self.vps_of(p as nat)[i as nat]))
+    }
+
+    fn tsc(&self) -> u64 {
+        M::tsc()
+    }
+
+    fn translate<A: AddressSpace>(
+        &self,
+        space: &A,
+        p: u16,
+        i: u32,
+        dirty: &[(u32, u128)],
+        gva_page: u64,
+        flags: u64,
+    ) -> (r: (u32, u64)) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        let features = self.features(p, i);
+        let rec = self.record(p, i);
+        let mem = SpaceMemory::new(space, M::ram());
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        let pkru = xsave::pkru::<B, M>(rec, features, Ghost(vp));
+        let regs = VpRegs::of::<B, M>(rec, pkru, dirty);
+        let r = translate_gva(self.paging.features(), &mem, &regs, gva_page, flags);
+        proof {
+            lemma_agrees(vp, features, *rec);
+            xsave::spec::lemma_features_ok(vp.cpuid, features);
+            translate::proofs::lemma_translated(
+                &mem,
+                vp,
+                *rec,
+                features,
+                pkru,
+                dirty@,
+                gva_page,
+                flags,
+                r,
+            );
+        }
+        r
+    }
+
+    fn set_tsc_offset(&mut self, p: u16, offset: u64) {
+        let ghost before = *self;
+        self.offsets.set(p as usize, offset);
+        self.directory.set_tsc_offset(p as u64, offset);
+        proof {
+            Self::lemma_unchanged(before, *self);
+        }
+    }
+
+    fn check(&self, p: u16, i: u32, n: u32, value: u128) -> (ok: bool) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        let limits = self.limits(p, i);
+        policy::check(&limits, n, value, Ghost(self.vps_of(p as nat)[i as nat].cpuid))
+    }
+
+    fn set(&mut self, p: u16, i: u32, n: u32, value: u128) {
+        let ghost before = *self;
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        let ghost vp2 = Vp { regs: vp.regs.insert(n as nat, value as int), ..vp };
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            lemma_limits_features(vp.cpuid, before.entry(p as nat, i as nat).limits);
+        }
+        let k = key(p, i);
+        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            regs::set::<B, M>(c.get_mut(), limits.features, n, value, Ghost(vp));
+        }
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
+        proof {
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+        }
+    }
+
+    fn activate(&mut self, p: u16, i: u32) {
+        let ghost before = *self;
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        let ghost vp2 = Vp { activity: hv_spec::state::Activity::Active, ..vp };
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+        }
+        let k = key(p, i);
+        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            regs::activate::<B, M>(c.get_mut(), limits.features, Ghost(vp));
+        }
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
+        proof {
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+        }
+    }
+
+    fn assert(&mut self, p: u16, i: u32, vector: u32) {
+        let ghost before = *self;
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+        }
+        let slot = self.directory.slot(p as u64, i as u64);
+        if vector == 2 {
+            slot.assert_nmi();
+        } else {
+            slot.assert_interrupt(vector as u8);
+        }
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        let ghost ev = Event { source: IrqSource::Vmm, vector: vector as nat };
+        let ghost vp2 = Vp { events: vp.events.insert(ev), ..vp };
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
+        proof {
+            let e = self.entry(p as nat, i as nat);
+            if let Some(c) = e.claim {
+                lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, c.record());
+            }
+            if let Some(t) = e.token@ {
+                lemma_agrees_events(vp, vp.events.insert(ev), e.limits.features, t.value().1);
+            }
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+        }
+    }
+
+    fn handles(&self, first: u32, last: u32) -> (r: bool) {
+        let r = policy::handles(first, last);
+        proof {
+            assert(Self::handleable() == handleable_msrs());
+        }
+        r
+    }
+
+    fn set_msr_policy(&mut self, p: u16, ranges: &[(u32, u32)]) {
+        let ghost before = *self;
+        let bits = policy::bits(ranges);
+        self.msrs = Ghost(self.msrs@.insert(p as nat, Some(msr_set(ranges@))));
+        self.directory.set_msrs(p as u64, bits);
+        proof {
+            Self::lemma_unchanged(before, *self);
+        }
+    }
+
+    fn allowed(&self, entry: CpuidEntry) -> (r: bool) {
+        policy::allowed::<B, M>(entry)
+    }
+
+    fn supported_cpuid(&self, leaf: u32, subleaf: u32) -> (r: [u32; 4]) {
+        policy::supported::<B, M>(leaf, subleaf)
+    }
+
+    fn set_cpuid(&mut self, frames: &mut Frames, p: u16, i: u32, entries: &[CpuidEntry]) -> (r:
+        Result<(), NoMemory>) {
+        let _ = frames;
+        let ghost before = *self;
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            lemma_limits_features(vp.cpuid, before.entry(p as nat, i as nat).limits);
+        }
+        let k = key(p, i);
+        let mut result: Option<Limits> = None;
+        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            result = xsave::set_cpuid::<B, M>(c.get_mut(), limits.features, entries, Ghost(vp));
+            if let Some(l) = result {
+                *limits = l;
+                proof {
+                    proofs::lemma_limits_kept(c.record(), l);
+                }
+                c.get_mut().set_limits(l);
+            }
+        }
+        match result {
+            Some(_) => {
+                let ghost cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
+                let ghost vp2 = Vp {
+                    cpuid,
+                    regs: vp.regs.remove_keys(cpuid_reset_regs(vp.cpuid, cpuid)),
+                    ..vp
+                };
+                self.vps = Ghost(
+                    self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)),
+                );
+                proof {
+                    Self::lemma_held_frame(before, *self);
+                    assert(self.entry_wf(p as nat, i as nat));
+                    Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+                    let m = before.owners_of(p as nat).dom();
+                    assert(retabled(frames@, frames@, p as nat, m, m));
+                }
+                Ok(())
+            },
+            None => {
+                self.vps = Ghost(
+                    self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp)),
+                );
+                proof {
+                    Self::lemma_held_frame(before, *self);
+                    assert(self.entry_wf(p as nat, i as nat));
+                    Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp);
+                    Self::lemma_same_view(before, p as nat, i as nat);
+                }
+                Err(NoMemory)
+            },
+        }
+    }
+
+    fn state_size(&self, p: u16, i: u32) -> (n: u64) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        xsave::size::<B, M>(self.features(p, i), Ghost(self.vps_of(p as nat)[i as nat]))
+    }
+
+    fn read_root(&self, frames: &Frames, page: u64, out: &mut Page) {
+        let _ = frames;
+        M::read_root(page, out);
+    }
+
+    fn write_state(&self, frames: &Frames, p: u16, i: u32, dirty: &[(u32, u128)], page: u64) -> (r:
+        Ghost<Seq<u8>>) {
+        let _ = frames;
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        let features = self.features(p, i);
+        let rec = self.record(p, i);
+        // SAFETY: the partition table checked that `page` is the root's RAM.
+        unsafe {
+            xsave::write::<B, M>(rec, features, dirty, page, Ghost(self.vps_of(p as nat)[i as nat]))
+        }
+    }
+
+    fn takes_state(&self, p: u16, i: u32, state: &Page) -> (ok: bool) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        xsave::takes(self.features(p, i), state, Ghost(self.vps_of(p as nat)[i as nat]))
+    }
+
+    fn state_valid(&self, p: u16, i: u32, state: &Page) -> (ok: bool) {
+        proof {
+            assert(self.part_wf(p as nat));
+            assert(self.present(p as nat, i as nat));
+            assert(self.entry_wf(p as nat, i as nat));
+        }
+        xsave::valid(self.features(p, i), state, Ghost(self.vps_of(p as nat)[i as nat]))
+    }
+
+    fn set_state(&mut self, p: u16, i: u32, state: &Page) {
+        let ghost before = *self;
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        let ghost vp2 = Vp {
+            regs: vp.regs.union_prefer_right(xsave_regs(vp, state@)->Some_0),
+            ..vp
+        };
+        proof {
+            assert(before.part_wf(p as nat));
+            assert(before.present(p as nat, i as nat));
+            assert(before.entry_wf(p as nat, i as nat));
+            proofs::lemma_key_range(p as nat, i as nat, before.phases@.len());
+            lemma_limits_features(vp.cpuid, before.entry(p as nat, i as nat).limits);
+        }
+        let k = key(p, i);
+        if let Some(Entry { claim: Some(c), limits, .. }) = &mut self.entries[k] {
+            xsave::set_state::<B, M>(c.get_mut(), limits.features, state, Ghost(vp));
+        }
+        self.vps = Ghost(self.vps@.insert(p as nat, self.vps_of(p as nat).insert(i as nat, vp2)));
+        proof {
+            Self::lemma_held_frame(before, *self);
+            assert(self.entry_wf(p as nat, i as nat));
+            Self::lemma_entry_changed(before, *self, p as nat, i as nat, vp2);
+        }
+    }
+}
+
+} // verus!
