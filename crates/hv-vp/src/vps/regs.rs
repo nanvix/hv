@@ -2,9 +2,8 @@
 // Licensed under the MIT License.
 
 //! Where a VP's record holds each register that v0 knows, by its TLFS name, and the TLFS format of
-//! its value (`spec::loc`, `spec::value`): the control block's registers, the record's own fields,
-//! and the XSAVE area's XMM registers. A VP's view agrees with its record when each register reads
-//! from the record as the view has it (`spec::agrees`).
+//! its value (`spec::loc`): the control block's registers, the record's own fields, and the XSAVE
+//! area's XMM registers.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
@@ -23,15 +22,13 @@ use hv_spec::abi::decode::vp::known_register;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
-#[cfg(verus_only)]
-use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
 use super::blocks::Blocks;
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
-use super::xsave::spec::{features_ok, lemma_features_ok};
+use super::xsave::spec::{features_ok, lemma_features_ok, lemma_table_kept, table_ok};
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::{Record, XsaveArea};
@@ -41,7 +38,7 @@ use proofs::*;
 use spec::*;
 
 #[cfg(verus_keep_ghost)]
-pub mod proofs;
+pub(super) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -107,7 +104,7 @@ fn segment_at(k: u32) -> (s: Segment)
 }
 
 /// Where a VP's record holds register `n`, by its TLFS name.
-pub fn locate(n: u32) -> (l: Loc)
+fn locate(n: u32) -> (l: Loc)
     ensures
         l == loc(n as nat),
         placed(l),
@@ -142,6 +139,8 @@ pub fn locate(n: u32) -> (l: Loc)
         Loc::Block(Reg::SysenterEip)
     } else if n == name::SYSENTER_ESP.0 {
         Loc::Block(Reg::SysenterEsp)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        Loc::Block(Reg::PendingDebug)
     } else if (name::ES.0..=name::TR.0).contains(&n) {
         Loc::Segment(segment_at(n - name::ES.0))
     } else if n == name::IDTR.0 {
@@ -235,6 +234,37 @@ fn pending_value(redo: Option<Injection>) -> (v: u64)
     }
 }
 
+/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`).
+fn pending_of(v: u64) -> (r: Option<Injection>)
+    ensures
+        r == delivery(v),
+{
+    let kind = (v >> 1u64) & 7;
+    let vector = (v >> 16u64) as u8;
+    if v & 1 == 0 {
+        None
+    } else if kind == pending::EXTERNAL_INTERRUPT as u64 {
+        Some(Injection::Interrupt { vector })
+    } else if kind == pending::NMI as u64 {
+        Some(Injection::Nmi)
+    } else if kind == pending::EXCEPTION as u64 {
+        let error_code = if v & 0x10 != 0 {
+            Some((v >> 32u64) as u32)
+        } else {
+            None
+        };
+        Some(Injection::Exception { vector, error_code })
+    } else {
+        Some(
+            Injection::Software {
+                vector,
+                insn_len: ((v >> 5u64) & 0xf) as u8,
+                exception: kind != pending::SOFTWARE_INTERRUPT as u64,
+            },
+        )
+    }
+}
+
 /// The TLFS interrupt state for the interrupt shadow `shadow` and NMI blocking `nmi`
 /// (`spec::interrupt_bits`).
 fn interrupt_value(shadow: bool, nmi: bool) -> (v: u64)
@@ -312,39 +342,8 @@ pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> 
     }
 }
 
-/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`).
-fn pending_of(v: u64) -> (r: Option<Injection>)
-    ensures
-        r == delivery(v),
-{
-    let kind = (v >> 1u64) & 7;
-    let vector = (v >> 16u64) as u8;
-    if v & 1 == 0 {
-        None
-    } else if kind == pending::EXTERNAL_INTERRUPT as u64 {
-        Some(Injection::Interrupt { vector })
-    } else if kind == pending::NMI as u64 {
-        Some(Injection::Nmi)
-    } else if kind == pending::EXCEPTION as u64 {
-        let error_code = if v & 0x10 != 0 {
-            Some((v >> 32u64) as u32)
-        } else {
-            None
-        };
-        Some(Injection::Exception { vector, error_code })
-    } else {
-        Some(
-            Injection::Software {
-                vector,
-                insn_len: ((v >> 5u64) & 0xf) as u8,
-                exception: kind != pending::SOFTWARE_INTERRUPT as u64,
-            },
-        )
-    }
-}
-
-/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers are in
-/// their initial configuration, zeros, and this writes them so (`spec::sse_held`).
+/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers and MXCSR
+/// are in their initial configuration, zeros and 1F80h, and this writes them so (`spec::sse_held`).
 fn hold_sse(area: &mut XsaveArea)
     ensures
         sse_held(old(area)@, final(area)@),
@@ -364,6 +363,10 @@ fn hold_sse(area: &mut XsaveArea)
             area[j] = 0;
             j += 1;
         }
+        area[24] = 0x80;
+        area[25] = 0x1f;
+        area[26] = 0;
+        area[27] = 0;
         let bv = area[512];
         area[512] = bv | 2;
         proof {
@@ -529,222 +532,6 @@ pub fn write<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, n: u32
     }
 }
 
-/// Sets segment register `s` of control block `b` to its reset state (`spec::reset_reg`).
-fn reset_segment<B: ControlBlock>(b: &mut B, s: Segment)
-    ensures
-        final(b).placement() == old(b).placement(),
-        final(b).guest() == (Guest { regs: final(b).guest().regs, ..old(b).guest() }),
-        segment_reset(final(b).guest(), s),
-        forall|r: Reg|
-            !(r == Reg::Base(s) || r == Reg::Limit(s) || r == Reg::Selector(s) || r
-                == Reg::Attributes(s)) ==> #[trigger] final(b).guest().reg(r) == old(b).guest().reg(
-                r,
-            ),
-{
-    let (base, selector, attributes) = match s {
-        Segment::Cs => (0xffff_0000, 0xf000, 0x9b),
-        Segment::Ldtr => (0, 0, 0x82),
-        Segment::Tr => (0, 0, 0x8b),
-        _ => (0, 0, 0x93),
-    };
-    b.set_reg(Reg::Base(s), base);
-    b.set_reg(Reg::Limit(s), 0xffff);
-    b.set_reg(Reg::Selector(s), selector);
-    b.set_reg(Reg::Attributes(s), attributes);
-}
-
-/// Sets the reset state of the registers of control block `b` that no loop of `reset` sets
-/// (`spec::misc`), and makes it active with no interrupt shadow or NMI blocking.
-fn reset_misc<B: ControlBlock>(b: &mut B)
-    ensures
-        final(b).placement() == old(b).placement(),
-        final(b).guest() == (Guest {
-            regs: final(b).guest().regs,
-            activity: Activity::Active,
-            shadow: false,
-            nmi_blocked: false,
-            ..old(b).guest()
-        }),
-        forall|r: Reg| #[trigger]
-            final(b).guest().reg(r) == if misc(r) {
-                reset_reg(r)
-            } else {
-                old(b).guest().reg(r)
-            },
-{
-    b.set_reg(Reg::Rip, 0xfff0);
-    b.set_reg(Reg::Rflags, 2);
-    b.set_reg(Reg::Cr2, 0);
-    b.set_reg(Reg::Cr3, 0);
-    b.set_reg(Reg::Dr6, 0xffff_0ff0);
-    b.set_reg(Reg::Dr7, 0x400);
-    b.set_reg(Reg::Efer, 0);
-    b.set_reg(Reg::Pat, 0x0007_0406_0007_0406);
-    b.set_reg(Reg::SysenterCs, 0);
-    b.set_reg(Reg::SysenterEip, 0);
-    b.set_reg(Reg::SysenterEsp, 0);
-    b.set_reg(Reg::GdtrBase, 0);
-    b.set_reg(Reg::GdtrLimit, 0xffff);
-    b.set_reg(Reg::IdtrBase, 0);
-    b.set_reg(Reg::IdtrLimit, 0xffff);
-    b.set_blocking(false, false);
-    b.set_activity(Activity::Active);
-}
-
-/// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
-/// `reset_value` gives it, `spec::reset_reg`): every register but CR0 and CR4, which `child_block`
-/// sets, active, and with no interrupt shadow or NMI blocking.
-pub fn reset<B: ControlBlock>(b: &mut B)
-    ensures
-        final(b).placement() == old(b).placement(),
-        final(b).guest() == (Guest {
-            regs: final(b).guest().regs,
-            activity: Activity::Active,
-            shadow: false,
-            nmi_blocked: false,
-            ..old(b).guest()
-        }),
-        forall|r: Reg| #[trigger] resettable(r) ==> final(b).guest().reg(r) == reset_reg(r),
-        final(b).guest().reg(Reg::Cr0) == old(b).guest().reg(Reg::Cr0),
-        final(b).guest().reg(Reg::Cr4) == old(b).guest().reg(Reg::Cr4),
-{
-    let ghost g = b.guest();
-    let mut k: u8 = 0;
-    while k < 16
-        invariant
-            k <= 16,
-            b.placement() == old(b).placement(),
-            b.guest() == (Guest { regs: b.guest().regs, ..g }),
-            forall|r: Reg| #[trigger]
-                b.guest().reg(r) == if r is Gpr && r->Gpr_0 < k {
-                    0
-                } else {
-                    g.reg(r)
-                },
-        decreases 16 - k,
-    {
-        let ghost before = b.guest();
-        b.set_reg(Reg::Gpr(k), 0);
-        proof {
-            assert forall|r: Reg| #[trigger]
-                b.guest().reg(r) == if r is Gpr && r->Gpr_0 < k + 1 {
-                    0
-                } else {
-                    g.reg(r)
-                } by {
-                assert(before.reg(r) == if r is Gpr && r->Gpr_0 < k {
-                    0
-                } else {
-                    g.reg(r)
-                });
-            }
-        }
-        k += 1;
-    }
-    let ghost g1 = b.guest();
-    let mut k: u8 = 0;
-    while k < 4
-        invariant
-            k <= 4,
-            b.placement() == old(b).placement(),
-            b.guest() == (Guest { regs: b.guest().regs, ..g }),
-            forall|r: Reg| #[trigger]
-                b.guest().reg(r) == if r is Dr && r->Dr_0 < k {
-                    0
-                } else {
-                    g1.reg(r)
-                },
-        decreases 4 - k,
-    {
-        let ghost before = b.guest();
-        b.set_reg(Reg::Dr(k), 0);
-        proof {
-            assert forall|r: Reg| #[trigger]
-                b.guest().reg(r) == if r is Dr && r->Dr_0 < k + 1 {
-                    0
-                } else {
-                    g1.reg(r)
-                } by {
-                assert(before.reg(r) == if r is Dr && r->Dr_0 < k {
-                    0
-                } else {
-                    g1.reg(r)
-                });
-            }
-        }
-        k += 1;
-    }
-    let ghost g2 = b.guest();
-    let mut k: u32 = 0;
-    while k < 8
-        invariant
-            k <= 8,
-            b.placement() == old(b).placement(),
-            b.guest() == (Guest { regs: b.guest().regs, ..g }),
-            forall|j: int| 0 <= j < k ==> #[trigger] segment_reset(b.guest(), spec::segment_at(j)),
-            forall|r: Reg| !segment_field(r) ==> #[trigger] b.guest().reg(r) == g2.reg(r),
-        decreases 8 - k,
-    {
-        let ghost before = b.guest();
-        let s = segment_at(k);
-        reset_segment(b, s);
-        proof {
-            lemma_segment_at(k as int);
-            assert forall|j: int| 0 <= j < k + 1 implies #[trigger] segment_reset(
-                b.guest(),
-                spec::segment_at(j),
-            ) by {
-                if j < k {
-                    let t = spec::segment_at(j);
-                    assert(segment_reset(before, t));
-                    assert(b.guest().reg(Reg::Base(t)) == before.reg(Reg::Base(t)));
-                    assert(b.guest().reg(Reg::Limit(t)) == before.reg(Reg::Limit(t)));
-                    assert(b.guest().reg(Reg::Selector(t)) == before.reg(Reg::Selector(t)));
-                    assert(b.guest().reg(Reg::Attributes(t)) == before.reg(Reg::Attributes(t)));
-                }
-            }
-            assert forall|r: Reg| !segment_field(r) implies #[trigger] b.guest().reg(r) == g2.reg(
-                r,
-            ) by {
-                assert(b.guest().reg(r) == before.reg(r));
-            }
-        }
-        k += 1;
-    }
-    let ghost g3 = b.guest();
-    proof {
-        lemma_segments_reset(g3);
-    }
-    reset_misc(b);
-    proof {
-        assert forall|r: Reg| #[trigger] resettable(r) implies b.guest().reg(r) == reset_reg(r) by {
-            assert(b.guest().reg(r) == if misc(r) {
-                reset_reg(r)
-            } else {
-                g3.reg(r)
-            });
-            if !misc(r) {
-                match r {
-                    Reg::Base(s) | Reg::Limit(s) | Reg::Selector(s) | Reg::Attributes(s) => {
-                        assert(segment_reset(g3, s));
-                    },
-                    _ => {
-                        assert(g3.reg(r) == g2.reg(r));
-                        assert(g2.reg(r) == g1.reg(r) || r is Dr);
-                        assert(g1.reg(r) == g.reg(r) || r is Gpr);
-                    },
-                }
-            }
-        }
-        assert(g3.reg(Reg::Cr0) == g2.reg(Reg::Cr0) && g2.reg(Reg::Cr0) == g1.reg(Reg::Cr0));
-        assert(g1.reg(Reg::Cr0) == g.reg(Reg::Cr0));
-        assert(g3.reg(Reg::Cr4) == g2.reg(Reg::Cr4) && g2.reg(Reg::Cr4) == g1.reg(Reg::Cr4));
-        assert(g1.reg(Reg::Cr4) == g.reg(Reg::Cr4));
-        assert(b.guest().reg(Reg::Cr0) == g3.reg(Reg::Cr0));
-        assert(b.guest().reg(Reg::Cr4) == g3.reg(Reg::Cr4));
-    }
-}
-
 /// The value of register `n`, which v0 knows and isn't the TSC, of VP `vp`, whose record is `rec`
 /// and whose XSAVE components are `features`: its value in the view, or its reset value if the
 /// view doesn't hold it.
@@ -795,6 +582,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
     let _ = features;
     let ghost before = *rec;
@@ -809,6 +597,9 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
         lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+        if table_ok(vp.cpuid, before) {
+            lemma_table_kept(vp.cpuid, before, *rec);
+        }
     }
 }
 
@@ -827,6 +618,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
     let _ = features;
     proof {
@@ -837,6 +629,9 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *rec);
         lemma_activated(*old(rec), *rec, features, vp.regs);
+        if table_ok(vp.cpuid, *old(rec)) {
+            lemma_table_kept(vp.cpuid, *old(rec), *rec);
+        }
     }
 }
 

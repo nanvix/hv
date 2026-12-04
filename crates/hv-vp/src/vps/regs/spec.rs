@@ -9,19 +9,33 @@ use hv_partition::ports::vps::TSC;
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u64, le_u128};
 use hv_spec::abi::reg_value;
-use hv_spec::abi::xsave::{XSAVE_REST, rest};
+use hv_spec::abi::xsave::{XSAVE_REST, mxcsr_byte, mxcsr_init, rest};
 use hv_spec::prim::{RegId, Regs};
-use hv_spec::state::{Event, Vp};
+use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
 
+use super::super::xsave::spec::mxcsr_loaded;
 use super::Loc;
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
 
 verus! {
+
+/// The view of a new VP with run page `run_page`, whose record `regs::build` made: idle and
+/// active, in its reset state, with nothing pending and an empty CPUID table.
+pub open spec fn reset_vp(run_page: [u64; 2]) -> Vp {
+    Vp {
+        run: RunState::Idle,
+        activity: Activity::Active,
+        regs: Map::empty(),
+        events: Set::empty(),
+        cpuid: Map::empty(),
+        run_page: set![run_page[0] as nat, run_page[1] as nat],
+    }
+}
 
 /// The bytes of record `rec`'s XSAVE area.
 pub open spec fn area<B>(rec: Record<B>) -> Seq<u8> {
@@ -83,6 +97,8 @@ pub open spec fn loc(n: nat) -> Loc {
         Loc::Block(Reg::SysenterEip)
     } else if n == name::SYSENTER_ESP.0 {
         Loc::Block(Reg::SysenterEsp)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        Loc::Block(Reg::PendingDebug)
     } else if name::ES.0 <= n <= name::TR.0 {
         Loc::Segment(segment_at(n - name::ES.0))
     } else if n == name::IDTR.0 {
@@ -129,8 +145,8 @@ pub open spec fn loc(n: nat) -> Loc {
 }
 
 /// The control block's registers that `Loc::Block` names: the general registers, RIP, RFLAGS,
-/// CR2, CR3, the debug registers, EFER, PAT, and the SYSENTER MSRs, but none that another kind of
-/// place reaches.
+/// CR2, CR3, the debug registers, the pending debug exceptions, EFER, PAT, and the SYSENTER MSRs,
+/// but none that another kind of place reaches.
 pub open spec fn plain(r: Reg) -> bool {
     match r {
         Reg::Gpr(k) => k < 16,
@@ -141,6 +157,7 @@ pub open spec fn plain(r: Reg) -> bool {
         | Reg::Cr3
         | Reg::Dr6
         | Reg::Dr7
+        | Reg::PendingDebug
         | Reg::Efer
         | Reg::Pat
         | Reg::SysenterCs
@@ -223,6 +240,7 @@ pub open spec fn misc(r: Reg) -> bool {
         | Reg::Cr3
         | Reg::Dr6
         | Reg::Dr7
+        | Reg::PendingDebug
         | Reg::Efer
         | Reg::Pat
         | Reg::SysenterCs
@@ -264,6 +282,7 @@ pub open spec fn name_of(l: Loc) -> nat {
             Reg::Dr(k) => (name::DR0.0 + k) as nat,
             Reg::Dr6 => name::DR6.0 as nat,
             Reg::Dr7 => name::DR7.0 as nat,
+            Reg::PendingDebug => name::PENDING_DEBUG_EXCEPTION.0 as nat,
             Reg::Efer => name::EFER.0 as nat,
             Reg::Pat => name::PAT.0 as nat,
             Reg::SysenterCs => name::SYSENTER_CS.0 as nat,
@@ -440,13 +459,19 @@ pub open spec fn pending_wf(v: u64) -> bool {
 }
 
 /// XSAVE area `after` is `before` with SSE's state in XSTATE_BV: unchanged if it was there, else
-/// with the XMM registers' bytes zeroed, their initial configuration, and SSE's bit set.
+/// with the XMM registers' bytes zeroed and MXCSR's set to its initial value, 1F80h, their initial
+/// configuration, and SSE's bit set.
 pub open spec fn sse_held(before: Seq<u8>, after: Seq<u8>) -> bool {
     &&& before.len() == 4096 ==> after.len() == 4096
     &&& le_u64(after, 512) & 2 != 0
     &&& le_u64(before, 512) & 2 != 0 ==> after == before
     &&& le_u64(before, 512) & 2 == 0 ==> forall|i: int| 160 <= i < 416 ==> after[i] == 0
-    &&& forall|i: int| 0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> after[i] == before[i]
+    &&& le_u64(before, 512) & 2 == 0 ==> forall|i: int|
+        #![trigger after[i]]
+        mxcsr_byte(i) ==> after[i] == mxcsr_init(i)
+    &&& forall|i: int|
+        0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> #[trigger] after[i]
+            == before[i]
     &&& after[512] & 0xfd == before[512] & 0xfd
 }
 
@@ -509,7 +534,9 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 /// The record's parts that a register write keeps: where its control block stands, its
 /// intercepts and activity, hv's ownership of the child's CR0 and CR4 bits, CR8's range, its
 /// areas, and the bytes of its XSAVE area that no XMM register holds, but SSE's bit of
-/// XSTATE_BV, which only turns on.
+/// XSTATE_BV, which only turns on, and MXCSR's, which keep the value that XSAVE_REST reads; the
+/// control block's VP tag; and the control block's registers that no register name reaches,
+/// IA32_DEBUGCTL and the ones that don't exist.
 pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     let (g, h) = (old.block.guest(), new.block.guest());
     &&& new.block.placement() == old.block.placement()
@@ -519,24 +546,35 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& old.cr8 < 16 ==> new.cr8 < 16
     &&& new.run_page == old.run_page
     &&& new.last_cpu == old.last_cpu
+    &&& new.limits == old.limits
     &&& new.keeps_areas(old)
+    &&& new.cpuid_perm == old.cpuid_perm
     &&& area(new).len() == area(old).len()
     &&& forall|k: int|
-        0 <= k < area(old).len() && !(160 <= k < 416) && k != 512 ==> #[trigger] area(new)[k]
-            == area(old)[k]
+        0 <= k < area(old).len() && !(160 <= k < 416) && k != 512 && !mxcsr_byte(k)
+            ==> #[trigger] area(new)[k] == area(old)[k]
     &&& area(new)[512] & 0xfd == area(old)[512] & 0xfd
+    &&& forall|k: int|
+        24 <= k < 28 ==> #[trigger] mxcsr_loaded(area(new), k) == mxcsr_loaded(area(old), k)
+    &&& h.vp_tag == g.vp_tag
+    &&& h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl)
+    &&& forall|r: Reg| !r.wf() ==> #[trigger] h.reg(r) == g.reg(r)
 }
 
 /// Record `new` is `old` with place `l` set to `value`, which it fits: every other place reads as
-/// before.
+/// before, and a write to another place leaves CR0 and CR4 as the control block holds them, with
+/// hv's ownership of their bits.
 pub open spec fn moved<B: ControlBlock>(
     old: Record<B>,
     new: Record<B>,
     l: Loc,
     value: int,
 ) -> bool {
+    let (g, h) = (old.block.guest(), new.block.guest());
     &&& at(new, l) == value
     &&& forall|m: Loc| #![trigger at(new, m)] placed(m) && m != l ==> at(new, m) == at(old, m)
+    &&& l != Loc::Cr0 ==> h.reg(Reg::Cr0) == g.reg(Reg::Cr0) && h.cr0_owned == g.cr0_owned
+    &&& l != Loc::Cr4 ==> h.reg(Reg::Cr4) == g.reg(Reg::Cr4) && h.cr4_owned == g.cr4_owned
     &&& kept(old, new)
 }
 

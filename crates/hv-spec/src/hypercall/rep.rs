@@ -142,12 +142,13 @@ pub open spec fn after_reps(
     }
 }
 
-/// An execution of rep call `reps` from rep `start` on, by the root VP on `cpu`. hv completes the
-/// reps up to `outcome.reps`, one after the other, with the outputs in `outcome.out`. Then it
-/// either stops early, after at least one rep so that the root's re-executions make progress, or
-/// it completes the call: with `Success` once no rep is left, or with the status of the next rep,
-/// `Invalid` exactly when that rep isn't valid, and otherwise possibly `InsufficientMemory` if it
-/// needs hv metadata. A failed rep has no effect, and the reps before it keep theirs.
+/// An execution of rep call `reps` from rep `start` on, by the root VP on `cpu` with a VMCALL
+/// `len` bytes long. hv completes the reps up to `outcome.reps`, one after the other, with the
+/// outputs in `outcome.out`. Then it either stops early, after at least one rep so that the root's
+/// re-executions make progress, or it completes the call: with `Success` once no rep is left, or
+/// with the status of the next rep, `Invalid` exactly when that rep isn't valid, and otherwise
+/// possibly `InsufficientMemory` if it needs hv metadata. A failed rep has no effect, and the reps
+/// before it keep theirs.
 pub open spec fn rep_call(
     pre: State,
     post: State,
@@ -155,12 +156,13 @@ pub open spec fn rep_call(
     reps: Seq<Rep>,
     start: nat,
     outcome: Outcome,
+    len: nat,
 ) -> bool {
     let end = outcome.reps;
     let mid = after_reps(pre, reps, outcome.out, start, end);
     &&& start + outcome.out.len() == end
     &&& reps_succeed(pre, reps, outcome.out, start, end)
-    &&& post == returned(mid, cpu, outcome)
+    &&& post == returned(mid, cpu, outcome, len)
     &&& match outcome.status {
         None => start < end < reps.len(),
         Some(Status::Success) => end == reps.len(),
