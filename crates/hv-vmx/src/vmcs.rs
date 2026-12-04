@@ -45,8 +45,8 @@ pub struct Unchecked {
     pub cr0_read_shadow: u64,
     pub cr4_mask: u64,
     pub cr4_read_shadow: u64,
-    /// What the guest's reads of the time-stamp counter add to it, with "use TSC offsetting"
-    /// (§27.6.5).
+    /// What the guest's reads of the time-stamp counter add to it: "use TSC offsetting" is always
+    /// on (§27.6.5).
     pub tsc_offset: u64,
 }
 
@@ -104,13 +104,13 @@ pub struct Choice {
     pub msr_bitmap: u64,
 }
 
-/// The controls that every VMCS of hv's sets (`caps::*_USED`): NMI exiting and virtual NMIs; the
-/// I/O and MSR bitmaps and the secondary controls; EPT, VPID, and unrestricted guest; saving debug
-/// controls, a 64-bit host, and saving and loading IA32_PAT and IA32_EFER at exits; and loading
-/// debug controls, IA32_PAT, and IA32_EFER at entries.
+/// The controls that every VMCS of hv's sets (`caps::*_USED`): NMI exiting and virtual NMIs; TSC
+/// offsetting, the I/O and MSR bitmaps, and the secondary controls; EPT, VPID, and unrestricted
+/// guest; saving debug controls, a 64-bit host, and saving and loading IA32_PAT and IA32_EFER at
+/// exits; and loading debug controls, IA32_PAT, and IA32_EFER at entries.
 const PIN_ALWAYS: u64 = 0x28;
 
-const PROC_ALWAYS: u64 = 0x9200_0000;
+const PROC_ALWAYS: u64 = 0x9200_0008;
 
 const PROC2_ALWAYS: u64 = 0xa2;
 
@@ -161,7 +161,7 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
             & 0xc004 == 0xc004) by (bit_vector)
             requires
                 pin == (0x28u64 | 1u64) || pin == (0x28u64 | 0u64),
-                proc1 == (0x9200_0000u64 | 0x2000_0480u64) || proc1 == (0x9200_0000u64 | 0u64),
+                proc1 == (0x9200_0008u64 | 0x2000_0480u64) || proc1 == (0x9200_0008u64 | 0u64),
                 entry == (0xc004u64 | 0x200u64) || entry == (0xc004u64 | 0u64),
                 always == 0xa2u64,
         ;
@@ -254,6 +254,54 @@ pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsCont
         event: c.event,
         event_error_code: c.event_error_code,
         entry_instruction_length: c.entry_instruction_length,
+    }
+}
+
+/// A copy of segment register `s`.
+fn copy_segment(s: &Segment) -> (r: Segment)
+    ensures
+        r == *s,
+{
+    Segment { selector: s.selector, base: s.base, limit: s.limit, access_rights: s.access_rights }
+}
+
+/// A copy of guest state `g`.
+pub fn copy_guest(g: &VmcsGuest) -> (r: VmcsGuest)
+    ensures
+        r == *g,
+{
+    VmcsGuest {
+        cr0: g.cr0,
+        cr3: g.cr3,
+        cr4: g.cr4,
+        dr7: g.dr7,
+        rip: g.rip,
+        rflags: g.rflags,
+        es: copy_segment(&g.es),
+        cs: copy_segment(&g.cs),
+        ss: copy_segment(&g.ss),
+        ds: copy_segment(&g.ds),
+        fs: copy_segment(&g.fs),
+        gs: copy_segment(&g.gs),
+        ldtr: copy_segment(&g.ldtr),
+        tr: copy_segment(&g.tr),
+        gdtr_base: g.gdtr_base,
+        gdtr_limit: g.gdtr_limit,
+        idtr_base: g.idtr_base,
+        idtr_limit: g.idtr_limit,
+        debugctl: g.debugctl,
+        sysenter_esp: g.sysenter_esp,
+        sysenter_eip: g.sysenter_eip,
+        pat: g.pat,
+        efer: g.efer,
+        activity: g.activity,
+        interruptibility: g.interruptibility,
+        pending_debug: g.pending_debug,
+        link_pointer: g.link_pointer,
+        pdpte0: g.pdpte0,
+        pdpte1: g.pdpte1,
+        pdpte2: g.pdpte2,
+        pdpte3: g.pdpte3,
     }
 }
 
