@@ -15,6 +15,7 @@ use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
 use crate::offer;
+use crate::run::SoftSwitch;
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
@@ -237,6 +238,8 @@ pub struct Cpu {
     pub(crate) current: Option<u64>,
     /// The EPT roots under which the processor may cache translations (`Processor::cached`).
     pub(crate) tags: Ghost<Set<u64>>,
+    /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
+    pub(crate) soft: SoftSwitch,
 }
 
 impl Cpu {
@@ -245,7 +248,12 @@ impl Cpu {
     /// `rehost`).
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
-        crate::processor::spec::cpu_ok(self.caps@, self.shared, self.host)
+        crate::processor::spec::cpu_ok(
+            self.caps@,
+            self.caps.spec_hypervisor(),
+            self.shared,
+            self.host,
+        )
     }
 
     /// The processor's VMX capabilities.
@@ -382,6 +390,7 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             shared,
             current: None,
             tags: Ghost(Set::empty()),
+            soft: SoftSwitch::new(),
         },
     )
 }
@@ -398,13 +407,14 @@ fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
+        user_wait: false,
         eptp: 0,
         vpid: 0,
         io_bitmap_a: 0,
         io_bitmap_b: 0,
         msr_bitmap: 0,
     };
-    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0);
+    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0, false);
     crate::checks::host::host_state_ok(caps, &c, h)
 }
 

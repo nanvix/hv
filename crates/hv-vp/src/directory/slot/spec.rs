@@ -13,8 +13,14 @@ verus! {
 pub open spec fn valid(v: u64) -> bool {
     let s = v & STATUS;
     &&& v & RESERVED == 0
-    &&& s <= HELD || RUNNING <= s
+    &&& s <= SHUT || RUNNING <= s
     &&& s == EMPTY ==> v == 0
+}
+
+/// Slot word `v` names no CPU at or above `cpus` as running its VP.
+pub open spec fn below(v: u64, cpus: nat) -> bool {
+    let s = v & STATUS;
+    RUNNING <= s ==> s - RUNNING < cpus
 }
 
 /// The word that slot word `v` holds.
@@ -30,6 +36,8 @@ pub open spec fn decode(v: u64) -> Word {
             Status::Idle
         } else if s == HELD {
             Status::Held
+        } else if s == SHUT {
+            Status::Shut
         } else {
             Status::Running { cpu: (s - RUNNING) as nat }
         },
