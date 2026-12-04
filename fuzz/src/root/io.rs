@@ -34,26 +34,26 @@ const FIRST_PM1: u32 = 4;
 /// What the root's port I/O depends on (`io::Config`): whether hv's console owns COM1, the PM1a
 /// and PM1b control registers, and the PM1a and PM1b sleep types of S5, if the DSDT has \_S5_.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-pub(super) struct Ports {
-    pub(super) com1: bool,
-    pub(super) pm1a: Option<Pm1>,
-    pub(super) pm1b: Option<Pm1>,
-    pub(super) s5: Option<(u8, u8)>,
+pub(crate) struct Ports {
+    pub(crate) com1: bool,
+    pub(crate) pm1a: Option<Pm1>,
+    pub(crate) pm1b: Option<Pm1>,
+    pub(crate) s5: Option<(u8, u8)>,
 }
 
 /// A PM1 control register: its first port and its length (the FADT's PM1x_CNT_BLK and
 /// PM1_CNT_LEN). The model makes it at least the 2 bytes that ACPI requires and hv's proof of T3
 /// assumes (`lemma_confines`), and moves it to port `FIRST_PM1` and up, so that it ends by FFFFh.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-pub(super) struct Pm1 {
-    pub(super) port: u16,
-    pub(super) len: u8,
+pub(crate) struct Pm1 {
+    pub(crate) port: u16,
+    pub(crate) len: u8,
 }
 
 /// A port: within 4 ports of COM1 (3F4H to 403H), or of the PM1a or PM1b control register's first
 /// port, or any.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-pub(super) enum Port {
+pub(crate) enum Port {
     Com1(u8),
     Pm1a(u8),
     Pm1b(u8),
@@ -81,7 +81,8 @@ impl Pm1 {
 }
 
 impl Ports {
-    fn config(self) -> io::Config {
+    /// The policy's configuration, with the model's PM1 registers (`Pm1`).
+    pub(crate) fn config(self) -> io::Config {
         io::Config {
             com1: self.com1,
             pm1a: self.pm1a.map(Pm1::register),
@@ -92,7 +93,7 @@ impl Ports {
 }
 
 impl Port {
-    fn value(self, c: &io::Config) -> u16 {
+    pub(crate) fn value(self, c: &io::Config) -> u16 {
         let near = |first: u16, n: u8| first.wrapping_sub(4).wrapping_add(u16::from(n % 16));
         let first = |register: Option<io::Pm1>| register.map_or(0, |r| r.port);
         match self {

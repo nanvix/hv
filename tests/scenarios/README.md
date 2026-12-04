@@ -36,6 +36,13 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[screen] after` | A check of the display: once `hv.log` contains this text, xtask has QEMU dump the screen to `screen.ppm` through its monitor, which then connects to xtask (otherwise the monitor is off). The dump stays in `target/qemu/<name>/`. The run fails if QEMU ends before the text or the dump |
 | `[screen] color`, `at-least` | The check passes when at least the share `at-least` (above 0, at most 1) of the dump's pixels are exactly `color`, a 24-bit RGB value such as `0xa00000`. QEMU writes the dump in RGB, whatever the framebuffer's pixel format |
 
+QEMU's DMAR lists its devices explicitly and has no catch-all VT-d unit (INCLUDE_PCI_ALL), so hv
+refuses to start under QEMU unless hv.toml sets the development-only `unsafe_vtd_without_catch_all =
+true` under `[hv]` (docs/architecture/boot.md, "VT-d first"). Every scenario's hv.toml must set it.
+The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do crash-reboot's, vtd-unsafe-quiet's
+(which logs errors only, to check that hv still warns about the setting), and the hv.toml that `[root] boot`
+generates. Only vtd-catch-all leaves it out, to check the refusal.
+
 A failed run prints the last lines of both serial logs.
 
 A `[root]` scenario's root skips Linux's boot-time check that the PIT's ticks reach it through the I/O APIC
