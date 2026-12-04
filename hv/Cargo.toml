@@ -23,7 +23,7 @@ hv-smp = { path = "../crates/hv-smp" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
 hv-vp = { path = "../crates/hv-vp" }
-vstd = { workspace = true, optional = true }
+vstd = { workspace = true }
 
 [[bin]]
 name = "hv"
@@ -46,7 +46,7 @@ test-gp = []
 test-ud = []
 test-pf = []
 test-vmx = []
-test-child = ["dep:vstd"]
+test-child = []
 test-root = []
 test-crash = []
 test-hang = []
