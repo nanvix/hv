@@ -178,6 +178,7 @@ impl MiscDevice for HvFile {
             uapi::GET_VP_STATE => me.get_vp_state(user),
             uapi::SET_VP_STATE => status_only(me.set_vp_state(user.reader())),
             uapi::HVCALL => status_only(me.hvcall(user.reader())),
+            uapi::GET_INFO_EX => me.info_ex(user.writer()),
             _ => Err(ENOTTY),
         }?;
         Ok(0)
@@ -195,6 +196,13 @@ impl HvFile {
             gpa_width: hv.gpa_width,
             max_partitions: hv.max_partitions,
             tsc_frequency: hv.tsc_frequency,
+        })
+    }
+
+    fn info_ex(&self, mut writer: UserSliceWriter) -> Result {
+        writer.write(&uapi::InfoEx {
+            fast_paths: self.device.hv.fast_paths.0,
+            reserved: [0; 7],
         })
     }
 

@@ -330,7 +330,10 @@ T8's proof reaches the hardware through two facts that Verus can't check
 - **The VMCS field encodings match the SDM's.** On 2026-12-03, at `main` 2f64bb3a, every encoding that hv
   uses matched Linux's `enum vmcs_field` (`arch/x86/include/asm/vmx.h`): the 87 in hv-vmx's `vmcs::field`,
   the trampoline's host RSP, and the segment fields that hv derives from `GUEST_ES_*`. Each field's Rust type
-  in the VMCS shadow matched its encoding's width. Review covers the encodings that later PRs add.
+  in the VMCS shadow matched its encoding's width. `crates/hv-vmx/tests/field_encodings.rs` (#1110) checks each
+  encoding in `vmcs::field` against a second transcription of SDM Vol. 3D Appendix B, by width, type, and
+  index, with the reserved bits clear, so that a typo in either one shows. A field that `vmcs::field` gains
+  needs a row there: review checks that, since the test can't tell that a constant has none.
 
 ## Timings
 
