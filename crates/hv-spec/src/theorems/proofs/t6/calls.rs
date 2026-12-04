@@ -76,6 +76,8 @@ pub proof fn lemma_t6_effect(
                 phase: Phase::Setup,
                 props: partition::default_props(),
                 policy: Policy { msrs: partition::default_msrs() },
+                hypercall_policy: Set::empty(),
+                hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
                 aspace: Map::empty(),
                 large: Set::empty(),
                 vps: Map::empty(),
@@ -111,6 +113,15 @@ pub proof fn lemma_t6_effect(
             let (a, b) = (s1.partitions[partition], s2.partitions[partition]);
             let policy = Policy { msrs };
             let (a2, b2) = (Partition { policy, ..a }, Partition { policy, ..b });
+            lemma_agree_with_partition(s1, s2, p, partition, a2, b2);
+        },
+        Call::SetHypercallPolicy { partition, codes } => {
+            lemma_agree_part(s1, s2, p, partition);
+            let (a, b) = (s1.partitions[partition], s2.partitions[partition]);
+            let (a2, b2) = (
+                Partition { hypercall_policy: codes, ..a },
+                Partition { hypercall_policy: codes, ..b },
+            );
             lemma_agree_with_partition(s1, s2, p, partition, a2, b2);
         },
         Call::FinalizePartition { partition } => {
