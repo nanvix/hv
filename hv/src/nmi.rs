@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! NMIs. An NMI is the kick that makes a CPU serve its mailbox (docs/architecture/root-partition.md),
-//! so hv returns from NMIs, unlike from exceptions. It takes them on their own stack (IST2).
+//! so hv returns from NMIs, unlike from exceptions. It takes them on their own stack (IST2). Once
+//! another CPU reports a fatal error, though, the NMI stops the CPU for good (`stop`).
 //!
 //! The CPU's kick flag says whether a kick explains an NMI (`smp::take_kick`). An NMI that no kick
 //! explains comes from the platform or the root. hv drops those until it runs the root, which
@@ -56,6 +57,9 @@ extern "C" fn handle(frame: &mut Frame) {
     // The kick goes first: what a kicker stored before kicking, the watchdog's request to report
     // among them, is then visible below, even if its kick found this NMI already in flight.
     let _kicked = smp::take_kick();
+    // Once another CPU reports a fatal error, whose kick this may be, this CPU stops for good, with
+    // NMIs blocked, wherever the NMI interrupted it.
+    stop::park_if_stopping();
     // The watchdog found the CPU in hv for too long: it reports where the NMI interrupted it, and
     // stops hv. If the CPU went back to its partition since the check, the NMI is only a kick, and
     // so it is once hv is stopping: a CPU that reports a fatal error, and then waits to reset,
