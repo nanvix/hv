@@ -6,7 +6,8 @@
 
 use super::*;
 use crate::cache::{
-    cache_ok, lemma_access, lemma_drain, lemma_evict, lemma_fill, lemma_widen, tables_ok,
+    cache_ok, lemma_access, lemma_drain, lemma_evict, lemma_fill, lemma_global, lemma_widen,
+    tables_ok,
 };
 use crate::context::proofs::lemma_context_entry_valid;
 use crate::context::spec::{as_context, spec_context_entry};
@@ -385,6 +386,46 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             post,
             self.mapped() + self.stale(),
         );
+    }
+
+    /// Once unit `i` completes a global IOTLB invalidation, its caches hold no IOTLB or
+    /// paging-structure-cache entry. They then hold only what hv allows, in physical memory `pm`,
+    /// which holds the tables, if each context entry that they held before was its requester's
+    /// entry in some memory that held the tables too: hv's takeover of the unit, which first has
+    /// it invalidate its context-cache globally (`cache::lemma_contexts_invalidated`), so that it
+    /// caches only context entries that it reads from the tables. Every memory that holds them
+    /// gives each requester the same context entry (`lemma_contexts`).
+    pub proof fn lemma_dma_global(&self, pm: PhysMem, i: int, pre: VtdCache, post: VtdCache)
+        requires
+            self.wf(),
+            0 <= i < self.units().len(),
+            agrees(pm, self.memory()),
+            forall|c: ContextCached| #[trigger]
+                pre.context.contains(c) ==> exists|pn: PhysMem|
+                    agrees(pn, self.memory()) && #[trigger] context_may_cache(
+                        pn,
+                        self.units()[i].spec_caps()@,
+                        self.spec_root(),
+                        c,
+                    ),
+            iotlb_invalidate(self.units()[i].spec_caps()@, pre, post, IotlbInvalidation::Global),
+        ensures
+            self.dma_ok(pm, i, post),
+    {
+        let caps = self.units()[i].spec_caps()@;
+        let rta = self.spec_root();
+        self.lemma_agrees(pm);
+        let ctx = self.lemma_contexts(pm, i);
+        assert forall|c: ContextCached| #[trigger]
+            pre.context.contains(c) implies context_may_cache(pm, caps, rta, c) by {
+            let pn = choose|pn: PhysMem|
+                agrees(pn, self.memory()) && #[trigger] context_may_cache(pn, caps, rta, c);
+            self.lemma_agrees(pn);
+            let other = self.lemma_contexts(pn, i);
+            assert(context_entry(pn, caps, rta, c.source_id) == Some(other));
+            assert(context_entry(pm, caps, rta, c.source_id) == Some(ctx));
+        }
+        lemma_global(pm, caps, rta, pre, post, self.mapped() + self.stale());
     }
 
     /// Once unit `i` completes the drain's invalidation, a domain-selective IOTLB invalidation
