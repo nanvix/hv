@@ -62,7 +62,8 @@ static HV_SPEC_CTRL: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(NO_SPEC_CTR
 
 /// The branch-history clear that each CPU's NMI entry runs before the handler, by CPU index: the
 /// sequence's outer loop count in bits 63:32 and its inner one in bits 31:0, or 0 for none
-/// (`protect_bhb`).
+/// (`protect_bhb`). Both counts of a clear are above 0 (`BhbClear::loops`), which the sequence
+/// relies on: a zero count would wrap its loop, which would then run about 2^32 times.
 static HV_BHB: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 global_asm!(
