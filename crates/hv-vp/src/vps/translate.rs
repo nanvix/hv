@@ -40,6 +40,8 @@ use super::{Blocks, regs};
 pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
