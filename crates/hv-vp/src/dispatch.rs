@@ -87,13 +87,15 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// entry checks. It runs the VP only if the inputs are valid and the checks pass, with the state
 /// that hv switches in software switched to the VP's for the run; if it refuses the VP, every
 /// register of its record holds what it held before. Either way it parks the VP again with its
-/// control block clear, so that any CPU may load it next, unless the VP shut down. A VP that a
-/// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
-/// running on `cpu`, and refused before anything in its record changes if it was shut down before:
-/// the caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a partition
-/// call finds it running rather than waiting for it. A slot whose VP is parked shut refuses the
-/// dispatch with nothing to return. It counts the runs in the slot. The directory keeps every
-/// parked record idle for CPUs with capabilities `caps`, with the areas that it reaches.
+/// control block clear, so that any CPU may load it next, unless the VP shut down. The host ends
+/// the dispatch before then, while the VP is still held (`Host::refused`, `Host::ended`). A VP
+/// that a triple fault shut down, in the run or before it, comes back to the caller instead,
+/// claimed as running on `cpu`, and refused before anything in its record changes if it was shut
+/// down before: the caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a
+/// partition call finds it running rather than waiting for it. A slot whose VP is parked shut
+/// refuses the dispatch with nothing to return. It counts the runs in the slot. The directory
+/// keeps every parked record idle for CPUs with capabilities `caps`, with the areas that it
+/// reaches.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -171,6 +173,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if let Refusal::Shutdown = refused {
             return (Err(refused), Some(slot.run(claim, binding.cpu)));
         }
+        host.refused();
         slot.park(claim);
         return (Err(refused), None);
     }
@@ -191,6 +194,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         stop
     };
     binding.last = Some(key);
+    host.ended(stop);
     if let Stop::Shutdown = stop {
         return (Ok(stop), Some(claim));
     }

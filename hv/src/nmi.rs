@@ -27,15 +27,17 @@
 //! The VMX trampoline runs two short spans of hv's code with the guest's IA32_SPEC_CTRL: in the
 //! entry window, after it loads the guest's value, and after an exit, until it restores hv's. An
 //! NMI in either span would run the handler without hv's speculation controls, so the handler
-//! loads hv's value first, once hv has published it (`protect_spec_ctrl`), and puts the
-//! interrupted value back last: the exit then saves the guest's value, and a rewound entry loads
-//! it again.
+//! loads hv's value first, once hv has published it (`protect_spec_ctrl`) and the CPU has checked
+//! that it can take it (`take_spec_ctrl`), and puts the interrupted value back last: the exit then
+//! saves the guest's value, and a rewound entry loads it again. A CPU that can't take the value
+//! runs no guest, so its handler leaves the MSR alone, rather than fault on it.
 
 use core::arch::global_asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_intrinsics::msr;
 
+use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{percpu, root, shootdown, smp, stop, watchdog};
 
 /// IA32_SPEC_CTRL (SDM Vol. 4 Table 2-2).
@@ -47,6 +49,10 @@ const NO_SPEC_CTRL: u64 = u64::MAX;
 /// hv's IA32_SPEC_CTRL value, which the handler runs with, or [`NO_SPEC_CTRL`] until hv publishes
 /// it.
 static HV_SPEC_CTRL: AtomicU64 = AtomicU64::new(NO_SPEC_CTRL);
+
+/// The CPUs, by index, that checked that they can take hv's IA32_SPEC_CTRL, whose handler runs
+/// with it (`take_spec_ctrl`).
+static TAKES_SPEC_CTRL: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
 
 global_asm!(
     ".global hv_nmi_entry",
@@ -87,8 +93,8 @@ pub struct Frame {
 
 extern "C" fn handle(frame: &mut Frame) {
     // First, before any indirect branch.
-    let interrupted = enter_spec_ctrl();
     let cpu = percpu::current();
+    let interrupted = enter_spec_ctrl(cpu);
     // The handler may have interrupted a record that holds the log's lock: what it logs skips the
     // lock while the flag is set.
     cpu.in_nmi.store(true, Ordering::Relaxed);
@@ -116,22 +122,34 @@ extern "C" fn handle(frame: &mut Frame) {
 }
 
 /// Makes hv's NMI handler run with `value` in IA32_SPEC_CTRL, hv's own value, which the
-/// speculation mitigations chose (`mitigation::share`). It's published before any CPU first enters
-/// a guest, and only on processors that have IA32_SPEC_CTRL: all of hv's CPUs use the same value.
-/// The VMX smoke test publishes the value that its guests run with first.
+/// speculation mitigations chose (`mitigation::share`), on each CPU that checks that it can take it
+/// (`take_spec_ctrl`). It's published before any CPU first enters a guest, and only on processors
+/// that have IA32_SPEC_CTRL: all of hv's CPUs use the same value. The VMX smoke test publishes the
+/// value that its guests run with first.
 pub fn protect_spec_ctrl(value: u64) {
     HV_SPEC_CTRL.store(value, Ordering::Relaxed);
 }
 
-/// Loads hv's IA32_SPEC_CTRL, once published, unless the interrupted code ran with it. Returns
-/// the interrupted value that [`leave_spec_ctrl`] puts back, if it differs.
-fn enter_spec_ctrl() -> Option<u64> {
+/// Has hv's NMI handler run with hv's IA32_SPEC_CTRL on the CPU whose data is `cpu`, which checked
+/// that it has the MSR, with each control that hv's value sets. Each CPU calls it for itself
+/// before it first enters a guest.
+pub fn take_spec_ctrl(cpu: &PerCpu) {
+    TAKES_SPEC_CTRL[cpu.index as usize].store(true, Ordering::Relaxed);
+}
+
+/// Loads hv's IA32_SPEC_CTRL on the CPU whose data is `cpu`, once published, if the CPU took it,
+/// unless the interrupted code ran with it. Returns the interrupted value that
+/// [`leave_spec_ctrl`] puts back, if it differs.
+fn enter_spec_ctrl(cpu: &PerCpu) -> Option<u64> {
     let hv = HV_SPEC_CTRL.load(Ordering::Relaxed);
-    if hv == NO_SPEC_CTRL {
+    let takes = TAKES_SPEC_CTRL
+        .get(cpu.index as usize)
+        .is_some_and(|t| t.load(Ordering::Relaxed));
+    if hv == NO_SPEC_CTRL || !takes {
         return None;
     }
-    // SAFETY: a published value means that the processor has IA32_SPEC_CTRL, and reading it has
-    // no side effect.
+    // SAFETY: the CPU took hv's value, so it has IA32_SPEC_CTRL with each control that the value
+    // sets, and reading the MSR has no side effect.
     let interrupted = unsafe { msr::read(SPEC_CTRL) };
     if interrupted == hv {
         return None;

@@ -14,6 +14,7 @@
 mod dispatch;
 
 use core::cell::UnsafeCell;
+use core::ptr;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_hwspec::vmx::host::VmcsHost;
@@ -201,10 +202,10 @@ static GLOBAL: Global = Global {
 
 /// Builds the directory of the children's VPs, for the partition identifiers below `n`, whose VPs
 /// run on hv's CPUs, and returns it; with VMX, also what their control blocks share, and with
-/// XSAVEC, each CPU's area for the root's XSAVE state. The bootstrap processor calls it once, at
-/// boot, once the CPUs share their capabilities (`vmx::share`) and before the partition table
-/// starts. A second call, a bound beyond the directory's, or a boot pool without room for the
-/// areas stops hv.
+/// XSAVEC and XSAVES, each CPU's area for the root's XSAVE state. The bootstrap processor calls it
+/// once, at boot, once the CPUs share their capabilities (`vmx::share`) and before the partition
+/// table starts. A second call, a bound beyond the directory's, or a boot pool without room for
+/// the areas stops hv.
 pub fn start(n: u64) -> &'static Vps {
     let cpus = percpu::cpus().len() as u64;
     if n > MAX_PARTITIONS || cpus > MAX_CPUS {
@@ -242,16 +243,20 @@ fn five_level() -> bool {
 }
 
 /// Each of the `cpus` CPUs' area for the root's XSAVE state while a child runs, from the boot pool,
-/// if the CPU has XSAVEC, which the children's compacted areas need, and the components that a
+/// if the CPU has XSAVEC, which the children's compacted areas need, and XSAVES, without which it
+/// has no IA32_XSS for hv to switch (`hv_vp::switch::SWITCHED_MSRS`), and the components that a
 /// child may enable fit a child's area, a pool frame, in that format. Each area holds every
 /// component that the CPU supports in XCR0, in the standard format (CPUID.(EAX=0DH,ECX=0):ECX) and
-/// in the compacted one, so XSAVEC never writes past it, whichever of them hv saves. Stops hv if
-/// the boot pool can't spare them.
+/// in the compacted one, so XSAVEC never writes past it, whichever of them hv saves. The areas
+/// start zeroed: XSAVEC writes none of the XSAVE header's reserved bytes, which XRSTOR requires to
+/// be zero. Stops hv if the boot pool can't spare them.
 fn xsave_areas(cpus: u64) -> Option<Xsave> {
     const XSAVE: u32 = 1 << 26;
     const XSAVEC: u32 = 1 << 1;
-    if cpuid(1, 0).ecx & XSAVE == 0 || cpuid(0xd, 1).eax & XSAVEC == 0 {
-        error!("world: children can't run: the CPU lacks XSAVEC");
+    const XSAVES: u32 = 1 << 3;
+    let needed = XSAVEC | XSAVES;
+    if cpuid(1, 0).ecx & XSAVE == 0 || cpuid(0xd, 1).eax & needed != needed {
+        error!("world: children can't run: the CPU lacks XSAVEC or XSAVES");
         return None;
     }
     let leaf = cpuid(0xd, 0);
@@ -264,6 +269,9 @@ fn xsave_areas(cpus: u64) -> Option<Xsave> {
     let Some(areas) = memory::alloc_frames(size / 4096 * cpus) else {
         stop::fatal(|| error!("world: the boot pool has no room for {cpus} XSAVE areas"));
     };
+    // SAFETY: the boot pool just gave hv these frames for good, and hv reaches them through
+    // `virt`; nothing else uses them yet.
+    unsafe { ptr::write_bytes(memory::virt(areas), 0, (size * cpus) as usize) };
     Some(Xsave { host, areas, size })
 }
 
