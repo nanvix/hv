@@ -109,7 +109,7 @@ pub(super) proof fn lemma_state_out(vp: Vp, d: Regs)
 }
 
 /// The registers that XSAVE state `state` gives VP `vp`, which can take it: its XMM registers,
-/// XMM0 to XMM15, and `XSAVE_REST`, none of them the TSC.
+/// XMM0 to XMM15, and `XSAVE_REST`, none of them the TSC or one of the hypercall page's registers.
 pub(super) proof fn lemma_xsave_regs(vp: Vp, state: Seq<u8>)
     requires
         xsave_regs(vp, state) is Some,
@@ -122,8 +122,13 @@ pub(super) proof fn lemma_xsave_regs(vp: Vp, state: Seq<u8>)
         !xsave::xmms(state).contains_key(xsave::XSAVE_REST),
         !xsave::xmms(state).contains_key(TSC as nat),
         !xsave_regs(vp, state)->Some_0.contains_key(TSC as nat),
+        xsave_regs(vp, state)->Some_0.dom().disjoint(page_registers()),
 {
     reveal(xsave_regs);
+    let x = xsave_regs(vp, state)->Some_0;
+    assert forall|n: RegId| #[trigger] x.contains_key(n) implies !page_registers().contains(n) by {
+        assert(xmm(0) <= n < xmm(16) || n == xsave::XSAVE_REST);
+    }
 }
 
 /// Whether a VP can take XSAVE state `state`, and the registers that it gives, depend on the VP's
@@ -137,20 +142,25 @@ pub(super) proof fn lemma_xsave_regs_cpuid(a: Vp, b: Vp, state: Seq<u8>)
     reveal(xsave_regs);
 }
 
-/// The registers that a call takes from a register page whose dirty fields are `dirty` have
-/// 32-bit names, none of them the TSC.
+/// The registers that a call takes from a register page whose dirty fields are `dirty`, which
+/// name registers that v0 knows, have 32-bit names, none of them the TSC or one of the hypercall
+/// page's registers.
 pub(super) proof fn lemma_taken_names<V: Vps>(dirty: Seq<(u32, u128)>, vp: Vp)
     requires
-        forall|k: int| #![trigger dirty[k]] 0 <= k < dirty.len() ==> dirty[k].0 != TSC,
+        forall|k: int|
+            #![trigger dirty[k]]
+            0 <= k < dirty.len() ==> dirty[k].0 != TSC && V::known(dirty[k].0 as nat),
     ensures
         forall|n: RegId| #[trigger]
-            taken::<V>(regs_of(dirty), vp).contains_key(n) ==> n < 0x1_0000_0000 && n != TSC as nat,
+            taken::<V>(regs_of(dirty), vp).contains_key(n) ==> n < 0x1_0000_0000 && n != TSC as nat
+                && !page_registers().contains(n),
 {
+    V::lemma_known_pages();
     assert forall|n: RegId| #[trigger] taken::<V>(regs_of(dirty), vp).contains_key(n) implies n
-        < 0x1_0000_0000 && n != TSC as nat by {
+        < 0x1_0000_0000 && n != TSC as nat && !page_registers().contains(n) by {
         if n != INTERRUPT_STATE as nat {
             let k = super::super::proofs::lemma_regs_of_present(dirty, n);
-            assert(dirty[k].0 != TSC);
+            assert(dirty[k].0 != TSC && V::known(dirty[k].0 as nat));
         }
     }
 }
@@ -221,11 +231,13 @@ pub(super) proof fn lemma_state_written(regs: Regs, t: Regs, x: Regs, xregs: Reg
     ) =~= regs.union_prefer_right(t.union_prefer_right(xregs)));
 }
 
-/// SetVpState of registers `regs`, which hold no TSC, on VP `v`, which is `vp` in `pre` but for its
-/// registers, activity, and pending events, keeps the VP's activity.
+/// SetVpState of registers `regs`, which hold no TSC and none of the hypercall page's registers, on
+/// VP `v`, which is `vp` in `pre` but for its registers, activity, and pending events, keeps the
+/// VP's activity and its partition's page.
 pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     requires
         !regs.contains_key(tsc_register()),
+        regs.dom().disjoint(page_registers()),
     ensures
         set_state(pre.with_vp(v, vp), v, regs, vp.activity, 0) == pre.with_vp(
             v,
@@ -235,6 +247,7 @@ pub(super) proof fn lemma_set_state(pre: State, v: VpRef, vp: Vp, regs: Regs)
     let lin = pre.with_vp(v, vp);
     let after = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
     assert(lin.vp(v) == vp);
+    assert(own_regs(regs) == regs);
     assert(regs.remove(tsc_register()) =~= regs);
     assert(lin.with_vp(v, after).partitions[v.partition].vps =~= pre.with_vp(
         v,
