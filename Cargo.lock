@@ -426,6 +426,7 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-hypercall",
  "hv-intrinsics",
  "hv-partition",
  "hv-shootdown",
