@@ -35,8 +35,9 @@ that stays unproven; see each path's "Nothing checks".
   activity open, so parked APs count. Its platform holds the boot facts that hv checked or set:
   - the lock bits are closed (`locked`). Nothing on main checks them yet: hv's refusal to start while one is open is
     in review (#1257, on #1254's verified check), and a development-only override that every QEMU scenario sets
-    waives it. The VT-d register windows, MCHBAR, and PCIEXBAR have no lock bit, so only a root policy over the host
-    bridge's registers (planned, root-vmx) keeps them where `locked` assumes them;
+    waives it. The VT-d register windows, MCHBAR, and PCIEXBAR have no lock bit: MSR_BIOS_DONE's IA_UNTRUSTED keeps
+    them read-only outside SMM on the families that v0's bare metal is to support (provisional, pending the owner),
+    and the check is to require it;
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs the policies' description and its proof (#1104), hv-vp's proof that its
     ICR emulation meets `ipi_confined` (#1135), both on main, and boot's refusal of sleep registers that hv doesn't
