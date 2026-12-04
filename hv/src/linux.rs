@@ -53,6 +53,9 @@ enum Error {
     Acpi(hv_acpi::Error),
     /// The e820 map could be longer than an EFI memory map that Linux maps early.
     Map(usize),
+    /// The boot pool can't spare the storage for overlaying the reserved ranges on the map: room
+    /// for this many entries, twice.
+    Memory(usize),
     /// The root's RAM has no room for an object.
     Layout(layout::Error),
     /// The boot block can't be written: hv refuses the command line.
@@ -65,6 +68,10 @@ impl fmt::Display for Error {
             Self::Kernel(error) => write!(f, "it isn't a bzImage that hv boots: {error:?}"),
             Self::Acpi(error) => write!(f, "the root's ACPI view: {error:?}"),
             Self::Map(entries) => write!(f, "its e820 map could have {entries} entries"),
+            Self::Memory(entries) => write!(
+                f,
+                "the boot pool can't spare two maps of {entries} entries for its e820 map"
+            ),
             Self::Layout(object) => write!(f, "the root's RAM has no room for: {object:?}"),
             Self::Block(error) => write!(f, "the boot block: {error:?}"),
         }
@@ -188,7 +195,16 @@ fn prepare(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Result
         end: layout.firmware.end,
         kind: Kind::Reserved,
     });
-    let map = e820::build(&overlay::overlay_all(&base, &overlays));
+    // The overlays' storage, taken up front: each step's map has 2 entries more than the last at
+    // most, and the heap never takes back what a step leaves behind.
+    let room = base.len() + 2 * overlays.len();
+    let (mut overlaid, mut scratch) = (Vec::new(), Vec::new());
+    overlaid
+        .try_reserve_exact(room)
+        .and_then(|()| scratch.try_reserve_exact(room))
+        .map_err(|_| Error::Memory(room))?;
+    overlay::overlay_all(&base, &overlays, &mut overlaid, &mut scratch);
+    let map = e820::build(&overlaid);
     if map.len() > most {
         return Err(Error::Map(map.len()));
     }
