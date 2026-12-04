@@ -5,6 +5,8 @@
 //! hv-intrinsics' trusted wrappers: reading the processor's VMX capabilities, preparing it for
 //! VMX operation, entering it, and the host state that its VMCSs return to.
 
+use core::sync::atomic::AtomicU32;
+
 use hv_hwspec::vmx::host::VmcsHost;
 use hv_intrinsics::cpu::cpuid;
 use hv_intrinsics::cr;
@@ -15,6 +17,7 @@ use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
 use crate::offer;
+use crate::run::SoftSwitch;
 use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
@@ -172,15 +175,16 @@ pub fn prepare() -> Result<Caps, Unusable> {
         Ok(FeatureControl::Ready) => {},
         Ok(FeatureControl::Lock(locked)) => {
             // SAFETY: the MSR is unlocked, so it takes the write, which only enables VMX outside
-            // SMX and locks the MSR.
+            // SMX and locks the MSR; it holds none of hv's running state.
             unsafe { msr::write(IA32_FEATURE_CONTROL, locked) };
         },
         Err(blocked) => return Err(Unusable::Blocked(blocked)),
     }
     match control_registers(&caps, cr::read_cr0(), cr::read_cr4()) {
         Ok((cr0, cr4)) => {
-            // SAFETY: the new values only add CR0.NE (native x87 error reporting) and CR4.VMXE,
-            // which change nothing that hv's code relies on.
+            // SAFETY: CPUID reports VMX, so the processor supports CR4.VMXE, and the new values
+            // only add CR0.NE (native x87 error reporting) and CR4.VMXE, which change none of hv's
+            // running state.
             unsafe {
                 cr::write_cr0(cr0);
                 cr::write_cr4(cr4);
@@ -237,6 +241,10 @@ pub struct Cpu {
     pub(crate) current: Option<u64>,
     /// The EPT roots under which the processor may cache translations (`Processor::cached`).
     pub(crate) tags: Ghost<Set<u64>>,
+    /// The processor's gate (`set_gate`), if it has one.
+    pub(crate) gate: Option<&'static AtomicU32>,
+    /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
+    pub(crate) soft: SoftSwitch,
 }
 
 impl Cpu {
@@ -245,7 +253,12 @@ impl Cpu {
     /// `rehost`).
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
-        crate::processor::spec::cpu_ok(self.caps@, self.shared, self.host)
+        crate::processor::spec::cpu_ok(
+            self.caps@,
+            self.caps.spec_hypervisor(),
+            self.shared,
+            self.host,
+        )
     }
 
     /// The processor's VMX capabilities.
@@ -299,6 +312,17 @@ impl Cpu {
             }
         }
         self.shared = met;
+    }
+
+    /// Makes `gate` the processor's gate: from then on, `Processor`'s entries enter a guest only
+    /// while it holds 0 (`vmx::vmlaunch`). hv's work for the processor that must come before the
+    /// next entry sets it, and the entry's restartable window checks it last, so that hv takes
+    /// that work first.
+    pub fn set_gate(&mut self, gate: &'static AtomicU32) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.gate = Some(gate);
     }
 }
 
@@ -382,6 +406,8 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             shared,
             current: None,
             tags: Ghost(Set::empty()),
+            gate: None,
+            soft: SoftSwitch::new(),
         },
     )
 }
@@ -398,13 +424,14 @@ fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
+        user_wait: false,
         eptp: 0,
         vpid: 0,
         io_bitmap_a: 0,
         io_bitmap_b: 0,
         msr_bitmap: 0,
     };
-    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0);
+    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0, false);
     crate::checks::host::host_state_ok(caps, &c, h)
 }
 
