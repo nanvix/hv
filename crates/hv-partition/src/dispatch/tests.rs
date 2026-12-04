@@ -857,3 +857,29 @@ fn set_vp_state_takes_an_area_that_the_vp_can_take_from_the_first_page() {
         code::INVALID_VP_STATE
     );
 }
+
+#[test]
+fn reports_the_counters_or_why_there_are_none() {
+    let mut t = table(3);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    MemoryCalls::begin_reps(&mut t, pre());
+    assert_eq!(
+        MemoryCalls::map_gpa(&mut t, pre(), 1, 0, 0x10, READ_WRITE, false).0,
+        Ok(())
+    );
+    MemoryCalls::end_reps(&mut t, pre());
+    // Stats reports the table's own counters: one mapped page, and the pool frames that hold the
+    // child's tables.
+    let counts = t.partition_counts(1).unwrap();
+    assert_eq!(counts.mapped_pages, 1);
+    assert!(counts.pool_frames > 0);
+    let stats = PartitionStats {
+        vps: counts.vps as u64,
+        mapped_pages: counts.mapped_pages,
+        pool_frames: counts.pool_frames,
+    };
+    assert_eq!(t.partition_stats(pre(), 1), Ok(stats));
+    assert_eq!(t.partition_stats(pre(), 2), Err(code::INVALID_PARTITION_ID));
+    assert_eq!(t.vp_stats(pre(), 2, 0), Err(code::INVALID_PARTITION_ID));
+    assert_eq!(t.vp_stats(pre(), 1, 0), Err(code::INVALID_VP_INDEX));
+}

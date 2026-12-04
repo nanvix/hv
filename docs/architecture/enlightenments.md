@@ -28,18 +28,22 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
   the hypervisor-present bit.
 
 **OpenVMM's hv backend** provides the interface through the emulator, for a partition that OpenVMM runs with its
-`--hv` option, in layers in the fork:
-- on `hv/main`: the hypervisor leaves, with the hypervisor bit set, and the synthetic MSRs of the hypercall page,
-  the VP index, the reference counter, the TSC and APIC timer frequencies, and the invariant-TSC control;
-- in review: the SynIC and its timers, the hypercalls that VMBus uses, `HvPostMessage` and `HvSignalEvent`, the
-  reference TSC page, and a 50 ms floor on periodic synthetic timers (a v0 limit).
+`--hv` option. On the fork's `hv/main`, it offers:
+- the hypervisor leaves, with the hypervisor bit set;
+- the synthetic MSRs of the hypercall page, the VP index, the reference counter, the TSC and APIC timer
+  frequencies, and the invariant-TSC control;
+- the SynIC, with direct-mode synthetic timers;
+- the hypercalls that VMBus uses, `HvPostMessage` and `HvSignalEvent`;
+- the reference TSC page.
+
+Periodic synthetic timers fire at most once every 50 ms (`stimer_floor_ms`, a v0 limit, which 0 lifts). hv pins an
+older `hv/main`, without these layers, until the pin moves once hv serves the root's hypercalls.
 
 Its hypervisor leaves don't recommend the hypercalls for remote TLB flushes or for IPIs (owner decision, 2026-12-03).
 A guest then shoots down its TLBs with IPIs, and sends IPIs through its APIC's ICR, as on hardware, so the only
 hypercalls that the VMM serves in this step are VMBus's. Without `--hv`, children run unenlightened: they get no
-hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses. Until the hypercalls' layer lands, the
-backend stops the VP on a hypercall exit, with `--hv` or without it; then it serves VMBus's hypercalls with `--hv`,
-and raises #UD for a VMCALL without it. The hypercall page's state isn't saved or restored yet.
+hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses and #UD for their VMCALLs. The hypercall
+page's state isn't saved or restored yet.
 
 **OpenVMM's emulator** provides the whole interface wherever the host lacks it: in OpenVMM's emulated mode on
 Windows, in its macOS backend, and in OpenHCL's paravisor for confidential VMs. It covers:
