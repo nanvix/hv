@@ -8,7 +8,7 @@ use std::vec::Vec;
 use hv_abi_verus::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, DEFAULT_PANIC_SECONDS,
     DEFAULT_PARTITIONS, EntryState, FirmwareTables, Framebuffer, HvMemory, LogLevel, MemoryMap,
-    PAGE_SIZE, PERSISTENT_LOG_PAGES, PhysRange, PixelFormat, RootPayloads,
+    PAGE_SIZE, PERSISTENT_LOG_PAGES, PhysRange, PixelFormat, RootPayloads, UnsafeSettings,
 };
 
 use super::{BOOT_INFO_SIZE, Error, Frames, Range, covering, validate};
@@ -74,6 +74,7 @@ fn platform() -> (BootInfo, Vec<u8>, Vec<u8>) {
             initrd: range(0xa0_0000, 0x20_0000),
             cmdline: range(0xf0_0000, 9),
         },
+        unsafe_settings: UnsafeSettings::default(),
     };
     (boot, map, b"console=1\0".to_vec())
 }

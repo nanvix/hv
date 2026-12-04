@@ -60,6 +60,19 @@ pub open spec fn known_register(n: nat) -> bool {
     ||| n == name::TSC_DEADLINE.0
 }
 
+/// `n` names a register of VP `v` in state `s`: one of v0's (`known_register`), or, for a child
+/// whose hypercall page hv keeps (`exit::keeps_page`), one of the page's, which the partition holds
+/// for all its VPs (docs/abi.md, "The hypercall page's registers").
+pub open spec fn vp_register(s: State, v: VpRef, n: nat) -> bool {
+    ||| known_register(n)
+    ||| {
+        &&& v.partition != crate::prim::ROOT
+        &&& s.partitions.contains_key(v.partition)
+        &&& crate::exit::keeps_page(s.partitions[v.partition])
+        &&& crate::hypercall::vp::page_registers().contains(n)
+    }
+}
+
 /// The register names of the first `n` names after a 16-byte header.
 pub open spec fn names(p: Seq<u8>, n: nat) -> Set<RegId>
     decreases n,
@@ -398,8 +411,9 @@ pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     }
 }
 
-/// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`. Writing the internal activity state, which takes
-/// only zero, makes the VP active.
+/// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`, which name the VP's registers (`vp_register`): v0's,
+/// and a child's hypercall page's while hv keeps the page. Writing the internal activity state,
+/// which takes only zero, makes the VP active.
 pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
     let p = i.page;
     let v = header_vp(p);
@@ -409,7 +423,7 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
         if count > GET_REGISTERS_MAX {
             invalid(i)
         } else if exists|k: int|
-            0 <= k < count && !known_register(#[trigger] le_u32(p, 16 + 4 * k) as nat) {
+            0 <= k < count && !vp_register(s, v, #[trigger] le_u32(p, 16 + 4 * k) as nat) {
             malformed(i.rcx, status::UNKNOWN_REGISTER_NAME)
         } else if !run_wf {
             invalid(i)
@@ -420,7 +434,7 @@ pub open spec fn registers_call(s: State, i: Inputs) -> Hypercall {
         0 <= k < count && !#[trigger] assoc_reserved_zero(p, 16 + 32 * k) {
         invalid(i)
     } else if exists|k: int|
-        0 <= k < count && !known_register(#[trigger] le_u32(p, 16 + 32 * k) as nat) {
+        0 <= k < count && !vp_register(s, v, #[trigger] le_u32(p, 16 + 32 * k) as nat) {
         malformed(i.rcx, status::UNKNOWN_REGISTER_NAME)
     } else if !run_wf {
         invalid(i)
