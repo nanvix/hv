@@ -112,14 +112,29 @@ installer ships, pinning it drops the fallback.
   unfinished install, which the next run replaces.
 - **A download fails:** QEMU's installer comes from `qemu.weilnetz.de`, with the Wayback Machine's
   copy as a fallback; Verus, verusfmt, actionlint, and 7-Zip come from GitHub releases. Every file must match its
-  pinned hash, whichever source it came from.
+  pinned hash, whichever source it came from. If every source fails, fetch the file another way, check its hash,
+  and save it under `%LOCALAPPDATA%\hv\downloads\` (or `-DownloadDir`) with its pinned name: the installers use a
+  file there whose hash matches, and the error message names the path and the hash. The pinned hash, not the
+  download's TLS, is what the file is trusted for, so a copy that came over a connection whose certificate
+  couldn't be checked is fine once its hash matches. On 2026-12-03, for example, `qemu.weilnetz.de` served an
+  expired certificate, and the Wayback Machine had no copy of the `20261201` installer. From the repository root:
+
+  ```powershell
+  Import-Module .\tools\HvTools.psm1
+  $file = "$env:LOCALAPPDATA\hv\downloads\$(Get-HvPin qemu installer)"
+  curl.exe --insecure --fail --location --output $file "https://qemu.weilnetz.de/w64/2026/$(Get-HvPin qemu installer)"
+  (Get-FileHash -Algorithm SHA512 $file).Hash -eq (Get-HvPin qemu installer-sha512)   # must print True
+  ```
+
+  Delete the file if it prints False. Never change a pinned hash to match a download.
 - **The install's final rename is denied:** antivirus scans can hold the new files open; the
   installers retry for up to two minutes.
 - **Verus fails to start:** it needs the Rust toolchain of its release (`[verus] rust-toolchain`).
 - **OVMF doesn't reach its boot manager:** read `<repo>\target\setup-check\ovmf-stderr.log` and
   `ovmf-serial.log`. If QEMU reports that the host doesn't support `vmx`, WHPX can't expose nested
-  VT-x: check the Windows Hypervisor Platform row. `-accel tcg` works without WHPX, but can't run
-  VT-x guests. Under WHPX, QEMU's warning about "interrupt vector 0" is harmless.
+  VT-x: check the Windows Hypervisor Platform row. On an AMD CPU, WHPX gives QEMU guests nested SVM rather than
+  VT-x, so this check always fails there; everything but hv's VT-x scenarios still works. `-accel tcg` works
+  without WHPX, but can't run VT-x guests. Under WHPX, QEMU's warning about "interrupt vector 0" is harmless.
 - **Docker checks fail:** start Docker Desktop, switch it to Linux containers, and allow privileged
   containers. The loop-device check installs `util-linux-core` in its throwaway container, so it
   needs network access.
