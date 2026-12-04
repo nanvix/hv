@@ -122,9 +122,10 @@ translations that the CPU had cached for the address. This also counts toward th
 An exception that the VMM asks for, the VP's pending event 0 (an emulator's #PF or #GP, say), starts the next
 dispatch as a reflected exception would: hv-vp makes it the delivery that the first entry makes, with its error
 code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF and DR6's
-conditions for a #DB. The event then reads as not pending, and the pending interruption holds it until its delivery
-completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both (`INVALID_REGISTER_VALUE`),
-before it takes the run page's inputs.
+conditions for a #DB (B0 to B3, BLD, BD, BS, BT, and RTM, active high as in VMX's pending debug exceptions; hv
+ignores a #DB parameter's other bits). The event then reads as not pending, and the pending interruption holds it
+until its delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
+(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs.
 
 A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
 intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
