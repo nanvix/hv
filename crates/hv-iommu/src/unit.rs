@@ -14,12 +14,14 @@ use crate::command::{self, POLLS, Timeout};
 use crate::descriptor::{self, Descriptor};
 use crate::fault::{self, Fault, Records};
 use crate::qi::{self, Queue};
-use crate::regs::{Bus, IRE, QIE, Regs, SLOTS, Status};
+use crate::regs::{Bus, IRE, PRS, QIE, Regs, SLOTS, Status};
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use crate::caps::spec::{spec_caps, supported};
+#[cfg(verus_only)]
+use crate::descriptor::spec::{Desc, decode};
 #[cfg(verus_only)]
 use crate::regs::Hw;
 #[cfg(verus_only)]
@@ -76,12 +78,22 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         self.caps
     }
 
+    /// The unit has what hv requires.
+    pub proof fn lemma_supported(&self)
+        requires
+            self.wf(),
+        ensures
+            supported(self.spec_caps()),
+    {
+    }
+
     /// Takes over the unit whose registers `bus` reaches, on a platform whose DMAR reports
     /// `haw_field` (the host address width minus one), and makes it translate with the root table
     /// at `rta`. It masks the unit's fault events and drops the faults that it recorded, turns
     /// interrupt remapping off and firmware's queue off, starts hv's queue in `frame` of `mem`
     /// with waits that write `status`, points the unit at `rta`, invalidates its context-cache
-    /// and IOTLB globally, and turns translation on.
+    /// and IOTLB globally, turns translation on, and then turns off the protected memory regions
+    /// that firmware may have enabled.
     ///
     /// # Safety
     ///
@@ -160,6 +172,13 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         proof {
             queue.lemma_kept(before, regs.hw());
         }
+        // Protected memory regions that firmware enabled go off once hv's tables protect memory.
+        if caps.plmr || caps.phmr {
+            regs.disable_pmr();
+            if !wait_pmr_off(&regs) {
+                return Err(Error::Timeout);
+            }
+        }
         Ok(Unit { regs, caps, queue, records })
     }
 
@@ -189,6 +208,9 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                     + 1
                 &&& final(self).hw().submitted.take(old(self).hw().submitted.len() + descs.len())
                     == old(self).hw().submitted + descs@
+                &&& decode(
+                    final(self).hw().submitted[old(self).hw().submitted.len() + descs.len()],
+                ) matches Some(Desc::Wait { .. })
             },
     {
         if descs.len() as u64 >= SLOTS - 1 || !invalidations(descs) {
@@ -315,6 +337,20 @@ fn wait_fetched<B: Bus>(regs: &Regs<B>) -> bool {
     {
         let (head, tail) = regs.queue_ends();
         if head == tail {
+            return true;
+        }
+        polls += 1;
+    }
+    false
+}
+
+/// Waits until the unit no longer enforces its protected memory regions (PMEN_REG.PRS).
+fn wait_pmr_off<B: Bus>(regs: &Regs<B>) -> bool {
+    let mut polls = 0;
+    while polls < POLLS
+        decreases POLLS - polls,
+    {
+        if regs.pmr_status() & PRS == 0 {
             return true;
         }
         polls += 1;

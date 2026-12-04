@@ -12,8 +12,8 @@ use std::io::Write;
 use anyhow::{Result, ensure};
 use libhv::{Hv, MapFlags};
 
-use crate::Memory;
 use crate::bench::{report, tsc};
+use crate::{LARGE_PAGE, Memory};
 
 /// The maps of each kind, each followed by its unmap.
 pub const MAP_ROUNDS: usize = 16;
@@ -33,7 +33,7 @@ pub fn bench_map(hv: &Hv, mib: u64, out: &mut impl Write) -> Result<()> {
     let size = usize::try_from(mib << 20)?;
     writeln!(out, "perf: map-size mib={mib}")?;
     for (kind, huge) in [("large", true), ("small", false)] {
-        let mut memory = Memory::new(size)?;
+        let mut memory = Memory::new(size, LARGE_PAGE)?;
         let bytes = memory.as_mut_slice();
         advise(bytes, huge)?;
         // The pages fault in now, so that the maps time hvdrv's pins and hv's calls alone.

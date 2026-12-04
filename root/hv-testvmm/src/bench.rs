@@ -11,9 +11,10 @@ use std::io::{self, Write};
 
 use anyhow::{Result, bail, ensure};
 use libhv::hv_abi::message::{AccessType, IoPortIntercept, MemoryIntercept, MessageType};
+use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit};
 
-use crate::{TestVm, check_out};
+use crate::{TestVm, check_out, complete, skip, unexpected};
 
 /// The port whose writes `--bench` completes.
 pub const BENCH_PORT: u16 = 0xe0;
@@ -66,8 +67,7 @@ impl TestVm {
             match bench {
                 Some(Bench::Port(io)) => {
                     check_out(&io)?;
-                    let length = io.header.instruction_length_and_cr8 & 0xf;
-                    self.resume_after(io.header.rip, length.into());
+                    skip(&mut self.vp, &io);
                     trips.pio.push(cycles);
                 }
                 Some(Bench::Mmio(memory)) => {
@@ -75,7 +75,11 @@ impl TestVm {
                     trips.mmio.push(cycles);
                 }
                 None => {
-                    if let Some(status) = self.handle_exit(console)? {
+                    let io = match self.vp.exit() {
+                        Exit::IoPort(io) => *io,
+                        exit => bail!(unexpected(exit)),
+                    };
+                    if let Some(status) = complete(&mut self.vp, &io, console)? {
                         return Ok((status, trips));
                     }
                 }
@@ -92,7 +96,9 @@ impl TestVm {
         if memory.header.access_type != AccessType::WRITE || !fetched || bytes != MMIO_WRITE {
             bail!("the payload accessed the bench page at {rip:#x} other than with mov [rdi], eax");
         }
-        self.resume_after(rip, MMIO_WRITE.len() as u64);
+        let registers = &mut self.vp.run_page().registers;
+        registers.rip = rip + MMIO_WRITE.len() as u64;
+        registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
         Ok(())
     }
 }
