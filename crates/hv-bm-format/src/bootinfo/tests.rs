@@ -160,3 +160,112 @@ fn writes_each_tag_once_and_leaves_the_end_marker_to_finish() {
     expected.extend([0; 8]);
     assert_eq!(writer.finish(), expected);
 }
+
+const LOCKS: [Reading; 2] = [
+    Reading {
+        space: Reading::HOST_BRIDGE,
+        index: 0,
+        value: 0x29c0_8086,
+    },
+    READING,
+];
+
+const MAP: MemoryMap<'static> = MemoryMap {
+    descriptor_size: 48,
+    descriptor_version: 1,
+    descriptors: &[7; 96],
+};
+
+/// A complete record of an hv boot, with a section of a later tag, in `buffer`.
+fn record(buffer: &mut [u8]) -> &[u8] {
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.boot_info(0x7f10_0000, &boot_info()).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    writer.section(Tag::DMAR, |p| p.put(b"DMAR")).unwrap();
+    writer.section(Tag(42), |p| p.put(b"later")).unwrap();
+    writer.section(Tag::CPUID, |p| p.entry(&CPUID)).unwrap();
+    let locks = |p: &mut Payload<'_, '_>| LOCKS.iter().try_for_each(|entry| p.entry(entry));
+    writer.section(Tag::LOCKS, locks).unwrap();
+    writer.section(Tag::CMDLINE, |p| p.put(b"ro\0")).unwrap();
+    writer.section(Tag::VTD, |p| p.entry(&UNIT)).unwrap();
+    writer.finish()
+}
+
+#[test]
+fn reads_back_each_section_and_skips_later_tags() {
+    let mut buffer = [0; 4096];
+    let record = Record::parse(record(&mut buffer)).unwrap();
+    assert!(record.complete());
+    let tags: Vec<u32> = record.sections().map(|section| section.tag.0).collect();
+    assert_eq!(tags, [1, 2, 3, 42, 4, 6, 7, 8]);
+    assert_eq!(record.boot_info(), Some((0x7f10_0000, boot_info())));
+    assert_eq!(record.memory_map(), Some(MAP));
+    assert_eq!(record.section(Tag::DMAR), Some(&b"DMAR"[..]));
+    let cpuid: Vec<Cpuid> = record.entries(Tag::CPUID).unwrap().collect();
+    assert_eq!(cpuid, [CPUID]);
+    assert!(record.entries::<Reading>(Tag::VMX).is_none());
+    let locks: Vec<Reading> = record.entries(Tag::LOCKS).unwrap().collect();
+    assert_eq!(locks, LOCKS);
+    assert_eq!(record.section(Tag::CMDLINE), Some(&b"ro\0"[..]));
+    let units: Vec<VtdUnit> = record.entries(Tag::VTD).unwrap().collect();
+    assert_eq!(units, [UNIT]);
+}
+
+#[test]
+fn reads_the_whole_sections_before_a_cut() {
+    let mut buffer = [0; 4096];
+    let full = record(&mut buffer);
+    // Where the command line's section starts: before the VT-d section and the end.
+    let cmdline = full.len() - 8 - (8 + VtdUnit::SIZE) - (8 + 3);
+    let cuts = [
+        (full.len() - 8, 8),
+        (cmdline + 10, 6),
+        (cmdline + 4, 6),
+        (8, 0),
+    ];
+    for (end, count) in cuts {
+        let record = Record::parse(&full[..end]).unwrap();
+        assert!(!record.complete(), "cut at {end}");
+        assert_eq!(record.sections().count(), count, "cut at {end}");
+    }
+    let cut = Record::parse(&full[..cmdline + 10]).unwrap();
+    assert_eq!(cut.entries::<Reading>(Tag::LOCKS).unwrap().count(), 2);
+    assert_eq!(cut.section(Tag::CMDLINE), None);
+}
+
+#[test]
+fn refuses_a_file_without_the_magic_or_with_a_repeated_tag() {
+    let other = Record::parse(b"HVBMREC2\0\0\0\0\0\0\0\0");
+    assert_eq!(other.err(), Some(Error::Magic));
+    assert_eq!(Record::parse(b"HVBMREC").err(), Some(Error::Magic));
+    let empty = Record::parse(&MAGIC).unwrap();
+    assert_eq!((empty.sections().count(), empty.complete()), (0, false));
+
+    // A writer writes each tag once, so the test puts this record together itself.
+    let mut repeated = MAGIC.to_vec();
+    for payload in [b"one", b"two"] {
+        repeated.extend(Tag::DMAR.0.to_le_bytes());
+        repeated.extend(3u32.to_le_bytes());
+        repeated.extend(payload);
+    }
+    repeated.extend([0; 8]);
+    let repeated = Record::parse(&repeated);
+    assert_eq!(repeated.err(), Some(Error::Repeated(Tag::DMAR)));
+}
+
+#[test]
+fn refuses_a_section_whose_payload_has_the_wrong_size() {
+    let mut buffer = [0; 512];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    for (tag, size) in [
+        (Tag::BOOT_INFO, 8 + 303),
+        (Tag::MEMORY_MAP, 7),
+        (Tag::VTD, 64),
+    ] {
+        writer.section(tag, |p| p.put(&vec![0; size])).unwrap();
+    }
+    let record = Record::parse(writer.finish()).unwrap();
+    assert!(record.boot_info().is_none());
+    assert!(record.memory_map().is_none());
+    assert!(record.entries::<VtdUnit>(Tag::VTD).is_none());
+}
