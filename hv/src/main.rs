@@ -25,6 +25,8 @@ mod gdt;
     feature = "test-takeover"
 ))]
 mod hooks;
+#[allow(dead_code, reason = "the hypercall hookup (#749) uses it")]
+mod hypercall;
 mod idt;
 #[cfg(not(feature = "test-root"))]
 mod linux;
@@ -36,6 +38,9 @@ mod mitigation;
 mod nmi;
 mod paging;
 mod percpu;
+// The hypercall hookup names the adapters in the partition table's type.
+#[allow(dead_code, reason = "the hypercall hookup (#749) uses them")]
+mod ports;
 mod root;
 mod shootdown;
 #[cfg(feature = "test-shootdown")]
@@ -53,6 +58,7 @@ mod vmx;
 mod vmx_smoke;
 mod vtd;
 mod watchdog;
+mod world;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;

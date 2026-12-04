@@ -14,6 +14,7 @@ hv-acpi = { path = "../crates/hv-acpi" }
 hv-boot = { path = "../crates/hv-boot" }
 hv-console = { path = "../crates/hv-console" }
 hv-ept = { path = "../crates/hv-ept" }
+hv-hypercall = { path = "../crates/hv-hypercall" }
 hv-intrinsics = { path = "../crates/hv-intrinsics" }
 hv-iommu = { path = "../crates/hv-iommu" }
 hv-mm = { path = "../crates/hv-mm" }
@@ -21,10 +22,11 @@ hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
 hv-shootdown = { path = "../crates/hv-shootdown" }
 hv-smp = { path = "../crates/hv-smp" }
+hv-spec = { path = "../crates/hv-spec" }
 hv-virt = { path = "../crates/hv-virt" }
 hv-vmx = { path = "../crates/hv-vmx" }
 hv-vp = { path = "../crates/hv-vp" }
-vstd = { workspace = true, optional = true }
+vstd = { workspace = true }
 
 [[bin]]
 name = "hv"
@@ -49,7 +51,7 @@ test-ud = []
 test-pf = []
 test-shootdown = []
 test-vmx = []
-test-child = ["dep:vstd"]
+test-child = []
 test-root = []
 test-crash = []
 test-hang = []
