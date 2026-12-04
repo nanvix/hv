@@ -1,12 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What a read of a slot's event words reports, how reads relate to the words' history, and how
-//! many bits the words hold.
+//! What a read of a slot's event words reports, how reads relate to the words' history, how many
+//! bits the words hold, and how the words stand for the events they hold.
 
 use vstd::prelude::*;
 
-use super::protocol::{grown, within};
+use hv_spec::state::Event;
+
+use super::protocol::{Words, grown, within};
 use super::{Entry, NMI, WORDS};
 
 verus! {
@@ -97,6 +99,54 @@ pub open spec fn collected(values: Seq<u64>, first: Entry, last: Entry) -> bool 
             values[i],
             last.value().words[i],
         )
+}
+
+/// Where the words keep the events with vector `vector`: the NMI's word for vector 2, which is the
+/// NMI's among hv-spec's events, and bit `vector % 64` of word `1 + vector / 64` for an external
+/// interrupt.
+pub open spec fn place(vector: nat) -> (int, u64) {
+    if vector == 2 {
+        (NMI as int, 1)
+    } else {
+        ((1 + vector / 64) as int, 1u64 << ((vector % 64) as u64))
+    }
+}
+
+/// Clearing the bits of `bits` in word `i` clears the place of vector `vector`.
+pub open spec fn cleared(i: int, bits: u64, vector: nat) -> bool {
+    &&& place(vector).0 == i
+    &&& place(vector).1 & bits != 0
+}
+
+/// The events of `events` that clearing the bits of `bits` in word `i` keeps.
+pub open spec fn kept(events: Set<Event>, i: int, bits: u64) -> Set<Event> {
+    events.filter(|f: Event| !cleared(i, bits, f.vector))
+}
+
+/// hv-virt's `event::spec::stands_for` (#1078), which this branch's hv-virt doesn't have yet: an
+/// NMI is asserted exactly when one is pending (vector 2), and the asserted vectors are exactly
+/// those of the other pending events, all below 256.
+pub open spec fn stands_for(events: Set<Event>, nmi: bool, vectors: Set<nat>) -> bool {
+    &&& forall|f: Event| #[trigger] events.contains(f) ==> f.vector < 256
+    &&& nmi == exists|f: Event| #[trigger] events.contains(f) && f.vector == 2
+    &&& forall|v: nat| #[trigger]
+        vectors.contains(v) == (v != 2 && exists|f: Event| #[trigger]
+            events.contains(f) && f.vector == v)
+}
+
+/// The words of `w` stand for its events, and its NMI word is 0 or 1.
+pub open spec fn standing(w: Words) -> bool {
+    &&& w.words.len() == WORDS
+    &&& w.words[NMI as int] <= 1
+    &&& stands_for(w.events, w.words[NMI as int] != 0, vectors(w.words))
+}
+
+/// What hv plans an entry from, as #1078's `lemma_plan_injects_first` takes it: `nmi` and the
+/// vectors that the words of `w` assert stand for its events, and `interrupt` is the highest of
+/// those vectors.
+pub open spec fn shows(w: Words, nmi: bool, interrupt: Option<u8>) -> bool {
+    &&& stands_for(w.events, nmi, vectors(w.words))
+    &&& highest(vectors(w.words), interrupt)
 }
 
 } // verus!
