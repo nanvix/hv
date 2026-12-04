@@ -140,20 +140,21 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
         self.lemma_t4_caches(st, reads);
     }
 
-    /// The table that the calls left keeps what the run loop's invariant needs of the one that
-    /// they found: each partition still in it keeps its EPT's root and bounds, a history that grew
-    /// by disciplined steps, its generations and its releases, and each new child is a later one
-    /// (`o1::call::kept`).
+    /// The table that the calls left is the one that they found, or keeps what the run loop's
+    /// invariant needs of it: each partition still in it keeps its EPT's root and bounds, a
+    /// history that grew by disciplined steps, its generations and its releases, and each new
+    /// child is a later one (`o1::call::kept`, which holds of a table and itself too).
     open spec fn kept(&self, old: &Self) -> bool {
-        call::kept(*self, *old)
+        *self == *old || call::kept(*self, *old)
     }
 
     proof fn lemma_kept_refl(&self) {
-        call::lemma_kept_refl(*self);
     }
 
     proof fn lemma_kept_trans(&self, mid: &Self, old: &Self) {
-        call::lemma_kept_trans(*self, *mid, *old);
+        if *self != *mid && *mid != *old {
+            call::lemma_kept_trans(*self, *mid, *old);
+        }
     }
 }
 
@@ -278,7 +279,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> MemoryCalls fo
     fn begin_reps(&mut self, _s: Ghost<State>) {
         proof {
             self.lemma_begin_reps(_s@);
-            call::lemma_kept_refl(*self);
         }
     }
 
