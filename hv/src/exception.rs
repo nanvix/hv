@@ -3,9 +3,9 @@
 
 //! The exception stubs and handler. Every exception is fatal in hv, with one exception: a #GP at
 //! an instruction that hv's fixup table lists (`.hv_fixup`, which `hv_intrinsics::msr::try_write`
-//! adds its WRMSR to) resumes at the address that the table gives for it. Otherwise the handler
-//! logs a diagnostic and stops hv. NMIs aren't exceptions in this sense: vector 2's entry is the
-//! NMI handler, which returns (`nmi`).
+//! and `try_read` add their WRMSR and RDMSR to) resumes at the address that the table gives for
+//! it. Otherwise the handler logs a diagnostic and stops hv. NMIs aren't exceptions in this sense:
+//! vector 2's entry is the NMI handler, which returns (`nmi`).
 //!
 //! Each vector's stub pushes an error code of 0 unless the processor pushed one, then the vector,
 //! and jumps to a common stub that saves the general-purpose registers and calls the handler
