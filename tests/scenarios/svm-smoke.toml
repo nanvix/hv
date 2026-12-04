@@ -1,0 +1,27 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The SVM backend's smoke scenario (docs/PLAN.md section 9.4, svm-backend): hv boots on four CPUs
+# with AMD-V and nested paging, under TCG in CI and under WHPX on an AMD host. hv has no SVM code
+# yet, so for now it checks that hvloader and hv boot on such a CPU without VT-x, and that every CPU
+# comes online and answers an NMI kick. hv then has no root to run, and exits with 0x10. The
+# backend's stages add their lines as they land, starting with SVM detected and enabled on every
+# CPU.
+timeout-secs = 120
+svm = true
+debug-exit = 0x10
+smp = 4
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: 4 of 4 CPUs online",
+    "hv: NMI kick round trip on CPU 0,",
+    "hv: NMI kick round trip on CPU 1,",
+    "hv: NMI kick round trip on CPU 2,",
+    "hv: NMI kick round trip on CPU 3,",
+]

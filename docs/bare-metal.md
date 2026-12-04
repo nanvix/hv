@@ -5,8 +5,9 @@ The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3
 
 > **Status:** the USB image and the steps below are ready; the dedicated Intel test machine hasn't been provided
 > yet, and its family isn't named. hv doesn't boot on the development machine (owner decision, 2026-12-01). v0
-> supports bare metal only on the Intel families whose firmware sets MSR_BIOS_DONE's IA_UNTRUSTED: the 12th
-> generation Core and later, and no 6th to 10th generation part (owner decision, 2026-12-04).
+> supports bare metal only on the IA_UNTRUSTED host bridges that the lock table lists, whose firmware sets
+> MSR_BIOS_DONE's IA_UNTRUSTED: some 11th-generation Intel Core lines, and the 12th generation onward, with no 6th
+> to 10th generation part (owner decision, 2026-12-04).
 >
 > On `main`, hv checks the platform's lock bits on the host bridges that its table knows, and refuses any other
 > host bridge (#1257, #1262, #1264, #1265; [what hv refuses](#what-hv-refuses-on-bare-metal)). It brings VT-d up

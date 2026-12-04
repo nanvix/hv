@@ -47,8 +47,10 @@ validated BootInfo and the linker's symbols:
 
 Every mapping is supervisor-only. Segments use 4 KiB pages unless their addresses allow larger ones, and the
 direct map uses 1 GiB and 2 MiB pages wherever its ranges allow, with 4 KiB pages at their edges. Memory types
-go through IA32_PAT, which hv sets to its power-up default before it loads the tables: entry 0 is WB
-and entry 3 UC. The entry tables map everything through entry 0 too, so the MTRRs keep deciding the types of
+go through IA32_PAT, which hv sets before it loads the tables. Its entries 0 to 3 hold their power-up types (WB,
+WT, UC-, and UC), and entries 4 and 5 hold WC and WP, so that NPT's leaves, which take their memory types from
+this PAT, can have every type. hv's own entries use only entry 0, WB, and entry 3, UC. The entry tables map
+everything through entry 0 too, so the MTRRs keep deciding the types of
 the memory that both map: no page goes from write-back, the only type that can leave dirty cache lines, to another
 type, and the switch needs no cache flush. The AP start-up pages aren't executable in hv's tables: only the APs'
 start-up tables run them.

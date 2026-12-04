@@ -1,14 +1,15 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Filling the maps decides each bit, and so each access, as the policy does: they hold the
-//! policy's filter.
+//! Filling the maps decides each bit, and so each access, as the policy does, but for the accesses
+//! that hv guards: they hold the policy's filter.
 
 use hv_hwspec::bits::bit;
 use hv_virt::filter::spec as virt;
 use vstd::prelude::*;
 
 use super::spec::*;
+use super::{EFER, EferExits};
 
 verus! {
 
@@ -68,14 +69,16 @@ pub(super) proof fn lemma_store_word(words: Seq<u64>, w: int, word: u64)
 {
 }
 
-/// The bit of an access to a covered MSR numbers that access.
+/// The bit of an access to a mapped MSR numbers that access, in the first two ranges iff the MSR
+/// is covered.
 pub(super) proof fn lemma_msr_bit(msr: u32, write: bool)
     requires
-        covered(msr),
+        mapped(msr),
     ensures
         0 <= msr_bit(msr, write) < 0xc000,
         msr_at(msr_bit(msr, write)) == msr,
         (msr_bit(msr, write) % 2 == 1) == write,
+        (msr_bit(msr, write) < 0x8000) == covered(msr),
 {
     let w: int = if write {
         1
@@ -89,16 +92,27 @@ pub(super) proof fn lemma_msr_bit(msr: u32, write: bool)
     assert(i / 0x4000 == r && i % 0x4000 == 2 * low + w && (2 * low + w) / 2 == low);
 }
 
-/// An MSRPM that decides every bit as `policy` does decides every access to a covered MSR as
-/// `policy` does.
+/// An MSRPM that decides every bit as `policy` does decides every access to a covered MSR but
+/// IA32_EFER as `policy` does, and intercepts the others' and IA32_EFER's.
 pub(super) proof fn lemma_msr_decides(msr: Seq<u64>, policy: virt::Filter)
     requires
         msr_filled(msr, policy),
     ensures
         msr_decides(msr, policy),
+        guarded(msr),
 {
-    assert forall|m: u32, write: bool| covered(m) implies #[trigger] bit_set(msr, msr_bit(m, write))
-        == (policy.msr)(m, write) by {
+    assert forall|m: u32, write: bool| covered(m) && m != EFER implies #[trigger] bit_set(
+        msr,
+        msr_bit(m, write),
+    ) == (policy.msr)(m, write) by {
+        lemma_msr_bit(m, write);
+        assert(bit_set(msr, msr_bit(m, write)) == filled_msr_bit(policy, msr_bit(m, write)));
+    }
+    assert forall|m: u32, write: bool|
+        m == EFER || (mapped(m) && !covered(m)) implies #[trigger] bit_set(
+        msr,
+        msr_bit(m, write),
+    ) by {
         lemma_msr_bit(m, write);
         assert(bit_set(msr, msr_bit(m, write)) == filled_msr_bit(policy, msr_bit(m, write)));
     }
@@ -116,21 +130,22 @@ pub(super) proof fn lemma_wraps(io: Seq<u64>, policy: virt::Filter)
     }
 }
 
-/// An IOPM and an MSRPM that decide each port and each access to a covered MSR as `policy` does
-/// hold `policy`'s filter.
-pub(super) proof fn lemma_filled(io: Seq<u64>, msr: Seq<u64>, policy: virt::Filter)
+/// An IOPM and an MSRPM that decide each port and each access to a covered MSR but IA32_EFER as
+/// `policy` does, with `policy`'s decisions for IA32_EFER, hold `policy`'s filter.
+pub(super) proof fn lemma_filled(io: Seq<u64>, msr: Seq<u64>, efer: EferExits, policy: virt::Filter)
     requires
         io_filled(io, policy),
         msr_decides(msr, policy),
+        efer == efer_of(policy),
     ensures
-        view_of(io, msr) == built(policy),
+        view_of(io, msr, efer) == built(policy),
 {
-    let (v, p) = (view_of(io, msr), built(policy));
+    let (v, p) = (view_of(io, msr, efer), built(policy));
     assert forall|port: u16| #[trigger] (v.port)(port) == (p.port)(port) by {
         assert(bit_set(io, port as int) == filled_io_bit(policy, port as int));
     }
     assert forall|m: u32, write: bool| #[trigger] (v.msr)(m, write) == (p.msr)(m, write) by {
-        if covered(m) {
+        if covered(m) && m != EFER {
             assert(bit_set(msr, msr_bit(m, write)) == (policy.msr)(m, write));
         }
     }

@@ -7,6 +7,13 @@
 //! to another MSR exits. hv fills the maps from a partition's policy once, and the partition's
 //! control blocks share them. The two maps can lie apart (`Filter::split`), so that partitions
 //! with the same ports, such as children, all of whose port I/O exits, can share one IOPM.
+//!
+//! A policy decides the accesses to MSRs 0 to 1FFFh and C000_0000h to C000_1FFFh, as on VMX
+//! (`spec::covered`). The MSRPM intercepts every access to the third range, which holds SVM's own
+//! MSRs, such as VM_CR and VM_HSAVE_PA, and AMD's system MSRs, as VMX intercepts every MSR that its
+//! bitmap doesn't cover. It intercepts IA32_EFER's too, since hv owns its SVME bit
+//! (`spec::guarded`). A filter keeps what the policy decides for IA32_EFER (`EferExits`), and the
+//! backend completes the accesses that the policy lets run natively, as VMX would run them.
 
 use hv_virt::filter::FilterPolicy;
 use vstd::prelude::*;
@@ -19,6 +26,19 @@ pub mod spec;
 mod tests;
 
 verus! {
+
+/// IA32_EFER, whose SVME bit hv owns (§15.4): the MSRPM intercepts its accesses whatever a policy
+/// says.
+pub const EFER: u32 = 0xc000_0080;
+
+/// What a policy decides for IA32_EFER's reads and writes, which the MSRPM intercepts whatever it
+/// says: an access whose decision is set exits to hv's interface, and the backend completes the
+/// others, as VMX would run them natively.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EferExits {
+    pub read: bool,
+    pub write: bool,
+}
 
 /// A filter's maps in one place, five consecutive 4-KByte frames: the IOPM's three, laid out as
 /// `Iopm`, and then the MSRPM's two, laid out as `Msrpm`.
@@ -37,35 +57,41 @@ pub struct Iopm {
 }
 
 /// An MSRPM, two consecutive 4-KByte frames: the access that `spec::msr_bit` numbers is bit
-/// `i % 64` of word `i / 64`, and a set bit makes its access exit. The fourth 2-KByte range, from
-/// word 300h on, is reserved, and a filled map sets it.
+/// `i % 64` of word `i / 64`, and a set bit makes its access exit. A filled map sets IA32_EFER's
+/// bits, every bit of its third range, from word 200h on, and the reserved fourth range's, from
+/// word 300h on.
 #[repr(C, align(4096))]
 pub struct Msrpm {
     pub words: [u64; 1024],
 }
 
-/// A filter: maps that nothing changes any more, and their physical addresses.
+/// A filter: maps that nothing changes any more, their physical addresses, and what the policy
+/// that filled them decides for IA32_EFER.
 #[derive(Clone, Copy)]
 pub struct Filter {
     pub(crate) io: &'static [u64; 1536],
     pub(crate) io_pa: u64,
     pub(crate) msr: &'static [u64; 1024],
     pub(crate) msr_pa: u64,
+    pub(crate) efer: EferExits,
 }
 
 impl Maps {
-    /// Fills the maps with `policy`'s filter (`spec::built`), which makes every access that wraps
-    /// past port FFFFh exit too.
-    pub fn fill<P: FilterPolicy>(&mut self, policy: &P)
+    /// Fills the maps with `policy`'s filter, and returns what `policy` decides for IA32_EFER: with
+    /// it, the maps hold `spec::built(policy)`. They also make every access that wraps past port
+    /// FFFFh exit, and intercept IA32_EFER and the MSRPM's third range.
+    pub fn fill<P: FilterPolicy>(&mut self, policy: &P) -> (efer: EferExits)
         ensures
-            spec::view(*final(self)) == spec::built(policy.view()),
+            spec::view_of(final(self).io@, final(self).msr@, efer) == spec::built(policy.view()),
             spec::wraps(final(self).io@),
+            spec::guarded(final(self).msr@),
     {
         fill_io(&mut self.io, policy);
-        fill_msr(&mut self.msr, policy);
+        let efer = fill_msr(&mut self.msr, policy);
         proof {
-            proofs::lemma_filled(self.io@, self.msr@, policy.view());
+            proofs::lemma_filled(self.io@, self.msr@, efer, policy.view());
         }
+        efer
     }
 }
 
@@ -81,14 +107,16 @@ impl Iopm {
 }
 
 impl Msrpm {
-    /// Fills the map with `policy`'s accesses to the MSRs that it covers, and sets its reserved
-    /// range.
-    pub fn fill<P: FilterPolicy>(&mut self, policy: &P)
+    /// Fills the map with `policy`'s accesses to the MSRs that it covers, intercepts the others'
+    /// and IA32_EFER's, and returns what `policy` decides for IA32_EFER.
+    pub fn fill<P: FilterPolicy>(&mut self, policy: &P) -> (efer: EferExits)
         ensures
             spec::msr_filled(final(self).words@, policy.view()),
             spec::msr_decides(final(self).words@, policy.view()),
+            spec::guarded(final(self).words@),
+            efer == spec::efer_of(policy.view()),
     {
-        fill_msr(&mut self.words, policy);
+        fill_msr(&mut self.words, policy)
     }
 }
 
@@ -135,12 +163,14 @@ fn fill_io<P: FilterPolicy>(words: &mut [u64; 1536], policy: &P)
     }
 }
 
-/// Fills MSRPM `words` with `policy`'s accesses to the MSRs that it covers, and sets its reserved
-/// range.
-fn fill_msr<P: FilterPolicy>(words: &mut [u64; 1024], policy: &P)
+/// Fills MSRPM `words` with `policy`'s accesses to the MSRs that it covers, intercepts the others'
+/// and IA32_EFER's, and returns what `policy` decides for IA32_EFER.
+fn fill_msr<P: FilterPolicy>(words: &mut [u64; 1024], policy: &P) -> (efer: EferExits)
     ensures
         spec::msr_filled(final(words)@, policy.view()),
         spec::msr_decides(final(words)@, policy.view()),
+        spec::guarded(final(words)@),
+        efer == spec::efer_of(policy.view()),
 {
     let mut w: usize = 0;
     while w < 1024
@@ -153,7 +183,7 @@ fn fill_msr<P: FilterPolicy>(words: &mut [u64; 1024], policy: &P)
                 ),
         decreases 1024 - w,
     {
-        let word = if w < 0x300 {
+        let word = if w < 0x200 {
             msr_word(policy, w as u64)
         } else {
             proof {
@@ -177,6 +207,7 @@ fn fill_msr<P: FilterPolicy>(words: &mut [u64; 1024], policy: &P)
     proof {
         proofs::lemma_msr_decides(words@, policy.view());
     }
+    EferExits { read: policy.msr_exits(EFER, false), write: policy.msr_exits(EFER, true) }
 }
 
 /// Word `w` of the IOPM: bit `k` is set iff `policy` intercepts port `64 * w + k`.
@@ -215,16 +246,17 @@ fn io_word<P: FilterPolicy>(policy: &P, w: u64) -> (word: u64)
     word
 }
 
-/// Word `w` of the MSRPM's three ranges: bit `k` is set iff `policy` intercepts the access that
-/// bit `64 * w + k` decides (`spec::msr_at`, a write if the bit is odd).
+/// Word `w` of the MSRPM's first two ranges, as a filled map holds it (`spec::filled_msr_bit`):
+/// bit `k` is set iff the access that bit `64 * w + k` numbers (`spec::msr_at`, a write if the bit
+/// is odd) is IA32_EFER's or one that `policy` intercepts.
 fn msr_word<P: FilterPolicy>(policy: &P, w: u64) -> (word: u64)
     requires
-        w < 0x300,
+        w < 0x200,
     ensures
         forall|k: u64|
-            k < 64 ==> #[trigger] hv_hwspec::bits::bit(word, k) == (policy.view().msr)(
-                spec::msr_at(64 * w + k),
-                (64 * w + k) % 2 == 1,
+            k < 64 ==> #[trigger] hv_hwspec::bits::bit(word, k) == spec::filled_msr_bit(
+                policy.view(),
+                64 * w + k,
             ),
 {
     let mut word = 0u64;
@@ -234,24 +266,22 @@ fn msr_word<P: FilterPolicy>(policy: &P, w: u64) -> (word: u64)
     }
     while k < 64
         invariant
-            w < 0x300,
+            w < 0x200,
             k <= 64,
             forall|j: u64|
-                j < 64 ==> #[trigger] hv_hwspec::bits::bit(word, j) == (j < k && (
-                policy.view().msr)(spec::msr_at(64 * w + j), (64 * w + j) % 2 == 1)),
+                j < 64 ==> #[trigger] hv_hwspec::bits::bit(word, j) == (j < k
+                    && spec::filled_msr_bit(policy.view(), 64 * w + j)),
         decreases 64 - k,
     {
         let i = 64 * w + k;
-        let base: u32 = if i >= 0x8000 {
-            0xc001_0000
-        } else if i >= 0x4000 {
+        let base: u32 = if i >= 0x4000 {
             0xc000_0000
         } else {
             0
         };
         let msr = base + ((i % 0x4000) / 2) as u32;
         assert(msr == spec::msr_at(i as int));
-        let exits = policy.msr_exits(msr, i % 2 == 1);
+        let exits = msr == EFER || policy.msr_exits(msr, i % 2 == 1);
         if exits {
             proof {
                 proofs::lemma_set_bit(word, k);
@@ -264,29 +294,31 @@ fn msr_word<P: FilterPolicy>(policy: &P, w: u64) -> (word: u64)
 }
 
 impl Filter {
-    /// The filter of `maps`, whose physical address is `pa`: the IOPM at `pa`, and the MSRPM at
-    /// `pa + 3000h`.
+    /// The filter of `maps`, whose physical address is `pa`, and of a policy that decides `efer` for
+    /// IA32_EFER: the IOPM at `pa`, and the MSRPM at `pa + 3000h`.
     ///
     /// # Safety
     ///
     /// `pa` is the physical address of `maps`, and its five frames are physically contiguous: the
     /// processor reads the IOPM's three frames from `pa` on and the MSRPM's two from `pa + 0x3000`
     /// on, so frames that are only virtually contiguous would let it read unrelated memory as maps.
-    pub unsafe fn new(maps: &'static Maps, pa: u64) -> (f: Filter)
+    pub unsafe fn new(maps: &'static Maps, pa: u64, efer: EferExits) -> (f: Filter)
         requires
             pa % 0x1000 == 0,
             pa + 0x3000 < 0x10_0000_0000_0000,
             spec::wraps(maps.io@),
+            spec::guarded(maps.msr@),
         ensures
-            f@ == spec::view(*maps),
+            f@ == spec::view_of(maps.io@, maps.msr@, efer),
             f.io_pa() == pa,
             f.msr_pa() == pa + 0x3000,
     {
-        Filter { io: &maps.io, io_pa: pa, msr: &maps.msr, msr_pa: pa + 0x3000 }
+        Filter { io: &maps.io, io_pa: pa, msr: &maps.msr, msr_pa: pa + 0x3000, efer }
     }
 
     /// The filter of IOPM `io` and MSRPM `msr`, at physical addresses `io_pa` and `msr_pa`, which
-    /// needn't be next to each other: filters can share `io`.
+    /// needn't be next to each other, and of a policy that decides `efer` for IA32_EFER: filters
+    /// can share `io`.
     ///
     /// # Safety
     ///
@@ -294,30 +326,37 @@ impl Filter {
     /// `msr_pa` that of `msr`, whose two frames are: the processor reads each map's frames from its
     /// address on, so frames that are only virtually contiguous would let it read unrelated memory
     /// as a map.
-    pub unsafe fn split(io: &'static Iopm, io_pa: u64, msr: &'static Msrpm, msr_pa: u64) -> (f:
-        Filter)
+    pub unsafe fn split(
+        io: &'static Iopm,
+        io_pa: u64,
+        msr: &'static Msrpm,
+        msr_pa: u64,
+        efer: EferExits,
+    ) -> (f: Filter)
         requires
             io_pa % 0x1000 == 0,
             io_pa < 0x10_0000_0000_0000,
             msr_pa % 0x1000 == 0,
             msr_pa < 0x10_0000_0000_0000,
             spec::wraps(io.words@),
+            spec::guarded(msr.words@),
         ensures
-            f@ == spec::view_of(io.words@, msr.words@),
+            f@ == spec::view_of(io.words@, msr.words@, efer),
             f.io_pa() == io_pa,
             f.msr_pa() == msr_pa,
     {
-        Filter { io: &io.words, io_pa, msr: &msr.words, msr_pa }
+        Filter { io: &io.words, io_pa, msr: &msr.words, msr_pa, efer }
     }
 
-    /// A filter's maps start on pages that the processor can address, and its IOPM makes every
-    /// access that wraps past port FFFFh exit (`spec::wraps`), as hv-virt's
-    /// `Filter::port_io_exits` states.
+    /// A filter's maps start on pages that the processor can address. Its IOPM makes every access
+    /// that wraps past port FFFFh exit (`spec::wraps`), as hv-virt's `Filter::port_io_exits`
+    /// states, and its MSRPM intercepts IA32_EFER and its third range (`spec::guarded`).
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
         &&& self.io_pa % 0x1000 == 0 && self.io_pa < 0x10_0000_0000_0000
         &&& self.msr_pa % 0x1000 == 0 && self.msr_pa < 0x10_0000_0000_0000
         &&& spec::wraps(self.io@)
+        &&& spec::guarded(self.msr@)
     }
 
     pub closed spec fn spec_io_pa(&self) -> u64 {
@@ -356,19 +395,24 @@ impl Filter {
         self.msr_pa
     }
 
-    /// An access to `msr`, a write if `write`, exits.
+    /// An access to `msr`, a write if `write`, exits to hv's interface.
     pub fn msr_exits(&self, msr: u32, write: bool) -> (r: bool)
         ensures
             r == (self@.msr)(msr, write),
     {
-        // The range that would hold `msr` (`spec::range_of`), and its first MSR.
-        let (range, base): (usize, u32) = if msr >= 0xc001_0000 {
-            (2, 0xc001_0000)
-        } else if msr >= 0xc000_0000 {
+        // The range that would hold `msr` if a policy decided it, and its first MSR.
+        let (range, base): (usize, u32) = if msr >= 0xc000_0000 {
             (1, 0xc000_0000)
         } else {
             (0, 0)
         };
+        if msr == EFER {
+            return if write {
+                self.efer.write
+            } else {
+                self.efer.read
+            };
+        }
         if msr - base >= 0x2000 {
             return true;
         }
