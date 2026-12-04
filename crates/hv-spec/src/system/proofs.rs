@@ -24,6 +24,7 @@ pub proof fn lemma_init(s: State)
     assert(inv_frames(s));
     // There are no children.
     assert(inv_children(s));
+    assert(inv_policies(s));
     // The only domain is the root's identity domain, and every device uses it.
     assert(inv_domains(s));
     // Every CPU runs its root VP.
@@ -60,6 +61,8 @@ pub proof fn lemma_init_exists()
         policy: Policy { msrs: Set::empty() },
         hypercall_policy: Set::empty(),
         hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        stale: Set::empty(),
+        flushes: Map::empty(),
         aspace: root_identity(frames, Perms::all()),
         large: Set::empty(),
         vps: map![cpu => vp],
