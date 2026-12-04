@@ -29,18 +29,16 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
 
 **OpenVMM's hv backend** provides the interface through the emulator, for a partition that OpenVMM runs with its
 `--hv` option, in layers in the fork:
-- on `hv/main` (nanvix/openvmm#152): the hypervisor leaves, with the hypervisor bit set, and the synthetic MSRs of
-  the hypercall page, the VP index, the reference counter, the TSC and APIC timer frequencies, and the
-  invariant-TSC control;
-- in review: the SynIC and its timers (nanvix/openvmm#153), the hypercalls that VMBus uses, `HvPostMessage` and
-  `HvSignalEvent` (nanvix/openvmm#154), the reference TSC page (nanvix/openvmm#157), and a 50 ms floor on periodic
-  synthetic timers (nanvix/openvmm#160, a v0 limit).
+- on `hv/main`: the hypervisor leaves, with the hypervisor bit set, and the synthetic MSRs of the hypercall page,
+  the VP index, the reference counter, the TSC and APIC timer frequencies, and the invariant-TSC control;
+- in review: the SynIC and its timers, the hypercalls that VMBus uses, `HvPostMessage` and `HvSignalEvent`, the
+  reference TSC page, and a 50 ms floor on periodic synthetic timers (a v0 limit).
 
 Its hypervisor leaves don't recommend the hypercalls for remote TLB flushes or for IPIs (owner decision, 2026-12-03).
 A guest then shoots down its TLBs with IPIs, and sends IPIs through its APIC's ICR, as on hardware, so the only
 hypercalls that the VMM serves in this step are VMBus's. Without `--hv`, children run unenlightened: they get no
 hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses and #UD for their VMCALLs. With `--hv`,
-the hypercalls come with nanvix/openvmm#154, and the hypercall page's state isn't saved or restored yet.
+the hypercalls come with their layer, and the hypercall page's state isn't saved or restored yet.
 
 **OpenVMM's emulator** provides the whole interface wherever the host lacks it: in OpenVMM's emulated mode on
 Windows, in its macOS backend, and in OpenHCL's paravisor for confidential VMs. It covers:
