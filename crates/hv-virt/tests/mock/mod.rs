@@ -81,8 +81,10 @@ pub struct Block {
     shadow: bool,
     nmi_blocked: bool,
     injection: Option<Injection>,
-    interrupt_window: bool,
-    nmi_window: bool,
+    /// The interrupt-window control that the last plan set.
+    pub interrupt_window: bool,
+    /// The NMI-window control that the last plan set.
+    pub nmi_window: bool,
     intercepts: Intercepts,
     filter: Filter,
     cr0_owned: Owned,
@@ -159,6 +161,7 @@ impl Block {
             Exit::Wbinvd => x.wbinvd,
             Exit::Rdpmc => x.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
+            Exit::MachineCheck { entry } => entry || x.exceptions & (1 << 18) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer.is_some(),
@@ -330,6 +333,7 @@ impl Cpu {
 
 impl Processor for Cpu {
     type Block = Block;
+    type EntryCaps = ();
 
     fn capabilities(&self) -> Caps {
         self.caps
@@ -384,7 +388,12 @@ impl Processor for Cpu {
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
-        if run.exit.exit == Exit::Gated {
+        // Nothing runs after a gated entry or a machine check that fails the entry: the block keeps
+        // its launch state, and the planned injection comes back.
+        if matches!(
+            run.exit.exit,
+            Exit::Gated | Exit::MachineCheck { entry: true }
+        ) {
             return ExitInfo {
                 interrupted: block.injection.take(),
                 ..run.exit
