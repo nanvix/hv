@@ -248,7 +248,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// one of hv's frames: no partition's EPT may share it, since CPUs tag what they cache with it
     /// (T4). It also refuses an EPT or a domain whose reserve, where its tables come from, the boot
     /// pool in hv, holds a frame that isn't in hv's own memory: no guest or device may write a
-    /// table that CPUs or IOMMUs walk (T4's O1).
+    /// table that CPUs or IOMMUs walk (T4's O1). The table keeps `iommu` as the root's identity
+    /// domain (`domain`), so boot's traces of the IOMMUs reach it (`o1::takeover`).
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
         Option<Self>)
         requires
@@ -287,6 +288,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 #![trigger table->0.agrees(s)]
                 s.ops == cpus.ops() && s.gens == cpus.gens() && s.last == cpus.last()
                     ==> table->0.agrees(s),
+            table is Some ==> table->0.domain() == iommu,
     {
         let root_table = ept.root() / 4096;
         proof {
