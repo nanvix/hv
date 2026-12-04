@@ -26,6 +26,12 @@ pub open spec fn frame_set(frames: [u64; 4]) -> Set<Frame> {
     set![frames[0] as nat, frames[1] as nat, frames[2] as nat, frames[3] as nat]
 }
 
+/// The frames of a partition's metadata, `owners`, by the VP that each belongs to, that belong to the
+/// VPs below index `i`.
+pub open spec fn below(owners: Map<Frame, nat>, i: nat) -> Set<Frame> {
+    owners.dom().filter(|f: Frame| owners[f] < i)
+}
+
 /// The frames of `f` are distinct.
 pub open spec fn distinct(f: [u64; 4]) -> bool {
     &&& f[0] != f[1]

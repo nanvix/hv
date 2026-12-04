@@ -551,9 +551,11 @@ In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it do
   `hv1_emulator` publishes a TSC-backed page. Without it, guests fall back to the reference
   counter MSR, which exits on every read.
 
-In M7 (`hyperv-enlightenments`) hv adds verified fast paths: the VP index, the reference TSC page,
-the APIC MSRs, synthetic timers, the SynIC, the VP assist page, and the flush and IPI hypercalls.
-Their state then moves into `GetVpState`, as in `virt_mshv`.
+In M7 (`hyperv-enlightenments`), forwarding comes first, and the VMM doesn't recommend the flush and
+IPI hypercalls, so guests use IPIs (owner decision, 2026-12-03). Then hv adds verified fast paths,
+each one opted into per partition at setup: the VP index, the reference TSC page, the APIC MSRs,
+synthetic timers, the SynIC, the VP assist page, and the flush and IPI hypercalls. Their state then
+moves into `GetVpState`, as in `virt_mshv` ([enlightenments](architecture/enlightenments.md)).
 
 ## 10. Guest memory, GVA translation, and APIC state
 

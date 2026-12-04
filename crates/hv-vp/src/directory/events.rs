@@ -29,6 +29,8 @@ use vstd::tokens::InstanceId;
 use hv_spec::state::Event;
 #[cfg(verus_only)]
 use hv_spec::state::IrqSource;
+#[cfg(verus_only)]
+use hv_virt::event::spec::highest;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -47,7 +49,7 @@ use protocol::EventProtocol;
 #[cfg(verus_only)]
 use protocol::within;
 #[cfg(verus_only)]
-use spec::{ALL, after, collected, count, highest, place, quiet, standing, vectors};
+use spec::{ALL, after, collected, count, place, quiet, standing, vectors};
 
 verus! {
 

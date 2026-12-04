@@ -9,11 +9,12 @@ use vstd::prelude::*;
 use vstd::std_specs::bits::{axiom_u64_leading_zeros, u64_leading_zeros};
 
 use hv_spec::state::Event;
+use hv_virt::event::spec::highest;
 
 use super::protocol::{Words, grown, none, within};
 use super::spec::{
-    ALL, after, asserted, cleared, collected, count, highest, kept, low, ones, place, quiet,
-    standing, vectors,
+    ALL, after, asserted, cleared, collected, count, kept, low, ones, place, quiet, standing,
+    vectors,
 };
 use super::{Entry, NMI, WORDS};
 

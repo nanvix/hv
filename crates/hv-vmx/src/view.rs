@@ -59,11 +59,12 @@ pub fn access_rights(a: u64) -> (ar: u32)
     ensures
         spec::attributes(ar) == a,
         ar < 0x2_0000,
+        (ar & 0x1_0000 != 0) == (ar & 0x80 == 0),
 {
     let a = a as u32;
     if a & 0x80 == 0 {
         assert((a | 0x1_0000) & 0x1_0000 != 0 && (a | 0x1_0000) & 0xff7f == a && (a | 0x1_0000)
-            < 0x2_0000) by (bit_vector)
+            < 0x2_0000 && (a | 0x1_0000) & 0x80 == 0) by (bit_vector)
             requires
                 a <= 0xffff && a & 0x80 == 0,
         ;
@@ -124,6 +125,7 @@ pub fn activity_state(a: Activity) -> (state: u32)
 pub fn injection_fields(i: Option<Injection>) -> (f: (u32, u32, u32))
     ensures
         spec::injection(f.0, f.1, f.2) == i,
+        i is None ==> f.0 & 0x8000_0000 == 0,
 {
     match i {
         None => {
@@ -223,6 +225,8 @@ pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) ->
         spec::nmi_blocked(r) == nmi_blocked,
         r & !0xb == intr & !0xb,
         shadow && !interrupts ==> r & 1 == 0,
+        r & 1 != 0 ==> interrupts,
+        r & 3 != 3,
 {
     let kind: u32 = if !shadow {
         0
@@ -238,7 +242,8 @@ pub fn blocking(intr: u32, interrupts: bool, shadow: bool, nmi_blocked: bool) ->
     };
     assert((((intr & !0xb) | kind | nmi) & 3 != 0) == (kind != 0) && (((intr & !0xb) | kind | nmi)
         & 8 != 0) == (nmi != 0) && ((intr & !0xb) | kind | nmi) & !0xb == intr & !0xb && (kind != 1
-        ==> ((intr & !0xb) | kind | nmi) & 1 == 0)) by (bit_vector)
+        ==> ((intr & !0xb) | kind | nmi) & 1 == 0) && ((intr & !0xb) | kind | nmi) & 3 != 3)
+        by (bit_vector)
         requires
             kind <= 2,
             nmi == 0 || nmi == 8,
@@ -256,6 +261,7 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
         spec::interrupt_window(r.1) == spec::interrupt_window(proc1),
         spec::nmi_window(r.1) == spec::nmi_window(proc1),
         r.1 & 0x8000_0000 == proc1 & 0x8000_0000 && r.2 & 0x80 == proc2 & 0x80,
+        (r.0 & 0x20 != 0) == (r.0 & 8 != 0),
 {
     let e: u32 = if x.external_interrupt {
         1
@@ -305,7 +311,8 @@ pub fn intercept_controls(pin: u32, proc1: u32, proc2: u32, x: Intercepts) -> (r
     let pin_new = (pin & !0x29) | e | n;
     let proc1_new = (proc1 & !0x6018_0c80) | h | m | r | c8 | mo | p;
     let proc2_new = (proc2 & !0x40) | w;
-    assert((pin_new & 1 != 0) == (e != 0) && (pin_new & 8 != 0) == (n != 0)) by (bit_vector)
+    assert((pin_new & 1 != 0) == (e != 0) && (pin_new & 8 != 0) == (n != 0) && (pin_new & 0x20 != 0)
+        == (pin_new & 8 != 0)) by (bit_vector)
         requires
             pin_new == (pin & !0x29) | e | n,
             e == 0 || e == 1,
