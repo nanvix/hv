@@ -101,9 +101,11 @@ pub fn form(code: u16) -> (f: Option<Form>)
         // Translation and events: translate a GVA, assert an interrupt.
         0x0301 => Some(with_output),
         0x0302 => Some(simple),
-        // Policy: get the supported CPUID, set a VP's CPUID, set the MSR policy.
+        // Policy: get the supported CPUID, set a VP's CPUID, set the MSR policy, set the hypercall
+        // policy.
         0x0401 => Some(with_output),
         0x0402 | 0x0403 => Some(simple),
+        0x0404 => Some(simple),
         // Diagnostics: read the log, read the counters.
         0x0501 | 0x0502 => Some(with_output),
         _ => None,
@@ -175,6 +177,7 @@ pub fn decode(rcx: u64, rdx: u64, r8: u64) -> (r: Result<Decoded, Malformed>)
             &&& m.reps <= control::MAX_REPS
             &&& m.status.0 != status::SUCCESS.0
             &&& m.status.0 != status::INSUFFICIENT_MEMORY.0
+            &&& m.status.0 != status::INSUFFICIENT_BUFFER.0
         },
 {
     proof {

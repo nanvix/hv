@@ -32,10 +32,13 @@ pub struct State {
     pub state: &'static str,
     /// The VMM's process, while it runs.
     pub pid: Option<u32>,
+    /// Why a failed service failed: the VMM's exit status, such as OpenVMM's when the guest
+    /// resets or triple-faults (`vmm::RESET_STATUS`, `CRASH_STATUS`), or the signal that killed it.
+    pub failure: Option<String>,
 }
 
 /// The properties that the services' states come from.
-const PROPERTIES: &str = "ActiveState,FreezerState,MainPID";
+const PROPERTIES: &str = "ActiveState,FreezerState,MainPID,ExecMainCode,ExecMainStatus";
 
 /// The states of the partitions `names`.
 pub fn states(names: &[String]) -> Result<Vec<State>> {
@@ -80,7 +83,17 @@ fn state(block: &str) -> State {
         _ => "stopped",
     };
     let pid = property("MainPID").parse().ok().filter(|&pid| pid != 0);
-    State { state, pid }
+    // ExecMainCode is the main process's si_code: CLD_EXITED (1), CLD_KILLED (2), or CLD_DUMPED (3).
+    let failure = match (state, property("ExecMainCode"), property("ExecMainStatus")) {
+        ("failed", "1", status) if status != "0" => Some(format!("status {status}")),
+        ("failed", "2" | "3", signal) => Some(format!("signal {signal}")),
+        _ => None,
+    };
+    State {
+        state,
+        pid,
+        failure,
+    }
 }
 
 #[cfg(test)]

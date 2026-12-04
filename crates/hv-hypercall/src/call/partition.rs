@@ -41,6 +41,7 @@ pub fn run<H: PartitionCalls>(
         form(hv_spec::abi::code(rcx as nat)) is Some,
     ensures
         final(h).refines(r.2@),
+        final(h).kept(old(h)),
         forall|i: Inputs|
             i.rcx == rcx && i.rdx == rdx && i.page == input@ ==> {
                 &&& crate::call::spec::simple_ran(pre@, r.2@, #[trigger] decode(i), r.0, r.3@)
@@ -56,6 +57,9 @@ pub fn run<H: PartitionCalls>(
             },
         r.1 == 0 || r.1 == 8,
 {
+    proof {
+        h.lemma_kept_refl();
+    }
     let code = control::code(rcx);
     let none = Ghost(Output::None);
     if code == call_code::CREATE_PARTITION.0 {

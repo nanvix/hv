@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Tables in frames that hv reaches through a mapping of physical memory.
+//! Tables in frames that hv reaches through a mapping of physical memory, and RAM that hv reads
+//! through the same mapping.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -119,6 +120,47 @@ impl TableMem for DirectMem {
     fn forget(&mut self, frame: u64) {
         self.contents = Ghost(self.contents@.remove(frame));
         self.history = Ghost(self.history@.push(self.contents@));
+    }
+}
+
+/// RAM that hv reads at its physical address plus a fixed offset, the base of hv's direct map, one
+/// 8-byte word at a time: what hv's reads of a child's memory load. Trusted (docs/TRUSTED.md): it
+/// loads through raw pointers. It says nothing about the values: the child and other processors
+/// may write a word between two loads of it, so a reader that needs one memory reads each word
+/// once (hv-guest's `memo`).
+pub struct DirectRam {
+    offset: u64,
+}
+
+impl DirectRam {
+    /// RAM that hv reads at its physical address plus `offset`.
+    ///
+    /// # Safety
+    ///
+    /// `offset` must be a multiple of 8, as the base of hv's direct map is, so that the address of
+    /// an 8-byte-aligned word stays aligned. Each word that a load reaches must be RAM, mapped at
+    /// its address plus `offset`, for as long as the value lives. hv reads a child's memory only
+    /// where the child's address space maps it, during a call that keeps those frames from going
+    /// back to the root.
+    #[verifier::external_body]
+    pub unsafe fn new(offset: u64) -> Self {
+        DirectRam { offset }
+    }
+
+    /// Loads the 8 bytes at `addr`, an 8-byte-aligned physical address: whatever the word holds
+    /// at that moment.
+    #[verifier::external_body]
+    pub fn load(&self, addr: u64) -> u64
+        requires
+            addr & 7 == 0,
+            addr < 0x10_0000_0000_0000,
+    {
+        let word = addr.wrapping_add(self.offset) as *mut u64;
+        // SAFETY: the word is RAM mapped at its address plus the offset (`DirectRam::new`), and
+        // 8-byte aligned, since the address and the offset are. Other processors may store to it
+        // meanwhile, so the load is atomic and reads it whole.
+        let word = unsafe { AtomicU64::from_ptr(word) };
+        word.load(Ordering::Relaxed)
     }
 }
 

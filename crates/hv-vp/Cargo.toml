@@ -15,6 +15,7 @@ publish.workspace = true
 hv-abi-verus = { path = "../hv-abi-verus" }
 hv-hwspec = { path = "../hv-hwspec" }
 hv-hypercall = { path = "../hv-hypercall" }
+hv-intrinsics = { path = "../hv-intrinsics" }
 hv-partition = { path = "../hv-partition" }
 hv-spec = { path = "../hv-spec" }
 hv-virt = { path = "../hv-virt" }
