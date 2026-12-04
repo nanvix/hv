@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-04, main at `4b6c557c`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-04, main at `48e7b4bd`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -60,7 +60,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps; the nested-paging format, with EPT and NPT as its instances, and hv-ept's managers over it | — | T4's gaps |
 | [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot, with the identity domain's bound computed in verified code; the boot table from the platform's description, which hv builds its frame table with; the root EPT's runs at boot | — | The boot inputs' raw reads are trusted |
-| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; the intercept filter and the sleep checks; VT-d; the lock bits' check, which fails closed; the root's VMCSs; the SMI command port's case; the console's UART on any COM port; CR0.NW kept clear; the host bridges' table, with SMRR's coverage of TSEG | The MTRR glue; the sleep-register refusal in verified code | The test machine |
+| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; the intercept filter and the sleep checks, decided in verified code; VT-d; the lock bits' check, which fails closed; the root's VMCSs; the SMI command port's case; the console's UART on any COM port; CR0.NW kept clear; the host bridges' table, with SMRR's coverage of TSEG | The MTRR glue | The test machine |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's and its protocol's steps, purges, and calls that change no EPT; the calls' kept relation, which every call of the table keeps; a hold's trace, its pairs, and settled EPTs; every CPU's state at a hold's end; kept's domain conjunct and drops clauses; the IOMMUs' caches through a hold; `system_ok` at a hold's end and at the start; the root's adapters; the glue's helpers; the IOMMUs' caches from takeover | — | The glue's obligations (traces, the running clause) and boot's premises for the base; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; NMIs unblocked after a cut-short delivery; the vLAPIC's models M1 to M3 and of its modes and timer, its vector sets, its register accesses, its IPIs, IA32_APIC_BASE, and its timer; the vLAPIC's local interrupts and injection interface | What blocks a child's events; the slot's snapshot and its ghost view | The snapshot's use in the child loop; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices, VP-call reasons included; what a child's block gives hv; hv-vp's register split; the software switch of CR2 and the debug registers; the mitigations across VM entries and exits; the children's filter and the exits that reach past their registers; the split's credit to the backend; each CPU's mitigations, from Intel's enumeration and AMD's | The split's refinement to the model; a child's CPUID in verified code | The other handled exits; the CPU check for a child's IA32_SPEC_CTRL |
@@ -146,6 +146,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   as each handling says (#1104), acpi-root-view. That proof covers every platform that hv starts on: hv refuses to
   start where a sleep register isn't a PM1 control register in I/O space (`pm1_only`, which #608's boot check gives),
   and it polices firmware's S4BIOS request at the FADT's SMI command port, if it names one (#1269), acpi-root-view.
+  hv-acpi decides in verified code which sleep registers and SMI command ports boot refuses, and finds the DSDT's
+  `\_S5_`, with a contract that states what `lemma_confines` takes of the platform, so that the glue only copies its
+  result (`sleep::controls::find`, #1373), acpi-root-view.
   The intercept filter, with boot's refusal of the sleep registers and SMI command ports that hv doesn't police: a
   sleep control register, a PM1 control register outside I/O space or past its first port's bit 0, or a PM1_CNT_LEN
   below 2 (#608), and a PM1 control register or an SMI command port at an I/O address past FFFFh (#1268), root-vmx;
@@ -178,9 +181,6 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   about the platform.
 - **In review.**
   - The glue that applies the root's MTRR writes (#758), root-vmx.
-  - hv's refusal of the sleep registers that the root's port policy can't police, with the DSDT's `\_S5_` lookup,
-    moved from the trusted glue into verified hv-acpi, whose contract states what `lemma_confines` takes of the
-    platform, with no change in behavior (`sleep::controls::find`, #1373), acpi-root-view.
 - **Open.**
   - v0's bare metal supports only the families with IA_UNTRUSTED (owner, 2026-12-04): no 6th to 10th generation, so
     the root policy that would deny the root's writes to their VT-d windows, MCHBAR, and PCIEXBAR isn't needed. The
