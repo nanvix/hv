@@ -69,16 +69,17 @@ impl Binding {
 /// parks shut (`Slot::park_shut`).
 pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>);
 
-/// Dispatches the VP in `slot`, of key `key`, on `cpu`, the CPU that `binding` describes, and runs
-/// it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives before
-/// each entry. It holds the VP while it checks it: not shut down, and its control block passes the
-/// entry checks. It runs the VP only if the checks pass, and either way parks it again with its
-/// control block clear, so that any CPU may load it next, unless the VP shut down. A VP that a
-/// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
-/// running on `cpu`: the caller parks it shut (`Slot::park_shut`) and keeps its token, and until
-/// then a partition call finds it running rather than waiting for it. A slot whose VP is parked
-/// shut refuses the dispatch with nothing to return. It counts the runs in the slot. The directory
-/// keeps every parked record idle for CPUs with capabilities `caps`.
+/// Dispatches the VP in `slot`, whose key is `key`, on `cpu`, the CPU that `binding` describes, and
+/// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
+/// before each entry. It holds the VP while it checks it: not shut down, and its control block
+/// passes the entry checks. It runs the VP only if the checks pass, and either way parks it again
+/// with its control block clear, so that any CPU may load it next, unless the VP shut down. A VP
+/// that a triple fault shut down, in the run or before it, comes back to the caller instead,
+/// claimed as running on `cpu`: the caller parks it shut (`Slot::park_shut`) and keeps its token,
+/// and until then a partition call finds it running rather than waiting for it. A slot whose VP is
+/// parked shut refuses the dispatch with nothing to return. It counts the runs in the slot. The
+/// directory keeps every parked record idle for CPUs with capabilities `caps`. Since the slot's key
+/// names its VP in the directory, `binding` keeps telling apart the VPs that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -88,6 +89,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     Ghost(caps): Ghost<Caps>,
 ) -> (r: Dispatched<P::Block, M>)
     requires
+        key as nat == slot.key(),
         old(binding).cpu < slot.cpus(),
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
