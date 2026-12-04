@@ -80,7 +80,15 @@ also refuses to start unless one unit is the catch-all, whose DMAR entry covers 
 lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated. QEMU's DMAR lists its devices
 explicitly instead, so a development-only `hv.toml` override, off by default and documented as unsafe, lets hv
 start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the root identity domain,
-which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
+which maps every frame below the end of the memory that the platform describes, except hv's (orchestrator
+decision, provisional, 2026-12-04). That end is the highest among the first 4 GiB, the memory map's RAM and hv's
+regions (the frame table's span), and the RMRRs, or the address width that the domain translates if that's lower.
+So the domain's tables grow with the memory installed, not with the address width, which on units without 1-GiB
+pages could make them outgrow the boot pool. hv still refuses to start where they do, with units that have only
+4-KiB pages and a very large memory ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). A device's DMA
+above that end, such as peer-to-peer DMA to another device's high BAR, faults, as under Linux's identity domain.
+The unit records the fault, and hv logs it at the end of boot; the Stats and LogRead glue that also logs faults at
+run time is in review. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
 and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
 writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: the root's
 identity EPT, its own page tables, VMCSs. It writes the root's boot blocks after VT-d is up too, although they're in

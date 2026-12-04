@@ -163,13 +163,29 @@ pub fn segments(dmar: &Dmar) -> Vec<Segment> {
         .collect()
 }
 
-/// The first frame past those that the identity domain over `dmar`'s units maps: the frame table
-/// `table`'s limit, or the first frame past the widest addresses that both the units (the DMAR's
-/// host address width) and the domain's 4-level tables translate, whichever is lower. The domain
-/// maps every frame below it except hv's, and no frame past it.
+/// The first frame past those that the identity domain over `dmar`'s units maps, the lowest of:
+/// - the frame table `table`'s limit;
+/// - the first frame past the widest addresses that both the units (the DMAR's host address
+///   width) and the domain's 4-level tables translate;
+/// - the first frame past the memory that the platform describes: the table's span (the first
+///   4 GiB and the memory map's RAM and hv regions) and the RMRRs.
+///
+/// The domain maps every frame below it except hv's, and no frame past it, so its tables grow with
+/// the memory that the platform describes, not with the address width. A device's DMA above that
+/// memory, such as peer-to-peer DMA to another device's high BAR, faults.
 pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
     let bits = (u64::from(dmar.haw) + 1).min(DOMAIN_BITS);
-    table.frames().min(1 << bits.saturating_sub(12))
+    // `FrameTable::from_platform` refused every RMRR that touches no frame.
+    let described = dmar
+        .rmrrs
+        .iter()
+        .filter_map(Rmrr::frames)
+        .map(|frames| frames.start + frames.pages)
+        .fold(table.span(), u64::max);
+    table
+        .frames()
+        .min(1 << bits.saturating_sub(12))
+        .min(described)
 }
 
 /// Brings up every unit that `dmar` describes, translating with the root identity domain over
