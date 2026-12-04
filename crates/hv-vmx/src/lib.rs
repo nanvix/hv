@@ -22,10 +22,12 @@ pub mod block;
 pub mod caps;
 pub mod checks;
 pub mod cpu;
+pub mod exits;
 pub mod filter;
 #[cfg(test)]
 mod fixtures;
 pub mod offer;
+pub mod processor;
 pub mod run;
 pub mod view;
 pub mod vmcs;
