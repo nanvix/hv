@@ -64,17 +64,24 @@ pub fn bench_map(hv: &Hv, mib: u64, out: &mut impl Write) -> Result<()> {
     Ok(())
 }
 
-/// Asks the kernel to back `bytes` with huge pages if `huge`, and with 4 KiB pages otherwise.
+/// Asks the kernel to back `bytes` with huge pages if `huge`, and with 4 KiB pages otherwise. The
+/// allocator's zeroing has faulted the pages in already, with whatever backing the kernel picked,
+/// and advice doesn't change the backing of present pages: so they go first (`MADV_DONTNEED`,
+/// which leaves private anonymous memory reading as zeros), and fault in again as advised.
 #[cfg(target_os = "linux")]
 fn advise(bytes: &mut [u8], huge: bool) -> Result<()> {
-    let advice = if huge {
+    let backing = if huge {
         libc::MADV_HUGEPAGE
     } else {
         libc::MADV_NOHUGEPAGE
     };
-    // SAFETY: The range is the memory's, and the advice changes only how it's backed.
-    let result = unsafe { libc::madvise(bytes.as_mut_ptr().cast(), bytes.len(), advice) };
-    ensure!(result == 0, "madvise: {}", std::io::Error::last_os_error());
+    for advice in [libc::MADV_DONTNEED, backing] {
+        // SAFETY: The range is the memory's, which nothing else references, and is private and
+        // anonymous: the advice drops its zeroed pages or changes how it's backed, not what it
+        // reads.
+        let result = unsafe { libc::madvise(bytes.as_mut_ptr().cast(), bytes.len(), advice) };
+        ensure!(result == 0, "madvise: {}", std::io::Error::last_os_error());
+    }
     Ok(())
 }
 
