@@ -33,7 +33,8 @@ that stays unproven; see each path's "Nothing checks".
 
   That state abstracts to `init`: one running root VP per CPU, with no events and no run pages. `init` leaves the
   activity open, so parked APs count. Its platform holds the boot facts that hv checked or set:
-  - the lock bits are closed (`locked`);
+  - the lock bits are closed (`locked`). Nothing on main checks them yet: hv's refusal to start while one is open is
+    planned (#1250 marks it so), so until it lands this fact rests on the platform's firmware;
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs the policies' description and its proof (#1104), hv-vp's proof that its
     ICR emulation meets `ipi_confined` (#1135), both on main, and boot's refusal of sleep registers that hv doesn't
