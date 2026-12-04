@@ -31,7 +31,9 @@ use vstd::prelude::*;
 
 use super::*;
 
+pub mod caches;
 pub mod cpu;
+pub mod release;
 pub mod table;
 
 verus! {

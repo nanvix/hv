@@ -15,9 +15,13 @@ use crate::fixed::spec::power_up_state;
 #[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
 #[cfg(verus_only)]
-use hv_hwspec::lapic::access::{Apic, LVT_MASK, lvt_index, masked_lvt, read_allows, write_allows};
+use hv_hwspec::lapic::access::{
+    Apic, LVT_MASK, lvt_index, masked_lvt, read_allows, reserved_access_allows, write_allows,
+};
 #[cfg(verus_only)]
-use hv_hwspec::lapic::regs::{lvt_status_bits, lvt_writable_bits, writable};
+use hv_hwspec::lapic::regs::{
+    lvt_status_bits, lvt_writable_bits, rdmsr_faults, writable, wrmsr_faults, x2apic_reg, xapic_reg,
+};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -58,14 +62,14 @@ pub enum Effect {
 
 /// The logical x2APIC ID that x2APIC mode derives from x2APIC ID `id`: the cluster ID, the ID's
 /// bits 19:4, in bits 31:16, and the bit that the ID's bits 3:0 select in bits 15:0.
-pub fn logical_id(id: u32) -> (r: u64)
+pub fn logical_id(id: u32) -> (r: u32)
     ensures
-        r == hv_hwspec::apic::logical_id(id),
+        r as u64 == hv_hwspec::apic::logical_id(id),
 {
     proof {
         lemma_logical_id(id);
     }
-    (((id as u64 & 0xf_fff0) >> 4u64) << 16u64) | (1u64 << (id as u64 & 0xf))
+    (((id & 0xf_fff0) >> 4u32) << 16u32) | (1u32 << (id & 0xf))
 }
 
 /// The index of LVT entry `e` in `Registers::lvt`: the model's index, but for the CMCI entry,
@@ -144,42 +148,53 @@ impl Registers {
         ensures
             read_allows(self@, r@, x2apic, value),
     {
+        if x2apic && matches!(r, Reg::Icr) {
+            self.icr
+        } else {
+            self.read32(r, x2apic) as u64
+        }
+    }
+
+    /// `read`, for the registers that 32 bits hold: all but the x2APIC ICR.
+    fn read32(&self, r: Reg, x2apic: bool) -> (value: u32)
+        requires
+            word_in_range(Some(r)),
+            !(x2apic && r is Icr),
+        ensures
+            read_allows(self@, r@, x2apic, value as u64),
+    {
+        proof {
+            lemma_reads(self.xapic_id, self.icr);
+        }
         match r {
             Reg::Id => if x2apic {
-                self.x2apic_id as u64
+                self.x2apic_id
             } else {
-                (self.xapic_id as u64) << 24u64
+                (self.xapic_id as u32) << 24u32
             },
-            Reg::Version => VERSION as u64,
-            Reg::Tpr => self.fixed.tpr() as u64,
-            Reg::Ppr => self.fixed.ppr() as u64,
+            Reg::Version => VERSION,
+            Reg::Tpr => self.fixed.tpr() as u32,
+            Reg::Ppr => self.fixed.ppr() as u32,
             Reg::Ldr => if x2apic {
                 logical_id(self.x2apic_id)
             } else {
-                self.ldr as u64
+                self.ldr
             },
-            Reg::Dfr => (self.dfr | 0x0fff_ffff) as u64,
-            Reg::Svr => self.fixed.svr() as u64,
-            Reg::Isr(k) => self.fixed.isr().word(k) as u64,
-            Reg::Tmr(k) => self.fixed.tmr().word(k) as u64,
-            Reg::Irr(k) => self.fixed.irr().word(k) as u64,
-            Reg::Esr => self.esr as u64,
+            Reg::Dfr => self.dfr | 0x0fff_ffff,
+            Reg::Svr => self.fixed.svr(),
+            Reg::Isr(k) => self.fixed.isr().word(k),
+            Reg::Tmr(k) => self.fixed.tmr().word(k),
+            Reg::Irr(k) => self.fixed.irr().word(k),
+            Reg::Esr => self.esr,
             Reg::Lvt(e) => {
                 let value = self.lvt[lvt_slot(e)];
                 proof {
                     lemma_u32_wide(value);
                 }
-                value as u64
+                value
             },
-            Reg::Icr => if x2apic {
-                self.icr
-            } else {
-                proof {
-                    lemma_icr_read(self.icr);
-                }
-                self.icr & 0xffff_efff
-            },
-            Reg::IcrHigh => self.icr >> 32u64,
+            Reg::Icr => (self.icr & 0xffff_efff) as u32,
+            Reg::IcrHigh => (self.icr >> 32u64) as u32,
             Reg::Eoi | Reg::SelfIpi | Reg::InitialCount | Reg::CurrentCount | Reg::Dcr => 0,
         }
     }
@@ -285,6 +300,67 @@ impl Registers {
             | Reg::Tmr(_)
             | Reg::Irr(_)
             | Reg::CurrentCount => Effect::None,
+        }
+    }
+
+    /// RDMSR of `msr` in x2APIC mode: `None` if it raises #GP, and otherwise the value read.
+    pub fn rdmsr(&self, msr: u32) -> (r: Option<u64>)
+        ensures
+            r is None <==> rdmsr_faults(VERSION, msr),
+            r matches Some(value) ==> read_allows(
+                self@,
+                x2apic_reg(VERSION, msr).unwrap(),
+                true,
+                value,
+            ),
+    {
+        let reg = Reg::rdmsr(msr)?;
+        Some(self.read(reg, true))
+    }
+
+    /// WRMSR of `value` to `msr` in x2APIC mode: `None` if it raises #GP, which changes nothing,
+    /// and otherwise the write's effect.
+    pub fn wrmsr(&mut self, msr: u32, value: u64) -> (r: Option<Effect>)
+        ensures
+            r is None <==> wrmsr_faults(VERSION, msr, value),
+            r is None ==> final(self)@ == old(self)@,
+            r matches Some(e) ==> write_allows(
+                old(self)@,
+                final(self)@,
+                x2apic_reg(VERSION, msr).unwrap(),
+                true,
+                value,
+                e@,
+            ),
+    {
+        let reg = Reg::wrmsr(msr, value)?;
+        Some(self.write(reg, true, value))
+    }
+
+    /// A read of index `i` of the xAPIC page, at offset `16 * i`, in xAPIC mode: the register's
+    /// value, or 0 at a reserved offset.
+    pub fn xapic_read(&self, i: u64) -> (value: u32)
+        ensures
+            xapic_reg(VERSION, i) matches Some(r) ==> read_allows(self@, r, false, value as u64),
+    {
+        match Reg::xapic(i) {
+            Some(reg) => self.read32(reg, false),
+            None => 0,
+        }
+    }
+
+    /// A write of `value` to index `i` of the xAPIC page in xAPIC mode, and its effect. A write
+    /// to a reserved offset changes nothing.
+    pub fn xapic_write(&mut self, i: u64, value: u32) -> (e: Effect)
+        ensures
+            match xapic_reg(VERSION, i) {
+                Some(r) => write_allows(old(self)@, final(self)@, r, false, value as u64, e@),
+                None => reserved_access_allows(old(self)@, final(self)@) && e is None,
+            },
+    {
+        match Reg::xapic(i) {
+            Some(reg) => self.write(reg, false, value as u64),
+            None => Effect::None,
         }
     }
 }
