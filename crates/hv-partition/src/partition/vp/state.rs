@@ -128,6 +128,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             count > 0 ==> root_ram(pre@, first as nat),
         ensures
             final(self).refines(r.2@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.3@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -345,6 +346,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
