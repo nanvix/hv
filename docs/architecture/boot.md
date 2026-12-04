@@ -21,7 +21,9 @@ its deposit pool, the most partitions that it holds, the root's included, and ho
 before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
 most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
-of being ignored.
+of being ignored. One more setting is for development platforms only and weakens hv's protections:
+`unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
+as on QEMU. It's off by default, and hv logs a warning on every boot with it, whatever the log level.
 
 ## End-to-end sequence
 
@@ -39,7 +41,7 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open
+    Note over B: validate BootInfo, parse ACPI (DMAR first)<br/>reserve RMRR and ACPI regions<br/>refuse to start if a lock bit is open (planned)
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
     Note over B: own page tables
@@ -62,9 +64,10 @@ clear on any thread shuts the machine down. It then parks the sibling in hv for 
 
 ## VT-d first
 
-hv parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
-checks that firmware locked the chipset registers that could remap memory or move the IOMMU's registers, and it
-refuses to start if a lock bit is open. It refuses a DMAR without units, a unit outside PCI segment 0, the only one
+hv parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It is
+to check that firmware locked the chipset registers that could remap memory or move the IOMMU's registers, and to
+refuse to start if a lock bit is open; that check isn't implemented yet ([open points](#open-points)). It refuses a
+DMAR without units, a unit outside PCI segment 0, the only one
 that v0 drives, and register bases that are 0, not 4-KByte-aligned, or shared by two units. It also refuses to
 start unless every unit drains and needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
 of version 2 or later always drains, and an older one must drain on request (CAP.DRD and DWD), which hv then always
@@ -77,7 +80,15 @@ also refuses to start unless one unit is the catch-all, whose DMAR entry covers 
 lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated. QEMU's DMAR lists its devices
 explicitly instead, so a development-only `hv.toml` override, off by default and documented as unsafe, lets hv
 start there (owner decision, 2026-12-02). It then enables VT-d on every DRHD with the root identity domain,
-which leaves out hv's frames. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
+which maps every frame below the end of the memory that the platform describes, except hv's (orchestrator
+decision, provisional, 2026-12-04). That end is the highest among the first 4 GiB, the memory map's RAM and hv's
+regions (the frame table's span), and the RMRRs, or the address width that the domain translates if that's lower.
+So the domain's tables grow with the memory installed, not with the address width, which on units without 1-GiB
+pages could make them outgrow the boot pool. hv still refuses to start where they do, with units that have only
+4-KiB pages and a very large memory ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). A device's DMA
+above that end, such as peer-to-peer DMA to another device's high BAR, faults, as under Linux's identity domain.
+The unit records the fault, and hv logs it at the end of boot; the Stats and LogRead glue that also logs faults at
+run time is in review. If firmware left VT-d enabled for pre-boot DMA protection, hv takes it over. ATS, PRI,
 and PASID stay disabled, and invalidations use the queued interface, with wait descriptors that drain reads and
 writes. Only then does hv treat its own memory as DMA-protected and build the structures it depends on: the root's
 identity EPT, its own page tables, VMCSs. It writes the root's boot blocks after VT-d is up too, although they're in
@@ -90,7 +101,7 @@ starts; at run time, a deposit hides each page from the domain itself.
 Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
   memory, so the exposed window ends before hv builds anything it relies on.
-- An open lock bit would let the root reprogram the chipset around hv's protections, so hv doesn't start at all.
+- An open lock bit would let the root reprogram the chipset around hv's protections, so hv is not to start at all.
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
 - Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without
@@ -107,7 +118,11 @@ Each unit goes through the same steps:
    whenever the root asks for hv's counters or reads its log (owner decision, 2026-12-02). QEMU's unit records no
    new fault while one is pending.
 2. Turn interrupt remapping off if firmware turned it on: hv remaps no interrupts in v0.
-3. If firmware's invalidation queue runs, wait until the unit has fetched its descriptors, then turn it off.
+3. If firmware's invalidation queue runs, wait until the unit has fetched its descriptors, then turn it off. A unit
+   may keep the queue on unless the last descriptor it fetched was a wait, as QEMU's does. hv then refuses to start,
+   naming the unit and that descriptor's type, rather than add a wait of its own to firmware's queue (confirmed by
+   the owner, 2026-12-03; revisited on the bare-metal test machine, which shows whether real firmware leaves such a
+   queue).
 4. Start hv's own queue.
 5. Point the unit at hv's root table. Translation stays as firmware left it, so a unit that translates switches
    from firmware's tables to hv's without a window.
@@ -393,8 +408,8 @@ services.
 
 ## Open points
 
-- Which lock bits hv checks, and the explicit dev-only override that QEMU needs if q35 leaves them open
-  (`vtd-iommu`).
+- The lock-bit check itself, which isn't implemented yet: which lock bits hv checks, and the explicit dev-only
+  override that QEMU needs if q35 leaves them open (`vtd-iommu`).
 - Turning firmware's protected memory regions (PMEN_REG) off once translation is on; QEMU's unit has none
   (`vtd-iommu`).
 - The register state that INIT and SIPI give a root vCPU (`root-vmx`).
