@@ -2,20 +2,65 @@
 // Licensed under the MIT License.
 
 //! Lemmas: the memory that hv's tables and domain give every unit, as the cache invariant needs
-//! it.
+//! it, and how hides and reveals keep the invariant.
 
 use super::*;
-use crate::cache::tables_ok;
+use crate::cache::{cache_ok, tables_ok};
 use crate::context::proofs::lemma_context_entry_valid;
 use crate::context::spec::{as_context, spec_context_entry};
-use hv_hwspec::addr::{PhysAddr, frame_number};
-use hv_hwspec::iotlb::accesses_frame;
+use hv_hwspec::addr::{DmaAddr, Perms, PhysAddr, frame_number};
+use hv_hwspec::bits::mask;
 use hv_hwspec::iotlb::proofs::same_second_stage;
-use hv_hwspec::vtd::context_entry;
+use hv_hwspec::iotlb::{
+    ContextCached, SsCached, VtdCache, accesses_frame, context_may_cache, context_may_use,
+    ss_may_cache, ss_usable_for, ss_walk_from_reaches, ss_walk_reaches,
+};
+use hv_hwspec::vtd::{ContextEntry, context_aw, context_did, context_entry, context_tt};
 
 verus! {
 
 impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
+    /// The context entry that the tables give every requester to unit `i`, when physical memory
+    /// `pm` holds them: domain-id 1, translation type 00b, and 4-level tables at the domain's
+    /// root.
+    proof fn lemma_contexts(&self, pm: PhysMem, i: int) -> (ctx: ContextEntry)
+        requires
+            self.wf(),
+            0 <= i < self.units().len(),
+            agrees(pm, self.tables_contents()),
+        ensures
+            ctx == as_context(spec_context_entry(self.domain.spec_root(), ROOT_DID)),
+            forall|s: u16| #[trigger]
+                context_entry(pm, self.units()[i].spec_caps()@, self.spec_root(), s) == Some(ctx),
+            context_did(ctx) == ROOT_DID,
+            context_tt(ctx) == 0,
+            context_aw(ctx) == AW_4_LEVEL,
+            ctx.lo == self.domain.spec_root() | 1,
+    {
+        let unit = self.units@[i];
+        assert(unit.wf());
+        let caps = unit.spec_caps()@;
+        let slptp = self.domain.spec_root();
+        let haw = caps.haw;
+        let limit = self.limit@;
+        self.domain.lemma_root();
+        assert(slptp & 0xfff == 0 && slptp >> haw == 0) by (bit_vector)
+            requires
+                slptp % 0x1000 == 0,
+                slptp < limit,
+                limit <= 1u64 << haw,
+                haw <= 52,
+        ;
+        lemma_context_entry_valid(caps, slptp, ROOT_DID);
+        assert forall|s: u16| #[trigger]
+            context_entry(pm, caps, self.spec_root(), s) == Some(
+                as_context(spec_context_entry(slptp, ROOT_DID)),
+            ) by {
+            self.tables.lemma_requesters(pm, caps, limit, s);
+        }
+        as_context(spec_context_entry(slptp, ROOT_DID))
+    }
+
     /// When physical memory `pm` holds the tables and the domain, it holds tables like hv's for
     /// unit `i`, through which DMA reaches only frames in `allowed`, if they include the mapped
     /// ones. The unit's address widths are also what `cache::lemma_access` needs.
@@ -36,22 +81,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         unit.lemma_supported();
         let caps = unit.spec_caps()@;
         let rta = self.spec_root();
-        let slptp = self.domain.spec_root();
-        let haw = caps.haw;
-        let limit = self.limit@;
-        self.domain.lemma_root();
-        assert(slptp & 0xfff == 0 && slptp >> haw == 0) by (bit_vector)
-            requires
-                slptp % 0x1000 == 0,
-                slptp < limit,
-                limit <= 1u64 << haw,
-                haw <= 52,
-        ;
-        let ctx = as_context(spec_context_entry(slptp, ROOT_DID));
-        lemma_context_entry_valid(caps, slptp, ROOT_DID);
-        assert forall|s: u16| #[trigger] context_entry(pm, caps, rta, s) == Some(ctx) by {
-            self.tables.lemma_requesters(pm, caps, self.limit@, s);
-        }
+        let ctx = self.lemma_contexts(pm, i);
         assert forall|s1: u16, s2: u16|
             #![trigger context_entry(pm, caps, rta, s1), context_entry(pm, caps, rta, s2)]
             context_entry(pm, caps, rta, s1) is Some && context_entry(
@@ -73,6 +103,70 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             self.lemma_dma(pm, i, req);
             let a = req.addr;
             assert(a >> 12u64 == a / 0x1000) by (bit_vector);
+        }
+    }
+
+    /// Hides and reveals keep unit `i`'s caches holding only what hv allows: when `new` is this
+    /// VT-d after them, caches that did so in physical memory `pm`, which holds this VT-d's
+    /// tables, do so in memory `pn`, which holds `new`'s. Every requester keeps its context
+    /// entry, and the walks keep reaching the cached paging-structure entries.
+    pub proof fn lemma_cache_kept(
+        &self,
+        new: &Self,
+        i: int,
+        pm: PhysMem,
+        pn: PhysMem,
+        cache: VtdCache,
+        allowed: Set<nat>,
+    )
+        requires
+            self.wf(),
+            self.kept_by(new),
+            0 <= i < self.units().len(),
+            agrees(pm, self.tables_contents()),
+            agrees(pm, self.domain_contents()),
+            agrees(pn, new.tables_contents()),
+            agrees(pn, new.domain_contents()),
+            cache_ok(pm, self.units()[i].spec_caps()@, self.spec_root(), cache, allowed),
+        ensures
+            cache_ok(pn, new.units()[i].spec_caps()@, new.spec_root(), cache, allowed),
+    {
+        let caps = self.units@[i].spec_caps()@;
+        let rta = self.spec_root();
+        let ctx = self.lemma_contexts(pm, i);
+        let same = self.lemma_contexts(pn, i);
+        assert forall|c: ContextCached| #[trigger]
+            cache.context.contains(c) implies context_may_cache(pn, caps, rta, c) by {
+            assert(context_may_cache(pm, caps, rta, c));
+            assert(context_entry(pm, caps, rta, c.source_id) == Some(ctx));
+            assert(context_entry(pn, caps, rta, c.source_id) == Some(same));
+        }
+        assert forall|c: SsCached| #[trigger] cache.ss.contains(c) implies c.did == ROOT_DID
+            && ss_may_cache(pn, caps, rta, Set::empty(), Set::empty(), c) by {
+            assert(ss_may_cache(pm, caps, rta, Set::empty(), Set::empty(), c));
+            let (s, x, a) = choose|s: u16, x: ContextEntry, a: DmaAddr| #[trigger]
+                context_may_use(pm, caps, rta, Set::empty(), s, x)
+                    && #[trigger] ss_walk_from_reaches(pm, caps, Set::empty(), x, a, c);
+            assert(!Set::<ContextCached>::empty().contains(ContextCached { source_id: s, ctx: x }));
+            assert(context_entry(pm, caps, rta, s) == Some(ctx));
+            if !ss_walk_reaches(pm, caps, a, 4, ctx.lo, Perms::all(), c) {
+                let d = choose|d: SsCached| #[trigger]
+                    Set::<SsCached>::empty().contains(d) && ss_usable_for(d, c.did, a)
+                        && ss_walk_reaches(
+                        pm,
+                        caps,
+                        a,
+                        (d.level - 1) as nat,
+                        d.entry & mask(51, 12),
+                        d.perms,
+                        c,
+                    );
+                assert(Set::<SsCached>::empty().contains(d));
+            }
+            self.domain.lemma_reaches(&new.domain, pm, pn, caps, a, c);
+            assert(ss_walk_from_reaches(pn, caps, Set::empty(), ctx, a, c));
+            assert(context_entry(pn, caps, rta, s) == Some(same));
+            assert(context_may_use(pn, caps, rta, Set::empty(), s, ctx));
         }
     }
 }
