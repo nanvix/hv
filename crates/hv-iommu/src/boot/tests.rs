@@ -3,12 +3,14 @@
 
 use super::*;
 use crate::mem::VtdMem;
-use crate::regs::sim::HostFrames;
+use crate::regs::sim::{HostFrames, host_clflush};
 
-/// Memory for tables in host pages, which it reaches at their addresses.
+/// Memory for tables in host pages, which it reaches at their addresses, and which flushes its
+/// writes if the host has `clflush`.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables use.
-    unsafe { VtdMem::new(0, true) }
+    // SAFETY: the tests' frames are host pages that only their tables use, and the memory flushes
+    // only where CPUID reports `clflush`.
+    unsafe { VtdMem::new(0, host_clflush()) }
 }
 
 /// An empty domain below 2^48 in host pages, with 1 GiB pages.
