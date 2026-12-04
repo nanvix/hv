@@ -83,7 +83,8 @@ pub open spec fn smi(c: io::Config) -> Option<intercepts::Smi> {
 /// The root's intercepts as hv-spec describes them: the MSR table, the CR4 bits that hv owns,
 /// the exit decisions (`lemma_answers`), and port policy `c`, with what boot found about the
 /// platform's sleep registers: whether the PM1 control registers are its only ones (`pm1_only`),
-/// and the FADT's SMI command port and S4BIOS_REQ.
+/// and the FADT's SMI command port and S4BIOS_REQ. The SMI command port is zero where the FADT
+/// names none, as on a hardware-reduced platform, whose OSPM ignores SMI_CMD (ACPI 6.5 §5.2.9).
 pub open spec fn intercepts(
     c: io::Config,
     pm1_only: bool,

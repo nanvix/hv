@@ -225,8 +225,8 @@ memory and DMA, and the intercepts keep it from reaching past them through the p
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
 policies answer as hv-spec's handlings say. That proof covers every platform that hv starts on: hv refuses to start
 where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS request at the SMI
-command port. hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root
-vCPUs.
+command port, which ACPI doesn't define on hardware-reduced platforms. hv-vp proves what T3 needs of the ICR's
+emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|

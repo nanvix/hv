@@ -40,9 +40,11 @@ that stays unproven; see each path's "Nothing checks".
     register windows, MCHBAR, and PCIEXBAR, which have no lock bit (provisional scope, pending the owner);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
-    that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608): hv refuses to start
-    where a sleep register isn't a PM1 control register in I/O space, and the port policy polices the FADT's SMI
-    command port, if it names one, against the FADT's S4BIOS request.
+    that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268): hv refuses to
+    start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't an I/O
+    port, and the port policy polices the FADT's SMI command port, if it names one, against the FADT's S4BIOS
+    request. A hardware-reduced FADT names none, since ACPI has OSPM ignore its SMI_CMD, so the platform's
+    `root_intercepts` record no SMI command port there.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
