@@ -37,6 +37,7 @@ struct Enumeration {
     leaf7_edx: AtomicU32,
     leaf7_2_edx: AtomicU32,
     arch_capabilities: AtomicU64,
+    leaf8000_0008_ebx: AtomicU32,
     ibpb: AtomicBool,
     children: AtomicBool,
 }
@@ -47,6 +48,7 @@ static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
         leaf7_edx: AtomicU32::new(0),
         leaf7_2_edx: AtomicU32::new(0),
         arch_capabilities: AtomicU64::new(0),
+        leaf8000_0008_ebx: AtomicU32::new(0),
         ibpb: AtomicBool::new(false),
         children: AtomicBool::new(false),
     }
@@ -64,8 +66,9 @@ const PUBLISHED: u8 = 1 << 7;
 static BOOT: AtomicU32 = AtomicU32::new(0);
 
 /// Records what the CPU that runs this, whose data is `cpu`, enumerates for its mitigations: CPUID
-/// leaf 7's EDX for subleaves 0 and 2, and IA32_ARCH_CAPABILITIES where CPUID lists it, each read
-/// only where the CPU has it. The CPU calls this before it comes online.
+/// leaf 7's EDX for subleaves 0 and 2, IA32_ARCH_CAPABILITIES where CPUID lists it, and leaf
+/// 80000008H's EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL, each read only where the CPU has
+/// it. The CPU calls this before it comes online.
 pub fn enumerate(cpu: &PerCpu) {
     let (leaf7_eax, leaf7_edx) = if cpu::cpuid(0, 0).eax >= 7 {
         let leaf7 = cpu::cpuid(7, 0);
@@ -84,11 +87,18 @@ pub fn enumerate(cpu: &PerCpu) {
     } else {
         0
     };
+    let leaf8000_0008_ebx = if cpu::cpuid(0x8000_0000, 0).eax >= 0x8000_0008 {
+        cpu::cpuid(0x8000_0008, 0).ebx
+    } else {
+        0
+    };
     let e = &ENUMERATIONS[cpu.index as usize];
     e.leaf7_edx.store(leaf7_edx, Ordering::Relaxed);
     e.leaf7_2_edx.store(leaf7_2_edx, Ordering::Relaxed);
     e.arch_capabilities
         .store(arch_capabilities, Ordering::Relaxed);
+    e.leaf8000_0008_ebx
+        .store(leaf8000_0008_ebx, Ordering::Relaxed);
     e.known.store(true, Ordering::Release);
 }
 
@@ -103,6 +113,7 @@ fn enumerated(index: usize) -> Enumerated {
         leaf7_edx: e.leaf7_edx.load(Ordering::Relaxed),
         leaf7_2_edx: e.leaf7_2_edx.load(Ordering::Relaxed),
         arch_capabilities: e.arch_capabilities.load(Ordering::Relaxed),
+        leaf8000_0008_ebx: e.leaf8000_0008_ebx.load(Ordering::Relaxed),
     }
 }
 
@@ -116,6 +127,7 @@ pub fn share() {
         leaf7_edx: 0,
         leaf7_2_edx: 0,
         arch_capabilities: 0,
+        leaf8000_0008_ebx: 0,
     }; MAX_CPUS];
     let mut n = 0;
     for cpu in percpu::cpus()

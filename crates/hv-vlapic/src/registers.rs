@@ -9,12 +9,15 @@ use vstd::prelude::*;
 
 use crate::fixed::Fixed;
 use crate::ipi::{Delivery, Dest, delivery_mode};
+use crate::local::{Pin, Signal};
 use crate::regs::{Lvt, Reg, VERSION};
 
 #[cfg(verus_only)]
 use crate::fixed::proofs::lemma_fixed_wf;
 #[cfg(verus_only)]
 use crate::ipi::spec::dest_matches;
+#[cfg(verus_only)]
+use crate::local::spec::view_signal;
 #[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
 #[cfg(verus_only)]
@@ -26,6 +29,8 @@ use hv_hwspec::lapic::access::{
 #[cfg(verus_only)]
 use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
 #[cfg(verus_only)]
+use hv_hwspec::lapic::local::{error_allows, lint_allows};
+#[cfg(verus_only)]
 use hv_hwspec::lapic::mode::{init, power_up, transition_allows};
 #[cfg(verus_only)]
 use hv_hwspec::lapic::receive_fixed;
@@ -35,6 +40,8 @@ use hv_hwspec::lapic::regs::{
 };
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::timer_mode;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::{cr8_from_tpr, dispatch, pending, tpr_from_cr8};
 #[cfg(verus_only)]
 use hv_hwspec::msr::ApicMode;
 
@@ -207,6 +214,115 @@ impl Registers {
         if entry & 0x1_0000 == 0 {
             self.fixed.receive((entry & 0xff) as u8, false);
         }
+    }
+
+    /// The errors detected since the ESR was last written, in its format.
+    pub fn errors(&self) -> (r: u32)
+        ensures
+            r == self@.ints.errors,
+    {
+        self.fixed.errors()
+    }
+
+    /// Takes an interrupt signaled at `pin` while the APIC is globally enabled, and returns what it
+    /// signals to the VP directly. A masked entry, or one with a reserved delivery mode, delivers
+    /// nothing. A fixed entry delivers its vector into the IRR, level-triggered if its trigger mode
+    /// says so, but LINT1, which doesn't support level-sensitive interrupts, delivers it
+    /// edge-triggered. The SMI, NMI, INIT, and ExtINT delivery modes deliver that signal.
+    pub fn lint(&mut self, pin: Pin) -> (r: Option<Signal>)
+        ensures
+            forall|mode: ApicMode|
+                (mode is XApic || mode is X2Apic) ==> #[trigger] lint_allows(
+                    old(self)@,
+                    mode,
+                    pin@,
+                    final(self)@,
+                    view_signal(r),
+                ),
+    {
+        let entry = match pin {
+            Pin::Lint0 => self.lvt[3],
+            Pin::Lint1 => self.lvt[4],
+        };
+        proof {
+            lemma_lint_entry(entry);
+        }
+        if entry & 0x1_0000 != 0 {
+            return None;
+        }
+        let mode = (entry >> 8u32) & 7;
+        match mode {
+            0 => {
+                let level = matches!(pin, Pin::Lint0) && entry & 0x8000 != 0;
+                self.fixed.receive((entry & 0xff) as u8, level);
+                None
+            },
+            2 => Some(Signal::Smi),
+            4 => Some(Signal::Nmi),
+            5 => Some(Signal::Init),
+            7 => Some(Signal::ExtInt),
+            _ => None,
+        }
+    }
+
+    /// Raises the error interrupt if the operation just done detected the first error since the
+    /// last ESR write, `before` being the errors detected before it: the LVT error entry's vector,
+    /// as an edge-triggered fixed interrupt, unless the entry is masked.
+    pub fn raise_error(&mut self, before: u32)
+        ensures
+            error_allows(before, old(self)@, final(self)@),
+    {
+        let entry = self.lvt[5];
+        if before == 0 && self.fixed.errors() != 0 && entry & 0x1_0000 == 0 {
+            self.fixed.receive((entry & 0xff) as u8, false);
+        }
+    }
+
+    /// Receives a fixed interrupt with `vector`, level-triggered if `level` holds, such as one
+    /// that the VMM asserts for its device models.
+    pub fn receive(&mut self, vector: u8, level: bool)
+        ensures
+            receive_fixed(old(self)@.ints, final(self)@.ints, vector, level),
+            final(self)@ == (Apic { ints: final(self)@.ints, ..old(self)@ }),
+    {
+        self.fixed.receive(vector, level);
+    }
+
+    /// The vector that the vLAPIC dispatches to the VP next, once the VP can take an interrupt:
+    /// the highest one requested, if its class is above the processor-priority class.
+    pub fn pending(&self) -> (r: Option<u8>)
+        ensures
+            r == pending(self@.ints),
+    {
+        self.fixed.pending()
+    }
+
+    /// Dispatches `vector` to the VP: it moves from the IRR to the ISR.
+    pub fn dispatch(&mut self, vector: u8)
+        ensures
+            final(self)@ == (Apic { ints: dispatch(old(self)@.ints, vector), ..old(self)@ }),
+    {
+        self.fixed.dispatch(vector);
+    }
+
+    /// What a MOV from CR8 reads: the task-priority class.
+    pub fn cr8(&self) -> (r: u64)
+        ensures
+            r == cr8_from_tpr(self@.ints.tpr),
+    {
+        self.fixed.cr8()
+    }
+
+    /// A MOV to CR8 of `value`, whose reserved bits 63:4 the caller checked: the TPR's class
+    /// becomes `value`, and its sub-class 0.
+    pub fn set_cr8(&mut self, value: u64)
+        ensures
+            final(self)@ == (Apic {
+                ints: Lapic { tpr: tpr_from_cr8(value), ..old(self)@.ints },
+                ..old(self)@
+            }),
+    {
+        self.fixed.set_cr8(value);
     }
 
     /// What the IPI send path needs of this vLAPIC: its IDs, its LDR and DFR, and whether it's

@@ -7,6 +7,7 @@
 use vstd::prelude::*;
 
 use crate::format::{Entry, Format};
+use crate::nested::{MemType, Nested, Rights};
 
 #[cfg(verus_keep_ghost)]
 pub mod cache;
@@ -152,6 +153,65 @@ impl Format for Ept {
             proofs::lemma_encoding(e, level as nat);
         }
         entry
+    }
+}
+
+/// EPT as a nested format: a page's entry holds its rights in bits 2:0 and its memory type in
+/// bits 5:3, which the guest's PAT combines with unless IPAT (bit 6) is set (§31.3.7.2), and
+/// software's mark in bit 11.
+impl Nested for Ept {
+    open spec fn rights(attrs: Attrs) -> Rights {
+        Rights { read: attrs.read, write: attrs.write, execute: attrs.execute }
+    }
+
+    open spec fn memtype(attrs: Attrs) -> Option<MemType> {
+        MemType::of_code(attrs.memtype)
+    }
+
+    open spec fn guest_pat(attrs: Attrs) -> bool {
+        !attrs.ipat
+    }
+
+    open spec fn mark(attrs: Attrs) -> bool {
+        attrs.mark
+    }
+
+    open spec fn overrides_pat() -> bool {
+        true
+    }
+
+    open spec fn page(rights: Rights, memtype: MemType, guest_pat: bool, mark: bool) -> Attrs {
+        Attrs {
+            read: rights.read,
+            write: rights.write,
+            execute: rights.execute,
+            memtype: memtype.spec_code(),
+            ipat: !guest_pat,
+            mark,
+        }
+    }
+
+    proof fn lemma_page(rights: Rights, memtype: MemType, guest_pat: bool, mark: bool) {
+        crate::nested::proofs::lemma_code(memtype);
+    }
+
+    fn make_page(rights: Rights, memtype: MemType, guest_pat: bool, mark: bool) -> (attrs: Attrs) {
+        Attrs {
+            read: rights.read,
+            write: rights.write,
+            execute: rights.execute,
+            memtype: memtype.code(),
+            ipat: !guest_pat,
+            mark,
+        }
+    }
+
+    fn rights_of(attrs: Attrs) -> (rights: Rights) {
+        Rights { read: attrs.read, write: attrs.write, execute: attrs.execute }
+    }
+
+    fn marked(attrs: Attrs) -> (mark: bool) {
+        attrs.mark
     }
 }
 

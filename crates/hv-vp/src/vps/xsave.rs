@@ -17,6 +17,9 @@ use hv_partition::partition::vp::page::read_u128;
 #[cfg(verus_only)]
 use hv_partition::partition::vp::spec::regs_of;
 #[cfg(verus_only)]
+use hv_partition::ports::spec::cpuid_of;
+use hv_partition::ports::vps::CpuidEntry;
+#[cfg(verus_only)]
 use hv_partition::ports::vps::TSC;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::le_u64;
@@ -25,30 +28,39 @@ use hv_spec::abi::decode::vp::{known_register, xmm, xsave_regs, xsave_size};
 #[cfg(verus_only)]
 use hv_spec::abi::encode::{le_bytes, xsave_state};
 #[cfg(verus_only)]
-use hv_spec::abi::reg_value;
+use hv_spec::abi::registers;
 #[cfg(verus_only)]
 use hv_spec::abi::xsave as layout;
+#[cfg(verus_only)]
+use hv_spec::abi::{field, reg_value, reset_value};
+#[cfg(verus_only)]
+use hv_spec::hypercall::vp::cpuid_reset_regs;
 #[cfg(verus_only)]
 use hv_spec::prim::RegId;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 
 use super::blocks::Blocks;
+use super::policy::Limits;
+#[cfg(verus_only)]
+use super::policy::spec::{lemma_limits_ok, limits_ok};
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
 use super::regs::Loc;
 #[cfg(verus_only)]
-use super::regs::proofs::{lemma_le_u64_frame, lemma_le_u128_frame, lemma_loc};
+use super::regs::proofs::{
+    lemma_le_u64_frame, lemma_le_u128_frame, lemma_loc, lemma_sse_bit, lemma_zero_u128,
+};
 #[cfg(verus_only)]
 use super::regs::spec::{agrees, area, lemma_agrees, loc, value, xmm_bits};
 use crate::directory::Records;
-use crate::record::{Record, XsaveArea};
-#[cfg(verus_only)]
+use crate::record::{CPUID_ENTRIES, CpuidTable, Record, XsaveArea};
 use crate::switch::CHILD_XSTATE;
 #[cfg(verus_only)]
 use spec::{
-    features_ok, lemma_features_ok, lemma_table_kept, mxcsr_loaded, pkru_of, reset_bytes, table_ok,
+    features_ok, key_of, keys_distinct, lemma_features_ok, lemma_table_kept, lemma_table_ok,
+    mxcsr_loaded, pkru_of, reset_bytes, table_ok,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -87,6 +99,156 @@ pub fn reset_area(e: u64) -> (area: XsaveArea)
         }
     }
     area
+}
+
+/// The index of the last of the CPUID table `table`'s first `len` entries for `leaf` and `subleaf`
+/// if `exact`, or else for `leaf` and every subleaf (`spec::key_of`).
+fn last_key(table: &CpuidTable, len: usize, leaf: u32, subleaf: u32, exact: bool) -> (r: Option<
+    usize,
+>)
+    requires
+        len <= CPUID_ENTRIES,
+    ensures
+        match r {
+            Some(k) => {
+                &&& k < len
+                &&& table@[k as int]@.0 == key_of(leaf as nat, subleaf as nat, exact)
+                &&& forall|j: int|
+                    k < j < len ==> #[trigger] table@[j]@.0 != key_of(
+                        leaf as nat,
+                        subleaf as nat,
+                        exact,
+                    )
+            },
+            None => forall|j: int|
+                0 <= j < len ==> #[trigger] table@[j]@.0 != key_of(
+                    leaf as nat,
+                    subleaf as nat,
+                    exact,
+                ),
+        },
+{
+    let mut k = len;
+    while k > 0
+        invariant
+            k <= len <= CPUID_ENTRIES,
+            forall|j: int|
+                k <= j < len ==> #[trigger] table@[j]@.0 != key_of(
+                    leaf as nat,
+                    subleaf as nat,
+                    exact,
+                ),
+        decreases k,
+    {
+        k -= 1;
+        let t = table[k];
+        if t.leaf == leaf && t.significant == exact && (!exact || t.subleaf == subleaf) {
+            return Some(k);
+        }
+    }
+    None
+}
+
+/// What the CPUID table `table`'s first `len` entries give for `leaf` and `subleaf` (hv-spec's
+/// `xsave::table_result`): the results of the last entry for both, or else of the last entry for
+/// the leaf and every subleaf, or zeros.
+fn table_result_of(table: &CpuidTable, len: usize, leaf: u32, subleaf: u32) -> (r: [u32; 4])
+    requires
+        len <= CPUID_ENTRIES,
+    ensures
+        layout::table_result(cpuid_of(table@.take(len as int)), leaf as nat, subleaf as nat) == (
+            r[0] as nat,
+            r[1] as nat,
+            r[2] as nat,
+            r[3] as nat,
+        ),
+{
+    let ghost s = table@.take(len as int);
+    let ghost exact = key_of(leaf as nat, subleaf as nat, true);
+    let ghost any = key_of(leaf as nat, subleaf as nat, false);
+    proof {
+        assert forall|j: int| 0 <= j < len implies #[trigger] s[j] == table@[j] by {}
+    }
+    match last_key(table, len, leaf, subleaf, true) {
+        Some(k) => {
+            proof {
+                assert forall|j: int| k < j < s.len() implies #[trigger] s[j]@.0
+                    != s[k as int]@.0 by {
+                    assert(table@[j]@.0 != exact);
+                }
+                proofs::lemma_cpuid_of_last(s, k as int);
+            }
+            table[k].result
+        },
+        None => {
+            proof {
+                assert forall|j: int| 0 <= j < s.len() implies #[trigger] s[j]@.0 != exact by {
+                    assert(table@[j]@.0 != exact);
+                }
+                proofs::lemma_cpuid_of_absent(s, exact);
+            }
+            match last_key(table, len, leaf, subleaf, false) {
+                Some(k) => {
+                    proof {
+                        assert forall|j: int| k < j < s.len() implies #[trigger] s[j]@.0
+                            != s[k as int]@.0 by {
+                            assert(table@[j]@.0 != any);
+                        }
+                        proofs::lemma_cpuid_of_last(s, k as int);
+                    }
+                    table[k].result
+                },
+                None => {
+                    proof {
+                        assert forall|j: int| 0 <= j < s.len() implies #[trigger] s[j]@.0
+                            != any by {
+                            assert(table@[j]@.0 != any);
+                        }
+                        proofs::lemma_cpuid_of_absent(s, any);
+                    }
+                    [0u32, 0, 0, 0]
+                },
+            }
+        },
+    }
+}
+
+/// The XSAVE components that the CPUID table `table`'s first `len` entries enable (hv-spec's
+/// `xsave::features`): x87 and SSE, and those of leaf 0Dh, subleaf 0, EAX, that a child may
+/// enable.
+fn table_features(table: &CpuidTable, len: usize) -> (e: u64)
+    requires
+        len <= CPUID_ENTRIES,
+    ensures
+        e == layout::features(cpuid_of(table@.take(len as int))),
+{
+    let r = table_result_of(table, len, 0xd, 0);
+    (3 | r[0] as u64) & CHILD_XSTATE
+}
+
+/// Whether bit `bit` of `word` is set: hv-spec's `field(word, bit, 2)` is 1.
+fn bit_set(word: u32, bit: u32) -> (r: bool)
+    requires
+        bit < 32,
+    ensures
+        r == (field(word as nat, bit as nat, 2) == 1),
+{
+    proof {
+        proofs::lemma_field_bit(word, bit);
+    }
+    word & (1u32 << bit) != 0
+}
+
+/// `bits` if `on`, and none otherwise (hv-spec's `registers::gate`).
+fn gate(on: bool, bits: u64) -> (r: u64)
+    ensures
+        r == registers::gate(on, bits),
+{
+    if on {
+        bits
+    } else {
+        0
+    }
 }
 
 /// The size of a compacted XSAVE area with components `e`, which a child may enable (hv-spec's
@@ -531,6 +693,351 @@ pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
             lemma_table_kept(vp.cpuid, before, *rec);
         }
     }
+}
+
+/// The index of the entry among the CPUID table `table`'s first `n` with `e`'s key, if any.
+fn find_key(table: &CpuidTable, n: usize, e: CpuidEntry) -> (r: Option<usize>)
+    requires
+        n <= CPUID_ENTRIES,
+    ensures
+        r matches Some(j) ==> j < n && table@[j as int]@.0 == e@.0,
+        r is None ==> forall|j: int| 0 <= j < n ==> #[trigger] table@[j]@.0 != e@.0,
+{
+    let mut j: usize = 0;
+    while j < n
+        invariant
+            j <= n <= CPUID_ENTRIES,
+            forall|i: int| 0 <= i < j ==> #[trigger] table@[i]@.0 != e@.0,
+        decreases n - j,
+    {
+        let t = table[j];
+        if t.leaf == e.leaf && t.significant == e.significant && (!e.significant || t.subleaf
+            == e.subleaf) {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
+/// Zeros bytes `from` to `to` of XSAVE area `area`, and leaves the others.
+fn zero(area: &mut XsaveArea, from: usize, to: usize)
+    requires
+        from <= to <= 4096,
+    ensures
+        forall|i: int| from <= i < to ==> #[trigger] final(area)@[i] == 0,
+        forall|i: int|
+            0 <= i < 4096 && !(from <= i < to) ==> #[trigger] final(area)@[i] == old(area)@[i],
+{
+    let ghost before = area@;
+    let mut j = from;
+    while j < to
+        invariant
+            from <= j <= to <= 4096,
+            area@.len() == 4096,
+            forall|i: int| from <= i < j ==> #[trigger] area@[i] == 0,
+            forall|i: int| 0 <= i < 4096 && !(from <= i < j) ==> #[trigger] area@[i] == before[i],
+        decreases to - j,
+    {
+        area[j] = 0;
+        j += 1;
+    }
+}
+
+/// Resets XSAVE area `area` for components `e` (`spec::reset_bytes`), but for the XMM registers,
+/// which keep their values, as a SetVpCpuid that changes the components does (hv-spec's
+/// `cpuid_reset_regs`): their bytes stay if XSTATE_BV holds SSE's state, which it then does, and
+/// are zeros, SSE's initial configuration, otherwise.
+fn reset_keeping_xmms(area: &mut XsaveArea, e: u64)
+    ensures
+        forall|k: int|
+            0 <= k < 16 ==> #[trigger] xmm_bits(final(area)@, k) == xmm_bits(old(area)@, k),
+        26 <= layout::area_size(e) <= 4096 ==> layout::rest(e, final(area)@) == reset_value(
+            layout::XSAVE_REST,
+        ),
+{
+    let ghost before = area@;
+    let keep = area[512] & 2 != 0;
+    zero(area, 0, 160);
+    zero(area, 416, 4096);
+    if !keep {
+        zero(area, 160, 416);
+    }
+    proof {
+        assert forall|i: int| 0 <= i < 4096 implies #[trigger] area@[i] == if keep && 160 <= i
+            < 416 {
+            before[i]
+        } else {
+            0
+        } by {}
+    }
+    area[24] = 0x80;
+    area[25] = 0x1f;
+    area[512] = 2;
+    let ghost mid = area@;
+    write_u64(area, 520, e | 0x8000_0000_0000_0000);
+    proof {
+        let after = area@;
+        assert forall|i: int| 0 <= i < 4096 && !(520 <= i < 528) implies #[trigger] after[i]
+            == mid[i] by {}
+        lemma_sse_bit(before, 512);
+        lemma_sse_bit(after, 512);
+        assert(2u8 & 2 != 0) by (bit_vector);
+        assert forall|k: int| 0 <= k < 16 implies #[trigger] xmm_bits(after, k) == xmm_bits(
+            before,
+            k,
+        ) by {
+            let o = 160 + 16 * k;
+            if keep {
+                lemma_le_u128_frame(after, before, o);
+            } else {
+                lemma_zero_u128(after, o);
+            }
+        }
+        let r = Seq::new(
+            4096,
+            |i: int|
+                if 160 <= i < 416 {
+                    0u8
+                } else {
+                    after[i]
+                },
+        );
+        lemma_le_u64_frame(r, after, 520);
+        lemma_le_u64_frame(r, after, 512);
+        assert(reset_bytes(e, r));
+        if 26 <= layout::area_size(e) <= 4096 {
+            proofs::lemma_reset_rest_any(e, r);
+            assert forall|j: int| 24 <= j < 28 implies #[trigger] mxcsr_loaded(after, j)
+                == mxcsr_loaded(r, j) by {}
+            proofs::lemma_rest_kept(e, after, r);
+        }
+    }
+}
+
+/// Merges `entries` into the CPUID table of VP `vp`, whose record is `rec` and whose components are
+/// `features`, and resets the registers whose layout the change sets (hv-spec's
+/// `cpuid_reset_regs`): if the components change, the XSAVE area but its XMM registers, and XCR0.
+/// A later entry for a key replaces an earlier one. It returns the new table's limits, or nothing,
+/// changing nothing, if the table can't hold the new keys, or if the new components' area wouldn't
+/// fit the area's page, which no CPU's does (`table_limits`).
+pub fn set_cpuid<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &mut Record<B>,
+    features: u64,
+    entries: &[CpuidEntry],
+    Ghost(vp): Ghost<Vp>,
+) -> (r: Option<Limits>)
+    requires
+        agrees(vp, features, *old(rec)),
+        features_ok(vp.cpuid, features),
+        table_ok(vp.cpuid, *old(rec)),
+        old(rec).idle(M::caps()),
+        old(rec).areas::<M>(),
+    ensures
+        final(rec).idle(M::caps()),
+        final(rec).areas::<M>(),
+        match r {
+            Some(l) => {
+                let cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
+                let regs = vp.regs.remove_keys(cpuid_reset_regs(vp.cpuid, cpuid));
+                &&& limits_ok(cpuid, l)
+                &&& table_ok(cpuid, *final(rec))
+                &&& agrees(Vp { cpuid, regs, ..vp }, l.features, *final(rec))
+            },
+            None => *final(rec) == *old(rec),
+        },
+{
+    let ghost cpuid = vp.cpuid.union_prefer_right(cpuid_of(entries@));
+    let ghost before = *rec;
+    proof {
+        lemma_table_ok(vp.cpuid, *rec);
+        lemma_features_ok(vp.cpuid, features);
+        lemma_agrees(vp, features, *rec);
+    }
+    let table: &CpuidTable = ptr_ref(
+        M::exec_page::<CpuidTable>(rec.cpuid),
+        Tracked(rec.cpuid_perm.borrow()),
+    );
+    let mut merged: CpuidTable = *table;
+    let mut n = rec.cpuid_len as usize;
+    let mut k: usize = 0;
+    proof {
+        assert(entries@.take(0) =~= Seq::<CpuidEntry>::empty());
+        assert(vp.cpuid.union_prefer_right(Map::empty()) =~= vp.cpuid);
+    }
+    while k < entries.len()
+        invariant
+            k <= entries@.len(),
+            n <= CPUID_ENTRIES,
+            *rec == before,
+            before == *old(rec),
+            before.idle(M::caps()),
+            before.areas::<M>(),
+            merged@.len() == CPUID_ENTRIES,
+            keys_distinct(merged@.take(n as int)),
+            cpuid_of(merged@.take(n as int)) == vp.cpuid.union_prefer_right(
+                cpuid_of(entries@.take(k as int)),
+            ),
+        decreases entries@.len() - k,
+    {
+        let e = entries[k];
+        let ghost s = merged@.take(n as int);
+        let ghost m = cpuid_of(entries@.take(k as int));
+        proof {
+            assert(entries@.take(k as int + 1) =~= entries@.take(k as int).push(e));
+            proofs::lemma_cpuid_of_push(entries@.take(k as int), e);
+            assert(vp.cpuid.union_prefer_right(m.insert(e@.0, e@.1))
+                =~= vp.cpuid.union_prefer_right(m).insert(e@.0, e@.1));
+        }
+        match find_key(&merged, n, e) {
+            Some(j) => {
+                proof {
+                    assert(s[j as int] == merged@[j as int]);
+                    proofs::lemma_cpuid_of_update(s, j as int, e);
+                }
+                merged[j] = e;
+                proof {
+                    assert(merged@.take(n as int) =~= s.update(j as int, e));
+                }
+            },
+            None => {
+                if n == CPUID_ENTRIES {
+                    return None;
+                }
+                proof {
+                    proofs::lemma_cpuid_of_push(s, e);
+                }
+                merged[n] = e;
+                proof {
+                    let t = merged@.take(n as int + 1);
+                    assert(t =~= s.push(e));
+                    assert forall|a: int, b: int|
+                        #![trigger t[a], t[b]]
+                        0 <= a < b < t.len() implies t[a]@.0 != t[b]@.0 by {
+                        if b == n {
+                            assert(t[a] == merged@[a]);
+                        } else {
+                            assert(t[a] == s[a] && t[b] == s[b]);
+                        }
+                    }
+                }
+                n += 1;
+            },
+        }
+        k += 1;
+    }
+    proof {
+        assert(entries@.take(entries@.len() as int) =~= entries@);
+    }
+    let limits = table_limits::<B, M>(&merged, n)?;
+    let dst: &mut CpuidTable = ptr_mut_ref(
+        M::exec_page::<CpuidTable>(rec.cpuid),
+        Tracked(rec.cpuid_perm.borrow_mut()),
+    );
+    *dst = merged;
+    rec.cpuid_len = n as u32;
+    let changed = limits.features != features;
+    if changed {
+        let xs: &mut XsaveArea = ptr_mut_ref(
+            M::exec_page::<XsaveArea>(rec.xsave),
+            Tracked(rec.xsave_perm.borrow_mut()),
+        );
+        reset_keeping_xmms(xs, limits.features);
+        // XCR0 may enable only the table's components: x87 alone is valid under every table.
+        rec.xcr0 = 1;
+    }
+    proof {
+        lemma_table_ok(cpuid, *rec);
+        lemma_limits_ok(cpuid, limits);
+        reveal(cpuid_reset_regs);
+        let regs = vp.regs.remove_keys(cpuid_reset_regs(vp.cpuid, cpuid));
+        let vp2 = Vp { cpuid, regs, ..vp };
+        if changed {
+            proofs::lemma_area_end_grows(limits.features, 2, 576);
+            assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(*rec, n)
+                == reg_value(regs, n) by {
+                lemma_loc(n);
+                assert(value(before, n) == reg_value(vp.regs, n));
+            }
+        } else {
+            assert(regs =~= vp.regs);
+            assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(*rec, n)
+                == reg_value(regs, n) by {
+                assert(value(before, n) == reg_value(vp.regs, n));
+            }
+        }
+        lemma_agrees(vp2, limits.features, *rec);
+    }
+    Some(limits)
+}
+
+/// What the CPUID table `table`'s first `len` entries let a VP's registers hold
+/// (`policy::spec::limits_ok`): its XSAVE components (`table_features`), and the features,
+/// address widths, and bits that `registers::valid` reads. Nothing if the components' compacted
+/// area wouldn't fit the area's page, which no CPU's does: world-switch refuses to run children on
+/// one whose children's components don't fit a frame.
+fn table_limits<B: ControlBlock, M: Blocks<B>>(table: &CpuidTable, len: usize) -> (r: Option<
+    Limits,
+>)
+    requires
+        len <= CPUID_ENTRIES,
+    ensures
+        match r {
+            Some(l) => limits_ok(cpuid_of(table@.take(len as int)), l),
+            None => layout::area_size(layout::features(cpuid_of(table@.take(len as int)))) > 4096,
+        },
+{
+    let ghost t = cpuid_of(table@.take(len as int));
+    let features = table_features(table, len);
+    proof {
+        proofs::lemma_features_within(t);
+    }
+    if area_size::<B, M>(features) > 4096 {
+        return None;
+    }
+    let basic = table_result_of(table, len, 1, 0);
+    let seven = table_result_of(table, len, 7, 0);
+    let seven_one = table_result_of(table, len, 7, 1);
+    let extended = table_result_of(table, len, 0x8000_0001, 0);
+    let widths = table_result_of(table, len, 0x8000_0008, 0)[0];
+    let cr4 = 0x7ff | gate(bit_set(seven[2], 2), 0x800) | gate(bit_set(seven[2], 16), 0x1000)
+        | gate(bit_set(seven[1], 0), 0x1_0000) | gate(bit_set(basic[2], 17), 0x2_0000) | gate(
+        bit_set(basic[2], 26),
+        0x4_0000,
+    ) | gate(bit_set(seven[1], 7), 0x10_0000) | gate(bit_set(seven[1], 20), 0x20_0000) | gate(
+        bit_set(seven[2], 3),
+        0x40_0000,
+    ) | gate(bit_set(seven_one[0], 6), 0x800_0000) | gate(bit_set(seven_one[0], 26), 0x1000_0000);
+    let efer = gate(bit_set(extended[3], 11), 0x1) | gate(bit_set(extended[3], 29), 0x500) | gate(
+        bit_set(extended[3], 20),
+        0x800,
+    );
+    proof {
+        proofs::lemma_field_bytes(widths);
+    }
+    let (linear, physical) = ((widths >> 8u32) as u8, widths as u8);
+    let l = Limits {
+        features,
+        cr4,
+        efer,
+        linear: if linear == 0 {
+            48
+        } else {
+            linear
+        },
+        physical: if physical == 0 {
+            36
+        } else {
+            physical
+        },
+        lam: bit_set(seven_one[0], 26),
+        mtrr: bit_set(basic[3], 12),
+        tsc_aux: bit_set(extended[3], 27) || bit_set(seven[2], 22),
+    };
+    proof {
+        lemma_limits_ok(t, l);
+    }
+    Some(l)
 }
 
 } // verus!

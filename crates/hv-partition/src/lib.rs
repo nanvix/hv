@@ -10,6 +10,9 @@
 //! the calls over through its interfaces (`dispatch`), which report each failure with its ABI
 //! status.
 //!
+//! A child's memory (`guest`) is what hv-guest's page-table walker reads through the child's
+//! address space, from host RAM: `TranslateGva` walks a VP's page tables in it.
+//!
 //! The root partition's policies (`root`) say what the root sees and what hv does when the root
 //! touches a resource that hv owns. They're pure functions, independent of VMX and SVM, which
 //! hv's exit handlers call.
@@ -31,6 +34,7 @@ extern crate self as hv_partition;
 #[cfg(test)]
 #[path = "../doubles/mod.rs"]
 pub mod doubles;
+pub mod guest;
 pub mod partition;
 pub mod ports;
 pub mod root;
