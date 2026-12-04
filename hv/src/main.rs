@@ -240,6 +240,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     mitigation::enumerate(cpu);
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
+    locks::check_cpus(boot.unsafe_settings);
     mitigation::share();
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.

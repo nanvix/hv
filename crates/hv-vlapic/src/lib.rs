@@ -6,7 +6,8 @@
 //! accesses, its VMM's interrupts, IPIs within the partition, and timers. So far: sets of
 //! interrupt vectors, the fixed interrupts' priorities, dispatch, and EOIs, the register
 //! interface's decoding, register reads and writes, the IPI send path, IA32_APIC_BASE with its
-//! modes and INIT, the TSC-deadline timer, and the local interrupts of LINT0, LINT1, and errors.
+//! modes and INIT, the TSC-deadline timer, the local interrupts of LINT0, LINT1, and errors, the
+//! VMM's fixed interrupts, CR8, and the interrupt that hv injects next.
 
 #![no_std]
 
