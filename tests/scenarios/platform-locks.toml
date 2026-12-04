@@ -1,0 +1,19 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# QEMU's q35 host bridge has none of the lock bits that hv checks, and hv doesn't know its lock
+# registers, so with no unsafe override for them in hv.toml, hv refuses to start before VT-d comes
+# up (docs/architecture/boot.md, "VT-d first").
+timeout-secs = 120
+debug-exit = 0x11
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/platform-locks/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hvloader: starting hv",
+    "hv: error: hv refuses to start: hv doesn't know the lock bits of host bridge 8086:29c0",
+]

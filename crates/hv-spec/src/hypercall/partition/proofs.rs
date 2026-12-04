@@ -51,6 +51,16 @@ pub proof fn lemma_handleable_msrs_distinct()
     }
 }
 
+/// A new child's MSR policy holds only MSRs that hv can handle.
+pub proof fn lemma_default_msrs()
+    ensures
+        handleable(default_msrs()),
+{
+    reveal(default_msrs);
+    reveal(handleable);
+    assert forall|m: nat| default_msrs().contains(m) implies handleable_msrs().contains(m) by {}
+}
+
 pub proof fn lemma_create(s: State, id: PartitionId)
     requires
         inv(s),
@@ -59,6 +69,7 @@ pub proof fn lemma_create(s: State, id: PartitionId)
         inv(create(s, id)),
 {
     let t = create(s, id);
+    lemma_default_msrs();
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);
     assert forall|c: CpuId| #[trigger] s.cpus.contains_key(c) implies s.running(c).partition
@@ -150,8 +161,9 @@ pub proof fn lemma_delete(s: State, p: PartitionId)
     }
 }
 
-/// Configuring a child in setup (its properties, its policy, or its phase, as SetProperty,
-/// SetPolicy, and FinalizePartition do) preserves the invariant.
+/// Configuring a child in setup (its properties, its policies, or its phase, as SetProperty,
+/// SetMsrPolicy, SetHypercallPolicy, and FinalizePartition do) preserves the invariant, if it keeps
+/// the MSR policy or sets one of MSRs that hv can handle.
 pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
     requires
         inv(s),
@@ -160,10 +172,14 @@ pub proof fn lemma_configure(s: State, p: PartitionId, part: Partition)
         part.large == s.partitions[p].large,
         part.vps == s.partitions[p].vps,
         part.ept_gen == s.partitions[p].ept_gen,
+        part.policy == s.partitions[p].policy || part.policy.msrs.subset_of(handleable_msrs()),
     ensures
         inv(s.with_partition(p, part)),
 {
     let t = s.with_partition(p, part);
+    if part.policy != s.partitions[p].policy {
+        reveal(handleable);
+    }
     assert(t.partitions.dom() =~= s.partitions.dom());
     lemma_shared_kept(s, t);
     lemma_run_pages_kept(s, t);

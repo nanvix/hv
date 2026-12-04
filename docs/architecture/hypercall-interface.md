@@ -80,9 +80,9 @@ sequenceDiagram
 |---|---|
 | Partitions | Create, delete, get and set properties, finalize |
 | Memory | Deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls) |
-| VPs | Create and delete VPs; `DispatchVp`; get and set registers and state (XSAVE, APIC) |
-| Translation and events | `TranslateGva`; assert an interrupt or inject an event |
-| Policy | Set each VP's CPUID policy, and the partition's MSR policy |
+| VPs | Create and delete VPs; `DispatchVp`; get and set registers and state (XSAVE; the APIC's in stage B) |
+| Translation and events | `TranslateGva`; `AssertInterrupt`, a fixed interrupt or an NMI for a VP |
+| Policy | Query the CPUID that hv can virtualize for a child; set each VP's CPUID policy, and the partition's MSR policy |
 | Diagnostics | `LogRead`, `Stats` |
 
 All of them are root-only. `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag, with which
@@ -121,11 +121,12 @@ sequenceDiagram
   input again.
 - Every VMCALL does a bounded amount of work, so no call holds a CPU in hv for long: a simple call is one bounded
   operation, and a rep call stops at its time bound and continues when the root executes it again. The bound is a
-  TSC deadline, about 50 µs after the exit, which hv checks after each completed rep. hv stops at the deadline, to
-  continue later, only while reps remain and only once the execution has completed at least one rep, so every
-  re-execution makes progress; a rep that fails ends the call at once instead. Batched work completes before hv
-  returns, continuation included: one TLB shootdown per execution for unmap and protect, and one flush of the root's
-  EPT and one IOTLB drain for deposits.
+  TSC deadline, about 50 µs after the exit, or 1 ms under another hypervisor, where exits and table writes cost so
+  much more that 50 µs would leave each execution little more than one rep; hv checks it after each completed rep.
+  hv stops at the deadline, to continue later, only while reps remain and only once the execution has completed at
+  least one rep, so every re-execution makes progress; a rep that fails ends the call at once instead. Batched work
+  completes before hv returns, continuation included: one TLB shootdown per execution for unmap and protect, and one
+  flush of the root's EPT and one IOTLB drain for deposits.
 - In v0, one lock, hv's lock, serializes every partition, memory, and VP call but `DispatchVp`. It covers the
   partition table, hv's pool, the root's EPT and VT-d domain, and the VPs of partitions in setup, and a call holds
   it for a whole VMCALL execution, its shootdown and drain included. `DispatchVp` takes no lock, so other CPUs keep

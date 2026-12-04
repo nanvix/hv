@@ -12,10 +12,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+hv-abi-verus = { path = "../hv-abi-verus" }
 hv-hwspec = { path = "../hv-hwspec" }
+hv-hypercall = { path = "../hv-hypercall" }
+hv-intrinsics = { path = "../hv-intrinsics" }
 hv-partition = { path = "../hv-partition" }
+hv-shootdown = { path = "../hv-shootdown" }
+hv-spec = { path = "../hv-spec" }
 hv-virt = { path = "../hv-virt" }
-vstd = { workspace = true }
+verus_state_machines_macros = { workspace = true }
+vstd = { workspace = true, features = ["alloc"] }
 
 [package.metadata.verus]
 verify = true

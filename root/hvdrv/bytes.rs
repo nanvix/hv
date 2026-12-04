@@ -29,6 +29,7 @@ macro_rules! plain {
 
 plain!(
     uapi::Info,
+    uapi::InfoEx,
     uapi::CreatePartition,
     uapi::Partition,
     uapi::MapGpa,

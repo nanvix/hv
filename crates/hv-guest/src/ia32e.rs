@@ -12,7 +12,7 @@ use crate::table::entry_addr;
 use crate::translation::{Fault, Rights, Translation, Walk};
 
 #[cfg(verus_only)]
-use crate::table::proofs::{lemma_reads_descend, lemma_reads_entry};
+use crate::table::proofs::{lemma_reads_descend, lemma_reads_entry, lemma_reads_step};
 #[cfg(verus_only)]
 use crate::table::spec::walk_from_reads;
 #[cfg(verus_only)]
@@ -67,13 +67,16 @@ fn reserved_bit_set(c: &Controls, entry: u64, level: u64) -> (reserved: bool)
 }
 
 /// Translates `la` through the paging structures that `cr3` locates, with 4-level or 5-level
-/// paging as `c` selects.
+/// paging as `c` selects. Unless it reports a word that it couldn't read, it read every word that
+/// the walk reads.
 pub fn walk<M: GpaReader>(mem: &M, c: &Controls, cr3: u64, la: u64) -> (r: Walk)
     requires
         c.maxphyaddr <= 52,
     ensures
         walk_matches(mem, r, paging::walk(mem.mem(), c@, cr3, la)),
         r matches Err(Fault::Unreadable(gpa)) ==> spec::walk_reads(mem.mem(), c@, cr3, la, gpa),
+        !(r matches Err(Fault::Unreadable(_))) ==> forall|gpa: u64| #[trigger]
+            spec::walk_reads(mem.mem(), c@, cr3, la, gpa) ==> mem.readable(gpa),
 {
     if !is_canonical(c, la) {
         return Err(Fault::NonCanonical);
@@ -98,11 +101,15 @@ pub fn walk<M: GpaReader>(mem: &M, c: &Controls, cr3: u64, la: u64) -> (r: Walk)
             forall|gpa: u64| #[trigger]
                 walk_from_reads(mem.mem(), spec::reserved(c@), la, level as nat, table, gpa)
                     ==> spec::walk_reads(mem.mem(), c@, cr3, la, gpa),
+            forall|gpa: u64| #[trigger]
+                spec::walk_reads(mem.mem(), c@, cr3, la, gpa) ==> mem.readable(gpa)
+                    || walk_from_reads(mem.mem(), spec::reserved(c@), la, level as nat, table, gpa),
         decreases level,
     {
         let addr = entry_addr(table, la, level);
         proof {
             lemma_reads_entry(mem.mem(), spec::reserved(c@), la, level as nat, table);
+            lemma_reads_step(mem.mem(), spec::reserved(c@), la, level as nat, table);
         }
         let entry = match mem.read_u64(addr) {
             Some(entry) => entry,
