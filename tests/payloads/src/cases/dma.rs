@@ -215,10 +215,14 @@ pub fn run(h: &mut Harness) {
             ended && position.and_then(|position| logged(position, &fault)) == Some(true),
         );
     }
-    h.check(
-        "WithdrawMemory returns the page",
-        hypercall::withdraw(1) == (Status::SUCCESS, 1) && hypercall::output(0) == target >> 12,
-    );
+    // Until the root has the page back, the copy below would write one of hv's frames, which resets
+    // the platform instead of failing a check.
+    let withdrawn =
+        hypercall::withdraw(1) == (Status::SUCCESS, 1) && hypercall::output(0) == target >> 12;
+    h.check("WithdrawMemory returns the page", withdrawn);
+    if !withdrawn {
+        return;
+    }
     let start = log_end();
     h.check(
         "edu copies to the page again once the root has it back, and VT-d records no fault",
