@@ -72,8 +72,13 @@ pub enum BhbClear {
 }
 
 impl BhbClear {
-    /// The sequence's outer and inner loop counts.
-    pub fn loops(self) -> (u32, u32) {
+    /// The sequence's outer and inner loop counts, both positive: hv's NMI entry reads 0 as no
+    /// clear, and each inner run ends after its count.
+    pub fn loops(self) -> (r: (u32, u32))
+        ensures
+            r.0 > 0,
+            r.1 > 0,
+    {
         match self {
             BhbClear::Short => (5, 5),
             BhbClear::Long => (12, 7),
