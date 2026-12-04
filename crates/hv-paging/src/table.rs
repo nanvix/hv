@@ -1936,6 +1936,9 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
     /// 512 pages one level down that cover it, with its attributes: every address keeps its
     /// translation. The table's frame comes from `alloc`; if it has none, it fails with
     /// `OutOfMemory`, and the view is unchanged.
+    // Its own prover: in the crate's shared one, the body check ran past the crate's rlimit under
+    // one of the stability workflow's random seeds (smt.random_seed=1).
+    #[verifier::spinoff_prover]
     pub fn split<A: FrameAlloc>(&mut self, alloc: &mut A, va: u64, level: u64) -> (r: Result<
         (),
         Error,

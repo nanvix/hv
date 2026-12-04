@@ -1,0 +1,184 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The seed corpus, fuzz/corpus/root-exits/: hv-vp's tests of the root's exits
+//! (crates/hv-vp/src/root/tests.rs), as runs, on the root VP and the policies that they use.
+//!
+//! [`Input::to_bytes`] gives the bytes that libFuzzer passes for an input ([`Encoder`]). `cargo run
+//! --manifest-path fuzz/Cargo.toml --no-default-features --example seeds` writes the corpus, and
+//! the tests check that it decodes into these inputs and is up to date.
+
+use super::{EVENTS, Input, Kind, Policies, Start, Step};
+use crate::encode::Encoder;
+use crate::root::Config;
+
+/// The root VP of hv-vp's tests: in 64-bit mode, in an STI shadow.
+const ROOT: Start = Start {
+    rip: 0xffff_ffff_8100_0000,
+    rflags: 0x246,
+    cr0: 0x8005_0033,
+    cr4: 0x0034_06f0,
+    efer: 0xd01,
+    cs: 0xa09b,
+    gprs: [0; 4],
+    debugctl: 0,
+    pending: 0,
+    shadow: true,
+    nmi_blocked: false,
+};
+
+/// The policies of hv-vp's tests, on a CPU that supports all the XCR0 states that the root may
+/// see.
+fn policies() -> Policies {
+    let mut discovery = [[0; 4]; 6];
+    discovery[0] = [0x4000_0005, 0x766e_614e, 0x6820_7869, 0x76];
+    Policies {
+        cpuid: Config {
+            hide_monitor: false,
+            rdtscp: true,
+            invpcid: true,
+            xsaves: true,
+            user_wait: true,
+            topology: [0; 6],
+        },
+        xcr0: 0x2e7,
+        supported: 0x6_02e7,
+        discovery,
+    }
+}
+
+/// An exit of `kind`, `len` bytes long, after the root sets RAX, RCX, and RDX to `operands`, on a
+/// CPU that answers CPUID with all ones.
+fn step(operands: Option<[u64; 3]>, kind: Kind, len: u8) -> Step {
+    Step {
+        operands,
+        kind,
+        len,
+        native: [u32::MAX; 4],
+    }
+}
+
+fn rax(value: u64) -> Option<[u64; 3]> {
+    Some([value, 0, 0])
+}
+
+/// The seeds, by name.
+pub fn seeds() -> Vec<(&'static str, Input)> {
+    let cpuid = vec![
+        step(rax(0xdead_beef_0000_0001), Kind::Cpuid, 2),
+        step(rax(0x4000_0000), Kind::Cpuid, 2),
+        step(Some([7, 0, 0]), Kind::Cpuid, 2),
+        step(Some([0xd, 1, 0]), Kind::Cpuid, 2),
+    ];
+    let xsetbv = vec![
+        step(rax(0x7), Kind::Xsetbv, 3),
+        step(rax(0x2e7), Kind::Xsetbv, 3),
+        step(rax(0x1f), Kind::Xsetbv, 3),
+        step(Some([0x7, 1, 0]), Kind::Xsetbv, 3),
+    ];
+    let events = (0..EVENTS.len() as u8).map(|n| step(None, Kind::Event(n), 3));
+    let once = || vec![step(None, Kind::Cpuid, 2)];
+    // A root AP's vCPU after its SIPI, in real mode, where #GP pushes no error code.
+    let real = Start {
+        cr0: 0x6000_0010,
+        efer: 0,
+        cs: 0x9b,
+        ..ROOT
+    };
+    let wrapped = Start {
+        efer: 0,
+        rip: 0xffff_fffe,
+        ..ROOT
+    };
+    let traced = Start {
+        rflags: 0x346,
+        pending: 0x2,
+        ..ROOT
+    };
+    let branches = Start {
+        rflags: 0x346,
+        debugctl: 0x2,
+        ..ROOT
+    };
+    let rf = Start {
+        rflags: 0x1_0246,
+        ..ROOT
+    };
+    let run = |vp: Start, steps: Vec<Step>| Input {
+        vp,
+        policies: policies(),
+        steps,
+    };
+    vec![
+        ("cpuid", run(ROOT, cpuid)),
+        ("rip-wraps", run(wrapped, once())),
+        ("xsetbv", run(ROOT, xsetbv)),
+        (
+            "real-mode",
+            run(real, vec![step(rax(0x1f), Kind::Xsetbv, 3)]),
+        ),
+        ("events", run(ROOT, events.collect())),
+        ("single-step", run(traced, once())),
+        ("single-step-btf", run(branches, once())),
+        ("rf", run(rf, once())),
+    ]
+}
+
+impl Input {
+    /// The bytes that libFuzzer passes for this input.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Encoder::default();
+        self.vp.encode(&mut out);
+        self.policies.encode(&mut out);
+        out.items(&self.steps, Step::encode);
+        out.0
+    }
+}
+
+impl Start {
+    fn encode(&self, out: &mut Encoder) {
+        for value in [self.rip, self.rflags, self.cr0, self.cr4, self.efer] {
+            out.u64(value);
+        }
+        out.u16(self.cs);
+        for value in self.gprs.into_iter().chain([self.debugctl]) {
+            out.u64(value);
+        }
+        out.u8(self.pending);
+        out.bool(self.shadow);
+        out.bool(self.nmi_blocked);
+    }
+}
+
+impl Policies {
+    fn encode(&self, out: &mut Encoder) {
+        self.cpuid.encode(out);
+        out.u64(self.xcr0);
+        out.u64(self.supported);
+        for value in self.discovery.as_flattened() {
+            out.u32(*value);
+        }
+    }
+}
+
+impl Step {
+    fn encode(&self, out: &mut Encoder) {
+        out.option(&self.operands, |operands, out| {
+            for value in operands {
+                out.u64(*value);
+            }
+        });
+        match self.kind {
+            Kind::Cpuid => out.variant(0, 3),
+            Kind::Xsetbv => out.variant(1, 3),
+            Kind::Event(n) => {
+                out.variant(2, 3);
+                out.u8(n);
+            }
+        }
+        out.u8(self.len);
+        for value in self.native {
+            out.u32(value);
+        }
+    }
+}

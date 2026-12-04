@@ -1,0 +1,302 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use hv_abi_verus::policy::call_code::SET_VP_CPUID;
+use hv_hypercall::call::spec::simple_ran;
+use hv_spec::abi::code;
+use hv_spec::abi::decode::policy::decode as decode_policy;
+use hv_spec::abi::decode::policy::{
+    cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
+};
+use hv_spec::abi::decode::{Inputs, invalid, le_u16, le_u32, value};
+use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
+use hv_spec::abi::encode::{cpuid_results, le_bytes};
+use hv_spec::abi::explain::in_use;
+use hv_spec::env::proofs::lemma_pool_moves_refl;
+use hv_spec::hypercall::partition::in_setup;
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
+use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
+use hv_spec::prim::{Frame, VpRef};
+use hv_spec::state::{CpuidKey, State};
+use vstd::prelude::*;
+
+use super::super::proofs::{lemma_fails, lemma_pool_moves};
+use super::super::spec::{entry_at, range_at, refused, result_bytes, result_status};
+use crate::partition::spec::{code_set, pool_moves, root_ram};
+use crate::partition::vp::spec::in_use as vp_in_use;
+use crate::partition::{Error, Reason};
+use crate::ports::spec::{cpuid_of, msr_set};
+use crate::ports::vps::{CpuidEntry, MAX_VPS};
+
+verus! {
+
+/// hv-spec's most VPs that a child can have are the table's.
+pub(super) proof fn lemma_max_vps()
+    ensures
+        max_vps() == MAX_VPS as nat,
+{
+    reveal(max_vps);
+}
+
+/// A call without an output that the table ran from `pre` to `post` with result `r`, as the
+/// table's calls ensure, ran as hv-spec says, with `r`'s status.
+pub(super) proof fn lemma_ran(pre: State, post: State, call: Call, r: Result<(), Error>)
+    requires
+        !(call is DispatchVp),
+        output(pre, call, Output::None),
+        match r {
+            Ok(()) => valid(pre, call) && pool_moves(effect(pre, 0, call, Output::None, 0), post),
+            Err(e) => post == pre && match e {
+                Error::Invalid(reason) => !valid(pre, call) && refused(pre, call, reason),
+                Error::InsufficientMemory => valid(pre, call) && needs_memory(call),
+            },
+        },
+    ensures
+        simple_ran(pre, post, Hypercall::Simple { call }, result_status(r), Output::None),
+{
+    match r {
+        Ok(()) => lemma_pool_moves(effect(pre, 0, call, Output::None, 0), post),
+        Err(e) => {
+            lemma_fails(pre, call, e);
+            lemma_pool_moves_refl(pre);
+        },
+    }
+}
+
+/// CreateVp's refusals, as the table reports them, are `refused`'s.
+pub(super) proof fn lemma_create_refused(
+    s: State,
+    v: VpRef,
+    pages: Set<Frame>,
+    r: Result<(), Error>,
+)
+    requires
+        r matches Err(Error::Invalid(reason)) ==> match reason {
+            Reason::Partition => !s.is_child(v.partition),
+            Reason::State => s.is_child(v.partition)
+                && s.partitions[v.partition].phase is Finalized,
+            Reason::VpIndex => v.index >= max_vps(),
+            Reason::InUse => (s.is_child(v.partition) && s.has_vp(v)) || exists|f: Frame|
+             #[trigger]
+                pages.contains(f) && vp_in_use(s, f),
+            Reason::Access => exists|f: Frame| #[trigger] pages.contains(f) && !root_ram(s, f),
+            _ => false,
+        },
+    ensures
+        r matches Err(Error::Invalid(reason)) ==> refused(
+            s,
+            Call::CreateVp { vp: v, run_page: pages },
+            reason,
+        ),
+{
+    if let Err(Error::Invalid(reason)) = r {
+        let call = Call::CreateVp { vp: v, run_page: pages };
+        match reason {
+            Reason::InUse => {
+                if !(s.is_child(v.partition) && s.has_vp(v)) {
+                    let f = choose|f: Frame| #[trigger] pages.contains(f) && vp_in_use(s, f);
+                    assert(call->run_page.contains(f) && in_use(s, f));
+                }
+                assert(refused(s, call, reason));
+            },
+            Reason::Access => {
+                let f = choose|f: Frame| #[trigger] pages.contains(f) && !root_ram(s, f);
+                assert(call->run_page.contains(f) && !root_ram(s, f));
+                assert(refused(s, call, reason));
+            },
+            Reason::Partition => assert(refused(s, call, reason)),
+            Reason::State => assert(refused(s, call, reason)),
+            Reason::VpIndex => assert(refused(s, call, reason)),
+            _ => {},
+        }
+    }
+}
+
+/// SetVpCpuid's refusals, as the table reports them, are `refused`'s.
+pub(super) proof fn lemma_cpuid_refused(
+    s: State,
+    v: VpRef,
+    table: Map<CpuidKey, (nat, nat, nat, nat)>,
+    r: Result<(), Error>,
+)
+    requires
+        r matches Err(Error::Invalid(reason)) ==> match reason {
+            Reason::Partition => !s.is_child(v.partition),
+            Reason::State => s.is_child(v.partition)
+                && s.partitions[v.partition].phase is Finalized,
+            Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
+            Reason::Cpuid => exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf != 0xd,
+            Reason::CpuidXsave => exists|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed(key, table[key]) && key.leaf == 0xd,
+            _ => false,
+        },
+    ensures
+        r matches Err(Error::Invalid(reason)) ==> refused(
+            s,
+            Call::SetVpCpuid { vp: v, entries: table },
+            reason,
+        ),
+{
+    if let Err(Error::Invalid(reason)) = r {
+        let call = Call::SetVpCpuid { vp: v, entries: table };
+        assert(call->entries == table);
+        if reason is Cpuid || reason is CpuidXsave {
+            let key = choose|key: CpuidKey| #[trigger]
+                table.contains_key(key) && !cpuid_allowed(key, table[key]) && (key.leaf == 0xd
+                    <==> reason is CpuidXsave);
+            assert(call->entries.contains_key(key));
+        }
+        assert(refused(s, call, reason));
+    }
+}
+
+/// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input
+/// page `p`, are the MSRs of the page's first `n` ranges.
+pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat)
+    requires
+        n <= ranges.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] ranges[j] == range_at(p, j),
+    ensures
+        msr_set(ranges.take(n as int)) == msr_ranges(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_msr_ranges(p, ranges, (n - 1) as nat);
+        assert(ranges.take(n as int).drop_last() =~= ranges.take(n - 1));
+    }
+}
+
+/// The first `n` codes of `codes`, which are the first `n` codes of policy input page `p`, are the
+/// page's first `n` TLFS call codes.
+pub(super) proof fn lemma_tlfs_codes(p: Seq<u8>, codes: Seq<u16>, n: nat)
+    requires
+        n <= codes.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] codes[j] == le_u16(p, 16 + 2 * j),
+    ensures
+        code_set(codes.take(n as int)) == tlfs_codes(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_tlfs_codes(p, codes, (n - 1) as nat);
+        assert(codes.take(n as int).drop_last() =~= codes.take(n - 1));
+        assert(codes.take(n as int).last() == codes[n - 1]);
+    }
+}
+
+/// The CPUID table of the first `n` entries of `entries`, which are the first `n` entries of
+/// SET_VP_CPUID input page `p`, is the one that the page's first `n` entries give.
+pub(super) proof fn lemma_cpuid_entries(p: Seq<u8>, entries: Seq<CpuidEntry>, n: nat)
+    requires
+        n <= entries.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] entries[j]@ == entry_at(p, j),
+    ensures
+        cpuid_of(entries.take(n as int)) == cpuid_entries(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_cpuid_entries(p, entries, (n - 1) as nat);
+        assert(entries.take(n as int).drop_last() =~= entries.take(n - 1));
+    }
+}
+
+/// The bytes of `v`, lowest first, are hv-spec's 4 little-endian bytes of `v`.
+pub(super) proof fn lemma_le_u32_bytes(v: u32)
+    ensures
+        seq![v as u8, (v >> 8u32) as u8, (v >> 16u32) as u8, (v >> 24u32) as u8] == le_bytes(
+            v as nat,
+            4,
+        ),
+{
+    reveal_with_fuel(le_bytes, 5);
+    assert(v as u8 == (v % 256) as u8) by (bit_vector);
+    assert((v >> 8u32) as u8 == (v / 256 % 256) as u8) by (bit_vector);
+    assert((v >> 16u32) as u8 == (v / 256 / 256 % 256) as u8) by (bit_vector);
+    assert((v >> 24u32) as u8 == (v / 256 / 256 / 256 % 256) as u8) by (bit_vector);
+    assert(seq![v as u8, (v >> 8u32) as u8, (v >> 16u32) as u8, (v >> 24u32) as u8] =~= le_bytes(
+        v as nat,
+        4,
+    ));
+}
+
+/// GET_SUPPORTED_CPUID's results take 16 bytes each.
+pub(super) proof fn lemma_cpuid_results_len(results: Seq<(nat, nat, nat, nat)>)
+    ensures
+        cpuid_results(results).len() == 16 * results.len(),
+    decreases results.len(),
+{
+    if results.len() > 0 {
+        let r = results.last();
+        lemma_cpuid_results_len(results.drop_last());
+        lemma_le_bytes_len(r.0, 4);
+        lemma_le_bytes_len(r.1, 4);
+        lemma_le_bytes_len(r.2, 4);
+        lemma_le_bytes_len(r.3, 4);
+    }
+}
+
+/// An output page that starts with the first `k` results, once the bytes of results `r`, which are
+/// the next ones, are written after them, starts with the first `k + 1`.
+pub(super) proof fn lemma_cpuid_results_step(
+    results: Seq<(nat, nat, nat, nat)>,
+    k: int,
+    before: Seq<u8>,
+    after: Seq<u8>,
+    r: [u32; 4],
+)
+    requires
+        0 <= k < results.len(),
+        16 * k + 16 <= before.len(),
+        before.take(16 * k) == cpuid_results(results.take(k)),
+        after == before.take(16 * k) + result_bytes(r) + before.skip(16 * k + 16),
+        results[k] == (r[0] as nat, r[1] as nat, r[2] as nat, r[3] as nat),
+    ensures
+        after.take(16 * (k + 1)) == cpuid_results(results.take(k + 1)),
+{
+    lemma_le_bytes_len(r[0] as nat, 4);
+    lemma_le_bytes_len(r[1] as nat, 4);
+    lemma_le_bytes_len(r[2] as nat, 4);
+    lemma_le_bytes_len(r[3] as nat, 4);
+    assert(results.take(k + 1).drop_last() =~= results.take(k));
+    assert(after.take(16 * (k + 1)) =~= cpuid_results(results.take(k + 1)));
+}
+
+/// SET_VP_CPUID's input page `p`, with count `count`, whose first `count` entries aren't all well
+/// formed with distinct keys, doesn't decode: one of them isn't, or two have the same key.
+pub(super) proof fn lemma_cpuid_invalid(p: Seq<u8>, count: nat)
+    requires
+        count == le_u32(p, 12),
+        !({
+            &&& forall|k: int| 0 <= k < count ==> #[trigger] cpuid_entry_wf(p, 16 + 32 * k)
+            &&& forall|a: int, b: int|
+                0 <= a < b < count ==> #[trigger] cpuid_key(p, 16 + 32 * a) != #[trigger] cpuid_key(
+                    p,
+                    16 + 32 * b,
+                )
+        }),
+    ensures
+        forall|i: Inputs|
+            i.page == p && code(i.rcx) == value(SET_VP_CPUID) ==> #[trigger] decode_policy(i)
+                == invalid(i),
+{
+    assert forall|i: Inputs|
+        i.page == p && code(i.rcx) == value(SET_VP_CPUID) implies #[trigger] decode_policy(i)
+        == invalid(i) by {
+        if exists|k: int| 0 <= k < count && !#[trigger] cpuid_entry_wf(p, 16 + 32 * k) {
+            let k = choose|k: int| 0 <= k < count && !#[trigger] cpuid_entry_wf(p, 16 + 32 * k);
+            assert(!cpuid_entry_wf(i.page, 16 + 32 * k));
+        } else {
+            let (a, b) = choose|a: int, b: int|
+                0 <= a < b < count && #[trigger] cpuid_key(p, 16 + 32 * a) == #[trigger] cpuid_key(
+                    p,
+                    16 + 32 * b,
+                );
+            assert(cpuid_key(i.page, 16 + 32 * a) == cpuid_key(i.page, 16 + 32 * b));
+            // The decoding nests the second search in the first's body, which needs an entry's
+            // term as its witness.
+            assert(cpuid_entry_wf(i.page, 16 + 32 * a));
+        }
+    }
+}
+
+} // verus!

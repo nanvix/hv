@@ -7,7 +7,9 @@
 //! The fields that VM entry checks are hwspec's `Vmcs`. The VMX backend writes them to the
 //! hardware VMCS before each entry and reads the guest state back after each exit, so they are the
 //! state that the processor enters with and that `check` validates (T8). The fields that VM entry
-//! doesn't check live beside them.
+//! doesn't check live beside them. A block that moves between processors enters with the controls
+//! that the processor running it forces on and allows, and from its own only what hv-virt chose
+//! (`adopt`).
 
 use hv_hwspec::vmx::controls::VmcsControls;
 pub use hv_hwspec::vmx::entry::Vmcs as Checked;
@@ -43,8 +45,8 @@ pub struct Unchecked {
     pub cr0_read_shadow: u64,
     pub cr4_mask: u64,
     pub cr4_read_shadow: u64,
-    /// What the guest's reads of the time-stamp counter add to it, with "use TSC offsetting"
-    /// (§27.6.5).
+    /// What the guest's reads of the time-stamp counter add to it: "use TSC offsetting" is always
+    /// on (§27.6.5).
     pub tsc_offset: u64,
 }
 
@@ -102,13 +104,13 @@ pub struct Choice {
     pub msr_bitmap: u64,
 }
 
-/// The controls that every VMCS of hv's sets (`caps::*_USED`): NMI exiting and virtual NMIs; the
-/// I/O and MSR bitmaps and the secondary controls; EPT, VPID, and unrestricted guest; saving debug
-/// controls, a 64-bit host, and saving and loading IA32_PAT and IA32_EFER at exits; and loading
-/// debug controls, IA32_PAT, and IA32_EFER at entries.
+/// The controls that every VMCS of hv's sets (`caps::*_USED`): NMI exiting and virtual NMIs; TSC
+/// offsetting, the I/O and MSR bitmaps, and the secondary controls; EPT, VPID, and unrestricted
+/// guest; saving debug controls, a 64-bit host, and saving and loading IA32_PAT and IA32_EFER at
+/// exits; and loading debug controls, IA32_PAT, and IA32_EFER at entries.
 const PIN_ALWAYS: u64 = 0x28;
 
-const PROC_ALWAYS: u64 = 0x9200_0000;
+const PROC_ALWAYS: u64 = 0x9200_0008;
 
 const PROC2_ALWAYS: u64 = 0xa2;
 
@@ -118,13 +120,15 @@ const ENTRY_ALWAYS: u64 = 0xc004;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
 /// 0-settings) and that hv always sets, the native-instruction controls that the processor
-/// allows (`caps::PROC2_NATIVE`), plus `choice`.
+/// allows (`caps::PROC2_NATIVE`), plus `choice`. IA-32e mode guest is on only where `choice` asks
+/// for it, since no processor of hv's forces it (`caps::ENTRY_FORCEABLE`).
 pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
     ensures
         c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
         c.pin & 0x28 == 0x28 && c.entry & 0xc004 == 0xc004 && c.event == 0,
         c.io_bitmap_a == choice.io_bitmap_a && c.io_bitmap_b == choice.io_bitmap_b,
         c.msr_bitmap == choice.msr_bitmap,
+        c.ia32e_guest() == choice.ia32e,
 {
     let vmx = caps.vmx();
     let pin = PIN_ALWAYS | if choice.external_interrupts {
@@ -157,10 +161,25 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
             & 0xc004 == 0xc004) by (bit_vector)
             requires
                 pin == (0x28u64 | 1u64) || pin == (0x28u64 | 0u64),
-                proc1 == (0x9200_0000u64 | 0x2000_0480u64) || proc1 == (0x9200_0000u64 | 0u64),
+                proc1 == (0x9200_0008u64 | 0x2000_0480u64) || proc1 == (0x9200_0008u64 | 0u64),
                 entry == (0xc004u64 | 0x200u64) || entry == (0xc004u64 | 0u64),
                 always == 0xa2u64,
         ;
+        // IA-32e mode guest is off unless `choice` asks for it: no processor of hv's forces it on.
+        use_type_invariant(caps);
+        let e = vmx.entry & 0xffff_ffff;
+        if choice.ia32e {
+            assert(((e | entry) as u32) as u64 & (1u64 << 9u64) != 0) by (bit_vector)
+                requires
+                    entry == 0xc004u64 | 0x200u64,
+            ;
+        } else {
+            assert(((e | entry) as u32) as u64 & (1u64 << 9u64) == 0) by (bit_vector)
+                requires
+                    entry == 0xc004u64 | 0u64,
+                    e & !0xd1ffu64 == 0,
+            ;
+        }
     }
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
@@ -182,6 +201,107 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
         event: 0,
         event_error_code: 0,
         entry_instruction_length: 0,
+    }
+}
+
+/// The primary processor-based controls that a block chooses one by one (`view`): interrupt-window
+/// exiting (bit 2), HLT, MWAIT, and RDPMC exiting (bits 7, 10, and 11), NMI-window exiting (bit
+/// 22), and MONITOR and PAUSE exiting (bits 29 and 30). CR8-load and CR8-store exiting (bits 19
+/// and 20) go together, as hv-virt's CR8 exits.
+pub const PROC_CHOSEN: u64 = 0x6040_0c84;
+
+/// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
+/// `tag`, enters on a processor with capabilities `caps` (`spec::adopted`). A block moves between
+/// processors, so an entry takes what the processor forces on and allows from its own
+/// capabilities, and from the block only the exits, windows, addresses, and injection that hv-virt
+/// chose.
+pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsControls)
+    ensures
+        r == spec::adopted(caps@, *c, root, tag),
+{
+    let vmx = caps.vmx();
+    let cr8: u64 = if c.proc1 & 0x18_0000 == 0x18_0000 {
+        0x18_0000
+    } else {
+        0
+    };
+    VmcsControls {
+        pin: ((vmx.pinbased & 0xffff_ffff) | (c.pin as u64 & 0x29)) as u32,
+        proc1: ((vmx.procbased & 0xffff_ffff) | PROC_ALWAYS | (c.proc1 as u64 & PROC_CHOSEN)
+            | cr8) as u32,
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (PROC2_NATIVE & (vmx.procbased2
+            >> 32)) | (c.proc2 as u64 & 0x40)) as u32,
+        exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
+        entry: ((vmx.entry & 0xffff_ffff) | ENTRY_ALWAYS) as u32,
+        cr3_target_count: 0,
+        io_bitmap_a: c.io_bitmap_a,
+        io_bitmap_b: c.io_bitmap_b,
+        msr_bitmap: c.msr_bitmap,
+        vpid: if tag <= 0xffff {
+            tag as u16
+        } else {
+            0
+        },
+        eptp: if root & 0xfff == 0 {
+            root | 0x1e
+        } else {
+            0
+        },
+        tsc_multiplier: 0,
+        exit_msr_store_count: 0,
+        exit_msr_load_count: 0,
+        entry_msr_load_count: 0,
+        event: c.event,
+        event_error_code: c.event_error_code,
+        entry_instruction_length: c.entry_instruction_length,
+    }
+}
+
+/// A copy of segment register `s`.
+fn copy_segment(s: &Segment) -> (r: Segment)
+    ensures
+        r == *s,
+{
+    Segment { selector: s.selector, base: s.base, limit: s.limit, access_rights: s.access_rights }
+}
+
+/// A copy of guest state `g`.
+pub fn copy_guest(g: &VmcsGuest) -> (r: VmcsGuest)
+    ensures
+        r == *g,
+{
+    VmcsGuest {
+        cr0: g.cr0,
+        cr3: g.cr3,
+        cr4: g.cr4,
+        dr7: g.dr7,
+        rip: g.rip,
+        rflags: g.rflags,
+        es: copy_segment(&g.es),
+        cs: copy_segment(&g.cs),
+        ss: copy_segment(&g.ss),
+        ds: copy_segment(&g.ds),
+        fs: copy_segment(&g.fs),
+        gs: copy_segment(&g.gs),
+        ldtr: copy_segment(&g.ldtr),
+        tr: copy_segment(&g.tr),
+        gdtr_base: g.gdtr_base,
+        gdtr_limit: g.gdtr_limit,
+        idtr_base: g.idtr_base,
+        idtr_limit: g.idtr_limit,
+        debugctl: g.debugctl,
+        sysenter_esp: g.sysenter_esp,
+        sysenter_eip: g.sysenter_eip,
+        pat: g.pat,
+        efer: g.efer,
+        activity: g.activity,
+        interruptibility: g.interruptibility,
+        pending_debug: g.pending_debug,
+        link_pointer: g.link_pointer,
+        pdpte0: g.pdpte0,
+        pdpte1: g.pdpte1,
+        pdpte2: g.pdpte2,
+        pdpte3: g.pdpte3,
     }
 }
 

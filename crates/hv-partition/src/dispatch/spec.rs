@@ -2,13 +2,17 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::hypercall::{Status, status as code};
+use hv_spec::abi::decode::le_u32;
+use hv_spec::abi::decode::policy::{cpuid_entry_result, cpuid_key};
+use hv_spec::abi::encode::le_bytes;
 use hv_spec::abi::explain::in_use;
+use hv_spec::hypercall::fast_path::hypercall_policy_valid;
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
-use hv_spec::hypercall::vp::max_vps;
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps};
 use hv_spec::hypercall::{Call, Rep};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES};
-use hv_spec::state::State;
+use hv_spec::state::{CpuidKey, State};
 use vstd::prelude::*;
 
 use crate::partition::spec::{map_refused, root_ram};
@@ -34,6 +38,37 @@ pub open spec fn status(e: Error) -> Status {
         Error::Invalid(Reason::CpuidXsave) => code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
+}
+
+/// The ABI status of result `r` of a call without an output.
+pub open spec fn result_status(r: Result<(), Error>) -> Status {
+    match r {
+        Ok(()) => code::SUCCESS,
+        Err(e) => status(e),
+    }
+}
+
+/// The MSR range at index `k` of a SET_MSR_POLICY input page `p`: its first MSR and its last.
+pub open spec fn range_at(p: Seq<u8>, k: int) -> (u32, u32) {
+    (le_u32(p, 16 + 8 * k), le_u32(p, 16 + 8 * k + 4))
+}
+
+/// The CPUID entry at index `k` of a SET_VP_CPUID input page `p`: its key and its results.
+pub open spec fn entry_at(p: Seq<u8>, k: int) -> (CpuidKey, (nat, nat, nat, nat)) {
+    (cpuid_key(p, 16 + 32 * k), cpuid_entry_result(p, 16 + 32 * k))
+}
+
+/// The query at index `k` of a GET_SUPPORTED_CPUID input page `p`: its leaf and its subleaf.
+pub open spec fn query_at(p: Seq<u8>, k: int) -> (nat, nat) {
+    (le_u32(p, 8 + 8 * k) as nat, le_u32(p, 12 + 8 * k) as nat)
+}
+
+/// The 16 bytes of CPUID results `r`, as GET_SUPPORTED_CPUID writes them: EAX, EBX, ECX, and EDX.
+pub open spec fn result_bytes(r: [u32; 4]) -> Seq<u8> {
+    le_bytes(r[0] as nat, 4) + le_bytes(r[1] as nat, 4) + le_bytes(r[2] as nat, 4) + le_bytes(
+        r[3] as nat,
+        4,
+    )
 }
 
 /// What `reason` says about `s` when the table refuses call `call`.
@@ -67,6 +102,16 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::Parameter => in_setup(s, partition) && !msrs.subset_of(handleable_msrs()),
             _ => false,
         },
+        Call::SetHypercallPolicy { partition, codes } => match reason {
+            Reason::Partition => !s.is_child(partition),
+            Reason::State => s.is_child(partition) && s.partitions[partition].phase is Finalized,
+            Reason::Parameter => in_setup(s, partition) && !hypercall_policy_valid(
+                s,
+                partition,
+                codes,
+            ),
+            _ => false,
+        },
         Call::CreateVp { vp: v, run_page } => match reason {
             Reason::Partition => !s.is_child(v.partition),
             Reason::State => s.is_child(v.partition)
@@ -81,6 +126,17 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
         Call::AssertInterrupt { vp: v, vector: _ } => match reason {
             Reason::Partition => !s.is_child(v.partition),
             Reason::VpIndex => s.is_child(v.partition) && !s.has_vp(v),
+            _ => false,
+        },
+        Call::SetVpCpuid { vp: v, entries } => match reason {
+            Reason::Partition => !s.is_child(v.partition),
+            Reason::State => s.is_child(v.partition)
+                && s.partitions[v.partition].phase is Finalized,
+            Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
+            Reason::Cpuid => exists|key: CpuidKey| #[trigger]
+                entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && key.leaf != 0xd,
+            Reason::CpuidXsave => exists|key: CpuidKey| #[trigger]
+                entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && key.leaf == 0xd,
             _ => false,
         },
         _ => false,

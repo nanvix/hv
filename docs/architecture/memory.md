@@ -240,6 +240,12 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- `hvdrv` pins a range for writing when the child may write it. A range without write rights, such as a ROM, it pins
+  for reading alone, and only if the VMM could make that memory writable itself: private anonymous memory, or shared
+  memory (shmem), such as a memfd, that the VMM maps shared through a mapping that may still become writable, so not
+  after a write seal or a seal of the mapping. It refuses any other range without write rights (owner decision,
+  2026-12-03). So, as with pins for writing, a child reaches only memory that its VMM could write, and hv's EPT maps
+  such a range without write access.
 - `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
   [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
   contiguous range of root frames at a 2 MiB-aligned GPA, as one large mapping of the child's EPT: a 2 MiB page, or
@@ -374,6 +380,9 @@ sequenceDiagram
   completed. The root deposits more and retries, a rep call from the rep that failed, which works while the pool is
   below its capacity. A pool at capacity with every page in use needs metadata freed first, for example by deleting
   a partition.
+- The `hv.toml` key is `deposit_mib`, which BootInfo carries as the deposit limit; hv caps it at the root's RAM.
+  hvloader refuses a `deposit_mib` above 256 times `reserve_mib`, and hv refuses to start if the free list, 8 bytes
+  per page of capacity, doesn't fit in what is left of the boot-time pool.
 - A withdrawal returns free `HvPool` pages, which hv picks: hv maps them back into the identity EPT and the root
   domain. This needs no memory: a removal leaves the page's absent entry in place, in the tables that the deposit's
   split added, which stay. It needs no invalidation either, because it only adds translations, and neither the CPU

@@ -34,6 +34,8 @@ use crate::view;
 use crate::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
@@ -75,10 +77,11 @@ pub enum Part {
 impl Block {
     /// A VP's block, with its VMCS in the frame at `region`: inactive and clear, with the controls
     /// that hv always sets on `caps`'s processor, `filter`, a real-mode guest at address 0 with
-    /// its other registers 0, and no injection, window, timer, or translation. Its EPT pointer and
-    /// VPID are 0, which fail the entry checks until `set_translation`. `host` is a placeholder:
-    /// every entry writes the entering processor's host state. `child` tells whether the VP is a
-    /// child's, for good: hv-virt then enters it only with the exits that every child needs.
+    /// its other registers 0, and no injection, window, timer, translation, or TSC offset. Its EPT
+    /// pointer and VPID are 0, which fail the entry checks until `set_translation`. `host` is a
+    /// placeholder: every entry writes the entering processor's host state. `child` tells whether
+    /// the VP is a child's, for good: hv-virt then enters it only with the exits that every child
+    /// needs.
     ///
     /// # Safety
     ///
@@ -92,21 +95,26 @@ impl Block {
             b.guest().injection is None,
             !b.guest().interrupt_window && !b.guest().nmi_window,
             b.guest().timer is None,
+            b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
             b.is_canonical(),
             forall|c: virt::Caps| #[trigger]
-                b.filter_ok(c) == spec::filter_frames_ok(filter.pa(), c.phys_width),
+                b.filter_ok(c) == spec::filter_frames_ok(
+                    filter.io_pa(),
+                    filter.msr_pa(),
+                    c.phys_width,
+                ),
     {
-        let pa = filter.pa();
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
         let choice = Choice {
             external_interrupts: false,
             idle_exits: false,
             ia32e: false,
             eptp: 0,
             vpid: 0,
-            io_bitmap_a: pa,
-            io_bitmap_b: pa + 0x1000,
-            msr_bitmap: pa + 0x2000,
+            io_bitmap_a: io,
+            io_bitmap_b: io + 0x1000,
+            msr_bitmap: msr,
         };
         let checked = Checked {
             controls: vmcs::controls(caps, &choice),
@@ -650,6 +658,75 @@ fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
     }
 }
 
+/// Access rights `ar` that a VM exit saved, with an unusable segment's P bit (7) clear: the
+/// processor may leave it set, and the view reads it as clear (`view::spec::attributes`).
+fn usable_form(ar: u32) -> (r: u32)
+    ensures
+        view::spec::attributes(r) == view::spec::attributes(ar),
+        r & !0x80 == ar & !0x80,
+        r & 0x1_0000 != 0 ==> r & 0x80 == 0,
+{
+    if ar & 0x1_0000 != 0 {
+        assert((ar & !0x80) & 0x1_0000 != 0 && (ar & !0x80) & 0xff7f == ar & 0xff7f && (ar & !0x80)
+            & !0x80 == ar & !0x80 && (ar & !0x80) & 0x80 == 0) by (bit_vector)
+            requires
+                ar & 0x1_0000 != 0,
+        ;
+        ar & !0x80
+    } else {
+        ar
+    }
+}
+
+/// Access rights `ar` are canonical (`spec::canonical_rights`).
+fn rights_ok(ar: u32) -> (r: bool)
+    ensures
+        r == spec::canonical_rights(ar),
+{
+    ar < 0x2_0000 && (ar & 0x1_0000 != 0) == (ar & 0x80 == 0)
+}
+
+/// Puts guest state `g`, which a VM exit saved, in the form that hv-virt's view reads: an unusable
+/// segment's P bit clear, which leaves the view as it was. Returns whether the result is canonical
+/// (`spec::canonical_guest`), which it is unless the guest reached a state that the view can't
+/// express.
+pub fn canonicalize(g: &mut VmcsGuest) -> (ok: bool)
+    ensures
+        ok == spec::canonical_guest(*final(g)),
+        spec::without_segments(*final(g)) == spec::without_segments(*old(g)),
+        forall|s: Segment|
+            #![trigger spec::descriptor(*final(g), s)]
+            {
+                let (n, o) = (spec::descriptor(*final(g), s), spec::descriptor(*old(g), s));
+                &&& n.selector == o.selector && n.base == o.base && n.limit == o.limit
+                &&& view::spec::attributes(n.access_rights) == view::spec::attributes(
+                    o.access_rights,
+                )
+            },
+{
+    g.es.access_rights = usable_form(g.es.access_rights);
+    g.cs.access_rights = usable_form(g.cs.access_rights);
+    g.ss.access_rights = usable_form(g.ss.access_rights);
+    g.ds.access_rights = usable_form(g.ds.access_rights);
+    g.fs.access_rights = usable_form(g.fs.access_rights);
+    g.gs.access_rights = usable_form(g.gs.access_rights);
+    g.ldtr.access_rights = usable_form(g.ldtr.access_rights);
+    g.tr.access_rights = usable_form(g.tr.access_rights);
+    let intr = g.interruptibility;
+    let ok = g.link_pointer == u64::MAX && g.activity <= 3 && intr & !0xb == 0 && intr & 3 != 3 && (
+    intr & 1 == 0 || g.rflags & 0x200 != 0) && g.pending_debug & !0x500f == 0 && rights_ok(
+        g.es.access_rights,
+    ) && rights_ok(g.cs.access_rights) && rights_ok(g.ss.access_rights) && rights_ok(
+        g.ds.access_rights,
+    ) && rights_ok(g.fs.access_rights) && rights_ok(g.gs.access_rights) && rights_ok(
+        g.ldtr.access_rights,
+    ) && rights_ok(g.tr.access_rights) && g.gdtr_limit <= 0xffff && g.idtr_limit <= 0xffff;
+    proof {
+        reveal(spec::canonical_guest);
+    }
+    ok
+}
+
 impl ControlBlock for Block {
     type Filter = Filter;
 
@@ -669,10 +746,10 @@ impl ControlBlock for Block {
         crate::filter::spec::covered(msr)
     }
 
-    /// The bitmaps' three frames, from `Filter::pa`, are 4-KByte aligned and lie below
-    /// 2^`caps.phys_width`.
+    /// The bitmaps' three frames, the I/O bitmaps' two from `Filter::io_pa` and the MSR bitmap's at
+    /// `Filter::msr_pa`, are 4-KByte aligned and lie below 2^`caps.phys_width`.
     open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
-        spec::filter_frames_ok(filter.pa(), caps.phys_width)
+        spec::filter_frames_ok(filter.io_pa(), filter.msr_pa(), caps.phys_width)
     }
 
     /// The bitmaps that the controls name do (`Block::bitmaps_ok`).
@@ -796,11 +873,11 @@ impl ControlBlock for Block {
     }
 
     fn set_filter(&mut self, filter: &Filter) {
-        let pa = filter.pa();
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
         self.filter = *filter;
-        self.vmcs.checked.controls.io_bitmap_a = pa;
-        self.vmcs.checked.controls.io_bitmap_b = pa + 0x1000;
-        self.vmcs.checked.controls.msr_bitmap = pa + 0x2000;
+        self.vmcs.checked.controls.io_bitmap_a = io;
+        self.vmcs.checked.controls.io_bitmap_b = io + 0x1000;
+        self.vmcs.checked.controls.msr_bitmap = msr;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
@@ -833,7 +910,8 @@ impl ControlBlock for Block {
         }
     }
 
-    /// The offset goes in the VMCS's TSC-offset field, which `run` writes at each entry.
+    /// The TSC-offset field (`Unchecked::tsc_offset`), which every entry writes: "use TSC
+    /// offsetting" is always on.
     fn set_tsc_offset(&mut self, offset: u64) {
         self.vmcs.unchecked.tsc_offset = offset;
         proof {

@@ -5,7 +5,8 @@ Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-har
 A child partition is an address space (its EPT), a set of VPs, its policies (a CPUID policy for each VP and an MSR
 policy for the partition), and one TSC offset, which all its VPs share. The root sets it as a partition property,
 or by writing any VP's TSC register: hv then moves the offset so that this VP's TSC reads as the value written, and
-every other VP's TSC moves with it, as in Hyper-V.
+every other VP's TSC moves with it, as in Hyper-V. A VP that runs meanwhile reads the new offset from its next entry,
+since hv loads the partition's offset before each one.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model
@@ -111,6 +112,9 @@ dispatches the VP again once it has taken any pending interrupt and checked for 
 normal path costs nothing: an exception that the child raises outside an event's delivery, such as a single-step
 debug trap, is reflected, and hv re-enters the child at once.
 
+A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
+intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
+
 ## What a dispatch accepts
 
 `DispatchVp` enters a VP only in a state that it accepts, and fails without entering it otherwise
@@ -172,6 +176,15 @@ generated from the same CPUID/MSR allowlist that defines what a child may see:
   CR2, `TSC_AUX`, and `SPEC_CTRL`;
 - XSAVE and XSAVES state, including `IA32_XSS` and PKRU.
 
+VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3, CR4, the segment and
+descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
+them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
+so hv always runs with its own. hv switches the rest that a child can reach in software: the other general
+registers, CR2, DR0 to DR3 and DR6, XCR0, the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512,
+and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
+Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
+below. The proof checks the split against the hardware model of VM transitions (T6).
+
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
 and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A hidden CPUID bit doesn't stop a MOV to CR0 or
@@ -187,11 +200,21 @@ changes at run time (and which QEMU 11.1 under WHPX misreports).
 
 Every dispatch applies IBPB in both directions, from the root to the child and back, as defense in depth: enhanced
 IBRS doesn't separate guests, and the root is a guest of hv too. Every partition change also applies VERW where
-needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the BHI mitigation. SMT is off by default: partitions
-run on one hardware thread per core, and hv parks each sibling after starting it once ([boot](boot.md)), so no
-sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then isolation between siblings comes
-from Linux core scheduling of the VP threads, which is part of the root's configuration. These mitigations aren't
-covered by the proofs; see the [threat model](../threat-model.md).
+needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the BHI mitigation. Each CPU chooses them from its own
+CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate differently:
+
+| Mitigation | Where the CPU needs it | When |
+|---|---|---|
+| IBPB | Wherever it has IBPB | Before entering a child after the root, and the root after a child |
+| L1D flush | L1TF affects it, and VM entries don't skip the flush | Right before every entry into a child |
+| VERW | Its buffers or register files can leak (MDS, TAA, MMIO stale data, RFDS), and VERW clears them | As the last instruction before every entry into a child |
+| RSB fill | Always | After every exit from a child, before hv's first return |
+| BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where the CPU has it; else a branch-history clear after every exit from a child |
+
+SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
+once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
+isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the root's
+configuration. These mitigations aren't covered by the proofs; see the [threat model](../threat-model.md).
 
 ## VMCS migration
 
