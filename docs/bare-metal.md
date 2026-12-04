@@ -18,8 +18,13 @@ The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3
 
 These apply to every step on the bare-metal test machine.
 
-1. **Ask the owner first.** Every firmware change, boot-order change, and boot of hv needs the owner's approval,
-   each time.
+1. **Ask the owner first.** Every firmware change and boot-order change needs the owner's approval, each time.
+   Booting hv needs one standing approval per iteration, which the owner gives on that iteration's packet:
+   - its plan, with its number of boots and its time budget;
+   - the image's SHA-256.
+
+   The approval covers every boot of that plan on that image, and nothing else: a new image or a new plan needs a
+   new approval.
 2. **Have the disk-encryption recovery key at hand** (for example, BitLocker's) before any firmware or boot change.
    Booting anything else changes TPM measurements, which can trigger recovery.
 3. **Never mount the machine's internal NVMe (or any internal disk) read-write** from the hv root. hv boots only
@@ -27,6 +32,19 @@ These apply to every step on the bare-metal test machine.
 4. **Confirm that the machine's device policy allows** booting a custom hypervisor and turning Secure Boot off.
 5. **Keep a way back:** write down the firmware settings before changing them, and check that the machine still
    boots its own OS without the USB stick.
+6. **Bring no internal disk up in an unattended run.** Run unattended only an image that:
+   - keeps Linux's internal-storage drivers from loading, in its boots with hv and without (`nvme`, `ahci`, `vmd`,
+     `mmc_block`, and `ufshcd_pci`), so that neither the root nor a probe ever sees an internal disk;
+   - mounts only partitions of the stick it booted from, found by their GUIDs.
+7. **Suspend BitLocker for the session.** Before the session's first firmware change, from the machine's own OS,
+   suspend BitLocker until it's resumed (`manage-bde -protectors -disable C: -RebootCount 0`), with the recovery
+   key at hand anyway (rule 2). Resume it once the settings are restored (`manage-bde -protectors -enable C:`).
+8. **Restore everything at the session's end:**
+   - the boot order;
+   - Secure Boot, back on;
+   - every other setting written down under rule 5.
+
+   Then check that the machine boots its own OS without the stick, and resume BitLocker (rule 7).
 
 ## Machine record
 
@@ -45,12 +63,12 @@ serial numbers, asset tags, and anything else that identifies the machine.
 
 ## Prerequisites
 
-- [ ] The owner has approved this bring-up session.
+- [ ] The owner has approved this bring-up session, and, for an unattended run, the iteration's packet (rule 1).
 - [ ] The machine's device policy allows booting unsigned code and a custom hypervisor, and turning Secure Boot
       off (PLAN.md §3.3). A managed machine may forbid either, or report it.
 - [ ] The disk-encryption recovery key of every internal disk is at hand, and the firmware settings are written
       down. Firmware changes and booting the USB stick change the TPM's measurements, so the machine's own OS may
-      ask for the key on its next boot.
+      ask for the key on its next boot. BitLocker is suspended for the session (rule 7).
 - [ ] A USB stick of 8 GB or more whose contents may be lost.
 - [ ] The USB image is built and written to the stick ([below](#the-usb-image)).
 - [ ] A way to see the consoles: the display shows hvloader, hv, and the root; a serial port or IPMI SOL, if the
@@ -135,8 +153,10 @@ to the end.
       and hv protects its memory from device DMA with them before it builds anything that it relies on.
 - [ ] Secure Boot off. hvloader, hv, `kernel-hv`, and `hvdrv` are unsigned for now; signing comes with a later
       todo, before any boot with Secure Boot (PLAN.md §7.3).
-- [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. Prefer
-      the one-time boot menu over changing the boot order.
+- [ ] UEFI boot from USB allowed; legacy boot (CSM) isn't needed, since the image boots only through UEFI. For one
+      attended boot, prefer the one-time boot menu over changing the boot order. An unattended run reboots many
+      times, so it needs the stick first in the boot order for the session, with the owner's approval; restore the
+      order at the session's end (rule 8).
 
 ## Booting
 
@@ -262,8 +282,9 @@ A refusal is a finding: record the log in the table below, and ask the owner bef
 ## Recovery
 
 1. Power off, and remove the USB stick: the machine boots its own OS.
-2. Restore the firmware settings that were written down, including Secure Boot.
-3. If disk-encryption recovery starts, enter the recovery key.
+2. Restore the firmware settings that were written down, including the boot order and Secure Boot (rule 8).
+3. If disk-encryption recovery starts, enter the recovery key. Once the machine's own OS is up, resume BitLocker
+   if it was suspended (rule 7).
 
 ## Findings
 
