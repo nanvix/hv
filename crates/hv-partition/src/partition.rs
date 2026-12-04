@@ -23,6 +23,7 @@
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
+use hv_mm::table::Owner;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -55,6 +56,7 @@ mod coverage;
 pub mod memory;
 #[cfg(verus_keep_ghost)]
 mod o1;
+pub mod policy;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
 mod pool_side;
@@ -104,6 +106,10 @@ pub enum Reason {
     VpState,
     /// A register can't hold the value that the call gives it.
     RegisterValue,
+    /// A CPUID entry sets a feature that hv can't virtualize.
+    Cpuid,
+    /// A CPUID entry of leaf 0Dh sets an XSAVE feature that hv can't virtualize.
+    CpuidXsave,
 }
 
 /// Why a call failed.
@@ -175,6 +181,50 @@ pub struct Partitions<A, S, E, I, V> {
     /// The root's generation when its invalidation was last done: every CPU that runs the root
     /// flushed it at that generation or a later one.
     root_flushed: Ghost<nat>,
+    /// For each partition, the memory of its EPT that was current when hv last released the tables
+    /// that its changes dropped: every table that they dropped since is quarantined (T4).
+    released: Ghost<spec_fn(PartitionId) -> nat>,
+}
+
+/// Whether the frame table marks every frame from `start` up to `end` as hv's.
+fn in_hv(frames: &Frames, start: u64, end: u64) -> (r: bool)
+    requires
+        frames.wf(),
+    ensures
+        r == forall|g: Frame|
+            start <= g < end ==> #[trigger] frames@.contains_key(g) && frames@[g] is Hv,
+{
+    let mut f = start;
+    while f < end
+        invariant
+            frames.wf(),
+            start <= f,
+            forall|g: Frame|
+                start <= g < f ==> #[trigger] frames@.contains_key(g) && frames@[g] is Hv,
+        decreases end - f,
+    {
+        if f >= frames.table().frames() {
+            proof {
+                assert(!frames@.contains_key(f as nat));
+            }
+            return false;
+        }
+        match frames.table().owner(f) {
+            Owner::Hv => {
+                proof {
+                    assert(frames@.contains_key(f as nat) && frames@[f as nat] is Hv);
+                }
+            },
+            _ => {
+                proof {
+                    assert(!(frames@[f as nat] is Hv));
+                }
+                return false;
+            },
+        }
+        f += 1;
+    }
+    true
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -183,8 +233,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// that the root may access, which hid the pool's frames, with no IOTLB caching a hidden
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
-    /// generations.
-    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table: Self)
+    /// generations. It refuses an EPT whose root table isn't one of hv's frames: no partition's
+    /// EPT may share it, since CPUs tag what they cache with it (T4). It also refuses an EPT or a
+    /// domain whose reserve, where its tables come from, the boot pool in hv, holds a frame that
+    /// isn't in hv's own memory: no guest or device may write a table that CPUs or IOMMUs walk
+    /// (T4's O1).
+    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
+        Option<Self>)
         requires
             frames.wf(),
             1 <= capacity <= PARTITIONS,
@@ -205,12 +260,46 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] vps.vps(p).is_empty(),
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
         ensures
-            forall|s: State|
-                #![trigger table.refines(s)]
+            table is Some <==> frames@.contains_key(ept.root_table())
+                && frames@[ept.root_table()] is Hv && (forall|f: Frame| #[trigger]
+                ept.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv) && (
+            forall|f: Frame| #[trigger]
+                iommu.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv),
+            table is Some ==> forall|s: State|
+                #![trigger table->0.refines(s)]
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
-                    ==> table.refines(s),
+                    ==> table->0.refines(s),
     {
+        let root_table = ept.root() / 4096;
+        proof {
+            assert((ept.root_table() * 4096) / 4096 == ept.root_table()) by (nonlinear_arith);
+        }
+        if root_table >= frames.table().frames() {
+            return None;
+        }
+        match frames.table().owner(root_table) {
+            Owner::Hv => {},
+            _ => return None,
+        }
+        let (start, end) = ept.reserve_span();
+        if !in_hv(&frames, start, end) {
+            proof {
+                let g = choose|g: Frame|
+                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                assert(ept.reserve().contains(g));
+            }
+            return None;
+        }
+        let (start, end) = iommu.reserve_span();
+        if !in_hv(&frames, start, end) {
+            proof {
+                let g = choose|g: Frame|
+                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                assert(iommu.reserve().contains(g));
+            }
+            return None;
+        }
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
             invariant
@@ -245,6 +334,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
             vps,
             root_flushed: Ghost(generation),
+            released: Ghost(|p: PartitionId| current),
         };
         proof {
             assert forall|s: State|
@@ -254,10 +344,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table);
+                o1::table::lemma_discs_new(table);
+                o1::release::lemma_unreached_none(table);
                 proofs::lemma_new(table, s);
             }
         }
-        table
+        Some(table)
     }
 
     /// The EPT root of child `p`, if `p` is a child, which a dispatch of `p`'s VPs loads. Before
@@ -425,12 +517,23 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 (self.child(id as nat).space.memories().len() - 1) as nat,
             ),
         );
+        // Its changes count from its EPT's current memory on, as if just released.
+        self.released = Ghost(self.releasing(id as nat));
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
+            self.child(id as nat).space.lemma_empty();
+            stats::proofs::lemma_counted_child(self.child(id as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                id as int,
+                self.children@[id as int],
+            );
             proofs::lemma_none_quarantined(before);
             proofs::lemma_quarantine_kept(before, *self);
             coverage::lemma_covers_create(before, *self, id as nat);
             pool_side::lemma_taken(before, *self, pre@);
+            o1::table::lemma_discs_create(before, *self, id as nat);
+            o1::release::lemma_unreached_none(*self);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
@@ -539,6 +642,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.set_tsc_offset(i as u16, value);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
         }
@@ -586,6 +696,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.finalize(i as u16);
         proof {
             assert(self.children@ =~= before.children@.update(i as int, self.children@[i as int]));
+            stats::proofs::lemma_counted_slot(before, p as nat);
+            stats::proofs::lemma_counted_same(before.child(p as nat), self.child(p as nat));
+            stats::proofs::lemma_counted_update(
+                before.children@,
+                i as int,
+                self.children@[i as int],
+            );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
         }
@@ -640,6 +757,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.close(i as u16);
         child.space.destroy(&mut self.frames, i as u16);
         proof {
+            stats::proofs::lemma_counted_update(before.children@, i as int, None);
+            assert(self.children@ == before.children@.update(i as int, None));
             proofs::lemma_none_quarantined(before);
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_delete(before, *self, child, pre@, p as nat);
