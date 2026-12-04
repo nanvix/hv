@@ -17,17 +17,20 @@
 //! - GETSEC, the VMX instructions, MONITOR, and MWAIT raise #UD, INVD runs as WBINVD, HLT halts
 //!   the root's vCPU, and a triple fault resets the platform;
 //! - XSETBV loads XCR0 with any value that the SDM allows of the states that the root's CPUID view
-//!   reports, and raises #GP for any other value or XCR.
+//!   reports, and raises #GP for any other value or XCR;
+//! - the MSRs, and the MTRRs through the root's shadow: see `msrs`.
 
 use arbitrary::Arbitrary;
 use hv_partition::root::cpuid::{self, Regs, view};
 use hv_partition::root::cr::{actual_cr0, actual_cr4, visible_cr4};
 use hv_partition::root::exits::{self, Effect, Exit, decide};
 
+mod msrs;
 mod seeds;
 #[cfg(test)]
 mod tests;
 
+use msrs::{Boot, Env, Msr};
 pub use seeds::seeds;
 
 /// A register's bits `bits`.
@@ -98,13 +101,13 @@ const CR0_NE: u64 = 1 << 5;
 const CR4_VMXE: u64 = 1 << 13;
 const CR4_OWNED: u64 = CR4_VMXE | (1 << 14) | (1 << 25) | (1 << 32);
 
-/// A run: what the root does, in order.
+/// A run: what the root does, in order, on a CPU whose MSRs and MTRRs the run sets as it goes.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 pub struct Input {
     accesses: Vec<Access>,
 }
 
-/// One thing that the root does.
+/// One thing that the root does, or what the CPU has.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 enum Access {
     /// CPUID leaf `leaf`, subleaf `subleaf`, on a CPU whose own results are `native`, while the
@@ -128,6 +131,14 @@ enum Access {
         value: u64,
         native: u64,
     },
+    /// The CPU's MSRs that the MSR policy reports or checks, from here on. Until the first, they
+    /// read as zero, with no IA32_CORE_CAPABILITIES and no IA32_XSS.
+    Msrs(Env),
+    /// The CPU's MTRRs at boot: the root's shadow MTRRs from here on. Until the first, and after
+    /// one that hv can't make a shadow of, the MTRR accesses stop at the MSR policy.
+    Mtrrs(Box<Boot>),
+    /// RDMSR (`value` is `None`) or WRMSR of `value`.
+    Msr { msr: Msr, value: Option<u64> },
 }
 
 /// What the root's CPUID view depends on besides the CPU's results (`cpuid::Config`).
@@ -207,6 +218,8 @@ enum Instruction {
 
 /// Runs `input`'s accesses through the root's policies, and checks each.
 pub fn run(input: Input) {
+    let mut env = Env::default();
+    let mut shadow = None;
     for access in input.accesses {
         match access {
             Access::Cpuid {
@@ -227,6 +240,9 @@ pub fn run(input: Input) {
                 value,
                 native,
             } => check_xsetbv(ecx, value, native, config.cpuid()),
+            Access::Msrs(cpu) => env = cpu,
+            Access::Mtrrs(boot) => shadow = boot.shadow(),
+            Access::Msr { msr, value } => msrs::check(msr.value(), value, &env, shadow.as_mut()),
         }
     }
 }

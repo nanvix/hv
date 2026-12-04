@@ -35,6 +35,8 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps as Shared;
+#[cfg(verus_only)]
+use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
@@ -273,6 +275,9 @@ impl Cpu {
                 &&& old(block).guest().allows_exit(info.exit)
                 &&& info.exit.entered()
                 &&& info.reason == raw.reason
+                &&& info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(
+                    raw.idt_vectoring_info,
+                )
             },
     {
         // `valid` comes from `passes`, without the checks' own definitions.
@@ -450,6 +455,11 @@ impl Processor for Cpu {
         let decoded = match ran {
             Ok(exit) => {
                 reason = exit.reason;
+                proof {
+                    // An exit that cut an NMI's delivery short left NMIs unblocked (`run::run`).
+                    assert(run::nmi_cut_short(exit.idt_vectoring_info)
+                        ==> !block.guest().nmi_blocked);
+                }
                 self.take(&exit, block)
             },
             Err(_) => None,
