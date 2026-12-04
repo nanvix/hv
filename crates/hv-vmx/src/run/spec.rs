@@ -143,7 +143,7 @@ pub open spec fn writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     let w = segment_writes(w, 6, g.ldtr);
     let w = segment_writes(w, 7, g.tr);
     if v.checked.controls.proc2 & 0x10_0000 != 0 {
-        w.insert(field::XSS_EXIT_BITMAP, 0)
+        w.insert(field::XSS_EXIT_BITMAP, v.unchecked.xss_exiting)
     } else {
         w
     }
@@ -308,6 +308,7 @@ pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
     &&& new.unchecked.cr4_mask == old.unchecked.cr4_mask
     &&& new.unchecked.cr4_read_shadow == old.unchecked.cr4_read_shadow
     &&& new.unchecked.tsc_offset == old.unchecked.tsc_offset
+    &&& new.unchecked.xss_exiting == old.unchecked.xss_exiting
 }
 
 } // verus!
