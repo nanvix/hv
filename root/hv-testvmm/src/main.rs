@@ -27,13 +27,21 @@ struct Cli {
     /// never reaches an unmapped page
     #[arg(long, value_name = "ROUNDS")]
     map_stress: Option<u32>,
+    /// Runs probe-payload's GPA probes: answers its reads of addresses above its memory, where hv
+    /// must map nothing, skips its writes, and checks that each access that exits is a probe
+    #[arg(long, conflicts_with = "map_stress")]
+    probe: bool,
     /// Completes the exit-latency benchmarks' writes to port 0xE0 and to guest page 0x3FFF_F000
     /// too, and prints the TSC's frequency and the RUN_VP round trips of their exits
-    #[arg(long, conflicts_with = "map_stress")]
+    #[arg(long, conflicts_with_all = ["map_stress", "probe"])]
     bench: bool,
     /// Instead of running a payload, map and unmap this many MiB, with huge pages and with 4 KiB
     /// pages, and print the TSC's frequency and the MAP_GPA and UNMAP_GPA round trips
-    #[arg(long, value_name = "MIB", conflicts_with_all = ["bench", "map_stress", "payload"])]
+    #[arg(
+        long,
+        value_name = "MIB",
+        conflicts_with_all = ["bench", "map_stress", "payload", "probe"]
+    )]
     bench_map: Option<u64>,
     /// The payload's flat image
     #[arg(required_unless_present = "bench_map")]
@@ -70,6 +78,9 @@ fn run(cli: &Cli) -> Result<u8> {
         return vm.run_map_stress(rounds, stdout);
     }
     let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
+    if cli.probe {
+        return vm.run_probes(stdout);
+    }
     if !cli.bench {
         return vm.run(stdout);
     }
