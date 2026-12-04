@@ -79,6 +79,36 @@ pub proof fn lemma_queued(
     assert(q =~= expected);
 }
 
+/// Invalidations followed by a wait to the status word at `addr`, below 2^HAW, have no wait
+/// that writes above it.
+pub proof fn lemma_waits_below(
+    hw: Hw,
+    descs: Seq<Descriptor>,
+    wait: Descriptor,
+    addr: u64,
+    data: u32,
+)
+    requires
+        forall|i: int| 0 <= i < descs.len() ==> invalidation(#[trigger] descs[i]),
+        decode(wait) == Some(Desc::Wait { addr, data }),
+        addr >> hw.haw == 0,
+    ensures
+        waits_below(hw, descs + seq![wait]),
+{
+    let all = descs + seq![wait];
+    assert forall|i: int| #![trigger decode(all[i])] 0 <= i < all.len() implies match decode(
+        all[i],
+    ) {
+        Some(Desc::Wait { addr: a, .. }) => a >> hw.haw == 0,
+        _ => true,
+    } by {
+        if i < descs.len() {
+            assert(all[i] == descs[i]);
+            assert(invalidation(descs[i]));
+        }
+    }
+}
+
 /// A wait to the status word at `addr` with data `data` that no earlier wait wrote, after
 /// invalidations, completed if its data appears: so did everything before it, and the data is
 /// now used.
