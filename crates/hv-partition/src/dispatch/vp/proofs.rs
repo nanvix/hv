@@ -10,7 +10,9 @@ use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::policy::decode as decode_policy;
-use hv_spec::abi::decode::policy::{cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges};
+use hv_spec::abi::decode::policy::{
+    cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
+};
 use hv_spec::abi::decode::vp::{dirty_wf, known_register, names as decode_names, vp_register};
 use hv_spec::abi::decode::{Inputs, invalid, le_u16, le_u32, value};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
@@ -33,7 +35,7 @@ use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{entry_at, range_at, refused, result_bytes, result_status};
-use crate::partition::spec::{pool_moves, root_ram};
+use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
 use crate::partition::vp::spec::names_of;
 use crate::partition::{Error, Reason};
@@ -193,6 +195,23 @@ pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat
     if n > 0 {
         lemma_msr_ranges(p, ranges, (n - 1) as nat);
         assert(ranges.take(n as int).drop_last() =~= ranges.take(n - 1));
+    }
+}
+
+/// The first `n` codes of `codes`, which are the first `n` codes of policy input page `p`, are the
+/// page's first `n` TLFS call codes.
+pub(super) proof fn lemma_tlfs_codes(p: Seq<u8>, codes: Seq<u16>, n: nat)
+    requires
+        n <= codes.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] codes[j] == le_u16(p, 16 + 2 * j),
+    ensures
+        code_set(codes.take(n as int)) == tlfs_codes(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_tlfs_codes(p, codes, (n - 1) as nat);
+        assert(codes.take(n as int).drop_last() =~= codes.take(n - 1));
+        assert(codes.take(n as int).last() == codes[n - 1]);
     }
 }
 
