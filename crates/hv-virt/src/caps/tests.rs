@@ -64,19 +64,23 @@ fn allows_takes_only_available_exits() {
 }
 
 #[test]
-fn a_child_always_intercepts_db_ac_rdpmc_and_cr8() {
+fn a_child_always_intercepts_db_ac_rdpmc_cr8_and_hlt() {
     let caps = nested_vmx();
+    // Bare metal doesn't force HLT exiting on, as nested VMX does.
     let asked = Intercepts {
+        hlt: false,
         exceptions: 1 << 14,
         ..caps.forced
     };
     assert!(!asked.child_safe());
     let x = asked.for_child();
     assert!(x.child_safe() && caps.allows(x));
+    assert!(x.hlt, "a child's HLT always exits");
     assert_eq!(x.exceptions, (1 << 14) | CHILD_EXCEPTIONS);
     let mut without_ac = x;
     without_ac.exceptions &= !(1 << 17);
     assert!(!without_ac.child_safe());
     assert!(!Intercepts { rdpmc: false, ..x }.child_safe());
     assert!(!Intercepts { cr8: false, ..x }.child_safe());
+    assert!(!Intercepts { hlt: false, ..x }.child_safe());
 }

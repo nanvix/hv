@@ -25,7 +25,8 @@ Child VPs are **dispatched by the root**, KVM-style: a VMM thread issues the `Di
   dispatch stays in hv ([below](#ending-a-dispatch)).
 - Whatever its VMM asks for, a child runs with the intercepts that keep hv in control of the CPU: physical
   interrupts, NMIs (hv's cross-CPU kicks are NMIs), #AC and #DB, CR8 accesses (a child's task priority is
-  virtual, and the root owns the physical one), and RDPMC (the PMU stays hidden from children).
+  virtual, and the root owns the physical one), RDPMC (the PMU stays hidden from children), and HLT (its VMM owns
+  its halts).
 
 **Why** (PLAN.md §2.2): the alternatives were hv-scheduled dedicated cores, an hv scheduler, or both. Root dispatch
 keeps scheduling out of the verified core, reuses Linux's scheduler with its pinning and overcommit, and gives
