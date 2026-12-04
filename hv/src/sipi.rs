@@ -264,8 +264,12 @@ const START_TIMEOUT_US: u64 = 1_000_000;
 /// Checks the root's INIT and SIPI path before hv runs the root partition. As the root's BSP
 /// would, the BSP starts each root AP's vCPU with Linux's INIT, INIT de-assert, SIPI, and SIPI,
 /// then restarts them all as CPU hotplug does, with INIT and SIPIs to all but itself, and checks
-/// that no SMT sibling got a signal.
+/// that no SMT sibling got a signal. It checks nothing where the bootstrap processor runs no
+/// guests, as without VMX: hv then runs no root, and no CPU is in the ICR emulation's table.
 pub fn smoke() {
+    if !vmx::runs_guests(0) {
+        return;
+    }
     let mut ids = [None; MAX_CPUS];
     let root = root_cpus(&mut ids);
     let mut sink = Icr { sender: 0 };
