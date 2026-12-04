@@ -393,66 +393,6 @@ dependencies = [
 ]
 
 [[package]]
-<<<<<<< HEAD
-||||||| merged common ancestors
-<<<<<<<<< Temporary merge branch 1
-<<<<<<<<< Temporary merge branch 1
-<<<<<<<<< Temporary merge branch 1
-name = "hv-vp"
-version = "0.1.0"
-dependencies = [
- "hv-hwspec",
- "hv-partition",
- "hv-virt",
- "verus_state_machines_macros",
- "vstd",
-]
-||||||||| merged common ancestors
-=========
-||||||||| merged common ancestors
-<<<<<<<<<<< Temporary merge branch 1
-name = "hv-vp"
-version = "0.1.0"
-dependencies = [
- "hv-hwspec",
- "hv-partition",
- "hv-virt",
- "vstd",
-]
-||||||||||| merged common ancestors
-===========
-=========
->>>>>>>>> Temporary merge branch 2
-||||||||| merged common ancestors
-<<<<<<<<<<< Temporary merge branch 1
-<<<<<<<<<<< Temporary merge branch 1
-name = "hv-vp"
-version = "0.1.0"
-dependencies = [
- "hv-hwspec",
- "hv-partition",
- "hv-virt",
- "vstd",
-]
-||||||||||| merged common ancestors
-===========
-||||||||||| merged common ancestors
-<<<<<<<<<<<<< Temporary merge branch 1
-name = "hv-vp"
-version = "0.1.0"
-dependencies = [
- "hv-hwspec",
- "hv-partition",
- "hv-virt",
- "vstd",
-]
-||||||||||||| merged common ancestors
-=============
-===========
->>>>>>>>>>> Temporary merge branch 2
-=========
->>>>>>>>> Temporary merge branch 2
-=======
 name = "hv-vlapic"
 version = "0.1.0"
 dependencies = [
@@ -461,7 +401,6 @@ dependencies = [
 ]
 
 [[package]]
->>>>>>> origin/main
 name = "hv-vmx"
 version = "0.1.0"
 dependencies = [
