@@ -78,6 +78,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         before.refines(pre),
         inv(pre),
         before.live(v.partition),
+        v.index < MAX_VPS,
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
@@ -163,7 +164,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     assert(after.vps.vps(p).contains_key(v.index));
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -282,7 +283,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
     }
     assert(pre.routes =~= Set::empty());
@@ -567,7 +568,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -727,7 +728,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }
@@ -817,7 +818,7 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
     }
     assert forall|q: PartitionId, i: nat|
         #![trigger after.vps.vps(q)[i]]
-        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle by {
+        after.vps.vps(q).contains_key(i) implies after.vps.vps(q)[i].run is Idle && i < MAX_VPS by {
         if q != p || i != v.index {
             assert(before.vps.vps(q)[i] == after.vps.vps(q)[i]);
         }

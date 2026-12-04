@@ -35,9 +35,10 @@ that stays unproven; see each path's "Nothing checks".
   activity open, so parked APs count. Its platform holds the boot facts that hv checked or set:
   - the lock bits are closed (`locked`);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
-    (`intercepts::confines`, T3). That needs the policies' description and its proof, and hv-vp's proof that its ICR
-    emulation meets `ipi_confined` (both in review, stacked on the PR that adds `confines`), and boot's refusal of
-    sleep registers that hv doesn't police (#608).
+    (`intercepts::confines`, T3). That needs the policies' description and its proof (#1104), hv-vp's proof that its
+    ICR emulation meets `ipi_confined` (#1135), both on main, and boot's refusal of sleep registers that hv doesn't
+    police (#608). Until #608's policy for the SMI command port lands with acpi-root-view's follow-up, the proof
+    covers only platforms whose FADT names no SMI command port.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -84,8 +85,8 @@ entries and at the child exits that hv handles, and those are boundaries of thei
 
 A CPU's TLB fills and evictions are model steps only if what the CPU really caches lies within the model's TLBs
 (T4's O1 and O2, [verification](architecture/verification.md)). hv-partition proves that against hv-hwspec's TLB
-model (#971; in review: #986, and #1010 to #1030 for the partition table). The proof takes two facts about physical
-memory as hypotheses:
+model (#971, #986, and for the partition table #1010, #1016, #1023 and #1030). The proof takes two facts
+about physical memory as hypotheses:
 - an EPT's tables in memory hold its current memory, as hv-paging's ghost history records it, at every fill and
   after each of hv's stores to them;
 - a table that an unmap dropped reads as not present until the unmap's invalidation has finished.
@@ -325,7 +326,8 @@ and #755) and the partition and memory calls' forwarders (#609, #611) are on mai
   directory's port implementation (#821 to #891, and the port's own PRs from `hypercall-core/vp-port-impl`, which
   #749 merges);
 - DispatchVp (#774) and the MTRR arm (#758);
-- the glue for Stats' exits and frames scopes, after #1108, in #679 and #749.
+- the glue for Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and the table's
+  census (#1123), to come in #679 and #749 once the integration branch takes main with both.
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
@@ -363,7 +365,7 @@ All of these are in TRUSTED.md's "hv's hypercall glue" row (in review). Nothing 
 
 hv-spec states T4 over modeled caches. What the CPUs really cache is hv-hwspec's `TlbState`, which hv-paging
 models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it within hv-spec's TLB (#962, #971,
-#986, and the O1 table line from #1010):
+#986, and the O1 table line: #1010, #1016, #1023 and #1030):
 - `cpus_ok`: what each CPU caches is what hv-paging's model allows for its live pairs, with the quarantine as the
   tables that hv dropped and hasn't released (`dead`). `partition::o1::cpu`'s lemmas keep it through every step:
   - the CPU's fills, evictions and INVEPT;
