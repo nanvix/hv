@@ -44,6 +44,12 @@ use vstd::prelude::Ghost;
 use crate::partitions::{Frame, HIGH_RAM, Handles, Table, boot};
 use crate::ports::Ram;
 
+mod seeds;
+#[cfg(test)]
+mod tests;
+
+pub use seeds::seeds;
+
 /// SS's attributes for a ring 0 data segment; the DPL, which is the CPL, is in bits 6:5.
 const KERNEL: u16 = 0x93;
 
