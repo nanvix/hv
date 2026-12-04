@@ -49,7 +49,11 @@ that stays unproven; see each path's "Nothing checks".
     start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't an I/O
     port, and the port policy polices the FADT's SMI command port, if it names one, against the FADT's S4BIOS
     request. A hardware-reduced FADT names none, since ACPI has OSPM ignore its SMI_CMD, so the platform's
-    `root_intercepts` record no SMI command port there.
+    `root_intercepts` record no SMI command port there. CR0.NW stays clear while the root runs (`cr0_clear`, #1287):
+    hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD and NW as they are (SDM Vol. 3C
+    §28.3.2.1, §28.5.1), so the processor keeps hv's own, which boot clears. The bootstrap processor clears CD and
+    NW, after a WBINVD, before the APs copy its CR0 through the trampoline, and boot-smoke checks that both read
+    clear (#1289).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
