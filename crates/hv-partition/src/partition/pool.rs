@@ -139,6 +139,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::o1::release::lemma_unreached_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
                 super::o1::call::lemma_domain_same(before.root.iommu, self.root.iommu);
+                hv_paging::table::proofs::lemma_growing_concat(
+                    hidden.root.ept.history(),
+                    before.root.ept.history().len() - 1,
+                    self.root.ept.history(),
+                );
                 super::o1::call::lemma_kept_root(before, *self);
             }
             return (Err(Error::InsufficientMemory), pre);
@@ -179,6 +184,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     before.root.iommu,
                     domain_hid,
                     self.root.iommu,
+                );
+                hv_paging::table::proofs::lemma_growing_concat(
+                    hidden.root.ept.history(),
+                    before.root.ept.history().len() - 1,
+                    self.root.ept.history(),
                 );
                 super::o1::call::lemma_kept_root(before, *self);
             }
