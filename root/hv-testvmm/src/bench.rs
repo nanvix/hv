@@ -127,7 +127,7 @@ pub fn report(out: &mut impl Write, metric: &str, samples: &mut [u64]) -> io::Re
 
 /// The TSC, once every earlier instruction has completed, before any later one starts, so that a
 /// read can start an interval as well as end one. The root's counts at its children's rate.
-fn tsc() -> u64 {
+pub(crate) fn tsc() -> u64 {
     let (low, high): (u32, u32);
     // SAFETY: LFENCE and RDTSC only order execution and read the time-stamp counter.
     unsafe {
