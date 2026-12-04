@@ -151,6 +151,8 @@ pub proof fn lemma_units_drained<I: Iommu>(
     drained: spec_fn(nat) -> VtdCache,
 )
     requires
+        old.wf(),
+        new.wf(),
         same_units(&old, &new),
         units_ok(old, pm, caches),
         forall|i: nat|
@@ -177,6 +179,8 @@ pub proof fn lemma_units_same<I: Iommu>(
     caches: spec_fn(nat) -> VtdCache,
 )
     requires
+        old.wf(),
+        new.wf(),
         same_units(&old, &new),
         widens(old, new),
         units_ok(old, pm, caches),

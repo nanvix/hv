@@ -1087,6 +1087,8 @@ pub trait Iommu: Sized {
     /// whatever it translates or hid (hv-iommu's `lemma_dma_drain`).
     proof fn lemma_dma_drain(&self, new: &Self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
         requires
+            self.wf(),
+            new.wf(),
             i < self.units(),
             i < new.units(),
             self.dma_ok(pm, i, pre),
@@ -1124,6 +1126,8 @@ pub trait Iommu: Sized {
     /// does (hv-iommu's `lemma_dma_same`).
     proof fn lemma_dma_same(&self, new: &Self, pm: PhysMem, i: nat, cache: VtdCache)
         requires
+            self.wf(),
+            new.wf(),
             i < self.units(),
             i < new.units(),
             new.unit_caps(i) == self.unit_caps(i),
