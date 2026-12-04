@@ -11,6 +11,7 @@
 
 mod bench;
 mod cpus;
+mod map_bench;
 mod probe;
 mod setup;
 mod stress;
@@ -25,6 +26,7 @@ use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit, Hv, MapFlags, Partition, Vp};
 
 pub use bench::{BENCH_MMIO, BENCH_PORT, RoundTrips, report};
+pub use map_bench::{MAP_ROUNDS, bench_map};
 pub use probe::{ANSWER, PROBES, probes};
 pub use setup::PAYLOAD;
 pub use stress::{READY_PORT, STOP, WINDOW, WINDOW_PAGES};
