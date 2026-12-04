@@ -22,10 +22,15 @@ struct Cli {
     /// The partition's memory, in MiB
     #[arg(long, default_value_t = 16)]
     memory_mib: u64,
-    /// Runs map-payload under the map stress: unmaps a guest page and maps it back ROUNDS times
-    /// while the payload runs, and checks that the payload never reaches an unmapped page
+    /// Runs map-payload under the map stress, with the VP's thread moving between CPUs: unmaps a
+    /// guest page and maps it back ROUNDS times while the payload runs, and checks that the payload
+    /// never reaches an unmapped page
     #[arg(long, value_name = "ROUNDS")]
     map_stress: Option<u32>,
+    /// Runs probe-payload's GPA probes: answers its reads of addresses above its memory, where hv
+    /// must map nothing, skips its writes, and checks that each access that exits is a probe
+    #[arg(long, conflicts_with = "map_stress")]
+    probe: bool,
     /// The payload's flat image
     payload: PathBuf,
 }
@@ -45,6 +50,10 @@ fn run(cli: &Cli) -> Result<u8> {
     let image =
         fs::read(payload).with_context(|| format!("failed to read {}", payload.display()))?;
     let hv = Hv::open()?;
+    if cli.probe {
+        let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
+        return vm.run_probes(&mut io::stdout().lock());
+    }
     let Some(rounds) = cli.map_stress else {
         let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
         return vm.run(&mut io::stdout().lock());
