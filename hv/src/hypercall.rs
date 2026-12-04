@@ -20,6 +20,7 @@
 //! the VP directory that DispatchVp reads without the table's lock.
 
 use core::cell::OnceCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use hv_abi::boot::PARTITION_BYTES;
 use hv_abi::diag::{HvStats, PartitionStats, VpStats};
@@ -31,7 +32,7 @@ use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
 use hv_hypercall::result;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
-use hv_intrinsics::cpu::read_tsc;
+use hv_intrinsics::cpu::{self, read_tsc};
 use hv_iommu::iommu::DmaFault;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Partitions;
@@ -55,8 +56,23 @@ use crate::root::RootSpace;
 use crate::shootdown::{self, Generations};
 use crate::{log, memory, stop, tsc, vtd, world};
 
-/// How long one execution of a rep call may run before it continues, in microseconds.
+/// How long one execution of a rep call may run before it continues, in microseconds: about
+/// 50 µs after the exit (docs/PLAN.md §4.8).
 const REP_BOUND: u64 = 50;
+
+/// The same bound under another hypervisor, in microseconds. Each VM exit costs there many times
+/// what it costs on bare metal, and so may each rep that writes the root's EPT or hv's IOMMU
+/// tables, so 50 µs would leave little more than one rep to each execution: the continuations'
+/// exits would cost more than the reps, and a deposit's root invalidation round, which each
+/// execution ends with, would come for each frame instead of for each call.
+const NESTED_REP_BOUND: u64 = 1000;
+
+/// CPUID.01H:ECX\[31\]: another hypervisor runs hv.
+const HYPERVISOR: u32 = 1 << 31;
+
+/// The TSC ticks that one execution of a rep call may run for, which `start` sets once, before the
+/// root runs. A deadline of 0 ticks would still let each execution complete a rep.
+static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// The most DMA faults that hv logs after one LogRead or Stats call: a device that keeps faulting
 /// refills VT-d's fault records as hv clears them, so the call's work stays bounded, and the rest
@@ -131,8 +147,9 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
 /// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
 /// `iommu`, for `cap` partition identifiers, the root's included: the EPT invalidation protocol
 /// for them, with only the root's generation live, the VP directory, without partitions, and the
-/// table, without children. The bootstrap processor calls it once the APs are online and before
-/// the root runs, so before any VMCALL. Stops hv if what is left of the boot pool can't hold them.
+/// table, without children; and sets the root's rep calls' time bound. The bootstrap processor
+/// calls it once the APs are online and before the root runs, so before any VMCALL. Stops hv if
+/// what is left of the boot pool can't hold them.
 #[cfg_attr(
     feature = "test-shootdown",
     allow(
@@ -160,10 +177,29 @@ pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) {
     };
     let vps = Children::new(world::start(u64::from(cap)), ids);
     let table = Partitions::new(frames, cap as usize, generations, ept, iommu, vps);
+    bound_reps();
     let mut guard = PARTITIONS.lock();
     *guard.get_mut() = Some(table);
     guard.unlock();
     info!("partition table: {cap} partition identifiers, the root's included");
+}
+
+/// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
+/// hypervisor, else [`REP_BOUND`].
+#[cfg_attr(
+    feature = "test-shootdown",
+    allow(
+        dead_code,
+        reason = "only `start` sets the bound, and the shootdown test starts no table"
+    )
+)]
+fn bound_reps() {
+    let microseconds = if cpu::cpuid(1, 0).ecx & HYPERVISOR != 0 {
+        NESTED_REP_BOUND
+    } else {
+        REP_BOUND
+    };
+    REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
 }
 
 /// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block`, just exited with,
@@ -176,7 +212,7 @@ pub fn vmcall<T: Table>(
     block: &mut Block,
     len: u8,
 ) -> Option<Injection> {
-    let mut deadline = Deadline(read_tsc().saturating_add(tsc::hz() / 1_000_000 * REP_BOUND));
+    let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
     let regs = VmcallRegs {
         rcx: block.reg(Reg::Gpr(1)),
         rdx: block.reg(Reg::Gpr(2)),
