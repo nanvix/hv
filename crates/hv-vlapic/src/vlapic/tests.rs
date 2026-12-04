@@ -43,3 +43,32 @@ fn reserved_bits_relocation_and_init() {
     assert_eq!(v.xapic_read(0x8), Some(0));
     assert_eq!(v.apic_base(), 0xfed0_0800);
 }
+
+#[test]
+fn tsc_deadline_timer() {
+    let mut v = Vlapic::power_up(0, true);
+    assert_eq!(v.xapic_write(0xf, 0x1ff), Some(Effect::None));
+    // In one-shot mode, IA32_TSC_DEADLINE reads 0 and ignores writes.
+    v.set_tsc_deadline(1000);
+    assert_eq!(v.tsc_deadline(), 0);
+    // In TSC-deadline mode with vector 40H, the timer arms, expires at its deadline, disarms, and
+    // requests its vector.
+    assert_eq!(v.xapic_write(0x32, 0x4_0040), Some(Effect::None));
+    v.set_tsc_deadline(1000);
+    assert_eq!((v.tsc_deadline(), v.armed_deadline()), (1000, Some(1000)));
+    assert!(!v.expire(999));
+    assert!(v.expire(1000));
+    assert_eq!((v.tsc_deadline(), v.armed_deadline()), (0, None));
+    assert_eq!(v.xapic_read(0x22), Some(1));
+    // A change of timer mode disarms the timer.
+    v.set_tsc_deadline(5);
+    assert_eq!(v.xapic_write(0x32, 0x40), Some(Effect::None));
+    assert_eq!(v.xapic_write(0x32, 0x4_0040), Some(Effect::None));
+    assert_eq!(v.tsc_deadline(), 0);
+    // A masked entry delivers nothing, and the timer still disarms.
+    v.set_tsc_deadline(5);
+    assert_eq!(v.xapic_write(0x32, 0x5_0041), Some(Effect::None));
+    assert!(v.expire(10));
+    assert_eq!(v.xapic_read(0x22), Some(1));
+    assert_eq!(v.armed_deadline(), None);
+}
