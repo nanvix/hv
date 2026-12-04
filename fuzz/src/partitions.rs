@@ -299,6 +299,7 @@ pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table,
     let ept = RootMap {
         hidden: handles.ept_hidden.clone(),
         root: HV.start << 12,
+        reserve: 0,
         mtrrs: 0,
         full: handles.ept_full.clone(),
         splits: handles.splits.clone(),
