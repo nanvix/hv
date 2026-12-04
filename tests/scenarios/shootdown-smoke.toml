@@ -1,0 +1,28 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hv's side of the EPT invalidation protocol (docs/PLAN.md section 9.4, world-switch). The root's
+# APs enter the root's partition, as a root exit leaves them, and wait in hv on a lock that the
+# bootstrap processor holds, as on the partition table's. The bootstrap processor bumps the root's
+# EPT generation and waits for every CPU that runs the root: the waiting APs ack from their NMI
+# handlers, and it serves itself. Then it creates a partition and retires it, and the purge round
+# reaches every CPU, the parked SMT siblings included. QEMU gives the guest four cores of two
+# threads each. INVEPT needs VT-x, so it runs only on WHPX.
+timeout-secs = 120
+debug-exit = 0x10
+vmx = true
+smp = 8
+qemu-args = ["-smp", "cores=4,threads=2"]
+hv-features = ["test-shootdown"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/smp-smoke/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hv: 8 of 8 CPUs online",
+    "hv: shootdown: the root's unmap acked, with 3 APs waiting in hv",
+    "hv: shootdown: every CPU purged its TLB for a retirement",
+]
