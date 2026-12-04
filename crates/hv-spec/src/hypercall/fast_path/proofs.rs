@@ -51,13 +51,13 @@ pub proof fn lemma_msr_policy_plain(s: State, p: PartitionId, set: Set<nat>)
     }
 }
 
-/// Fast path `f`, which needs another, has hypercalls and no MSRs.
+/// Fast path `f`, which needs another, isn't fast path 0, which needs none, so it has no MSRs.
 proof fn lemma_needing(f: nat, g: nat)
     requires
         needs(f, g),
     ensures
-        !calls(f).is_empty(),
-        msrs(f).is_empty(),
+        f != 0,
+        msrs(f) == Set::<nat>::empty(),
 {
     lemma_pow2_pos(g);
     if f == 0 {
@@ -65,16 +65,11 @@ proof fn lemma_needing(f: nat, g: nat)
             requires
                 pow2(g) > 0,
         ;
-    } else if f == 1 {
-        REMOTE_FLUSH_HYPERCALLS@.map_values(|c: u16| c as nat).to_set_ensures();
-        assert(calls(f).contains(REMOTE_FLUSH_HYPERCALLS@[0] as nat));
-    } else {
-        IPI_HYPERCALLS@.map_values(|c: u16| c as nat).to_set_ensures();
-        assert(calls(f).contains(IPI_HYPERCALLS@[0] as nat));
     }
 }
 
-/// A partition without a hypercall policy uses no fast path that needs another.
+/// A partition without a hypercall policy uses no fast path that needs another: such a fast path
+/// has no MSRs, and none of its calls are in an empty policy.
 pub proof fn lemma_needs_met_plain(part: Partition)
     requires
         part.hypercall_policy.is_empty(),
@@ -83,8 +78,9 @@ pub proof fn lemma_needs_met_plain(part: Partition)
 {
     assert forall|f: nat, g: nat| #[trigger] needs(f, g) && uses(part, f) implies uses(part, g) by {
         lemma_needing(f, g);
-        let c = calls(f).choose();
-        assert(calls(f).contains(c));
+        if calls(f).subset_of(part.hypercall_policy) {
+            assert(calls(f) =~= Set::<nat>::empty());
+        }
     }
 }
 
