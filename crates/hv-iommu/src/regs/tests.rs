@@ -24,11 +24,14 @@ fn submits_to_the_invalidation_queue() {
         queue.write(frame, 2 * slot as u64, d.lo);
         queue.write(frame, 2 * slot as u64 + 1, d.hi);
     }
-    // SAFETY: only this unit's waits name the word, and nothing else writes it.
+    // SAFETY: only waits submitted through these registers name the word, and nothing else
+    // writes it.
     assert_eq!(unsafe { regs.wait_status(&status) }, 0);
-    // SAFETY: the simulated unit reads the pages themselves, and the test changes no slot.
+    // SAFETY: the test turned queued invalidation on with these registers and this queue, the
+    // simulated unit reads the pages themselves, and the test changes no slot. The wait writes
+    // `status`'s word, which `Word` keeps for these registers' waits alone.
     unsafe { regs.submit(&queue, 2) };
-    // SAFETY: as above.
+    // SAFETY: as for the first read.
     assert_eq!(unsafe { regs.wait_status(&status) }, 7);
     assert_eq!(*sim.completed.borrow(), descs);
     assert_eq!((sim.head.get(), sim.tail.get()), (2, 2));
@@ -36,10 +39,12 @@ fn submits_to_the_invalidation_queue() {
 
 #[test]
 fn turns_off_what_firmware_left_on() {
+    // Firmware's last request ended with a wait, which the unit fetched.
     let sim = Sim {
         gsts: Cell::new(QIE | IRE),
         head: Cell::new(5),
         tail: Cell::new(5),
+        last_wait: Cell::new(true),
         ..Sim::default()
     };
     let mut regs = Regs::new(&sim, QEMU_HAW);
@@ -60,10 +65,25 @@ fn keeps_a_queue_with_descriptors_to_fetch() {
         gsts: Cell::new(QIE),
         head: Cell::new(3),
         tail: Cell::new(5),
+        last_wait: Cell::new(true),
         ..Sim::default()
     };
     let mut regs = Regs::new(&sim, QEMU_HAW);
     assert_eq!(regs.queue_ends(), (3 << 4, 5 << 4));
+    regs.clear_qie();
+    assert_eq!(regs.status() & QIE, QIE);
+}
+
+#[test]
+fn keeps_a_queue_whose_last_descriptor_isnt_a_wait() {
+    let sim = Sim {
+        gsts: Cell::new(QIE),
+        head: Cell::new(5),
+        tail: Cell::new(5),
+        ..Sim::default()
+    };
+    let mut regs = Regs::new(&sim, QEMU_HAW);
+    assert_eq!(regs.queue_ends(), (5 << 4, 5 << 4));
     regs.clear_qie();
     assert_eq!(regs.status() & QIE, QIE);
 }

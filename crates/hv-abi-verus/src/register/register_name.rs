@@ -18,6 +18,8 @@ pub const PENDING_EVENT0: RegisterName = RegisterName(0x0001_0004);
 
 pub const PENDING_EVENT1: RegisterName = RegisterName(0x0001_0005);
 
+pub const PENDING_DEBUG_EXCEPTION: RegisterName = RegisterName(0x0001_0007);
+
 pub const RAX: RegisterName = RegisterName(0x0002_0000);
 
 pub const RCX: RegisterName = RegisterName(0x0002_0001);
@@ -142,6 +144,10 @@ pub const INTERRUPT_SSP_TABLE_ADDR: RegisterName = RegisterName(0x0008_0093);
 
 pub const TSC_DEADLINE: RegisterName = RegisterName(0x0008_0095);
 
+pub const HYPERCALL: RegisterName = RegisterName(0x0009_0001);
+
+pub const GUEST_OS_ID: RegisterName = RegisterName(0x0009_0002);
+
 } // verus!
 
 const _: () = {
@@ -150,6 +156,7 @@ const _: () = {
     assert!(INTERRUPT_STATE.0 == RegisterName::INTERRUPT_STATE.0);
     assert!(PENDING_EVENT0.0 == RegisterName::PENDING_EVENT0.0);
     assert!(PENDING_EVENT1.0 == RegisterName::PENDING_EVENT1.0);
+    assert!(PENDING_DEBUG_EXCEPTION.0 == RegisterName::PENDING_DEBUG_EXCEPTION.0);
     assert!(RAX.0 == RegisterName::RAX.0);
     assert!(RCX.0 == RegisterName::RCX.0);
     assert!(RDX.0 == RegisterName::RDX.0);
@@ -212,4 +219,6 @@ const _: () = {
     assert!(SSP.0 == RegisterName::SSP.0);
     assert!(INTERRUPT_SSP_TABLE_ADDR.0 == RegisterName::INTERRUPT_SSP_TABLE_ADDR.0);
     assert!(TSC_DEADLINE.0 == RegisterName::TSC_DEADLINE.0);
+    assert!(HYPERCALL.0 == RegisterName::HYPERCALL.0);
+    assert!(GUEST_OS_ID.0 == RegisterName::GUEST_OS_ID.0);
 };

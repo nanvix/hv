@@ -14,16 +14,18 @@ use crate::command::{self, POLLS, Timeout};
 use crate::descriptor::{self, Descriptor};
 use crate::fault::{self, Fault, Records};
 use crate::qi::{self, Queue};
-use crate::regs::{Bus, IRE, PRS, QIE, Regs, Status};
+use crate::regs::{Bus, IRE, PRS, QIE, Regs, SLOTS, Status};
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use crate::caps::spec::{spec_caps, supported};
 #[cfg(verus_only)]
-use crate::regs::spec::*;
+use crate::descriptor::spec::{Desc, decode};
 #[cfg(verus_only)]
-use crate::regs::{Hw, SLOTS};
+use crate::regs::Hw;
+#[cfg(verus_only)]
+use crate::regs::spec::*;
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +44,11 @@ pub enum Error {
     FaultRecords,
     /// The unit didn't finish a command in time.
     Timeout,
+    /// Firmware's invalidation queue stays on: the unit hasn't fetched every descriptor in time,
+    /// or it keeps the queue on anyway, as QEMU's does unless the last descriptor that it fetched
+    /// was a wait. `iqa` is IQA_REG, and `head` and `tail` are IQH_REG and IQT_REG, which locate
+    /// that descriptor.
+    FirmwareQueue { iqa: u64, head: u64, tail: u64 },
 }
 
 /// A unit that translates with hv's root table and invalidates through hv's queue.
@@ -100,9 +107,14 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
     ///
     /// # Safety
     ///
-    /// No wait names `status`'s word but those of the unit's queue. The unit reads what `mem`
-    /// holds: it snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with
-    /// `flush`.
+    /// `Status::new` set `status` up for the waits of this unit's queue alone, and hv uses its
+    /// word for nothing else, even once it drops the unit. The unit reads what `mem` holds: it
+    /// snoops, or `mem` flushes its writes from the CPU caches, as `VtdMem` does with `flush`.
+    /// Dropping `mem` frees no frame that the unit may still fetch, as it may after a `Timeout`:
+    /// `VtdMem` frees none. `rta` is the root table of complete translation tables that the unit
+    /// reads as hv wrote them, and their frames hold those tables for as long as the unit may
+    /// walk them: `start` may point a unit that translates at them before it fails, and the unit
+    /// keeps walking them after the `Unit` is dropped.
     pub unsafe fn start(bus: B, haw_field: u8, mem: M, frame: u64, status: Status, rta: u64) -> (r:
         Result<Self, Error>)
         requires
@@ -146,15 +158,16 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         }
         if regs.status() & QIE != 0 {
             if !wait_fetched(&regs) {
-                return Err(Error::Timeout);
+                return Err(firmware_queue(&regs));
             }
             regs.clear_qie();
             if !wait_qie_off(&mut regs) {
-                return Err(Error::Timeout);
+                return Err(firmware_queue(&regs));
             }
         }
-        // SAFETY: the caller vouches that no other wait names the word and that the unit reads
-        // what `mem` holds, and the queue goes to this unit only.
+        // SAFETY: the caller vouches that `Status::new` set the word up for this unit's queue
+        // alone, which submits through `regs` only, and that hv uses it for nothing else; that
+        // the unit reads what `mem` holds; and that dropping `mem` frees nothing it may fetch.
 
         let mut queue = match unsafe { qi::enable(&mut regs, mem, frame, status) } {
             Ok(queue) => queue,
@@ -168,7 +181,7 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
             queue.lemma_kept(before, regs.hw());
         }
         let descs = [descriptor::context_global(), descriptor::iotlb_global()];
-        // SAFETY: `enable` gave the queue to this unit.
+        // SAFETY: `enable` turned the queue on with these registers.
         if unsafe { qi::invalidate(&mut regs, &mut queue, &descs) }.is_err() {
             return Err(Error::Timeout);
         }
@@ -197,7 +210,10 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
     }
 
     /// Submits the invalidations `descs`, then a wait, and waits until the unit has completed
-    /// them all.
+    /// them all. Callers that Verus doesn't check get the same guarantees: `Timeout` also reports,
+    /// before any slot is written, more than `SLOTS - 2` descriptors, one that isn't an
+    /// invalidation, and a queue that an earlier `Timeout` may have left with descriptors pending
+    /// (`qi::invalidate`).
     pub fn invalidate(&mut self, descs: &[Descriptor]) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
@@ -212,9 +228,16 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                     + 1
                 &&& final(self).hw().submitted.take(old(self).hw().submitted.len() + descs.len())
                     == old(self).hw().submitted + descs@
+                &&& decode(
+                    final(self).hw().submitted[old(self).hw().submitted.len() + descs.len()],
+                ) matches Some(Desc::Wait { .. })
             },
     {
-        // SAFETY: `start` gave the queue to this unit.
+        if descs.len() as u64 >= SLOTS - 1 || !invalidations(descs) {
+            return Err(Timeout);
+        }
+        // SAFETY: `start` turned the queue on with these registers, which the unit keeps with it.
+
         unsafe { qi::invalidate(&mut self.regs, &mut self.queue, descs) }
     }
 
@@ -296,6 +319,40 @@ fn wait_ire_off<B: Bus>(regs: &mut Regs<B>) -> (done: bool)
         polls += 1;
     }
     false
+}
+
+/// Whether every descriptor of `descs` invalidates the context-cache or the IOTLB.
+fn invalidations(descs: &[Descriptor]) -> (b: bool)
+    ensures
+        b == forall|i: int| 0 <= i < descs.len() ==> qi::spec::invalidation(#[trigger] descs[i]),
+{
+    let mut i: usize = 0;
+    while i < descs.len()
+        invariant
+            i <= descs.len(),
+            forall|j: int| 0 <= j < i ==> qi::spec::invalidation(#[trigger] descs[j]),
+        decreases descs.len() - i,
+    {
+        if !is_invalidation(descs[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether descriptor `d` invalidates the context-cache or the IOTLB, as the model decodes it.
+fn is_invalidation(d: Descriptor) -> (b: bool)
+    ensures
+        b == qi::spec::invalidation(d),
+{
+    d.hi == 0 && (d.lo == 0x11 || d.lo & !0xc0u64 == 0x12 || d.lo & !0xffff_00c0u64 == 0x22)
+}
+
+/// Firmware's queue, which stays on, as its registers locate it.
+fn firmware_queue<B: Bus>(regs: &Regs<B>) -> Error {
+    let (head, tail) = regs.queue_ends();
+    Error::FirmwareQueue { iqa: regs.queue_address(), head, tail }
 }
 
 /// Waits until the unit has fetched every descriptor in firmware's queue.

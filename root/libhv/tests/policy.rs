@@ -1,39 +1,88 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The CPUID and MSR policy, and events: interrupts and translations.
+//! The CPUID, MSR, and hypercall policies, and events: interrupts and translations.
 
 use std::io;
 use std::sync::Arc;
 
+use libhv::hv_abi::discovery::FastPaths;
 use libhv::hv_abi::event::{InterruptType, TranslateFlags, TranslateResult};
 use libhv::hv_abi::hypercall::Status;
-use libhv::hv_abi::policy::{CpuidEntry, CpuidQuery, CpuidResult, HANDLEABLE_MSRS, MsrRange};
+use libhv::hv_abi::policy::{
+    CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID,
+    MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
+};
 use libhv::{Hv, Interrupt, Translation};
 use libhv_fake::FakeHv;
 
 #[test]
 fn queries_the_supported_cpuid_in_pages() {
     let fake = FakeHv::new();
-    fake.set_supported_cpuid(7, 0, [1, 2, 3, 4]);
+    fake.set_supported_cpuid(1, 0, [u32::MAX; 4]);
     let queries: Vec<_> = (0..300)
         .map(|leaf| CpuidQuery { leaf, subleaf: 0 })
         .collect();
     let results = Hv::with_device(fake).supported_cpuid(&queries).unwrap();
     assert_eq!(results.len(), 300);
+    let [_, _, ecx, edx] = child_features(1, 0);
     let expected = CpuidResult {
-        eax: 1,
-        ebx: 2,
-        ecx: 3,
-        edx: 4,
+        ecx,
+        edx,
+        ..Default::default()
     };
-    assert_eq!(results[7], expected);
+    assert_eq!(results[1], expected);
     assert!(
         results
             .iter()
             .enumerate()
-            .all(|(i, r)| i == 7 || *r == CpuidResult::default())
+            .all(|(i, r)| i == 1 || *r == CpuidResult::default())
     );
+}
+
+#[test]
+fn answers_the_supported_cpuid_as_hv_does() {
+    let fake = FakeHv::new();
+    let ones = [u32::MAX; 4];
+    let offered = |leaf| child_features(leaf, 0);
+    // The leaf and subleaf, what the CPU reports there, and what hv answers.
+    let cases = [
+        // The vendor and the highest basic leaf.
+        (0, 0, [0xd, 0x756e_6547, 0x6c65_746e, 0x4965_6e69], [0; 4]),
+        // The offered features, without the signature and the topology.
+        (1, 0, ones, [0, 0, offered(1)[2], offered(1)[3]]),
+        // Without the highest subleaf.
+        (7, 0, ones, child_features(7, 0)),
+        // The components that a child may enable, and the CPU's largest XSAVE area.
+        (0xd, 0, [0x2ff, 0x340, 0x2988, 1], [0x2e7, 0, 0x2988, 0]),
+        // The XSAVE instructions, without XFD and the supervisor components.
+        (0xd, 1, [0x1f, 0x100, 0x1900, 0], [0xf, 0, 0, 0]),
+        // AVX's layout, and none for MPX, which a child can't enable.
+        (0xd, 2, [256, 576, 0, 0], [256, 576, 0, 0]),
+        (0xd, 3, [64, 960, 0, 0], [0; 4]),
+        // The highest extended leaf.
+        (0x8000_0000, 0, [0x8000_0008, 0, 0, 0], [0; 4]),
+        // The address widths and the offered features, without the topology.
+        (
+            0x8000_0008,
+            0,
+            [0x3027, u32::MAX, 0x1007, 0],
+            [0x3027, offered(0x8000_0008)[1], 0, 0],
+        ),
+        // The hypervisor range.
+        (0x4000_0000, 0, ones, [0; 4]),
+    ];
+    for &(leaf, subleaf, cpu, _) in &cases {
+        fake.set_supported_cpuid(leaf, subleaf, cpu);
+    }
+    let queries: Vec<_> = (cases.iter())
+        .map(|&(leaf, subleaf, ..)| CpuidQuery { leaf, subleaf })
+        .collect();
+    let results = Hv::with_device(fake).supported_cpuid(&queries).unwrap();
+    for (result, (leaf, subleaf, _, [eax, ebx, ecx, edx])) in results.into_iter().zip(cases) {
+        let expected = CpuidResult { eax, ebx, ecx, edx };
+        assert_eq!(result, expected, "leaf {leaf:#x}, subleaf {subleaf}");
+    }
 }
 
 #[test]
@@ -103,9 +152,10 @@ fn refuses_a_cpuid_batch_with_a_malformed_entry() {
 #[test]
 fn refuses_cpuid_features_that_hv_does_not_support() {
     let fake = FakeHv::new();
-    // PAE; 39-bit physical and 48-bit linear addresses; x87, SSE, and AVX, with the XSAVE
-    // instructions and XFD, and AVX's size and offset.
-    fake.set_supported_cpuid(1, 0, [0, 0, 0, 1 << 6]);
+    // The CPU: VMX, which hv doesn't offer a child, and PAE; 39-bit physical and 48-bit linear
+    // addresses; x87, SSE, and AVX, with the XSAVE instructions and XFD, and AVX's size and
+    // offset.
+    fake.set_supported_cpuid(1, 0, [0, 0, 1 << 5, 1 << 6]);
     fake.set_supported_cpuid(0x8000_0008, 0, [0x3027, 0, 0, 0]);
     fake.set_supported_cpuid(0xd, 0, [0b111, 0, 0, 0]);
     fake.set_supported_cpuid(0xd, 1, [0b1_1111, 0, 0, 0]);
@@ -141,6 +191,8 @@ fn refuses_cpuid_features_that_hv_does_not_support() {
     );
     let refused = [
         (entry(1, 0, [0, 0, 0, 1 << 5]), feature),
+        // A feature that the CPU has, but that hv doesn't offer a child.
+        (entry(1, 0, [0, 0, 1 << 5, 0]), feature),
         (
             CpuidEntry {
                 flags: 0,
@@ -201,6 +253,80 @@ fn replaces_the_msr_policy() {
         (error.kind(), error.status()),
         (io::ErrorKind::InvalidInput, None)
     );
+}
+
+/// One MSR's range.
+fn msr(msr: u32) -> MsrRange {
+    MsrRange {
+        first: msr,
+        last: msr,
+    }
+}
+
+#[test]
+fn sets_a_hypercall_policy_of_whole_fast_paths_only() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    let flush = FAST_PATHS[1].hypercalls;
+    // An hv without fast paths doesn't know the call.
+    let error = partition.set_hypercall_policy(flush).unwrap_err();
+    assert_eq!(
+        (error.kind(), error.status()),
+        (
+            io::ErrorKind::Unsupported,
+            Some(Status::INVALID_HYPERCALL_CODE)
+        )
+    );
+    fake.set_fast_paths(FastPaths(
+        FastPaths::HYPERCALL_PAGE.0 | FastPaths::REMOTE_FLUSH.0,
+    ));
+    partition.set_hypercall_policy(flush).unwrap();
+    assert_eq!(fake.hypercall_policy(id), flush);
+    // Part of the remote flush; the IPIs, which hv doesn't have; and a code of no fast path.
+    let refused: [&[TlfsCallCode]; 3] = [&flush[1..], FAST_PATHS[2].hypercalls, &[TlfsCallCode(1)]];
+    for codes in refused {
+        let error = partition.set_hypercall_policy(codes).unwrap_err();
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER), "{codes:?}");
+    }
+    // The IPIs need hv's own local APICs, which the partition doesn't have.
+    fake.set_fast_paths(FastPaths(0b111));
+    let error = partition
+        .set_hypercall_policy(FAST_PATHS[2].hypercalls)
+        .unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    assert_eq!(fake.hypercall_policy(id), flush);
+    let error = (partition.set_hypercall_policy(&[flush[0]; 2041])).unwrap_err();
+    assert_eq!(
+        (error.kind(), error.status()),
+        (io::ErrorKind::InvalidInput, None)
+    );
+    // The policy needs the hypercall page's MSRs, all of them, for the partition to finalize.
+    let error = partition.finalize().unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    let error = partition.set_msr_policy(&[msr(MSR_HYPERCALL)]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    let mut ranges: Vec<_> = HANDLEABLE_MSRS.into_iter().map(msr).collect();
+    ranges.extend([msr(MSR_GUEST_OS_ID), msr(MSR_HYPERCALL)]);
+    partition.set_msr_policy(&ranges).unwrap();
+    partition.finalize().unwrap();
+    let error = partition.set_hypercall_policy(&[]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARTITION_STATE));
+}
+
+#[test]
+fn takes_the_hypercall_page_msrs_only_from_an_hv_with_the_fast_path() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let page = [msr(MSR_GUEST_OS_ID), msr(MSR_HYPERCALL)];
+    let error = partition.set_msr_policy(&page).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    fake.set_fast_paths(FastPaths::HYPERCALL_PAGE);
+    partition.set_msr_policy(&page).unwrap();
+    assert_eq!(fake.msr_policy(partition.id().0), page);
+    // An empty hypercall policy needs neither.
+    partition.set_msr_policy(&[]).unwrap();
+    partition.finalize().unwrap();
 }
 
 #[test]

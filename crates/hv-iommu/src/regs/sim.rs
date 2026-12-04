@@ -33,6 +33,9 @@ pub const QEMU_FRCD: usize = 0x220;
 /// FSTS_REG.PPF.
 const PPF: u32 = 1 << 1;
 
+/// FECTL_REG.IP: a fault event is pending. Software can't write it.
+pub const IP: u32 = 1 << 30;
+
 #[derive(Default)]
 pub struct Sim {
     pub gsts: Cell<u32>,
@@ -50,6 +53,9 @@ pub struct Sim {
     pub iqa: Cell<u64>,
     pub head: Cell<u64>,
     pub tail: Cell<u64>,
+    /// Whether the last descriptor that the unit fetched was a wait, which QEMU requires before
+    /// it turns its queue off.
+    pub last_wait: Cell<bool>,
     /// The descriptors that the unit completed, in order.
     pub completed: RefCell<Vec<Descriptor>>,
     /// FECTL_REG.
@@ -58,6 +64,9 @@ pub struct Sim {
     pub pmen: Cell<u32>,
     pub extra_cap: Cell<u64>,
     pub missing_cap: Cell<u64>,
+    /// How many reads of PMEN_REG still see PRS set once EPM clears, before the unit stops
+    /// enforcing the protected memory regions: `u32::MAX` keeps PRS set for good.
+    pub prs_reads: Cell<u32>,
 }
 
 impl Sim {
@@ -88,7 +97,21 @@ impl Bus for &Sim {
             VER => QEMU_VER,
             GSTS => self.gsts.get(),
             FSTS => self.fsts.get(),
-            PMEN => self.pmen.get(),
+            PMEN => {
+                let value = self.pmen.get();
+                // EPM is clear and PRS still set: this read counts towards `prs_reads`.
+                if value == PRS {
+                    match self.prs_reads.get() {
+                        u32::MAX => {}
+                        0 | 1 => {
+                            self.prs_reads.set(0);
+                            self.pmen.set(0);
+                        }
+                        left => self.prs_reads.set(left - 1),
+                    }
+                }
+                value
+            }
             _ => panic!("32-bit read of {offset:#x}"),
         }
     }
@@ -99,6 +122,7 @@ impl Bus for &Sim {
             ECAP => QEMU_ECAP,
             IQH => self.head.get() << 4,
             IQT => self.tail.get() << 4,
+            IQA => self.iqa.get(),
             QEMU_FRCD => self.frcd.get().0,
             o if o == QEMU_FRCD + 8 => self.frcd.get().1,
             _ => panic!("64-bit read of {offset:#x}"),
@@ -109,12 +133,19 @@ impl Bus for &Sim {
         match offset {
             GCMD => self.command(value),
             FSTS => self.fsts.set(self.fsts.get() & !(value & PFO)),
-            FECTL => self.fectl.set(value),
+            FECTL => self.fectl.set(value & IM | self.fectl.get() & IP),
             PMEN => {
                 assert_eq!(value & !EPM, 0, "PMEN {value:#x}");
-                // PRS follows EPM, unless the unit is stuck.
+                // hv turns the regions off only once translation is on (GSTS_REG.TES).
+                assert!(
+                    value & EPM != 0 || self.gsts.get() & TE != 0,
+                    "PMEN cleared before translation is on"
+                );
+                // PRS follows EPM, unless the unit is stuck. Once EPM clears, PRS stays set for
+                // `prs_reads` reads.
                 if !self.stuck.get() {
-                    self.pmen.set(value | (value >> 31));
+                    let prs = (value >> 31) | u32::from(self.prs_reads.get() != 0);
+                    self.pmen.set(value | prs);
                 }
             }
             o if o == QEMU_FRCD + 12 => {
@@ -170,8 +201,9 @@ impl Sim {
             self.head.set(0);
         }
         if changed & QIE != 0 && value & QIE == 0 {
-            // QEMU keeps a queue with descriptors that it hasn't fetched.
-            if self.head.get() != self.tail.get() {
+            // QEMU keeps a queue on unless it has fetched every descriptor, the last of them a
+            // wait.
+            if self.head.get() != self.tail.get() || !self.last_wait.get() {
                 return;
             }
             self.head.set(0);
@@ -212,6 +244,7 @@ impl Sim {
                 }
                 _ => panic!("descriptor {d:x?}"),
             }
+            self.last_wait.set(d.lo & 0xf == 5);
             self.completed.borrow_mut().push(d);
             self.head.set((self.head.get() + 1) % SLOTS);
         }
@@ -277,6 +310,12 @@ pub struct HostFrames {
     limit: usize,
 }
 
+/// Whether the host has `clflush` (CPUID.01H:EDX\[19\]), which a `VtdMem` that flushes its
+/// writes needs.
+pub fn host_clflush() -> bool {
+    hv_intrinsics::cpu::cpuid(1, 0).edx & (1 << 19) != 0
+}
+
 impl HostFrames {
     pub fn new(limit: usize) -> HostFrames {
         HostFrames {
@@ -338,8 +377,8 @@ impl Word {
     }
 
     pub fn status(&self) -> Status {
-        // SAFETY: the word is host memory, which outlives the queue that names it, and only the
-        // simulated unit's waits write it from now on.
+        // SAFETY: the word is host memory, which outlives the queue that names it, and the tests
+        // name it only in waits that they submit from now on through one set of registers.
         unsafe { Status::new(self.0 as usize, self.addr()) }
     }
 

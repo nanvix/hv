@@ -18,11 +18,19 @@
 
 extern crate alloc;
 
-// The specs and proofs use hv-hwspec and hv-shootdown, and plain builds erase them.
+// The specs and proofs use hv-hwspec, hv-paging, and hv-shootdown, and plain builds erase them.
 use hv_hwspec as _;
+use hv_paging as _;
 use hv_shootdown as _;
 
 pub mod dispatch;
+// The host tests' doubles of the ports, which fuzz/ compiles too: they sit outside src/, and name
+// this crate `hv_partition`, as fuzz/ does.
+#[cfg(test)]
+extern crate self as hv_partition;
+#[cfg(test)]
+#[path = "../doubles/mod.rs"]
+pub mod doubles;
 pub mod partition;
 pub mod ports;
 pub mod root;

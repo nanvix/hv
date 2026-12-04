@@ -12,8 +12,12 @@ use super::*;
 pub struct Frames;
 
 impl Records<u64> for Frames {
-    fn exec_address(frame: u64) -> *mut u64 {
-        frame as *mut u64
+    fn exec_page<T>(frame: u64) -> *mut T {
+        frame as *mut T
+    }
+
+    unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
+        Tracked::assume_new()
     }
 }
 
@@ -67,6 +71,24 @@ fn a_running_vp_is_refused_until_its_cpu_parks_it() {
 }
 
 #[test]
+fn a_shut_down_vp_comes_back_only_to_its_tokens_holder() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    s[0].park(create(&s[0], frame()));
+    let mut vp = s[0].hold(0).ok().unwrap();
+    *vp.get_mut() = 7;
+    let token = s[0].park_shut(vp);
+    assert_eq!(
+        s[0].hold(0).err(),
+        Some(Observed::Shutdown),
+        "no hold without the token"
+    );
+    let mut held = s[0].hold_shut(token);
+    assert_eq!(*held.get_mut(), 7, "the record that it parked");
+    s[0].park(held);
+    assert!(s[0].hold(0).is_ok(), "parked idle, it's anyone's again");
+}
+
+#[test]
 fn a_caller_waits_for_a_vp_that_its_own_cpu_seems_to_run() {
     let s = slots::<u64, Frames>(1, Ghost::assume_new());
     s[0].park(create(&s[0], frame()));
@@ -105,6 +127,45 @@ fn a_new_vp_counts_its_dispatches_from_zero() {
     s[0].discard(s[0].hold(0).ok().unwrap());
     s[0].park(create(&s[0], frame()));
     assert_eq!(s[0].stats(), zero);
+}
+
+#[test]
+fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let none = Events {
+        nmi: false,
+        interrupt: None,
+    };
+    s[0].park(create(&s[0], frame()));
+    assert_eq!(s[0].events(), none);
+    let running = s[0].run(s[0].hold(0).ok().unwrap(), 1);
+    for vector in [0x20, 0xff, 0x41, 0x00] {
+        s[0].assert_interrupt(vector);
+    }
+    s[0].assert_nmi();
+    let all = Events {
+        nmi: true,
+        interrupt: Some(0xff),
+    };
+    assert_eq!(s[0].events(), all, "the highest vector first");
+    s[0].take(Injection::Nmi);
+    s[0].take(Injection::Interrupt { vector: 0xff });
+    s[0].take(Injection::Exception {
+        vector: 0x41,
+        error_code: None,
+    });
+    let left = Events {
+        nmi: false,
+        interrupt: Some(0x41),
+    };
+    assert_eq!(s[0].events(), left, "an exception was never asserted");
+    s[0].take(Injection::Interrupt { vector: 0x41 });
+    s[0].take(Injection::Interrupt { vector: 0x20 });
+    assert_eq!(s[0].events().interrupt, Some(0x00));
+    s[0].park(running);
+    s[0].discard(s[0].hold(0).ok().unwrap());
+    s[0].park(create(&s[0], frame()));
+    assert_eq!(s[0].events(), none, "a new VP has nothing asserted");
 }
 
 #[test]

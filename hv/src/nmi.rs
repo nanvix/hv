@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 //! NMIs. An NMI is the kick that makes a CPU serve its mailbox (docs/architecture/root-partition.md),
-//! so hv returns from NMIs, unlike from exceptions. It takes them on their own stack (IST2).
+//! so hv returns from NMIs, unlike from exceptions. It takes them on their own stack (IST2). Once
+//! another CPU reports a fatal error, though, the NMI stops the CPU for good (`stop`).
 //!
-//! The CPU's kick flag says whether a kick explains an NMI (`smp::nmi`). An NMI that no kick
+//! The CPU's kick flag says whether a kick explains an NMI (`smp::take_kick`). An NMI that no kick
 //! explains comes from the platform or the root, which hv owes it: its root vCPU gets it as a
 //! virtual NMI (`root::nmi`), except on a parked CPU, which drops it for good, as a processor in
 //! the wait-for-SIPI state does. The handler must never fault: the fault's `iretq` would unblock
@@ -22,17 +23,20 @@
 //!
 //! The VMX trampoline runs two short spans of hv's code with the guest's IA32_SPEC_CTRL: in the
 //! entry window, after it loads the guest's value, and after an exit, until it restores hv's. An
-//! NMI in either span would run the handler without hv's speculation controls, so the handler
-//! loads hv's value first, once VMX bring-up has published it (`protect_spec_ctrl`), and puts
-//! the interrupted value back last: the exit then saves the guest's value, and a rewound entry
-//! loads it again.
+//! NMI in either span would run hv's code without hv's speculation controls. So the entry, in
+//! assembly, loads hv's value before the handler runs any return or indirect branch, once the CPU
+//! has checked that it can take it (`protect_spec_ctrl`), and fences, so that nothing runs ahead
+//! of that decision. It puts the interrupted value back once the handler has returned, with only
+//! the registers and `iretq` left: the exit then saves the guest's value, and a rewound entry
+//! loads it again. A CPU that can't take hv's value runs no guest, so its entry leaves the MSR
+//! alone, rather than fault on it.
 
 use core::arch::global_asm;
+use core::mem::offset_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use hv_intrinsics::msr;
-
-use crate::{percpu, root, smp};
+use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::{percpu, root, smp, stop, watchdog};
 
 /// IA32_SPEC_CTRL (SDM Vol. 4 Table 2-2).
 const SPEC_CTRL: u32 = 0x48;
@@ -40,27 +44,68 @@ const SPEC_CTRL: u32 = 0x48;
 /// No IA32_SPEC_CTRL value: one with reserved bits set, which no write may load.
 const NO_SPEC_CTRL: u64 = u64::MAX;
 
-/// hv's IA32_SPEC_CTRL value, which the handler runs with, or [`NO_SPEC_CTRL`] until VMX bring-up
-/// publishes it.
-static HV_SPEC_CTRL: AtomicU64 = AtomicU64::new(NO_SPEC_CTRL);
+/// The IA32_SPEC_CTRL value that each CPU's NMI entry runs the handler with, by CPU index: hv's
+/// own, once the CPU checked that it can take it, or [`NO_SPEC_CTRL`] until then
+/// (`protect_spec_ctrl`).
+static HV_SPEC_CTRL: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(NO_SPEC_CTRL) }; MAX_CPUS];
 
 global_asm!(
     ".global hv_nmi_entry",
     "hv_nmi_entry:",
     // The processor aligned the stack to 16 bytes and pushed five quadwords; with the nine
-    // registers that the call may clobber, the stack is aligned again at the call. hv uses no SSE
-    // or x87 state, so nothing else needs saving.
+    // registers that the call may clobber, and two more quadwords, the stack is aligned again at
+    // the call. hv uses no SSE or x87 state, so nothing else needs saving.
     ".irp register, rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11",
     "push \\register",
     ".endr",
-    // The handler gets the processor's frame, above the nine registers.
-    "lea rdi, [rsp + 72]",
+    // The lower of the two quadwords holds the IA32_SPEC_CTRL value to put back, if any.
+    "sub rsp, 16",
+    "mov qword ptr [rsp], {none}",
+    // Before any return or indirect branch: the value of this CPU, by the index at the start of
+    // its data, which its GS base points at.
+    "mov eax, dword ptr gs:[{index}]",
+    "lea rsi, [rip + {values}]",
+    "mov rsi, qword ptr [rsi + rax * 8]",
+    "cmp rsi, {none}",
+    "je 2f",
+    // Unless the interrupted code ran with hv's value, keep its value and load hv's.
+    "mov ecx, {spec_ctrl}",
+    "rdmsr",
+    "shl rdx, 32",
+    "or rax, rdx",
+    "cmp rax, rsi",
+    "je 2f",
+    "mov qword ptr [rsp], rax",
+    "mov eax, esi",
+    "mov rdx, rsi",
+    "shr rdx, 32",
+    "wrmsr",
+    // Nothing runs ahead of the decision, on either path, or of the write.
+    "2:",
+    "lfence",
+    // The processor's frame, above the nine registers and the two quadwords, is the handler's
+    // argument.
+    "lea rdi, [rsp + 88]",
     "cld",
     "call {handle}",
+    // The interrupted value goes back last, with only the registers and `iretq` left.
+    "mov rax, qword ptr [rsp]",
+    "cmp rax, {none}",
+    "je 3f",
+    "mov rdx, rax",
+    "shr rdx, 32",
+    "mov ecx, {spec_ctrl}",
+    "wrmsr",
+    "3:",
+    "add rsp, 16",
     ".irp register, r11,r10,r9,r8,rdi,rsi,rdx,rcx,rax",
     "pop \\register",
     ".endr",
     "iretq",
+    none = const NO_SPEC_CTRL as i64,
+    index = const offset_of!(PerCpu, index),
+    values = sym HV_SPEC_CTRL,
+    spec_ctrl = const SPEC_CTRL,
     handle = sym handle,
 );
 
@@ -73,61 +118,50 @@ unsafe extern "C" {
 /// The frame that the processor pushes for an NMI in 64-bit mode (SDM Vol. 3A §7.14.2), which
 /// `iretq` returns through.
 #[repr(C)]
-struct Frame {
-    rip: u64,
-    cs: u64,
-    rflags: u64,
-    rsp: u64,
-    ss: u64,
+pub struct Frame {
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
 }
 
 extern "C" fn handle(frame: &mut Frame) {
-    // First, before any indirect branch.
-    let interrupted = enter_spec_ctrl();
     let cpu = percpu::current();
     // The handler may have interrupted a record that holds the log's lock: what it logs skips the
     // lock while the flag is set.
     cpu.in_nmi.store(true, Ordering::Relaxed);
-    if !smp::nmi() {
+    // The kick goes first: what a kicker stored before kicking, the watchdog's request to report
+    // among them, is then visible below, even if its kick found this NMI already in flight.
+    let kicked = smp::take_kick();
+    // Once another CPU reports a fatal error, whose kick this may be, this CPU stops for good, with
+    // NMIs blocked, wherever the NMI interrupted it.
+    stop::park_if_stopping();
+    // The watchdog found the CPU in hv for too long: it reports where the NMI interrupted it, and
+    // stops hv. If the CPU went back to its partition since the check, the NMI is only a kick, and
+    // so it is once hv is stopping: a CPU that reports a fatal error, and then waits to reset,
+    // keeps its stamp, and a second report would cut the first one short.
+    if cpu.report.swap(false, Ordering::Acquire) && !stop::stopping() && watchdog::stuck(cpu) {
+        watchdog::report(cpu, frame);
+    }
+    smp::serve();
+    // An NMI that no kick explains is the root's, which its vCPU gets.
+    if !kicked {
         root::nmi(cpu);
     }
     rewind(frame);
     cpu.in_nmi.store(false, Ordering::Relaxed);
-    leave_spec_ctrl(interrupted);
 }
 
-/// Makes hv's NMI handler run with `value` in IA32_SPEC_CTRL, hv's own value, which VMX bring-up
-/// chose. It calls this once, before any CPU first enters a guest, and only on a processor that
-/// has IA32_SPEC_CTRL: all of hv's CPUs use the same value.
-#[allow(dead_code, reason = "vmx-enable's mitigations publish hv's value")]
-pub fn protect_spec_ctrl(value: u64) {
-    HV_SPEC_CTRL.store(value, Ordering::Relaxed);
-}
-
-/// Loads hv's IA32_SPEC_CTRL, once published, unless the interrupted code ran with it. Returns
-/// the interrupted value that [`leave_spec_ctrl`] puts back, if it differs.
-fn enter_spec_ctrl() -> Option<u64> {
-    let hv = HV_SPEC_CTRL.load(Ordering::Relaxed);
-    if hv == NO_SPEC_CTRL {
-        return None;
-    }
-    // SAFETY: a published value means that the processor has IA32_SPEC_CTRL, and reading it has
-    // no side effect.
-    let interrupted = unsafe { msr::read(SPEC_CTRL) };
-    if interrupted == hv {
-        return None;
-    }
-    // SAFETY: hv's value is the one that VMX bring-up chose for hv's own code.
-    unsafe { msr::write(SPEC_CTRL, hv) };
-    Some(interrupted)
-}
-
-/// Puts back the IA32_SPEC_CTRL value that the NMI interrupted, if [`enter_spec_ctrl`] replaced it.
-fn leave_spec_ctrl(interrupted: Option<u64>) {
-    if let Some(value) = interrupted {
-        // SAFETY: the value was in the MSR when the NMI arrived, and the interrupted code expects
-        // it there.
-        unsafe { msr::write(SPEC_CTRL, value) };
+/// Has hv's NMI handler on the CPU whose data is `cpu` run with `value` in IA32_SPEC_CTRL, or
+/// leave the MSR alone if there's none: hv's own value, which the CPU's VMX entry and exit restore
+/// (`hv_vmx::cpu::Mitigations::spec_ctrl`), and which the CPU checked that it can take, since it
+/// has the MSR with each control that the value sets. Each CPU calls it for itself, before it
+/// first enters a guest.
+#[allow(dead_code, reason = "world-switch's mitigation glue calls it (#728)")]
+pub fn protect_spec_ctrl(cpu: &PerCpu, value: Option<u64>) {
+    if let Some(v) = HV_SPEC_CTRL.get(cpu.index as usize) {
+        v.store(value.unwrap_or(NO_SPEC_CTRL), Ordering::Relaxed);
     }
 }
 

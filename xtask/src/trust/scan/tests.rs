@@ -247,6 +247,14 @@ macro_rules! introduced_kind {
 macro_rules! index {
     ($a:expr, $i:expr) => { $a[$i] + $a[0] };
 }
+
+// A matcher emits nothing, so its attributes annotate nothing, nested rules' too.
+macro_rules! discard {
+    (#[$attr:meta] $(#[verifier::external_body])* # $rest:tt) => {};
+}
+macro_rules! outer {
+    () => { macro_rules! inner { (#[$attr:meta]) => {}; } };
+}
 macro_rules! documented {
     ($doc:literal) => { #[doc = $doc] pub fn documented() {} };
 }

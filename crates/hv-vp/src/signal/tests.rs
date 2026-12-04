@@ -184,6 +184,15 @@ fn init_resets_a_running_ap_to_the_init_state() {
 }
 
 #[test]
+fn init_drops_a_pending_single_step_trap() {
+    let mut block = running();
+    block.set_reg(Reg::PendingDebug, 0x10);
+    signal(&mut block, false, &[INIT, sipi(0x9a)]);
+    assert_eq!(block.activity, Activity::Active);
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
+}
+
+#[test]
 fn init_at_an_ap_resets_the_state_outside_the_block_once() {
     assert_eq!(local_resets(false, &[INIT]), 1);
     assert_eq!(local_resets(false, &[INIT, sipi(0x9a), INIT]), 1);
@@ -279,10 +288,13 @@ fn a_parked_ap_waits_through_init_and_starts_on_the_sipi() {
     let mut block = running();
     let mut local = Resets::default();
     let latch = Latch::new();
+    let mut taker = latch.taker().expect("the taker is in");
     latch.signal(INIT);
     let senders = Senders(RefCell::new([INIT, sipi(0x9a)].into()));
     assert_eq!(
-        park(&latch, &mut block, &mut local, false, SIGNATURE, &senders),
+        park(
+            &mut taker, &mut block, &mut local, false, SIGNATURE, &senders
+        ),
         Next::Enter
     );
     assert!(senders.0.borrow().is_empty());
@@ -295,11 +307,12 @@ fn a_parked_ap_waits_through_init_and_starts_on_the_sipi() {
 fn init_at_a_parked_bsp_resets_the_platform() {
     let mut block = running();
     let latch = Latch::new();
+    let mut taker = latch.taker().expect("the taker is in");
     latch.signal(INIT);
     let senders = Senders(RefCell::new(Vec::new()));
     assert_eq!(
         park(
-            &latch,
+            &mut taker,
             &mut block,
             &mut Resets::default(),
             true,

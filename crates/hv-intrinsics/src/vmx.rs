@@ -46,7 +46,17 @@ verus! {
 /// moves an NMI that interrupts the window back to its start, so the gate's check repeats after
 /// the NMI, and a gate that the NMI's handling set keeps hv from entering. A VMLAUNCH that failed
 /// leaves its `jmp` in the window, and the repeat fails the same way. The paths that don't enter
-/// load hv's IA32_SPEC_CTRL back.
+/// load hv's IA32_SPEC_CTRL back, and fence before they return.
+///
+/// # Safety
+///
+/// As for its callers, `vmlaunch` and `vmresume`: the current VMCS's host-state fields hold this
+/// processor's state, with `exit_rip()` in the host RIP field (this sets the host RSP field to its
+/// own frame); its controls and guest state keep the guest within what it may use; `gprs` points
+/// to the guest's registers, valid for reads and writes until it returns; `gate` is null or points
+/// to a gate that stays valid for reads until it returns; and `switch` points to this processor's
+/// mitigation switch, valid for reads and writes until it returns, whose mitigations the
+/// processor supports.
 #[verifier::external]
 // `#[unsafe(naked)]`, spelled so that verusfmt 0.7.4 can parse it.
 #[cfg_attr(all(), unsafe(naked))]
@@ -147,7 +157,10 @@ unsafe extern "sysv64" fn vm_enter(
         "mov eax, [rsi + {host_spec_ctrl}]",
         "mov edx, [rsi + {host_spec_ctrl} + 4]",
         "wrmsr",
+        // Both paths fence: hv's return runs, even speculatively, only with hv's value in place
+        // and once a skip of the write that the processor mispredicted has resolved.
         "22:",
+        "lfence",
         "mov eax, ebx",
         "add rsp, 40",
         "pop r15",
@@ -175,8 +188,9 @@ unsafe extern "sysv64" fn vm_enter(
 /// mitigations that the frame's `switch` turns on, before hv's first return or indirect branch, it
 /// fills the return stack buffer with 32 entries that lead to speculation barriers, saves the
 /// guest's IA32_SPEC_CTRL in `switch` and loads hv's, and overwrites the branch history with Intel's
-/// sequence. It restores hv's callee-saved registers and returns 0 to `vm_enter`'s caller. It's
-/// never called.
+/// sequence. Every path then fences, so that a skip of these that the processor mispredicted
+/// resolves before that first return. It restores hv's callee-saved registers and returns 0 to
+/// `vm_enter`'s caller. It's never called.
 #[verifier::external]
 #[cfg_attr(all(), unsafe(naked))]
 unsafe extern "sysv64" fn vm_exit() {
@@ -245,7 +259,7 @@ unsafe extern "sysv64" fn vm_exit() {
         "je 39f",
         "mov ecx, [rsi + {bhb_outer}]",
         "call 42f",
-        "jmp 46f",
+        "jmp 39f",
         ".balign 64",
         "42:",
         "call 43f",
@@ -262,9 +276,11 @@ unsafe extern "sysv64" fn vm_exit() {
         "sub ecx, 1",
         "jnz 42b",
         "ret",
-        "46:",
-        "lfence",
+        // The sequence's LFENCE, which every path runs: a skip above that the processor
+        // mispredicted, of the RSB fill, the IA32_SPEC_CTRL switch, or the sequence, resolves
+        // before hv's first return.
         "39:",
+        "lfence",
         "xor eax, eax",
         "add rsp, 40",
         "pop r15",

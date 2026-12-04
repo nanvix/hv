@@ -8,7 +8,11 @@
 use kernel::transmute::{AsBytes, FromBytes};
 
 use crate::{
-    hv_abi::partition::{CreatePartitionInput, CreatePartitionOutput},
+    hv_abi::{
+        memory::{DepositHeader, GpaPagesHeader, WithdrawHeader},
+        partition::{CreatePartitionInput, CreatePartitionOutput},
+        vp::{CreateVpInput, VpStateHeader, VpStateOutput},
+    },
     uapi,
 };
 
@@ -25,9 +29,21 @@ macro_rules! plain {
 
 plain!(
     uapi::Info,
+    uapi::InfoEx,
     uapi::CreatePartition,
     uapi::Partition,
+    uapi::MapGpa,
+    uapi::UnmapGpa,
+    uapi::CreateVp,
+    uapi::Vp,
+    uapi::VpState,
     uapi::Hvcall,
     CreatePartitionInput,
     CreatePartitionOutput,
+    CreateVpInput,
+    VpStateHeader,
+    VpStateOutput,
+    DepositHeader,
+    GpaPagesHeader,
+    WithdrawHeader,
 );

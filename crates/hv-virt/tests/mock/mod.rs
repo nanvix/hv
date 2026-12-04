@@ -81,8 +81,10 @@ pub struct Block {
     shadow: bool,
     nmi_blocked: bool,
     injection: Option<Injection>,
-    interrupt_window: bool,
-    nmi_window: bool,
+    /// The interrupt-window control that the last plan set.
+    pub interrupt_window: bool,
+    /// The NMI-window control that the last plan set.
+    pub nmi_window: bool,
     intercepts: Intercepts,
     filter: Filter,
     cr0_owned: Owned,
@@ -159,6 +161,7 @@ impl Block {
             Exit::Wbinvd => x.wbinvd,
             Exit::Rdpmc => x.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
+            Exit::MachineCheck { entry } => entry || x.exceptions & (1 << 18) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer.is_some(),
@@ -271,6 +274,7 @@ fn well_formed(info: &ExitInfo) -> bool {
             software,
         } => {
             vector < 32
+                && vector != 18
                 && (vector != 1 || payload & !DEBUG_CONDITIONS == 0)
                 && (matches!(vector, 1 | 14) || payload == 0)
                 && (!software
@@ -289,6 +293,7 @@ impl Run {
                 exit,
                 insn_len,
                 interrupted: None,
+                reason: 0,
             },
         }
     }
@@ -301,6 +306,8 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The flushes that the CPU executed, in order.
+    pub flushes: Vec<Flush>,
     script: VecDeque<Run>,
 }
 
@@ -311,6 +318,7 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            flushes: Vec::new(),
             script: VecDeque::new(),
         }
     }
@@ -328,6 +336,7 @@ impl Cpu {
 
 impl Processor for Cpu {
     type Block = Block;
+    type EntryCaps = ();
 
     fn capabilities(&self) -> Caps {
         self.caps
@@ -378,22 +387,49 @@ impl Processor for Cpu {
             block.allows(run.exit.exit),
             "an exit that the controls disable"
         );
+        assert!(well_formed(&run.exit), "a malformed exit");
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
-        if run.exit.exit == Exit::Gated {
+        // Nothing runs after a gated entry or a machine check that fails the entry: the block keeps
+        // its launch state, and the planned injection comes back.
+        if matches!(
+            run.exit.exit,
+            Exit::Gated | Exit::MachineCheck { entry: true }
+        ) {
             return ExitInfo {
                 interrupted: block.injection.take(),
                 ..run.exit
             };
         }
+        let halted = block.activity == Activity::Halted;
         block.entered.push(block.activity);
         let injected = block.injection.take();
         block.injected.extend(injected);
         block.activity = Activity::Active;
+        let owned = [
+            (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
+            (Reg::Cr4, block.cr4_owned.mask, block.reg(Reg::Cr4)),
+        ];
+        let debugctl = block.reg(Reg::DebugCtl);
         for (r, v) in run.writes {
             block.set_reg(r, v);
         }
+        for (r, mask, v) in owned {
+            assert_eq!(
+                block.reg(r) & mask,
+                v & mask,
+                "a run that changes owned bits"
+            );
+        }
+        assert!(
+            !block.child || block.reg(Reg::DebugCtl) & !debugctl == 0,
+            "a run that sets a child's DEBUGCTL bits"
+        );
+        assert!(
+            !block.child || halted || block.activity != Activity::Halted,
+            "a run that halts a child"
+        );
         // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
         // blocking when an exit cut the delivery short.
         if injected == Some(Injection::Nmi) {
@@ -403,12 +439,12 @@ impl Processor for Cpu {
             block.nmi_blocked = false;
         }
         assert!(block.valid(), "a run that leaves the block invalid");
-        assert!(well_formed(&run.exit), "a malformed exit");
         block.launched = true;
         run.exit
     }
 
     fn flush(&mut self, f: Flush) {
+        self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
             Flush::Vp(_) => {}

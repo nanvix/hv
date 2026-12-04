@@ -8,15 +8,22 @@ use std::{fs::File, io, ptr};
 use crate::{
     EBUSY, EINVAL, ENOENT, INVALID_PARTITION_STATE, Outcome, call, fails,
     hv_abi::{
-        diag::{HvStats, LogReadHeader, LogReadInput, StatsInput, StatsScope},
+        diag::{HvStats, LogReadHeader, LogReadInput, StatsInput, StatsScope, VpStats},
         hypercall::CallCode,
         partition::{GetPropertyInput, PartitionId, Property, PropertyOutput, SetPropertyInput},
-        vp::VpIndex,
+        policy::HypercallPolicyHeader,
+        register::RegisterName,
+        vp::{VpIndex, VpRegistersHeader},
     },
     open,
     partitions::{create, delete, finalize},
     uapi,
+    vps::create_vp,
 };
+
+const EOPNOTSUPP: i32 = 95;
+/// hv's `INVALID_HYPERCALL_CODE` status, with which the fake hv answers the calls it lacks.
+const INVALID_HYPERCALL_CODE: u16 = 0x0002;
 
 /// Makes `code` through `HVCALL`, with `input` and into `output`, and returns the result and the
 /// call's status.
@@ -32,8 +39,48 @@ fn hvcall<I, O>(file: &File, code: CallCode, input: &I, output: &mut O) -> (io::
     (call(file, uapi::HVCALL, &mut arg), arg.status)
 }
 
+/// Reads VP `vp`'s RIP with `GET_VP_REGISTERS`; returns the result and the call's status.
+pub(crate) fn get_rip(file: &File, partition: u64, vp: u32) -> (io::Result<()>, u16) {
+    // hv reads the fields.
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct Input {
+        header: VpRegistersHeader,
+        name: RegisterName,
+    }
+    let input = Input {
+        header: VpRegistersHeader {
+            partition: PartitionId(partition),
+            vp: VpIndex(vp),
+            count: 1,
+        },
+        name: RegisterName::RIP,
+    };
+    hvcall(file, CallCode::GET_VP_REGISTERS, &input, &mut 0u128)
+}
+
+/// The calls on a VP that need it idle claim it, as `RUN_VP` does; another call on a VP doesn't.
+pub(crate) fn vps(file: &File) -> Outcome {
+    let id = create(file)?;
+    create_vp(file, id, 0)
+        .0
+        .map_err(|e| format!("CREATE_VP: {e}"))?;
+    // The fake hv lacks the call, so it's made once hvdrv claims the VP.
+    let (result, status) = get_rip(file, id, 0);
+    fails(result, EOPNOTSUPP, "GET_VP_REGISTERS")?;
+    if status != INVALID_HYPERCALL_CODE {
+        return Err(format!("GET_VP_REGISTERS: status {status:#x}"));
+    }
+    fails(
+        get_rip(file, id, 1).0,
+        ENOENT,
+        "the registers of a VP that doesn't exist",
+    )?;
+    delete(file, id).map_err(|e| format!("DELETE_PARTITION: {e}"))
+}
+
 /// hv's counters.
-fn stats(file: &File) -> Result<HvStats, String> {
+pub(crate) fn stats(file: &File) -> Result<HvStats, String> {
     let input = StatsInput {
         partition: PartitionId::ROOT,
         vp: VpIndex(0),
@@ -42,6 +89,19 @@ fn stats(file: &File) -> Result<HvStats, String> {
     let mut stats = HvStats::default();
     let (result, _) = hvcall(file, CallCode::STATS, &input, &mut stats);
     result.map_err(|e| format!("STATS: {e}"))?;
+    Ok(stats)
+}
+
+/// The counters of VP `vp` of one of the file's partitions.
+pub(crate) fn vp_stats(file: &File, partition: u64, vp: u32) -> Result<VpStats, String> {
+    let input = StatsInput {
+        partition: PartitionId(partition),
+        vp: VpIndex(vp),
+        scope: StatsScope::VP,
+    };
+    let mut stats = VpStats::default();
+    let (result, _) = hvcall(file, CallCode::STATS, &input, &mut stats);
+    result.map_err(|e| format!("STATS of a VP: {e}"))?;
     Ok(stats)
 }
 
@@ -66,6 +126,16 @@ fn set_tsc_offset(file: &File, partition: u64, value: u64) -> (io::Result<()>, u
     hvcall(file, CallCode::SET_PARTITION_PROPERTY, &input, &mut ())
 }
 
+/// Sets an empty hypercall policy for `partition`; returns the result and the call's status.
+fn set_hypercall_policy(file: &File, partition: u64) -> (io::Result<()>, u16) {
+    let input = HypercallPolicyHeader {
+        partition: PartitionId(partition),
+        count: 0,
+        reserved: 0,
+    };
+    hvcall(file, CallCode::SET_HYPERCALL_POLICY, &input, &mut ())
+}
+
 pub(crate) fn counters(file: &File) -> Outcome {
     let before = stats(file)?.partitions;
     let id = create(file)?;
@@ -78,6 +148,8 @@ pub(crate) fn counters(file: &File) -> Outcome {
     Ok(())
 }
 
+/// A partition's properties, and its hypercall policy: through `HVCALL`, the calls that set them
+/// name one of the file's partitions, never the root.
 pub(crate) fn properties(file: &File) -> Outcome {
     let id = create(file)?;
     let (result, _) = set_tsc_offset(file, id, 0x1234);
@@ -98,6 +170,17 @@ pub(crate) fn properties(file: &File) -> Outcome {
         ENOENT,
         "another file's",
     )?;
+    // The fake hv lacks SET_HYPERCALL_POLICY, as an hv from before the call does, so the call is
+    // made once hvdrv has checked the partition.
+    let (result, status) = set_hypercall_policy(file, id);
+    fails(result, EOPNOTSUPP, "SET_HYPERCALL_POLICY")?;
+    if status != INVALID_HYPERCALL_CODE {
+        return Err(format!("SET_HYPERCALL_POLICY: status {status:#x}"));
+    }
+    let (result, _) = set_hypercall_policy(file, PartitionId::ROOT.0);
+    fails(result, ENOENT, "the root's hypercall policy")?;
+    let (result, _) = set_hypercall_policy(&other, id);
+    fails(result, ENOENT, "another file's hypercall policy")?;
     finalize(file, id)
         .0
         .map_err(|e| format!("FINALIZE_PARTITION: {e}"))?;

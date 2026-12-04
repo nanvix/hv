@@ -129,8 +129,9 @@ pub struct Hw {
     pub iqa: u64,
     /// IQT_REG: the slot after the last descriptor submitted.
     pub tail: u64,
-    /// The descriptors that hv has submitted since it enabled queued invalidation, in order, and
-    /// how many of them the unit has completed, which it does in order (§6.5.2).
+    /// The descriptors that hv has submitted through these registers, in order, and how many of
+    /// them the unit has completed, which it does in order (§6.5.2). Turning queued invalidation
+    /// off keeps them, so that the status words that their waits wrote stay accounted for.
     pub submitted: Seq<Descriptor>,
     pub completed: nat,
 }
@@ -299,6 +300,8 @@ impl<B: Bus> Regs<B> {
     /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows.
     #[verifier::external_body]
     pub fn disable_pmr(&mut self)
+        requires
+            old(self).hw().tes,
         ensures
             final(self).hw() == old(self).hw(),
     {
@@ -331,21 +334,27 @@ impl<B: Bus> Regs<B> {
         (self.bus.read64(IQH), self.bus.read64(IQT))
     }
 
+    /// Reads IQA_REG: the queue's base, descriptor width (DW, bit 11), and size (QS, bits 2:0),
+    /// as hv or firmware set them. It has no side effects.
+    #[verifier::external_body]
+    pub fn queue_address(&self) -> u64 {
+        self.bus.read64(IQA)
+    }
+
     /// Clears GCMD_REG.QIE once the unit has completed every descriptor that hv submitted, and
-    /// fetched every descriptor of firmware's (`queue_ends`). GSTS_REG.QIES follows, and a new
-    /// queue may then start.
+    /// fetched every descriptor of firmware's (`queue_ends`). A unit may still keep its queue on
+    /// unless the last descriptor that it fetched was a wait, as QEMU's does: GSTS_REG.QIES then
+    /// stays set, which the model allows, since QIES follows QIE only as the unit progresses.
+    /// Otherwise QIES follows. The model keeps the descriptors that hv submitted, so that a
+    /// status word that one of their waits wrote stays accounted for (`waited`); a new queue
+    /// starts only on registers that have submitted none (`set_qie`).
     #[verifier::external_body]
     pub fn clear_qie(&mut self)
         requires
             spec::idle(old(self).hw()),
             old(self).hw().completed == old(self).hw().submitted.len(),
         ensures
-            final(self).hw() == (Hw {
-                qie: false,
-                submitted: Seq::empty(),
-                completed: 0,
-                ..old(self).hw()
-            }),
+            final(self).hw() == (Hw { qie: false, ..old(self).hw() }),
     {
         self.enables &= !QIE;
         self.bus.write32(GCMD, self.enables)
@@ -383,15 +392,20 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Writes IQT_REG: hands the unit the descriptors that `queue` holds in the slots from the
-    /// tail up to `tail`. They must fit in the queue beside those it hasn't completed, and their
-    /// waits must write status words below 2^HAW. A fence first orders hv's earlier writes to
-    /// memory, queue and tables alike, and their flushes, before the write to IQT_REG.
+    /// tail up to `tail`, each one that the model decodes. They must fit in the queue beside
+    /// those it hasn't completed, and their waits must write status words below 2^HAW. A fence
+    /// first orders hv's earlier writes to memory, queue and tables alike, and their flushes,
+    /// before the write to IQT_REG.
     ///
     /// # Safety
     ///
-    /// The unit reads what `queue` holds: it snoops, or `queue` flushed its writes from the CPU
-    /// caches, as `VtdMem` does with `flush`. Until the unit has completed the descriptors,
-    /// nothing changes their slots, and the frame stays the queue's.
+    /// These registers turned queued invalidation on themselves (`set_qie`), with the queue that
+    /// `set_iqa` gave the unit: a queue that firmware left on may hold descriptors that the model
+    /// doesn't track. The unit reads what `queue` holds: it snoops, or `queue` flushed its writes
+    /// from the CPU caches, as `VtdMem` does with `flush`. Until the unit has completed the
+    /// descriptors, nothing changes their slots, and the frame stays the queue's. Every wait
+    /// among them writes a status word that `Status::new` set up for the waits submitted through
+    /// these registers alone, and hv uses the word for nothing else until the wait completes.
     #[verifier::external_body]
     pub unsafe fn submit<M: TableMem>(&mut self, queue: &M, tail: u64)
         requires
@@ -404,6 +418,14 @@ impl<B: Bus> Regs<B> {
                 old(self).hw(),
                 spec::queued(queue.contents()[old(self).hw().iqa], old(self).hw().tail, tail),
             ),
+            forall|i: int|
+                0 <= i < spec::slots(old(self).hw().tail, tail) ==> crate::descriptor::spec::decode(
+                    #[trigger] spec::queued(
+                        queue.contents()[old(self).hw().iqa],
+                        old(self).hw().tail,
+                        tail,
+                    )[i],
+                ) is Some,
         ensures
             final(self).hw() == (Hw {
                 tail,
@@ -426,8 +448,8 @@ impl<B: Bus> Regs<B> {
     ///
     /// # Safety
     ///
-    /// No wait names the word but those that hv submitted to this unit, and nothing else writes
-    /// it (`Status::new`).
+    /// No wait names the word but those that hv submitted through these registers since
+    /// `Status::new` zeroed it, and nothing else writes it.
     #[verifier::external_body]
     pub unsafe fn wait_status(&mut self, status: &Status) -> (value: u32)
         ensures
@@ -455,8 +477,8 @@ impl Status {
     /// # Safety
     ///
     /// `va` maps the word for as long as the status is used. The word lies in an hv frame that
-    /// no device and no partition can write, and from now on only the completions of the waits
-    /// that hv submits to one unit write it.
+    /// no device and no partition can write, and only the completions of the waits that hv
+    /// submits from now on, all through one `Regs`, write it.
     #[verifier::external_body]
     pub unsafe fn new(va: usize, addr: u64) -> (status: Status)
         requires

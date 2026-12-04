@@ -1,0 +1,441 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's hypercalls (docs/architecture/hypercall-interface.md). The root's run loop hands each
+//! of the root's VMCALLs to hv-hypercall's verified dispatcher, with the components that carry the
+//! calls out:
+//! - the partition table, which carries out the partition, memory, and VP calls behind v0's one
+//!   lock. A call holds the lock for its whole execution, its shootdowns and drains included. The
+//!   dispatcher takes it when it first reaches the table, so the VMCALLs that it answers from the
+//!   registers alone take none: the ones that its checks refuse, and DispatchVp, which the world
+//!   switch runs;
+//! - the root's memory, which hv reaches through its direct map: hv copies the input page in, and
+//!   the output out, only while the table says that the root reaches the frame;
+//! - hv's log ring, for LogRead, and for Stats the counters of the table, of the log, and of the
+//!   exits, and the frame table's census.
+
+use core::cell::OnceCell;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use hv_abi::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
+use hv_abi::hypercall::{PAGE_SIZE, Status};
+use hv_abi::memory::Access;
+use hv_console::ring::LogRing;
+use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
+use hv_hypercall::page::Page;
+use hv_hypercall::rep::Clock;
+use hv_hypercall::result;
+use hv_hypercall::vmcall::{self, Return, VmcallRegs};
+use hv_intrinsics::cpu::{self, read_tsc};
+use hv_mm::frames::Census;
+use hv_smp::lock::{Guard, TicketLock, Unconstrained};
+use hv_spec::hypercall::Output;
+use hv_spec::state::State;
+use hv_virt::block::ControlBlock;
+use hv_virt::event::Injection;
+use hv_virt::guest::{Reg, Segment};
+use hv_vmx::block::Block;
+use hv_vmx::cpu::Cpu;
+use hv_vp::root as exits;
+use vstd::prelude::Ghost;
+
+use crate::log::error;
+use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::{log, memory, stats, stop, tsc};
+
+/// How long one execution of a rep call may run before it continues, in microseconds: about
+/// 50 µs after the exit (docs/PLAN.md §4.8).
+const REP_BOUND: u64 = 50;
+
+/// The same bound under another hypervisor, in microseconds. Each VM exit costs there many times
+/// what it costs on bare metal, and so may each rep that writes the root's EPT or hv's IOMMU
+/// tables, so 50 µs would leave little more than one rep to each execution: the continuations'
+/// exits would cost more than the reps, and a deposit's root invalidation round, which each
+/// execution ends with, would come for each frame instead of for each call.
+const NESTED_REP_BOUND: u64 = 1000;
+
+/// CPUID.01H:ECX\[31\]: another hypervisor runs hv.
+const HYPERVISOR: u32 = 1 << 31;
+
+/// The TSC ticks that one execution of a rep call may run for, which `start` sets once, before the
+/// root runs. A deadline of 0 ticks would still let each execution complete a rep.
+static REP_TICKS: AtomicU64 = AtomicU64::new(0);
+
+/// What the dispatcher needs of the partition table besides its calls.
+pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
+    /// Whether frame `frame` is RAM that the root reaches: its own, or shared with a child.
+    fn root_ram(&self, frame: u64) -> bool;
+
+    /// The children, the frames in hv's pool, and those of them that hold no metadata.
+    fn counts(&self) -> (u64, u64, u64);
+
+    /// The frame table's census: how many of its frames each owner holds.
+    fn census(&self) -> Census;
+
+    /// The counters of child `partition`.
+    fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> Result<PartitionStats, Status>;
+
+    /// The counters of VP `vp` of child `partition`.
+    fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status>;
+}
+
+/// hv's copies of a CPU's input and output pages.
+struct Pages {
+    input: Page,
+    output: Page,
+}
+
+/// The pages of each CPU, by CPU index.
+static mut PAGES: [Pages; MAX_CPUS] = [const {
+    Pages {
+        input: [0; PAGE_SIZE],
+        output: [0; PAGE_SIZE],
+    }
+}; MAX_CPUS];
+
+/// Hands the partition table behind `lock` over to the root's hypercalls, and sets their rep
+/// calls' time bound.
+pub fn start<T: Table>(lock: &TicketLock<Option<T>, Unconstrained>, table: T) {
+    bound_reps();
+    let mut guard = lock.lock();
+    *guard.get_mut() = Some(table);
+    guard.unlock();
+}
+
+/// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
+/// hypervisor, else [`REP_BOUND`].
+fn bound_reps() {
+    let microseconds = if cpu::cpuid(1, 0).ecx & HYPERVISOR != 0 {
+        NESTED_REP_BOUND
+    } else {
+        REP_BOUND
+    };
+    REP_TICKS.store(tsc::hz() / 1_000_000 * microseconds, Ordering::Relaxed);
+}
+
+/// Runs the VMCALL that the root vCPU of `cpu`, whose control block is `block`, just exited with,
+/// of `len` bytes, with the partition table behind `table`. Returns the exception to raise in the
+/// root instead, if any: #UD, for a VMCALL from the root's user mode.
+pub fn vmcall<T: Table>(
+    table: &'static TicketLock<Option<T>, Unconstrained>,
+    cpu: &'static PerCpu,
+    vmx: &mut Cpu,
+    block: &mut Block,
+    len: u8,
+) -> Option<Injection> {
+    let mut deadline = Deadline(read_tsc().saturating_add(REP_TICKS.load(Ordering::Relaxed)));
+    let regs = VmcallRegs {
+        rcx: block.reg(Reg::Gpr(1)),
+        rdx: block.reg(Reg::Gpr(2)),
+        r8: block.reg(Reg::Gpr(8)),
+        ss_attributes: block.reg(Reg::Attributes(Segment::Ss)) as u16,
+    };
+    let pages = &raw mut PAGES;
+    // SAFETY: only this CPU's run loop uses its pages, one VMCALL at a time.
+    let pages = unsafe { &mut (*pages)[cpu.index as usize] };
+    let mut components = Components {
+        table,
+        guard: OnceCell::new(),
+    };
+    let (ret, _) = vmcall::handle(
+        &mut components,
+        &mut deadline,
+        Ghost::assume_new(),
+        cpu.index,
+        regs,
+        &mut pages.input,
+        &mut pages.output,
+    );
+    components.release();
+    match ret {
+        Return::Ud => return Some(exits::raise_ud(block)),
+        Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
+        Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
+        Return::DispatchVp { partition, vp } => {
+            let (rax, fast_out) = dispatch_vp(cpu, vmx, block, partition, vp);
+            complete(block, len, rax, fast_out);
+        }
+    }
+    None
+}
+
+/// Completes the root's VMCALL of `len` bytes in `block`: RAX gets `rax`, RDX and R8 a fast call's
+/// outputs, and RIP moves past the VMCALL.
+fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) {
+    block.set_reg(Reg::Gpr(0), rax);
+    if let Some((rdx, r8)) = fast_out {
+        block.set_reg(Reg::Gpr(2), rdx);
+        block.set_reg(Reg::Gpr(8), r8);
+    }
+    exits::complete(block, len);
+}
+
+/// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, and returns its
+/// RAX and its outputs. No child runs yet, so it fails as if `partition` weren't a child.
+fn dispatch_vp(
+    _cpu: &'static PerCpu,
+    _vmx: &mut Cpu,
+    _block: &mut Block,
+    _partition: u64,
+    _vp: u64,
+) -> (u64, Option<(u64, u64)>) {
+    (result::value(Status::INVALID_PARTITION_ID, 0), None)
+}
+
+/// The time bound of one execution of a rep call: a TSC deadline.
+struct Deadline(u64);
+
+impl Clock for Deadline {
+    fn expired(&mut self) -> bool {
+        read_tsc() >= self.0
+    }
+}
+
+/// The components of one VMCALL: the partition table, which they lock when the dispatcher first
+/// reaches it and hold until the VMCALL ends, the root's memory, and hv's log.
+struct Components<T: 'static> {
+    table: &'static TicketLock<Option<T>, Unconstrained>,
+    guard: OnceCell<Guard<'static, Option<T>, Unconstrained>>,
+}
+
+impl<T: Table> Components<T> {
+    fn table(&self) -> &T {
+        match self.guard.get_or_init(|| self.table.lock()).get() {
+            Some(table) => table,
+            None => unstarted(),
+        }
+    }
+
+    fn table_mut(&mut self) -> &mut T {
+        self.guard.get_or_init(|| self.table.lock());
+        match self
+            .guard
+            .get_mut()
+            .and_then(|guard| guard.get_mut().as_mut())
+        {
+            Some(table) => table,
+            None => unstarted(),
+        }
+    }
+
+    /// Ends the VMCALL: lets the table go, if the dispatcher reached it.
+    fn release(self) {
+        if let Some(guard) = self.guard.into_inner() {
+            guard.unlock();
+        }
+    }
+}
+
+/// Stops hv after a VMCALL that came before the partition table started, which the root can't
+/// make: it starts after the table.
+fn unstarted() -> ! {
+    stop::fatal(|| error!("a VMCALL before the partition table started"))
+}
+
+impl<T: Table> Model for Components<T> {}
+
+impl<T: Table> PartitionCalls for Components<T> {
+    fn create_partition(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
+        self.table_mut().create_partition(pre)
+    }
+
+    fn delete_partition(
+        &mut self,
+        pre: Ghost<State>,
+        partition: u64,
+    ) -> (Result<(), Status>, Ghost<State>) {
+        self.table_mut().delete_partition(pre, partition)
+    }
+
+    fn get_property(
+        &self,
+        pre: Ghost<State>,
+        partition: u64,
+        property: u32,
+    ) -> Result<u64, Status> {
+        self.table().get_property(pre, partition, property)
+    }
+
+    fn set_property(
+        &mut self,
+        pre: Ghost<State>,
+        partition: u64,
+        property: u32,
+        value: u64,
+    ) -> (Result<(), Status>, Ghost<State>) {
+        self.table_mut()
+            .set_property(pre, partition, property, value)
+    }
+
+    fn finalize_partition(
+        &mut self,
+        pre: Ghost<State>,
+        partition: u64,
+    ) -> (Result<(), Status>, Ghost<State>) {
+        self.table_mut().finalize_partition(pre, partition)
+    }
+}
+
+impl<T: Table> MemoryCalls for Components<T> {
+    fn begin_reps(&mut self, s: Ghost<State>) {
+        self.table_mut().begin_reps(s);
+    }
+
+    fn end_reps(&mut self, s: Ghost<State>) {
+        self.table_mut().end_reps(s);
+    }
+
+    fn deposit(&mut self, pre: Ghost<State>, frame: u64) -> (Result<(), Status>, Ghost<State>) {
+        self.table_mut().deposit(pre, frame)
+    }
+
+    fn withdraw(&mut self, pre: Ghost<State>) -> (Result<u64, Status>, Ghost<State>) {
+        self.table_mut().withdraw(pre)
+    }
+
+    fn map_gpa(
+        &mut self,
+        pre: Ghost<State>,
+        partition: u64,
+        gfn: u64,
+        frame: u64,
+        access: Access,
+        large: bool,
+    ) -> (Result<(), Status>, Ghost<State>) {
+        self.table_mut()
+            .map_gpa(pre, partition, gfn, frame, access, large)
+    }
+
+    fn unmap_gpa(
+        &mut self,
+        pre: Ghost<State>,
+        partition: u64,
+        gfn: u64,
+        large: bool,
+    ) -> (Result<(), Status>, Ghost<State>) {
+        self.table_mut().unmap_gpa(pre, partition, gfn, large)
+    }
+
+    fn protect_gpa(
+        &mut self,
+        pre: Ghost<State>,
+        partition: u64,
+        gfn: u64,
+        access: Access,
+        large: bool,
+    ) -> (Result<(), Status>, Ghost<State>) {
+        self.table_mut()
+            .protect_gpa(pre, partition, gfn, access, large)
+    }
+
+    fn query_gpa(
+        &self,
+        pre: Ghost<State>,
+        partition: u64,
+        gfn: u64,
+    ) -> Result<Option<(u64, Access)>, Status> {
+        self.table().query_gpa(pre, partition, gfn)
+    }
+}
+
+impl<T: Table> VpCalls for Components<T> {
+    fn vp_call(
+        &mut self,
+        pre: Ghost<State>,
+        cpu: u32,
+        regs: VmcallRegs,
+        input: &Page,
+        output: &mut Page,
+    ) -> (
+        Status,
+        usize,
+        Ghost<State>,
+        Ghost<Output>,
+        Ghost<State>,
+        Ghost<State>,
+    ) {
+        self.table_mut().vp_call(pre, cpu, regs, input, output)
+    }
+}
+
+impl<T: Table> DiagCalls for Components<T> {
+    fn log_read(&self, position: u64, out: &mut Page, at: usize) -> (u64, u64, usize) {
+        log::with_ring(|ring| ring.read(position, out, at))
+    }
+
+    fn hv_stats(&self) -> HvStats {
+        let (partitions, pool_frames, pool_free) = self.table().counts();
+        HvStats {
+            partitions,
+            pool_frames,
+            pool_free,
+            log_bytes: log::with_ring(LogRing::written),
+        }
+    }
+
+    fn exit_stats(&self) -> ExitStats {
+        stats::exits()
+    }
+
+    fn frame_stats(&self) -> FrameStats {
+        let census = self.table().census();
+        FrameStats {
+            frames: census.frames,
+            hv: census.hv,
+            root: census.root,
+            shared: census.shared,
+            pool_free: census.pool_free,
+            pool_used: census.pool_used,
+            reserved: census.reserved,
+        }
+    }
+
+    fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> Result<PartitionStats, Status> {
+        self.table().partition_stats(pre, partition)
+    }
+
+    fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status> {
+        self.table().vp_stats(pre, partition, vp)
+    }
+}
+
+impl<T: Table> RootPages for Components<T> {
+    fn root_ram(&self, _pre: Ghost<State>, frame: u64) -> bool {
+        self.table().root_ram(frame)
+    }
+
+    fn copy_in(&self, _pre: Ghost<State>, frame: u64, page: &mut Page) -> bool {
+        if !self.table().root_ram(frame) {
+            return false;
+        }
+        let source = memory::virt(frame << 12).cast::<u64>();
+        let (words, _) = page.as_chunks_mut::<8>();
+        for (i, word) in words.iter_mut().enumerate() {
+            // SAFETY: the frame is RAM that the root reaches, which hv's direct map maps, and the
+            // table's lock keeps it so until the VMCALL ends. The root may write it meanwhile, so
+            // the copy reads each word once, and hv acts only on the copy.
+            let value = unsafe { source.add(i).read_volatile() };
+            *word = value.to_le_bytes();
+        }
+        true
+    }
+
+    fn copy_out(
+        &mut self,
+        _pre: Ghost<State>,
+        frame: u64,
+        page: &Page,
+        at: usize,
+        len: usize,
+    ) -> bool {
+        if !self.table().root_ram(frame) {
+            return false;
+        }
+        let target = memory::virt(frame << 12);
+        for (i, byte) in page[at..at + len].iter().enumerate() {
+            // SAFETY: as in `copy_in`; the root may read the bytes meanwhile.
+            unsafe { target.add(at + i).write_volatile(*byte) };
+        }
+        true
+    }
+}
