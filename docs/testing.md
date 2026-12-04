@@ -94,6 +94,11 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
   builds in one builds in the other. The doubles of the root's identity maps keep their failures and what they hid in
   shared switches and sets, which a test or a fuzz run turns on and off and reads while the partition table owns the
   maps.
+- `root-exits` runs the root's exits through hv-vp's handler (`hv_vp::root::handle`) on hv-virt's mock control
+  block (`crates/hv-virt/tests/mock/`), as hv-vp's tests of children do, so it asserts the trait's preconditions too.
+  It checks what the handler does with the root policies' answers against the SDM's instructions: the registers that
+  it writes, the instruction that it completes or faults, what it asks of the CPU, and that no other register
+  changes. Its seeds are hv-vp's tests.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.

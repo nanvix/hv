@@ -210,7 +210,7 @@ impl Access {
 }
 
 impl Config {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         out.bool(self.hide_monitor);
         out.bool(self.rdtscp);
         out.bool(self.invpcid);
