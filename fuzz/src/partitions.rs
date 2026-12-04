@@ -26,7 +26,7 @@ use hv_partition::partition::{Partitions, TSC_OFFSET};
 use hv_partition::ports::{LARGE_PAGE, MAX_GFN, Rights};
 use vstd::prelude::Ghost;
 
-use crate::ports::{Cpus, Directory, Domain, Ept, Hidden, Ram, RootMap, Space, Switch};
+use crate::ports::{Cpus, Directory, Domain, Hidden, Ram, RootMap, Space, Switch};
 
 mod seeds;
 #[cfg(test)]
@@ -34,7 +34,7 @@ mod tests;
 
 pub use seeds::seeds;
 
-type Table = Partitions<Space, Cpus, Ept, Domain, Directory>;
+type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// What a run turns on and off, and reads, of the doubles that the partition table owns: the
 /// failures of the hides and splits in the root's EPT, of the hides in its IOMMU domain, and of the
@@ -263,9 +263,9 @@ fn pages(large: bool) -> Range<u64> {
     if large { 0..LARGE_PAGE } else { 0..1 }
 }
 
-/// The partition table at boot over `ram`, as hv builds it: the root's RAM and hv's frames, and a
-/// pool that holds `boot_pool` of the root's RAM frames, which the root's identity maps hide; and
-/// the handles on its doubles.
+/// The partition table at boot over `ram`, as hv builds it: the root's RAM and hv's frames, the
+/// root's EPT with its root table in hv's first frame, and a pool that holds `boot_pool` of the
+/// root's RAM frames, which the root's identity maps hide; and the handles on its doubles.
 fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
     let region = |range: Range<u64>, kind| Region {
         start: range.start,
@@ -290,28 +290,30 @@ fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
     let handles = Handles {
-        ept_hidden: Hidden::new(pool.clone()),
-        iommu_hidden: Hidden::new(pool),
+        ept_hidden: pool.clone().collect(),
+        iommu_hidden: pool.collect(),
         ..Handles::default()
     };
-    let ept = Ept {
-        map: RootMap {
-            hidden: handles.ept_hidden.clone(),
-            full: handles.ept_full.clone(),
-        },
+    let ept = RootMap {
+        hidden: handles.ept_hidden.clone(),
+        root: HV.start << 12,
         mtrrs: 0,
+        full: handles.ept_full.clone(),
         splits: handles.splits.clone(),
     };
     let iommu = Domain {
         map: RootMap {
             hidden: handles.iommu_hidden.clone(),
             full: handles.iommu_full.clone(),
+            ..RootMap::default()
         },
         stuck: handles.stuck.clone(),
+        ..Domain::default()
     };
     let slots = usize::from(input.slots % 16) + 1;
     let vps = Directory::default();
-    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps);
+    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps)
+        .expect("the root EPT's root table is one of hv's frames");
     (table, handles)
 }
 
@@ -378,8 +380,8 @@ fn execute(table: &mut Table, handles: &Handles, call: Call) -> bool {
             }
             // The root's identity maps hide exactly the RAM that it doesn't reach: the pool's.
             let hidden = ram(frame) && !reached;
-            assert_eq!(handles.ept_hidden.contains(frame), hidden);
-            assert_eq!(handles.iommu_hidden.contains(frame), hidden);
+            assert_eq!(handles.ept_hidden.contains(&frame), hidden);
+            assert_eq!(handles.iommu_hidden.contains(&frame), hidden);
         }
         Call::RetypeRoot { mtrrs, splits } => {
             let (old, new) = (*table.root_mtrrs(), u64::from(mtrrs));

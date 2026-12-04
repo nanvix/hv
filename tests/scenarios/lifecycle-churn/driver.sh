@@ -8,9 +8,10 @@
 # flat test partition, hv-testvmm running child-payload (tests/child-payload), through create,
 # start, stop, and destroy, again and again: the odd cycles stop the payload with `hvctl stop` once
 # it ticks, and the even ones let it run to its exit. After each cycle, hv must hold as many
-# children as before the first one, and as many pool frames that hold metadata (`hvctl stats`). It
-# ends the run through isa-debug-exit: 0x30 once every cycle passes, and 0x31 after a line that
-# says what failed.
+# children as before the first one (`hvctl stats`), and its frame census must be back where it was
+# (`hvctl stats --frames`; docs/architecture/memory.md): as many frames in each class, so that no
+# frame leaked into hv's pool or stayed shared with the destroyed child. It ends the run through
+# isa-debug-exit: 0x30 once every cycle passes, and 0x31 after a line that says what failed.
 #
 # Usage: driver.sh lifecycle-churn
 set -uo pipefail
@@ -22,6 +23,10 @@ esp=/run/hv-esp/hv-test
 name=churn
 unit=hv-partition@$name.service
 cycles=20
+# The classes of hv's frame census, which add up to its frames.
+classes=(hv root shared pool_free pool_used reserved)
+# hv's frame census, by class (`sample`), and the census from before the first cycle.
+declare -A census before
 # The service invocation whose console output `output` reads.
 run=
 
@@ -75,24 +80,51 @@ ended() {
     [[ $state == stopped || $state == failed ]]
 }
 
-# sample: reads hv's counters once, from one `hvctl stats`: the children into `partitions`, and the
-# pool's frames into `pool` and those that hold metadata, which hv frees as it tears a partition
-# down, into `metadata`. Fails unless the call succeeds and shows each counter as a number.
+# sample: reads hv's counters: the children that it holds into `partitions`, from one `hvctl
+# stats`, and its frame census into `census`, from one `hvctl stats --frames`. Fails unless both
+# calls succeed and show each count as a number, and the census's classes add up to its frames.
 sample() {
-    local stats key value frames='' free=''
+    local stats key value sum=0
     stats=$(hvctl stats) || fail "hvctl stats failed"
     partitions=''
     while read -r key value; do
-        case $key in
-        partitions) partitions=$value ;;
-        pool_frames) frames=$value ;;
-        pool_free) free=$value ;;
-        esac
+        if [[ $key == partitions ]]; then
+            partitions=$value
+        fi
     done <<<"$stats"
-    [[ $partitions =~ ^[0-9]+$ && $frames =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]] ||
-        fail "hvctl stats doesn't show partitions, pool_frames, and pool_free as numbers"
-    pool=$frames
-    metadata=$((frames - free))
+    [[ $partitions =~ ^[0-9]+$ ]] || fail "hvctl stats doesn't show partitions as a number"
+    stats=$(hvctl stats --frames) || fail "hvctl stats --frames failed: hv must serve its census"
+    census=()
+    while read -r key value; do
+        census[$key]=$value
+    done <<<"$stats"
+    for key in frames "${classes[@]}"; do
+        [[ ${census[$key]:-} =~ ^[0-9]+$ ]] ||
+            fail "hvctl stats --frames doesn't show $key as a number"
+    done
+    for key in "${classes[@]}"; do
+        sum=$((sum + census[$key]))
+    done
+    ((sum == census[frames])) ||
+        fail "hv's census classes add up to $sum frames, not ${census[frames]}: $(shown census)"
+}
+
+# shown <census>: the census in the associative array <census>, on one line.
+shown() {
+    local -n counts=$1
+    local key line=''
+    for key in frames "${classes[@]}"; do
+        line+="${line:+, }$key ${counts[$key]}"
+    done
+    echo "$line"
+}
+
+# kept: whether the census matches the one from before the first cycle, class by class.
+kept() {
+    local key
+    for key in frames "${classes[@]}"; do
+        ((census[$key] == before[$key])) || return 1
+    done
 }
 
 # output: the latest run's console output so far.
@@ -121,8 +153,12 @@ say "/dev/hv is there"
 
 sample
 children=$partitions
-held=$metadata
-say "before: $children partitions; $pool pool frames, $held of them hold metadata"
+for key in "${!census[@]}"; do
+    before[$key]=${census[$key]}
+done
+((children > 0 || before[shared] == 0)) ||
+    fail "before: hv holds no child, yet ${before[shared]} frames are shared with one"
+say "before: $children partitions; $(shown before)"
 
 for ((cycle = 1; cycle <= cycles; cycle++)); do
     hvctl create "$esp/$name.toml" >/dev/null || fail "cycle $cycle: hvctl create failed"
@@ -130,12 +166,15 @@ for ((cycle = 1; cycle <= cycles; cycle++)); do
     hvctl start "$name" || fail "cycle $cycle: hvctl start failed"
     run=$(systemctl show --property InvocationID --value "$unit")
     retry "cycle $cycle's first tick" printed "child-payload: tick 1 of"
-    # While the child runs, hv holds it, and pool frames hold its metadata: the counters see it.
+    # While the child runs, hv holds it, the child's memory is shared with it, and pool frames hold
+    # its metadata: the counters see all of it.
     sample
-    using=$metadata
     ((partitions == children + 1)) ||
         fail "cycle $cycle: hv holds $partitions partitions while the child runs, not $((children + 1))"
-    ((using > held)) || fail "cycle $cycle: no pool frame holds the running child's metadata"
+    shared=$((census[shared] - before[shared]))
+    using=$((census[pool_used] - before[pool_used]))
+    ((shared > 0)) || fail "cycle $cycle: no frame is shared with the running child"
+    ((using > 0)) || fail "cycle $cycle: no pool frame holds the running child's metadata"
     if ((cycle % 2)); then
         # The stop must find the payload running, and end it before its exit: it ticks for about 5 s.
         is running || fail "cycle $cycle: the partition is $(state), not running, before hvctl stop"
@@ -160,12 +199,13 @@ for ((cycle = 1; cycle <= cycles; cycle++)); do
     # systemd sees the VMM end.
     for _ in {1..50}; do
         sample
-        ((partitions == children && metadata == held)) && break
+        ((partitions == children)) && kept && break
         sleep 0.1
     done
     ((partitions == children)) || fail "cycle $cycle: hv holds $partitions partitions, not $children"
-    ((metadata == held)) || fail "cycle $cycle: $metadata pool frames hold metadata, not $held"
-    say "cycle $cycle of $cycles: $how, then destroyed; $using pool frames held its metadata, $metadata now"
+    kept || fail "cycle $cycle: hv's census is $(shown census), not $(shown before)"
+    say "cycle $cycle of $cycles: $how, then destroyed; $shared frames were shared with it, and" \
+        "$using pool frames held its metadata; the census is back"
 done
 
 say passed
