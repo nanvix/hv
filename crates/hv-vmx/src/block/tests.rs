@@ -8,7 +8,7 @@ use std::boxed::Box;
 use hv_virt::event::Injection;
 
 use super::*;
-use crate::caps::{PROC2_USER_WAIT, discover};
+use crate::caps::{PROC2_USER_WAIT, Raw, discover};
 use crate::filter::Bitmaps;
 use crate::fixtures::{NESTED, host};
 
@@ -237,6 +237,23 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
 }
 
 #[test]
+fn the_hlt_state_needs_the_single_step_trap_that_tf_raises() {
+    // A HLT that hv completed with RFLAGS.TF set (`hv_vp::root::complete`).
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x302);
+    block.set_activity(Activity::Halted);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0x10);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
+    assert!(block.vmcs.check(&caps));
+    // IA32_DEBUGCTL.BTF keeps single steps for branches, so none may be pending.
+    block.set_reg(Reg::DebugCtl, 0x2);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
 fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x202);
@@ -346,17 +363,33 @@ fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
 #[test]
 fn children_neither_wait_natively_nor_reach_supervisor_state() {
     let (caps, child) = block_of(true);
-    let (_, root) = block();
+    let (_, mut root) = block();
     let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
     assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
     let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
     assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
     // An entry keeps the child's user wait off, on whichever processor it runs (`vmcs::adopt`).
     let adopted = |b: &Block| {
-        let c = vmcs::adopt(&caps, &b.vmcs.checked.controls, 0x20_0000, 1);
+        let c = vmcs::adopt(&caps, &b.vmcs.checked.controls, 0x20_0000, 1, !b.child);
         u64::from(c.proc2) & PROC2_USER_WAIT
     };
     assert_eq!((adopted(&child), adopted(&root)), (0, PROC2_USER_WAIT));
+    // The choice is the block's, not its controls': a root block that ran on a processor without
+    // user wait and pause, whose controls then lack them, gets them back on one that has them.
+    let without = discover(&Raw {
+        procbased2: NESTED.procbased2 & !(PROC2_USER_WAIT << 32),
+        ..NESTED
+    })
+    .unwrap();
+    root.vmcs.checked.controls = vmcs::adopt(
+        &without,
+        &root.vmcs.checked.controls,
+        0x20_0000,
+        1,
+        !root.child,
+    );
+    assert_eq!(user_wait(&root), 0);
+    assert_eq!(adopted(&root), PROC2_USER_WAIT);
 }
 
 #[test]
