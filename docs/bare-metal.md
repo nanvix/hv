@@ -5,16 +5,14 @@ The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3
 
 > **Status:** the USB image and the steps below are ready; the dedicated Intel test machine hasn't been provided
 > yet, and its family isn't named. hv doesn't boot on the development machine (owner decision, 2026-12-01). v0
-> supports bare metal only on the Intel families whose firmware sets MSR_BIOS_DONE's IA_UNTRUSTED: the 12th
-> generation Core and later, and no 6th to 10th generation part (owner decision, 2026-12-04).
+> supports bare metal only on the IA_UNTRUSTED host bridges that the lock table lists, whose firmware sets
+> MSR_BIOS_DONE's IA_UNTRUSTED: some 11th-generation Intel Core lines, and the 12th generation onward, with no 6th
+> to 10th generation part (owner decision, 2026-12-04).
 >
-> On `main`, hv brings VT-d up and applies its VT-d refusals, boots the root (`root-linux-boot`, #742), and has
-> crash diagnostics' runtime (`crash-diagnostics`, #866): the panic screen, its delay, and the replay of the
-> previous boot's log. One part isn't on `main` yet:
->
-> - **The platform lock table** (#1264, #1265): hv refuses to start while firmware leaves a lock bit open (#1257,
->   #1262), and it refuses a host bridge whose lock bits it doesn't know. Until its table of host bridges is on
->   `main`, it knows none, so it refuses every host bridge ([what hv refuses](#what-hv-refuses-on-bare-metal)).
+> On `main`, hv checks the platform's lock bits on the host bridges that its table knows, and refuses any other
+> host bridge (#1257, #1262, #1264, #1265; [what hv refuses](#what-hv-refuses-on-bare-metal)). It brings VT-d up
+> and applies its VT-d refusals, boots the root (`root-linux-boot`, #742), and has crash diagnostics' runtime
+> (`crash-diagnostics`, #866): the panic screen, its delay, and the replay of the previous boot's log.
 
 ## Safety rules
 
@@ -151,10 +149,6 @@ to the end.
    with the key that the image build generated, `ssh -i target/images/ssh/id_ed25519 root@<address>`, or with one
    that `--ssh-key` added.
 
-Until hv's lock table is on `main` ([status](#bare-metal)), a stick gets as far as hv's platform lock check, early
-in its start-up: hv refuses the host bridge, shows the refusal on its panic screen, and resets, so step 3's VT-d
-bring-up and root boot, and step 4, wait for the table.
-
 ## Debugging
 
 `\EFI\hv\hv.toml` on the stick is a text file on a FAT32 volume, which any OS can edit between boots:
@@ -193,12 +187,14 @@ The refusals that real firmware may trip:
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
   development-only override; never set it on a test machine.
-- **Platform lock bits.** Firmware must lock the host bridge's registers that place memory and close SMRAM before
-  it hands over; hv checks them by the host bridge's datasheet family ([boot](architecture/boot.md#vt-d-first)).
-  The symptom is `hv refuses to start: firmware left NAME open on host bridge VVVV:DDDD: …`, or `hv refuses to
-  start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for a host bridge outside hv's table. Until the
-  families' table is on `main`, that's every host bridge. The development-only `unsafe_unlocked_platform` is for
-  QEMU, whose q35 has no such locks; never set it on a test machine.
+- **Platform lock bits.** Before it hands over, firmware must set MSR_BIOS_DONE's IA_UNTRUSTED on every thread,
+  leave SMRR valid over TSEG on every CPU, and set the host bridge's lock bits. hv checks them on the host bridges
+  that its table knows: the 11th generation Intel Core's UP3, UP4, and H35 lines, the 12th generation's S and H
+  lines, and the 13th and 14th generations' S lines ([boot](architecture/boot.md#vt-d-first)). The symptom is `hv
+  refuses to start: firmware left NAME open on host bridge VVVV:DDDD: …`, `hv refuses to start: SMRR (…) doesn't
+  cover TSEG, …`, or `hv refuses to start: CPU N's SMRR differs from the bootstrap processor's`; or `hv refuses to
+  start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for any other host bridge. The development-only
+  `unsafe_unlocked_platform` is for QEMU, whose q35 has no such locks; never set it on a test machine.
 - **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives
   segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
   shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit

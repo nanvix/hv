@@ -92,12 +92,13 @@ flowchart TB
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
-| Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT (later NPT) formats, shared with VT-d where they match | `hv-paging` |
+| Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT and NPT formats, shared with VT-d where they match | `hv-paging` |
 | EPT manager | The root's identity EPT and the children's EPTs, on the paging engine | `hv-ept` |
 | Shootdown | EPT generations, the lazy flush at dispatch, and the shootdowns that unmaps run (T4) | `hv-shootdown` |
 | IOMMU | VT-d: root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
-| VMX backend | VMX enable, typed VMCS shadow, VM entry and exit (SVM later: `hv-svm`) | `hv-vmx` |
+| VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
+| SVM backend (M8, in progress) | The VMCB's layout; next, SVM enable, the permission maps and intercepts, VMRUN, and hv-virt's control blocks, as `hv-vmx` | `hv-svm` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
 | Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
 | vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
