@@ -35,6 +35,8 @@ pub open spec fn spec_fadt(t: Seq<u8>) -> Fadt {
         header: spec_header(t),
         firmware_ctrl: spec_u32(t, 36),
         dsdt: spec_u32(t, 40),
+        smi_cmd: spec_u32(t, 48),
+        s4bios_req: t[54],
         pm1a_cnt_blk: spec_u32(t, 64),
         pm1b_cnt_blk: spec_u32(t, 68),
         pm_tmr_blk: spec_u32(t, 76),

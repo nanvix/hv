@@ -14,6 +14,7 @@ use hv_virt::caps::Caps;
 
 use super::*;
 use crate::directory::Records;
+use crate::dispatch::CHILD_VPID;
 use crate::vps::regs::spec::{agrees, held, lemma_agrees, names, value};
 
 verus! {
@@ -48,11 +49,13 @@ impl<B: ControlBlock> Record<B> {
     }
 
     /// The record holds a child's VP, which runs only with the intercepts that a child can't turn
-    /// off, with hv owning the child's bits of CR0 and CR4, and its task priority fits CR8.
+    /// off, with hv owning the child's bits of CR0 and CR4, and under the children's VP tag, which
+    /// a dispatch flushes on its CPU (`dispatch::CHILD_VPID`); and its task priority fits CR8.
     pub open spec fn wf(&self) -> bool {
         &&& self.block.placement().child
         &&& self.block.guest().intercepts.child_safe()
         &&& self.block.guest().child_owned()
+        &&& self.block.guest().vp_tag == CHILD_VPID
         &&& self.cr8 < 16
     }
 

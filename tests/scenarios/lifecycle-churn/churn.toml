@@ -2,11 +2,11 @@
 # Licensed under the MIT License.
 
 # The lifecycle-churn scenario's partition (docs/hvctl.md): hv-testvmm runs the flat test payload
-# (tests/child-payload), which hv-tools-tests installs in the root image.
+# (tests/child-payload), which the scenario puts on hv's ESP, built from this tree.
 name = "churn"
 vmm = "testvmm"
 memory_mib = 16
 
 [boot]
 mode = "flat"
-image = "/usr/lib/hv/tests/child-payload.bin"
+image = "/run/hv-esp/hv-test/child-payload.bin"

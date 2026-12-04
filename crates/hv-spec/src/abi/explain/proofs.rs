@@ -95,7 +95,8 @@ proof fn lemma_partition(s: State, call: Call) -> (code: nat)
     requires
         !valid(s, call),
         call is CreatePartition || call is DeletePartition || call is GetProperty
-            || call is SetProperty || call is SetMsrPolicy || call is FinalizePartition,
+            || call is SetProperty || call is SetMsrPolicy || call is SetHypercallPolicy
+            || call is FinalizePartition,
     ensures
         partition_explains(s, call, code),
 {
@@ -120,15 +121,13 @@ proof fn lemma_partition(s: State, call: Call) -> (code: nat)
         } else {
             status::PROPERTY_VALUE_OUT_OF_RANGE.0 as nat
         },
-        Call::SetMsrPolicy { partition, msrs: _ } => if !in_setup(s, partition) {
+        Call::SetMsrPolicy { partition, msrs: _ }
+        | Call::SetHypercallPolicy { partition, codes: _ }
+        | Call::FinalizePartition { partition } => if !in_setup(s, partition) {
             lemma_setup(s, partition);
             setup_code(s, partition)
         } else {
             status::INVALID_PARAMETER.0 as nat
-        },
-        Call::FinalizePartition { partition } => {
-            lemma_setup(s, partition);
-            setup_code(s, partition)
         },
         _ => 0,
     }
@@ -139,8 +138,9 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
     requires
         !valid(s, call),
         !(call is CreatePartition || call is DeletePartition || call is GetProperty
-            || call is SetProperty || call is SetMsrPolicy || call is FinalizePartition
-            || call is GetSupportedCpuid || call is LogRead || call is Stats),
+            || call is SetProperty || call is SetMsrPolicy || call is SetHypercallPolicy
+            || call is FinalizePartition || call is GetSupportedCpuid || call is LogRead
+            || call is Stats),
     ensures
         vp_explains(s, call, code),
 {
@@ -235,6 +235,7 @@ pub proof fn lemma_explains(s: State, call: Call)
             Call::GetProperty { .. } => lemma_partition(s, call),
             Call::SetProperty { .. } => lemma_partition(s, call),
             Call::SetMsrPolicy { .. } => lemma_partition(s, call),
+            Call::SetHypercallPolicy { .. } => lemma_partition(s, call),
             Call::FinalizePartition { .. } => lemma_partition(s, call),
             _ => lemma_vp(s, call),
         };
