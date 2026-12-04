@@ -247,6 +247,43 @@ verus! {
 }
 
 #[test]
+fn an_attribute_macro_item_is_macro_input_outside_the_verified_crates() {
+    // An attribute macro gets its item before the `cfg`s inside it, and may drop one, but not
+    // before the item's own. rustc's attributes and tools' are no macros.
+    let source = r#"
+#[entry]
+fn main() {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vmlaunch(); }
+}
+#[cfg_attr(all(), hide)]
+mod hidden {
+    #[cfg(test)]
+    use hv_intrinsics::vmx::vmresume;
+}
+#[inline]
+#[rustfmt::skip]
+#[unsafe(no_mangle)]
+#[cfg_attr(test, derive(Debug))]
+fn kept() {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vmwrite(); }
+}
+#[entry]
+#[cfg(test)]
+fn test_only() { hv_intrinsics::vmx::vm_enter(); }
+"#;
+    let names = |verified| {
+        let found = references(source, verified).expect("the source tokenizes");
+        (found.uses.into_iter())
+            .map(|reference| (reference.line, reference.name))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(false), [(5, "vmlaunch"), (10, "vmresume")]);
+    assert_eq!(names(true), []);
+}
+
+#[test]
 fn string_literals_resolve_their_escapes() {
     assert_eq!(
         string(r#""vmresume\nvmlaunch""#).as_deref(),

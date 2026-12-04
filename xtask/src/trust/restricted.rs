@@ -45,6 +45,66 @@ const OPERANDS: [&str; 10] = [
 /// The assembler directives that bring in a file, in any case.
 const INCLUDES: [&str; 3] = [".include", "#include", ".incbin"];
 
+/// The attributes that rustc defines, whose names no macro can take: the item under one reaches
+/// rustc as written. An `unsafe(...)` holds one of them.
+const BUILT_IN: &[&str] = &[
+    "allow",
+    "automatically_derived",
+    "cfg",
+    "cfg_attr",
+    "cold",
+    "collapse_debuginfo",
+    "crate_name",
+    "crate_type",
+    "debugger_visualizer",
+    "deny",
+    "deprecated",
+    "derive",
+    "doc",
+    "expect",
+    "export_name",
+    "feature",
+    "forbid",
+    "global_allocator",
+    "ignore",
+    "inline",
+    "instruction_set",
+    "link",
+    "link_name",
+    "link_ordinal",
+    "link_section",
+    "macro_export",
+    "macro_use",
+    "must_use",
+    "naked",
+    "no_builtins",
+    "no_implicit_prelude",
+    "no_link",
+    "no_main",
+    "no_mangle",
+    "no_std",
+    "non_exhaustive",
+    "panic_handler",
+    "path",
+    "proc_macro",
+    "proc_macro_attribute",
+    "proc_macro_derive",
+    "recursion_limit",
+    "repr",
+    "should_panic",
+    "target_feature",
+    "test",
+    "track_caller",
+    "type_length_limit",
+    "used",
+    "warn",
+    "windows_subsystem",
+];
+
+/// The tools whose attributes rustc knows, as in `#[rustfmt::skip]`, so that no macro takes their
+/// paths either.
+const TOOLS: [&str; 4] = ["clippy", "diagnostic", "rust_analyzer", "rustfmt"];
+
 /// A use of a restricted name.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Reference {
@@ -83,12 +143,15 @@ pub fn theorem(name: &str) -> &'static str {
 ///   outermost Verus `verus!`'s among them, as in `blind_spots`.
 ///
 /// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
-/// under `#[cfg(test)]` ([`test_item`]), outside another macro's input ([`Place::opaque`]).
+/// under `#[cfg(test)]` ([`marked_item`]), outside another macro's input ([`Place::opaque`]).
 ///
 /// `verified` says whether the file is a verified crate's, where the report's other checks keep a
 /// bare `verus!` Verus's: no macro or import there takes the name (`blind_spots`), and the crate
-/// builds only on the workspace and Verus. Elsewhere, as in hv's own code, a macro of the crate's
-/// could take the name, and drop a `#[cfg(test)]` or move a module, so `verus!` is another macro.
+/// builds only on the workspace and Verus, with no procedural macro but Verus's. Elsewhere, as in
+/// hv's own code, a macro of the crate's could take the name, and drop a `#[cfg(test)]` or move a
+/// module, so `verus!` is another macro; and an attribute macro could do the same to its item,
+/// which it gets with the `cfg`s inside it unevaluated, so that item is the macro's input too
+/// ([`Mark::Input`]).
 pub fn references(source: &str, verified: bool) -> Result<Found> {
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
@@ -132,10 +195,22 @@ struct Place {
     verus: bool,
     /// Whether they're an assembly macro's arguments.
     assembly: bool,
-    /// Whether they're input to a macro other than Verus's `verus!`, its arguments or a
-    /// `macro_rules!` definition, where `cfg` means nothing until the macro puts the tokens
-    /// somewhere: so no test is skipped there.
+    /// Whether they're input to a macro other than Verus's `verus!`, its arguments, the item that
+    /// an attribute macro gets ([`Mark::Input`]), or a `macro_rules!` definition, where `cfg` means
+    /// nothing until the macro puts the tokens somewhere: so no test is skipped there.
     opaque: bool,
+}
+
+/// What an item's outer attributes make of it ([`marked_item`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// One holds `cfg(test)`, which rustc evaluates before any attribute macro gets the item: the
+    /// item is a test's, which the scan skips.
+    Test,
+    /// Outside the verified crates, one may be an attribute macro's ([`attribute_macro`]), which
+    /// gets the item with the `cfg`s inside it unevaluated, and may put its tokens anywhere: the
+    /// item is that macro's input.
+    Input,
 }
 
 /// Scans `tokens`, at `place`.
@@ -154,8 +229,16 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
     let mut i = 0;
     while i < tokens.len() {
         if !place.opaque
-            && let Some(end) = test_item(&tokens, i)
+            && let Some((mark, end)) = marked_item(&tokens, i, place.verified)
         {
+            if mark == Mark::Input {
+                let item = tokens[i..end].iter().cloned().collect();
+                let input = Place {
+                    opaque: true,
+                    ..place
+                };
+                walk(item, input, found);
+            }
             i = end;
             continue;
         }
@@ -231,24 +314,28 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
     }
 }
 
-/// Where the item that starts at `i` in `tokens` ends, if it's a test's: an outer attribute of
-/// its holds `cfg(test)`, and past its qualifiers, it declares something, such as a function, a
-/// module, an impl, or an import, which ends where the trust report's reading of items says
-/// ([`end`]). A statement, a field, an arm, or a macro invocation under `#[cfg(test)]` counts as
-/// code, so that a misread end never hides what follows it.
-fn test_item(tokens: &[TokenTree], i: usize) -> Option<usize> {
+/// What the outer attributes of the item that starts at `i` in `tokens` make of it ([`Mark`]), and
+/// where it ends, if they make it something and, past its qualifiers, it declares something, such
+/// as a function, a module, an impl, or an import, which ends where the trust report's reading of
+/// items says ([`end`]). A statement, a field, an arm, or a macro invocation under such attributes
+/// counts as code, so that a misread end never hides what follows it. `verified` says whether the
+/// file is a verified crate's ([`references`]).
+fn marked_item(tokens: &[TokenTree], i: usize, verified: bool) -> Option<(Mark, usize)> {
     let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
-    let (mut k, mut test) = (i, false);
+    let (mut k, mut test, mut input) = (i, false, false);
     while is_punct(tokens, k, '#') {
         let Some(TokenTree::Group(attribute)) = tokens.get(k + 1) else {
             return None;
         };
         test |= cfg_test(attribute);
+        input |= !verified && attribute_macro(&attribute.stream().into_iter().collect::<Vec<_>>());
         k += 2;
     }
-    if !test {
-        return None;
-    }
+    let mark = match (test, input) {
+        (true, _) => Mark::Test,
+        (false, true) => Mark::Input,
+        (false, false) => return None,
+    };
     // Past `pub` and its scope, `unsafe`, `async`, `default`, and `extern` and its ABI.
     let start = k;
     while matches!(
@@ -282,17 +369,51 @@ fn test_item(tokens: &[TokenTree], i: usize) -> Option<usize> {
         || (!inline_const && !name && ITEMS.contains(&keyword.as_str()))
         || (start..k).any(|q| text(q) == "extern");
     declares.then(|| {
-        end(
-            tokens,
-            k,
-            !const_fn && matches!(keyword.as_str(), "const" | "static" | "type"),
-            const_fn
-                || matches!(
-                    keyword.as_str(),
-                    "fn" | "impl" | "trait" | "struct" | "enum" | "union"
-                ),
+        (
+            mark,
+            end(
+                tokens,
+                k,
+                !const_fn && matches!(keyword.as_str(), "const" | "static" | "type"),
+                const_fn
+                    || matches!(
+                        keyword.as_str(),
+                        "fn" | "impl" | "trait" | "struct" | "enum" | "union"
+                    ),
+            ),
         )
     })
+}
+
+/// Whether `attribute`, the tokens in an attribute's brackets, may be an attribute macro's: its
+/// path is neither one of rustc's attributes ([`BUILT_IN`]) nor a tool's ([`TOOLS`]), or it's a
+/// `cfg_attr` or an `unsafe(...)` that holds one that may be.
+fn attribute_macro(attribute: &[TokenTree]) -> bool {
+    let Some(first) = attribute.first() else {
+        return false;
+    };
+    // A path from the crate root, `::name`, isn't one of rustc's.
+    let TokenTree::Ident(first) = first else {
+        return true;
+    };
+    let name = unraw(&first.to_string());
+    if is_punct(attribute, 1, ':') {
+        return !TOOLS.contains(&name.as_str());
+    }
+    match (name.as_str(), attribute.get(1)) {
+        // The attributes after the predicate.
+        ("cfg_attr", Some(TokenTree::Group(arguments))) => {
+            let arguments: Vec<_> = arguments.stream().into_iter().collect();
+            (arguments
+                .split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',')))
+            .skip(1)
+            .any(attribute_macro)
+        }
+        ("unsafe", Some(TokenTree::Group(inner))) => {
+            attribute_macro(&inner.stream().into_iter().collect::<Vec<_>>())
+        }
+        (other, _) => !BUILT_IN.contains(&other),
+    }
 }
 
 /// Whether `token` names a macro whose string literals are assembly ([`ASSEMBLY`]).
