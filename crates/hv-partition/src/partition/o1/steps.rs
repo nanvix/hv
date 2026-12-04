@@ -349,6 +349,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let l = s.local[c];
         let l2 = Local { purging: Some(r), ..l };
         assert(self.cpu_ok(l, s.gens, tlbs(c), self.dead(), caps, eptp));
+        cpu::lemma_paired_more(l, l2, tlbs(c), eptp);
         assert forall|p: PartitionId| #[trigger] l2.clean(p) implies l.clean(p) by {
             assert forall|t: nat| !#[trigger] l.tlb.contains((p, t)) by {
                 assert(!l2.tlb.contains((p, t)));
