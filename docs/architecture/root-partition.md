@@ -10,8 +10,10 @@ This page describes the contracts it runs under; how hv builds it is on the [boo
 - The root is in its children's trusted base, as in Hyper-V and Xen's dom0. It allocates their memory, runs their
   VMMs, and owns the devices behind their virtual devices.
 - The root is **confined** by hv. It can never reach hv's memory, from the CPU (EPT) or by device DMA (VT-d), and
-  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start while a chipset or
-  firmware lock bit is open, so the root can't reprogram the platform to remap memory or move the IOMMU's registers.
+  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start unless firmware closed
+  the host bridge's registers that could remap memory or move the IOMMU's registers, so the root can't reprogram the
+  platform around hv; until its table of host-bridge families lands, it refuses every real host bridge
+  ([boot](boot.md#vt-d-first), [threat model](../threat-model.md#residual-risks-and-known-limitations)).
 - A root failure is a platform failure. When the root triple-faults, or touches memory that its identity EPT leaves
   out, hv's frames or the IOMMU's registers, hv panics and resets the platform explicitly (owner decision,
   2026-12-02; [rationale](#design-rationale)). The reset is explicit because under QEMU/WHPX, a triple fault of hv
@@ -144,7 +146,8 @@ limitation.
 - The identity EPT carries these types with IPAT = 0, so the root's PAT still applies. For example, EPT UC
   combined with PAT WC gives WC, so write-combining framebuffers work.
 - The root's MTRR reads and writes go to one shadow for the whole root, not one per vCPU, because Linux programs the
-  same MTRRs on every CPU and the identity EPT has one set of memory types. The root sees at most 16 variable ranges.
+  same MTRRs on every CPU and the identity EPT has one set of memory types. The root has the processor's variable
+  ranges: hv refuses to start on a processor with more than 16, the most that the shadow holds.
   An invalid write gets #GP. A write that changes the shadow retypes the identity EPT in two steps, each followed by
   an acknowledged invalidation of the root's translations, under hv's lock (orchestrator, 2026-12-02):
 

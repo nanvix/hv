@@ -29,7 +29,7 @@ impl Caps {
     /// What the backend offers on this CPU (`spec::offer`).
     pub fn offer(&self) -> (c: virt::Caps)
         ensures
-            c == spec::offer(self@),
+            c == spec::offer(self@, self.spec_hypervisor()),
     {
         let v = &self.vmx;
         let forced = Intercepts {
@@ -60,7 +60,7 @@ impl Caps {
             forced,
             available,
             time_bound: TimeBound::ExternalInterrupt,
-            halt_state: bit(v.misc, 6),
+            halt_state: bit(v.misc, 6) && !self.hypervisor,
             native: Native {
                 rdtscp: bit(v.procbased2, 35),
                 invpcid: bit(v.procbased2, 44),

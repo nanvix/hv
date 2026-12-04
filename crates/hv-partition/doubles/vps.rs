@@ -8,15 +8,18 @@
 
 extern crate std;
 
+use core::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
 use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
-use hv_partition::ports::NoMemory;
 use hv_partition::ports::vps::*;
+use hv_partition::ports::{AddressSpace, NoMemory};
+use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and its child's EPT root.
@@ -41,6 +44,8 @@ pub struct Directory {
     pub events: BTreeMap<(u16, u32), BTreeSet<u32>>,
     /// The VP that the lock holder holds.
     pub held: Option<(u16, u32)>,
+    /// The VPs' register pages, as the VMM wrote them; a VP without one has a zeroed page.
+    pub register_pages: BTreeMap<(u16, u32), Page>,
     /// The host's TSC.
     pub tsc: u64,
     /// The children's TSC offsets.
@@ -49,6 +54,26 @@ pub struct Directory {
     pub msr_policies: BTreeMap<u16, Vec<(u32, u32)>>,
     /// The VPs' CPUID tables.
     pub cpuid: BTreeMap<(u16, u32), CpuidTable>,
+    /// The VPs' XSAVE states, `STATE_SIZE` bytes each; a VP without one has `reset_state`.
+    pub states: BTreeMap<(u16, u32), Vec<u8>>,
+    /// The root's pages, by page number, as hv reads and writes them; the others read as zeros.
+    pub root: RefCell<BTreeMap<u64, Page>>,
+}
+
+/// The size of the double's XSAVE states: the legacy area, the XSAVE header, and AVX's state.
+pub const STATE_SIZE: usize = 832;
+
+/// The XCOMP_BV that the double's XSAVE states have: x87, SSE, and AVX, compacted.
+pub const XCOMP_BV: u64 = 0x8000_0000_0000_0007;
+
+/// The double's XSAVE state at reset: MXCSR's power-up value, SSE's state present, and its
+/// XCOMP_BV.
+pub fn reset_state() -> Vec<u8> {
+    let mut state = std::vec![0; STATE_SIZE];
+    state[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+    state[512] = 2;
+    state[520..528].copy_from_slice(&XCOMP_BV.to_le_bytes());
+    state
 }
 
 /// A VP's CPUID table, by leaf and subleaf, if it's significant.
@@ -67,6 +92,8 @@ pub const AMX: u32 = (1 << 17) | (1 << 18);
 
 /// RFLAGS' register name (hv-abi's `RegisterName::RFLAGS`).
 pub const RFLAGS: u32 = 0x0002_0011;
+/// XMM0's register name (hv-abi's `RegisterName::XMM0`); XMM1 to XMM15 follow it.
+pub const XMM0: u32 = 0x0003_0000;
 /// A value that the double's registers never hold.
 pub const INVALID: u128 = u128::MAX;
 
@@ -183,9 +210,10 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> Result<(), Running> {
         if let Some(&cpu) = self.running.get(&(p, i)) {
             assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+            assert_ne!(cpu, me);
             return Err(Running { cpu });
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
@@ -193,6 +221,7 @@ impl Vps for Directory {
         self.halted.remove(&(p, i));
         self.events.remove(&(p, i));
         self.cpuid.remove(&(p, i));
+        self.states.remove(&(p, i));
         if let Some(record) = self.records.remove(&(p, i)) {
             for frame in record.frames {
                 frames.release(frame, p).unwrap();
@@ -201,10 +230,11 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn hold(&mut self, p: u16, i: u32) -> Result<(), Running> {
+    fn hold(&mut self, p: u16, i: u32, me: u32) -> Result<(), Running> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
         assert!(self.exists(p, i) && self.held.is_none());
         if let Some(&cpu) = self.running.get(&(p, i)) {
+            assert_ne!(cpu, me);
             return Err(Running { cpu });
         }
         self.held = Some((p, i));
@@ -213,6 +243,16 @@ impl Vps for Directory {
 
     fn release(&mut self) {
         assert!(self.held.take().is_some());
+    }
+
+    fn copy_registers(&self, p: u16, i: u32, page: &mut Page) {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        *page = self
+            .register_pages
+            .get(&(p, i))
+            .copied()
+            .unwrap_or([0; 4096]);
     }
 
     fn get(&self, p: u16, i: u32, name: u32) -> u128 {
@@ -224,11 +264,83 @@ impl Vps for Directory {
         }
     }
 
+    fn state_size(&self, p: u16, i: u32) -> u64 {
+        assert!(self.exists(p, i));
+        STATE_SIZE as u64
+    }
+
+    fn read_root(&self, _frames: &Frames, page: u64, out: &mut Page) {
+        *out = self.root.borrow().get(&page).copied().unwrap_or([0; 4096]);
+    }
+
+    fn write_state(
+        &self,
+        _frames: &Frames,
+        p: u16,
+        i: u32,
+        dirty: &[(u32, u128)],
+        page: u64,
+    ) -> Ghost<Seq<u8>> {
+        assert!(self.exists(p, i));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        let mut state = self
+            .states
+            .get(&(p, i))
+            .cloned()
+            .unwrap_or_else(reset_state);
+        // The VP's XMM registers, with the register page's dirty ones in their place, and SSE's
+        // state present, as hv-spec's `xsave::area` has them.
+        let regs = self.regs.get(&(p, i));
+        let xmms = (0..16).filter_map(|n| Some((XMM0 + n, *regs?.get(&(XMM0 + n))?)));
+        for (name, value) in xmms.chain(dirty.iter().copied()) {
+            if let Some(n) = name.checked_sub(XMM0).filter(|&n| n < 16) {
+                let at = 160 + 16 * n as usize;
+                state[at..at + 16].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        state[512] |= 2;
+        // hv writes the root's RAM through a shared reference to the directory.
+        let mut root = self.root.borrow_mut();
+        let out = root.entry(page).or_insert([0; 4096]);
+        out[..STATE_SIZE].copy_from_slice(&state);
+        Ghost::assume_new()
+    }
+
+    fn takes_state(&self, p: u16, i: u32, state: &Page) -> bool {
+        assert!(self.exists(p, i));
+        // hv-spec's `xsave::area_valid` for the double's components: the compacted format, only
+        // those components in XSTATE_BV, zero reserved header bytes, and no reserved MXCSR bit.
+        let word = |at: usize| u64::from_le_bytes(state[at..at + 8].try_into().unwrap());
+        word(520) == XCOMP_BV
+            && word(512) & !(XCOMP_BV & !(1 << 63)) == 0
+            && state[528..576].iter().all(|&b| b == 0)
+            && u32::from_le_bytes(state[24..28].try_into().unwrap()) >> 16 == 0
+    }
+
+    fn state_valid(&self, p: u16, i: u32, state: &Page) -> bool {
+        assert!(self.takes_state(p, i, state));
+        // The state's XMM registers, which it gives only with SSE's bit set; the rest of the state
+        // holds no value that the double refuses.
+        state[512] & 2 == 0
+            || (0..16).all(|n| {
+                let at = 160 + 16 * n;
+                u128::from_le_bytes(state[at..at + 16].try_into().unwrap()) != INVALID
+            })
+    }
+
     fn tsc(&self) -> u64 {
         self.tsc
     }
 
-    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64) {
+    fn translate<A: AddressSpace>(
+        &self,
+        _space: &A,
+        p: u16,
+        i: u32,
+        _dirty: &[(u32, u128)],
+        gva_page: u64,
+        flags: u64,
+    ) -> (u32, u64) {
         assert!(self.exists(p, i) && flags < 16);
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         // The double maps the first 4096 guest-virtual pages 0x100 pages up.
@@ -259,6 +371,25 @@ impl Vps for Directory {
         assert!(self.exists(p, i));
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         self.halted.remove(&(p, i));
+    }
+
+    fn set_state(&mut self, p: u16, i: u32, state: &Page) {
+        assert!(self.takes_state(p, i, state) && self.state_valid(p, i, state));
+        assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
+        let sse = state[512] & 2 != 0;
+        let regs = self.regs.entry((p, i)).or_default();
+        for n in 0..16 {
+            let at = 160 + 16 * n as usize;
+            let bytes = state[at..at + 16].try_into().unwrap();
+            regs.insert(XMM0 + n, if sse { u128::from_le_bytes(bytes) } else { 0 });
+        }
+        let mut kept = state[..STATE_SIZE].to_vec();
+        // Without SSE's state, XRSTORS loads MXCSR's initial value, as hv-spec's `xsave::rest`
+        // has it, whatever the area's MXCSR bytes hold.
+        if !sse {
+            kept[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+        }
+        self.states.insert((p, i), kept);
     }
 
     fn assert(&mut self, p: u16, i: u32, vector: u32) {
@@ -319,12 +450,13 @@ impl Vps for Directory {
             let subleaf = entry.significant.then_some(entry.subleaf);
             table.insert((entry.leaf, subleaf), entry.result);
         }
-        // A change in the XSAVE components that the table enables resets XFEM (hv-spec's
-        // `cpuid_reset_regs`).
-        if features(self.cpuid.get(&(p, i))) != before
-            && let Some(regs) = self.regs.get_mut(&(p, i))
-        {
-            regs.remove(&XFEM);
+        // A change in the XSAVE components that the table enables resets XFEM and the rest of the
+        // XSAVE state, `XSAVE_REST`, but not the XMM registers (hv-spec's `cpuid_reset_regs`).
+        if features(self.cpuid.get(&(p, i))) != before {
+            if let Some(regs) = self.regs.get_mut(&(p, i)) {
+                regs.remove(&XFEM);
+            }
+            self.states.remove(&(p, i));
         }
         Ok(())
     }

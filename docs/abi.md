@@ -155,6 +155,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0401h` | `GetSupportedCpuid` | Simple | Up to 256 (leaf, subleaf) queries → one result per query |
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
+| `0404h` | `SetHypercallPolicy` | Simple | Child, up to 2040 TLFS call codes (additive: [fast paths](#enlightenment-fast-paths)) |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
 | `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, hv's exits, or the frame census) → its counters |
 
@@ -229,10 +230,14 @@ the VP's state left it out.
 
 **Translation and events.** `TranslateGva` walks an idle VP's page tables as an access with the given checks
 would (read, write, execute, privilege exempt), and returns the TLFS result code (0 to 6) and the guest-physical
-page; a failed walk is a successful call. The walk only reads: v0 doesn't take the TLFS flag that sets the accessed
-and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a fixed
-interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first, then
-the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
+page; a failed walk is a successful call. It uses the paging features of hv's CPUs, as the processor does. In PAE
+mode, the walk reads the four PDPTEs at CR3 again, as `MOV` to CR3 would, so a present one that sets a reserved
+bit, which `MOV` to CR3 refuses, ends it with `INVALID_PAGE_TABLE_FLAGS`. A paging structure that the child's
+memory doesn't map, or doesn't let it read, ends the walk with `GPA_UNMAPPED` or `GPA_NO_READ_ACCESS`, and a
+non-canonical address, or a page beyond 52 bits, isn't present. The walk only reads: v0 doesn't take the TLFS flag
+that sets the accessed and dirty bits, which fails with `INVALID_PARAMETER`. `AssertInterrupt` makes an NMI or a
+fixed interrupt pending for a VP in any state; pending events are a set, and hv injects one per entry, NMIs first,
+then the highest vector, once the VP can take it, opening the interrupt or NMI window when it can't yet.
 
 **Policy.** CPUID is set per VP, because leaves 1, 0Bh, and 1Fh carry the VP's APIC ID. `GetSupportedCpuid`
 answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
@@ -260,12 +265,27 @@ subleaf, or for subleaf 0 if the entry answers every subleaf, and otherwise `Set
 
 Every other bit is the VMM's: the vendor, the signature, the topology and APIC IDs, the caches, and the brand.
 The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
-hv, and forwards the others to the VMM. hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`):
-the SYSENTER MSRs, IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR,
-CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command
-MSR with no state: a child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and
-every read, raise #GP, as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and
-`SetMsrPolicy` replaces it with a subset.
+hv, and forwards the others to the VMM, except the accesses that a child makes natively in v0, whatever its policy
+(below). hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`): the SYSENTER MSRs,
+IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR, CSTAR, FMASK), the FS
+and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command MSR with no state: a
+child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and every read, raise #GP,
+as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and `SetMsrPolicy` replaces
+it with a subset.
+
+In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
+child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
+- the SYSENTER MSRs;
+- IA32_PAT, IA32_SPEC_CTRL and IA32_EFER;
+- the SYSCALL MSRs;
+- the FS and GS bases, and the kernel GS base;
+- IA32_TSC_AUX;
+- IA32_DEBUGCTL's reads.
+
+The policy decides for the accesses that exit: IA32_XSS's and IA32_PRED_CMD's, and, once hv has them, those to the
+synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy
+holds the MSR, and forwards them to the VMM otherwise. IA32_DEBUGCTL's writes exit too, but go to the VMM until hv
+handles them. A later ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
@@ -374,8 +394,8 @@ interruption, and the interrupt state are read only there. The calls that read r
 state, and `DispatchVp`, take the dirty fields as values to set, below the ones that the call names, and clear the
 dirty bits when they succeed. The VMM sets RIP when it completes the instruction that exited, so taking a dirty RIP
 also ends an STI or MOV SS interrupt shadow, unless the call names the interrupt state. A reserved dirty bit fails
-these calls with `INVALID_PARAMETER`, and so do a window field above 1, a priority above 15, or a malformed
-injection for `DispatchVp`.
+each of these calls with `INVALID_PARAMETER`, `TranslateGva` included, and so do a window field above 1, a priority
+above 15, or a malformed injection for `DispatchVp`.
 
 ## Exit messages
 
@@ -440,12 +460,14 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: defined in hv-abi, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle
-> parts of the Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)).
-> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
-> `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
-> that hv handles), and discovery announces each fast path once hv implements it. Until then the leaf below reads as
-> zero, and `SetHypercallPolicy` fails with `INVALID_HYPERCALL_CODE`, as any unknown call does.
+> **Status: defined in hv-abi; `SetHypercallPolicy` is served, and the fast paths aren't implemented yet. ABI: v0,
+> additive.** These additions let a VMM have hv handle parts of the Hyper-V interface for a child, in M7's second step
+> ([enlightenments](architecture/enlightenments.md)). A VMM that doesn't use them sees v0 unchanged. hv-abi defines
+> them (`discovery::LEAF_FAST_PATHS` and `FastPaths`; `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and
+> `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls that hv handles), and discovery announces each fast
+> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` takes only an empty
+> list, since no fast path of hv's takes a code. An hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as
+> any unknown call, so a VMM makes it only once discovery reports a fast path.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
 partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its
@@ -523,8 +545,11 @@ number, a version, and a size; hv's console settings, among them how long hv sho
 the platform (from 0 seconds, which resets at once, to 65,535; 30 unless `hv.toml` sets `panic_seconds`); the
 firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); the GOP framebuffer; the memory that
 hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
-16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; and
-the root's payloads (kernel, initramfs, command line). hv rejects a record whose magic or version it doesn't know.
+16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; the
+root's payloads (kernel, initramfs, command line); and development-only settings that weaken hv's protections, all
+clear by default (`unsafe_vtd_without_catch_all` and `unsafe_unlocked_platform` in `hv.toml`). hv rejects a record
+whose magic or version it doesn't
+know.
 
 The persistent log region is 17 pages of RAM that keep hv's log across a warm reset
 ([crash diagnostics](architecture/crash-diagnostics.md)), or an empty range (size 0) when hvloader couldn't claim

@@ -43,6 +43,30 @@ which hv's discovery leaves report (hvdrv's `GET_INFO`). To run the benchmarks o
 hv-testvmm --memory-mib 16 --bench perf-payload.bin
 ```
 
+## Guest-memory benchmark
+
+`hv-testvmm --bench-map <MiB>` runs no payload. It creates a partition, maps that much of its own memory at guest
+address 0 with `MAP_GPA`, and unmaps it with `UNMAP_GPA`, 16 times, after faulting the memory in, so that the round
+trips cover hvdrv's pins and hv's calls alone. It does that twice, in a partition each: with memory that it asks the
+kernel to back with huge pages (`MADV_HUGEPAGE`), which hvdrv maps as large pages wherever it gets them, and with
+4 KiB pages (`MADV_NOHUGEPAGE`). hvdrv maps 4 KiB pages as a large page too where their frames happen to be contiguous
+from a 2 MiB-aligned one, which pages that fault in one after another often get. So `--bench-map` faults in the even
+pages before the odd ones, and, before it maps the 4 KiB pages, checks their frames in `/proc/self/pagemap` (as root,
+which `/dev/hv` requires): it fails rather than time a large page as a small one. A partition's first map may need
+deposits for its tables, and its unmap leaves them in hv's pool for the later rounds, so that map gets its own line.
+It prints, in the format above:
+
+| Metric | Round trip |
+|---|---|
+| `map-size` | None: the size, as `perf: map-size mib=<MiB>` |
+| `map-large-first`, `map-small-first` | The first `MAP_GPA` of each kind, deposits included |
+| `map-large`, `map-small` | The other 15 `MAP_GPA` calls |
+| `unmap-large`, `unmap-small` | Every `UNMAP_GPA` call |
+
+```sh
+hv-testvmm --bench-map 256
+```
+
 ## Results
 
 None yet: the first baseline needs hv to run children, on an Intel host with VT-x, nested under a hypervisor or
@@ -77,5 +101,5 @@ on bare metal:
   duration (`strace -T -e trace=ioctl` on the VMM).
 - The rounds per start: `hvctl stats --exits` before and after the start. The root's VMCALL exits against the
   VMM's `MAP_GPA` and hvdrv's deposit calls give the executions per call, and `hvctl stats` the frames deposited.
-- One round's cost: the time of a `MAP_GPA` whose tables need deposits, against the same `MAP_GPA` once hv's pool
-  holds the tables, divided by the rounds between the two.
+- One round's cost: `--bench-map`'s `map-large-first` against `map-large`, the same map once hv's pool holds its
+  tables, divided by the rounds between the two.

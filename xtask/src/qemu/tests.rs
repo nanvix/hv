@@ -1,5 +1,43 @@
 use super::scenario::{Exit, Serial};
-use super::{check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, version};
+use super::{
+    check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, root_boot_files,
+    version,
+};
+use crate::esp::RootBoot;
+
+#[test]
+fn the_roots_hv_toml_skips_linuxs_timer_check() {
+    let boot = |cmdline: &str| RootBoot {
+        kernel: b"kernel".to_vec(),
+        initrd: b"initrd".to_vec(),
+        cmdline: cmdline.to_owned(),
+    };
+    // The root's command line, as hvloader reads it from the hv.toml on the ESP.
+    let cmdline = |files: Vec<(String, Vec<u8>)>| {
+        let (_, toml) = files
+            .into_iter()
+            .find(|(path, _)| path == "EFI/hv/hv.toml")
+            .unwrap();
+        let toml = String::from_utf8(toml).unwrap();
+        hvloader_core::config::parse(&toml)
+            .unwrap()
+            .root
+            .cmdline
+            .to_owned()
+    };
+    let disk = "root=PARTUUID=0f1e console=ttyS1,115200";
+    // A scenario's arguments end with a quoted `systemd.run`, as child-linux's do; it stays last.
+    let args = r#"printk.devkmsg=on systemd.run="/usr/bin/sh -c 'exec bash /run/hv-esp/hv-test/driver.sh'""#;
+    let files = root_boot_files(boot(disk), Some(args)).unwrap();
+    assert_eq!(cmdline(files), format!("{disk} no_timer_check {args}"));
+    let files = root_boot_files(boot(disk), None).unwrap();
+    assert_eq!(cmdline(files), format!("{disk} no_timer_check"));
+    // The parts are one space apart, whatever whitespace surrounds them, and empty ones add none.
+    let files = root_boot_files(boot(disk), Some("  quiet ")).unwrap();
+    assert_eq!(cmdline(files), format!("{disk} no_timer_check quiet"));
+    let files = root_boot_files(boot(""), Some(" ")).unwrap();
+    assert_eq!(cmdline(files), "no_timer_check");
+}
 
 #[test]
 fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
@@ -13,6 +51,8 @@ fn hv_toml_boots_the_roots_kernel_with_its_cmdline() {
         Some(r"\EFI\hv\initramfs.img")
     );
     assert_eq!(config.root.cmdline, cmdline);
+    assert!(config.hv.unsafe_vtd_without_catch_all);
+    assert!(config.hv.unsafe_unlocked_platform);
     assert!(hv_toml("console=ttyS1\nquiet").is_err());
 }
 
