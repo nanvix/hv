@@ -129,3 +129,21 @@ fn sends_and_accepts_ipis() {
     assert_eq!(r.read(Reg::Irr(2), true), 0b10);
     assert_eq!(r.read(Reg::Tmr(2), true), 0);
 }
+
+#[test]
+fn x2apic_switch_and_init() {
+    let mut r = Registers::power_up(0x21);
+    assert_eq!(r.write(Reg::Svr, false, 0x1ff), Effect::None);
+    assert_eq!(r.write(Reg::Ldr, false, 0x0100_0000), Effect::None);
+    assert_eq!(r.write(Reg::IcrHigh, false, 0x0200_0000), Effect::None);
+    // The switch to x2APIC mode resets the LDR and ICR bits 63:32, and keeps the SVR.
+    r.to_x2apic();
+    assert_eq!(r.read(Reg::Ldr, false), 0);
+    assert_eq!(r.read(Reg::IcrHigh, false), 0);
+    assert_eq!(r.read(Reg::Svr, true), 0x1ff);
+    // An INIT keeps the IDs and resets every other register.
+    r.init();
+    assert_eq!(r.read(Reg::Svr, true), 0xff);
+    assert_eq!(r.read(Reg::Id, true), 0x21);
+    assert_eq!(r.read(Reg::Id, false), 0x21 << 24);
+}
