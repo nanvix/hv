@@ -78,9 +78,10 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// not shut down, and its control block passes the entry checks. It runs the VP only if the inputs
 /// are valid and the checks pass, with the state that hv switches in software switched to the VP's
 /// for the run, and either way parks it again with its control block clear, so that any CPU may
-/// load it next, unless the VP shut down. A VP that a triple fault shut down, in the run or before
-/// it, comes back to the caller instead, claimed as running on `cpu`: the caller parks it shut
-/// (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running
+/// load it next, unless the VP shut down. The host ends the dispatch before then, while the VP is
+/// still held (`Host::refused`, `Host::ended`). A VP that a triple fault shut down, in the run or
+/// before it, comes back to the caller instead, claimed as running on `cpu`: the caller parks it
+/// shut (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running
 /// rather than waiting for it. A slot whose VP is parked shut refuses the dispatch with nothing to
 /// return. It counts the runs in the slot. The directory keeps every parked record idle for CPUs
 /// with capabilities `caps`, with the areas that it reaches.
@@ -134,6 +135,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if let Refusal::Shutdown = refused {
             return (Err(refused), Some(slot.run(claim, binding.cpu)));
         }
+        host.refused();
         slot.park(claim);
         return (Err(refused), None);
     }
@@ -154,6 +156,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         stop
     };
     binding.last = Some(key);
+    host.ended(stop);
     if let Stop::Shutdown = stop {
         return (Ok(stop), Some(claim));
     }
