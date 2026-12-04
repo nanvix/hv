@@ -71,7 +71,8 @@ of version 2 or later always drains, and an older one must drain on request (CAP
 asks for: that is how QEMU's intel-iommu, which reports version 1.0, passes. hv also refuses units in caching mode
 (CAP.CM, as virtual IOMMUs report it), which may cache non-present entries, units without queued invalidation or
 4-level second-stage tables, and units whose maximum guest address width (CAP.MGAW) is under 30 bits, narrower than
-the 1-GiB pages that its IOTLB model covers. It
+the 1-GiB pages that its IOTLB model covers, or narrower than the frames that the identity domain maps, which devices
+then couldn't all reach. It
 also refuses to start unless one unit is the catch-all, whose DMAR entry covers every PCI device that no other unit
 lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated. QEMU's DMAR lists its devices
 explicitly instead, so a development-only `hv.toml` override, off by default and documented as unsafe, lets hv
