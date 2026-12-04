@@ -116,12 +116,24 @@ impl FrameTable {
     }
 }
 
+/// The kind, in the table, of memory that hv-boot classifies as `kind`.
+fn region_kind(kind: Kind) -> (table_kind: RegionKind)
+    ensures
+        table_kind == spec::region_kind(kind),
+{
+    match kind {
+        Kind::Ram => RegionKind::Ram,
+        Kind::Hv => RegionKind::Hv,
+        Kind::Firmware(_) => RegionKind::Reserved,
+    }
+}
+
 /// hv-boot's `regions` as the table's.
 fn table_regions(regions: &[hv_boot::regions::Region]) -> (described: Vec<Region>)
     ensures
         described@ == spec::table_regions(regions@),
 {
-    let mut described: Vec<Region> = Vec::new();
+    let mut described: Vec<Region> = Vec::with_capacity(regions.len());
     let mut i = 0;
     while i < regions.len()
         invariant
@@ -130,12 +142,9 @@ fn table_regions(regions: &[hv_boot::regions::Region]) -> (described: Vec<Region
         decreases regions@.len() - i,
     {
         let region = regions[i];
-        let kind = match region.kind {
-            Kind::Ram => RegionKind::Ram,
-            Kind::Hv => RegionKind::Hv,
-            Kind::Firmware(_) => RegionKind::Reserved,
-        };
-        described.push(Region { start: region.start, pages: region.pages, kind });
+        described.push(
+            Region { start: region.start, pages: region.pages, kind: region_kind(region.kind) },
+        );
         assert(regions@.take(i + 1) =~= regions@.take(i as int).push(region));
         assert(spec::table_regions(regions@.take(i + 1)) =~= spec::table_regions(
             regions@.take(i as int),
@@ -163,7 +172,7 @@ fn hv_ranges(layout: &Layout) -> (ranges: Vec<Range>)
         layout.memory_map,
     ];
     assert(frames@ =~= layout.hv());
-    let mut ranges: Vec<Range> = Vec::new();
+    let mut ranges: Vec<Range> = Vec::with_capacity(frames.len());
     let mut i = 0;
     while i < frames.len()
         invariant
