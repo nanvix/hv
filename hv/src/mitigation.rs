@@ -7,10 +7,9 @@
 //!
 //! Each CPU enumerates itself as it starts, before it comes online (`enumerate`). Once the APs are
 //! online, the bootstrap processor folds their records into hv's IA32_SPEC_CTRL, one value for
-//! every CPU (`mitigation::SpecCtrl`), and has hv's NMI handler run with it (`share`). Each CPU
-//! then checks that it can take the value, has its NMI handler run with it, and hands its
-//! mitigations to hv-vmx's entry and exit before it first enters a guest (`apply`). IBPB on each
-//! partition change is DispatchVp's (`ibpb`).
+//! every CPU (`mitigation::SpecCtrl`, `share`). Each CPU then checks that it can take the value,
+//! has its NMI handler run with it, and hands its mitigations to hv-vmx's entry and exit before it
+//! first enters a guest (`apply`). IBPB on each partition change is DispatchVp's (`ibpb`).
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
@@ -99,8 +98,8 @@ fn enumerated(index: usize) -> Enumerated {
     }
 }
 
-/// Folds what the online CPUs enumerated into hv's IA32_SPEC_CTRL (`SpecCtrl`), and has hv's NMI
-/// handler run with it. The bootstrap processor runs this once the APs are online, and before any
+/// Folds what the online CPUs enumerated into hv's IA32_SPEC_CTRL (`SpecCtrl`), which each CPU
+/// then takes (`apply`). The bootstrap processor runs this once the APs are online, and before any
 /// CPU enters a guest.
 pub fn share() {
     let mut allowed = SpecCtrl::ANY;
@@ -111,10 +110,7 @@ pub fn share() {
         allowed = allowed.with(enumerated(cpu.index as usize));
     }
     match allowed.value() {
-        Some(value) => {
-            nmi::protect_spec_ctrl(value);
-            info!("mitigations: hv's IA32_SPEC_CTRL is {value:#x}");
-        }
+        Some(value) => info!("mitigations: hv's IA32_SPEC_CTRL is {value:#x}"),
         None => info!("mitigations: hv leaves IA32_SPEC_CTRL alone"),
     }
     let bit = |set: bool, bit: u8| if set { bit } else { 0 };
@@ -124,7 +120,7 @@ pub fn share() {
 
 /// Hands the mitigations of the CPU that runs this, whose data is `cpu`, to hv-vmx's entry and
 /// exit, `vmx`, which loads hv's IA32_SPEC_CTRL, and has hv's NMI handler run with that value on
-/// the CPU (`nmi::take_spec_ctrl`). Returns false, applying nothing, if the CPU can't take hv's
+/// the CPU (`nmi::protect_spec_ctrl`). Returns false, applying nothing, if the CPU can't take hv's
 /// value (`SpecCtrl::covers`), as when it came online after the bootstrap processor shared it and
 /// lacks one of its controls: the CPU must then run no guest.
 ///
@@ -147,9 +143,9 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
     if !allowed.covers(e) {
         return false;
     }
-    nmi::take_spec_ctrl(cpu);
     let chosen = e.choose();
     let spec_ctrl = allowed.value();
+    nmi::protect_spec_ctrl(cpu, spec_ctrl);
     let m = Mitigations {
         spec_ctrl,
         flush_l1d: chosen.l1d_flush,
