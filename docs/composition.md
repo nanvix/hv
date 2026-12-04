@@ -26,8 +26,8 @@ updates this page, as it updates TRUSTED.md's rows.
 state. It's taken at boundaries where no CPU is between a hypercall's linearization point and the end of its
 shootdown. hv's execution divides into transitions as follows. That each one meets `refines` is the composition
 that stays unproven; see each path's "Nothing checks".
-- **The start** is the state in which boot has handed every CPU that runs guests to its root VP (#607 and #608 on
-  main, #610 in review):
+- **The start** is the state in which boot has handed every CPU that runs guests to its root VP (#607, #608, and
+  #610, on main):
   - the bootstrap processor is about to enter the root;
   - each AP that runs guests (`vmx::runs_guests`) runs its root VP, parked in wait-for-SIPI, and any other AP halts
     in `ap::park`;
@@ -44,10 +44,12 @@ that stays unproven; see each path's "Nothing checks".
     MSR_BIOS_DONE's IA_UNTRUSTED for the VT-d register windows, MCHBAR, and PCIEXBAR, which have no lock bit
     (provisional scope, pending the owner);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
-    (`intercepts::confines`, T3). That needs the policies' description and its proof (#1104), hv-vp's proof that its
-    ICR emulation meets `ipi_confined` (#1135), and boot's refusal of sleep registers that hv doesn't police (#608,
-    #1268), all on main. Until the proof's SMI command port case lands (#1269), it covers only platforms whose FADT
-    names no SMI command port.
+    (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
+    that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268): hv refuses to
+    start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't an I/O
+    port, and the port policy polices the FADT's SMI command port, if it names one, against the FADT's S4BIOS
+    request. A hardware-reduced FADT names none, since ACPI has OSPM ignore its SMI_CMD, so the platform's
+    `root_intercepts` record no SMI command port there.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -155,7 +157,8 @@ sequenceDiagram
     A->>V: hv-vmx: VMXON (cpu::enter)
     A-->>B: online
     B->>V: hv-smp's mailbox: an NMI kick round trip with each CPU
-    B->>B: stop (main), or the root run loop (in review)
+    B->>B: share the root's record (root::share), then stop (main) or enter the root (#742, in review)
+    A->>A: the root run loop, its vCPU parked until the root's SIPI (#610)
 ```
 
 | Step | Verified contracts | Obligations of the wiring | Checked by |
@@ -189,7 +192,7 @@ Nothing checks:
 - that nothing allocates before `memory::init`;
 - the order itself, beyond boot-smoke and smp-smoke running it end to end.
 
-On `main`, hv stops after the kick round trips, once it has:
+On `main`, the bootstrap processor stops (`stop::done`) after the kick round trips, once it has:
 - checked the platform's locks (#1257, #1262);
 - published, once the APs are online, the capabilities that the CPUs that run guests share (`hv_vmx::offer::meet`):
   those online then whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`); any other CPU,
@@ -197,18 +200,21 @@ On `main`, hv stops after the kick round trips, once it has:
 - built the frame table and started VT-d (#544, #1235), and the run-time frames, with the deposit pool that hv.toml
   sizes (#549);
 - built the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it (#607), and
-  published the root's policies and intercept filter (#608).
+  published the root's policies and intercept filter (#608), in the record that the root's vCPUs share
+  (`root::share`).
 
-`stop::fatal` reports and resets once, with the first caller winning (#866, #906). In review: #610 runs the root's
-vCPUs, and #742 loads the root's kernel.
+Each AP that runs guests runs its root vCPU, parked until the root's SIPI (#610). `stop::fatal` reports and resets
+once, with the first caller winning (#866, #906). In review: #742 loads the root's kernel, which the bootstrap
+processor enters.
 
 ## NMIs and VM exits
 
 **NMIs** (`hv/src/nmi.rs`, `hv/src/smp.rs`). An NMI arrives on its own stack (IST2). The handler consumes the CPU's
-kick flag and serves its mailbox (`hv_smp::mailbox`), then returns. It drops an NMI that no kick explains; the root
-run loop (in review) hands those to the root instead. Its obligations: it never faults, since a fault's `iretq`
-would unblock NMIs; it never waits for a lock or another CPU; and what it logs skips the log's lock. Checked by:
-TRUSTED: NMI handler, cross-CPU requests, IDT, log; smp-smoke's kick round trips.
+kick flag and serves its mailbox (`hv_smp::mailbox`), then returns. An NMI that no kick explains is the root's: the
+root run loop hands it to the CPU's root vCPU as a virtual NMI (`root::nmi`, #610), and a parked CPU drops it. Its
+obligations: it never faults, since a fault's `iretq` would unblock NMIs; it never waits for a lock or another CPU;
+and what it logs skips the log's lock. Checked by: TRUSTED: NMI handler, cross-CPU requests, IDT, log; smp-smoke's
+kick round trips.
 
 **VM entries and exits** (`hv_vmx::run`, `hv_vmx::cpu`; [exits and interrupts](architecture/exits-and-interrupts.md)).
 `run` checks the VMCS shadow, writes it, and enters; the exit comes back through the trusted trampolines to `run`,
@@ -240,10 +246,12 @@ which reads the exit and the guest state back.
   - vmx-smoke: CPUID and VMCALL exits on every CPU, from a VMCS shadow and through hv-virt (#1244), with every
     mitigation that the CPU supports and a guest-side IA32_SPEC_CTRL round trip (#1251).
 
-## The root run loop (in review)
+## The root run loop
 
-`hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607 and #608, on main, and #610, with INIT
-and SIPI from the #398 line, #624 and #759, CR0's mode switches in #684 and #685, and the MTRR arm in #758.
+`hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608, and #610, on main, with INIT
+and SIPI from the #398 line. In review: #624 and #759, CR0's mode switches in #684 and #685, and the MTRR arm in
+#758. On main, the APs that run guests run the loop, and the bootstrap processor enters the root once #742 loads
+the root's kernel.
 
 - **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT and the MTRR shadow over the
   frame table (#607). It takes the table as `frames::table` built it, after `vtd::start`, so VT-d keeps devices out
@@ -262,7 +270,9 @@ and SIPI from the #398 line, #624 and #759, CR0's mode switches in #684 and #685
      already latched, then drops the NMIs that came meanwhile (`Parked`), and only then does `latch::park` take the
      latch. So the drop comes before every take that could start the vCPU, and an NMI after the drop stays owed;
   2. plans the event to inject;
-  3. checks the block, then enters it, and starts the turn again after a gated entry;
+  3. checks the block, stops for good once another CPU has reported a fatal error (`stop::park_if_stopping`),
+     then enters it, and starts the turn again after a gated entry; the watchdog times each stay in hv between
+     entries, except while a vCPU waits for its SIPI;
   4. handles the exit: ICR writes, MTRR writes, VMCALLs (below), resets, and NMI exits, which go to hv's NMI
      handler through `int 2`.
 - **Verified contracts.**
@@ -274,6 +284,11 @@ and SIPI from the #398 line, #624 and #759, CR0's mode switches in #684 and #685
   - hv-ept: `root`.
   - What the wiring meets: a VMCS region of the CPU's own, with the revision identifier; the block loaded before
     the first entry; an entry only after `check` returned true (T8).
+  - The INIT and SIPI states meet the premises of hv-vmx's `block::proofs::lemma_view_passes` (#965): each block
+    comes from `Block::new` and changes only through the setters, so it's canonical, and INIT writes the pending
+    debug exceptions as 0 with DR7 at 400H, which a SIPI keeps, so their bit 12 is clear. The entry check that the
+    loop runs before every entry then passes on them. That's liveness: T8 itself rests on `check` before every
+    entry.
 
 | Obligation | Checked by |
 |---|---|

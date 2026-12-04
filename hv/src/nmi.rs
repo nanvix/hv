@@ -6,17 +6,17 @@
 //! another CPU reports a fatal error, though, the NMI stops the CPU for good (`stop`).
 //!
 //! The CPU's kick flag says whether a kick explains an NMI (`smp::take_kick`). An NMI that no kick
-//! explains comes from the platform or the root. hv drops those until it runs the root, which
-//! will get them instead; a parked CPU drops them for good, as a processor in the wait-for-SIPI
-//! state does. The handler must never fault: the fault's `iretq` would unblock NMIs, and a nested
-//! NMI would reuse the same stack. hv's exception handlers stop hv instead of returning, except
-//! at the instructions of the fixup table, which the handler doesn't run, so a fault in the
-//! handler can't get that far.
+//! explains comes from the platform or the root, which hv owes it: its root vCPU gets it as a
+//! virtual NMI (`root::nmi`), except on a parked CPU, which drops it for good, as a processor in
+//! the wait-for-SIPI state does. The handler must never fault: the fault's `iretq` would unblock
+//! NMIs, and a nested NMI would reuse the same stack. hv's exception handlers stop hv instead of
+//! returning, except at the instructions of the fixup table, which the handler doesn't run, so a
+//! fault in the handler can't get that far.
 
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;
 
-use crate::{percpu, smp, stop, watchdog};
+use crate::{percpu, root, smp, stop, watchdog};
 
 global_asm!(
     ".global hv_nmi_entry",
@@ -56,7 +56,7 @@ extern "C" fn handle(frame: &mut Frame) {
     cpu.in_nmi.store(true, Ordering::Relaxed);
     // The kick goes first: what a kicker stored before kicking, the watchdog's request to report
     // among them, is then visible below, even if its kick found this NMI already in flight.
-    let _kicked = smp::take_kick();
+    let kicked = smp::take_kick();
     // Once another CPU reports a fatal error, whose kick this may be, this CPU stops for good, with
     // NMIs blocked, wherever the NMI interrupted it.
     stop::park_if_stopping();
@@ -67,7 +67,10 @@ extern "C" fn handle(frame: &mut Frame) {
     if cpu.report.swap(false, Ordering::Acquire) && !stop::stopping() && watchdog::stuck(cpu) {
         watchdog::report(cpu, frame);
     }
-    // An NMI that no kick explains is dropped for now: root-vmx will pass the root's on to it.
     smp::serve();
+    // An NMI that no kick explains is the root's, which its vCPU gets.
+    if !kicked {
+        root::nmi(cpu);
+    }
     cpu.in_nmi.store(false, Ordering::Relaxed);
 }

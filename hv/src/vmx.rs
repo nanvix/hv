@@ -190,7 +190,6 @@ pub unsafe fn share(cpus: &[PerCpu]) {
 /// published them (`share`), for the CPU that runs this: `None` before, or if this CPU runs no
 /// guests, because it wasn't online and in VMX operation then, or its capabilities that VM-entry
 /// checks depend on aren't the bootstrap processor's.
-#[allow(dead_code, reason = "the root's run loop, from root-vmx, needs it")]
 pub fn shared() -> Option<Caps> {
     if !SHARED.published.load(Ordering::Acquire) {
         return None;

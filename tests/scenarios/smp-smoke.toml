@@ -1,9 +1,7 @@
 # hv starts every CPU with INIT-SIPI-SIPI, SMT siblings included, and then kicks each one with an
 # NMI, which it answers through its mailbox (docs/PLAN.md section 9.4, smp-bringup). QEMU gives the
-# guest four cores of two threads each, so hv parks one thread of each core as an SMT sibling. Then
-# hv emulates the root BSP's ICR writes that start each root AP's vCPU (Linux's INIT, INIT
-# de-assert, SIPI, SIPI) and that restart them all (the same to all but itself), and the root APs,
-# parked in hv, apply them (section 9.4, root-vmx's INIT/SIPI state machine).
+# guest four cores of two threads each, so hv parks one thread of each core as an SMT sibling.
+# root-smoke checks the root's INIT and SIPI, which need VT-x.
 timeout-secs = 120
 debug-exit = 0x10
 smp = 8
@@ -26,11 +24,4 @@ com1 = [
     "hv: NMI kick round trip on CPU 5,",
     "hv: NMI kick round trip on CPU 6,",
     "hv: NMI kick round trip on CPU 7,",
-    "hv: root vCPU 1 started at 9A00:0000",
-    "hv: root vCPU 2 started at 9A00:0000",
-    "hv: root vCPU 3 started at 9A00:0000",
-    "hv: root vCPU 1 started at 9B00:0000",
-    "hv: root vCPU 2 started at 9B00:0000",
-    "hv: root vCPU 3 started at 9B00:0000",
-    "hv: no SMT sibling got INIT or SIPI",
 ]
