@@ -111,7 +111,10 @@ fn a_machine_check_is_its_own_exit() {
     assert_eq!(decode(&machine_check, &block).exit, unsupported);
     block.vmcs.unchecked.exception_bitmap = 1 << 18;
     let info = decode(&machine_check, &block);
-    assert_eq!((info.exit, info.reason), (Exit::MachineCheck, 0));
+    assert_eq!(
+        (info.exit, info.reason),
+        (Exit::MachineCheck { entry: false }, 0)
+    );
 }
 
 #[test]
@@ -248,6 +251,26 @@ fn a_nested_fault_carries_its_linear_address_where_the_qualification_says_so() {
         };
         assert_eq!(decoded, linear);
     }
+}
+
+#[test]
+fn an_instruction_length_beyond_15_bytes_counts_as_none() {
+    // No x86 instruction is longer than 15 bytes, so the decoder doesn't pass on a longer one
+    // (`ExitInfo::wf`).
+    let mut cpuid = raw(10, 0);
+    cpuid.instruction_length = 16;
+    assert_eq!(decode(&cpuid, &block()).insn_len, 0);
+    // An INT3 (a software exception, type 6) whose delivery an EPT violation interrupted.
+    let mut ept_violation = raw(48, 0x2);
+    ept_violation.idt_vectoring_info = 0x8000_0603;
+    ept_violation.instruction_length = 0xffff_ffff;
+    let info = decode(&ept_violation, &block());
+    let int3 = Injection::Software {
+        vector: 3,
+        insn_len: 0,
+        exception: true,
+    };
+    assert_eq!((info.insn_len, info.interrupted), (0, Some(int3)));
 }
 
 #[test]
