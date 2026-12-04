@@ -13,6 +13,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
+use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
@@ -20,7 +21,7 @@ use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
 use hv_vp::directory::slot::{Observed, Stats};
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, Refusal, dispatch};
+use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 use vstd::prelude::{Ghost, Tracked};
@@ -74,13 +75,14 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     (cpu, rec)
 }
 
-/// A child's control block: the intercepts that a child can't turn off, and hv owning the child's
-/// bits of CR0 and CR4.
+/// A child's control block: the intercepts that a child can't turn off, hv owning the child's bits
+/// of CR0 and CR4, and the children's VP tag.
 fn block() -> Block {
     use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block.set_translation(0, CHILD_VPID);
     block
 }
 
@@ -217,7 +219,7 @@ fn a_child_runs_until_an_exit_needs_the_vmm() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(io, 1)]);
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
-        (exit(io, 1), 1),
+        (exit(io, 1), 1, true),
         "hv handled the CPUID itself"
     );
     assert_eq!(
@@ -258,6 +260,36 @@ fn a_fault_that_hv_raises_has_rf_set_as_its_delivery_would() {
     };
     assert_eq!(rec.block.injected, [gp]);
     assert_ne!(rec.block.reg(Reg::Rflags) & RFLAGS_RF, 0);
+}
+
+#[test]
+fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    // RFLAGS.IF and TF.
+    rec.block.set_reg(Reg::Rflags, 0x302);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()).0,
+        exit(Exit::Hlt, 1)
+    );
+    assert_eq!(
+        rec.block.reg(Reg::PendingDebug),
+        0x10,
+        "the VMM's next dispatch delivers the trap"
+    );
+}
+
+#[test]
+fn a_machine_check_stops_hv() {
+    // At an exit, and one that failed the entry, which ran nothing.
+    for entry in [false, true] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::MachineCheck { entry }, 0)]);
+        let (stop, _, entered) = run(&mut cpu, &mut rec, &mut Hv::default());
+        assert_eq!(
+            (stop, entered),
+            (Stop::MachineCheck, !entry),
+            "entry: {entry}"
+        );
+    }
 }
 
 #[test]
@@ -320,15 +352,6 @@ fn hv_learns_of_each_entry_and_of_each_exit_that_reached_the_processor() {
 }
 
 #[test]
-fn a_machine_check_stops_hv() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::MachineCheck, 0)]);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        Stop::MachineCheck
-    );
-}
-
-#[test]
 fn an_exception_delivery_loop_returns_to_the_root_at_each_turn() {
     let ac = Injection::Exception {
         vector: 17,
@@ -337,7 +360,12 @@ fn an_exception_delivery_loop_returns_to_the_root_at_each_turn() {
     let (mut cpu, mut rec) = child([raised(17, Some(0), 0, ac), raised(17, Some(0), 0, ac)]);
     let mut hv = Hv::default();
     for left in [1, 0] {
-        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
+        let (stop, handled, _) = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(
+            (stop, handled),
+            (Stop::Interrupted, 1),
+            "hv handled the #AC that it reflected"
+        );
         assert_eq!((cpu.left(), rec.redo), (left, Some(ac)));
     }
 }
@@ -369,7 +397,7 @@ fn hv_returns_after_a_run_of_handled_exits() {
     let (mut cpu, mut rec) = child(cpuids);
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
-        (Stop::Interrupted, HANDLED_LIMIT)
+        (Stop::Interrupted, HANDLED_LIMIT, true)
     );
     assert_eq!(cpu.left(), 1);
     assert_eq!(rec.block.reg(Reg::Rip), 2 * u64::from(HANDLED_LIMIT));
@@ -384,21 +412,6 @@ fn hv_completes_hlt_before_the_vmm_sees_it() {
         exit(Exit::Hlt, 1)
     );
     assert_eq!(rec.block.reg(Reg::Rip), 0x101);
-}
-
-#[test]
-fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
-    rec.block.set_reg(Reg::Rflags, IF | 0x102);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        exit(Exit::Hlt, 1)
-    );
-    assert_eq!(
-        rec.block.reg(Reg::PendingDebug),
-        0x10,
-        "the VMM's next dispatch delivers the trap"
-    );
 }
 
 #[test]
@@ -462,6 +475,14 @@ fn the_vmm_gets_the_window_it_asked_for_once_cr8_allows_it() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     rec.cr8 = 3;
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(!rec.block.interrupt_window, "CR8 at the class: no window");
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 2;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(
+        rec.block.interrupt_window,
+        "CR8 below the class: the window"
+    );
 }
 
 #[test]
@@ -483,6 +504,44 @@ fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
     };
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
+}
+
+#[test]
+fn a_held_delivery_keeps_the_vmms_other_window_shut() {
+    // An interrupt that an exit cut short waits for RFLAGS.IF while NMIs aren't blocked: hv opens
+    // its interrupt window, and the VMM's NMI window waits until that delivery is done.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, 2);
+    rec.redo = Some(Injection::Interrupt { vector: 0x30 });
+    let mut hv = Hv {
+        windows: Some(Windows {
+            interrupt: false,
+            class: 0,
+            nmi: true,
+        }),
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(rec.block.interrupt_window, "hv's window for the interrupt");
+    assert!(!rec.block.nmi_window, "the VMM's NMI window waits");
+    assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+    // An NMI that waits for NMIs to unblock keeps the VMM's interrupt window shut the same way.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    rec.block.set_blocking(false, true);
+    rec.redo = Some(Injection::Nmi);
+    hv.windows = Some(Windows {
+        interrupt: true,
+        class: 0,
+        nmi: false,
+    });
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(rec.block.nmi_window, "hv's window for the NMI");
+    assert!(
+        !rec.block.interrupt_window,
+        "the VMM's interrupt window waits"
+    );
+    assert_eq!(rec.redo, Some(Injection::Nmi));
 }
 
 #[test]
@@ -521,6 +580,14 @@ impl Records<Record<Block>> for Heap {
 /// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
 /// in setup.
 fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
+    let dir = Directory::new(1, 8);
+    add(&dir, 0, vp);
+    dir
+}
+
+/// Adds VP `i` of partition 0 to `dir`, idle, with a new child's record and `vp` done to it in
+/// setup.
+fn add(dir: &Directory<Record<Block>, Heap>, i: u64, vp: impl FnOnce(&mut Record<Block>)) {
     let layout = Layout::from_size_align(size_of::<Record<Block>>().max(4096), 4096).unwrap();
     // SAFETY: the layout has a nonzero size.
     let frame = unsafe { alloc(layout) } as *mut Record<Block>;
@@ -529,14 +596,12 @@ fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
     vp(&mut rec);
     // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
     unsafe { frame.write(rec) };
-    let dir = Directory::new(1, 8);
-    let slot = dir.slot(0, 0);
+    let slot = dir.slot(0, i);
     slot.park(
         slot.create(frame as u64, Tracked::assume_new())
             .ok()
             .unwrap(),
     );
-    dir
 }
 
 /// Dispatches VP 0 of `dir` on `cpu`, in a partition with TSC offset 0x1000, and parks shut a VP
@@ -610,6 +675,27 @@ fn a_vps_slot_counts_its_dispatches() {
         hv_exits: 2,
     };
     assert_eq!(dir.slot(0, 0).stats(), counted);
+    let mut closing = Hv {
+        closing: true,
+        ..Hv::default()
+    };
+    let slot = dir.slot(0, 0);
+    let (ran, shut) = dispatch(
+        &mut cpu,
+        &mut binding,
+        slot,
+        0,
+        &mut closing,
+        Ghost::assume_new(),
+    );
+    assert_eq!((ran, shut.is_none()), (Ok(Stop::Interrupted), true));
+    cpu.script([Run::exit(Exit::Gated, 0)]);
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(Stop::Interrupted));
+    assert_eq!(
+        slot.stats(),
+        counted,
+        "a dispatch that never entered the VP doesn't count"
+    );
 }
 
 #[test]
@@ -630,6 +716,53 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     assert_eq!(binding.last, None);
     let refusals = [&dir, &shut, &invalid].map(|d| d.slot(0, 0).stats().dispatches);
     assert_eq!(refusals, [0; 3], "a refused dispatch doesn't count");
+}
+
+#[test]
+fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged() {
+    let dir = idle(|_| {});
+    add(&dir, 1, |_| {});
+    let mut cpus = [Cpu::new(0, caps()), Cpu::new(1, caps())];
+    let mut bindings = [0, 1].map(|cpu| Binding { cpu, last: None });
+    // Dispatches VP `vp` on CPU `c`, and returns whether the dispatch flushed the children's tag.
+    let mut flushes = |c: usize, vp: u64| {
+        cpus[c].script([Run::exit(Exit::Hlt, 1)]);
+        cpus[c].flushes.clear();
+        let slot = dir.slot(0, vp);
+        let (outcome, shut) = dispatch(
+            &mut cpus[c],
+            &mut bindings[c],
+            slot,
+            vp,
+            &mut Hv::default(),
+            Ghost::assume_new(),
+        );
+        assert!(shut.is_none());
+        assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
+        match cpus[c].flushes.as_slice() {
+            [] => false,
+            [Flush::Vp(CHILD_VPID)] => true,
+            other => panic!("a dispatch flushes only the children's tag, once: {other:?}"),
+        }
+    };
+    assert!(flushes(0, 0), "the VP's first run");
+    assert!(
+        !flushes(0, 0),
+        "the same VP, unchanged, on the CPU that ran it last"
+    );
+    assert!(flushes(0, 1), "another VP");
+    assert!(flushes(0, 0), "a VP after another one ran on the CPU");
+    assert!(flushes(1, 0), "a CPU's first run of a child");
+    assert!(
+        flushes(0, 0),
+        "a VP back on a CPU that it left, after it ran on another one"
+    );
+    assert!(!flushes(0, 0));
+    held(&dir, |rec| rec.last_cpu = None);
+    assert!(
+        flushes(0, 0),
+        "a VP whose registers were set since its last run"
+    );
 }
 
 #[test]

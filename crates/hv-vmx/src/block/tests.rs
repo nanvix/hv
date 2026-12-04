@@ -8,8 +8,8 @@ use std::boxed::Box;
 use hv_virt::event::Injection;
 
 use super::*;
-use crate::caps::{PROC2_USER_WAIT, discover};
-use crate::filter::Bitmaps;
+use crate::caps::{PROC2_USER_WAIT, Raw, discover};
+use crate::filter::{Bitmaps, IoBitmaps, MsrBitmap};
 use crate::fixtures::{NESTED, host};
 
 /// A block under nested VMX, with a filter that intercepts only the MSRs it doesn't cover.
@@ -48,6 +48,24 @@ fn a_new_block_holds_a_real_mode_guest() {
         assert_eq!(block.read(r), v);
     }
     assert_eq!(block.vmcs.checked.controls.msr_bitmap, 0x30_2000);
+}
+
+#[test]
+fn a_split_filter_points_the_controls_at_both_parts() {
+    let (caps, mut block) = translated();
+    let io: &'static IoBitmaps = Box::leak(Box::new(IoBitmaps {
+        words: [u64::MAX; 1024],
+    }));
+    let msr: &'static MsrBitmap = Box::leak(Box::new(MsrBitmap { words: [0; 512] }));
+    // SAFETY: the test never hands the filter or the block to a processor.
+    let filter = unsafe { Filter::split(io, 0x50_0000, msr, 0x60_3000) };
+    block.set_filter(&filter);
+    let c = &block.vmcs.checked.controls;
+    assert_eq!(
+        (c.io_bitmap_a, c.io_bitmap_b, c.msr_bitmap),
+        (0x50_0000, 0x50_1000, 0x60_3000)
+    );
+    assert!(block.vmcs.check(&caps));
 }
 
 #[test]
@@ -237,6 +255,23 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
 }
 
 #[test]
+fn the_hlt_state_needs_the_single_step_trap_that_tf_raises() {
+    // A HLT that hv completed with RFLAGS.TF set (`hv_vp::root::complete`).
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x302);
+    block.set_activity(Activity::Halted);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0x10);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
+    assert!(block.vmcs.check(&caps));
+    // IA32_DEBUGCTL.BTF keeps single steps for branches, so none may be pending.
+    block.set_reg(Reg::DebugCtl, 0x2);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
 fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x202);
@@ -346,17 +381,64 @@ fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
 #[test]
 fn children_neither_wait_natively_nor_reach_supervisor_state() {
     let (caps, child) = block_of(true);
-    let (_, root) = block();
+    let (_, mut root) = block();
     let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
     assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
     let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
     assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
     // An entry keeps the child's user wait off, on whichever processor it runs (`vmcs::adopt`).
     let adopted = |b: &Block| {
-        let c = vmcs::adopt(&caps, &b.vmcs.checked.controls, 0x20_0000, 1);
+        let c = vmcs::adopt(&caps, &b.vmcs.checked.controls, 0x20_0000, 1, !b.child);
         u64::from(c.proc2) & PROC2_USER_WAIT
     };
     assert_eq!((adopted(&child), adopted(&root)), (0, PROC2_USER_WAIT));
+    // The choice is the block's, not its controls': a root block that ran on a processor without
+    // user wait and pause, whose controls then lack them, gets them back on one that has them.
+    let without = discover(&Raw {
+        procbased2: NESTED.procbased2 & !(PROC2_USER_WAIT << 32),
+        ..NESTED
+    })
+    .unwrap();
+    root.vmcs.checked.controls = vmcs::adopt(
+        &without,
+        &root.vmcs.checked.controls,
+        0x20_0000,
+        1,
+        !root.child,
+    );
+    assert_eq!(user_wait(&root), 0);
+    assert_eq!(adopted(&root), PROC2_USER_WAIT);
+}
+
+#[test]
+fn an_exits_state_takes_the_form_that_the_view_reads() {
+    let (_, mut block) = translated();
+    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
+    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
+    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
+    assert!(canonicalize(&mut block.vmcs.checked.guest));
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
+}
+
+#[test]
+fn a_state_that_the_view_cant_express_isnt_canonical() {
+    let cases: [fn(&mut VmcsGuest); 6] = [
+        |g| g.link_pointer = 0,
+        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
+        |g| g.interruptibility = 3,
+        |g| g.interruptibility = 1,
+        |g| g.interruptibility = 4,
+        // A pending debug exception in a transaction (RTM).
+        |g| g.pending_debug = 0x1_0000,
+        |g| g.gdtr_limit = 0x1_0000,
+    ];
+    for (i, change) in cases.into_iter().enumerate() {
+        let (_, mut block) = translated();
+        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+        change(&mut block.vmcs.checked.guest);
+        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+    }
 }
 
 #[test]
@@ -394,35 +476,4 @@ fn the_guests_efer_decides_its_ia32e_mode() {
     block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
     assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0);
     assert!(block.vmcs.check(&caps));
-}
-
-#[test]
-fn an_exits_state_takes_the_form_that_the_view_reads() {
-    let (_, mut block) = translated();
-    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
-    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
-    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
-    assert!(canonicalize(&mut block.vmcs.checked.guest));
-    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
-    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
-}
-
-#[test]
-fn a_state_that_the_view_cant_express_isnt_canonical() {
-    let cases: [fn(&mut VmcsGuest); 6] = [
-        |g| g.link_pointer = 0,
-        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
-        |g| g.interruptibility = 3,
-        |g| g.interruptibility = 1,
-        |g| g.interruptibility = 4,
-        // A pending debug exception in a transaction (RTM).
-        |g| g.pending_debug = 0x1_0000,
-        |g| g.gdtr_limit = 0x1_0000,
-    ];
-    for (i, change) in cases.into_iter().enumerate() {
-        let (_, mut block) = translated();
-        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
-        change(&mut block.vmcs.checked.guest);
-        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
-    }
 }

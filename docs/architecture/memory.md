@@ -174,7 +174,8 @@ RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB
 table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
 root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
-or MMIO that it keeps overlaps RAM: the table's boot step fails and names the range.
+when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
+MMIO that it keeps overlaps RAM: the table's boot step fails and names the range or the DMAR's record.
 
 ```mermaid
 stateDiagram-v2
@@ -239,6 +240,12 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- `hvdrv` pins a range for writing when the child may write it. A range without write rights, such as RAM that the
+  child's chipset makes read-only, it pins for reading alone, and only if the VMM could make that memory writable
+  itself: private anonymous memory, or shared memory (shmem), such as a memfd, that the VMM maps shared through a
+  mapping that may still become writable, so not after a write seal or a seal of the mapping. It refuses any other
+  range without write rights (owner decision, 2026-12-03). So, as with pins for writing, a child reaches only memory
+  that its VMM could write, and hv's EPT maps such a range without write access.
 - `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
   [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
   contiguous range of root frames at a 2 MiB-aligned GPA, as one large mapping of the child's EPT: a 2 MiB page, or
