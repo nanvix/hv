@@ -29,6 +29,19 @@ pub const CONFIG_ADDRESS: u16 = 0xcf8;
 /// The I/O port of its data register, CONFIG_DATA.
 pub const CONFIG_DATA: u16 = 0xcfc;
 
+/// IA32_SMRR_PHYSBASE: SMRR's base (bits 31:12) and memory type. Like IA32_SMRR_PHYSMASK, only SMM
+/// can write it (SDM Vol. 4, Table 2-2).
+pub const IA32_SMRR_PHYSBASE: u32 = 0x1f2;
+
+/// IA32_SMRR_PHYSMASK: SMRR's mask (bits 31:12) and valid bit.
+pub const IA32_SMRR_PHYSMASK: u32 = 0x1f3;
+
+/// IA32_SMRR_PHYSMASK's valid bit.
+pub const SMRR_VALID: u64 = 1 << 11;
+
+/// SMRR's base and mask bits, 31:12.
+pub const SMRR_MASK: u64 = 0xffff_f000;
+
 /// Where a lock is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Register {
@@ -123,6 +136,34 @@ pub fn first_open(locks: &[Lock], values: &[Option<u64>]) -> (open: Option<usize
         i += 1;
     }
     None
+}
+
+/// SMRR's range, from IA32_SMRR_PHYSBASE `base` and IA32_SMRR_PHYSMASK `mask`: its first byte and
+/// its size, if `mask` is valid and its bits select a power-of-two size, to which the base is
+/// aligned. An address is then in the range if its bits that the mask selects are the base's.
+pub fn smrr_range(base: u64, mask: u64) -> (range: Option<(u64, u64)>)
+    ensures
+        range == spec::smrr_range(base, mask),
+{
+    let size = (!(mask as u32 & SMRR_MASK as u32)) as u64 + 1;
+    let first = (base as u32 & SMRR_MASK as u32) as u64;
+    if mask & SMRR_VALID != 0 && size & (size - 1) == 0 && first & (size - 1) == 0 {
+        Some((first, size))
+    } else {
+        None
+    }
+}
+
+/// Whether SMRR's range, from `base` and `mask`, covers the addresses from `start` to `end`, of
+/// which there is at least one.
+pub fn smrr_covers(base: u64, mask: u64, start: u64, end: u64) -> (r: bool)
+    ensures
+        r == spec::smrr_covers(base, mask, start, end),
+{
+    match smrr_range(base, mask) {
+        Some((first, size)) => start < end && first <= start && end <= first + size,
+        None => false,
+    }
 }
 
 } // verus!
