@@ -4,8 +4,9 @@
 //! The guest-memory benchmark (`perf-hardening`): `hv-testvmm --bench-map <MiB>` times MAP_GPA
 //! and UNMAP_GPA of that much memory, in TSC cycles, with no payload. It runs once with memory that
 //! the kernel is asked to back with huge pages, which hvdrv maps as large pages wherever it gets
-//! them, and once with 4 KiB pages. A partition's first map may need deposits for the tables that
-//! hv maps it with; its unmap returns them to hv's pool, where the later rounds find them.
+//! them, and once with 4 KiB pages, none of which hvdrv can map as a large page. A partition's
+//! first map may need deposits for the tables that hv maps it with; its unmap returns them to hv's
+//! pool, where the later rounds find them.
 
 use std::io::Write;
 
@@ -21,6 +22,8 @@ pub const MAP_ROUNDS: usize = 16;
 const MAX_MIB: u64 = 4096;
 /// The page size that the memory is touched by.
 const PAGE: usize = 4096;
+/// The 4 KiB pages in a large page.
+const LARGE_PAGES: usize = LARGE_PAGE / PAGE;
 
 /// Times MAP_GPA and UNMAP_GPA of `mib` MiB at guest address 0, [`MAP_ROUNDS`] times each with
 /// huge pages and with 4 KiB pages, in a partition of their own, and writes the lines
@@ -37,8 +40,11 @@ pub fn bench_map(hv: &Hv, mib: u64, out: &mut impl Write) -> Result<()> {
         let bytes = memory.as_mut_slice();
         advise(bytes, huge)?;
         // The pages fault in now, so that the maps time hvdrv's pins and hv's calls alone.
-        for page in bytes.chunks_mut(PAGE) {
-            page[0] = 1;
+        for page in fault_order(bytes.len() / PAGE) {
+            bytes[page * PAGE] = 1;
+        }
+        if !huge {
+            check_small(bytes)?;
         }
         let partition = hv.create_partition()?;
         let flags = MapFlags {
@@ -90,3 +96,77 @@ fn advise(bytes: &mut [u8], huge: bool) -> Result<()> {
 fn advise(_bytes: &mut [u8], _huge: bool) -> Result<()> {
     Ok(())
 }
+
+/// The order that `pages` pages fault in: the even ones, then the odd ones. Pages that fault in one
+/// after another often get neighbouring frames, since the kernel's allocator hands frames out in
+/// order, and hvdrv maps 512 pages as a large page wherever their frames are contiguous from a
+/// 2 MiB-aligned one. In this order, neighbouring pages fault in about `pages / 2` apart, so frames
+/// that come in order, upward or downward, are never neighbours there.
+fn fault_order(pages: usize) -> impl Iterator<Item = usize> {
+    (0..pages).step_by(2).chain((1..pages).step_by(2))
+}
+
+/// Fails if hvdrv could map any 2 MiB of `bytes`, which are 2 MiB-aligned and mapped at guest
+/// address 0, as a large page: [`fault_order`] makes it unlikely, but doesn't rule it out.
+fn check_small(bytes: &[u8]) -> Result<()> {
+    for (index, chunk) in bytes.chunks_exact(LARGE_PAGE).enumerate() {
+        ensure!(
+            !large(&frames(chunk)?),
+            "the 4 KiB pages at guest address {:#x} have contiguous frames from a 2 MiB-aligned \
+             one, which hvdrv maps as a large page: run --bench-map again",
+            index * LARGE_PAGE
+        );
+    }
+    Ok(())
+}
+
+/// Whether hvdrv maps the 4 KiB pages with `frames`, from a 2 MiB-aligned guest address, as a large
+/// page: whether the frames are contiguous from a 2 MiB-aligned one.
+fn large(frames: &[u64]) -> bool {
+    frames.len() == LARGE_PAGES
+        && frames[0].is_multiple_of(LARGE_PAGES as u64)
+        && frames
+            .iter()
+            .zip(frames[0]..)
+            .all(|(&frame, next)| frame == next)
+}
+
+/// The frames of `chunk`'s pages, from `/proc/self/pagemap`. It shows them only to root, which
+/// hv-testvmm is, since only root opens `/dev/hv`: to anyone else, they read as zeros, which make
+/// no large page.
+#[cfg(target_os = "linux")]
+fn frames(chunk: &[u8]) -> Result<Vec<u64>> {
+    use std::fs::File;
+    use std::os::unix::fs::FileExt;
+
+    use anyhow::Context;
+
+    // A pagemap entry's bit that says its page is present, and the bits of the page's frame.
+    const PRESENT: u64 = 1 << 63;
+    const FRAME: u64 = (1 << 55) - 1;
+    let pagemap = File::open("/proc/self/pagemap").context("failed to open /proc/self/pagemap")?;
+    let mut entries = vec![0; chunk.len() / PAGE * 8];
+    let offset = chunk.as_ptr() as usize / PAGE * 8;
+    pagemap
+        .read_exact_at(&mut entries, offset as u64)
+        .context("failed to read /proc/self/pagemap")?;
+    let (words, _) = entries.as_chunks::<8>();
+    let frame = |word: &[u8; 8]| {
+        let entry = u64::from_le_bytes(*word);
+        if entry & PRESENT != 0 {
+            entry & FRAME
+        } else {
+            0
+        }
+    };
+    Ok(words.iter().map(frame).collect())
+}
+
+/// Elsewhere, only tests run, against libhv's fake device, and no frames show.
+#[cfg(not(target_os = "linux"))]
+fn frames(chunk: &[u8]) -> Result<Vec<u64>> {
+    Ok(vec![0; chunk.len() / PAGE])
+}
+
+#[cfg(test)]
+mod tests;

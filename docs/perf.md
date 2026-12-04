@@ -49,8 +49,12 @@ hv-testvmm --memory-mib 16 --bench perf-payload.bin
 address 0 with `MAP_GPA`, and unmaps it with `UNMAP_GPA`, 16 times, after faulting the memory in, so that the round
 trips cover hvdrv's pins and hv's calls alone. It does that twice, in a partition each: with memory that it asks the
 kernel to back with huge pages (`MADV_HUGEPAGE`), which hvdrv maps as large pages wherever it gets them, and with
-4 KiB pages (`MADV_NOHUGEPAGE`). A partition's first map may need deposits for its tables, and its unmap leaves
-them in hv's pool for the later rounds, so that map gets its own line. It prints, in the format above:
+4 KiB pages (`MADV_NOHUGEPAGE`). hvdrv maps 4 KiB pages as a large page too where their frames happen to be contiguous
+from a 2 MiB-aligned one, which pages that fault in one after another often get. So `--bench-map` faults in the even
+pages before the odd ones, and, before it maps the 4 KiB pages, checks their frames in `/proc/self/pagemap` (as root,
+which `/dev/hv` requires): it fails rather than time a large page as a small one. A partition's first map may need
+deposits for its tables, and its unmap leaves them in hv's pool for the later rounds, so that map gets its own line.
+It prints, in the format above:
 
 | Metric | Round trip |
 |---|---|
