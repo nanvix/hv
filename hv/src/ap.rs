@@ -97,7 +97,7 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         // it started the APs.
         unsafe { vmx::start(cpu) };
         #[cfg(feature = "test-vmx")]
-        // SAFETY: this is the CPU's own data, and it isn't online yet.
+        // SAFETY: this is the CPU's own data.
         unsafe {
             vmx_smoke::run(cpu)
         };

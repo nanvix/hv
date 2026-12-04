@@ -171,11 +171,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     start_aps(&boot);
     // SAFETY: the APs are online, and parked: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };
-    #[cfg(feature = "test-vmx")]
-    // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
-    unsafe {
-        vmx_smoke::adopt(cpu)
-    };
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
