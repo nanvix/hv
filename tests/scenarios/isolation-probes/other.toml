@@ -1,0 +1,17 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The isolation-probes scenario's other partition (docs/hvctl.md): hv-testvmm runs map-payload
+# (tests/map-payload) under its map stress, with rounds enough to outlast the probes, so that while
+# the probes run, this partition has memory at guest-physical addresses that they reach, from
+# 16 MiB to its 32 MiB and its window's pages above, and keeps unmapping and mapping back those
+# pages. The driver stops it once the probes are done. The scenario puts the payload on hv's ESP,
+# built from this tree.
+name = "other"
+vmm = "testvmm"
+memory_mib = 32
+args = ["--map-stress", "1000000"]
+
+[boot]
+mode = "flat"
+image = "/run/hv-esp/hv-test/map-payload.bin"
