@@ -68,7 +68,7 @@ fn lays_sections_out_as_documented() {
     };
     writer.memory_map(&map).unwrap();
     writer.section(Tag::CMDLINE, |p| p.put(b"ro\0")).unwrap();
-    let record = writer.finish().unwrap();
+    let record = writer.finish();
 
     let (magic, boot) = record.split_at(8);
     assert_eq!(magic, b"HVBMREC1");
@@ -100,7 +100,7 @@ fn lays_entries_out_as_documented() {
     expected.extend([4, 0, 0, 0, 24, 0, 0, 0]);
     expected.extend([8, 0, 0, 0x80, 0, 0, 0, 0, 0x27, 0x30, 0, 0]);
     expected.extend([0; 12 + 8]);
-    assert_eq!(writer.finish().unwrap(), expected);
+    assert_eq!(writer.finish(), expected);
     assert_eq!(Cpuid::decode(&expected[16..40]), CPUID);
 
     let mut reading = [0; Reading::SIZE];
@@ -129,12 +129,16 @@ fn lays_entries_out_as_documented() {
 }
 
 #[test]
-fn drops_a_section_that_does_not_fit() {
-    assert_eq!(Writer::new(&mut [0; 7]).err(), Some(Full));
-    let mut buffer = [0; 20];
+fn drops_a_section_that_does_not_fit_and_still_ends_the_record() {
+    assert_eq!(Writer::new(&mut [0; 15]).err(), Some(Full));
+    let mut buffer = [0; 28];
     let mut writer = Writer::new(&mut buffer).unwrap();
     assert_eq!(writer.section(Tag::DMAR, |p| p.put(&[1; 5])), Err(Full));
-    // Without the section that didn't fit, one with 4 bytes fills the buffer.
+    // Without the section that didn't fit, one with 4 bytes fills the buffer but for the end.
     writer.section(Tag::DMAR, |p| p.put(&[1; 4])).unwrap();
-    assert_eq!(writer.finish(), Err(Full));
+    assert_eq!(writer.section(Tag::CMDLINE, |_| Ok(())), Err(Full));
+    let mut expected = b"HVBMREC1".to_vec();
+    expected.extend([3, 0, 0, 0, 4, 0, 0, 0, 1, 1, 1, 1]);
+    expected.extend([0; 8]);
+    assert_eq!(writer.finish(), expected);
 }

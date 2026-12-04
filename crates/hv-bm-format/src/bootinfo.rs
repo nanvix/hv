@@ -136,7 +136,8 @@ pub struct MemoryMap<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Full;
 
-/// Writes a record into a buffer, a whole section at a time.
+/// Writes a record into a buffer, a whole section at a time. It keeps the buffer's last bytes for
+/// the end marker, so that a record whose sections fill the buffer still ends complete.
 pub struct Writer<'a> {
     buffer: &'a mut [u8],
     len: usize,
@@ -146,8 +147,12 @@ pub struct Writer<'a> {
 pub struct Payload<'w, 'a>(&'w mut Writer<'a>);
 
 impl<'a> Writer<'a> {
-    /// Starts a record in `buffer`, with the magic.
+    /// Starts a record in `buffer`, with the magic, if the buffer has room for it and the end
+    /// marker.
     pub fn new(buffer: &'a mut [u8]) -> Result<Self, Full> {
+        if buffer.len() < MAGIC.len() + HEADER {
+            return Err(Full);
+        }
         let mut writer = Self { buffer, len: 0 };
         writer.reserve(MAGIC.len())?.copy_from_slice(&MAGIC);
         Ok(writer)
@@ -197,17 +202,20 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// Ends the record with [`Tag::END`]'s section, and returns it.
-    pub fn finish(mut self) -> Result<&'a [u8], Full> {
-        self.section(Tag::END, |_| Ok(()))?;
+    /// Ends the record with [`Tag::END`]'s empty section, and returns it.
+    pub fn finish(self) -> &'a [u8] {
         let Self { buffer, len } = self;
-        Ok(&buffer[..len])
+        let mut end = Out(&mut buffer[len..len + HEADER]);
+        end.put(&Tag::END.0.to_le_bytes());
+        end.put(&0u32.to_le_bytes());
+        &buffer[..len + HEADER]
     }
 
-    /// Takes the next `size` bytes of the buffer for the record.
+    /// Takes the next `size` bytes of the buffer for the record, short of the end marker's.
     fn reserve(&mut self, size: usize) -> Result<&mut [u8], Full> {
+        let room = self.buffer.len() - HEADER;
         let end = (self.len.checked_add(size))
-            .filter(|&end| end <= self.buffer.len())
+            .filter(|&end| end <= room)
             .ok_or(Full)?;
         let bytes = &mut self.buffer[self.len..end];
         self.len = end;
