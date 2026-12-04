@@ -81,10 +81,12 @@ pub open spec fn smi(c: io::Config) -> Option<intercepts::Smi> {
 }
 
 /// The root's intercepts as hv-spec describes them: the MSR table, the CR4 bits that hv owns,
-/// the exit decisions (`lemma_answers`), and port policy `c`, with what boot found about the
-/// platform's sleep registers: whether the PM1 control registers are its only ones (`pm1_only`),
-/// and the FADT's SMI command port and S4BIOS_REQ. The SMI command port is zero where the FADT
-/// names none, as on a hardware-reduced platform, whose OSPM ignores SMI_CMD (ACPI 6.5 §5.2.9).
+/// CR0.NW, which hv keeps clear on the processor (`cr::proofs::lemma_cr0_write_exits` and
+/// `lemma_cr0_nw`), the exit decisions (`lemma_answers`), and port policy `c`, with what boot found
+/// about the platform's sleep registers: whether the PM1 control registers are its only ones
+/// (`pm1_only`), and the FADT's SMI command port and S4BIOS_REQ. The SMI command port is zero where
+/// the FADT names none, as on a hardware-reduced platform, whose OSPM ignores SMI_CMD (ACPI 6.5
+/// §5.2.9).
 pub open spec fn intercepts(
     c: io::Config,
     pm1_only: bool,
@@ -95,6 +97,7 @@ pub open spec fn intercepts(
         msrs: ranges(TABLE@),
         msr_default: MsrHandling::Contained,
         cr4_owned: cr::CR4_OWNED,
+        cr0_clear: cr::CR0_NW,
         vmx: Answer::Ud,
         getsec: Answer::Ud,
         invd: Answer::Wbinvd,
@@ -182,6 +185,7 @@ pub proof fn lemma_confines(c: io::Config, smi_cmd: nat, s4bios_req: nat)
     assert(msr::MISC_ENABLE_FIXED & intercepts::MISC_ENABLE_PINNED
         == intercepts::MISC_ENABLE_PINNED) by (compute);
     assert(cr::CR4_OWNED & intercepts::CR4_CONFINED == intercepts::CR4_CONFINED) by (compute);
+    assert(cr::CR0_NW & intercepts::CR0_CONFINED == intercepts::CR0_CONFINED) by (compute);
 }
 
 /// The ports that hv-spec's `policed` names exit: the PM1 control registers' ports, and the SMI
