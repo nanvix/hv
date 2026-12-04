@@ -118,8 +118,8 @@ in review) gathers them with the table's refinement and the shootdown protocol's
 between calls keeps it: a CPU's fill or eviction, guests' and devices' writes, and an IOMMU's fill or eviction (the
 IOMMUs' steps reach the port in #1171). A CPU between two partitions, from its publish to its enter, needs only its
 protocol state there: it runs hv, which fills nothing with an EPT and writes as no guest, and hv-spec switches its
-VP, with the catch-up for the new partition, at the protocol's enter. hv's own steps, its calls and the run loop's
-protocol steps, and the start state are still open.
+VP, with the catch-up for the new partition, at the protocol's enter. The run loop's protocol steps keep it too: a
+CPU's publish, check, flush and enter (in review). hv's calls, purges, and the start state are still open.
 
 ## Boot
 
