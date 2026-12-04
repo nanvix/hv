@@ -24,7 +24,7 @@ use vstd::prelude::*;
 use hv_spec::prim::{CpuId, Gfn, Mapping, PartitionId};
 use hv_spec::state::{Cpu, CpuMode, TlbEntry};
 
-use crate::protocol::ShootdownProtocol;
+use crate::protocol::{Local, Op, ShootdownProtocol, Word};
 
 verus! {
 
@@ -32,6 +32,43 @@ verus! {
 /// where hv-shootdown itself is verified, so callers outside it state this one, which is the same.
 pub open spec fn protocol_ok(s: ShootdownProtocol::State) -> bool {
     s.invariant()
+}
+
+/// The protocol's state when hv starts, on CPUs 0 to `cpus - 1` with the partition identifiers 0
+/// to `ids - 1`: the root's identifier, 0, is live with the first generation, which is the last
+/// one issued, and the others are free; no CPU dispatches a partition, has flushed one, or caches
+/// a translation (`Local::idle`), and no purge round has been issued. `lemma_start_state` gives it
+/// the invariant.
+pub open spec fn start_state(cpus: nat, ids: nat) -> ShootdownProtocol::State {
+    let cs = Set::<nat>::range(0, cpus);
+    let ps = Set::<nat>::range(0, ids);
+    ShootdownProtocol::State {
+        cpus: cs,
+        last: 1,
+        rounds: 0,
+        gens: Map::new(
+            ps,
+            |p: nat|
+                if p == 0 {
+                    1nat
+                } else {
+                    0nat
+                },
+        ),
+        closed: Map::new(ps, |p: nat| p != 0),
+        word: Map::new(cs, |c: nat| Word { partition: None, flushed: 0 }),
+        purged: Map::new(cs, |c: nat| 0nat),
+        local: Map::new(cs, |c: nat| Local::idle()),
+        ops: Map::new(
+            ps,
+            |p: nat|
+                if p == 0 {
+                    Op::Live { generation: 1 }
+                } else {
+                    Op::Free
+                },
+        ),
+    }
 }
 
 /// The address spaces' history: at `(p, t)`, the translations that partition `p`'s EPT held

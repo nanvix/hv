@@ -323,6 +323,7 @@ impl Slot {
             r.wf(),
             r.id() == id,
             r.op() is Free,
+            r.last() == 0,
             r.instance_id() == instance.id(),
             r.cpus() == instance.cpus(),
     {
@@ -345,6 +346,13 @@ impl Slot {
     /// What the identifier is doing.
     pub closed spec fn op(&self) -> Op {
         self.token@->0.value()
+    }
+
+    /// The generation that the identifier took last, from `create` or `bump`, or 0 if none, which
+    /// a retirement keeps. The protocol's `gens` for the identifier changes at the same
+    /// transitions, from the same 0, so the two agree, though the protocol doesn't state it.
+    pub closed spec fn last(&self) -> nat {
+        self.generation as nat
     }
 
     /// The partition identifier.
