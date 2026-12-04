@@ -2,16 +2,18 @@
 // Licensed under the MIT License.
 
 //! The entry split for VMX: a canonical block's entry checks split into the ones on the controls
-//! that it enters with and the ones on its guest's view (`lemma_valid_splits`, T7). The guest half
-//! holds because a canonical block's guest state and the one that its view stands for
-//! (`spec::guest`) pass the checks alike (`lemma_guest_view`): the view holds every register that
-//! the checks read but the kind of the shadow, the enabled-breakpoint bit of the pending debug
-//! exceptions, and the PDPTEs, which the checks don't tell apart where RFLAGS.IF is set, read only
-//! with RTM's bit, and read only under PAE paging. Also what taking a block's controls for an
-//! entry again keeps (`lemma_adopted_again`).
+//! that it enters with and the ones on its guest's view (`lemma_valid_splits`, T7), and the former
+//! pass on every CPU for every block whose controls hv keeps well formed for the capabilities
+//! that the CPUs share (`lemma_controls_ok`). The guest half holds because a canonical block's
+//! guest state and the one that its view stands for (`spec::guest`) pass the checks alike
+//! (`lemma_guest_view`): the view holds every register that the checks read but the kind of the
+//! shadow, the enabled-breakpoint bit of the pending debug exceptions, and the PDPTEs, which the
+//! checks don't tell apart where RFLAGS.IF is set, read only with RTM's bit, and read only under
+//! PAE paging. Also what taking a block's controls for an entry again keeps
+//! (`lemma_adopted_again`).
 
 use hv_hwspec::bits::{bit, mask};
-use hv_hwspec::vmx::caps::VmxCaps;
+use hv_hwspec::vmx::caps::{VmxCaps, allowed_settings};
 use hv_hwspec::vmx::controls::{
     VmcsControls, controls_allowed, controls_modeled, event_injection_ok, execution_controls_ok,
 };
@@ -22,10 +24,12 @@ use hv_hwspec::vmx::guest::{
 };
 use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::controls_wf;
+use hv_virt::caps::Caps as Shared;
 use hv_virt::guest::{Reg, Segment};
 use vstd::prelude::*;
 
-use super::spec::{accepts, controls, controls_pass, guest, plain};
+use super::spec::{accepts, controls, controls_pass, cpu_ok, guest, plain};
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights, lemma_regs};
 use crate::caps::spec::requirements_met;
@@ -33,6 +37,27 @@ use crate::view::spec as view;
 use crate::vmcs::spec::adopted;
 
 verus! {
+
+/// The controls that `msr` forces on, plus `chosen`, which it allows to be 1, are an allowed
+/// setting, if it allows the controls that it forces on.
+proof fn lemma_allowed(msr: u64, chosen: u64)
+    requires
+        msr & 0xffff_ffff & !(msr >> 32) == 0,
+        chosen & !(msr >> 32) == 0,
+        chosen >> 32 == 0,
+    ensures
+        allowed_settings(msr, ((msr & 0xffff_ffff) | chosen) as u32),
+{
+    let v = (msr & 0xffff_ffff) | chosen;
+    assert(((v as u32) as u64) == v && msr & 0xffff_ffff & !v == 0 && v & !(msr >> 32) == 0)
+        by (bit_vector)
+        requires
+            v == (msr & 0xffff_ffff) | chosen,
+            msr & 0xffff_ffff & !(msr >> 32) == 0,
+            chosen & !(msr >> 32) == 0,
+            chosen >> 32 == 0,
+    ;
+}
 
 /// An entry's controls, once the exit cleared their injection (`now`), take from the processor
 /// what the block's controls `c` took, so adopting them again changes nothing that
@@ -515,6 +540,133 @@ pub(crate) proof fn lemma_valid_splits(caps: VmxCaps, host: VmcsHost, b: Block)
     ;
     lemma_guest_controls(caps, e, r, g);
     lemma_guest_view(caps, r, b);
+}
+
+/// `Processor::lemma_controls_ok` for a CPU that keeps its invariant: the control checks pass for
+/// a canonical block whose controls are well formed for the capabilities that the CPU shows
+/// hv-virt (`controls_wf`), since hv's entries take what the CPU forces on and allows from the
+/// CPU itself (`adopted`), the CPU allows every exit that those capabilities do, and its host
+/// state passes (`cpu_ok`).
+pub(crate) proof fn lemma_controls_ok(caps: VmxCaps, shared: Shared, host: VmcsHost, b: Block)
+    requires
+        cpu_ok(caps, shared, host),
+        b.is_canonical(),
+        controls_wf(&b, shared),
+    ensures
+        controls_pass(
+            caps,
+            plain(adopted(caps, b.vmcs.checked.controls, b.nested_root, b.vp_tag)),
+            host,
+        ),
+{
+    lemma_bit_masks();
+    let c = b.vmcs.checked.controls;
+    let (root, tag) = (b.nested_root, b.vp_tag);
+    let a = adopted(caps, c, root, tag);
+    let p = plain(a);
+    let x = b.guest().intercepts;
+    assert(crate::offer::spec::offer(caps).allows(x));
+    let (fp, f1, f2, fx, fe) = (
+        caps.pinbased,
+        caps.procbased,
+        caps.procbased2,
+        caps.exit,
+        caps.entry,
+    );
+    let (pin, proc1, proc2) = (c.pin, c.proc1, c.proc2);
+    let (pp, p1, p2, px, pe) = (p.pin, p.proc1, p.proc2, p.exit, p.entry);
+    // The controls that the CPU forces on, plus the ones that hv and the block chose, which the
+    // CPU allows: hv's because hv requires them, and the block's exits because the capabilities
+    // that they were checked against are within the CPU's offer.
+    let chosen1 = 0x9200_0000u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000
+        == 0x18_0000 {
+        0x18_0000u64
+    } else {
+        0
+    });
+    let chosen2 = 0xa2u64 | (0x0410_1008u64 & (f2 >> 32)) | (proc2 as u64 & 0x40);
+    assert({
+        &&& (pin as u64 & 0x29) & !(fp >> 32) == 0 && (pin as u64 & 0x29) >> 32 == 0
+        &&& p1 == ((f1 & 0xffff_ffff) | chosen1) as u32
+        &&& p2 == ((f2 & 0xffff_ffff) | chosen2) as u32
+        &&& chosen1 & !(f1 >> 32) == 0 && chosen1 >> 32 == 0
+        &&& chosen2 & !(f2 >> 32) == 0 && chosen2 >> 32 == 0
+        &&& 0x3c_0204u64 & !(fx >> 32) == 0 && 0xc004u64 & !(fe >> 32) == 0
+        &&& pe == ((fe & 0xffff_ffff) | 0xc004) as u32
+        &&& (pp as u64) & !0x7f == 0 && (p1 as u64) & !0xffd9_fffe == 0
+        &&& (p2 as u64) & !0x4619_9cee == 0 && (px as u64) & !0x0fff_efff == 0
+        &&& (pe as u64) & !0x2_d3ff == 0
+        &&& (p1 as u64) & (1u64 << 31u64) != 0 && (p2 as u64) & (1u64 << 1u64) != 0
+        &&& (p2 as u64) & (1u64 << 7u64) != 0 && (p2 as u64) & (1u64 << 25u64) == 0
+        &&& (p1 as u64) & (1u64 << 22u64) == 0 && (px as u64) & (1u64 << 22u64) == 0
+        &&& (pp as u64) & (1u64 << 3u64) != 0
+    }) by (bit_vector)
+        requires
+            pp == ((fp & 0xffff_ffff) | (pin as u64 & 0x29)) as u32,
+            p1 == ((f1 & 0xffff_ffff) | 0x9200_0000 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+                & 0x18_0000 == 0x18_0000 {
+                0x18_0000u64
+            } else {
+                0
+            })) as u32 & !0x40_0004,
+            p2 == ((f2 & 0xffff_ffff) | 0xa2 | (0x0410_1008 & (f2 >> 32)) | (proc2 as u64
+                & 0x40)) as u32,
+            px == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
+            pe == ((fe & 0xffff_ffff) | 0xc004) as u32 & !0x200,
+            chosen1 == 0x9200_0000u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000
+                == 0x18_0000 {
+                0x18_0000u64
+            } else {
+                0
+            }),
+            chosen2 == 0xa2u64 | (0x0410_1008u64 & (f2 >> 32)) | (proc2 as u64 & 0x40),
+            0x29u64 & !(fp >> 32) == 0 && fp & 0xffff_ffff & !0x3fu64 == 0,
+            0xb240_0484u64 & !(f1 >> 32) == 0 && f1 & 0xffff_ffff & !0xf600_65f2u64 == 0,
+            0xa2u64 & !(f2 >> 32) == 0 && f2 & 0xffff_ffff & !0xa2u64 == 0,
+            0x3c_0204u64 & !(fx >> 32) == 0 && fx & 0xffff_ffff & !0x3f_6fffu64 == 0,
+            0xc204u64 & !(fe >> 32) == 0 && fe & 0xffff_ffff & !0xd1ffu64 == 0,
+            proc1 & 0x800 != 0 ==> f1 & (1u64 << 43u64) != 0,
+            proc1 & 0x4000_0000 != 0 ==> f1 & (1u64 << 62u64) != 0,
+            proc1 & 0x18_0000 == 0x18_0000 ==> f1 & (1u64 << 51u64) != 0 && f1 & (1u64 << 52u64)
+                != 0,
+            proc2 & 0x40 != 0 ==> f2 & (1u64 << 38u64) != 0,
+            pin & 8 != 0,
+    ;
+    assert(0x3c_0204u64 >> 32 == 0 && 0xc004u64 >> 32 == 0) by (bit_vector);
+    lemma_allowed(fp, pin as u64 & 0x29);
+    lemma_allowed(f1, chosen1);
+    lemma_allowed(f2, chosen2);
+    lemma_allowed(fx, 0x3c_0204);
+    lemma_allowed(fe, 0xc004);
+    assert(controls_allowed(caps, p));
+    // The addresses: the bitmaps and the EPT root lie below the width that the CPUs share, so
+    // below this CPU's, and the VPID is the block's tag, which is 1 to FFFFh.
+    let w = shared.phys_width;
+    let pw = hv_hwspec::vmx::caps::phys_width(caps);
+    assert(w <= pw && pw <= 52);
+    let (io_a, io_b, msr) = (c.io_bitmap_a, c.io_bitmap_b, c.msr_bitmap);
+    let cap = caps.ept_vpid_cap;
+    assert({
+        &&& io_a >> pw == 0 && io_b >> pw == 0 && msr >> pw == 0 && root >> pw == 0
+        &&& root & 0xfff == 0
+        &&& ((root | 0x1e) & 7) >> 0u64 == 6 && ((root | 0x1e) & 0x38) >> 3u64 == 3
+        &&& (root | 0x1e) & (1u64 << 6u64) == 0 && (root | 0x1e) & (1u64 << 7u64) == 0
+        &&& (root | 0x1e) & 0xf80 == 0 && ((root | 0x1e) & 0xffff_ffff_ffff_f000) >> pw == 0
+        &&& cap & (1u64 << 6u64) != 0 && cap & (1u64 << 14u64) != 0
+    }) by (bit_vector)
+        requires
+            io_a >> w == 0 && io_b >> w == 0 && msr >> w == 0 && root >> w == 0,
+            w <= pw && pw <= 52,
+            root % 4096 == 0,
+            cap & 0x0601_0610_4040 == 0x0601_0610_4040,
+    ;
+    assert(tag as u16 != 0);
+    assert(execution_controls_ok(caps, p));
+    assert(event_injection_ok(caps, p, 0)) by {
+        assert(0u64 & (1u64 << 31u64) == 0) by (bit_vector);
+    }
+    assert(controls_modeled(p));
+    assert(host_state_ok(caps, p, host));
 }
 
 } // verus!

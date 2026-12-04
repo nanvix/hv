@@ -189,6 +189,7 @@ pub open spec fn names(call: Call, p: PartitionId) -> bool {
         Call::GetProperty { partition, .. } => partition == p,
         Call::SetProperty { partition, .. } => partition == p,
         Call::SetMsrPolicy { partition, .. } => partition == p,
+        Call::SetHypercallPolicy { partition, .. } => partition == p,
         Call::FinalizePartition { partition } => partition == p,
         Call::CreateVp { vp, .. } => vp.partition == p,
         Call::DeleteVp { vp } => vp.partition == p,
