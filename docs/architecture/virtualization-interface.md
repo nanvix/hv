@@ -46,7 +46,7 @@ flowchart TB
 | Exits | Normalized exit reasons with their operands, and where each goes | Exit reason and qualification | Exit code and EXITINFO |
 | Events | One injection per entry, and windows for the events that wait | Entry interruption information; window exiting | EVENTINJ; virtual interrupt and IRET intercepts |
 | Nested paging | What a leaf of a partition's nested tables means: rights and a memory type | EPT | NPT |
-| Invalidation | Dropping cached translations by partition, by VP, or all | INVEPT, INVVPID | ASID flushes |
+| Invalidation | Dropping cached translations by partition, by VP, or all | INVEPT, INVVPID | The TLB control at VMRUN, without flushes by ASID |
 | AP signals | INIT and SIPI as hv-level signals | x2APIC ICR intercept | The same |
 
 ## Capabilities and the nested-VMX fallbacks
@@ -72,6 +72,9 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   and shows in their result (IA32_UMWAIT_CONTROL). A child's XSAVES and XRSTORS reach only its own state
   components: hv switches IA32_XSS, which VM transitions don't, at every world switch.
 - **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
+- **SVM without its optional assists** (M8): the SVM backend does without next-RIP saving, decode assists, flushes by
+  ASID, and virtual NMIs, which QEMU's software emulator doesn't offer, so CI can run its scenarios there; a manual
+  run on an AMD host checks how it invalidates (owner decision, 2026-12-03).
 - The capabilities are the same on every CPU (the intersection over hybrid cores), so a VP migrates with its
   controls. Entry validity is still checked per CPU.
 

@@ -199,6 +199,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fault-payload"
+version = "0.1.0"
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -390,6 +394,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-vlapic"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-vmx"
 version = "0.1.0"
 dependencies = [
@@ -407,6 +419,7 @@ dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
  "hv-partition",
+ "hv-spec",
  "hv-virt",
  "verus_state_machines_macros",
  "vstd",
