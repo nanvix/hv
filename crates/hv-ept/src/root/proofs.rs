@@ -882,7 +882,7 @@ proof fn lemma_identity_frame(g: nat, leaf: Leaf<Attrs>)
         1 <= leaf.level <= 3,
         leaf.addr + (g * 0x1000) % page_size(leaf.level as nat) == g * 0x1000,
     ensures
-        page_of(leaf, g).frame == g,
+        page_of::<Ept>(leaf, g).frame == g,
 {
     let x = g * 0x1000;
     if leaf.level == 2 {
@@ -903,14 +903,14 @@ pub proof fn lemma_translations<M: TableMem>(ept: RootEpt<M>, m: Map<u64, Seq<u6
         ept.wf(),
         ept.table().contents().submap_of(m),
     ensures
-        translations(m, ept.table().spec_root()) == ept.pages(),
+        translations::<Ept>(m, ept.table().spec_root()) == ept.pages(),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
     let t = ept.table();
     let root = t.spec_root();
     t.lemma_walk_supermap(m);
-    let tr = translations(m, root);
+    let tr = translations::<Ept>(m, root);
     assert forall|g: nat| #[trigger] tr.contains_key(g) == ept.pages().contains_key(g) by {
         if g < MAX_GFN {
             lemma_gpa(g as u64);
@@ -939,10 +939,10 @@ pub proof fn lemma_old_or_new_pages<M: TableMem>(old: RootEpt<M>, new: RootEpt<M
         forall|k: int|
             0 <= k < old.history().len() ==> #[trigger] new.history()[k] == old.history()[k],
         forall|k: int|
-            old.history().len() <= k < new.history().len() ==> translations(
+            old.history().len() <= k < new.history().len() ==> translations::<Ept>(
                 #[trigger] new.history()[k],
                 old.table().spec_root(),
-            ) == old.pages() || translations(new.history()[k], old.table().spec_root())
+            ) == old.pages() || translations::<Ept>(new.history()[k], old.table().spec_root())
                 == new.pages(),
     ensures
         old_or_new_pages(old.memories(), new.memories(), old.pages(), new.pages()),
@@ -956,7 +956,7 @@ pub proof fn lemma_old_or_new_pages<M: TableMem>(old: RootEpt<M>, new: RootEpt<M
             && #[trigger] new.memories()[k].contains_key(g) implies (old.pages().contains_key(g)
         && new.memories()[k][g] == old.pages()[g]) || (new.pages().contains_key(g)
         && new.memories()[k][g] == new.pages()[g]) by {
-        assert(new.memories()[k] == translations(new.history()[k], new.table().spec_root()));
+        assert(new.memories()[k] == translations::<Ept>(new.history()[k], new.table().spec_root()));
     }
 }
 
@@ -971,7 +971,10 @@ pub proof fn lemma_memories_current<M: TableMem>(ept: RootEpt<M>)
         ept.memories().last() == ept.pages(),
 {
     lemma_translations(ept, ept.table().contents());
-    assert(ept.memories().last() == translations(ept.history().last(), ept.table().spec_root()));
+    assert(ept.memories().last() == translations::<Ept>(
+        ept.history().last(),
+        ept.table().spec_root(),
+    ));
 }
 
 /// Each memory of the history has its translations in `memories()`, and the walks of the current
@@ -1037,7 +1040,7 @@ pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
         forall|k: int|
             0 <= k < orig.history().len() ==> #[trigger] pre.history()[k] == orig.history()[k],
         forall|k: int|
-            orig.history().len() <= k < pre.history().len() ==> translations(
+            orig.history().len() <= k < pre.history().len() ==> translations::<Ept>(
                 #[trigger] pre.history()[k],
                 orig.table().spec_root(),
             ) == orig.pages(),
@@ -1047,7 +1050,7 @@ pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
         forall|k: int|
             0 <= k < orig.history().len() ==> #[trigger] post.history()[k] == orig.history()[k],
         forall|k: int|
-            orig.history().len() <= k < post.history().len() ==> translations(
+            orig.history().len() <= k < post.history().len() ==> translations::<Ept>(
                 #[trigger] post.history()[k],
                 orig.table().spec_root(),
             ) == orig.pages(),
@@ -1056,10 +1059,9 @@ pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
     assert forall|k: int| 0 <= k < n implies #[trigger] post.history()[k] == pre.history()[k] by {
         assert(post.history().subrange(0, n as int)[k] == post.history()[k]);
     }
-    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations(
-        #[trigger] post.history()[k],
-        orig.table().spec_root(),
-    ) == orig.pages() by {
+    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations::<
+        Ept,
+    >(#[trigger] post.history()[k], orig.table().spec_root()) == orig.pages() by {
         if k < n {
             assert(post.history()[k] == pre.history()[k]);
         } else if k < post.history().len() - 1 {
@@ -1080,7 +1082,7 @@ pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
         forall|k: int|
             0 <= k < orig.history().len() ==> #[trigger] pre.history()[k] == orig.history()[k],
         forall|k: int|
-            orig.history().len() <= k < pre.history().len() ==> translations(
+            orig.history().len() <= k < pre.history().len() ==> translations::<Ept>(
                 #[trigger] pre.history()[k],
                 orig.table().spec_root(),
             ) == orig.pages(),
@@ -1090,18 +1092,18 @@ pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
         forall|k: int|
             0 <= k < orig.history().len() ==> #[trigger] post.history()[k] == orig.history()[k],
         forall|k: int|
-            orig.history().len() <= k < post.history().len() ==> translations(
+            orig.history().len() <= k < post.history().len() ==> translations::<Ept>(
                 #[trigger] post.history()[k],
                 orig.table().spec_root(),
-            ) == orig.pages() || translations(post.history()[k], orig.table().spec_root())
+            ) == orig.pages() || translations::<Ept>(post.history()[k], orig.table().spec_root())
                 == post.pages(),
 {
     lemma_translations(post, post.table().contents());
-    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations(
-        #[trigger] post.history()[k],
-        orig.table().spec_root(),
-    ) == orig.pages() || translations(post.history()[k], orig.table().spec_root())
-        == post.pages() by {
+    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations::<
+        Ept,
+    >(#[trigger] post.history()[k], orig.table().spec_root()) == orig.pages() || translations::<
+        Ept,
+    >(post.history()[k], orig.table().spec_root()) == post.pages() by {
         if k < pre.history().len() {
             assert(post.history()[k] == pre.history()[k]);
         }
