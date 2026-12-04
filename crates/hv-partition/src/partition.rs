@@ -287,7 +287,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !in_hv(&frames, start, end) {
             proof {
                 let g = choose|g: Frame|
-                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
                 assert(ept.reserve().contains(g));
             }
             return None;
@@ -296,7 +296,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !in_hv(&frames, start, end) {
             proof {
                 let g = choose|g: Frame|
-                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
                 assert(iommu.reserve().contains(g));
             }
             return None;
