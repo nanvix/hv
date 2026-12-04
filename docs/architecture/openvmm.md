@@ -200,7 +200,8 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   for each event that it leaves pending. hv checks the event again against the VP's live state when it enters the
   VP.
 - hv injects external interrupts only from vector 16 on, so the VMM drops a PIC interrupt whose vector the guest
-  put below 16, as only a real-mode BIOS does, and ends it on its PIC, as the guest's EOI would.
+  put below 16, as only a real-mode BIOS does, and ends it on its PIC, as the guest's EOI would. The VMM holds the
+  PICs from the interrupt's acknowledgment until it has ended it, so no other VP's access to them comes between.
 - EOIs, the APIC page, which isn't mapped in the child, and the x2APIC MSRs reach the APIC as exits. The APIC's task
   priority is the VP's CR8, which hv keeps, since hv handles a child's CR8 accesses itself: the VMM reads and sets it
   through hv's register calls, so its priority class is all that the TPR holds.
