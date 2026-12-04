@@ -2,11 +2,10 @@
 # Licensed under the MIT License.
 
 # The SVM backend's smoke scenario (docs/PLAN.md section 9.4, svm-backend): hv boots on four CPUs
-# with AMD-V and nested paging, under TCG in CI and under WHPX on an AMD host. hv has no SVM code
-# yet, so for now it checks that hvloader and hv boot on such a CPU without VT-x, and that every CPU
+# with AMD-V and nested paging, under TCG in CI and under WHPX on an AMD host. It checks that
+# hvloader and hv boot on such a CPU without VT-x, that every CPU enables SVM, and that every CPU
 # comes online and answers an NMI kick. hv then has no root to run, and exits with 0x10. The
-# backend's stages add their lines as they land, starting with SVM detected and enabled on every
-# CPU.
+# backend's later stages add their lines as they land.
 timeout-secs = 120
 svm = true
 debug-exit = 0x10
@@ -19,7 +18,9 @@ smp = 4
 
 [serial]
 com1 = [
+    "hv: SVM: revision ",
     "hv: 4 of 4 CPUs online",
+    "hv: SVM enabled on 4 of 4 CPUs",
     "hv: NMI kick round trip on CPU 0,",
     "hv: NMI kick round trip on CPU 1,",
     "hv: NMI kick round trip on CPU 2,",
