@@ -275,6 +275,12 @@ pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut
             or_gp(reported, Outcome::WriteMsr(v))
         }
         (0x830, Some(_)) => Outcome::Icr,
+        // hv intercepts only the writes of these: IA32_APIC_BASE, microcode loads,
+        // IA32_MISC_ENABLE, IA32_DEBUGCTL, IA32_XSS, and the ICR. Their reads stay native.
+        (0x1b | 0x79 | 0x1a0 | 0x1d9 | 0xda0 | 0x830, None) => {
+            assert_eq!(outcome, None, "{msr:#x}");
+            return;
+        }
         _ if mtrrs().any(|m| m == msr) => Outcome::Mtrr,
         _ => {
             assert!(
