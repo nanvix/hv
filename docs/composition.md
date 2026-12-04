@@ -166,10 +166,10 @@ it through hv-hypercall's `Model::kept`, which every component call keeps (#1220
 of the table's lock keeps, or equality (`o1::call::kept`, #1270), and every call of the table keeps it, the holds
 outside VMCALLs included (#1273). The IOMMUs' fill, evict, and drain steps reached the port with #1171. A hold that
 changes EPTs keeps `system_ok` (`lemma_system_hold`, #1315), given the run loop's glue's obligations in T4's table.
-`system_ok` holds at the start (`lemma_system_start`, in review): no CPU is in a partition, holds a pair, or caches
+`system_ok` holds at the start (`lemma_system_start`, #1316): no CPU is in a partition, holds a pair, or caches
 anything; the table that `new` built refines hv-spec's initial state, which has no child; and `new` gives the
-root's EPT `settled`. The protocol's state, the EPT pointers, and `memory_ok` there are boot's to give: H1 at the
-start, and the IOMMUs' caches at takeover (the open row above).
+root's EPT `settled`. Boot's glue is to give the rest (T4's table): the protocol's state, the EPT pointers, and
+`memory_ok` there, which is H1 at the start and the IOMMUs' caches at takeover (the open row above).
 
 ## Boot
 
@@ -492,3 +492,4 @@ models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it w
 | When hv releases a dropped table, no memory of its EPT since the wait's generation began reaches it (`lemma_cpu_release`'s premise) | Verified: the quarantined tables are in no memory of their EPT from the start of the partition's generation on (`unreached`, in the table's invariant), so walks from there visit none of them (`lemma_release_ok`) |
 | Each CPU's trace through a hold of the table's lock, which `lemma_system_hold` takes (`hold_trace`): the CPU's cache and protocol steps, from its state at the hold's start to its state at the end, with the CPU holding no pair of a partition that the hold created, which has no VPs yet, and running, at each fill, a partition of the table at the hold's start or end; and each IOMMU's trace through the hold, handed to `o1::hold::units` (`traced`) | Open, an obligation on the run loop's glue (world-switch), with #774's chain. The traces take H1 and the two timeline premises of "TLB fills", which stay hypotheses there |
 | At the end of a hold of the table's lock, each CPU that runs a partition runs the one that hv-spec says, in the context of its next or last VM entry, with that partition's EPT pointer, and hv-spec's CPU is the protocol's (`abs_cpu`): `system_ok`'s running clause, which `lemma_system_hold` takes | Open, an obligation on the run loop's glue (world-switch), to discharge with the run loop's protocol steps (#1206), after #774's chain. The per-CPU traces through a hold can't give it: `abs_cpu` reads each CPU's protocol state, which the CPUs' own protocol steps change during the hold, and the traces don't model hv-spec's steps for the other CPUs' protocol steps |
+| At the run loop's start, what `lemma_system_start` (#1316) takes besides the table that `new` built: the shootdown protocol's state (`protocol_ok`, `agrees`), with no CPU in a partition or holding a pair; no CPU caching anything, since no mapping tagged with an EPT root exists before the first VM entry; the EPT pointers (`eptps_ok`); and `memory_ok`, which is H1 at the start and the IOMMUs' caches at takeover | Open, an obligation on boot's glue (world-switch), since the run loop starts from boot's state (orchestrator, 2026-12-04). The IOMMUs' caches at takeover stay vtd-iommu's, under their open row in "TLB fills" |
