@@ -1001,10 +1001,13 @@ pub trait Iommu: Sized {
     /// invalidation names.
     spec fn did(&self) -> u64;
 
-    /// `new` keeps what this domain had: the same IOMMUs, with their capabilities and root
-    /// tables, the same tables and bound, and every entry of its tables that references a table
-    /// (hv-iommu's `kept_by`). Hides, reveals, drains, even timed-out ones, and fault reads each
-    /// keep it.
+    /// `new` keeps what this domain had (hv-iommu's `kept_by`):
+    /// - the same IOMMUs, with their capabilities and root tables;
+    /// - the same VT-d root and context tables, and the same bound;
+    /// - the identity domain's root, and every entry of its paging structures that links a table.
+    ///   Hides may add tables to those structures, as when a hide splits a large page.
+    ///
+    /// Hides, reveals, drains, even timed-out ones, and fault reads each keep it.
     spec fn kept_by(&self, new: &Self) -> bool;
 
     /// How many drains have succeeded: hv-iommu's ghost count, which only `drain` changes.
