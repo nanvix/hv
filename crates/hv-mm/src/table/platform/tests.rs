@@ -114,7 +114,7 @@ fn hvs_ranges_and_the_units_registers_are_hvs_and_the_rmrrs_reserved() {
 
 #[test]
 fn an_empty_range_keeps_nothing_wherever_it_starts() {
-    // Above the table's codes, where hv couldn't carve even an empty range, and inside RAM.
+    // Above the table's span, where hv couldn't carve even an empty range, and inside RAM.
     for (start, owner) in [(1 << 26, Owner::Reserved), (0x3000, Owner::Root)] {
         let mut no_log = layout();
         no_log.persistent_log = frames(start, start);
