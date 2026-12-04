@@ -203,6 +203,14 @@ pub fn shared() -> Option<Caps> {
     unsafe { *SHARED.caps.get() }
 }
 
+/// Whether the CPU with index `index` runs guests, as the bootstrap processor admitted it when it
+/// published the shared capabilities (`share`): false before, and for a CPU that `shared` gives
+/// `None`. The set never changes once published.
+pub fn runs_guests(index: u32) -> bool {
+    SHARED.published.load(Ordering::Acquire)
+        && SHARED.members.load(Ordering::Relaxed) & (1u64 << index) != 0
+}
+
 /// Whether children's large pages may be 2 MiB EPT leaves: whether every CPU in VMX operation
 /// allows them (`hv_vmx::caps::LargeLeaves`): its EPT supports 2-MByte pages, without which such a
 /// leaf is an EPT misconfiguration, and it enumerates PSCHANGE_MC_NO, without which a guest could

@@ -150,8 +150,9 @@ pub trait Vps: Sized {
 
     spec fn wf(&self) -> bool;
 
-    /// What hv-vp's dispatch keeps of a VP that a triple fault shut down in its run: its claim on
-    /// the VP's record, by which the VP stays the dispatching CPU's until `park_shut`.
+    /// What hv-vp's dispatch keeps of a VP that a triple fault shut down, in its run or before it
+    /// (a dispatch that finds the VP shut down returns it without entering it): its claim on the
+    /// VP's record, by which the VP stays the dispatching CPU's until `park_shut`.
     type Shut;
 
     /// `c` is what a dispatch kept of VP `i` of the child in slot `p` (`Shut`).
@@ -452,11 +453,11 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
     ;
 
-    /// Parks VP `i` of child `p`, which a dispatch ran until a triple fault shut it down, with what
-    /// the dispatch kept of it, `c`: no dispatch takes the VP until a call revives it under the
-    /// lock. hv's DispatchVp glue calls it under the lock after the dispatch, so until then a hold
-    /// finds the VP running on the dispatching CPU. The lock holder's view doesn't change, since
-    /// the model's DispatchVp already took effect.
+    /// Parks VP `i` of child `p`, which a triple fault shut down, in a dispatch's run or before it,
+    /// with what the dispatch kept of it, `c`: no dispatch takes the VP until a call revives it
+    /// under the lock. hv's DispatchVp glue calls it under the lock after the dispatch, so until
+    /// then a hold finds the VP running on the dispatching CPU. The lock holder's view doesn't
+    /// change, since the model's DispatchVp already took effect.
     fn park_shut(&mut self, p: u16, i: u32, c: Self::Shut)
         requires
             old(self).wf(),

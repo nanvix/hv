@@ -53,7 +53,7 @@ use core::{slice, str};
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
-use hv_intrinsics::cr;
+use hv_intrinsics::{cpu, cr};
 
 use crate::log::{error, info};
 use crate::percpu::Role;
@@ -64,6 +64,11 @@ const CR4_MCE: u64 = 1 << 6;
 /// CPUID.01H:EDX\[7\]: the processor has machine-check exceptions, which CR4.MCE enables.
 const CPUID_MCE: u32 = 1 << 7;
 
+/// CR4.OSXSAVE, which XSETBV needs: hv runs the root's XSETBV for it (`root::platform`). It goes on
+/// where CPUID.01H:ECX\[26\] enumerates XSAVE.
+const CR4_OSXSAVE: u64 = 1 << 18;
+const CPUID_XSAVE: u32 = 1 << 26;
+
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
@@ -71,8 +76,8 @@ const CPUID_MCE: u32 = 1 << 7;
 /// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, starts the
 /// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
 /// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
-/// VT-d recorded, checks that the root's INIT and SIPI start and restart the vCPUs of its APs, and
-/// then stops.
+/// VT-d recorded, checks that the root's INIT and SIPI start and restart the vCPUs of its APs,
+/// shares what the root's vCPUs need, and then stops.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -86,13 +91,20 @@ extern "C" fn main(boot_info: u64) -> ! {
         idt::load();
     }
     // CR4.MCE exists only where CPUID reports machine-check exceptions. Without them, hv leaves it
-    // clear, and says so once the log has started.
-    let machine_checks = hv_intrinsics::cpu::cpuid(1, 0).edx & CPUID_MCE != 0;
-    if machine_checks {
-        // SAFETY: CPUID reports MCE, and hv's IDT handles #MC; CR4.MCE changes none of hv's running
-        // state. The APs take this CR4 over.
-        unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
-    }
+    // clear, and says so once the log has started. CR4.OSXSAVE goes on where CPUID enumerates
+    // XSAVE.
+    let features = cpu::cpuid(1, 0);
+    let machine_checks = features.edx & CPUID_MCE != 0;
+    let mce = if machine_checks { CR4_MCE } else { 0 };
+    let xsave = if features.ecx & CPUID_XSAVE != 0 {
+        CR4_OSXSAVE
+    } else {
+        0
+    };
+    // SAFETY: hv's IDT handles #MC, which CR4.MCE enables only where CPUID reports it, and hv uses
+    // no extended state of its own, so XCR0 holds only the root's: neither bit changes hv's running
+    // state. The APs take this CR4 over, and each CPU's VMCSs return to it.
+    unsafe { cr::write_cr4(cr::read_cr4() | mce | xsave) };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -120,14 +132,16 @@ extern "C" fn main(boot_info: u64) -> ! {
     locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
-    let dmar = {
+    let (dmar, io) = {
         let memory = acpi::Memory::new(&boot);
         let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
         survey(&tables, boot.entry.identity_end);
-        vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings)
+        let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
+        let dmar = vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings);
+        (dmar, io)
     };
     let table = frames::table(&regions, &layout, &dmar);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
@@ -136,7 +150,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
     #[cfg(feature = "test-takeover")]
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
-    root::build(&table, &regions);
+    let ept = root::build(&table, &regions);
     #[cfg(feature = "test-dma")]
     hooks::dma::probe(&mut vtd, &table, layout.pool);
     frames::start(table, boot.hv.deposit_limit);
@@ -203,6 +217,14 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-hang")]
     hooks::watch();
     sipi::smoke();
+    root::share(
+        ept,
+        root::Facts {
+            io,
+            tsc_hz: tsc::hz(),
+            partition_cap: boot.hv.partition_cap(),
+        },
+    );
     stop::done()
 }
 

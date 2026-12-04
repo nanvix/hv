@@ -798,17 +798,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         (Ok(()), Ghost(model::assert_interrupt(pre@, v, vector as nat)))
     }
 
-    /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down in its
-    /// run (`Vps::Shut`).
+    /// `c` is what a dispatch kept of VP `i` of child `p`, which a triple fault shut down, in its
+    /// run or before it (`Vps::Shut`).
     pub closed spec fn shut_claim(&self, p: nat, i: nat, c: V::Shut) -> bool {
         self.vps.shut_claim(p, i, c)
     }
 
-    /// Parks VP `index` of child `p`, which a dispatch ran until a triple fault shut it down, with
-    /// what the dispatch kept of it, `c`: no dispatch takes the VP until a call revives it under
-    /// the lock. hv's DispatchVp glue calls it under the lock after such a run, on the CPU that ran
-    /// it.
-    /// The model's DispatchVp already took effect, so the table still refines `_pre`.
+    /// Parks VP `index` of child `p`, which a triple fault shut down, in a dispatch's run or before
+    /// it (a dispatch that finds the VP shut down returns it without entering it), with what the
+    /// dispatch kept of it, `c`: no dispatch takes the VP until a call revives it under the lock.
+    /// hv's DispatchVp glue calls it under the lock after such a dispatch, on the dispatching CPU.
+    /// Parking changes nothing in the table's view: the model's DispatchVp already took effect, so
+    /// the table still refines `_pre`.
     pub fn park_shut(&mut self, p: u64, index: u32, c: V::Shut, _pre: Ghost<State>)
         requires
             old(self).refines(_pre@),
