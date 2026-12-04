@@ -20,7 +20,7 @@ use crate::state::*;
 
 verus! {
 
-/// A child's call that hv handles itself, as hv-abi-v0 decodes it (`child_call`).
+/// A child's call that hv handles itself, as the ABI decodes it (`child_call`).
 pub enum ChildCall {
     /// A remote flush of the cached guest translations of the partition's VPs `targets`, or of
     /// every VP of the partition if `all`, which completes `reps` reps: the list forms' count.
@@ -31,18 +31,18 @@ pub enum ChildCall {
 
 /// The call that a child's VP with registers `regs` makes, with the input that hv read from its
 /// input page: no bytes for a call that takes its input in registers, and `None` if hv couldn't
-/// read the page. hv-abi-v0 defines it.
+/// read the page. The ABI defines it (`abi::child::call`).
 #[verifier::opaque]
 pub open spec fn child_call(regs: Regs, input: Option<Seq<u8>>) -> ChildCall {
-    arbitrary::<spec_fn(Regs, Option<Seq<u8>>) -> ChildCall>()(regs, input)
+    crate::abi::child::call(regs, input)
 }
 
 /// A VP's state as hv returns from its call with `status`, `reps` reps completed: RAX, or EDX:EAX
 /// outside 64-bit mode, holds the TLFS's result, and RIP is past the VMCALL, whose length `info`
-/// reports. hv-abi-v0 defines it.
+/// reports. The ABI defines it (`abi::child::returned`).
 #[verifier::opaque]
 pub open spec fn fast_return(regs: Regs, status: nat, reps: nat, info: ExitInfo) -> Regs {
-    arbitrary::<spec_fn(Regs, nat, nat, ExitInfo) -> Regs>()(regs, status, reps, info)
+    crate::abi::child::returned(regs, status, reps, info.instruction_length)
 }
 
 /// The VPs of partition `part` that a flush of `targets`, or of all its VPs if `all`, reaches:
