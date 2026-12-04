@@ -4,9 +4,11 @@
 //! The map stress (`--map-stress`; docs/PLAN.md section 9.4, `child-tests`): while the payload,
 //! map-payload (tests/map-payload), reads and writes the window's pages, another thread unmaps them
 //! one at a time and maps them back, round after round, from when the payload says that it has
-//! touched every page. hv must keep the promise of each unmap (T4): once UnmapGpaPages returns, no
-//! CPU uses the page's translation. While a page is unmapped, the VMM fills it with a sentinel and
-//! then checks that no write changed it; it puts the page's contents back before it maps the page
+//! touched every page, and the VP's thread moves to the next CPU at each exit for an unmapped page,
+//! so that every CPU that it ran on may cache the partition's translations. hv must keep the
+//! promise of each unmap (T4): once UnmapGpaPages returns, no CPU uses the page's translation.
+//! While a page is unmapped, the VMM fills it with a sentinel and then checks that no write
+//! changed it; it puts the page's contents back before it maps the page
 //! again, so map-payload, which checks what it reads, would see the sentinel only through a read
 //! that used the translation after the unmap.
 
@@ -20,6 +22,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use libhv::hv_abi::message::{AccessType, MessageType};
 use libhv::{DispatchOutcome, Exit, MapFlags, Partition, Vp};
 
+use crate::cpus::Cpus;
 use crate::{Memory, TestVm, complete, skip, unexpected};
 
 /// The window's first guest-physical page, above the VM's memory, in the GiB that the payload's
@@ -244,10 +247,11 @@ impl TestVm {
             (ran, churn.join())
         });
         let rounds = churned.map_err(|_| anyhow!("the map stress's thread panicked"))??;
-        let (status, exits, waited) = ran?;
+        let (status, exits, waited, cpus) = ran?;
         writeln!(
             console,
-            "hv-testvmm: map stress: {rounds} rounds; exits for an unmapped page: {exits}"
+            "hv-testvmm: map stress: {rounds} rounds; exits for an unmapped page: {exits}; CPUs: \
+             {cpus}"
         )
         .context("failed to write the console")?;
         if status == 0 && !waited {
@@ -287,10 +291,11 @@ fn churn(partition: &Partition, window: &Window, rounds: u32) -> Result<u32> {
 }
 
 /// Runs the VP until the payload exits, and returns its exit status, the exits for an unmapped
-/// page of the window, and whether the stress had done all its rounds when the payload exited.
-/// Such an exit waits until the page is mapped again; the payload's write to [`READY_PORT`] starts
-/// the rounds.
-fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u64, bool)> {
+/// page of the window, whether the stress had done all its rounds when the payload exited, and the
+/// CPUs that the VP's thread ran on. Such an exit waits until the page is mapped again, and moves
+/// the VP's thread to the next CPU; the payload's write to [`READY_PORT`] starts the rounds.
+fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u64, bool, usize)> {
+    let mut cpus = Cpus::new()?;
     let mut exits = 0;
     loop {
         // Once the stress has ended, every page is mapped: no exit may report one unmapped.
@@ -313,7 +318,7 @@ fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u6
                 // flush at the payload's exit, which may take long enough for them to end.
                 let done = window.state().done;
                 if let Some(status) = complete(vp, &io, console)? {
-                    return Ok((status, exits, done));
+                    return Ok((status, exits, done, cpus.seen()));
                 }
             }
             Ok(gpa) => {
@@ -328,6 +333,7 @@ fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u6
                     bail!("the map stress ended with the window's page {page} unmapped");
                 }
                 exits += 1;
+                cpus.next()?;
             }
         }
     }

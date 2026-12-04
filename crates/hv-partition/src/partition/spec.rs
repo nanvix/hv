@@ -432,13 +432,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
     /// done, what a CPU may read of a partition's EPT is within what the partition's address
     /// space held from the generation at which the CPU flushed it on, and hardware that walks the
-    /// EPT from there reads only well-formed entries, through changes that keep what it cached.
+    /// EPT from there reads only well-formed entries, through changes that keep what it cached
+    /// and drop only quarantined tables.
     pub open(super) spec fn caches_safe(&self) -> bool {
         &&& self.quarantines()
         &&& self.covers()
         &&& self.pool_hidden()
         &&& self.discs()
         &&& self.unreached()
+        &&& self.drops()
     }
 
     /// Partition `p`'s generation: the root's, or a live child's.

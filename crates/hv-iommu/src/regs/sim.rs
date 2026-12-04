@@ -18,6 +18,9 @@ use super::*;
 /// The DMAR's Host Address Width, VER_REG, CAP_REG, and ECAP_REG of QEMU's intel-iommu.
 pub const QEMU_HAW_FIELD: u8 = 47;
 
+/// QEMU's host address width, in bits.
+pub const QEMU_HAW: u64 = QEMU_HAW_FIELD as u64 + 1;
+
 pub const QEMU_VER: u32 = 0x10;
 
 pub const QEMU_CAP: u64 = 0x80d2_008c_222f_0606;
