@@ -9,6 +9,7 @@ extern crate alloc;
 mod error;
 mod handoff;
 mod memory;
+mod persist;
 mod platform;
 mod volume;
 
@@ -48,10 +49,13 @@ fn main() -> Status {
 }
 
 fn run() -> Result<Infallible> {
+    // First: every later allocation could take, and zero, the previous boot's log.
+    let log_region = persist::claim();
     let mut volume = Volume::open()?;
     let config = read_config(&mut volume)?;
     // What hvloader allocates for hv; returning to the firmware frees it.
     let mut handover = Handover::default();
+    let persistent_log = log_region.map_or_else(PhysRange::default, |region| handover.add(region));
     let mut file = volume.read(&config.hv.image)?;
     let image = Image::parse(file.bytes())
         .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
@@ -99,6 +103,7 @@ fn run() -> Result<Infallible> {
         deposit_limit: config.hv.deposit_mib.map_or(0, |mib| u64::from(mib) << 20),
         partitions: config.hv.partitions,
         reserved: 0,
+        persistent_log,
     };
     println!(
         "hvloader: reserved {} KiB at {:#x} ({} partitions), AP trampoline at {:#x}, cmdline at {:#x}",
@@ -114,7 +119,7 @@ fn run() -> Result<Infallible> {
         size: size_of::<BootInfo>() as u32,
         console: Console {
             serial_port: config.hv.serial_port,
-            reserved: 0,
+            panic_seconds: config.hv.panic_seconds,
             log_level: config.hv.log_level,
         },
         memory_map: MemoryMap::default(),

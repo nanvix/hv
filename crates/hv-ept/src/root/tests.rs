@@ -338,6 +338,36 @@ fn retype_without_memory_changes_no_type() {
 }
 
 #[test]
+fn retype_without_memory_for_the_end_changes_no_type() {
+    let arena = Arena::new(7);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let r = ept.retype(&mut bump, run(0x4010_0000, 0x4050_1000, WC));
+    assert_eq!(r, Err(Error::OutOfMemory));
+    assert_eq!(typed(&ept, 0x4010_0000), Some((WB, 1)));
+    assert_eq!(typed(&ept, 0x4030_0000), Some((WB, 2)));
+    assert_eq!(typed(&ept, 0x4050_0000), Some((WB, 2)));
+}
+
+#[test]
+fn retype_up_to_the_end_of_the_space_splits_nothing_at_zero() {
+    let caps = Caps {
+        maxphyaddr: 52,
+        ..CAPS
+    };
+    let top = GPA_END - 0x20_0000;
+    let runs = [run(0, 0x20_0000, WB), run(top, GPA_END, WB)];
+    let arena = Arena::new(5);
+    let mut bump = arena.bump();
+    let mut ept = RootEpt::new(&runs, caps, arena.mem(), &mut bump).unwrap();
+    assert_eq!(bump.left(), 0);
+    ept.retype(&mut bump, run(top, GPA_END, WC)).unwrap();
+    assert_eq!(typed(&ept, top), Some((WC, 2)));
+    assert_eq!(typed(&ept, GPA_END - 0x1000), Some((WC, 2)));
+    assert_eq!(typed(&ept, 0), Some((WB, 2)));
+}
+
+#[test]
 fn retype_passes_hidden_frames() {
     let arena = Arena::new(8);
     let mut bump = arena.bump();
