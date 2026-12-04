@@ -2,9 +2,8 @@
 // Licensed under the MIT License.
 
 //! Where a VP's record holds each register that v0 knows, by its TLFS name, and the TLFS format of
-//! its value (`spec::loc`, `spec::value`): the control block's registers, the record's own fields,
-//! and the XSAVE area's XMM registers. A VP's view agrees with its record when each register reads
-//! from the record as the view has it (`spec::agrees`).
+//! its value (`spec::loc`): the control block's registers, the record's own fields, and the XSAVE
+//! area's XMM registers.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
@@ -95,7 +94,7 @@ fn segment_at(k: u32) -> (s: Segment)
 }
 
 /// Where a VP's record holds register `n`, by its TLFS name.
-pub fn locate(n: u32) -> (l: Loc)
+fn locate(n: u32) -> (l: Loc)
     ensures
         l == loc(n as nat),
         placed(l),
@@ -130,6 +129,8 @@ pub fn locate(n: u32) -> (l: Loc)
         Loc::Block(Reg::SysenterEip)
     } else if n == name::SYSENTER_ESP.0 {
         Loc::Block(Reg::SysenterEsp)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        Loc::Block(Reg::PendingDebug)
     } else if (name::ES.0..=name::TR.0).contains(&n) {
         Loc::Segment(segment_at(n - name::ES.0))
     } else if n == name::IDTR.0 {

@@ -49,6 +49,13 @@ pub enum Reg {
     Dr(u8),
     Dr6,
     Dr7,
+    /// The debug exceptions that wait for delivery, in the TLFS's layout: B0 to B3 (bits 3:0) and
+    /// single step (4), with the bits above reserved (the TLFS's pending-debug-exception register;
+    /// VMX: the backend converts it to and from the guest's pending debug exceptions). INIT clears
+    /// them. No other setter changes them, single step included: hv sets single step itself where
+    /// the processor would raise that trap, as it completes an instruction while RFLAGS.TF is set
+    /// and IA32_DEBUGCTL.BTF clear.
+    PendingDebug,
     Efer,
     Pat,
     DebugCtl,
@@ -91,11 +98,12 @@ impl Reg {
     }
 
     /// `v` fits in the register: selectors, attributes, and the descriptor-table limits have 16
-    /// bits, segment limits and SYSENTER_CS 32, and the others 64.
+    /// bits, segment limits and SYSENTER_CS 32, the pending debug exceptions 5, and the others 64.
     pub open spec fn spec_fits(self, v: u64) -> bool {
         match self {
             Reg::Selector(_) | Reg::Attributes(_) | Reg::GdtrLimit | Reg::IdtrLimit => v <= 0xffff,
             Reg::Limit(_) | Reg::SysenterCs => v <= 0xffff_ffff,
+            Reg::PendingDebug => v < 0x20,
             _ => true,
         }
     }
@@ -108,14 +116,16 @@ impl Reg {
         match self {
             Reg::Selector(_) | Reg::Attributes(_) | Reg::GdtrLimit | Reg::IdtrLimit => v <= 0xffff,
             Reg::Limit(_) | Reg::SysenterCs => v <= 0xffff_ffff,
+            Reg::PendingDebug => v < 0x20,
             _ => true,
         }
     }
 }
 
 /// The bits of CR0 or CR4 that hv owns (`mask`), and what the guest reads for them (`shadow`).
-/// The guest's writes that would change owned bits exit (VMX: the guest/host mask and the read
-/// shadow; SVM: the register's read and write intercepts, with hv emulating the reads).
+/// The guest can't change owned bits: its writes that would change what it reads for them exit,
+/// and its other writes leave them (VMX: the guest/host mask and the read shadow; SVM: the
+/// register's read and write intercepts, with hv emulating the reads).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Owned {
     pub mask: u64,
@@ -197,6 +207,17 @@ impl Activity {
             _ => false,
         }
     }
+}
+
+/// The bits that a backend keeps set in a guest's actual CR0, CR4, and IA32_EFER, whatever the
+/// guest writes: CR0.NE and CR4.VMXE under VMX, which VMX operation fixes to 1 even with
+/// unrestricted guest, and IA32_EFER.SVME under SVM, which VMRUN needs. A guest's reset state
+/// holds them beside the architectural values (`spec::real_mode`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fixed {
+    pub cr0: u64,
+    pub cr4: u64,
+    pub efer: u64,
 }
 
 } // verus!
