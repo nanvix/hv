@@ -43,6 +43,7 @@ default = ["libfuzzer"]
 libfuzzer = ["libfuzzer-sys/link_libfuzzer"]
 
 [dependencies]
+arbitrary = { version = "=1.5.0", features = ["derive"] }
 hv-abi-verus = { path = "../crates/hv-abi-verus" }
 hv-acpi = { path = "../crates/hv-acpi" }
 hv-guest = { path = "../crates/hv-guest" }
@@ -113,6 +114,13 @@ bench = false
 [[bin]]
 name = "acpi-xsdt"
 path = "fuzz_targets/acpi-xsdt.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hypercalls"
+path = "fuzz_targets/hypercalls.rs"
 test = false
 doc = false
 bench = false

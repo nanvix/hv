@@ -11,16 +11,26 @@ use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use clap::Args as ClapArgs;
 
-use crate::docker;
 use crate::workspace::Workspace;
+use crate::{docker, process};
 
 /// The name that `--affected` gives fuzz/ when a file in it changes: it's no workspace package.
 pub const PACKAGE: &str = "fuzz";
+
+/// The cargo command that brings fuzz/Cargo.lock up to date after a crate that fuzz/ builds
+/// changed its dependencies: it refreshes the entries of the repository's crates, and keeps every
+/// other version.
+const UPDATE_LOCK: [&str; 4] = [
+    "update",
+    "--workspace",
+    "--manifest-path",
+    "fuzz/Cargo.toml",
+];
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -56,6 +66,15 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let images = workspace.root.join("target").join("images");
     let time = args.time.to_string();
     let flags = flags(&manifest, target)?;
+    // The container builds fuzz/ from a checkout that it can't write to. Outside CI, the lock is
+    // brought up to date here, as cargo does in `cargo xtask lint` and `test`.
+    if stale(workspace)? {
+        let why = "the container builds fuzz/ from a read-only checkout";
+        ensure!(!ci(), stale_message(why));
+        let mut update = workspace.cargo();
+        update.args(UPDATE_LOCK);
+        process::run(&mut update)?;
+    }
     if let Some(artifact) = &args.tmin {
         let artifact = in_container(&images, artifact)?;
         let mut script = vec!["tmin", target, &artifact, &time];
@@ -115,6 +134,58 @@ pub fn test(workspace: &Workspace) -> Result<Option<Command>> {
     Ok(Some(test))
 }
 
+/// Why `cargo xtask lint` and `test` leave out fuzz/'s commands, if fuzz/ is in scope and its lock
+/// is out of date in CI. They run their other commands, then fail with it ([`finish`]), so that
+/// the lock hides none of their results.
+pub fn stale_lock(workspace: &Workspace) -> Result<Option<String>> {
+    if !ci() || !in_scope(workspace)? {
+        return Ok(None);
+    }
+    Ok(stale(workspace)?.then(|| stale_message("CI checks fuzz/ with --locked")))
+}
+
+/// `result`, or, if fuzz/'s lock was out of date, a failure that says so ([`stale_lock`]), with
+/// `result`'s failure as its cause.
+pub fn finish(result: Result<()>, stale: Option<String>) -> Result<()> {
+    match (result, stale) {
+        (result, None) => result,
+        (Ok(()), Some(stale)) => Err(anyhow!(stale)),
+        (Err(error), Some(stale)) => Err(error.context(stale)),
+    }
+}
+
+/// Whether fuzz/Cargo.lock is out of date: cargo would have to update it. Any other failure, such
+/// as a network or manifest error, isn't this one, and fuzz/'s own commands report it.
+fn stale(workspace: &Workspace) -> Result<bool> {
+    let mut metadata = workspace.cargo();
+    metadata.args(["metadata", "--locked", "--format-version", "1"]);
+    metadata.args(["--manifest-path", "fuzz/Cargo.toml"]);
+    let output = (metadata.stdout(Stdio::null()).stderr(Stdio::piped()))
+        .output()
+        .context("failed to start `cargo metadata` on fuzz/")?;
+    Ok(!output.status.success() && refuses_update(&String::from_utf8_lossy(&output.stderr)))
+}
+
+/// Whether cargo's errors say that --locked kept it from writing a lock file: "cannot update the
+/// lock file … because --locked was passed", as the pinned cargo says, or "… needs to be updated
+/// but --locked was passed", as older ones do.
+fn refuses_update(stderr: &str) -> bool {
+    stderr.contains("--locked was passed")
+}
+
+fn stale_message(why: &str) -> String {
+    format!(
+        "fuzz/Cargo.lock is out of date with the crates that fuzz/ builds (a dependency changed), \
+         and {why}: run `cargo {}`, and commit fuzz/Cargo.lock",
+        UPDATE_LOCK.join(" ")
+    )
+}
+
+/// Whether xtask runs in CI, where fuzz/Cargo.lock must be up to date.
+fn ci() -> bool {
+    env::var_os("CI").is_some()
+}
+
 /// `cargo <subcommand>` on fuzz/ with the root's toolchain, which builds in target/fuzz: under the
 /// root's target directory, which CI's cache keeps. In CI, fuzz/Cargo.lock must be up to date, as
 /// the container's read-only checkout needs it to be. Elsewhere, cargo updates it, as it does the
@@ -122,7 +193,7 @@ pub fn test(workspace: &Workspace) -> Result<Option<Command>> {
 fn cargo(workspace: &Workspace, subcommand: &str) -> Command {
     let mut cargo = workspace.cargo();
     cargo.args([subcommand, "--manifest-path", "fuzz/Cargo.toml"]);
-    if env::var_os("CI").is_some() {
+    if ci() {
         cargo.arg("--locked");
     }
     cargo.args(["--target-dir", "target/fuzz"]);

@@ -52,14 +52,15 @@ pub fn enable() -> bool {
         // first.
         let xapic = base | APIC_BASE_ENABLE;
         // SAFETY: the processor supports x2APIC mode, and both writes keep the APIC's base
-        // address. hv doesn't use the xAPIC's memory-mapped registers.
+        // address. hv doesn't use the xAPIC's memory-mapped registers, and the APIC base holds
+        // none of hv's running state (`msr::write`).
         unsafe {
             msr::write(APIC_BASE_MSR, xapic);
             msr::write(APIC_BASE_MSR, xapic | APIC_BASE_EXTD);
         }
     }
     // SAFETY: in x2APIC mode the spurious-interrupt vector register is an MSR, and enabling the
-    // APIC only lets it accept and send IPIs.
+    // APIC only lets it accept and send IPIs; it holds none of hv's running state.
     unsafe { msr::write(SVR_MSR, SVR_ENABLE | SPURIOUS_VECTOR) };
     true
 }
@@ -69,7 +70,8 @@ pub fn enable() -> bool {
 /// announces.
 pub fn send(icr: Icr) {
     msr::fence();
-    // SAFETY: in x2APIC mode, writing the ICR only sends the IPI, which `enable` let this APIC do.
+    // SAFETY: in x2APIC mode, writing the ICR only sends the IPI, which `enable` let this APIC do;
+    // the ICR holds none of hv's running state.
     unsafe { msr::write(ICR_MSR, icr.0) };
 }
 
@@ -94,10 +96,11 @@ pub fn reset() {
         (LVT_THERMAL_MSR, 5),
         (LVT_CMCI_MSR, 6),
     ];
-    // SAFETY: in x2APIC mode these registers are MSRs. The APIC is enabled while the EOIs empty
-    // the ISR, and hv, which runs with interrupts disabled, takes none of the interrupts that
-    // this lets the APIC accept. Masking the LVT entries and stopping the timer only stop
-    // interrupts, and TPR, the error status, and SVR get their values after INIT.
+    // SAFETY: in x2APIC mode these registers are MSRs, and none holds any of hv's running state.
+    // The APIC is enabled while the EOIs empty the ISR, and hv, which runs with interrupts
+    // disabled, takes none of the interrupts that this lets the APIC accept. Masking the LVT
+    // entries and stopping the timer only stop interrupts, and TPR, the error status, and SVR get
+    // their values after INIT.
     unsafe {
         msr::write(SVR_MSR, SVR_ENABLE | SPURIOUS_VECTOR);
         for (lvt, since) in lvts {

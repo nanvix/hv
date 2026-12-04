@@ -313,6 +313,7 @@ name = "hv-iommu"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "hv-paging",
  "vstd",
 ]
@@ -391,6 +392,14 @@ dependencies = [
  "hv-hwspec",
  "hv-paging",
  "hv-spec",
+ "vstd",
+]
+
+[[package]]
+name = "hv-vlapic"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
  "vstd",
 ]
 
@@ -528,6 +537,10 @@ version = "0.1.0"
 dependencies = [
  "hv-abi",
 ]
+
+[[package]]
+name = "perf-payload"
+version = "0.1.0"
 
 [[package]]
 name = "proc-macro2"
