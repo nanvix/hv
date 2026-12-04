@@ -28,6 +28,7 @@ use hv_vmx::cpu::{Region, copy_host, read_raw};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::directory::slot::MAX_CPUS;
 use hv_vp::directory::{Directory, MAX_PARTITIONS, Records};
+use hv_vp::dispatch::CHILD_VPID;
 use hv_vp::record::Record;
 use hv_vp::switch::{CHILD_XSTATE, ChildFilter};
 use hv_vp::vps::Blocks;
@@ -362,8 +363,8 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
 }
 
 /// What the children's control blocks share, from the bootstrap processor, which runs this, if it
-/// and the other CPUs run guests and allow the exits that a child needs beside the ones that they
-/// force (`hv_vp::vps::Blocks::forced`).
+/// and the other CPUs run guests, allow the exits that a child needs beside the ones that they
+/// force (`hv_vp::vps::Blocks::forced`), and have the children's VP tag (`CHILD_VPID`).
 fn shared() -> Option<Children> {
     let offer = vmx::shared()?;
     let forced = offer.forced;
@@ -374,6 +375,10 @@ fn shared() -> Option<Children> {
     .for_child();
     if !offer.allows(child) {
         error!("world: children can't run: the CPUs don't allow the exits that a child needs");
+        return None;
+    }
+    if CHILD_VPID > offer.max_vp_tag {
+        error!("world: children can't run: the CPUs don't have the children's VP tag");
         return None;
     }
     let caps = discover(&read_raw()).ok()?;
