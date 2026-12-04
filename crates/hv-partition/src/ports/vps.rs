@@ -31,9 +31,9 @@ use hv_spec::prim::{Frame, VpRef};
 use hv_spec::state::{Activity, CpuidKey, Event, IrqSource, Phase, RunState, Vp};
 use vstd::prelude::*;
 
-use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use super::spec::{cpuid_of, msr_set, pool_of, retabled};
+use super::{AddressSpace, NoMemory};
 #[cfg(verus_only)]
 use crate::partition::vp::spec::regs_of;
 
