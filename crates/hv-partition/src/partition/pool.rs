@@ -99,6 +99,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if self.root.ept.hide(frame).is_err() {
             proof {
                 super::proofs::lemma_quarantine_kept(before, *self);
+                super::o1::drops::lemma_drops_root(before, *self);
                 super::coverage::lemma_covers_root_same(before, *self);
                 super::pool_side::lemma_hidden_same(before, *self);
                 super::o1::table::lemma_discs_root(before, *self);
@@ -111,6 +112,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if self.root.iommu.hide(frame).is_err() {
             self.root.ept.reveal(frame);
             proof {
+                super::o1::drops::lemma_drops_root_twice(before, hidden, *self);
                 assert(self.root.ept.view() =~= before.root.ept.view());
                 lemma_old_or_new_chain(
                     before.root.ept.memories(),
@@ -141,6 +143,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.root.iommu.reveal(frame);
             self.root.ept.reveal(frame);
             proof {
+                super::o1::drops::lemma_drops_root_twice(before, hidden, *self);
                 assert(self.root.ept.view() =~= before.root.ept.view());
                 assert(self.root.iommu.view() =~= before.root.iommu.view());
                 lemma_old_or_new_chain(
@@ -191,6 +194,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_hidden_deposited(before, *self, frame as nat);
             super::o1::table::lemma_discs_root(before, *self);
             super::o1::release::lemma_unreached_kept(before, *self);
+            super::o1::drops::lemma_drops_root(before, mid);
+            super::o1::drops::lemma_drops_pended(mid, *self, 0);
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
         }
         (Ok(()), Ghost(deposit(pre@, frame as nat)))
@@ -259,6 +264,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_hidden_withdrawn(before, *self, frame as nat);
             super::o1::table::lemma_discs_root(before, *self);
             super::o1::release::lemma_unreached_kept(before, *self);
+            super::o1::drops::lemma_drops_root(before, *self);
             proofs::lemma_withdrawn(before, *self, pre@, frame as nat);
         }
         (Ok(frame), Ghost(withdraw(pre@, frame as nat)))
