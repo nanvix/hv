@@ -42,7 +42,7 @@ flowchart TB
 | `libhv` | A safe Rust API over `/dev/hv`, for `hvctl`, `hv-testvmm`, and `virt_hv`. Its errors carry `hvdrv`'s error number and, when a hypercall failed, hv's exact status. Only its `/dev/hv` backend needs `hvdrv`: behind the same seam, an in-memory fake of `hvdrv` and hv serves the tests of `libhv` and the tools, so they run without hv |
 | `hvctl` | The management CLI: list, create, start, stop, pause, resume, destroy, console, log, and stats. It keeps one manifest per partition ([hvctl](../hvctl.md)), and systemd runs each partition's VMM as a supervised service ([below](#partitions-as-services)) |
 | OpenVMM with `virt_hv` | One VMM process per child. `virt_hv` implements OpenVMM's virtualization-backend interface over `libhv`, modeled on its KVM and MSHV backends ([OpenVMM on hv](openvmm.md)). The rest of OpenVMM provides device models (including VMBus), UEFI firmware (`mu_msvm`), instruction emulation (`x86emu`), the Hyper-V emulator (`hv1`), and the user-mode APIC |
-| `hv-testvmm` | A tiny VMM for bring-up tests: it runs a flat payload on one VP in 64-bit mode, prints what the payload writes to a debug port, and exits with the status that the payload writes to another. The `child-payload` scenario runs one through `hvctl`'s whole lifecycle |
+| `hv-testvmm` | A tiny VMM for bring-up tests: it runs a flat payload on one VP in 64-bit mode, prints what the payload writes to a debug port, and exits with the status that the payload writes to another. The `child-payload` scenario runs one through `hvctl`'s whole lifecycle. Its map stress unmaps guest pages and maps them back while the payload reads and writes them and the VP's thread moves between CPUs, and fails if an access reaches a page after its unmap returned (T4) |
 
 ## Toolchains and the shared ABI
 
@@ -130,9 +130,13 @@ sequenceDiagram
     loop until the guest stops, or the service does
         V->>D: run each VP, from a thread of its own
     end
-    O->>C: stop
-    C->>S: stop the service
-    S->>V: SIGTERM
+    alt the child powers off, resets, or triple-faults
+        V-->>S: the VMM exits with a status that says which:<br/>the service stops, or fails
+    else the operator stops it
+        O->>C: stop
+        C->>S: stop the service
+        S->>V: SIGTERM
+    end
     Note over V,D: the VMM exits, its file closes,<br/>and hvdrv tears the partition down
 ```
 
@@ -142,6 +146,13 @@ sequenceDiagram
   VP stays off every CPU until the thread thaws.
 - **No hv, no partitions:** the services depend on `/dev/hv`'s device, which exists only once `hvdrv` has found hv. A
   partition doesn't start without hv, and stops if `hvdrv` unloads.
+- **A service ends with its child.** The VMM exits when the child powers off, and the service stops. A reset, as
+  Linux does on a reboot, or a triple fault ends the VMM too, each with an exit status of its own: the service then
+  fails, `hvctl list` shows that status, and starting the partition again boots its child again.
+- **The partition limit:** `hvctl` refuses to start a child when hv already holds as many as it can, one fewer than
+  the partition limit that hv's discovery reports, since the root counts
+  ([hypercall interface](hypercall-interface.md#discovery)). So the operator learns it at once, rather than from the
+  VMM's failure to create the partition.
 
 ## Deployment
 

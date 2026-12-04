@@ -13,23 +13,28 @@
 
 use vstd::prelude::*;
 
-use hv_abi_verus::diag::{HvStats, PartitionStats, VpStats};
+use hv_abi_verus::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::Status;
 use hv_abi_verus::memory::Access;
 #[cfg(verus_only)]
 use hv_spec::abi::decode::{Inputs, decode, generic_failure, root_ram};
+#[cfg(verus_only)]
+use hv_spec::env::runs_settle;
 use hv_spec::hypercall::Output;
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Rep, StatsScope, valid};
 #[cfg(verus_only)]
-use hv_spec::invariant::inv;
+use hv_spec::invariant::{inv, inv_tlbs};
 #[cfg(verus_only)]
-use hv_spec::prim::VpRef;
+use hv_spec::prim::{CpuId, VpRef};
 use hv_spec::state::State;
+#[cfg(verus_only)]
+use hv_spec::state::TlbEntry;
 
 use crate::page::Page;
+use crate::vmcall::VmcallRegs;
 
 #[cfg(verus_keep_ghost)]
 pub mod spec;
@@ -45,6 +50,23 @@ pub trait Model {
     /// The same while a rep call runs its reps, which may leave work for
     /// [`MemoryCalls::end_reps`], such as one TLB shootdown for every unmap rep.
     spec fn refines_reps(&self, s: State) -> bool;
+
+    /// The CPUs' real caches are `reads` while the components refine `st`: `reads(c)` holds the
+    /// translations that CPU `c` may use. The components define it from what they know of the
+    /// CPUs: hv-partition from their state in hv's shootdown protocol and the hardware's reads.
+    spec fn caches(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) -> bool;
+
+    /// T4 for the CPUs' real caches: while the components refine `st` with caches `reads`, `st`
+    /// keeps hv-spec's TLB invariant, and each CPU's real cache lies within the one that `st` has.
+    proof fn lemma_t4(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>)
+        requires
+            self.refines(st),
+            self.caches(st, reads),
+        ensures
+            inv_tlbs(st),
+            forall|c: CpuId| #[trigger]
+                st.cpus.contains_key(c) ==> reads(c).subset_of(st.cpus[c].tlb),
+    ;
 }
 
 /// The partition calls (class 0). Partitions are named by ID, as hv-abi's `PartitionId`.
@@ -315,44 +337,62 @@ pub trait MemoryCalls: Model {
 /// Their component decodes their inputs itself, since some come from pages that only it knows,
 /// such as a VP's run page and the pages that hold a VP's state, which it copies in itself.
 pub trait VpCalls: Model {
-    /// Runs the call of control word `rcx`, with RDX `rdx`, R8 `r8`, and hv's copy of the input
-    /// page `input`, once the generic checks have passed. Writes its output, if any, to the start
-    /// of `output`, and returns its status, the length of the output, the state after it, and
-    /// its output. The call decodes from some copy of the other pages that it reads.
+    /// Runs the call of the VMCALL with registers `regs` from the CPU with index `cpu`, which is
+    /// hv-spec's CPU `cpu`, with hv's copy of the input page `input`, once the generic checks have
+    /// passed. Writes its output, if any, to the start of `output`, as hv-spec encodes it, and
+    /// returns its status, the length of the output, the state after it as the components hold
+    /// it, its output, the state that it ran in, and the state after it. The state that it ran in
+    /// is `pre` with the VPs that other CPUs ran meanwhile as the call found them, since the call
+    /// holds no VP that runs. The components' state after it is the state after it, or that state
+    /// with the VPs that other CPUs run as the components last saw them: a call that finds its VP
+    /// running fails, and leaves the components as they were. The call decodes from some copy of
+    /// the other pages that it reads.
     fn vp_call(
         &mut self,
         pre: Ghost<State>,
-        rcx: u64,
-        rdx: u64,
-        r8: u64,
+        cpu: u32,
+        regs: VmcallRegs,
         input: &Page,
         output: &mut Page,
-    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>))
+    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>))
         requires
             old(self).refines(pre@),
             inv(pre@),
-            spec::vp_class(rcx),
+            spec::vp_class(regs.rcx),
             forall|i: Inputs|
-                i.rcx == rcx && i.rdx == rdx && i.r8 == r8 ==> #[trigger] generic_failure(
-                    pre@,
-                    i,
-                ) is None,
+                i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+                    ==> #[trigger] generic_failure(pre@, i) is None,
         ensures
             final(self).refines(r.2@),
             r.1 <= PAGE_SIZE,
+            runs_settle(pre@, r.4@, cpu as nat),
+            r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu as nat),
             exists|i: Inputs|
-                i.rcx == rcx && i.rdx == rdx && i.r8 == r8 && i.page == input@
-                    && crate::call::spec::simple_ran(
-                    pre@,
-                    r.2@,
-                    #[trigger] decode(pre@, i),
-                    r.0,
-                    r.3@,
-                ),
+                {
+                    &&& i.rcx == regs.rcx && i.rdx == regs.rdx && i.r8 == regs.r8
+                    &&& i.page == input@
+                    &&& crate::call::spec::simple_ran(
+                        r.4@,
+                        r.5@,
+                        #[trigger] decode(r.4@, i),
+                        r.0,
+                        r.3@,
+                    )
+                    &&& crate::call::spec::simple_wrote(
+                        r.4@,
+                        i,
+                        decode(r.4@, i),
+                        r.0,
+                        r.3@,
+                        final(output)@,
+                        r.1 as nat,
+                    )
+                },
     ;
 }
 
-/// The diagnostics calls' sources (class 5): hv's log, and its counters.
+/// The diagnostics calls' sources (class 5): hv's log, its counters, its VM exits, and its frame
+/// census.
 pub trait DiagCalls: Model {
     /// hv's log as the ring keeps it: its last bytes, oldest first, and the number of bytes ever
     /// logged.
@@ -371,6 +411,12 @@ pub trait DiagCalls: Model {
 
     /// hv's counters.
     fn hv_stats(&self) -> HvStats;
+
+    /// hv's VM exits by basic exit reason, from the root's VPs and from the children's.
+    fn exit_stats(&self) -> ExitStats;
+
+    /// The census of the frames that hv's frame table covers, by owner.
+    fn frame_stats(&self) -> FrameStats;
 
     /// The counters of child `partition`.
     fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> (r: Result<

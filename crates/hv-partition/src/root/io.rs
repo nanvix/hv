@@ -65,11 +65,13 @@ pub enum Outcome {
     Value(u32),
     /// OUT is dropped.
     Dropped,
-    /// hv performs the access as the root issued it. String I/O gets this only at ports that hv
-    /// neither owns nor polices, where the root's filter doesn't make it exit.
+    /// hv performs the access as the root issued it, within ports 0 to FFFFh. String I/O gets
+    /// this only at ports that hv neither owns nor polices, where the root's filter doesn't make it
+    /// exit.
     Forward,
-    /// The access raises #GP: string I/O (INS and OUTS) to a port that hv owns or polices, or
-    /// that wraps past FFFFh, which every filter intercepts; hv doesn't emulate string I/O.
+    /// The access raises #GP: string I/O (INS and OUTS) to a port that hv owns or polices, since hv
+    /// doesn't emulate string I/O, and any access that wraps past FFFFh, which every filter
+    /// intercepts, since the ports that it reaches from 0 again could be ones that hv polices.
     Gp,
 }
 
@@ -87,7 +89,7 @@ pub fn exits(port: u16, config: &Config) -> (r: bool)
 
 /// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
 /// an OUT of `write` otherwise: for an access that touches a port hv owns or polices, which exits,
-/// what the policy says; for string I/O that wraps past FFFFh, which exits too, `Gp`; for any
+/// what the policy says; for an access that wraps past FFFFh, which exits too, `Gp`; for any
 /// other, `Forward`.
 pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &Config) -> (o:
     Outcome)
@@ -105,13 +107,12 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
             Some(_) => Outcome::Dropped,
         };
     }
+    if port as u32 + size > PORTS {
+        return Outcome::Gp;
+    }
     if string {
-        let wraps = port as u32 + size > PORTS;
-        return if wraps || in_pm1(config.pm1a, port as u32, size) || in_pm1(
-            config.pm1b,
-            port as u32,
-            size,
-        ) || in_smi(config.smi, port as u32, size) {
+        return if in_pm1(config.pm1a, port as u32, size) || in_pm1(config.pm1b, port as u32, size)
+            || in_smi(config.smi, port as u32, size) {
             Outcome::Gp
         } else {
             Outcome::Forward

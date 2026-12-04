@@ -193,9 +193,11 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
   development-only override; never set it on a test machine.
-- **Other VT-d limits:** an open chipset lock bit; a unit that can't drain reads and writes or that needs
-  write-buffer flushing (RWBF); a unit in caching mode, or without queued invalidation or 4-level second-stage
-  tables, or narrower than 30 bits of guest address (MGAW) ([boot](architecture/boot.md#vt-d-first)).
+- **Other VT-d limits:** an open chipset lock bit; a DMAR without units, a unit outside PCI segment 0 (v0 drives
+  segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
+  shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
+  in caching mode, or without queued invalidation or 4-level second-stage tables, or narrower than 30 bits of guest
+  address (MGAW); a processor without CLFLUSH ([boot](architecture/boot.md#vt-d-first)).
 - **Invalid ACPI tables.** Every table in the root's view (each that the RSDT or XSDT lists, and the FADT's DSDT
   and FACS) must lie whole in one of the memory map's ACPI regions, with a valid checksum if it has one. In v0, hv
   stops the boot rather than leave a table out (owner decision, 2026-12-02), until real firmware shows that it must
@@ -204,8 +206,8 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
   resume without hv, so hv polices every register that requests one ([root
   partition](architecture/root-partition.md#intercepts)). It refuses a FADT with a sleep control register
   (`SLEEP_CONTROL_REG`, hardware-reduced ACPI) in any address space, a PM1 control block (`X_PM1a_CNT_BLK` or
-  `X_PM1b_CNT_BLK`) outside I/O space, and a `PM1_CNT_LEN` below 2, and names the register in the log (the
-  orchestrator's provisional ruling, 2026-12-03, to revisit on the test machine if it trips).
+  `X_PM1b_CNT_BLK`) outside I/O space, and a `PM1_CNT_LEN` below 2, and names the register in the log (owner
+  decision, 2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 
 A refusal is a finding: record the log in the table below, and ask the owner before trying a workaround.
