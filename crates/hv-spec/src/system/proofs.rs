@@ -58,6 +58,10 @@ pub proof fn lemma_init_exists()
         phase: Phase::Finalized,
         props: crate::hypercall::partition::default_props(),
         policy: Policy { msrs: Set::empty() },
+        hypercall_policy: Set::empty(),
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        stale: Set::empty(),
+        flushes: Map::empty(),
         aspace: root_identity(frames, Perms::all()),
         large: Set::empty(),
         vps: map![cpu => vp],
@@ -96,11 +100,13 @@ pub proof fn lemma_init_exists()
             partition_cap: 256,
             enterable: Set::empty(),
             root_intercepts: intercepts,
+            fast_paths: 0,
         },
     };
     assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
     reveal(confines);
     assert(confines(intercepts));
+    vstd::arithmetic::power2::lemma_pow2_pos(crate::hypercall::fast_path::count());
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
     assert(s.partitions.dom() =~= set![ROOT]);
     assert(s.domains.dom() =~= set![ROOT_DOMAIN]);

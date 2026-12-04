@@ -1,15 +1,17 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The CPUID and MSR policy, and events: interrupts and translations.
+//! The CPUID, MSR, and hypercall policies, and events: interrupts and translations.
 
 use std::io;
 use std::sync::Arc;
 
+use libhv::hv_abi::discovery::FastPaths;
 use libhv::hv_abi::event::{InterruptType, TranslateFlags, TranslateResult};
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::policy::{
-    CpuidEntry, CpuidQuery, CpuidResult, HANDLEABLE_MSRS, MsrRange, child_features,
+    CpuidEntry, CpuidQuery, CpuidResult, FAST_PATHS, HANDLEABLE_MSRS, MSR_GUEST_OS_ID,
+    MSR_HYPERCALL, MsrRange, TlfsCallCode, child_features,
 };
 use libhv::{Hv, Interrupt, Translation};
 use libhv_fake::FakeHv;
@@ -251,6 +253,80 @@ fn replaces_the_msr_policy() {
         (error.kind(), error.status()),
         (io::ErrorKind::InvalidInput, None)
     );
+}
+
+/// One MSR's range.
+fn msr(msr: u32) -> MsrRange {
+    MsrRange {
+        first: msr,
+        last: msr,
+    }
+}
+
+#[test]
+fn sets_a_hypercall_policy_of_whole_fast_paths_only() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let id = partition.id().0;
+    let flush = FAST_PATHS[1].hypercalls;
+    // An hv without fast paths doesn't know the call.
+    let error = partition.set_hypercall_policy(flush).unwrap_err();
+    assert_eq!(
+        (error.kind(), error.status()),
+        (
+            io::ErrorKind::Unsupported,
+            Some(Status::INVALID_HYPERCALL_CODE)
+        )
+    );
+    fake.set_fast_paths(FastPaths(
+        FastPaths::HYPERCALL_PAGE.0 | FastPaths::REMOTE_FLUSH.0,
+    ));
+    partition.set_hypercall_policy(flush).unwrap();
+    assert_eq!(fake.hypercall_policy(id), flush);
+    // Part of the remote flush; the IPIs, which hv doesn't have; and a code of no fast path.
+    let refused: [&[TlfsCallCode]; 3] = [&flush[1..], FAST_PATHS[2].hypercalls, &[TlfsCallCode(1)]];
+    for codes in refused {
+        let error = partition.set_hypercall_policy(codes).unwrap_err();
+        assert_eq!(error.status(), Some(Status::INVALID_PARAMETER), "{codes:?}");
+    }
+    // The IPIs need hv's own local APICs, which the partition doesn't have.
+    fake.set_fast_paths(FastPaths(0b111));
+    let error = partition
+        .set_hypercall_policy(FAST_PATHS[2].hypercalls)
+        .unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    assert_eq!(fake.hypercall_policy(id), flush);
+    let error = (partition.set_hypercall_policy(&[flush[0]; 2041])).unwrap_err();
+    assert_eq!(
+        (error.kind(), error.status()),
+        (io::ErrorKind::InvalidInput, None)
+    );
+    // The policy needs the hypercall page's MSRs, all of them, for the partition to finalize.
+    let error = partition.finalize().unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    let error = partition.set_msr_policy(&[msr(MSR_HYPERCALL)]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    let mut ranges: Vec<_> = HANDLEABLE_MSRS.into_iter().map(msr).collect();
+    ranges.extend([msr(MSR_GUEST_OS_ID), msr(MSR_HYPERCALL)]);
+    partition.set_msr_policy(&ranges).unwrap();
+    partition.finalize().unwrap();
+    let error = partition.set_hypercall_policy(&[]).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARTITION_STATE));
+}
+
+#[test]
+fn takes_the_hypercall_page_msrs_only_from_an_hv_with_the_fast_path() {
+    let fake = FakeHv::new();
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let page = [msr(MSR_GUEST_OS_ID), msr(MSR_HYPERCALL)];
+    let error = partition.set_msr_policy(&page).unwrap_err();
+    assert_eq!(error.status(), Some(Status::INVALID_PARAMETER));
+    fake.set_fast_paths(FastPaths::HYPERCALL_PAGE);
+    partition.set_msr_policy(&page).unwrap();
+    assert_eq!(fake.msr_policy(partition.id().0), page);
+    // An empty hypercall policy needs neither.
+    partition.set_msr_policy(&[]).unwrap();
+    partition.finalize().unwrap();
 }
 
 #[test]

@@ -81,8 +81,10 @@ pub struct Block {
     shadow: bool,
     nmi_blocked: bool,
     injection: Option<Injection>,
-    interrupt_window: bool,
-    nmi_window: bool,
+    /// The interrupt-window control that the last plan set.
+    pub interrupt_window: bool,
+    /// The NMI-window control that the last plan set.
+    pub nmi_window: bool,
     intercepts: Intercepts,
     filter: Filter,
     cr0_owned: Owned,
@@ -304,6 +306,8 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The flushes that the CPU executed, in order.
+    pub flushes: Vec<Flush>,
     script: VecDeque<Run>,
 }
 
@@ -314,6 +318,7 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            flushes: Vec::new(),
             script: VecDeque::new(),
         }
     }
@@ -429,6 +434,7 @@ impl Processor for Cpu {
     }
 
     fn flush(&mut self, f: Flush) {
+        self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
             Flush::Vp(_) => {}

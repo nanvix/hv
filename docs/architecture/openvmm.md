@@ -12,10 +12,15 @@ other components.
 The backend lands in steps, and the sections below describe the design. On the fork's `hv/main`:
 - **Built:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID, reaches VP
   state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O and MMIO,
-  answers MSR exits, and runs OpenVMM's APIC: it injects the APIC's events through the run page, and halts a VP in
-  the VMM until its APIC has an event for it.
-- **In review, in this order:** starting APs with INIT and SIPI, which the backend ignores until then, so a child's
-  other VPs never start; the APIC's registers, through MMIO and MSRs; and then the Hyper-V interface.
+  answers MSR exits, and runs OpenVMM's APIC: it injects the APIC's events through the run page, halts a VP in the
+  VMM until its APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through
+  MMIO and MSRs. Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state,
+  which is in review on hv's side.
+- **In review:** the rest of the Hyper-V interface, which OpenVMM gives a child with its `--hv` option. Its CPUID
+  leaves and synthetic MSRs are built: the hypercall page, the VP index, the reference counter, the TSC's and the
+  APIC timer's frequencies, and the invariant-TSC control. In review, in this order: the SynIC, the hypercalls that
+  VMBus uses (`HvPostMessage` and `HvSignalEvent`), the reference TSC page, and a 50 ms floor on the period of
+  synthetic timers, a v0 limit.
 
 Until a handler lands, its exit ends the run with an error that names it.
 
@@ -100,13 +105,15 @@ sequenceDiagram
   bit or hv's own leaves, and keeps only what hv reports that it can virtualize: features, the XSAVE layout, and
   address widths. Over that, it merges the VMM's own leaves, which can hide features but not add them, and the
   topology. It gives each VP its APIC ID, and hides the TSC-deadline timer, which the user-mode APIC lacks, and
-  x2APIC when the topology has none. The leaves from `0x4000_0000` belong to the VMM, for the Hyper-V interface.
+  x2APIC when the topology has none; where it has x2APIC, each APIC starts in x2APIC mode. The leaves from
+  `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write, such as a ROM, is
-  mapped from a writable copy, read-only for the guest. Device models and the emulator then reach guest memory
-  through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root devices can DMA
-  into it too, and I/O can be zero-copy.
+  mapped from a writable copy, read-only for the guest, until `virt_hv` maps the ranges that `hvdrv` pins for reading
+  alone directly ([memory](memory.md#child-ram-pinning-and-mapping)). Device models and the emulator then reach
+  guest memory through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root
+  devices can DMA into it too, and I/O can be zero-copy.
 - **What can be guest memory:** so that `hvdrv` can pin it long-term for writing, the VMM allocates child RAM as
   anonymous, memfd, or hugetlbfs memory, shared or not, but never as a shared mapping of a regular file, which Linux
   doesn't pin that way. `hvdrv` pins a snapshot of the pages, so in v0 the VMM unmaps a range from the child before
@@ -195,7 +202,9 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   VP.
 - hv injects external interrupts only from vector 16 on, so the VMM drops a PIC interrupt whose vector the guest
   put below 16, as only a real-mode BIOS does, and ends it on its PIC, as the guest's EOI would.
-- EOIs, the APIC page, which isn't mapped in the child, and the x2APIC MSRs reach the APIC as exits.
+- EOIs, the APIC page, which isn't mapped in the child, and the x2APIC MSRs reach the APIC as exits. The APIC's task
+  priority is the VP's CR8, which hv keeps, since hv handles a child's CR8 accesses itself: the VMM reads and sets it
+  through hv's register calls, so its priority class is all that the TPR holds.
 - INIT and SIPI are APIC work too: on INIT, the VMM resets the VP's registers and keeps it from running; on SIPI, it
   starts the VP in real mode at the start-up page.
 
@@ -206,10 +215,13 @@ VP state that hv keeps. `virt_hv` will pick the stage for each partition when it
 
 ## The Hyper-V interface
 
-Once the backend hooks it up, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
-messages and events. For reference time, hv reports the TSC frequency and applies one TSC offset per partition, which
-the VMM sets as a partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM can give
-children a TSC-based reference page instead of a clock MSR that exits on every read.
+With OpenVMM's `--hv` option, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
+messages and events once the SynIC and its hypercalls land. For reference time, hv reports the TSC frequency and
+applies one TSC offset per partition, which the VMM sets as a partition property or by writing any of its VPs' TSC
+registers, as in Hyper-V. So the VMM can give children a TSC-based reference page instead of a clock MSR that exits
+on every read. In v0, periodic synthetic timers fire at most every 50 ms by default (in review): under nested
+virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
+until its stack overflows. An option of the VMM changes the floor, or removes it.
 
 ## Design rationale
 
@@ -227,9 +239,11 @@ children a TSC-based reference page instead of a clock MSR that exits on every r
 
 ## Open points
 
-- Whether `hvdrv` may pin memory for reading only, so that a range that the guest may not write needn't be copied.
-  The recommendation allows it only for memory that the VMM could make writable, so that a child never writes memory
-  that its VMM couldn't (an owner question).
+- Mapping a range that the guest may not write through `hvdrv`'s pins for reading alone, instead of a copy
+  (`openvmm-virt-hv`).
+- Guest memory whose mapping changes while it's mapped, such as OpenVMM's device regions, which v0 refuses: either
+  `virt_hv` unmaps a range in hv whenever OpenVMM changes it, or `hvdrv` follows the VMM's address space itself, as
+  an MMU notifier would, which would change `hvdrv`'s design and is the owner's call (`openvmm-virt-hv`, later).
 
 Related: [root-side software](root-software.md), [exits and interrupts](exits-and-interrupts.md), [vLAPIC](vlapic.md),
 [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md).
