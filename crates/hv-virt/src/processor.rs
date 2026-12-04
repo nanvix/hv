@@ -11,6 +11,8 @@ use crate::block::ControlBlock;
 #[cfg(verus_only)]
 use crate::block::spec::{Placement, controls_wf};
 use crate::caps::Caps;
+#[cfg(verus_only)]
+use crate::event::Injection;
 use crate::exit::ExitInfo;
 use crate::flush::Flush;
 #[cfg(verus_only)]
@@ -168,10 +170,12 @@ pub trait Processor {
     /// whose effects or state VM transitions don't switch (`Guest::child_owned`). The exit leaves
     /// the block valid, which a backend can make sure of without trusting the hardware: VMX checks
     /// the state that the exit saved and, should a check fail, puts back the guest state from
-    /// before the entry and reports an unsupported exit. A backend may hold the entry back when hv
-    /// has work for the CPU (`Exit::Gated`), and a machine check may fail it (`Exit::MachineCheck`
-    /// with `entry`): then nothing runs, the block keeps its launch state, and the planned
-    /// injection comes back as interrupted (`Exit::entered`).
+    /// before the entry and reports an unsupported exit. An exit that interrupts an NMI's delivery
+    /// leaves NMIs unblocked, since no handler runs yet: the backend drops the blocking that the
+    /// processor set for that delivery (VMX), so that hv can deliver the NMI again. A backend may
+    /// hold the entry back when hv has work for the CPU (`Exit::Gated`), and a machine check may
+    /// fail it (`Exit::MachineCheck` with `entry`): then nothing runs, the block keeps its launch
+    /// state, and the planned injection comes back as interrupted (`Exit::entered`).
     fn enter(&mut self, block: &mut Self::Block) -> (info: ExitInfo)
         requires
             old(self).current() == Some(old(block).placement().id),
@@ -197,6 +201,8 @@ pub trait Processor {
                 &&& final(block).guest() == (Guest { injection: None, ..old(block).guest() })
                 &&& info.interrupted == old(block).guest().injection
             },
+            info.exit.entered() && info.interrupted == Some(Injection::Nmi)
+                ==> !final(block).guest().nmi_blocked,
             final(self).valid(final(block)),
             final(self).controls_ok(final(block)) == old(self).controls_ok(old(block)),
             old(block).canonical() ==> final(block).canonical(),
