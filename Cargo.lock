@@ -233,6 +233,7 @@ dependencies = [
  "hv-virt",
  "hv-vmx",
  "hv-vp",
+ "vstd",
 ]
 
 [[package]]
@@ -375,6 +376,7 @@ name = "hv-spec"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-hwspec",
  "vstd",
 ]
 

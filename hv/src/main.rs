@@ -8,6 +8,8 @@ extern crate alloc;
 mod acpi;
 mod ap;
 mod apic;
+#[cfg(feature = "test-child")]
+mod child_smoke;
 mod entry;
 mod exception;
 mod frames;
@@ -26,6 +28,7 @@ mod hooks;
 mod idt;
 #[cfg(not(feature = "test-root"))]
 mod linux;
+mod locks;
 mod log;
 mod mce;
 mod memory;
@@ -74,6 +77,10 @@ const CPUID_MCE: u32 = 1 << 7;
 const CR4_OSXSAVE: u64 = 1 << 18;
 const CPUID_XSAVE: u32 = 1 << 26;
 
+/// CR0.CD and CR0.NW: hv runs with both clear, the processor's normal cache mode.
+const CR0_CD: u64 = 1 << 30;
+const CR0_NW: u64 = 1 << 29;
+
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
@@ -111,6 +118,17 @@ extern "C" fn main(boot_info: u64) -> ! {
     // no extended state of its own, so XCR0 holds only the root's: neither bit changes hv's running
     // state. The APs take this CR4 over, and each CPU's VMCSs return to it.
     unsafe { cr::write_cr4(cr::read_cr4() | mce | xsave) };
+    // Caches on and coherent, before the APs take this CR0 over (`trampoline`) and before any VM
+    // entry, which never loads CD or NW: firmware may leave either set, and with CD, NW stops the
+    // caches' coherency (SDM Vol. 3A, table 12-5), on which the state that hv's CPUs share relies.
+    // WBINVD first writes back what the caches held apart from memory.
+    let cr0 = cr::read_cr0();
+    if cr0 & (CR0_CD | CR0_NW) != 0 {
+        cpu::wbinvd();
+        // SAFETY: only CD and NW change, to the normal cache mode, and nothing in hv relies on its
+        // caches being off.
+        unsafe { cr::write_cr0(cr0 & !(CR0_CD | CR0_NW)) };
+    }
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -122,6 +140,10 @@ extern "C" fn main(boot_info: u64) -> ! {
         "bootstrap processor: CPU {}, x2APIC ID {}",
         cpu.index, cpu.apic_id
     );
+    if cr::read_cr0() & (CR0_CD | CR0_NW) != 0 {
+        stop::fatal(|| error!("CR0.CD or CR0.NW stays set"));
+    }
+    info!("caches on: CR0.CD and CR0.NW clear");
     if !machine_checks {
         log::write(
             LogLevel::WARN,
@@ -133,6 +155,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let _boot = log::start_persistent(layout.persistent_log);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
+    // Firmware must have locked the registers that place memory and closed SMRAM, or the root
+    // could remap memory around hv or write SMM code (docs/architecture/boot.md, "VT-d first").
+    locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
     let (dmar, io) = {
@@ -196,6 +221,11 @@ extern "C" fn main(boot_info: u64) -> ! {
     unsafe {
         vmx_smoke::run(cpu)
     };
+    #[cfg(feature = "test-child")]
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe {
+        child_smoke::run(cpu)
+    };
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
@@ -210,6 +240,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
     unsafe {
         vmx_smoke::adopt(cpu)
+    };
+    #[cfg(feature = "test-child")]
+    // SAFETY: this is the bootstrap processor's data, and no root vCPU holds its VMX state yet.
+    unsafe {
+        child_smoke::migrate(cpu);
+        child_smoke::delivery_loop(cpu);
+        child_smoke::interrupt(cpu);
     };
     for cpu in percpu::cpus()
         .iter()
@@ -234,6 +271,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
+            partition_cap: boot.hv.partition_cap(),
         },
     );
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
