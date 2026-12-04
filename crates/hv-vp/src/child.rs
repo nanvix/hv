@@ -253,12 +253,15 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         } else {
             None
         };
-        let interrupt_window = vmm_interrupt(windows, rec.cr8);
+        // The VMM's windows wait while a delivery is held: the VP takes no other event before it,
+        // and `plan` opens only the window that the held delivery needs.
+        let interrupt_window = held.is_none() && vmm_interrupt(windows, rec.cr8);
+        let nmi_window = held.is_none() && windows.nmi;
         rec.block.set_plan(
             Plan {
                 inject: mine.inject,
                 interrupt_window: mine.interrupt_window || interrupt_window,
-                nmi_window: mine.nmi_window || windows.nmi,
+                nmi_window: mine.nmi_window || nmi_window,
             },
         );
         rec.block.set_tsc_offset(host.tsc_offset());
@@ -276,7 +279,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         }
         let vmm_window = match info.exit {
             Exit::InterruptWindow => interrupt_window && !mine.interrupt_window,
-            Exit::NmiWindow => windows.nmi && !mine.nmi_window,
+            Exit::NmiWindow => nmi_window && !mine.nmi_window,
             _ => false,
         };
         let covered = match info.exit {
