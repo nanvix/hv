@@ -19,4 +19,4 @@ export RUSTUP_TOOLCHAIN=system
 make -s -C "$kernel" M="$src" MO="$out/module" -j"${HV_JOBS:-8}" \
     KRUSTFLAGS="-Dwarnings --cfg hvdrv_fake" KCFLAGS=-Werror CLIPPY=1 modules
 cp "$out/module/hvdrv.ko" "$src/tests/check.sh" "$out/"
-clippy-driver --edition 2021 -O -Dwarnings "$src/tests/user.rs" -o "$out/hvdrv-test"
+clippy-driver --edition 2021 -O -Dwarnings "$src/tests/user/main.rs" -o "$out/hvdrv-test"

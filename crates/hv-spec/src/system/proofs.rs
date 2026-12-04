@@ -4,6 +4,7 @@
 use vstd::prelude::*;
 
 use super::*;
+use crate::intercepts::*;
 use crate::invariant::*;
 
 verus! {
@@ -63,6 +64,21 @@ pub proof fn lemma_init_exists()
         ept_gen: 0,
     };
     let domain = Domain { owner: ROOT, map: root_identity(frames, Perms::dma()) };
+    // The strictest intercepts: hv contains every MSR access, and the platform has no sleep
+    // register and no SMI command port.
+    let intercepts = RootIntercepts {
+        msrs: Seq::empty(),
+        msr_default: MsrHandling::Contained,
+        cr4_owned: CR4_CONFINED,
+        vmx: Answer::Ud,
+        getsec: Answer::Ud,
+        invd: Answer::Wbinvd,
+        pm1: Seq::empty(),
+        pm1_only: true,
+        smi_cmd: 0,
+        s4bios_req: 0,
+        smi: None,
+    };
     let s = State {
         frames,
         partitions: map![ROOT => root],
@@ -77,8 +93,14 @@ pub proof fn lemma_init_exists()
             smt: false,
             cores: map![cpu => core],
             tsc_frequency: 1_000_000_000,
+            partition_cap: 256,
+            enterable: Set::empty(),
+            root_intercepts: intercepts,
         },
     };
+    assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
+    reveal(confines);
+    assert(confines(intercepts));
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
     assert(s.partitions.dom() =~= set![ROOT]);
     assert(s.domains.dom() =~= set![ROOT_DOMAIN]);
@@ -95,12 +117,13 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         inv(post),
 {
     match step {
-        Step::Hypercall { cpu, call, outcome } => hypercall::proofs::lemma_hypercall(
+        Step::Hypercall { cpu, call, outcome, len } => hypercall::proofs::lemma_hypercall(
             pre,
             post,
             cpu,
             call,
             outcome,
+            len,
         ),
         Step::Exit { cpu, exit, info } => exit::proofs::lemma_exit(pre, post, cpu, exit, info),
         Step::Inject { cpu, event } => exit::proofs::lemma_inject(pre, post, cpu, event),
@@ -126,6 +149,23 @@ pub proof fn lemma_next(pre: State, post: State, step: Step)
         ),
         Step::PoolRelease { frame } => env::proofs::lemma_pool_release(pre, post, frame),
         Step::Invalidate { partition } => env::proofs::lemma_invalidate(pre, post, partition),
+    }
+}
+
+/// Every run of steps preserves the invariant.
+pub proof fn lemma_runs_inv(s: State, steps: Seq<Step>, t: State)
+    requires
+        inv(s),
+        runs(s, steps, t),
+    ensures
+        inv(t),
+    decreases steps.len(),
+{
+    if steps.len() > 0 {
+        let mid = choose|mid: State| #[trigger]
+            next(s, mid, steps[0]) && runs(mid, steps.drop_first(), t);
+        lemma_next(s, mid, steps[0]);
+        lemma_runs_inv(mid, steps.drop_first(), t);
     }
 }
 
