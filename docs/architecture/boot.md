@@ -21,7 +21,9 @@ its deposit pool, the most partitions that it holds, the root's included, and ho
 before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
 most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
 21 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
-of being ignored.
+of being ignored. One more setting is for development platforms only and weakens hv's protections:
+`unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
+as on QEMU. It's off by default, and hv logs a warning on every boot with it, whatever the log level.
 
 ## End-to-end sequence
 
