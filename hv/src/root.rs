@@ -10,7 +10,7 @@
 //! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
 //! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
 //! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
-//! next entry (`watchdog`).
+//! next entry, except while a vCPU waits for its SIPI (`watchdog`).
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
 //! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
 //! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
@@ -341,16 +341,19 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
+        stop::park_if_stopping();
         watchdog::leave();
         let info = vmx.enter(&mut block);
+        // Back in hv, even when the gate held the entry back: the watchdog times the work that
+        // the gate left to the loop too, and this CPU checks the others.
+        watchdog::enter();
+        watchdog::check();
         interrupted = info.interrupted;
         if info.exit == Exit::Gated {
             continue;
         }
-        watchdog::enter();
         stats::exit(true, info.reason);
-        watchdog::check();
-        if info.exit == Exit::MachineCheck {
+        if matches!(info.exit, Exit::MachineCheck { .. }) {
             interrupted = Some(machine_check(index, &block, info, &mut local, &mut held));
             continue;
         }
@@ -463,9 +466,10 @@ fn reset(index: usize, why: &str) -> ! {
 /// Reflects the machine check that failed the entry `info` to the root vCPU of `block`, on the CPU
 /// with index `index`, into the vCPU: the root handles its own machine checks, as on bare metal
 /// (docs/architecture/crash-diagnostics.md), so hv returns #MC, without an error code, for the
-/// next entry. The event that the entry would have delivered follows it, as
-/// `hv_virt::reflect::reflection` combines them: an NMI is owed again, and an external interrupt is
-/// `held` until the vCPU can take it. A machine check while the vCPU took a double fault or another
+/// next entry. The event that the entry would have delivered yields to it, as
+/// `hv_virt::reflect::reflection` has it: an exception or a software event is discarded, as the
+/// processor discards one that a machine check outranks, an NMI is owed again, and an external
+/// interrupt is `held` until the vCPU can take it. A machine check while the vCPU took another
 /// machine check would shut the processor down, so hv resets the platform.
 fn machine_check(
     index: usize,
@@ -492,10 +496,7 @@ fn machine_check(
             }
             now
         }
-        Reflection::Shutdown => reset(
-            index,
-            "a machine check while it took a double fault or a machine check",
-        ),
+        Reflection::Shutdown => reset(index, "a machine check while it took a machine check"),
     }
 }
 
