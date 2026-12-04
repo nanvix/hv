@@ -75,9 +75,6 @@ pub const VMEXIT_INVLPG: u64 = 0x79;
 
 pub const VMEXIT_RDTSCP: u64 = 0x87;
 
-/// INVLPGB, through intercept vector 5's bit 0.
-pub const VMEXIT_INVLPGB: u64 = 0xa0;
-
 /// Bit `n` of the bit array at `base`: bit `n % 8` of byte `n / 8`, read from memory as one
 /// little-endian 64-bit word per 8-byte-aligned address.
 pub open spec fn map_bit(mem: PhysMem, base: PhysAddr, n: u64) -> bool {
