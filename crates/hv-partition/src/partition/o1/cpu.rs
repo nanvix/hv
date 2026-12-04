@@ -157,7 +157,7 @@ proof fn lemma_tagged(
 
 /// A cache that holds nothing tagged with the EPTRTA of `eptp` is what hv-paging's model allows,
 /// from any memory on.
-proof fn lemma_clean_ok(
+pub(super) proof fn lemma_clean_ok(
     tlb: TlbState,
     h: Seq<Map<u64, Seq<u64>>>,
     n: int,

@@ -15,7 +15,7 @@
 //!
 //! From them, every mapping that the CPU caches stays tagged with a partition that it holds a pair
 //! of (`lemma_hold_tags`), and, for each live pair of a partition that the hold keeps, what the CPU
-//! caches at the end is what hv-paging's model allows (to follow, with the hold's pair lemma).
+//! caches at the end is what hv-paging's model allows (`pair::lemma_hold_pair`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
@@ -27,6 +27,8 @@ use hv_spec::prim::*;
 use vstd::prelude::*;
 
 use super::cpu::{lemma_paired_more, paired, tags_paired};
+
+pub mod pair;
 
 verus! {
 
