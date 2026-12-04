@@ -65,6 +65,7 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 /// A call that refreshed VP `v` of a child takes effect where the VP ran meanwhile: from the view
@@ -295,6 +296,7 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     crate::partition::pool_side::lemma_taken(before, after, pre);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 /// Deleting VP `v`, which the lock holder's view shows idle, once its records returned to the free
@@ -415,6 +417,7 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 /// `names_of` holds each name in the list.
@@ -685,6 +688,7 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 /// Once the lock holder held VP `v`, `pre` with the VP refreshed from its record is where a call on
@@ -860,6 +864,7 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 /// A table whose VP directory changed only VP `v`, to `vp`, with the same run state, refines `pre`
@@ -934,6 +939,7 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 } // verus!
