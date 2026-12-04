@@ -1,0 +1,79 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+
+use hv_console::persist::Region;
+
+use super::{Prevlog, cause};
+use crate::ladder::Cause;
+
+/// The bytes of a persistent log region as hv lays it out: zeroed, started over for `boot`, and
+/// then with `log` written to it, as hvloader copies it to `prevlog.bin`.
+fn region(boot: u64, log: &[u8]) -> Vec<u8> {
+    let layout = Layout::new::<Region>();
+    // SAFETY: zeroed bytes are a valid region (integers and bytes only), which nothing else
+    // references, and which is freed once copied.
+    unsafe {
+        let region = alloc_zeroed(layout).cast::<Region>();
+        assert!(!region.is_null());
+        (*region).restart(boot);
+        (*region).write(log);
+        let bytes = std::slice::from_raw_parts(region.cast::<u8>(), layout.size()).to_vec();
+        dealloc(region.cast(), layout);
+        bytes
+    }
+}
+
+#[test]
+fn copies_of_hvs_region_read_back_its_log_in_order() {
+    let log = Prevlog::parse(&region(7, b"hv: version 0.1.0\nhv: starting the root\n")).unwrap();
+    assert_eq!(log.boot, 7);
+    assert_eq!(log.text, b"hv: version 0.1.0\nhv: starting the root\n");
+    // Past the ring's 64 KiB, the oldest bytes are gone, and the rest stays in order.
+    let long: Vec<u8> = (0..70_000u32).map(|i| b'a' + (i % 26) as u8).collect();
+    let log = Prevlog::parse(&region(8, &long)).unwrap();
+    assert_eq!(log.text, long[70_000 - 0x1_0000..]);
+}
+
+#[test]
+fn only_a_region_whose_header_checks_out_has_a_log() {
+    let good = region(7, b"hv: version 0.1.0\n");
+    for at in [0, 8, 12, 16, 24] {
+        let mut bad = good.clone();
+        bad[at] ^= 1;
+        assert!(Prevlog::parse(&bad).is_none(), "byte {at}");
+    }
+    assert!(Prevlog::parse(&good[..good.len() - 1]).is_none());
+    assert!(Prevlog::parse(&[]).is_none());
+}
+
+#[test]
+fn the_lost_boots_log_says_why_it_ended() {
+    let log = |boot, text: &str| Prevlog::parse(&region(boot, text.as_bytes())).unwrap();
+    let before = log(4, "hv: version 0.1.0\nhv: starting the root\n");
+    let refused = log(
+        5,
+        "hv: version 0.1.0\nhv: error: VT-d unit 0: slow\n\
+         hv: error: hv refuses to start: the firmware lists no DMAR\n",
+    );
+    assert_eq!(
+        cause(Some(&refused), Some(&before), true),
+        Cause::Refused("hv refuses to start: the firmware lists no DMAR".to_owned())
+    );
+    let stopped = log(
+        5,
+        "hv: version 0.1.0\nhv: error: CPU 2 is stuck\nhv: error: and more\n",
+    );
+    assert_eq!(
+        cause(Some(&stopped), None, false),
+        Cause::Stopped("CPU 2 is stuck".to_owned())
+    );
+    // A region that no boot of hv wrote since the lost boot started holds an older boot's log.
+    let stale = log(4, "hv: error: hv refuses to start: an older boot's\n");
+    assert_eq!(cause(Some(&stale), Some(&before), true), Cause::Hung);
+    assert_eq!(cause(Some(&stale), Some(&before), false), Cause::Unknown);
+    let quiet = log(5, "hv: version 0.1.0\n");
+    assert_eq!(cause(Some(&quiet), Some(&before), true), Cause::Hung);
+    assert_eq!(cause(None, Some(&before), false), Cause::Unknown);
+}

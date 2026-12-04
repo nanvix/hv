@@ -33,6 +33,7 @@ pub struct Lost {
 
 /// What ended a lost boot, from the evidence that this boot found: hvloader's copy of hv's log,
 /// and the platform watchdog's record.
+#[derive(Debug, PartialEq, Eq)]
 pub enum Cause {
     /// hv refused to start: its line.
     Refused(String),

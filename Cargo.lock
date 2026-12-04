@@ -262,6 +262,7 @@ name = "hv-bm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hv-console",
  "serde",
  "serde_json",
  "toml",
