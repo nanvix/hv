@@ -198,11 +198,14 @@ impl FromIterator<u64> for Hidden {
 }
 
 /// The root's identity map, in its EPT or its device domain: the frames that it hid, and in the
-/// EPT, the MTRR values that its memory types follow. While `full` is on, hides and splits fail,
-/// as when a split finds no table. While `splits` is on, new MTRR values cut a large page.
+/// EPT, the address of its root table, how many frames after the root table's its reserve holds,
+/// and the MTRR values that its memory types follow. While `full` is on, hides and splits fail, as
+/// when a split finds no table. While `splits` is on, new MTRR values cut a large page.
 #[derive(Default)]
 pub struct RootMap {
     pub hidden: Hidden,
+    pub root: u64,
+    pub reserve: u64,
     pub mtrrs: u64,
     pub full: Switch,
     pub splits: Switch,
@@ -236,6 +239,16 @@ impl RootEpt for RootMap {
 
     fn current_mtrrs(&self) -> &u64 {
         &self.mtrrs
+    }
+
+    fn root(&self) -> u64 {
+        self.root
+    }
+
+    /// The root table's frame and the `reserve` frames after it: a map that never splits takes no
+    /// table from them, but `Partitions::new` checks them all.
+    fn reserve_span(&self) -> (u64, u64) {
+        (self.root / 4096, self.root / 4096 + 1 + self.reserve)
     }
 
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {

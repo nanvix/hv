@@ -22,7 +22,7 @@ use hv_paging::ept::cache::translated;
 #[cfg(verus_only)]
 use hv_paging::format::MAX_PHYS;
 #[cfg(verus_only)]
-use hv_paging::table::spec::{disciplined, walk_wf};
+use hv_paging::table::spec::{disciplined, growing, shrinking, walk_wf};
 #[cfg(verus_only)]
 use hv_shootdown::protocol::Op;
 #[cfg(verus_only)]
@@ -31,9 +31,6 @@ use hv_shootdown::refinement::{holds, old_or_new};
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
 
-// The doubles' old path, for tests that still name it.
-#[cfg(test)]
-pub use crate::doubles::ports as mock;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod vps;
@@ -216,6 +213,38 @@ pub trait AddressSpace: Sized {
             ),
     ;
 
+    /// The EPT's raw history, as hardware that walks it needs it (T4's O1): a memory for each
+    /// memory of the view's, the walks of the last one reading only well-formed entries of
+    /// tables in it, from the root table, which is one of the tables.
+    proof fn lemma_history(&self)
+        requires
+            self.wf(),
+        ensures
+            self.memories().len() == self.history().len(),
+            disciplined::<Ept>(
+                self.history(),
+                self.history().len() - 1,
+                (self.root_table() * 4096) as u64,
+                4,
+                2,
+                self.max_phys(),
+            ),
+            self.tables().contains(self.root_table()),
+    ;
+
+    /// The EPT's last memory holds exactly its tables' frames. So a table that a change gives
+    /// back is in no later memory while the changes only lose frames (`shrinking`).
+    proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.history().len(),
+            forall|a: u64| #[trigger]
+                self.history().last().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                    (a / 4096) as nat,
+                ),
+    ;
+
     /// The frame that guest frame `gfn` translates to, and its rights, if it's mapped.
     fn lookup(&self, gfn: u64) -> (r: Option<(u64, Rights)>)
         requires
@@ -248,6 +277,7 @@ pub trait AddressSpace: Sized {
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
             final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -301,6 +331,7 @@ pub trait AddressSpace: Sized {
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
             final(self).max_phys() == old(self).max_phys(),
+            shrinking(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -354,6 +385,7 @@ pub trait AddressSpace: Sized {
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
             final(self).max_phys() == old(self).max_phys(),
+            shrinking(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -432,6 +464,7 @@ pub trait AddressSpace: Sized {
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
             final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -487,6 +520,7 @@ pub trait AddressSpace: Sized {
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
             final(self).max_phys() == old(self).max_phys(),
+            shrinking(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -545,6 +579,7 @@ pub trait AddressSpace: Sized {
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
             final(self).max_phys() == old(self).max_phys(),
+            shrinking(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -630,6 +665,14 @@ pub trait RootEpt: Sized {
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
 
+    /// The frames that hold the EPT's tables.
+    spec fn tables(&self) -> Set<Frame>;
+
+    /// The frames that the EPT's tables come from: the ones that hold them, and the ones that it
+    /// may take for more tables, in hv's own memory. They don't change, and `Partitions::new`
+    /// checks that the frame table marks them as hv's.
+    spec fn reserve(&self) -> Set<Frame>;
+
     /// The MTRR values that the memory types of its translations follow.
     spec fn mtrrs(&self) -> Self::Mtrrs;
 
@@ -687,6 +730,38 @@ pub trait RootEpt: Sized {
             ),
     ;
 
+    /// The EPT's raw history, as hardware that walks it needs it (T4's O1): a memory for each
+    /// memory of the view's, the walks of the last one reading only well-formed entries of
+    /// tables in it, from the root table, with pages of at most 1 GiB.
+    proof fn lemma_history(&self)
+        requires
+            self.wf(),
+        ensures
+            self.memories().len() == self.history().len(),
+            disciplined::<Ept>(
+                self.history(),
+                self.history().len() - 1,
+                (self.root_table() * 4096) as u64,
+                4,
+                self.max_leaf(),
+                self.max_phys(),
+            ),
+            self.max_leaf() <= 3,
+    ;
+
+    /// The EPT's last memory holds exactly its tables' frames, which are among its reserve's.
+    proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.history().len(),
+            forall|a: u64| #[trigger]
+                self.history().last().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                    (a / 4096) as nat,
+                ),
+            self.tables() <= self.reserve(),
+    ;
+
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
     fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
         requires
@@ -695,8 +770,10 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -736,8 +813,10 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -772,6 +851,22 @@ pub trait RootEpt: Sized {
             *mtrrs == self.mtrrs(),
     ;
 
+    /// The physical address of the root table, which the EPT pointer names.
+    fn root(&self) -> (r: u64)
+        requires
+            self.wf(),
+        ensures
+            r as nat == self.root_table() * 4096,
+    ;
+
+    /// The frames of the reserve: `r.0` up to `r.1`.
+    fn reserve_span(&self) -> (r: (u64, u64))
+        requires
+            self.wf(),
+        ensures
+            forall|f: Frame| #[trigger] self.reserve().contains(f) <==> r.0 <= f < r.1,
+    ;
+
     /// Splits the large pages that the memory types of MTRR values `new` cut, keeping every
     /// translation and its memory type, and returns whether it split any. The tables come from
     /// hv's own memory. When there aren't enough, it fails with the translations, their types and
@@ -785,8 +880,10 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
@@ -824,8 +921,10 @@ pub trait RootEpt: Sized {
         ensures
             final(self).wf(),
             final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
             final(self).max_leaf() == old(self).max_leaf(),
             final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
             old(self).history().len() <= final(self).history().len(),
             forall|k: int|
                 0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
