@@ -124,6 +124,26 @@ pub proof fn lemma_observed_exit(
                 || exit is TripleFault || exit is PortIo || exit is Vmcall || exit is Hlt
                 || exit is Deliverable || exit is Yield {
                 lemma_view_to_root(s1, s2, p, cpu, exit, info);
+            } else if exit is FastCall || exit is FlushDone {
+                // A call that hv handles itself reads and writes only `p`'s partition.
+                match exit {
+                    crate::exit::Exit::FastCall { input } => {
+                        let c = crate::exit::flush::child_call(s1.vp(v).regs, input);
+                        crate::exit::proofs::lemma_fast_call_shape(s1, v, c, info);
+                        crate::exit::proofs::lemma_fast_call_shape(s2, v, c, info);
+                    },
+                    _ => {
+                        crate::exit::proofs::lemma_flush_done_shape(s1, v, info);
+                        crate::exit::proofs::lemma_flush_done_shape(s2, v, info);
+                    },
+                }
+                // The pre-states' partitions differ only in their generations, which the call
+                // neither reads nor writes, so the post-states' differ only there too.
+                let (a, b) = (s1.partitions[p], s2.partitions[p]);
+                assert(b == Partition { ept_gen: b.ept_gen, ..a });
+                let (a2, b2) = (t1.partitions[p], t2.partitions[p]);
+                assert(b2 == Partition { ept_gen: b2.ept_gen, ..a2 });
+                lemma_view_with_partition(s1, s2, p, a2, b2);
             } else if crate::exit::page_exit(v, exit) {
                 match exit {
                     crate::exit::Exit::Msr { msr, write } => {

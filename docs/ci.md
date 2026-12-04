@@ -102,11 +102,12 @@ which the build image installs, whenever it runs: for a change to `root/libhv`, 
 Actions usage", until a maintainer turns them back on, so hv's repository runs the check on demand instead:
 `gh workflow run virt-hv.yml -R nanvix/hv -f ref=<commit>` checks the fork out at the commit, and runs OpenVMM's
 rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes from the fork's `hv/main`, then
-clippy (`-D warnings`), rustdoc, and the tests of `virt_hv` alone, with OpenVMM's toolchain and `--locked`. A
-`virt_hv` pull request's body links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its
-pull requests if its workflows come back. The run executes the commit's build scripts and tests on `main`'s ref, in
-`main`'s cache scope, so the job has no cache step, and so it can't write cache entries that hv's CI would restore;
-dispatch it only on commits that the fleet wrote and that you've read.
+clippy (`-D warnings`) and rustdoc of `virt_hv`, and the tests of `virt_hv` and of `hv1_emulator`, which the fork
+changes for `virt_hv` too, with OpenVMM's toolchain and `--locked`. A `virt_hv` pull request's body links the run on
+its head. The fork's own `hv-virt-hv.yml` runs the same steps on its pull requests if its workflows come back. The run
+executes the commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so the job has no cache step,
+and so it can't write cache entries that hv's CI would restore; dispatch it only on commits that the fleet wrote and
+that you've read.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
