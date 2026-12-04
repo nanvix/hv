@@ -9,12 +9,13 @@
 //! - COM1 reads return all ones and its writes are dropped;
 //! - a write that sets SLP_EN in a PM1 control register is dropped unless its sleep type is the
 //!   platform's S5, and every such write is dropped without one;
-//! - string I/O to a port that hv owns or polices, or that wraps past FFFFh, raises #GP;
+//! - an access that wraps past FFFFh raises #GP, and so does string I/O to a port that hv owns or
+//!   polices;
 //! - every other access is the root's own, and whatever hv doesn't forward exits to it.
 //!
-//! An access that wraps past FFFFh touches ports 0 and up, as the SDM has it (Vol. 3C, 26.1.3).
-//! hv forwards a plain IN or OUT that wraps, so that it touches no port that hv polices there, the
-//! model keeps the PM1 control registers at port 4 and up (#608 makes a wrapping access raise #GP).
+//! An access that wraps past FFFFh would touch ports 0 and up, as the SDM has it (Vol. 3C,
+//! 26.1.3), where hv may police ports, so hv refuses it whatever it would touch there. The model's
+//! platforms have no SMI command port, where hv drops the root's S4BIOS requests too.
 
 use arbitrary::Arbitrary;
 use hv_partition::root::io::{self, Outcome};
@@ -32,7 +33,8 @@ const SLP_TYP_SHIFT: u32 = 2;
 const FIRST_PM1: u32 = 4;
 
 /// What the root's port I/O depends on (`io::Config`): whether hv's console owns COM1, the PM1a
-/// and PM1b control registers, and the PM1a and PM1b sleep types of S5, if the DSDT has \_S5_.
+/// and PM1b control registers, and the PM1a and PM1b sleep types of S5, if the DSDT has \_S5_. The
+/// platform has no SMI command port.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
 pub(super) struct Ports {
     pub(super) com1: bool,
@@ -87,6 +89,7 @@ impl Ports {
             pm1a: self.pm1a.map(Pm1::register),
             pm1b: self.pm1b.map(Pm1::register),
             s5: self.s5,
+            smi: None,
         }
     }
 }
@@ -142,9 +145,12 @@ fn expected(port: u16, size: u32, write: Option<u32>, string: bool, c: &io::Conf
             (false, Some(_)) => Outcome::Dropped,
         };
     }
+    if wraps {
+        return Outcome::Gp;
+    }
     if string {
         let polices = ports.iter().any(|&p| exits(p, c));
-        return if wraps || polices {
+        return if polices {
             Outcome::Gp
         } else {
             Outcome::Forward
