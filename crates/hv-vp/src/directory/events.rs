@@ -246,16 +246,15 @@ fn same(a: &[u64; WORDS], b: &[u64; WORDS]) -> (r: bool)
     ensures
         r == (a@ == b@),
 {
-    let r = a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] && a[4] == b[4];
     proof {
-        if r {
+        if a@[0] == b@[0] && a@[1] == b@[1] && a@[2] == b@[2] && a@[3] == b@[3] && a@[4] == b@[4] {
             assert forall|i: int| 0 <= i < WORDS implies a@[i] == b@[i] by {
                 assert(i == 0 || i == 1 || i == 2 || i == 3 || i == 4);
             }
             assert(a@ =~= b@);
         }
     }
-    r
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] && a[4] == b[4]
 }
 
 /// The highest external interrupt that the words `words` assert, if any.
