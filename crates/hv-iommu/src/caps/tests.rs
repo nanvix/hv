@@ -3,12 +3,12 @@
 
 use super::*;
 use crate::regs::Regs;
-use crate::regs::sim::{QEMU_CAP, QEMU_ECAP, QEMU_HAW_FIELD, QEMU_VER, Sim};
+use crate::regs::sim::{QEMU_CAP, QEMU_ECAP, QEMU_HAW, QEMU_HAW_FIELD, QEMU_VER, Sim};
 
 #[test]
 fn decodes_qemu_registers() {
     let sim = Sim::default();
-    let regs = Regs::new(&sim);
+    let regs = Regs::new(&sim, QEMU_HAW);
     let caps = Caps::new(QEMU_HAW_FIELD, regs.ver(), regs.cap(), regs.ecap());
     let expected = Caps {
         haw: 48,
