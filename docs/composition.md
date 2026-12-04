@@ -429,8 +429,8 @@ over its pool's frames (`hv/src/world.rs`, #1299), the children's filter (#1302)
 #810's control block, built and verified on two trusted primitives (#821), and the policy (#845, #847, #857, #858),
 and the glue's side of Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and
 `Table::census` (#1123, #679). In review:
-- the ports: the rest of the VP directory's port implementation, a stack on #858 up to the port's implementation
-  (#1310 to #1314); the blocks glue comes with the VP port;
+- the ports: the rest of the VP directory's port implementation, a stack from #865, whose parent layers are on main,
+  up to the port's implementation (#1310 to #1314); the blocks glue comes with the VP port;
 - DispatchVp (#774) and the MTRR arm (#758);
 - #749, which implements `Table::census` over `Partitions::census`.
 
