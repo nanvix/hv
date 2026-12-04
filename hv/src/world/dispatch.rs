@@ -103,6 +103,11 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     if vp >= MAX_VPS {
         return Err(Status::INVALID_VP_INDEX);
     }
+    // A child's IA32_SPEC_CTRL value moves with its VP, so only the CPUs that enumerate the boot
+    // CPU's controls of the MSR run children (hv-vp's verified `Enumerated::same_controls`).
+    if !mitigation::runs_children() {
+        return Err(Status::FEATURE_UNAVAILABLE);
+    }
     let index = cpu.index as usize;
     let slot = vps.slot(partition, vp);
     let mut host = Child {
