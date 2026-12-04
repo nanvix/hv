@@ -14,7 +14,7 @@ verus! {
 
 /// Frames `start..end` all have owner `v`: counting up to `end` the frames that `st` owns adds
 /// all of them if `v` is `st`, and none otherwise.
-pub(super) proof fn lemma_count_run(
+pub(crate) proof fn lemma_count_run(
     m: Map<Frame, FrameState>,
     st: FrameState,
     v: FrameState,
@@ -35,6 +35,70 @@ pub(super) proof fn lemma_count_run(
     if start < end {
         lemma_count_run(m, st, v, start, (end - 1) as nat);
         assert(m[(end - 1) as nat] == v);
+    }
+}
+
+/// Owners that agree on the frames below `n` give them the same counts.
+proof fn lemma_count_agree(
+    a: Map<Frame, FrameState>,
+    b: Map<Frame, FrameState>,
+    st: FrameState,
+    n: nat,
+)
+    requires
+        forall|f: nat| f < n ==> #[trigger] a[f] == b[f],
+    ensures
+        count(a, st, n) == count(b, st, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_count_agree(a, b, st, (n - 1) as nat);
+        assert(a[(n - 1) as nat] == b[(n - 1) as nat]);
+    }
+}
+
+/// Giving frame `f`, below `n`, owner `v` changes how many frames below `n` that `st` owns by the
+/// owner that `f` leaves and the one that it gets.
+pub(crate) proof fn lemma_count_insert(
+    m: Map<Frame, FrameState>,
+    f: nat,
+    v: FrameState,
+    st: FrameState,
+    n: nat,
+)
+    requires
+        f < n,
+    ensures
+        count(m.insert(f, v), st, n) + (if m[f] == st {
+            1nat
+        } else {
+            0nat
+        }) == count(m, st, n) + (if v == st {
+            1nat
+        } else {
+            0nat
+        }),
+    decreases n,
+{
+    let j = (n - 1) as nat;
+    if f < j {
+        lemma_count_insert(m, f, v, st, j);
+        assert(m.insert(f, v)[j] == m[j]);
+    } else {
+        assert forall|g: nat| g < j implies #[trigger] m.insert(f, v)[g] == m[g] by {}
+        lemma_count_agree(m.insert(f, v), m, st, j);
+        assert(m.insert(f, v)[j] == v);
+    }
+}
+
+/// At most every frame below `n` has a given owner.
+pub(crate) proof fn lemma_count_bound(m: Map<Frame, FrameState>, st: FrameState, n: nat)
+    ensures
+        count(m, st, n) <= n,
+    decreases n,
+{
+    if n > 0 {
+        lemma_count_bound(m, st, (n - 1) as nat);
     }
 }
 

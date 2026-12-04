@@ -189,6 +189,7 @@ pub open spec fn names(call: Call, p: PartitionId) -> bool {
         Call::GetProperty { partition, .. } => partition == p,
         Call::SetProperty { partition, .. } => partition == p,
         Call::SetMsrPolicy { partition, .. } => partition == p,
+        Call::SetHypercallPolicy { partition, .. } => partition == p,
         Call::FinalizePartition { partition } => partition == p,
         Call::CreateVp { vp, .. } => vp.partition == p,
         Call::DeleteVp { vp } => vp.partition == p,
@@ -248,15 +249,20 @@ pub open spec fn observed(s: State, step: Step, p: PartitionId) -> bool {
     }
 }
 
-/// Partition `part` with its VPs' registers erased.
+/// Partition `part` with its registers erased: its VPs', the hypercall page's MSRs, which the TLFS
+/// keeps for the partition as a whole, and the remote flushes' marks and waits, which its VPs'
+/// calls set from their registers.
 pub open spec fn erase_regs(part: Partition) -> Partition {
     Partition {
         vps: Map::new(part.vps.dom(), |i: VpIndex| Vp { regs: Map::empty(), ..part.vps[i] }),
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        stale: Set::empty(),
+        flushes: Map::empty(),
         ..part
     }
 }
 
-/// `s` with the registers of every VP outside partition `p` erased.
+/// `s` with the registers of every partition other than `p` erased.
 pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
     State {
         partitions: Map::new(
