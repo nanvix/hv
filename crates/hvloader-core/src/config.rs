@@ -31,7 +31,7 @@
 //! DMAR lists every device in a VT-d unit's device scope. It weakens hv's protections: hv then
 //! starts even if no VT-d unit has INCLUDE_PCI_ALL set, so a device that no unit lists does DMA
 //! without translation and can reach any memory, hv's included. hv logs a warning on every boot
-//! with it. Never set it on a machine whose devices aren't trusted.
+//! with it, whatever `log` says. Never set it on a machine whose devices aren't trusted.
 
 use alloc::format;
 use alloc::string::String;
