@@ -174,7 +174,8 @@ RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB
 table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
 root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
-or MMIO that it keeps overlaps RAM: the table's boot step fails and names the range.
+when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
+MMIO that it keeps overlaps RAM: the table's boot step fails and names the range or the DMAR's record.
 
 ```mermaid
 stateDiagram-v2

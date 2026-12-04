@@ -9,11 +9,15 @@ the backend does, from creating a child to running its VPs. [OpenVMM integration
 the contracts down at the ABI level, and [root-side software](root-software.md) places the VMM among the root's
 other components.
 
-The backend lands in steps. On the fork's `hv/main`, OpenVMM selects it, and it creates partitions and their VPs,
-with their CPUID, reaches VP state, maps guest memory, runs VPs with their kicks, completes plain port I/O,
-emulates string port I/O and MMIO, and answers MSR exits. The user-mode APIC is in review, and the Hyper-V
-interface comes after it. The sections below describe the design. Until a handler lands, its exit ends the run with
-an error that names it.
+The backend lands in steps, and the sections below describe the design. On the fork's `hv/main`:
+- **Built:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID, reaches VP
+  state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O and MMIO,
+  answers MSR exits, and runs OpenVMM's APIC: it injects the APIC's events through the run page, and halts a VP in
+  the VMM until its APIC has an event for it.
+- **In review, in this order:** starting APs with INIT and SIPI, which the backend ignores until then, so a child's
+  other VPs never start; the APIC's registers, through MMIO and MSRs; and then the Hyper-V interface.
+
+Until a handler lands, its exit ends the run with an error that names it.
 
 ## Components
 
@@ -106,8 +110,10 @@ sequenceDiagram
   devices can DMA into it too, and I/O can be zero-copy.
 - **What can be guest memory:** so that `hvdrv` can pin it long-term for writing, the VMM allocates child RAM as
   anonymous, memfd, or hugetlbfs memory, shared or not, but never as a shared mapping of a regular file, which Linux
-  doesn't pin that way. `hvdrv` pins a snapshot of the pages, so v0 refuses OpenVMM's device regions, such as a
-  framebuffer, ROM or VFIO BARs, and virtio shared memory, whose mappings change while they're mapped.
+  doesn't pin that way. `hvdrv` pins a snapshot of the pages, so in v0 the VMM unmaps a range from the child before
+  it changes or releases the range's mapping in its own address space, and `virt_hv` refuses OpenVMM's device
+  regions, such as a framebuffer, ROM or VFIO BARs, and virtio shared memory, whose mappings change while they're
+  mapped (owner decision, 2026-12-03).
 - **Large pages:** OpenVMM's guest RAM is a memfd that it advises for huge pages, at addresses that agree with the
   guest-physical ones modulo 2 MiB, and the root's tools let shared memory take huge pages. `hvdrv` maps each 2 MiB
   of guest RAM that the root backs with one huge page as one large page, rather than 512 small ones. Huge pages are
@@ -185,8 +191,11 @@ state. The protocol is OpenVMM's KVM backend's:
 IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
 - Devices set the target APIC's pending interrupts and wake its VP, which kicks it.
 - Before each run, the VP's thread scans its APIC. If the VP can take the event, which the VMM tells from the
-  register page, the VMM writes it to the run page, one event per run; otherwise it asks hv for an interrupt or NMI
-  window. hv checks the event again against the VP's live state when it enters the VP.
+  register page, the VMM writes it to the run page, one event per run, and asks hv for an interrupt or NMI window
+  for each event that it leaves pending. hv checks the event again against the VP's live state when it enters the
+  VP.
+- hv injects external interrupts only from vector 16 on, so the VMM drops a PIC interrupt whose vector the guest
+  put below 16, as only a real-mode BIOS does, and ends it on its PIC, as the guest's EOI would.
 - EOIs, the APIC page, which isn't mapped in the child, and the x2APIC MSRs reach the APIC as exits.
 - INIT and SIPI are APIC work too: on INIT, the VMM resets the VP's registers and keeps it from running; on SIPI, it
   starts the VP in real mode at the start-up page.
