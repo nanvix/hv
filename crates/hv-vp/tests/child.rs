@@ -217,7 +217,7 @@ fn a_child_runs_until_an_exit_needs_the_vmm() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Cpuid, 2), Run::exit(io, 1)]);
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
-        (exit(io, 1), 1),
+        (exit(io, 1), 1, true),
         "hv handled the CPUID itself"
     );
     assert_eq!(
@@ -337,7 +337,12 @@ fn an_exception_delivery_loop_returns_to_the_root_at_each_turn() {
     let (mut cpu, mut rec) = child([raised(17, Some(0), 0, ac), raised(17, Some(0), 0, ac)]);
     let mut hv = Hv::default();
     for left in [1, 0] {
-        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, Stop::Interrupted);
+        let (stop, handled, _) = run(&mut cpu, &mut rec, &mut hv);
+        assert_eq!(
+            (stop, handled),
+            (Stop::Interrupted, 1),
+            "hv handled the #AC that it reflected"
+        );
         assert_eq!((cpu.left(), rec.redo), (left, Some(ac)));
     }
 }
@@ -369,7 +374,7 @@ fn hv_returns_after_a_run_of_handled_exits() {
     let (mut cpu, mut rec) = child(cpuids);
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
-        (Stop::Interrupted, HANDLED_LIMIT)
+        (Stop::Interrupted, HANDLED_LIMIT, true)
     );
     assert_eq!(cpu.left(), 1);
     assert_eq!(rec.block.reg(Reg::Rip), 2 * u64::from(HANDLED_LIMIT));
@@ -610,6 +615,27 @@ fn a_vps_slot_counts_its_dispatches() {
         hv_exits: 2,
     };
     assert_eq!(dir.slot(0, 0).stats(), counted);
+    let mut closing = Hv {
+        closing: true,
+        ..Hv::default()
+    };
+    let slot = dir.slot(0, 0);
+    let (ran, shut) = dispatch(
+        &mut cpu,
+        &mut binding,
+        slot,
+        0,
+        &mut closing,
+        Ghost::assume_new(),
+    );
+    assert_eq!((ran, shut.is_none()), (Ok(Stop::Interrupted), true));
+    cpu.script([Run::exit(Exit::Gated, 0)]);
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(Stop::Interrupted));
+    assert_eq!(
+        slot.stats(),
+        counted,
+        "a dispatch that never entered the VP doesn't count"
+    );
 }
 
 #[test]
