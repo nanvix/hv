@@ -134,15 +134,16 @@ struct Place {
 fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
     let tokens: Vec<_> = tokens.into_iter().collect();
     let text = |j: usize| tokens.get(j).map(ToString::to_string).unwrap_or_default();
-    let mut i = 0;
-    while is_punct(&tokens, i, '#') && is_punct(&tokens, i + 1, '!') {
-        if !place.opaque
-            && matches!(tokens.get(i + 2), Some(TokenTree::Group(attribute)) if cfg_test(attribute))
-        {
+    // A `#![cfg(test)]` among the leading inner attributes makes the module or block a test's.
+    // The attributes themselves are scanned like the rest.
+    let mut j = 0;
+    while !place.opaque && is_punct(&tokens, j, '#') && is_punct(&tokens, j + 1, '!') {
+        if matches!(tokens.get(j + 2), Some(TokenTree::Group(attribute)) if cfg_test(attribute)) {
             return;
         }
-        i += 3;
+        j += 3;
     }
+    let mut i = 0;
     while i < tokens.len() {
         if !place.opaque
             && let Some(end) = test_item(&tokens, i)
@@ -153,7 +154,10 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
         let line = tokens[i].span().start().line;
         match &tokens[i] {
             TokenTree::Group(group) => {
-                let bang = i >= 2 && is_punct(&tokens, i - 1, '!');
+                // A macro's arguments, after its name and `!`, rather than an attribute's.
+                let bang = i >= 2
+                    && is_punct(&tokens, i - 1, '!')
+                    && matches!(tokens[i - 2], TokenTree::Ident(_));
                 // The arguments of `asm!`, or of `core::arch::asm!`.
                 let invoked = bang && assembly_macro(&tokens[i - 2]);
                 // An inline module's body, and that of a `verus!` that no path qualifies.
