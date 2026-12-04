@@ -10,14 +10,25 @@
 
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
+use hv_abi_verus::event::translate_result;
 use hv_abi_verus::register::register_name as name;
+use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
+#[cfg(verus_only)]
+use hv_guest::translate::Mapping;
+#[cfg(verus_only)]
+use hv_guest::translation::Fault;
+use hv_partition::guest::SpaceMemory;
+use hv_partition::ports::{AddressSpace, HostRam};
 use hv_virt::block::ControlBlock;
 
 #[cfg(verus_only)]
 use hv_partition::partition::vp::spec::regs_of;
 #[cfg(verus_only)]
 use hv_spec::hypercall::translate;
+#[cfg(verus_only)]
+use hv_spec::prim::{Gfn, Mapping as GuestMapping};
 
 use crate::directory::Records;
 use crate::record::Record;
@@ -30,6 +41,38 @@ pub(crate) mod proofs;
 pub mod spec;
 
 verus! {
+
+/// A child's memory as the walk reads it, which also tells a guest frame that the child's address
+/// space doesn't map from one that the child can't read.
+pub trait ChildMemory: RawReader {
+    /// The child's address space.
+    spec fn aspace(&self) -> Map<Gfn, GuestMapping>;
+
+    /// The walk can read a word exactly where the child's address space lets the child read it.
+    proof fn lemma_readable(&self, gpa: u64)
+        ensures
+            self.readable(gpa) == translate::readable(self.aspace(), gpa as nat),
+    ;
+
+    /// Whether the child's address space maps the guest frame that holds `gpa`.
+    fn mapped(&self, gpa: u64) -> (mapped: bool)
+        ensures
+            mapped == self.aspace().contains_key(gpa as nat / 4096),
+    ;
+}
+
+impl<'a, A: AddressSpace, R: HostRam> ChildMemory for SpaceMemory<'a, A, R> {
+    open spec fn aspace(&self) -> Map<Gfn, GuestMapping> {
+        self.space().view()
+    }
+
+    proof fn lemma_readable(&self, gpa: u64) {
+    }
+
+    fn mapped(&self, gpa: u64) -> (mapped: bool) {
+        SpaceMemory::mapped(self, gpa)
+    }
+}
 
 /// The paging features of hv's CPUs, which every walk uses.
 pub struct Paging {

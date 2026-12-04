@@ -7,7 +7,13 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::register::register_name as name;
-use hv_hwspec::linear;
+use hv_guest::memo::Memo;
+use hv_guest::memory::GpaReader;
+use hv_guest::translate::spec::linear_reads;
+use hv_hwspec::bits::{bit, mask};
+use hv_hwspec::linear::{self, LinearRegs};
+use hv_hwspec::pae::PaeMode;
+use hv_hwspec::paging;
 use hv_partition::partition::vp::spec::regs_of;
 use hv_partition::ports::vps::TSC;
 use hv_spec::abi::decode::le_u64;
@@ -23,6 +29,74 @@ use super::super::xsave::spec::pkru_of;
 use super::*;
 
 verus! {
+
+/// A page at or above 2^52 isn't present, whatever the walk would read.
+pub(super) proof fn lemma_beyond<G: ChildMemory>(
+    features: linear::Features,
+    mem: &G,
+    vp: VpRegs,
+    gva_page: u64,
+    flags: u64,
+)
+    requires
+        gva_page >= 0x10_0000_0000_0000,
+    ensures
+        translate::walk(
+            features,
+            mem.aspace(),
+            vp.linear(),
+            vp.ss,
+            vp.rflags,
+            gva_page as nat,
+            flags as nat,
+            Map::empty(),
+        ) == (translate_result::PAGE_NOT_PRESENT.0 as nat, 0nat),
+{
+}
+
+/// Whether a PDPTE is present: bit 0.
+pub(super) proof fn lemma_present(e: u64)
+    ensures
+        (e & 1 != 0) == bit(e, 0),
+{
+    assert((e & 1u64 != 0) == (e & (1u64 << 0u64) != 0)) by (bit_vector);
+}
+
+/// The four PDPTEs lie at distinct addresses in one 32-byte block, so in one guest frame.
+pub(super) proof fn lemma_pdpte_addrs(cr3: u64, k: u64)
+    requires
+        k < 4,
+    ensures
+        translate::pdpte_addr(cr3, k) / 4096 == translate::pdpte_addr(cr3, 0) / 4096,
+        forall|j: u64|
+            j < 4 && j != k ==> #[trigger] translate::pdpte_addr(cr3, j) != translate::pdpte_addr(
+                cr3,
+                k,
+            ),
+{
+    assert(((cr3 & 0xffff_ffe0) | (k << 3)) / 4096 == ((cr3 & 0xffff_ffe0) | (0u64 << 3)) / 4096)
+        by (bit_vector)
+        requires
+            k < 4,
+    ;
+    assert forall|j: u64| j < 4 && j != k implies #[trigger] translate::pdpte_addr(cr3, j)
+        != translate::pdpte_addr(cr3, k) by {
+        assert(((cr3 & 0xffff_ffe0) | (j << 3)) != ((cr3 & 0xffff_ffe0) | (k << 3))) by (bit_vector)
+            requires
+                j < 4,
+                k < 4,
+                j != k,
+        ;
+    }
+}
+
+/// A word's address, shifted right by 12 bits, is its page.
+pub(super) proof fn lemma_page(x: u64)
+    ensures
+        x >> 12 == x / 4096,
+{
+    assert(x >> 12u64 == x / 4096u64) by (bit_vector);
+}
 
 /// The registers that the first `k + 1` pairs of `s` give are those of the first `k`, with pair
 /// `k`'s.
@@ -140,6 +214,228 @@ pub(super) proof fn lemma_pkru<B: ControlBlock>(vp: Vp, features: u64, rec: Reco
     }
     reveal(cpu_support);
     assert(0x2e7u64 & (1u64 << 9u64) != 0) by (bit_vector);
+}
+
+/// The offset of `la` in a page of `t`'s size, whose shift is `shift`.
+pub(super) proof fn lemma_offset(t: paging::Translation, la: u64, shift: u64)
+    requires
+        shift == t.size.shift(),
+        12 <= shift <= 30,
+    ensures
+        (t.page | (la & (((1u64 << shift) - 1) as u64))) == paging::phys_addr(t, la),
+{
+    let hi = (shift - 1) as u64;
+    assert(mask(hi, 0) == ((1u64 << shift) - 1) as u64) by {
+        assert((u64::MAX >> ((63 - hi) as u64)) & (u64::MAX << 0u64) == ((1u64 << shift)
+            - 1) as u64) by (bit_vector)
+            requires
+                hi == shift - 1,
+                12 <= shift <= 30,
+        ;
+    }
+}
+
+/// The memory that hv-spec's walk reads through the child's address space and the words that
+/// `memo` read is the memo's own.
+pub(super) proof fn lemma_memory<G: ChildMemory>(mem: &G, memo: Memo)
+    requires
+        memo.agrees(mem),
+    ensures
+        translate::mem(mem.aspace(), memo.words()) == memo.mem(),
+{
+    hv_guest::memo::proofs::lemma_words(memo);
+    assert forall|gpa: u64| #[trigger]
+        translate::mem(mem.aspace(), memo.words())(gpa) == memo.mem()(gpa) by {
+        mem.lemma_readable(gpa);
+        if memo.read_spec(gpa) is Some {
+            assert(memo.entry(gpa) is Some);
+        }
+    }
+    assert(translate::mem(mem.aspace(), memo.words()) =~= memo.mem());
+}
+
+/// A PDPTE that can't be read fails the walk with its frame's code, which the four PDPTEs share.
+pub(super) proof fn lemma_pdpt_unreadable<G: ChildMemory>(
+    features: linear::Features,
+    mem: &G,
+    vp: VpRegs,
+    gva_page: u64,
+    flags: u64,
+    gpa: u64,
+    memo: Memo,
+)
+    requires
+        gva_page < 0x10_0000_0000_0000,
+        vp.pae(),
+        exists|k: u64| k < 4 && gpa == #[trigger] translate::pdpte_addr(vp.cr3, k),
+        !mem.readable(gpa),
+    ensures
+        translate::walk(
+            features,
+            mem.aspace(),
+            vp.linear(),
+            vp.ss,
+            vp.rflags,
+            gva_page as nat,
+            flags as nat,
+            memo.words(),
+        ) == (translate::unreadable(mem.aspace(), gpa as nat), 0nat),
+{
+    let k = choose|k: u64| k < 4 && gpa == #[trigger] translate::pdpte_addr(vp.cr3, k);
+    lemma_pdpte_addrs(vp.cr3, k);
+    mem.lemma_readable(gpa);
+}
+
+/// The PDPTEs that the walk loaded through `memo` are those that hv-spec's walk reads through the
+/// memo's memory, and in PAE mode the child can read them.
+pub(super) proof fn lemma_loaded<G: ChildMemory>(mem: &G, vp: VpRegs, memo: Memo, pdptes: [u64; 4])
+    requires
+        memo.agrees(mem),
+        vp.pae() ==> forall|k: u64|
+            k < 4 ==> #[trigger] memo.read_spec(translate::pdpte_addr(vp.cr3, k)) == Some(
+                pdptes@[k as int],
+            ),
+        !vp.pae() ==> forall|k: int| 0 <= k < 4 ==> pdptes@[k] == 0,
+    ensures
+        translate::pdptes(memo.mem(), vp.linear()) == pdptes@,
+        vp.pae() ==> translate::readable(mem.aspace(), translate::pdpte_addr(vp.cr3, 0) as nat),
+{
+    if vp.pae() {
+        assert(memo.read_spec(translate::pdpte_addr(vp.cr3, 0)) == Some(pdptes@[0]));
+        mem.lemma_readable(translate::pdpte_addr(vp.cr3, 0));
+        assert forall|k: int| 0 <= k < 4 implies translate::pdptes(memo.mem(), vp.linear())[k]
+            == #[trigger] pdptes@[k] by {
+            assert(memo.read_spec(translate::pdpte_addr(vp.cr3, k as u64)) == Some(pdptes@[k]));
+        }
+    }
+    assert(translate::pdptes(memo.mem(), vp.linear()) =~= pdptes@);
+}
+
+/// PDPTEs that MOV to CR3 refuses fail the walk with invalid page-table flags.
+pub(super) proof fn lemma_refused<G: ChildMemory>(
+    features: linear::Features,
+    mem: &G,
+    vp: VpRegs,
+    gva_page: u64,
+    flags: u64,
+    memo: Memo,
+    pdptes: [u64; 4],
+)
+    requires
+        gva_page < 0x10_0000_0000_0000,
+        vp.pae(),
+        memo.agrees(mem),
+        translate::pdptes(memo.mem(), vp.linear()) == pdptes@,
+        translate::readable(mem.aspace(), translate::pdpte_addr(vp.cr3, 0) as nat),
+        translate::pdptes_refused(
+            PaeMode { nxe: bit(vp.efer, 11), maxphyaddr: features.maxphyaddr },
+            pdptes@,
+        ),
+    ensures
+        translate::walk(
+            features,
+            mem.aspace(),
+            vp.linear(),
+            vp.ss,
+            vp.rflags,
+            gva_page as nat,
+            flags as nat,
+            memo.words(),
+        ) == (translate_result::INVALID_PAGE_TABLE_FLAGS.0 as nat, 0nat),
+{
+    lemma_memory(mem, memo);
+}
+
+/// After the walk through `memo`, which extends `loaded`, the memo after the PDPTEs, with the
+/// registers `lr` (the VP's, with the loaded PDPTEs): hv-spec's walk through the words that the
+/// memo read gives the code of a word that the walk couldn't read, or otherwise the outcome of the
+/// translation through the memo's memory.
+pub(super) proof fn lemma_walked<G: ChildMemory>(
+    features: linear::Features,
+    mem: &G,
+    vp: VpRegs,
+    gva_page: u64,
+    flags: u64,
+    loaded: Memo,
+    memo: Memo,
+    pdptes: [u64; 4],
+    lr: LinearRegs,
+    r: Result<Mapping, Fault>,
+)
+    requires
+        gva_page < 0x10_0000_0000_0000,
+        memo.agrees(mem),
+        memo.extends(&loaded),
+        lr == (LinearRegs { pdptes: pdptes@, ..vp.linear() }),
+        vp.pae() ==> forall|k: u64|
+            k < 4 ==> #[trigger] loaded.read_spec(translate::pdpte_addr(vp.cr3, k)) == Some(
+                pdptes@[k as int],
+            ),
+        translate::pdptes(loaded.mem(), vp.linear()) == pdptes@,
+        vp.pae() ==> translate::readable(mem.aspace(), translate::pdpte_addr(vp.cr3, 0) as nat),
+        vp.pae() ==> !translate::pdptes_refused(
+            PaeMode { nxe: bit(vp.efer, 11), maxphyaddr: features.maxphyaddr },
+            pdptes@,
+        ),
+        r matches Err(Fault::Unreadable(gpa)) ==> {
+            &&& linear_reads(memo.mem(), features, lr, (gva_page * 4096) as u64, gpa)
+            &&& !mem.readable(gpa)
+        },
+        !(r matches Err(Fault::Unreadable(_))) ==> forall|a: u64| #[trigger]
+            linear_reads(memo.mem(), features, lr, (gva_page * 4096) as u64, a) ==> memo.readable(
+                a,
+            ),
+    ensures
+        translate::walk(
+            features,
+            mem.aspace(),
+            vp.linear(),
+            vp.ss,
+            vp.rflags,
+            gva_page as nat,
+            flags as nat,
+            memo.words(),
+        ) == match r {
+            Err(Fault::Unreadable(gpa)) => (translate::unreadable(mem.aspace(), gpa as nat), 0nat),
+            _ => translate::outcome(
+                features,
+                memo.mem(),
+                lr,
+                (gva_page * 4096) as u64,
+                flags as nat,
+                vp.ss,
+                vp.rflags,
+            ),
+        },
+{
+    let aspace = mem.aspace();
+    let la = (gva_page * 4096) as u64;
+    let m = translate::mem(aspace, memo.words());
+    lemma_memory(mem, memo);
+    if vp.pae() {
+        assert forall|k: int| 0 <= k < 4 implies translate::pdptes(memo.mem(), vp.linear())[k]
+            == #[trigger] pdptes@[k] by {
+            let a = translate::pdpte_addr(vp.cr3, k as u64);
+            assert(loaded.read_spec(a) == Some(pdptes@[k]));
+            assert(loaded.entry(a) is Some);
+        }
+    }
+    assert(translate::pdptes(memo.mem(), vp.linear()) =~= pdptes@);
+    match r {
+        Err(Fault::Unreadable(gpa)) => {
+            mem.lemma_readable(gpa);
+            assert(translate::faults(features, aspace, m, lr, la));
+            let c = translate::fault(features, aspace, m, lr, la);
+            hv_hwspec::linear::proofs::lemma_reads_zero(m, features, lr, la, gpa, c);
+        },
+        _ => {
+            if translate::faults(features, aspace, m, lr, la) {
+                let a = translate::fault(features, aspace, m, lr, la);
+                mem.lemma_readable(a);
+                assert(memo.entry(a) is Some);
+            }
+        },
+    }
 }
 
 } // verus!
