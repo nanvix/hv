@@ -133,6 +133,10 @@ fn run() -> Result<Infallible> {
                 UnsafeSettings::VTD_WITHOUT_CATCH_ALL
             } else {
                 0
+            } | if config.hv.unsafe_unlocked_platform {
+                UnsafeSettings::UNLOCKED_PLATFORM
+            } else {
+                0
             },
             reserved: 0,
         },

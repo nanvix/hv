@@ -426,7 +426,7 @@ fn delete_vp_takes_a_64_bit_index_and_fails_on_a_running_vp() {
 }
 
 #[test]
-fn translate_gva_writes_its_result_and_refuses_reserved_flags() {
+fn translate_gva_writes_its_result_and_refuses_reserved_bits() {
     let mut t = child_with_vp(true);
     let mut out = [0xff; PAGE_SIZE];
     let cases = [
@@ -450,6 +450,13 @@ fn translate_gva_writes_its_result_and_refuses_reserved_flags() {
     let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::SUCCESS, 16));
     assert_eq!(out[..16], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // A register page with a reserved dirty bit fails the call, which leaves the page as it was.
+    let mut registers = [0; PAGE_SIZE];
+    put(&mut registers, 4, 1 << 5, 4);
+    t.directory().register_pages.insert((1, 0), registers);
+    let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INVALID_PARAMETER, 0));
+    assert_eq!(t.directory().register_pages[&(1, 0)], registers);
     t.directory().running.insert((1, 0), 3);
     let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::INVALID_VP_STATE, 0));
@@ -729,6 +736,40 @@ fn get_vp_state_reports_the_size_even_when_the_pages_cannot_hold_the_state() {
     let page = state(1, 0, xsave, 0, 0, &[]);
     let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::INVALID_VP_STATE, 0));
+}
+
+#[test]
+fn set_vp_state_takes_an_area_that_the_vp_can_take_from_the_first_page() {
+    let mut t = child_with_vp(true);
+    let xsave = state_type::XSAVE.0;
+    let mut area = [0; PAGE_SIZE];
+    area[..STATE_SIZE].copy_from_slice(&reset_state());
+    area[160..176].copy_from_slice(&3u128.to_le_bytes());
+    t.directory().root.borrow_mut().insert(0x40, area);
+    let page = state(1, 0, xsave, 1, 0, &[0x40]);
+    assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);
+    assert_eq!(t.directory().regs[&(1, 0)][&register_name::XMM0.0], 3);
+    // A copy that the VP can't take, pages that can't hold the state, and the header's checks.
+    area[520] = 0;
+    t.directory().root.borrow_mut().insert(0x41, area);
+    let cases = [
+        (state(1, 0, xsave, 1, 0, &[0x41]), code::INVALID_PARAMETER),
+        (state(1, 0, xsave, 0, 0, &[]), code::INSUFFICIENT_BUFFER),
+        (state(1, 0, xsave, 1, 0, &[0x150]), code::ACCESS_DENIED),
+        (
+            state(2, 0, xsave, 1, 0, &[0x40]),
+            code::INVALID_PARTITION_ID,
+        ),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, status);
+    }
+    t.directory().running.insert((1, 0), 3);
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    assert_eq!(
+        t.set_vp_state_call(pre(), ME, &page).0,
+        code::INVALID_VP_STATE
+    );
 }
 
 #[test]

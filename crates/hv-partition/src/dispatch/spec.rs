@@ -157,7 +157,7 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
         },
         Call::DeleteVp { vp: v } => idle_refused(s, v, reason),
         Call::GetVpState { vp: v, ids: _, dirty: _ } => idle_refused(s, v, reason),
-        Call::TranslateGva { vp: v, gva: _ } => idle_refused(s, v, reason),
+        Call::TranslateGva { vp: v, .. } => idle_refused(s, v, reason),
         Call::SetVpState { vp: v, regs, activity: _ } => match reason {
             Reason::RegisterValue => s.is_child(v.partition) && s.has_vp(v) && !values_valid(
                 s.vp(v),
