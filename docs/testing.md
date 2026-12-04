@@ -17,9 +17,9 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
-`cargo xtask lint` runs clippy and `verusfmt --check`, and `cargo xtask trust-report` lists every `external_body`,
-`assume_specification`, `#[verifier::external]` item, and external type specification, plus any `assume` or `admit`,
-to compare against [TRUSTED.md](TRUSTED.md).
+`cargo xtask lint` runs clippy, `verusfmt --check`, and, when everything is in scope, actionlint on the workflows.
+`cargo xtask trust-report` lists every `external_body`, `assume_specification`, `#[verifier::external]` item, and
+external type specification, plus any `assume` or `admit`, to compare against [TRUSTED.md](TRUSTED.md).
 
 ## QEMU scenarios
 
@@ -49,14 +49,15 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `image-minimal` | `linux-child` | The minimal child's image boots under plain QEMU, without hv, on 2 CPUs: its init sees both online, prints its shell marker, and powers off |
 | `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM, and powers off. In the root, a driver from hv's ESP starts it with `hvctl`, whose service runs OpenVMM with hv's backend, and relays its console to the root's COM2 |
 | `child-linux-smp` | `linux-child` | As `child-linux`, on two VPs: the minimal child brings both of its CPUs online |
+| `child-linux-concurrent` | `linux-child` | Three minimal children run at once, each from its own `hvctl` manifest, until `hvctl stop` stops them: each one's console reaches the root's after its partition's name, and names that child alone |
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
 | `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
-| `lifecycle-churn` | `child-tests` | Repeated create/start/stop/destroy cycles leak no frames, per the ownership table |
-| `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy |
+| `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children as before the first (`hvctl stats`), and its frame census is back where it was, class by class, so that no frame leaked or stayed shared with the destroyed child (`hvctl stats --frames`). The driver runs from hv's ESP, as `child-linux`'s does, and so does the payload, built from the tree (`[esp.payloads]`) |
+| `map-stress` | `child-tests` | A flat test partition, `hv-testvmm` running `map-payload` under its map stress (`--map-stress`), reads and writes a window of 16 guest pages while another thread unmaps them one at a time and maps them back, 256 times, and the VP's thread moves to the next CPU at each exit for an unmapped page: no write reaches a page once its unmap has returned (`hv-testvmm` fills the page with a sentinel and checks it before it maps the page back) and no read does (the payload checks for the sentinel), and `hv-testvmm`'s summary shows all 256 rounds, exits for an unmapped page, and more than one CPU. The driver and the payload come from hv's ESP |
+| `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, SetVpRegisters' refusals of values that are invalid on their own, which set none of a call's registers, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards |
+| `child-triple-fault` | `child-tests` | A flat test partition triple-faults on purpose (`fault-payload`: an empty IDT, then UD2) while another one, `hv-testvmm` running `child-payload`, runs: hv stops the faulty VP, and its VMM reports the triple fault and ends, while the other child ticks on to its exit, the root runs on, and hv holds as many children as before once both are gone. The driver and both payloads come from hv's ESP |
+| `root-reboot-children` | `child-tests` | The root reboots at once, with no service stopped, while two flat test partitions, `hv-testvmm` running `child-payload`, run: the firmware boots hv again, which replays the first boot's last lines from its persistent log region (`hvctl log` shows them) and holds no child, and a new child runs to its exit. The driver runs from hv's ESP on each boot, and tells the second by a mark on the root disk |
 | `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
-
-`child-tests` also covers a child triple fault that stays isolated to that child, and a root reboot while children
-run.
 
 ## Fixtures
 
@@ -76,15 +77,23 @@ run.
   builds and runs one in the build container on any host, `--list` lists them, and `--tmin` minimizes an input
   that failed (docker/README.md). `walker` compares hv-guest's translation and fetch with the reference model of its
   differential tests. `acpi-<table>` runs hv-acpi's parser of each table that hv reads, seeded with the tables of
-  the QEMU fixtures.
+  the QEMU fixtures. `hypercalls` runs hv-partition's partition, memory, and pool calls, as the root's VMCALLs reach
+  them, over doubles of hv-partition's ports. `vmcall` starts from the root's VMCALL instead: its registers and input
+  page, through hv-hypercall's dispatcher, over the same table and doubles; the VP, translation, event, and policy
+  calls fail there until hv-partition implements them.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
-  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally, and CI
-  fails until it's committed.
-- hv-partition's port doubles (`src/ports/mock.rs` and `src/ports/vps/mock.rs`) are the targets' too: `fuzz/` compiles
-  them, so a port change that updates them keeps it building. Only the root's identity maps, whose failures a run turns
-  on and off, have doubles of their own, in `fuzz/src/ports.rs`.
+  change to their dependencies changes `fuzz/Cargo.lock`: `cargo xtask lint` and `test` update it locally. CI checks
+  `fuzz/` with `--locked`: until the update is committed, `lint` and `test` there leave `fuzz/` out, run the rest,
+  and fail with the fix, `cargo update --workspace --manifest-path fuzz/Cargo.toml`. Since the container reads the
+  checkout without writing to it, `cargo xtask fuzz` runs that update first, or in CI asks for it.
+- hv-partition's port doubles (`crates/hv-partition/doubles/`) are the targets' too: its host tests and `fuzz/` compile
+  the same files, so a port change that updates them keeps both building. The doubles name hv-partition as
+  `hv_partition`, use only its public items, and import every other name themselves, never through `super`, so what
+  builds in one builds in the other. The doubles of the root's identity maps keep their failures and what they hid in
+  shared switches and sets, which a test or a fuzz run turns on and off and reads while the partition table owns the
+  maps.
 - The ACPI parsers must run for at least an hour without findings (`acpi-parse`).
 - `perf-hardening` adds fuzzing of the guest-visible surfaces.
 - Every finding becomes a regression test next to the unit tests.
