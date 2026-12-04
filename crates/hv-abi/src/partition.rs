@@ -34,7 +34,10 @@ impl CallCode {
     /// `PROPERTY_VALUE_OUT_OF_RANGE`.
     pub const SET_PARTITION_PROPERTY: Self = Self(0x0004);
     /// Fast: `RDX` holds a child's [`PartitionId`]. Ends the child's setup. Fails with
-    /// `INVALID_PARTITION_ID` (not a child) or `INVALID_PARTITION_STATE` (already finalized).
+    /// `INVALID_PARTITION_ID` (not a child) or `INVALID_PARTITION_STATE` (already finalized). With
+    /// fast paths (not in v0), it also fails with `INVALID_PARAMETER` if the child's hypercall
+    /// policy isn't empty but its MSR policy lacks the hypercall page's MSRs
+    /// (`policy::FAST_PATHS`).
     pub const FINALIZE_PARTITION: Self = Self(0x0005);
 }
 
