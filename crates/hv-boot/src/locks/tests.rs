@@ -36,35 +36,46 @@ fn addresses_the_host_bridges_doublewords() {
 
 #[test]
 fn closes_a_lock_only_with_all_its_bits() {
-    assert!(closed(&TOLUD, 0x7f80_0001, false));
-    assert!(!closed(&TOLUD, 0x7f80_0000, false));
-    assert!(closed(&SMRAMC, 0x1a, false));
-    assert!(!closed(&SMRAMC, 0x0a, false));
+    assert!(closed(&TOLUD, Some(0x7f80_0001), false));
+    assert!(!closed(&TOLUD, Some(0x7f80_0000), false));
+    assert!(closed(&SMRAMC, Some(0x1a), false));
+    assert!(!closed(&SMRAMC, Some(0x0a), false));
 }
 
 #[test]
 fn closes_a_lock_with_any_bits_only_with_one_of_them() {
     // SMRR's mask must be valid and cover some range.
-    assert!(closed(&SMRR, 0xff80_0800, false));
-    assert!(!closed(&SMRR, 0xff80_0000, false));
-    assert!(!closed(&SMRR, 0x0000_0800, false));
+    assert!(closed(&SMRR, Some(0xff80_0800), false));
+    assert!(!closed(&SMRR, Some(0xff80_0000), false));
+    assert!(!closed(&SMRR, Some(0x0000_0800), false));
 }
 
 #[test]
 fn ia_untrusted_closes_only_the_memory_maps_locks() {
-    assert!(closed(&TOLUD, 0, true));
-    assert!(!closed(&SMRAMC, 0, true));
-    assert!(!closed(&SMRR, 0, true));
+    assert!(closed(&TOLUD, Some(0), true));
+    assert!(!closed(&SMRAMC, Some(0), true));
+    assert!(!closed(&SMRR, Some(0), true));
+}
+
+#[test]
+fn an_unreadable_register_leaves_its_lock_open() {
+    assert!(!closed(&SMRR, None, false));
+    assert!(!closed(&TOLUD, None, true));
+    assert_eq!(first_open(&[TOLUD, SMRR], &[Some(1), None], false), Some(1));
 }
 
 #[test]
 fn finds_the_first_open_lock() {
     let locks = [TOLUD, SMRAMC, SMRR];
-    assert_eq!(first_open(&locks, &[1, 0x10, 0xff80_0800], false), None);
-    assert_eq!(first_open(&locks, &[0, 0, 0], false), Some(0));
-    assert_eq!(first_open(&locks, &[1, 0x10, 0xff80_0000], false), Some(2));
-    assert_eq!(first_open(&locks, &[0, 0x10, 0xff80_0800], true), None);
-    assert_eq!(first_open(&locks, &[0, 0, 0xff80_0800], true), Some(1));
+    let all = [Some(1), Some(0x10), Some(0xff80_0800)];
+    assert_eq!(first_open(&locks, &all, false), None);
+    assert_eq!(first_open(&locks, &[Some(0); 3], false), Some(0));
+    let smrr_open = [Some(1), Some(0x10), Some(0xff80_0000)];
+    assert_eq!(first_open(&locks, &smrr_open, false), Some(2));
+    let untrusted = [Some(0), Some(0x10), Some(0xff80_0800)];
+    assert_eq!(first_open(&locks, &untrusted, true), None);
+    let smramc_open = [Some(0), Some(0), Some(0xff80_0800)];
+    assert_eq!(first_open(&locks, &smramc_open, true), Some(1));
     assert_eq!(first_open(&[], &[], false), None);
 }
 
