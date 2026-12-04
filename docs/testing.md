@@ -50,12 +50,11 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 | `child-azurelinux` | `linux-child` | An Azure Linux 4 child boots via UEFI + VMBus to `multi-user.target`, from the root's second disk, which holds `cargo xtask images`' `child.raw`; `hvctl stop` stops it. `child-linux`'s driver runs it |
 | `children-4x` | `child-tests` | Four concurrent children run a workload to completion |
 | `lifecycle-churn` | `child-tests` | A flat test partition, `hv-testvmm` running `child-payload`, goes through 20 create, start, stop, and destroy cycles with `hvctl`, half stopped once the payload ticks and half run to its exit; after each, hv holds as many children as before the first (`hvctl stats`), and its frame census is back where it was, class by class, so that no frame leaked or stayed shared with the destroyed child (`hvctl stats --frames`). The driver runs from hv's ESP, as `child-linux`'s does, and so does the payload, built from the tree (`[esp.payloads]`) |
-| `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards; and `isolation-probes`, below, a child's probes of addresses that another child maps in its own partition |
+| `isolation-negative` | `child-tests` | Cross-partition probes, malformed hypercalls, and invalid VP state are refused, and hv stays healthy. So far the root test payloads' `isolation` case, which `vmx-root-payloads` runs: the VP calls' refusals of partitions, VPs, and run pages that they may not name, SetVpRegisters' refusals of values that are invalid on their own, which set none of a call's registers, a page that one child maps kept from another, and a new child that still gets a VP and a mapping afterwards; and `isolation-probes`, below, a child's probes of addresses that another child maps in its own partition |
 | `isolation-probes` | `child-tests` | A flat test partition, `hv-testvmm` running `probe-payload` under its GPA probes (`--probe`), reads and writes the guest-physical addresses from 16 MiB, above its memory, to 1 GiB, while another runs `map-payload` under the map stress, with its memory and window at some of those addresses in its own partition: every access exits to the VMM, which answers it, so none reaches memory (T1, T10), and the other partition keeps running. The driver and the payloads come from hv's ESP |
+| `child-triple-fault` | `child-tests` | A flat test partition triple-faults on purpose (`fault-payload`: an empty IDT, then UD2) while another one, `hv-testvmm` running `child-payload`, runs: hv stops the faulty VP, and its VMM reports the triple fault and ends, while the other child ticks on to its exit, the root runs on, and hv holds as many children as before once both are gone. The driver and both payloads come from hv's ESP |
+| `root-reboot-children` | `child-tests` | The root reboots at once, with no service stopped, while two flat test partitions, `hv-testvmm` running `child-payload`, run: the firmware boots hv again, which replays the first boot's last lines from its persistent log region (`hvctl log` shows them) and holds no child, and a new child runs to its exit. The driver runs from hv's ESP on each boot, and tells the second by a mark on the root disk |
 | `windows-server` | `windows-child` | A Windows Server 2025 child reaches login (checked via EMS/SAC on serial); run manually or on a schedule |
-
-`child-tests` also covers a child triple fault that stays isolated to that child, and a root reboot while children
-run.
 
 ## Fixtures
 
@@ -76,7 +75,9 @@ run.
   that failed (docker/README.md). `walker` compares hv-guest's translation and fetch with the reference model of its
   differential tests. `acpi-<table>` runs hv-acpi's parser of each table that hv reads, seeded with the tables of
   the QEMU fixtures. `hypercalls` runs hv-partition's partition, memory, and pool calls, as the root's VMCALLs reach
-  them, over doubles of hv-partition's ports.
+  them, over doubles of hv-partition's ports. `vmcall` starts from the root's VMCALL instead: its registers and input
+  page, through hv-hypercall's dispatcher, over the same table and doubles; the VP, translation, event, and policy
+  calls fail there until hv-partition implements them.
 - `fuzz.yml` runs every target in `fuzz/` nightly, sharing 20 minutes, and on demand; no pull request runs them
   ([CI](ci.md)).
 - `fuzz/` depends on the crates that it fuzzes, so a change to their interfaces must keep its targets building, and a
