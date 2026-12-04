@@ -13,7 +13,7 @@ use hv_virt::event::{Injection, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflection};
@@ -32,6 +32,7 @@ fn caps(halt_state: bool) -> Caps {
         pause: false,
         wbinvd: false,
         rdpmc: false,
+        cr8: false,
         exceptions: 0,
     };
     let forced = Intercepts {
@@ -47,6 +48,7 @@ fn caps(halt_state: bool) -> Caps {
             nmi: true,
             pause: true,
             rdpmc: true,
+            cr8: true,
             exceptions: u32::MAX,
             ..forced
         },
@@ -67,10 +69,21 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4), and #DB, #AC, and RDPMC
-/// exit.
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), #DB, #AC, RDPMC, and
+/// CR8 accesses exit, and hv owns the child's bits of CR0 and CR4.
 fn child(id: u64) -> Block {
-    Block::for_child(id, caps(true).forced.for_child())
+    let mut block = Block::for_child(id, caps(true).forced.for_child());
+    block.set_cr_ownership(
+        Owned {
+            mask: CHILD_CR0,
+            shadow: 0,
+        },
+        Owned {
+            mask: CHILD_CR4,
+            shadow: 0,
+        },
+    );
+    block
 }
 
 /// A root VP's block: the forced exits, and NMIs, which hv owns.
@@ -330,7 +343,7 @@ fn a_block_moves_to_another_cpu_once_cleared() {
 }
 
 #[test]
-fn hv_handles_cpuid_and_forwards_port_io() {
+fn hv_handles_cpuid_and_cr8_and_forwards_port_io() {
     let mut cpu = Cpu::new(0, caps(true));
     let mut vp = child(0x1000);
     vp.set_reg(Reg::Rip, 0x1000);
@@ -348,16 +361,21 @@ fn hv_handles_cpuid_and_forwards_port_io() {
         payload: 0,
         software: false,
     };
+    let cr8 = Exit::CrAccess {
+        cr: 8,
+        op: CrOp::Write { gpr: 0 },
+    };
     cpu.script([
         Run::exit(Exit::Cpuid, 2),
         Run::exit(ac, 0),
+        Run::exit(cr8, 4),
         Run::exit(io, 1),
     ]);
     assert_eq!(
         run(&mut cpu, &mut vp, &mut Pending::default(), false),
         stop(io, 1)
     );
-    assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1002));
+    assert_eq!((vp.reg(Reg::Gpr(0)), vp.reg(Reg::Rip)), (0x1f, 0x1006));
     assert_eq!(
         vp.injected,
         [Injection::Exception {
@@ -406,6 +424,7 @@ fn an_interrupted_delivery_is_injected_again() {
                 write: true,
                 execute: false,
             },
+            linear: None,
         },
         0,
     );

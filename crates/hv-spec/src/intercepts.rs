@@ -1,0 +1,102 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The root's intercepts (§4.3, docs/architecture/root-partition.md#intercepts), and what T3
+//! needs of them.
+//!
+//! The root runs natively wherever hv doesn't intercept it. T3's first two parts confine what it
+//! reaches through its address space and its devices' domains; its intercepts keep it from
+//! reaching past them through the processor and the platform. Natively, the root could move its
+//! APIC's registers, change memory types, use the VMX and SMX state that hv owns, point the
+//! processor at memory that its address space doesn't confine, change how memory decodes, load
+//! microcode under hv, start a processor that hv keeps with an INIT or a SIPI, discard hv's dirty
+//! cache lines, or put the platform to sleep, from which it would resume without hv. `confines`
+//! says that hv intercepts each of these, and that its answer keeps the root inside. hv sets the
+//! intercepts at boot, and no step changes them (`Platform::root_intercepts`).
+//!
+//! Two instructions stay outside the intercepts: PCONFIG raises #UD, since hv's backend never
+//! enables it, and ENCLS runs natively in v0 (an owner decision; the root's CPUID hides SGX).
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+mod spec;
+
+#[cfg(verus_keep_ghost)]
+pub use spec::*;
+
+verus! {
+
+/// What hv does with one kind of the root's MSR accesses: its reads, or its writes.
+pub enum MsrHandling {
+    /// The access runs natively: it doesn't exit.
+    Native,
+    /// hv completes the access without writing the MSR: it raises #GP, returns a value that it
+    /// computes, or drops the write, or accepts one that changes nothing.
+    Contained,
+    /// hv writes the root's value, to the MSR or to the copy of it that VM entry loads, if the
+    /// value sets none of the bits in `forbidden`, and raises #GP otherwise.
+    Checked { forbidden: u64 },
+    /// hv writes the root's value to the MSR if it keeps the bits in `mask` as they are, and
+    /// raises #GP otherwise.
+    Pinned { mask: u64 },
+    /// The MTRRs: the root's shadow MTRRs answer, and a write changes the memory types of the
+    /// root's address space, never the MTRRs.
+    Shadowed,
+    /// The x2APIC ICR: hv emulates the root's writes, and the IPIs that it sends for them meet
+    /// `ipi_confined`.
+    Ipi,
+}
+
+/// What hv does with one of the root's instructions that always exit.
+pub enum Answer {
+    /// The instruction raises #UD, as on a processor without the feature.
+    Ud,
+    /// hv executes WBINVD in its place, which writes dirty cache lines back before it invalidates
+    /// them.
+    Wbinvd,
+}
+
+/// A PM1 control register in I/O space (ACPI 6.5 §4.8.3.2.1): its first port and its length, and
+/// the sleep type (SLP_TYP) of S5, soft-off, the only sleep state that hv lets the root enter
+/// through it, or `None` if the DSDT gives none.
+pub struct Pm1 {
+    pub port: nat,
+    pub len: nat,
+    pub s5: Option<nat>,
+}
+
+/// An SMI command port, and the value whose write to it asks the firmware to enter S4
+/// (S4BIOS_REQ, ACPI 6.5 §5.2.9).
+pub struct Smi {
+    pub port: nat,
+    pub s4bios: nat,
+}
+
+/// The root's intercepts, and the platform's sleep controls that they police.
+pub struct RootIntercepts {
+    /// MSR ranges `first..=last`, each with what hv does with the reads and the writes of its
+    /// MSRs. The first range that holds an MSR decides (`RootIntercepts::msr`).
+    pub msrs: Seq<(nat, nat, MsrHandling, MsrHandling)>,
+    /// What hv does with both kinds of access to an MSR outside every range.
+    pub msr_default: MsrHandling,
+    /// The CR4 bits that the root can't set: a write that sets one exits, and hv raises #GP.
+    pub cr4_owned: u64,
+    /// What hv does with the VMX instructions other than VMCALL, the hypercall.
+    pub vmx: Answer,
+    pub getsec: Answer,
+    pub invd: Answer,
+    /// The PM1 control registers, whose ports exit (`policed`): hv drops the writes that request
+    /// a sleep state other than S5 (`refused`).
+    pub pm1: Seq<Pm1>,
+    /// The PM1 control registers are the platform's only sleep registers: hv refuses to start on
+    /// a sleep control register, and on a PM1 control register outside I/O space.
+    pub pm1_only: bool,
+    /// The FADT's SMI command port, or 0 if it has none, and its S4BIOS_REQ.
+    pub smi_cmd: nat,
+    pub s4bios_req: nat,
+    /// The SMI command port that hv polices, if any: its accesses exit (`policed`), and hv drops
+    /// a write of the S4BIOS request to it (`refused`).
+    pub smi: Option<Smi>,
+}
+
+} // verus!

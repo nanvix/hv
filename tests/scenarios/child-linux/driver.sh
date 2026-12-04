@@ -20,30 +20,14 @@ scenario=${1-}
 # The scenario's files on hv's ESP.
 esp=/run/hv-esp/hv-test
 
-# kmsg <line>: writes the line to the kernel log, cut to what one /dev/kmsg record takes (1024 bytes
-# with its newline): the kernel refuses a longer write whole, which would lose the line.
-kmsg() {
-    local line=$1
-    printf '%s\n' "${line:0:1000}" >/dev/kmsg
-}
-
-say() {
-    kmsg "hv-test: $scenario: $*"
-}
-
-# finish <r|f>: ends the run through isa-debug-exit at I/O port 0xf4.
-finish() {
-    # QEMU exits as soon as it gets the value: let the console catch up first.
-    sleep 2
-    printf %s "$1" | dd of=/dev/port bs=1 seek=$((0xf4)) count=1 status=none
-    sleep 60
+# The drivers' helpers: say, fail, finish, root_booted, need_hv, and the partitions' status,
+# output, last, relay, relayed, halted, and the root's oops (lib/hv-test.sh).
+# shellcheck source=../lib/hv-test.sh
+if ! source "$esp/lib/hv-test.sh"; then
+    echo "hv-test: $scenario: FAIL: hv's ESP has no hv-test/lib/hv-test.sh" >/dev/kmsg
+    printf f | dd of=/dev/port bs=1 seek=$((0xf4)) count=1 status=none
     exit 1
-}
-
-fail() {
-    say "FAIL: $*"
-    finish f
-}
+fi
 
 # The scenario's partitions, which run at once; the manifest that they share on hv's ESP, if any,
 # in which each one's name replaces @NAME@, or else each one's own, <name>.toml; the line that each
@@ -71,27 +55,13 @@ child-azurelinux)
 *) fail "usage: driver.sh child-linux|child-linux-smp|child-linux-concurrent|child-azurelinux" ;;
 esac
 
-state=$(systemctl is-system-running --wait)
-say "the root booted ($state)"
+root_booted
 
 # What the root image must hold, before what hv and hvdrv must do.
 command -v hvctl >/dev/null || fail "no hvctl: the root image has no hv-tools"
 [[ -x /usr/bin/openvmm ]] || fail "no /usr/bin/openvmm: the root image has no openvmm-hv"
 say "OpenVMM is $(rpm -q openvmm-hv 2>/dev/null || echo 'not from openvmm-hv')"
-
-# hvdrv creates /dev/hv once it has found hv, whose calls it needs.
-for _ in {1..60}; do
-    [[ -c /dev/hv ]] && break
-    sleep 1
-done
-if [[ ! -c /dev/hv ]]; then
-    hvdrv=$(dmesg | grep -i hvdrv | tail -n 2 | tr '\n' ' ')
-    if grep -q '^hvdrv ' /proc/modules; then
-        fail "no /dev/hv after 60 s, though hvdrv is loaded: ${hvdrv:-it logged nothing}"
-    fi
-    fail "no /dev/hv after 60 s: hvdrv isn't loaded (${hvdrv:-it logged nothing})"
-fi
-say "/dev/hv is there"
+need_hv
 
 for name in "${children[@]}"; do
     manifest=$esp/$name.toml
@@ -106,63 +76,9 @@ for name in "${children[@]}"; do
     hvctl start "$name" || fail "hvctl start $name failed"
     say "started $name"
 done
-
-# relay <name>: relays the partition's console, as `hvctl console` follows it, to the root's
-# console, a line at a time, after the partition's name, without the carriage returns that end the
-# child's serial lines.
-relay() {
-    hvctl console "$1" | while IFS= read -r line; do
-        kmsg "$1: ${line%$'\r'}"
-    done
-}
 for name in "${children[@]}"; do
     relay "$name" &
 done
-
-# output <name>: what the partition's service logged in its latest run, the VMM's output and so
-# the child's console among it, without carriage returns. The journal keeps it once systemd has
-# unloaded the stopped service, as for `hvctl console`.
-output() {
-    journalctl --no-pager --quiet --output cat --unit "hv-partition@$1.service" --invocation=0 |
-        tr -d '\r'
-}
-
-# status <name>: the partition's state as `hvctl list` shows it, such as "running (pid 42)" or
-# "failed (status 3)". The root image has no awk.
-status() {
-    local partition vmm state
-    hvctl list | while read -r partition vmm state; do
-        if [[ $partition == "$1" ]]; then
-            echo "$state"
-        fi
-    done
-}
-
-# last <name>: the VMM's last three lines in `out`, without systemd's about the service, on one
-# line.
-last() {
-    grep -v -F "hv-partition@$1.service" <<<"$out" | tail -n 3 | paste -s -d '|'
-}
-
-# relayed <name>: what the relay wrote to the root's kernel log after the partition's name.
-relayed() {
-    dmesg | grep -F "] $1: "
-}
-
-# oops: the root's first kernel oops, if any, and where it happened, on one line. A child's oops
-# doesn't count: the relay writes the child's lines after the partition's name.
-oops() {
-    dmesg | sed -n -E '/^\[[ 0-9.]+\] Oops: /,/^\[[ 0-9.]+\] RIP: /p' |
-        grep -E '^\[[ 0-9.]+\] (Oops|RIP): ' | head -n 2 | paste -s -d '|'
-}
-
-# halted <name>: OpenVMM's lines that say that it stopped the partition's child, if any, on one
-# line. OpenVMM halts the VM on its own fatal errors, and keeps a VM that halted for any reason but
-# power-off, reset, triple fault, or its watchdog, up in its REPL: only its log says so.
-halted() {
-    output "$1" | grep -E 'fatal error err=|guest halted reason=' | grep -v -F 'reason=PowerOff' |
-        head -n 2 | paste -s -d '|'
-}
 
 # Waits for every child to be up, and, if it powers off, for its VMM to exit. Each pass checks every
 # child, also one that's up already, so that one that fails while the others come up shows at once.
