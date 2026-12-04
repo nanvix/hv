@@ -15,12 +15,16 @@ pub const MISC1: usize = 0x00c;
 pub const MISC2: usize = 0x010;
 pub const IOPM_BASE: usize = 0x040;
 pub const MSRPM_BASE: usize = 0x048;
+pub const TSC_OFFSET: usize = 0x050;
 pub const ASID: usize = 0x058;
+pub const TLB_CONTROL: usize = 0x05c;
+pub const INT_CTL: usize = 0x060;
 pub const EXIT_CODE: usize = 0x070;
 pub const EXIT_INFO1: usize = 0x078;
 pub const EXIT_INFO2: usize = 0x080;
 pub const EXIT_INT_INFO: usize = 0x088;
 pub const NP_ENABLE: usize = 0x090;
+pub const EVENT_INJ: usize = 0x0a8;
 pub const N_CR3: usize = 0x0b0;
 pub const NRIP: usize = 0x0c8;
 /// The number of instruction bytes fetched, followed by up to 15 of them (decode assists).
@@ -32,6 +36,7 @@ pub const CS: usize = 0x410;
 pub const SS: usize = 0x420;
 pub const DS: usize = 0x430;
 pub const GDTR: usize = 0x460;
+pub const IDTR: usize = 0x480;
 pub const EFER: usize = 0x4d0;
 pub const CR4: usize = 0x548;
 pub const CR3: usize = 0x550;
@@ -41,9 +46,13 @@ pub const DR6: usize = 0x568;
 pub const RFLAGS: usize = 0x570;
 pub const RIP: usize = 0x578;
 pub const RSP: usize = 0x5d8;
+pub const LSTAR: usize = 0x608;
+pub const KERNEL_GS_BASE: usize = 0x620;
 pub const G_PAT: usize = 0x668;
 
 // The intercepts in MISC1 and MISC2.
+pub const INTR: u32 = 1 << 0;
+pub const VINTR: u32 = 1 << 4;
 pub const CPUID: u32 = 1 << 18;
 pub const HLT: u32 = 1 << 24;
 pub const IOIO: u32 = 1 << 27;
@@ -51,13 +60,23 @@ pub const SHUTDOWN: u32 = 1 << 31;
 pub const VMRUN: u32 = 1 << 0;
 pub const VMMCALL: u32 = 1 << 1;
 
+// INT_CTL's fields: a virtual interrupt's request, priority (19:16), and vector (39:32), and whether
+// L2's RFLAGS.IF masks only virtual interrupts, leaving physical ones to L1's.
+pub const V_IRQ: u64 = 1 << 8;
+pub const V_INTR_MASKING: u64 = 1 << 24;
+
 // Exit codes.
 pub const EXIT_CR3_WRITE: u64 = 0x13;
+pub const EXIT_INTR: u64 = 0x60;
+pub const EXIT_VINTR: u64 = 0x64;
 pub const EXIT_CPUID: u64 = 0x72;
 pub const EXIT_HLT: u64 = 0x78;
 pub const EXIT_IOIO: u64 = 0x7b;
 pub const EXIT_NPF: u64 = 0x400;
+pub const EXIT_INVALID: u64 = u64::MAX;
 
+/// The 2 MiB of guest-physical memory at 128 MiB, which the nested tables map in 4 KiB pages.
+pub const SMALL: u64 = 0x0800_0000;
 /// The last 2 MiB of the first GiB, which the nested tables leave unmapped.
 pub const HOLE: u64 = 0x3fe0_0000;
 
@@ -68,10 +87,11 @@ const ZERO: Page = Page([0; 4096]);
 
 pub static mut HSAVE: Page = ZERO;
 pub static mut VMCB: Page = ZERO;
+pub static mut SCRATCH: [Page; 2] = [ZERO, ZERO];
 static mut IOPM: [Page; 3] = [ZERO, ZERO, ZERO];
 static mut MSRPM: [Page; 2] = [ZERO, ZERO];
-/// The nested tables: a PML4, a PDPT, and a PD that maps the first GiB.
-static mut NPT: [Page; 3] = [ZERO, ZERO, ZERO];
+/// The nested tables: a PML4, a PDPT, a PD that maps the first GiB, and a PT for [`SMALL`].
+static mut NPT: [Page; 4] = [ZERO, ZERO, ZERO, ZERO];
 
 /// A pointer to a static page's first byte.
 pub fn page<T>(page: *mut T) -> *mut u8 {
@@ -147,9 +167,30 @@ pub fn run(vmcb: Vmcb) {
 }
 
 pub fn stgi() {
-    // SAFETY: setting GIF lets interrupts in, which L1's RFLAGS.IF still masks, and NMIs, which
-    // nothing raises.
+    // SAFETY: setting GIF lets in interrupts, which L1's RFLAGS.IF masks but where a check expects
+    // one and L1's IDT handles it, and NMIs, which nothing raises.
     unsafe { asm!("stgi", options(nomem, nostack)) };
+}
+
+pub fn clgi() {
+    // SAFETY: clearing GIF only holds interrupts back.
+    unsafe { asm!("clgi", options(nomem, nostack)) };
+}
+
+pub fn vmload(vmcb: Vmcb) {
+    // SAFETY: `vmcb` holds state that VMSAVE stored, or the probe's changes to its MSR fields.
+    unsafe { asm!("vmload rax", in("rax") vmcb.pa(), options(nostack)) };
+}
+
+pub fn vmsave(vmcb: Vmcb) {
+    // SAFETY: VMSAVE writes only `vmcb`'s page.
+    unsafe { asm!("vmsave rax", in("rax") vmcb.pa(), options(nostack)) };
+}
+
+/// Invalidates the TLB entries for guest-virtual `address` in `asid`.
+pub fn invlpga(address: u64, asid: u32) {
+    // SAFETY: invalidating TLB entries affects only how fast translations are.
+    unsafe { asm!("invlpga rax, ecx", in("rax") address, in("ecx") asid, options(nostack)) };
 }
 
 /// Fills the I/O permission map, so that every port exits, and returns it and the MSR permission
@@ -162,18 +203,28 @@ pub fn maps() -> (u64, u64) {
 }
 
 /// Builds the nested tables, which map the first GiB to itself in 2 MiB pages, user-accessible as
-/// every guest access is, but for [`HOLE`]. Returns the PML4's address.
+/// every guest access is, but for [`HOLE`], and map [`SMALL`] in 4 KiB pages. Returns the PML4's
+/// address.
 pub fn npt() -> u64 {
     let base = page(&raw mut NPT) as u64;
-    let [pml4, pdpt, pd] = [0, 1, 2].map(|i| (base + 4096 * i) as *mut u64);
-    // SAFETY: the 3 tables are NPT's pages, which nothing else uses.
+    let [pml4, pdpt, pd, pt] = [0, 1, 2, 3].map(|i| (base + 4096 * i) as *mut u64);
+    // SAFETY: the 4 tables are NPT's pages, which nothing else uses.
     unsafe {
         pml4.write(pdpt as u64 | 0x07);
         pdpt.write(pd as u64 | 0x07);
         for i in 0..512u64 {
             pd.add(i as usize).write((i << 21) | 0x87);
+            pt.add(i as usize).write((SMALL + 4096 * i) | 0x07);
         }
+        pd.add((SMALL >> 21) as usize).write(pt as u64 | 0x07);
         pd.add((HOLE >> 21) as usize).write(0);
     }
     base
+}
+
+/// Maps guest-physical [`SMALL`] to `host` in the nested tables, without invalidating any TLB.
+pub fn remap_small(host: u64) {
+    let pt = (page(&raw mut NPT) as u64 + 3 * 4096) as *mut u64;
+    // SAFETY: `pt` is NPT's PT, which maps SMALL's first page with its entry 0.
+    unsafe { pt.write(host | 0x07) };
 }
