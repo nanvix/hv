@@ -9,7 +9,7 @@ device at the same time.
 
 | Device | Owner | What the root sees |
 |---|---|---|
-| COM1 (0x3F8), in QEMU | hv | No UART: the root's I/O bitmap blocks 0x3F8–0x3FF, so reads return 0xFF and writes are dropped. The root's console is on COM2 |
+| The COM port of hv's serial console: COM1 (0x3F8) by default and in QEMU, or the one that `hv.toml`'s `serial` picks (COM2 to COM4) | hv | No UART: the root's I/O bitmap blocks the port's 8 registers, 0x3F8–0x3FF for COM1, so reads return 0xFF and writes are dropped. In QEMU, the root's console is on COM2 |
 | GOP framebuffer | hv until it starts the root, then the root | The framebuffer, described in the Linux boot parameters for efifb or simpledrm |
 | Log ring | hv, in its own memory | A read interface: the `LogRead` hypercall, which `hvctl log` uses |
 | Persistent log region | hv | Nothing: the region is hv's memory. hv logs the previous boot's last lines after a warm reboot ([crash diagnostics](crash-diagnostics.md)) |
@@ -104,15 +104,17 @@ ring leaves hv only through `LogRead`, which goes through the verified hypercall
 
 ## Design rationale
 
-- **hv owns COM1 in QEMU,** so its log doesn't depend on the root. hv blocks the port rather than emulating a
-  UART, which keeps device emulation out of hv.
+- **hv owns its serial console's COM port,** COM1 in QEMU, so its log doesn't depend on the root, and the root
+  can't write into it. hv blocks the port rather than emulating a UART, which keeps device emulation out of hv.
 - **The framebuffer is handed over** through the Linux boot parameters, so the root drives it with a generic
   driver. hv takes it back only to show a panic.
 - **The log ring and the persistent region** give diagnostics on machines without a serial port.
 
 ## Open points
 
-- Serial consoles on the bare-metal test machine, and whether hv then owns a port there (bare-metal bring-up).
+- Serial consoles on the bare-metal test machine (bare-metal bring-up). hv owns whichever COM port its console
+  uses, COM1 to COM4 (provisional, orchestrator, 2026-12-04: the owner may decide that hv refuses a console off
+  COM1 instead).
 
 The persistent log region, the panic screen, the watchdog, and the machine-check policy are on the
 [crash diagnostics](crash-diagnostics.md) page.
