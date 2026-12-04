@@ -278,7 +278,7 @@ Nothing hangs for good:
 
 - each step has a timeout, after which the runner reboots into native Linux;
 - the platform's watchdog resets a machine that stops: hvloader arms it right before it hands over, and the OS
-  feeds it;
+  feeds it. An unattended stick never boots without it: hvloader powers the machine off if it can't arm it;
 - the plan's limits on boots and minutes end any loop that the runner sees, and hvloader's own limit ends one that
   it doesn't, as when native Linux hangs before the runner starts;
 - a plan or a state that doesn't parse ends the run: the runner packs what it has and powers off.
@@ -296,13 +296,14 @@ Nothing hangs for good:
 the tree had changes beyond it, and, for hv, its profile and features. Like the USB image's, a variant's `hv.toml`
 never sets a development-only setting, and its root command line has `hv.bm.stage=hv hv.bm.variant=<variant>`.
 
-**hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has:
+**hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
+that file alone, on every boot, so a variant's `hv.toml` has none:
 
 ```toml
 [ladder]
 default = "native"        # the stage without a one-shot; without the key, hv, as on the USB image
-watchdog_seconds = 600    # arms the platform's watchdog right before hand-over; 0 or absent: not armed
-max_boots = 48            # powers off instead of booting once HVRESULTS holds this many boots
+watchdog_seconds = 600    # required, at least 1: arms the platform's watchdog right before hand-over
+max_boots = 48            # required: powers off instead of booting once HVRESULTS holds this many boots
 ```
 
 On every boot, hvloader:
@@ -310,12 +311,13 @@ On every boot, hvloader:
 1. reads `\EFI\hv\oneshot`, if there is one, and deletes it, with the deletion flushed to the stick before it acts,
    so that a boot that resets, hangs into the watchdog, or stops on a fatal error doesn't come back to that choice;
 2. finds `HVRESULTS` by its volume label, on the disk that it booted from only, and makes the boot's directory there
-   with its record (below). If it can't, or if `HVRESULTS` already holds `max_boots` boots' directories, it powers
-   the machine off instead of booting it. That ends a loop that no runner sees, such as native Linux hanging before
-   the runner starts, and the watchdog resetting it, again and again;
+   with its record (below). If it can't, or if `HVRESULTS` already holds `max_boots` boots' directories, it logs why
+   on the console and powers the machine off, writing nothing. That ends a loop that no runner sees, such as native
+   Linux hanging before the runner starts, and the watchdog resetting it, again and again;
 3. boots the one-shot's stage, or the default. If a variant fails before hand-over, as for a missing `hv.toml` or
-   `hv.elf`, hvloader logs why and boots the default instead, since returning to the firmware could boot the
-   machine's own OS. Only if the default fails too does it return to the firmware.
+   `hv.elf`, hvloader logs why and boots the default instead. If the default fails too, or if hvloader can't arm
+   the watchdog, it logs why and powers the machine off. An unattended stick never returns to the firmware, which
+   could boot the machine's own OS; only the USB image, which someone watches, does.
 
 The one-shot is one line of ASCII, with an optional line break at its end, and hvloader logs and ignores any other
 content:
@@ -517,8 +519,9 @@ hvloader's record of what hv gets at hand-over, so that a host can replay hv's b
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
 the record; a record without it was cut short, and only its whole sections count.
 
-Sections 5 and 6 hold readings: 16-byte records of a kind (`u32`: 1 for a doubleword of the host bridge's
-configuration space, at 00:00.0, and 2 for an MSR), an offset or an index (`u32`), and the value (`u64`).
+Sections 5 and 6 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
+configuration space, at 00:00.0, through the legacy configuration ports, and 2 for the MSRs), its index there
+(`u32`: a doubleword's offset, or the MSR's number), and its value (`u64`).
 
 | Tag | Section | Contents |
 |---|---|---|
@@ -526,7 +529,7 @@ configuration space, at 00:00.0, and 2 for an MSR), an offset or an index (`u32`
 | 2 | UEFI memory map | The descriptor size and version (`u32` each), then the descriptors, as GetMemoryMap returned them for ExitBootServices: the map that BootInfo describes |
 | 3 | DMAR | The DMAR table, as the firmware's XSDT points at it; no section without one |
 | 4 | CPUID | 24-byte records from the bootstrap processor, for each leaf that hv reads, 80000008H included: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each) |
-| 5 | MSRs | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
+| 5 | VMX | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
 | 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's configuration, its IDs at offset 0 included, and the bootstrap processor's MSRs. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
 | 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
