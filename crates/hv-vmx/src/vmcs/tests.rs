@@ -115,7 +115,7 @@ fn an_entry_takes_the_processors_controls_and_the_blocks_choices() {
     c.proc1 |= 0x8_0004;
     c.tsc_multiplier = 3;
     c.cr3_target_count = 1;
-    let a = adopt(&caps, &c, 0x20_0000, 7);
+    let a = adopt(&caps, &c, 0x20_0000, 7, true);
     assert_eq!((a.pin & 0x29, a.proc1 & 4), (0x29, 4));
     // CR8 exits go together, as hv-virt's CR8 intercept does.
     assert_eq!(a.proc1 & 0x18_0000, 0);
@@ -135,6 +135,6 @@ fn an_entry_takes_the_processors_controls_and_the_blocks_choices() {
     assert!(Vmcs::new(0x0040_0000, checked, unchecked()).check(&caps));
     // A nested root that isn't page-aligned, or a tag beyond the VPIDs, gives no EPT or VPID, so
     // the entry fails the checks.
-    let a = adopt(&caps, &c, 0x20_0800, 0x1_0000);
+    let a = adopt(&caps, &c, 0x20_0800, 0x1_0000, true);
     assert_eq!((a.eptp, a.vpid), (0, 0));
 }

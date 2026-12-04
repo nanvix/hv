@@ -215,9 +215,11 @@ changes at run time (and which QEMU 11.1 under WHPX misreports).
 
 `DispatchVp` saves the root's XSAVE components with XSAVEC into such an area, one per CPU, and loads the child's
 from the child's own area, in the compacted format of the components that its CPUID enables. XRSTOR initializes
-every other component that hv switches, so none of the root's values reach the child. Before it loads anything, hv
-checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR takes, a CR0
-and CR4 without the bits that hv owns, and an area that XRSTOR takes.
+every other component that hv switches, so none of the root's values reach the child. hv zeroes the root's areas at
+boot: XSAVEC writes none of the XSAVE header's reserved bytes, and XRSTOR faults unless they're zero. Children run
+only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch. Before it loads
+anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
+takes, a CR0 and CR4 without the bits that hv owns, and an area that XRSTOR takes.
 
 ## Speculation mitigations
 
@@ -237,7 +239,8 @@ CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate di
 
 hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler restores wherever the NMI lands, so a
 control goes in it only where every CPU has it. hv leaves the register alone if some CPU lacks it. A CPU that comes
-online after hv chose the value, and lacks one of its controls, runs no guest.
+online after hv chose the value, and lacks one of its controls, runs no guest, and its NMI handler leaves the
+register alone.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
 VMM can't: the MSR holds no state to switch. Other writes, reads, and any access on a CPU without IBPB raise #GP,

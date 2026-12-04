@@ -6,13 +6,20 @@
 
 use kernel::{bindings, prelude::*};
 
-// `struct page` holds an empty `struct lockdep_map` without lockdep, as `kernel::bindings` allows.
+// `struct page` and `struct vm_area_struct` hold empty structs without lockdep (`struct
+// lockdep_map`, `struct lock_class_key`), as `kernel::bindings` allows.
 #[allow(improper_ctypes)]
 unsafe extern "C" {
     /// `page_to_pfn`.
     pub(crate) fn hvdrv_page_to_pfn(page: *mut bindings::page) -> c_ulong;
     /// `page_address`.
     pub(crate) fn hvdrv_page_address(page: *mut bindings::page) -> *mut c_void;
+    /// `vma_is_anonymous`.
+    pub(crate) fn hvdrv_vma_is_anonymous(vma: *mut bindings::vm_area_struct) -> bool;
+    /// `shmem_file` of the VMA's file.
+    pub(crate) fn hvdrv_vma_is_shmem(vma: *mut bindings::vm_area_struct) -> bool;
+    /// The VMA's `VM_SEALED` flag.
+    pub(crate) fn hvdrv_vma_is_sealed(vma: *mut bindings::vm_area_struct) -> bool;
 }
 
 unsafe extern "C" {
