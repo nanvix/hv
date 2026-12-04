@@ -200,11 +200,21 @@ changes at run time (and which QEMU 11.1 under WHPX misreports).
 
 Every dispatch applies IBPB in both directions, from the root to the child and back, as defense in depth: enhanced
 IBRS doesn't separate guests, and the root is a guest of hv too. Every partition change also applies VERW where
-needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the BHI mitigation. SMT is off by default: partitions
-run on one hardware thread per core, and hv parks each sibling after starting it once ([boot](boot.md)), so no
-sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then isolation between siblings comes
-from Linux core scheduling of the VP threads, which is part of the root's configuration. These mitigations aren't
-covered by the proofs; see the [threat model](../threat-model.md).
+needed (RFDS affects the Alder Lake E-cores), an RSB fill, and the BHI mitigation. Each CPU chooses them from its own
+CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate differently:
+
+| Mitigation | Where the CPU needs it | When |
+|---|---|---|
+| IBPB | Wherever it has IBPB | Before entering a child after the root, and the root after a child |
+| L1D flush | L1TF affects it, and VM entries don't skip the flush | Right before every entry into a child |
+| VERW | Its buffers or register files can leak (MDS, TAA, MMIO stale data, RFDS), and VERW clears them | As the last instruction before every entry into a child |
+| RSB fill | Always | After every exit from a child, before hv's first return |
+| BHI | BHI affects it | `BHI_DIS_S` in the speculation controls that hv runs with, where the CPU has it; else a branch-history clear after every exit from a child |
+
+SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
+once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
+isolation between siblings comes from Linux core scheduling of the VP threads, which is part of the root's
+configuration. These mitigations aren't covered by the proofs; see the [threat model](../threat-model.md).
 
 ## VMCS migration
 
