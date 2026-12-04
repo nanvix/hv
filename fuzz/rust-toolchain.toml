@@ -1,0 +1,5 @@
+# The nightly that cargo-fuzz's instrumentation needs: tools/versions.toml's `fuzz.nightly`, which
+# an xtask test checks this against. `cargo xtask fuzz` installs it in the build container.
+[toolchain]
+channel = "nightly-2026-11-30"
+profile = "minimal"

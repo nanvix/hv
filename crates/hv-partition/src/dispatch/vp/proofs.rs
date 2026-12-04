@@ -3,9 +3,13 @@
 
 use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::translate_flags;
+use hv_abi_verus::hypercall::status::UNKNOWN_REGISTER_NAME;
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
-use hv_abi_verus::policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID};
+use hv_abi_verus::policy::call_code::{
+    GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
+};
 use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
+use hv_abi_verus::vp::GET_REGISTERS_MAX;
 use hv_abi_verus::vp::call_code::{
     CREATE_VP, DELETE_VP, DISPATCH_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS,
     SET_VP_STATE,
@@ -16,24 +20,31 @@ use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::event::decode as decode_event;
 use hv_spec::abi::decode::policy::decode as decode_policy;
-use hv_spec::abi::decode::policy::{cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges};
-use hv_spec::abi::decode::vp::decode as decode_vp;
-use hv_spec::abi::decode::vp::{assocs, dirty_wf, names as decode_names};
-use hv_spec::abi::decode::{Inputs, decode as abi_decode, form, generic_failure, invalid, value};
-use hv_spec::abi::decode::{le_u16, le_u32};
+use hv_spec::abi::decode::policy::{
+    cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
+};
+use hv_spec::abi::decode::vp::{
+    assocs, decode as decode_vp, dirty_wf, entry_valid, has_run_page, known_register,
+    names as decode_names, vp_dirty, vp_register,
+};
+use hv_spec::abi::decode::{
+    Inputs, decode as abi_decode, form, generic_failure, header_vp, invalid, le_u16, le_u32,
+    malformed, value,
+};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
-use hv_spec::abi::encode::register_values;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
+use hv_spec::abi::encode::{reg_bytes, register_values};
 use hv_spec::abi::explain::in_use;
-use hv_spec::abi::reg_value;
-use hv_spec::abi::value_valid as abi_value_valid;
+use hv_spec::abi::{U64_RANGE, reg_value, value_valid as abi_value_valid};
 use hv_spec::env::proofs::lemma_pool_moves_refl;
 use hv_spec::env::runs_settle;
+use hv_spec::exit::proofs::lemma_no_page_kept;
 use hv_spec::hypercall::partition::in_setup;
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, values_valid};
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, tsc_register, values_valid};
 use hv_spec::hypercall::{Call, Hypercall, Output, effect, needs_memory, output, valid};
+use hv_spec::invariant::inv;
 use hv_spec::prim::Regs;
-use hv_spec::prim::{CpuId, Frame, VpRef};
+use hv_spec::prim::{CpuId, Frame, RegId, VpRef};
 use hv_spec::state::{CpuidKey, State, Vp};
 use vstd::arithmetic::div_mod::lemma_div_denominator;
 use vstd::arithmetic::power::{lemma_pow_positive, pow};
@@ -41,9 +52,9 @@ use vstd::prelude::*;
 
 use super::super::proofs::{lemma_fails, lemma_pool_moves};
 use super::super::spec::{assoc_at, entry_at, range_at, refused, result_bytes, result_status};
-use crate::partition::spec::{pool_moves, root_ram};
+use crate::partition::spec::{code_set, pool_moves, root_ram};
 use crate::partition::vp::spec::in_use as vp_in_use;
-use crate::partition::vp::spec::{names_of, regs_of, valid_all};
+use crate::partition::vp::spec::{names_of, pairs_valid, regs_of, valid_all};
 use crate::partition::{Error, Reason};
 use crate::ports::Vps;
 use crate::ports::spec::{cpuid_of, msr_set};
@@ -68,7 +79,7 @@ pub(super) proof fn lemma_ran(pre: State, post: State, call: Call, r: Result<(),
             Ok(()) => {
                 &&& valid(pre, call)
                 &&& output(pre, call, Output::None)
-                &&& pool_moves(effect(pre, 0, call, Output::None), post)
+                &&& pool_moves(effect(pre, 0, call, Output::None, 0), post)
             },
             Err(e) => post == pre && match e {
                 Error::Invalid(reason) => !valid(pre, call) && refused(pre, call, reason),
@@ -79,7 +90,7 @@ pub(super) proof fn lemma_ran(pre: State, post: State, call: Call, r: Result<(),
         simple_ran(pre, post, Hypercall::Simple { call }, result_status(r), Output::None),
 {
     match r {
-        Ok(()) => lemma_pool_moves(effect(pre, 0, call, Output::None), post),
+        Ok(()) => lemma_pool_moves(effect(pre, 0, call, Output::None, 0), post),
         Err(e) => {
             lemma_fails(pre, call, e);
             lemma_pool_moves_refl(pre);
@@ -189,6 +200,36 @@ pub(super) proof fn lemma_translate_flags(flags: u64)
     ;
 }
 
+/// TRANSLATE_GVA's output page, `blank` before it, holds hv-spec's encoding of the translation
+/// once the call writes the walk's result at 0 (`first`), a zero reserved field at 4 (`second`),
+/// and the guest-physical page at 8 (`third`).
+pub(super) proof fn lemma_translation_bytes(
+    result: u32,
+    page: u64,
+    blank: Seq<u8>,
+    first: Seq<u8>,
+    second: Seq<u8>,
+    third: Seq<u8>,
+)
+    requires
+        blank.len() == PAGE_SIZE,
+        first == blank.take(0) + le_bytes(result as nat, 4) + blank.skip(4),
+        second == first.take(4) + le_bytes(0, 4) + first.skip(8),
+        third == second.take(8) + page_le_bytes(page) + second.skip(16),
+    ensures
+        third.take(16) == le_bytes(result as nat, 4) + le_bytes(0, 4) + le_bytes(page as nat, 8),
+{
+    lemma_le_bytes_len(result as nat, 4);
+    lemma_le_bytes_len(0, 4);
+    lemma_le_bytes(page);
+    assert(first.take(4) =~= le_bytes(result as nat, 4));
+    assert(second.take(8) =~= le_bytes(result as nat, 4) + le_bytes(0, 4));
+    assert(third.take(16) =~= le_bytes(result as nat, 4) + le_bytes(0, 4) + le_bytes(
+        page as nat,
+        8,
+    ));
+}
+
 /// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input
 /// page `p`, are the MSRs of the page's first `n` ranges.
 pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat)
@@ -202,6 +243,23 @@ pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat
     if n > 0 {
         lemma_msr_ranges(p, ranges, (n - 1) as nat);
         assert(ranges.take(n as int).drop_last() =~= ranges.take(n - 1));
+    }
+}
+
+/// The first `n` codes of `codes`, which are the first `n` codes of policy input page `p`, are the
+/// page's first `n` TLFS call codes.
+pub(super) proof fn lemma_tlfs_codes(p: Seq<u8>, codes: Seq<u16>, n: nat)
+    requires
+        n <= codes.len(),
+        forall|j: int| 0 <= j < n ==> #[trigger] codes[j] == le_u16(p, 16 + 2 * j),
+    ensures
+        code_set(codes.take(n as int)) == tlfs_codes(p, n),
+    decreases n,
+{
+    if n > 0 {
+        lemma_tlfs_codes(p, codes, (n - 1) as nat);
+        assert(codes.take(n as int).drop_last() =~= codes.take(n - 1));
+        assert(codes.take(n as int).last() == codes[n - 1]);
     }
 }
 
@@ -294,7 +352,12 @@ pub(super) proof fn lemma_le_bytes_split(x: nat, a: nat, b: nat)
         assert(pow(256, 0) == 1) by {
             reveal(pow);
         }
-        assert(x / pow(256, 0) as nat == x);
+        // With the module's other facts in context, the division by one needs its own query.
+        let p = pow(256, 0);
+        assert(x / p as nat == x) by (nonlinear_arith)
+            requires
+                p == 1,
+        ;
         assert(le_bytes(x, 0) =~= Seq::<u8>::empty());
         assert(le_bytes(x, 0) + le_bytes(x, b) =~= le_bytes(x, b));
     } else {
@@ -363,6 +426,73 @@ pub(super) proof fn lemma_names(p: Seq<u8>, names: Seq<u32>, n: nat)
     }
 }
 
+/// The registers that the register calls name for VP `v` in `s` are v0's: hv keeps no child's
+/// hypercall page (hv-spec's `lemma_no_page_kept`), whose registers a VP could name otherwise.
+pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
+    requires
+        inv(s),
+    ensures
+        forall|n: nat| #[trigger] vp_register(s, v, n) == known_register(n),
+{
+    if s.is_child(v.partition) {
+        lemma_no_page_kept(s, v.partition);
+    }
+}
+
+/// GET_VP_REGISTERS' decoding in `s` of input `i`, whose count is at most `GET_REGISTERS_MAX` and
+/// whose names are v0's: invalid for a malformed register page of a VP with a run page, and
+/// otherwise a read of the names' registers, with the register page's dirty ones.
+pub open spec fn get_registers_call(s: State, i: Inputs) -> Hypercall {
+    let v = header_vp(i.page);
+    if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else {
+        Hypercall::Simple {
+            call: Call::GetVpState {
+                vp: v,
+                ids: decode_names(i.page, le_u32(i.page, 12) as nat),
+                dirty: vp_dirty(s, i, v),
+            },
+        }
+    }
+}
+
+/// GET_VP_REGISTERS with more names than `GET_REGISTERS_MAX` doesn't decode.
+pub(super) proof fn lemma_get_registers_count(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        le_u32(i.page, 12) > GET_REGISTERS_MAX,
+    ensures
+        decode_vp(s, i) == invalid(i),
+{
+}
+
+/// GET_VP_REGISTERS whose name `k` isn't one of its VP's registers fails with
+/// `UNKNOWN_REGISTER_NAME`.
+pub(super) proof fn lemma_get_registers_unknown(s: State, i: Inputs, k: int)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        0 <= k < le_u32(i.page, 12) <= GET_REGISTERS_MAX,
+        !vp_register(s, header_vp(i.page), le_u32(i.page, 16 + 4 * k) as nat),
+    ensures
+        decode_vp(s, i) == malformed(i.rcx, UNKNOWN_REGISTER_NAME),
+{
+}
+
+/// GET_VP_REGISTERS whose names are all v0's decodes as `get_registers_call`.
+pub(super) proof fn lemma_get_registers_known(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        le_u32(i.page, 12) <= GET_REGISTERS_MAX,
+        forall|k: int|
+            0 <= k < le_u32(i.page, 12) ==> known_register(
+                #[trigger] le_u32(i.page, 16 + 4 * k) as nat,
+            ),
+    ensures
+        decode_vp(s, i) == get_registers_call(s, i),
+{
+}
+
 /// The registers that the first `n` of `pairs` give, which are the first `n` `RegisterAssoc`s of
 /// SET_VP_REGISTERS' input page `p`, are the ones that the page's give.
 pub(super) proof fn lemma_assocs(p: Seq<u8>, pairs: Seq<(u32, u128)>, n: nat)
@@ -380,6 +510,53 @@ pub(super) proof fn lemma_assocs(p: Seq<u8>, pairs: Seq<(u32, u128)>, n: nat)
     }
 }
 
+/// The `n` `pairs` of SET_VP_REGISTERS' input page `p` are all values that VP `vp` may hold, as
+/// the port checks them, exactly when every `RegisterAssoc` holds one, as hv-spec says.
+pub(super) proof fn lemma_pairs_valid<V: Vps>(vp: Vp, p: Seq<u8>, pairs: Seq<(u32, u128)>, n: nat)
+    requires
+        pairs.len() == n,
+        forall|j: int| 0 <= j < n ==> #[trigger] pairs[j] == assoc_at(p, j),
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+    ensures
+        pairs_valid::<V>(vp.cpuid, pairs) <==> forall|k: int|
+            0 <= k < n ==> #[trigger] entry_valid(vp, p, k),
+{
+    if pairs_valid::<V>(vp.cpuid, pairs) {
+        assert forall|k: int| 0 <= k < n implies #[trigger] entry_valid(vp, p, k) by {
+            lemma_entry_valid::<V>(vp, p, pairs, k);
+        }
+    }
+    if forall|k: int| 0 <= k < n ==> #[trigger] entry_valid(vp, p, k) {
+        assert forall|k: int| 0 <= k < pairs.len() implies V::value_valid(
+            vp.cpuid,
+            #[trigger] pairs[k].0 as nat,
+            pairs[k].1 as int,
+        ) by {
+            lemma_entry_valid::<V>(vp, p, pairs, k);
+        }
+    }
+}
+
+/// Pair `k` of SET_VP_REGISTERS' input page `p`, `pairs[k]`, holds a value that VP `vp` may hold,
+/// as the port checks it, exactly when its `RegisterAssoc` does, as hv-spec says.
+proof fn lemma_entry_valid<V: Vps>(vp: Vp, p: Seq<u8>, pairs: Seq<(u32, u128)>, k: int)
+    requires
+        0 <= k < pairs.len(),
+        pairs[k] == assoc_at(p, k),
+        forall|vp: Vp, regs: Regs| #[trigger]
+            values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
+    ensures
+        entry_valid(vp, p, k) == V::value_valid(vp.cpuid, pairs[k].0 as nat, pairs[k].1 as int),
+{
+    reveal(values_valid);
+    let (id, value) = (pairs[k].0 as nat, pairs[k].1 as int);
+    let one = Map::<RegId, int>::empty().insert(id, value);
+    assert(values_valid(vp, one) == valid_all::<V>(vp.cpuid, one));
+    assert(one.contains_key(id) && one[id] == value);
+    assert(one.dom() =~= set![id]);
+}
+
 /// GET_VP_REGISTERS' values take 16 bytes each.
 pub(super) proof fn lemma_register_values_len(p: Seq<u8>, regs: Regs, n: nat)
     ensures
@@ -388,12 +565,14 @@ pub(super) proof fn lemma_register_values_len(p: Seq<u8>, regs: Regs, n: nat)
 {
     if n > 0 {
         lemma_register_values_len(p, regs, (n - 1) as nat);
-        lemma_le_bytes_len(reg_value(regs, le_u32(p, 16 + 4 * (n - 1)) as nat) as nat, 16);
+        let v = reg_value(regs, le_u32(p, 16 + 4 * (n - 1)) as nat);
+        lemma_le_bytes_len(v as nat, 16);
+        lemma_le_bytes_len((v % (U64_RANGE as int)) as nat, 16);
     }
 }
 
-/// An output page that starts with the first `k` values, once value `v` of the next name is
-/// written after them, starts with the first `k + 1`.
+/// An output page that starts with the first `k` values, once value `v` of the next name, a
+/// 64-bit count for the TSC, is written after them, starts with the first `k + 1`.
 pub(super) proof fn lemma_register_values_step(
     p: Seq<u8>,
     regs: Regs,
@@ -408,10 +587,20 @@ pub(super) proof fn lemma_register_values_step(
         before.take(16 * k) == register_values(p, regs, k as nat),
         after == before.take(16 * k) + le_bytes(v as nat, 16) + before.skip(16 * k + 16),
         v as int == reg_value(regs, le_u32(p, 16 + 4 * k) as nat),
+        le_u32(p, 16 + 4 * k) as nat == tsc_register() ==> v < U64_RANGE,
     ensures
         after.take(16 * (k + 1)) == register_values(p, regs, (k + 1) as nat),
 {
     lemma_le_bytes_len(v as nat, 16);
+    // The TSC's value is a 64-bit count, which reg_bytes' modulo leaves as it is.
+    assert(reg_bytes(regs, le_u32(p, 16 + 4 * k) as nat) == le_bytes(v as nat, 16)) by {
+        if le_u32(p, 16 + 4 * k) as nat == tsc_register() {
+            assert((v as int) % (U64_RANGE as int) == v as int) by (nonlinear_arith)
+                requires
+                    0 <= v < U64_RANGE,
+            ;
+        }
+    }
     assert(after.take(16 * (k + 1)) =~= before.take(16 * k) + le_bytes(v as nat, 16));
 }
 
@@ -451,7 +640,7 @@ pub(super) proof fn lemma_vp_codes(s: State, i: Inputs)
             ||| c == value(GET_VP_STATE) || c == value(SET_VP_STATE)
             ||| c == value(TRANSLATE_GVA) || c == value(ASSERT_INTERRUPT)
             ||| c == value(GET_SUPPORTED_CPUID) || c == value(SET_VP_CPUID)
-            ||| c == value(SET_MSR_POLICY)
+            ||| c == value(SET_MSR_POLICY) || c == value(SET_HYPERCALL_POLICY)
         }),
 {
     assert(form(code(i.rcx)) is Some);
@@ -479,7 +668,7 @@ pub(super) proof fn lemma_vp_ran(
         ({
             let class = code(w.rcx) / 0x100;
             ||| class == 2 && hc == decode_vp(s, w)
-            ||| class == 3 && hc == decode_event(w)
+            ||| class == 3 && hc == decode_event(s, w)
             ||| class == 4 && hc == decode_policy(w)
         }),
         simple_ran(s, post, hc, st, out),
@@ -509,11 +698,11 @@ pub(super) proof fn lemma_no_output(s: State, i: Inputs, st: Status, out: Output
             ||| c == value(CREATE_VP) || c == value(DELETE_VP)
             ||| c == value(SET_VP_REGISTERS) || c == value(SET_VP_STATE)
             ||| c == value(ASSERT_INTERRUPT) || c == value(SET_VP_CPUID)
-            ||| c == value(SET_MSR_POLICY)
+            ||| c == value(SET_MSR_POLICY) || c == value(SET_HYPERCALL_POLICY)
         }),
     ensures
         simple_wrote(s, i, decode_vp(s, i), st, out, page, 0),
-        simple_wrote(s, i, decode_event(i), st, out, page, 0),
+        simple_wrote(s, i, decode_event(s, i), st, out, page, 0),
         simple_wrote(s, i, decode_policy(i), st, out, page, 0),
 {
 }

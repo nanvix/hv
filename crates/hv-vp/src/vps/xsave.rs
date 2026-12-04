@@ -2,9 +2,7 @@
 // Licensed under the MIT License.
 
 //! A child VP's XSAVE state: the area in its record, in the compacted format of the components
-//! that its CPUID table enables, and the table's entries. So far, a new VP's area in its reset
-//! state, the components that a table enables (`spec::features_ok`), the area's size, and
-//! SET_VP_STATE: the checks of a state that it gives, and the state's bytes in the area.
+//! that its CPUID table enables, and the table's entries.
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
@@ -49,7 +47,9 @@ use crate::record::{Record, XsaveArea};
 #[cfg(verus_only)]
 use crate::switch::CHILD_XSTATE;
 #[cfg(verus_only)]
-use spec::{features_ok, lemma_features_ok, pkru_of, reset_bytes};
+use spec::{
+    features_ok, lemma_features_ok, lemma_table_kept, mxcsr_loaded, pkru_of, reset_bytes, table_ok,
+};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -87,76 +87,6 @@ pub fn reset_area(e: u64) -> (area: XsaveArea)
         }
     }
     area
-}
-
-/// Whether VP `vp`, whose components are `features`, can take XSAVE state `state` as its own:
-/// XRSTORS would take it as an area of those components (hv-spec's `xsave_regs`).
-pub fn takes(features: u64, state: &Page, Ghost(vp): Ghost<Vp>) -> (ok: bool)
-    requires
-        features_ok(vp.cpuid, features),
-    ensures
-        ok == xsave_regs(vp, state@) is Some,
-{
-    proof {
-        lemma_features_ok(vp.cpuid, features);
-        reveal(xsave_regs);
-    }
-    if read_u64(state, 520) != features | 0x8000_0000_0000_0000 || read_u64(state, 512) & !features
-        != 0 || read_u32(state, 24) & 0xffff_0000 != 0 {
-        return false;
-    }
-    let mut k: usize = 528;
-    while k < 576
-        invariant
-            528 <= k <= 576,
-            state@.len() == 4096,
-            forall|j: int| 528 <= j < k ==> state@[j] == 0,
-        decreases 576 - k,
-    {
-        let b = state[k];
-        if b != 0 {
-            proof {
-                lemma_features_ok(vp.cpuid, features);
-                reveal(xsave_regs);
-                assert(state@[k as int] != 0);
-            }
-            return false;
-        }
-        k += 1;
-    }
-    true
-}
-
-/// Whether VP `vp`, whose components are `features` and which can take XSAVE state `state`, may
-/// hold each register that the state gives: always, since an XMM register may hold any value, and
-/// the rest of the state any that XRSTORS takes (`registers::valid`).
-pub fn valid(features: u64, state: &Page, Ghost(vp): Ghost<Vp>) -> (ok: bool)
-    requires
-        features_ok(vp.cpuid, features),
-        xsave_regs(vp, state@) is Some,
-    ensures
-        ({
-            let regs = xsave_regs(vp, state@)->Some_0;
-            ok == forall|n: RegId| #[trigger]
-                regs.contains_key(n) ==> value_valid(vp.cpuid, n, regs[n])
-        }),
-{
-    let _ = (features, state);
-    proof {
-        reveal(xsave_regs);
-        reveal(hv_spec::abi::register_value_valid);
-        let regs = xsave_regs(vp, state@)->Some_0;
-        assert forall|n: RegId| #[trigger] regs.contains_key(n) implies value_valid(
-            vp.cpuid,
-            n,
-            regs[n],
-        ) by {
-            if n != layout::XSAVE_REST {
-                assert(xmm(0) <= n < xmm(16));
-            }
-        }
-    }
-    true
 }
 
 /// The size of a compacted XSAVE area with components `e`, which a child may enable (hv-spec's
@@ -199,6 +129,9 @@ fn area_size<B: ControlBlock, M: Blocks<B>>(e: u64) -> (n: u64)
         }
         c += 1;
     }
+    proof {
+        proofs::lemma_area_end_past(e, 10, end as nat);
+    }
     end
 }
 
@@ -217,112 +150,6 @@ pub fn size<B: ControlBlock, M: Blocks<B>>(features: u64, Ghost(vp): Ghost<Vp>) 
         reveal(xsave_size);
     }
     area_size::<B, M>(features)
-}
-
-/// Sets the XSAVE state of VP `vp`, whose record is `rec` and whose components are `features`, to
-/// `state`, which it can take, with registers that it may hold: the state's bytes, as far as the
-/// area of the VP's components goes.
-pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
-    rec: &mut Record<B>,
-    features: u64,
-    state: &Page,
-    Ghost(vp): Ghost<Vp>,
-)
-    requires
-        agrees(vp, features, *old(rec)),
-        features_ok(vp.cpuid, features),
-        old(rec).idle(M::caps()),
-        old(rec).areas::<M>(),
-        xsave_regs(vp, state@) is Some,
-        ({
-            let regs = xsave_regs(vp, state@)->Some_0;
-            forall|n: RegId| #[trigger] regs.contains_key(n) ==> value_valid(vp.cpuid, n, regs[n])
-        }),
-    ensures
-        final(rec).idle(M::caps()),
-        final(rec).areas::<M>(),
-        ({
-            let regs = xsave_regs(vp, state@)->Some_0;
-            agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
-        }),
-{
-    proof {
-        lemma_features_ok(vp.cpuid, features);
-        proofs::lemma_features_within(vp.cpuid);
-        proofs::lemma_area_end_grows(features, 2, 576);
-        lemma_agrees(vp, features, *rec);
-        reveal(xsave_regs);
-    }
-    let size = area_size::<B, M>(features) as usize;
-    let ghost before = *rec;
-    let ghost old_area = area(*rec);
-    let bytes: &mut XsaveArea = ptr_mut_ref(
-        M::exec_page::<XsaveArea>(rec.xsave),
-        Tracked(rec.xsave_perm.borrow_mut()),
-    );
-    let mut k: usize = 0;
-    while k < size
-        invariant
-            k <= size <= 4096,
-            bytes@.len() == 4096,
-            old_area.len() == 4096,
-            state@.len() == 4096,
-            forall|j: int| 0 <= j < k ==> #[trigger] bytes@[j] == state@[j],
-            forall|j: int| k <= j < 4096 ==> #[trigger] bytes@[j] == old_area[j],
-        decreases size - k,
-    {
-        bytes[k] = state[k];
-        k += 1;
-    }
-    let ghost written = bytes@;
-    rec.last_cpu = None;
-    proof {
-        let e = features;
-        let regs = xsave_regs(vp, state@)->Some_0;
-        let vp2 = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
-        let after = area(*rec);
-        assert(after == written);
-        lemma_le_u64_frame(after, state@, 512);
-        assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(*rec, n)
-            == reg_value(vp2.regs, n) by {
-            lemma_loc(n);
-            match loc(n) {
-                Loc::Xmm(x) => {
-                    let o = 160 + 16 * x as int;
-                    lemma_le_u128_frame(after, state@, o);
-                    assert(regs.contains_key(n));
-                },
-                _ => {
-                    assert(value(*rec, n) == value(before, n));
-                    assert(!regs.contains_key(n));
-                },
-            }
-        }
-        assert(layout::rest(e, after) == layout::rest(e, state@)) by {
-            assert(Seq::new(
-                layout::area_size(e),
-                |j: int|
-                    if layout::xmm_byte(j) || layout::xcomp_byte(j) {
-                        0
-                    } else if j == 512 {
-                        after[j] & 0xfd
-                    } else {
-                        after[j]
-                    },
-            ) =~= Seq::new(
-                layout::area_size(e),
-                |j: int|
-                    if layout::xmm_byte(j) || layout::xcomp_byte(j) {
-                        0
-                    } else if j == 512 {
-                        state@[j] & 0xfd
-                    } else {
-                        state@[j]
-                    },
-            ));
-        }
-        lemma_agrees(vp2, features, *rec);
-    }
 }
 
 /// The value of register `n` among the register page's dirty fields `dirty`: that of the last field
@@ -387,7 +214,8 @@ fn xmm_value(
 /// Writes the XSAVE state of VP `vp`, whose record is `rec` and whose components are `features`,
 /// with the registers `dirty`, by name and value, in place of its own, to the start of root page
 /// `page`, by page number: hv-spec's `xsave_state`. It returns the bytes that it wrote: the area's,
-/// with each XMM register's value, SSE's state in XSTATE_BV, and XCOMP_BV for `features`.
+/// with each XMM register's value, SSE's state in XSTATE_BV, and XCOMP_BV for `features`. Where the
+/// area leaves SSE's state out, MXCSR's bytes are those of 1F80h, the value that XRSTORS loads then.
 ///
 /// # Safety
 ///
@@ -459,6 +287,12 @@ pub unsafe fn write<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         }
         x += 1;
     }
+    if !sse {
+        out[24] = 0x80;
+        out[25] = 0x1f;
+        out[26] = 0;
+        out[27] = 0;
+    }
     let b = out[512];
     out[512] = b | 2;
     let ghost xmms = out@;
@@ -475,8 +309,11 @@ pub unsafe fn write<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         assert forall|i: int| 520 <= i < 528 implies #[trigger] out@[i] == page_le_bytes(xcomp)[i
             - 520] by {}
         assert forall|i: int|
-            0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !(520 <= i
+            0 <= i < 4096 && !(24 <= i < 28) && !(160 <= i < 416) && i != 512 && !(520 <= i
                 < 528) implies #[trigger] out@[i] == src@[i] by {
+            assert(out@[i] == xmms[i]);
+        }
+        assert forall|i: int| 24 <= i < 28 implies #[trigger] out@[i] == mxcsr_loaded(src@, i) by {
             assert(out@[i] == xmms[i]);
         }
         assert forall|i: int| 160 <= i < 416 implies #[trigger] out@[i] == le_bytes(
@@ -494,7 +331,8 @@ pub unsafe fn write<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 
 /// The PKRU that the XSAVE area of the VP whose record is `rec` holds, where the VP's components
 /// are `features` (`spec::pkru_of`): PKRU's state, the area's last component, if XSTATE_BV holds
-/// it, and 0, its initial configuration, if it doesn't or the VP's CPUID table doesn't enable it.
+/// it and it lies past the XSAVE header, as on every CPU, and 0, its initial configuration, if it
+/// doesn't or the VP's CPUID table doesn't enable it.
 pub fn pkru<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &Record<B>,
     features: u64,
@@ -527,10 +365,172 @@ pub fn pkru<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     }
     let size = r[0] as u64;
     let end = area_size::<B, M>(features);
-    if size < 4 || size > end {
+    if size < 4 || size + 576 > end {
         return 0;
     }
     read_u32(src, (end - size) as usize)
+}
+
+/// Whether VP `vp`, whose components are `features`, can take XSAVE state `state` as its own:
+/// XRSTORS would take it as an area of those components (hv-spec's `xsave_regs`).
+pub fn takes(features: u64, state: &Page, Ghost(vp): Ghost<Vp>) -> (ok: bool)
+    requires
+        features_ok(vp.cpuid, features),
+    ensures
+        ok == xsave_regs(vp, state@) is Some,
+{
+    proof {
+        lemma_features_ok(vp.cpuid, features);
+        reveal(xsave_regs);
+    }
+    if read_u64(state, 520) != features | 0x8000_0000_0000_0000 || read_u64(state, 512) & !features
+        != 0 || read_u32(state, 24) & 0xffff_0000 != 0 {
+        return false;
+    }
+    let mut k: usize = 528;
+    while k < 576
+        invariant
+            528 <= k <= 576,
+            state@.len() == 4096,
+            forall|j: int| 528 <= j < k ==> state@[j] == 0,
+        decreases 576 - k,
+    {
+        let b = state[k];
+        if b != 0 {
+            proof {
+                lemma_features_ok(vp.cpuid, features);
+                reveal(xsave_regs);
+                assert(state@[k as int] != 0);
+            }
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Whether VP `vp`, whose components are `features` and which can take XSAVE state `state`, may
+/// hold each register that the state gives: always, since an XMM register may hold any value, and
+/// the rest of the state any that XRSTORS takes (`registers::valid`).
+pub fn valid(features: u64, state: &Page, Ghost(vp): Ghost<Vp>) -> (ok: bool)
+    requires
+        features_ok(vp.cpuid, features),
+        xsave_regs(vp, state@) is Some,
+    ensures
+        ({
+            let regs = xsave_regs(vp, state@)->Some_0;
+            ok == forall|n: RegId| #[trigger]
+                regs.contains_key(n) ==> value_valid(vp.cpuid, n, regs[n])
+        }),
+{
+    let _ = (features, state);
+    proof {
+        reveal(xsave_regs);
+        reveal(hv_spec::abi::register_value_valid);
+        let e = layout::features(vp.cpuid);
+        let regs = xsave_regs(vp, state@)->Some_0;
+        assert forall|n: RegId| #[trigger] regs.contains_key(n) implies value_valid(
+            vp.cpuid,
+            n,
+            regs[n],
+        ) by {
+            if n != layout::XSAVE_REST {
+                assert(xmm(0) <= n < xmm(16));
+            }
+        }
+    }
+    true
+}
+
+/// Sets the XSAVE state of VP `vp`, whose record is `rec` and whose components are `features`, to
+/// `state`, which it can take, with registers that it may hold.
+pub fn set_state<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
+    rec: &mut Record<B>,
+    features: u64,
+    state: &Page,
+    Ghost(vp): Ghost<Vp>,
+)
+    requires
+        agrees(vp, features, *old(rec)),
+        features_ok(vp.cpuid, features),
+        old(rec).idle(M::caps()),
+        old(rec).areas::<M>(),
+        xsave_regs(vp, state@) is Some,
+        ({
+            let regs = xsave_regs(vp, state@)->Some_0;
+            forall|n: RegId| #[trigger] regs.contains_key(n) ==> value_valid(vp.cpuid, n, regs[n])
+        }),
+    ensures
+        final(rec).idle(M::caps()),
+        final(rec).areas::<M>(),
+        ({
+            let regs = xsave_regs(vp, state@)->Some_0;
+            agrees(Vp { regs: vp.regs.union_prefer_right(regs), ..vp }, features, *final(rec))
+        }),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
+{
+    proof {
+        lemma_features_ok(vp.cpuid, features);
+        proofs::lemma_features_within(vp.cpuid);
+        proofs::lemma_area_end_grows(features, 2, 576);
+        lemma_agrees(vp, features, *rec);
+        reveal(xsave_regs);
+    }
+    let size = area_size::<B, M>(features) as usize;
+    let ghost before = *rec;
+    let ghost old_area = area(*rec);
+    let bytes: &mut XsaveArea = ptr_mut_ref(
+        M::exec_page::<XsaveArea>(rec.xsave),
+        Tracked(rec.xsave_perm.borrow_mut()),
+    );
+    let mut k: usize = 0;
+    while k < size
+        invariant
+            k <= size <= 4096,
+            bytes@.len() == 4096,
+            old_area.len() == 4096,
+            state@.len() == 4096,
+            forall|j: int| 0 <= j < k ==> #[trigger] bytes@[j] == state@[j],
+            forall|j: int| k <= j < 4096 ==> #[trigger] bytes@[j] == old_area[j],
+        decreases size - k,
+    {
+        bytes[k] = state[k];
+        k += 1;
+    }
+    let ghost written = bytes@;
+    rec.last_cpu = None;
+    proof {
+        let e = features;
+        let regs = xsave_regs(vp, state@)->Some_0;
+        let vp2 = Vp { regs: vp.regs.union_prefer_right(regs), ..vp };
+        let after = area(*rec);
+        assert(after == written);
+        lemma_le_u64_frame(after, state@, 512);
+        assert forall|n: nat| #[trigger] known_register(n) && n != TSC implies value(*rec, n)
+            == reg_value(vp2.regs, n) by {
+            lemma_loc(n);
+            match loc(n) {
+                Loc::Xmm(x) => {
+                    let o = 160 + 16 * x as int;
+                    lemma_le_u128_frame(after, state@, o);
+                    assert(regs.contains_key(n));
+                },
+                _ => {
+                    assert(value(*rec, n) == value(before, n));
+                    assert(!regs.contains_key(n));
+                },
+            }
+        }
+        assert(layout::rest(e, after) == layout::rest(e, state@)) by {
+            assert forall|j: int| 24 <= j < 28 implies #[trigger] mxcsr_loaded(after, j)
+                == mxcsr_loaded(state@, j) by {}
+            proofs::lemma_rest_kept(e, after, state@);
+        }
+        lemma_agrees(vp2, features, *rec);
+        if table_ok(vp.cpuid, before) {
+            lemma_table_kept(vp.cpuid, before, *rec);
+        }
+    }
 }
 
 } // verus!

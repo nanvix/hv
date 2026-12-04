@@ -31,10 +31,35 @@ pub open spec fn advance(rip: u64, len: u8, long: bool) -> u64 {
     }
 }
 
-/// The guest once hv has completed its instruction of `len` bytes: RIP past it, and the blocking
-/// by STI or MOV SS that it was under over.
+/// The processor raises a single-step trap after the guest's instruction: RFLAGS.TF (bit 8) is
+/// set, and IA32_DEBUGCTL.BTF (bit 1), which keeps single steps for branches, is clear. hv
+/// completes no branch.
+pub open spec fn single_steps(g: Guest) -> bool {
+    g.reg(Reg::Rflags) & 0x100 != 0 && g.reg(Reg::DebugCtl) & 0x2 == 0
+}
+
+/// The pending debug exceptions once an instruction completes: B0 to B3 stay, and single step
+/// (bit 4) is pending exactly when the instruction raises it.
+pub open spec fn stepped(pending: u64, steps: bool) -> u64 {
+    (pending & 0xf) | if steps {
+        0x10u64
+    } else {
+        0u64
+    }
+}
+
+/// The guest once hv has completed its instruction of `len` bytes: RIP past it, the blocking by
+/// STI or MOV SS that it was under over, the single-step trap that it raises pending, and
+/// RFLAGS.RF clear.
 pub open spec fn completed(g: Guest, len: u8) -> Guest {
-    Guest { shadow: false, ..g.with_reg(Reg::Rip, advance(g.reg(Reg::Rip), len, long_mode(g))) }
+    let pending = stepped(g.reg(Reg::PendingDebug), single_steps(g));
+    Guest {
+        shadow: false,
+        ..g.with_reg(Reg::Rip, advance(g.reg(Reg::Rip), len, long_mode(g))).with_reg(
+            Reg::PendingDebug,
+            pending,
+        ).with_reg(Reg::Rflags, g.reg(Reg::Rflags) & !RFLAGS_RF)
+    }
 }
 
 /// EDX:EAX, the operand of WRMSR and XSETBV.
@@ -79,12 +104,42 @@ pub open spec fn cpuid_answer(g: Guest, leaf: u32, subleaf: u32, native: Regs, p
     }
 }
 
-pub open spec fn gp() -> Next {
-    Next::Enter { raise: Some(Injection::Exception { vector: 13, error_code: Some(0) }) }
+/// Whether the guest runs in real mode: CR0.PE (bit 0) clear. hv's VMCSs use unrestricted guest,
+/// so the guest's CR0.PE is its own.
+pub open spec fn real_mode(g: Guest) -> bool {
+    g.reg(Reg::Cr0) & 1 == 0
+}
+
+/// #GP for the guest `g`: with error code 0, except in real mode, where exceptions push no error
+/// code and VM entry refuses to deliver one with unrestricted guest (SDM Vol. 3C §27.2.1.3).
+pub open spec fn gp_injection(g: Guest) -> Injection {
+    Injection::Exception {
+        vector: 13,
+        error_code: if real_mode(g) {
+            None
+        } else {
+            Some(0)
+        },
+    }
+}
+
+pub open spec fn gp(g: Guest) -> Next {
+    Next::Enter { raise: Some(gp_injection(g)) }
+}
+
+pub open spec fn ud_injection() -> Injection {
+    Injection::Exception { vector: 6, error_code: None }
 }
 
 pub open spec fn ud() -> Next {
-    Next::Enter { raise: Some(Injection::Exception { vector: 6, error_code: None }) }
+    Next::Enter { raise: Some(ud_injection()) }
+}
+
+/// The guest once hv raised a fault in it: RFLAGS.RF set, as delivering a fault sets it in the
+/// RFLAGS image that it pushes (SDM Vol. 3A §6.12.1), so that the instruction's retry after IRET
+/// skips an instruction breakpoint on it.
+pub open spec fn faulted(g: Guest) -> Guest {
+    g.with_reg(Reg::Rflags, g.reg(Reg::Rflags) | RFLAGS_RF)
 }
 
 pub open spec fn done(g: Guest, len: u8) -> (Guest, Next) {
@@ -122,11 +177,11 @@ pub open spec fn msr_step(g: Guest, len: u8, m: u32, write: bool, p: Policy, o: 
             hv_partition::root::msr::Outcome::WriteMsr(_) => if o.taken {
                 done(g, len)
             } else {
-                (g, gp())
+                (faulted(g), gp(g))
             },
             hv_partition::root::msr::Outcome::Mtrr => (g, Next::Mtrr { msr: m, value }),
             hv_partition::root::msr::Outcome::Icr => (g, Next::Icr(edx_eax(g))),
-            hv_partition::root::msr::Outcome::Gp => (g, gp()),
+            hv_partition::root::msr::Outcome::Gp => (faulted(g), gp(g)),
         }
     }
 }
@@ -153,7 +208,7 @@ pub open spec fn io_step(
         };
         let out = io::handle(port, size, value, string, p.io);
         if out is Gp {
-            (g, gp())
+            (faulted(g), gp(g))
         } else if string {
             (g, Next::Other)
         } else {
@@ -168,23 +223,32 @@ pub open spec fn io_step(
                 } else {
                     done(g.with_reg(Reg::Gpr(0), rax_after_in(rax, size, o.input)), len)
                 },
-                hv_partition::root::io::Outcome::Gp => (g, gp()),
+                hv_partition::root::io::Outcome::Gp => (faulted(g), gp(g)),
             }
         }
     }
 }
 
-/// What `hv_partition::root::exits::decide` says about exit `e`, applied to the guest.
-pub open spec fn decided(g: Guest, len: u8, e: exits::Exit) -> (Guest, Next) {
+/// What `hv_partition::root::exits::decide` says about exit `e`, applied to the guest, where the
+/// backend enters a vCPU in the HLT activity state if `halt_state`: HLT halts the vCPU there, and
+/// otherwise leaves it active, past the HLT.
+pub open spec fn decided(g: Guest, len: u8, e: exits::Exit, halt_state: bool) -> (Guest, Next) {
     match exits::spec_decide(e) {
-        Effect::Ud => (g, ud()),
+        Effect::Ud => (faulted(g), ud()),
         Effect::Wbinvd => done(g, len),
         Effect::Halt => (
-            Guest { activity: Activity::Halted, ..completed(g, len) },
+            Guest {
+                activity: if halt_state {
+                    Activity::Halted
+                } else {
+                    Activity::Active
+                },
+                ..completed(g, len)
+            },
             Next::Enter { raise: None },
         ),
         Effect::Reset => (g, Next::Reset),
-        _ => (g, gp()),
+        _ => (faulted(g), gp(g)),
     }
 }
 
@@ -213,7 +277,7 @@ pub open spec fn mov_to_cr0(g: Guest, len: u8, gpr: u8) -> (Guest, Next) {
         source & 0xffff_ffff
     };
     match cr::spec::cr0_write(cr_state(g), value) {
-        Cr0Write::Gp => (g, gp()),
+        Cr0Write::Gp => (faulted(g), gp(g)),
         Cr0Write::Unsupported => (g, Next::Reset),
         Cr0Write::Write { cr0, efer } => (
             completed(g, len).with_reg(Reg::Cr0, cr0).with_reg(Reg::Efer, efer),
@@ -252,7 +316,7 @@ pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Gues
             o,
         ),
         Exit::Xsetbv => if xsetbv_faults(g.reg(Reg::Gpr(1)) as u32, edx_eax(g), p.xcr0) {
-            (g, gp())
+            (faulted(g), gp(g))
         } else {
             done(g, len)
         },
@@ -260,7 +324,7 @@ pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Gues
             CrOp::Write { gpr } => if cr == 0 && gpr < 16 {
                 mov_to_cr0(g, len, gpr)
             } else if cr == 4 {
-                (g, gp())
+                (faulted(g), gp(g))
             } else {
                 (g, Next::Reset)
             },
@@ -271,13 +335,13 @@ pub open spec fn step(g: Guest, info: ExitInfo, p: Policy, o: Observed) -> (Gues
             },
             _ => (g, Next::Reset),
         },
-        Exit::Invd => decided(g, len, exits::Exit::Invd),
-        Exit::Getsec => decided(g, len, exits::Exit::Getsec),
-        Exit::VirtInstruction => decided(g, len, exits::Exit::Vmx),
-        Exit::Hlt => decided(g, len, exits::Exit::Hlt),
-        Exit::Monitor => decided(g, len, exits::Exit::Monitor),
-        Exit::Mwait => decided(g, len, exits::Exit::Mwait),
-        Exit::TripleFault => decided(g, len, exits::Exit::TripleFault),
+        Exit::Invd => decided(g, len, exits::Exit::Invd, p.halt_state),
+        Exit::Getsec => decided(g, len, exits::Exit::Getsec, p.halt_state),
+        Exit::VirtInstruction => decided(g, len, exits::Exit::Vmx, p.halt_state),
+        Exit::Hlt => decided(g, len, exits::Exit::Hlt, p.halt_state),
+        Exit::Monitor => decided(g, len, exits::Exit::Monitor, p.halt_state),
+        Exit::Mwait => decided(g, len, exits::Exit::Mwait, p.halt_state),
+        Exit::TripleFault => decided(g, len, exits::Exit::TripleFault, p.halt_state),
         Exit::Wbinvd | Exit::Pause => done(g, len),
         Exit::Hypercall => (g, Next::Hypercall),
         Exit::NestedFault { .. }

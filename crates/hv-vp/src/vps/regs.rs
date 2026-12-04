@@ -2,10 +2,8 @@
 // Licensed under the MIT License.
 
 //! Where a VP's record holds each register that v0 knows, by its TLFS name, and the TLFS format of
-//! its value (`spec::loc`, `spec::value`): the control block's registers, the record's own fields,
-//! and the XSAVE area's XMM registers. A VP's view agrees with its record when each register reads
-//! from the record as the view has it (`spec::agrees`). A new VP's record starts in the reset
-//! state (`build`).
+//! its value (`spec::loc`): the control block's registers, the record's own fields, and the XSAVE
+//! area's XMM registers. A new VP's record starts in the reset state (`build`).
 
 use vstd::prelude::*;
 use vstd::raw_ptr::{PointsTo, ptr_mut_ref, ptr_mut_write, ptr_ref};
@@ -33,7 +31,9 @@ use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::value_valid;
 #[cfg(verus_only)]
-use super::xsave::spec::{features_ok, lemma_features_ok};
+use super::xsave::spec::{
+    features_ok, lemma_features_ok, lemma_table_empty, lemma_table_kept, table_ok,
+};
 use super::xsave::{RESET_FEATURES, reset_area};
 use crate::directory::Records;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -44,7 +44,7 @@ use proofs::*;
 use spec::*;
 
 #[cfg(verus_keep_ghost)]
-pub mod proofs;
+pub(super) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -110,7 +110,7 @@ fn segment_at(k: u32) -> (s: Segment)
 }
 
 /// Where a VP's record holds register `n`, by its TLFS name.
-pub fn locate(n: u32) -> (l: Loc)
+fn locate(n: u32) -> (l: Loc)
     ensures
         l == loc(n as nat),
         placed(l),
@@ -145,6 +145,8 @@ pub fn locate(n: u32) -> (l: Loc)
         Loc::Block(Reg::SysenterEip)
     } else if n == name::SYSENTER_ESP.0 {
         Loc::Block(Reg::SysenterEsp)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        Loc::Block(Reg::PendingDebug)
     } else if (name::ES.0..=name::TR.0).contains(&n) {
         Loc::Segment(segment_at(n - name::ES.0))
     } else if n == name::IDTR.0 {
@@ -238,6 +240,37 @@ fn pending_value(redo: Option<Injection>) -> (v: u64)
     }
 }
 
+/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`).
+fn pending_of(v: u64) -> (r: Option<Injection>)
+    ensures
+        r == delivery(v),
+{
+    let kind = (v >> 1u64) & 7;
+    let vector = (v >> 16u64) as u8;
+    if v & 1 == 0 {
+        None
+    } else if kind == pending::EXTERNAL_INTERRUPT as u64 {
+        Some(Injection::Interrupt { vector })
+    } else if kind == pending::NMI as u64 {
+        Some(Injection::Nmi)
+    } else if kind == pending::EXCEPTION as u64 {
+        let error_code = if v & 0x10 != 0 {
+            Some((v >> 32u64) as u32)
+        } else {
+            None
+        };
+        Some(Injection::Exception { vector, error_code })
+    } else {
+        Some(
+            Injection::Software {
+                vector,
+                insn_len: ((v >> 5u64) & 0xf) as u8,
+                exception: kind != pending::SOFTWARE_INTERRUPT as u64,
+            },
+        )
+    }
+}
+
 /// The TLFS interrupt state for the interrupt shadow `shadow` and NMI blocking `nmi`
 /// (`spec::interrupt_bits`).
 fn interrupt_value(shadow: bool, nmi: bool) -> (v: u64)
@@ -315,39 +348,8 @@ pub fn read<B: ControlBlock, M: Records<Record<B>>>(rec: &Record<B>, n: u32) -> 
     }
 }
 
-/// The delivery that TLFS pending-interruption value `v` asks for (`spec::delivery`).
-fn pending_of(v: u64) -> (r: Option<Injection>)
-    ensures
-        r == delivery(v),
-{
-    let kind = (v >> 1u64) & 7;
-    let vector = (v >> 16u64) as u8;
-    if v & 1 == 0 {
-        None
-    } else if kind == pending::EXTERNAL_INTERRUPT as u64 {
-        Some(Injection::Interrupt { vector })
-    } else if kind == pending::NMI as u64 {
-        Some(Injection::Nmi)
-    } else if kind == pending::EXCEPTION as u64 {
-        let error_code = if v & 0x10 != 0 {
-            Some((v >> 32u64) as u32)
-        } else {
-            None
-        };
-        Some(Injection::Exception { vector, error_code })
-    } else {
-        Some(
-            Injection::Software {
-                vector,
-                insn_len: ((v >> 5u64) & 0xf) as u8,
-                exception: kind != pending::SOFTWARE_INTERRUPT as u64,
-            },
-        )
-    }
-}
-
-/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers are in
-/// their initial configuration, zeros, and this writes them so (`spec::sse_held`).
+/// Makes XSTATE_BV of XSAVE area `area` hold SSE's state: if it doesn't, the XMM registers and MXCSR
+/// are in their initial configuration, zeros and 1F80h, and this writes them so (`spec::sse_held`).
 fn hold_sse(area: &mut XsaveArea)
     ensures
         sse_held(old(area)@, final(area)@),
@@ -367,6 +369,10 @@ fn hold_sse(area: &mut XsaveArea)
             area[j] = 0;
             j += 1;
         }
+        area[24] = 0x80;
+        area[25] = 0x1f;
+        area[26] = 0;
+        area[27] = 0;
         let bv = area[512];
         area[512] = bv | 2;
         proof {
@@ -581,6 +587,7 @@ fn reset_misc<B: ControlBlock>(b: &mut B)
     b.set_reg(Reg::Cr3, 0);
     b.set_reg(Reg::Dr6, 0xffff_0ff0);
     b.set_reg(Reg::Dr7, 0x400);
+    b.set_reg(Reg::PendingDebug, 0);
     b.set_reg(Reg::Efer, 0);
     b.set_reg(Reg::Pat, 0x0007_0406_0007_0406);
     b.set_reg(Reg::SysenterCs, 0);
@@ -597,7 +604,7 @@ fn reset_misc<B: ControlBlock>(b: &mut B)
 /// Sets the reset state of a new VP's control block (Intel SDM Vol. 3A, Table 10-1, as hv-abi's
 /// `reset_value` gives it, `spec::reset_reg`): every register but CR0 and CR4, which `child_block`
 /// sets, active, and with no interrupt shadow or NMI blocking.
-pub fn reset<B: ControlBlock>(b: &mut B)
+fn reset<B: ControlBlock>(b: &mut B)
     ensures
         final(b).placement() == old(b).placement(),
         final(b).guest() == (Guest {
@@ -776,6 +783,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.areas::<M>(),
         r.run_page == run_page,
         agrees(reset_vp(run_page), RESET_FEATURES, r),
+        table_ok(Map::empty(), r),
 {
     let Tracked(mut xsave_perm) = xsave_perm;
     ptr_mut_write(
@@ -797,6 +805,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_reset_record(r);
         lemma_agrees(reset_vp(run_page), RESET_FEATURES, r);
+        lemma_table_empty(r);
     }
     r
 }
@@ -851,6 +860,7 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *final(rec)),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
     let _ = features;
     let ghost before = *rec;
@@ -865,6 +875,9 @@ pub fn set<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_set(before, mid, *rec, features, vp.regs, n as nat, value as int);
         lemma_agrees(Vp { regs: vp.regs.insert(n as nat, value as int), ..vp }, features, *rec);
+        if table_ok(vp.cpuid, before) {
+            lemma_table_kept(vp.cpuid, before, *rec);
+        }
     }
 }
 
@@ -883,6 +896,7 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         final(rec).idle(M::caps()),
         final(rec).areas::<M>(),
         agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *final(rec)),
+        table_ok(vp.cpuid, *old(rec)) ==> table_ok(vp.cpuid, *final(rec)),
 {
     let _ = features;
     proof {
@@ -893,6 +907,9 @@ pub fn activate<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     proof {
         lemma_agrees(Vp { activity: hv_spec::state::Activity::Active, ..vp }, features, *rec);
         lemma_activated(*old(rec), *rec, features, vp.regs);
+        if table_ok(vp.cpuid, *old(rec)) {
+            lemma_table_kept(vp.cpuid, *old(rec), *rec);
+        }
     }
 }
 

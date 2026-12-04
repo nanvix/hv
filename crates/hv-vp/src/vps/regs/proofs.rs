@@ -14,16 +14,18 @@ use hv_spec::abi::decode::{le_u16, le_u32, le_u64, le_u128};
 use hv_spec::abi::registers::{
     EAX, EBX, ECX, Table, cr4_allowed, gate, interruption_valid, reports,
 };
-use hv_spec::abi::xsave::{XSAVE_REST, area_size};
+use hv_spec::abi::xsave::{XSAVE_REST, area_size, mxcsr_byte};
 use hv_spec::abi::{reg_value, register_value_valid, reset_value, segment, table};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 
+use super::super::blocks::RESET_CR0;
 use super::super::policy::value_valid;
 use super::super::xsave::RESET_FEATURES;
 use super::super::xsave::proofs::{lemma_reset_rest, lemma_rest_kept};
+use super::super::xsave::spec::{mxcsr_loaded, reset_bytes};
 use super::Loc;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
@@ -121,7 +123,10 @@ pub proof fn lemma_xmm_written(
         forall|j: int|
             0 <= j < 16 && j != k ==> #[trigger] xmm_bits(after, j) == xmm_bits(before, j),
         forall|i: int|
-            0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> #[trigger] after[i] == before[i],
+            0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> #[trigger] after[i]
+                == before[i],
+        forall|i: int|
+            24 <= i < 28 ==> #[trigger] mxcsr_loaded(after, i) == mxcsr_loaded(before, i),
         after[512] & 0xfd == before[512] & 0xfd,
         le_u64(after, 512) & 2 != 0,
 {
@@ -159,10 +164,20 @@ pub proof fn lemma_xmm_written(
             lemma_le_u64_frame(after, before, 512);
         }
     }
+    assert forall|i: int| 24 <= i < 28 implies #[trigger] mxcsr_loaded(after, i) == mxcsr_loaded(
+        before,
+        i,
+    ) by {
+        assert(after[i] == cleared[i]);
+        if le_u64(before, 512) & 2 != 0 {
+            assert(cleared == before);
+        }
+    }
 }
 
 /// A record whose XSAVE area alone changed, as `regs::write_xmm` changes it, with XMM register `k`
-/// at `value` and every other XMM register and byte as before, moved XMM register `k` to `value`.
+/// at `value`, every other XMM register and byte as before, and MXCSR's bytes and SSE's bit as
+/// XSAVE_REST reads them, moved XMM register `k` to `value`.
 pub proof fn lemma_xmm_moved<B: ControlBlock>(old: Record<B>, new: Record<B>, k: usize, value: u128)
     requires
         k < 16,
@@ -174,9 +189,11 @@ pub proof fn lemma_xmm_moved<B: ControlBlock>(old: Record<B>, new: Record<B>, k:
         forall|j: int|
             0 <= j < 16 && j != k ==> #[trigger] xmm_bits(area(new), j) == xmm_bits(area(old), j),
         forall|i: int|
-            0 <= i < 4096 && !(160 <= i < 416) && i != 512 ==> #[trigger] area(new)[i] == area(
-                old,
-            )[i],
+            0 <= i < 4096 && !(160 <= i < 416) && i != 512 && !mxcsr_byte(i) ==> #[trigger] area(
+                new,
+            )[i] == area(old)[i],
+        forall|i: int|
+            24 <= i < 28 ==> #[trigger] mxcsr_loaded(area(new), i) == mxcsr_loaded(area(old), i),
         area(new)[512] & 0xfd == area(old)[512] & 0xfd,
     ensures
         moved(old, new, Loc::Xmm(k), value as int),
@@ -463,7 +480,7 @@ pub proof fn lemma_interruption_wf(value: int)
 }
 
 /// `lemma_valid_fits` for the names below the XMM registers': the activity state, the pending
-/// events, the interrupt state, and the general registers.
+/// events and debug exceptions, the interrupt state, and the general registers.
 proof fn lemma_fits_events(t: Table, n: nat, value: int)
     requires
         known_register(n),
@@ -608,7 +625,7 @@ pub proof fn lemma_activated<B: ControlBlock>(
     old: Record<B>,
     new: Record<B>,
     features: u64,
-    regs: Regs,
+    regs: hv_spec::prim::Regs,
 )
     requires
         holds(old, features, regs),
@@ -620,8 +637,10 @@ pub proof fn lemma_activated<B: ControlBlock>(
     ensures
         holds(new, features, regs),
 {
-    assert forall|n: nat| known_register(n) && n != TSC implies #[trigger] value(new, n)
-        == reg_value(regs, n) by {
+    assert forall|n: nat|
+        hv_spec::abi::decode::vp::known_register(n) && n
+            != hv_partition::ports::vps::TSC implies #[trigger] value(new, n)
+        == hv_spec::abi::reg_value(regs, n) by {
         assert(value(new, n) == value(old, n));
     }
 }
@@ -649,8 +668,21 @@ pub proof fn lemma_segments_reset(g: Guest)
     }
 }
 
+/// What a new VP's record holds, as `regs::build` makes it.
+pub open spec fn reset_record<B: ControlBlock>(r: Record<B>) -> bool {
+    let g = r.block.guest();
+    &&& forall|x: Reg| #[trigger] resettable(x) ==> g.reg(x) == reset_reg(x)
+    &&& g.cr0_owned.visible(g.reg(Reg::Cr0)) == RESET_CR0
+    &&& g.cr4_owned.visible(g.reg(Reg::Cr4)) == 0
+    &&& !g.shadow && !g.nmi_blocked
+    &&& r.redo is None && r.event0 == 0 && r.cr8 == 0 && r.xcr0 == 1
+    &&& forall|k: int| 0 <= k < 7 ==> #[trigger] r.msrs[k] == 0
+    &&& forall|k: int| 0 <= k < 28 ==> #[trigger] r.mtrrs[k] == 0
+    &&& reset_bytes(RESET_FEATURES, area(r))
+}
+
 /// `lemma_reset_record` for the names below the XMM registers': the activity state, the pending
-/// events, the interrupt state, and the general registers.
+/// events and debug exceptions, the interrupt state, and the general registers.
 proof fn lemma_reset_events<B: ControlBlock>(r: Record<B>, n: nat)
     requires
         reset_record(r),
@@ -660,7 +692,7 @@ proof fn lemma_reset_events<B: ControlBlock>(r: Record<B>, n: nat)
         value(r, n) == reset_value(n),
 {
     assert(0u64 | 0u64 == 0u64) by (bit_vector);
-    assert(resettable(Reg::Rip) && resettable(Reg::Rflags));
+    assert(resettable(Reg::Rip) && resettable(Reg::Rflags) && resettable(Reg::PendingDebug));
     if name::RAX.0 <= n <= name::R15.0 {
         assert(resettable(Reg::Gpr((n - name::RAX.0) as u8)));
     }
