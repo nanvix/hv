@@ -109,9 +109,17 @@ partition. A teardown withdraws up to that many, and stops early when hv has no 
 teardowns withdraw along with their own, and it withdraws everything left when it unloads. It zeroes each page that
 it withdraws before it frees it, since the page may hold a child's state.
 
-**Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM` and for writing, whatever the guest's rights, so
-the memory must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux refuses to pin a shared
-mapping of a regular file for writing for the long term. hvdrv maps it with batched `MapGpaPages` calls, as a large
+**Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM`: for writing if the guest's rights include
+writing, and for reading alone otherwise. Memory for a writable mapping must be anonymous, memfd, or hugetlbfs memory
+that the caller may write: Linux refuses to pin a shared mapping of a regular file for writing for the long term. A
+mapping without write rights, such as a ROM's, takes only memory that the caller could make writable itself, so a
+child reads only memory that its VMM could write (owner decision, 2026-12-03): private anonymous memory, or shmem
+that the caller maps shared, memfds included, through a mapping that may still become writable. So a memfd's
+read-only mapping made after a write seal (`F_SEAL_WRITE`, `F_SEAL_FUTURE_WRITE`) fails (`EFAULT`), since it can't
+become writable, and so does memory sealed with `mseal`, or a mapping of a regular file or of hugetlbfs. hvdrv checks
+a batch's mappings and pins its pages under one hold of the caller's mmap lock, so no remapping comes between the
+check and the pin. Linux unshares copy-on-write memory before it pins it for reading for the long term, so the guest
+still sees what the caller writes there later. hvdrv maps the memory with batched `MapGpaPages` calls, as a large
 page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
 and 4 KiB pages elsewhere. Between batches, hvdrv lets other work run on its CPU, as a kernel that only preempts
@@ -176,7 +184,7 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 | `EEXIST` | A mapping that overlaps another, or `OBJECT_IN_USE` |
 | `EBUSY` | `INVALID_PARTITION_STATE` or `INVALID_VP_STATE`: the partition's phase, or a VP that's running or shut down |
 | `ENOMEM` | No kernel memory, a deposit that hv refused, or a call that deposits don't help (`INSUFFICIENT_MEMORY`) |
-| `EFAULT` | A bad user pointer, or memory that Linux can't pin |
+| `EFAULT` | A bad user pointer, memory that Linux can't pin, or memory that a mapping without write rights can't take |
 | `EACCES` | `ACCESS_DENIED` |
 | `EINTR` | `RUN_VP` stopped by `immediate_exit` or a signal; a long `MAP_GPA` stopped by a fatal signal |
 | `ENOSPC` | A state buffer that's too small (`INSUFFICIENT_BUFFER`), or a partition beyond hv's partition cap (`NO_RESOURCES`) |
