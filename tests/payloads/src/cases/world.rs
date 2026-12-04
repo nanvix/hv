@@ -666,10 +666,36 @@ fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
 }
 
 /// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its other
-/// writes and its reads of the MSR raise #GP, as on the CPU.
+/// writes and its reads of the MSR raise #GP, as on the CPU. On a CPU without IBPB
+/// (CPUID.(EAX=07H,ECX=0):EDX[26]), every access raises #GP, so only the IBPB is checked: the #GP
+/// handler spins after its OUT, which leaves nothing for the sequence's later dispatches to run.
 fn pred_cmd(h: &mut Harness, child: u64) {
+    const IBRS_IBPB: u32 = 1 << 26;
     set_rsp(STACK);
     set_rip(PRED_CMD_IP);
+    if x86::cpuid(7, 0).edx & IBRS_IBPB == 0 {
+        let outcome = dispatch(child);
+        let message = control().message;
+        // SAFETY: as in `exit_to_vmm`.
+        let io = unsafe {
+            message
+                .payload
+                .as_ptr()
+                .cast::<IoPortIntercept>()
+                .read_unaligned()
+        };
+        h.check(
+            "a VP's IBPB raises #GP on a CPU without IBPB",
+            outcome == Ok(DispatchOutcome::EXIT)
+                && message.header.kind == MessageType::X64_IO_PORT_INTERCEPT
+                && io.rax & 0xff == GP_BYTE,
+        );
+        h.skip(
+            "a VP's IBPB runs in hv without an exit to the VMM",
+            "the CPU has no IBPB",
+        );
+        return;
+    }
     let mut seen = [0; 3];
     let mut exits = true;
     for (k, value) in seen.iter_mut().enumerate() {
