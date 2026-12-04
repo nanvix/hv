@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
+use crate::tests::Observe;
 
 const WB: u8 = 6;
 const UC: u8 = 0;
@@ -103,7 +104,7 @@ impl Arena {
         Layout::from_size_align((frames.max(1) * 0x1000) as usize, 0x1000).unwrap()
     }
 
-    fn build(&self, runs: &[Run], caps: Caps) -> Result<PageTable<Ept, DirectMem>, Error> {
+    fn build<F: Nested>(&self, runs: &[Run], caps: Caps) -> Result<PageTable<F, DirectMem>, Error> {
         build(runs, caps, self.mem(), &mut self.bump())
     }
 
@@ -125,17 +126,49 @@ impl Drop for Arena {
 }
 
 /// Where `table` translates `gpa` to, with what memory type, and the level of the page.
-fn translate(table: &PageTable<Ept, DirectMem>, gpa: u64) -> Option<(u64, u8, u64)> {
+fn translate<F: Observe>(table: &PageTable<F, DirectMem>, gpa: u64) -> Option<(u64, u8, u64)> {
     let leaf = table.lookup(gpa)?;
-    assert!(leaf.attrs.read && leaf.attrs.write && leaf.attrs.execute && !leaf.attrs.ipat);
+    let (rights, (memtype, guest_pat)) = (F::rights_of(leaf.attrs), F::memtype(leaf.attrs));
+    assert!(rights.read && rights.write && rights.execute && guest_pat && !F::marked(leaf.attrs));
     let size = 1 << (12 + 9 * (leaf.level - 1));
-    Some((leaf.addr + gpa % size, leaf.attrs.memtype, leaf.level))
+    Some((leaf.addr + gpa % size, memtype, leaf.level))
 }
 
-#[test]
-fn build_maps_each_run_at_its_own_address() {
+/// Defines the tests of this file that build tables on the nested format `$format`.
+macro_rules! cases {
+    ($format:ty) => {
+        crate::tests::instances!(
+            $format;
+            build_maps_each_run_at_its_own_address,
+            build_uses_the_pages_that_the_processor_has,
+            build_checks_the_runs_and_needs_frames,
+            new_maps_the_runs_with_nothing_hidden,
+            hide_splits_the_page_around_the_frame_and_reveal_needs_no_memory,
+            hide_without_memory_changes_nothing,
+            retype_splits_only_the_pages_that_cross_the_runs_ends,
+            split_at_keeps_the_types_and_retype_within_needs_no_memory,
+            retype_of_whole_pages_needs_no_memory,
+            retype_without_memory_changes_no_type,
+            retype_without_memory_for_the_end_changes_no_type,
+            retype_up_to_the_end_of_the_space_splits_nothing_at_zero,
+            retype_passes_hidden_frames,
+        );
+    };
+}
+
+/// The tests on EPT.
+mod ept {
+    cases!(hv_paging::ept::Ept);
+}
+
+/// The tests on NPT.
+mod npt {
+    cases!(hv_paging::npt::Npt);
+}
+
+fn build_maps_each_run_at_its_own_address<F: Observe>() {
     let arena = Arena::new(16);
-    let table = arena.build(&root(), CAPS).unwrap();
+    let table = arena.build::<F>(&root(), CAPS).unwrap();
     assert_eq!(translate(&table, 0x1234), Some((0x1234, WB, 2)));
     for hole in [
         0x20_0000,
@@ -155,40 +188,43 @@ fn build_maps_each_run_at_its_own_address() {
     );
 }
 
-#[test]
-fn build_uses_the_pages_that_the_processor_has() {
+fn build_uses_the_pages_that_the_processor_has<F: Observe>() {
     let arena = Arena::new(32);
     let caps = Caps {
         page_1g: false,
         ..CAPS
     };
-    let table = arena.build(&root(), caps).unwrap();
+    let table = arena.build::<F>(&root(), caps).unwrap();
     assert_eq!(translate(&table, 0x4000_0000), Some((0x4000_0000, WB, 2)));
     let arena = Arena::new(64);
     let caps = Caps {
         page_2m: false,
         ..CAPS
     };
-    let table = arena.build(&[run(0, 0x40_0000, WB)], caps).unwrap();
+    let table = arena.build::<F>(&[run(0, 0x40_0000, WB)], caps).unwrap();
     assert_eq!(translate(&table, 0x3f_f000), Some((0x3f_f000, WB, 1)));
 }
 
-#[test]
-fn build_checks_the_runs_and_needs_frames() {
+fn build_checks_the_runs_and_needs_frames<F: Observe>() {
     let arena = Arena::new(16);
     let [a, b, ..] = root();
-    assert_eq!(arena.build(&[b, a], CAPS).err(), Some(Error::InvalidRuns));
+    assert_eq!(
+        arena.build::<F>(&[b, a], CAPS).err(),
+        Some(Error::InvalidRuns)
+    );
     for frames in [0, 1, 2] {
         let arena = Arena::new(frames);
-        assert_eq!(arena.build(&root(), CAPS).err(), Some(Error::OutOfMemory));
+        assert_eq!(
+            arena.build::<F>(&root(), CAPS).err(),
+            Some(Error::OutOfMemory)
+        );
     }
 }
 
-#[test]
-fn new_maps_the_runs_with_nothing_hidden() {
+fn new_maps_the_runs_with_nothing_hidden<F: Observe>() {
     let arena = Arena::new(8);
     let mut bump = arena.bump();
-    let ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     assert_eq!(ept.root(), BASE);
     assert_eq!(
         translate(&ept.table, 0x4012_3000),
@@ -201,15 +237,14 @@ fn new_maps_the_runs_with_nothing_hidden() {
     assert_eq!(translate(&ept.table, 0x20_0000), None);
     let [a, b, ..] = root();
     let mut bump = arena.bump();
-    let r = RootEpt::new(&[b, a], CAPS, arena.mem(), &mut bump);
+    let r = Root::<F, _>::new(&[b, a], CAPS, arena.mem(), &mut bump);
     assert_eq!(r.err(), Some(Error::InvalidRuns));
 }
 
-#[test]
-fn hide_splits_the_page_around_the_frame_and_reveal_needs_no_memory() {
+fn hide_splits_the_page_around_the_frame_and_reveal_needs_no_memory<F: Observe>() {
     let arena = Arena::new(7);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     assert_eq!(ept.root(), BASE);
     let frame = 0x4012_3000;
     assert_eq!(translate(&ept.table, frame), Some((frame, WB, 3)));
@@ -242,11 +277,10 @@ fn hide_splits_the_page_around_the_frame_and_reveal_needs_no_memory() {
     assert_eq!(translate(&ept.table, frame), None);
 }
 
-#[test]
-fn hide_without_memory_changes_nothing() {
+fn hide_without_memory_changes_nothing<F: Observe>() {
     let arena = Arena::new(6);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     let frame = 0x4012_3000;
     assert_eq!(ept.hide(&mut bump, frame), Err(Error::OutOfMemory));
     assert_eq!(translate(&ept.table, frame), Some((frame, WB, 2)));
@@ -260,16 +294,15 @@ fn hide_without_memory_changes_nothing() {
 const WC: u8 = 1;
 
 /// The memory type and the level of the page that maps `gpa`.
-fn typed(ept: &RootEpt<DirectMem>, gpa: u64) -> Option<(u8, u64)> {
+fn typed<F: Observe>(ept: &Root<F, DirectMem>, gpa: u64) -> Option<(u8, u64)> {
     let (_, memtype, level) = translate(&ept.table, gpa)?;
     Some((memtype, level))
 }
 
-#[test]
-fn retype_splits_only_the_pages_that_cross_the_runs_ends() {
+fn retype_splits_only_the_pages_that_cross_the_runs_ends<F: Observe>() {
     let arena = Arena::new(8);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     ept.retype(&mut bump, run(0x4010_0000, 0x4050_1000, WC))
         .unwrap();
     assert_eq!(bump.left(), 0);
@@ -287,11 +320,10 @@ fn retype_splits_only_the_pages_that_cross_the_runs_ends() {
     }
 }
 
-#[test]
-fn split_at_keeps_the_types_and_retype_within_needs_no_memory() {
+fn split_at_keeps_the_types_and_retype_within_needs_no_memory<F: Observe>() {
     let arena = Arena::new(8);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     assert_eq!(ept.split_at(&mut bump, 0x4010_0000), Ok(true));
     assert_eq!(ept.split_at(&mut bump, 0x4050_1000), Ok(true));
     assert_eq!(ept.split_at(&mut bump, 0x4050_1000), Ok(false));
@@ -311,11 +343,10 @@ fn split_at_keeps_the_types_and_retype_within_needs_no_memory() {
     }
 }
 
-#[test]
-fn retype_of_whole_pages_needs_no_memory() {
+fn retype_of_whole_pages_needs_no_memory<F: Observe>() {
     let arena = Arena::new(5);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     ept.retype(&mut bump, run(0x1_0000_0000, 0x1_8000_0000, WC))
         .unwrap();
     ept.retype(&mut bump, run(0xfee0_0000, 0xfee0_1000, WB))
@@ -326,22 +357,20 @@ fn retype_of_whole_pages_needs_no_memory() {
     assert_eq!(typed(&ept, 0xfee0_0000), Some((WB, 1)));
 }
 
-#[test]
-fn retype_without_memory_changes_no_type() {
+fn retype_without_memory_changes_no_type<F: Observe>() {
     let arena = Arena::new(6);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     let r = ept.retype(&mut bump, run(0x4010_0000, 0x4050_1000, WC));
     assert_eq!(r, Err(Error::OutOfMemory));
     assert_eq!(typed(&ept, 0x4010_0000), Some((WB, 2)));
     assert_eq!(typed(&ept, 0x4030_0000), Some((WB, 2)));
 }
 
-#[test]
-fn retype_without_memory_for_the_end_changes_no_type() {
+fn retype_without_memory_for_the_end_changes_no_type<F: Observe>() {
     let arena = Arena::new(7);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     let r = ept.retype(&mut bump, run(0x4010_0000, 0x4050_1000, WC));
     assert_eq!(r, Err(Error::OutOfMemory));
     assert_eq!(typed(&ept, 0x4010_0000), Some((WB, 1)));
@@ -349,8 +378,7 @@ fn retype_without_memory_for_the_end_changes_no_type() {
     assert_eq!(typed(&ept, 0x4050_0000), Some((WB, 2)));
 }
 
-#[test]
-fn retype_up_to_the_end_of_the_space_splits_nothing_at_zero() {
+fn retype_up_to_the_end_of_the_space_splits_nothing_at_zero<F: Observe>() {
     let caps = Caps {
         maxphyaddr: 52,
         ..CAPS
@@ -359,7 +387,7 @@ fn retype_up_to_the_end_of_the_space_splits_nothing_at_zero() {
     let runs = [run(0, 0x20_0000, WB), run(top, GPA_END, WB)];
     let arena = Arena::new(5);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&runs, caps, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&runs, caps, arena.mem(), &mut bump).unwrap();
     assert_eq!(bump.left(), 0);
     ept.retype(&mut bump, run(top, GPA_END, WC)).unwrap();
     assert_eq!(typed(&ept, top), Some((WC, 2)));
@@ -367,11 +395,10 @@ fn retype_up_to_the_end_of_the_space_splits_nothing_at_zero() {
     assert_eq!(typed(&ept, 0), Some((WB, 2)));
 }
 
-#[test]
-fn retype_passes_hidden_frames() {
+fn retype_passes_hidden_frames<F: Observe>() {
     let arena = Arena::new(8);
     let mut bump = arena.bump();
-    let mut ept = RootEpt::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
+    let mut ept = Root::<F, _>::new(&root(), CAPS, arena.mem(), &mut bump).unwrap();
     let frame = 0x4012_3000;
     ept.hide(&mut bump, frame).unwrap();
     ept.retype(&mut bump, run(0x4000_0000, 0x4020_0000, WC))
