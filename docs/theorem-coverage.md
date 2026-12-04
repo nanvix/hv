@@ -59,7 +59,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | Theorem | Proved on main | In review | Open, with no pull request yet |
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps; the nested-paging format, with EPT and NPT as its instances | The children's address spaces over that format | T4's gaps |
-| [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot; the boot table from the platform's description, which hv builds its frame table with; the root EPT's runs at boot | — | The boot inputs' raw reads are trusted |
+| [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot; the boot table from the platform's description, which hv builds its frame table with; the root EPT's runs at boot | The identity domain's bound and the pool's size in verified code | The boot inputs' raw reads are trusted |
 | [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; the intercept filter and the sleep checks; VT-d; the lock bits' check, which fails closed; the root's VMCSs; the SMI command port's case; the console's UART on any COM port; CR0.NW kept clear; the chipset families' table, with SMRR's coverage of TSEG | The MTRR glue | The test machine |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's and its protocol's steps, purges, and calls that change no EPT; the calls' kept relation, which every call of the table keeps; a hold's trace, its pairs, and settled EPTs; every CPU's state at a hold's end; kept's domain conjunct and drops clauses; the IOMMUs' caches through a hold; `system_ok` at a hold's end and at the start; the root's adapters; the glue's helpers; the IOMMUs' caches from takeover | — | The glue's obligations (traces, the running clause) and boot's premises for the base; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; NMIs unblocked after a cut-short delivery; the vLAPIC's models M1 to M3 and of its modes and timer, its vector sets, its register accesses, its IPIs, IA32_APIC_BASE, and its timer; the vLAPIC's local interrupts and injection interface | What blocks a child's events; the slot's snapshot and its ghost view | The snapshot's use in the child loop; vLAPIC integration |
@@ -117,6 +117,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   The root EPT's runs taken from the frame table at boot (#607), and the root's EPT wrapped as the partition table's
   `RootEpt` port (`RootSpace`), which the hookup (#749) is to hand to `Partitions::new`, over a frame table whose
   physical-address limit boot caps at the root EPT's width (#680), root-vmx.
+- **In review.** The identity domain's bound and the deposit pool's size computed in hv-mm's verified code, in place
+  of hv's glue, with no change in behavior: `FrameTable::domain_bound`, proved equal to the bound's specification,
+  and `frames::pool_size` (#1367), frame-ownership.
 - **Open.** hv-iommu's mapped frames are tied to the model's frame states by hv's root-domain adapter, which is
   trusted wiring, on main since #678 (hypercall-core). The boot inputs come from trusted wiring (hv-early, vtd-iommu),
   which now only reads the raw fields: the memory map's descriptors in BootInfo, each RMRR's base and limit and each
@@ -645,8 +648,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (`Held`, #1332; its VMCLEAR and VMPTRLD rows await the owner's approval), over which `run` skips the host-state
     writes (#1349) and the stable control writes (#1352) that wouldn't change the VMCS, vmx-enable. T8's statement
     and the guarantee that each entry finds every field that the checks read with the shadow's value stay as they
-    are, but T8 then rests on that model too, a second trusted assumption. Option A, which writes only the fields
-    that changed and reads guest fields lazily, follows as its own stack.
+    are, but T8 then rests on that model too, a second trusted assumption. Option A, which also writes only the guest
+    fields that changed, follows as its own stack.
 - **Open.**
   - Review facts that connect the proofs to the hardware: the field encodings match the SDM's (vmx-enable), which
     #1110's second transcription and a cross-check against Linux's `enum vmcs_field` (2026-12-03) back, and each
@@ -733,11 +736,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (#1344, T1 and T10), and NPT's instance of it, with its meaning in hv-virt (#1357), are on main. hv-ept's managers
     become generic over that trait, the children's (#1350) and then the root's (#1354), both in review, so that NPT
     reuses EPT's proofs. hv's PAT gains WC and WP in entries 4 and 5 for NPT's leaves, while hv's own mappings keep to
-    entries 0 and 3, which a test pins (#1343). NPT's walks and faults (drafted in #1359 and #1361) and memory types,
-    and SVM's ASIDs and TLB control, get hardware models of their own. Once they exist, hv-partition's address-space
-    ports and T4's cache model become generic over the format too, with an ASID's nested root as a translation's tag,
-    before the root's identity NPT runs. SVM invalidates by giving fresh ASIDs rather than flushing by ASID, and a CPU
-    flushes every ASID when it runs out. The DMA sides need AMD-Vi, which comes after the root runs under SVM.
+    entries 0 and 3, which a test pins (#1343). NPT's walks, faults, and memory types (drafted in #1359, #1361, and
+    #1363), and SVM's ASIDs and TLB control, get hardware models of their own. Once they exist, hv-partition's
+    address-space ports and T4's cache model become generic over the format too, with an ASID's nested root as a
+    translation's tag, before the root's identity NPT runs. SVM invalidates by giving fresh ASIDs rather than flushing
+    by ASID, and a CPU flushes every ASID when it runs out. The DMA sides need AMD-Vi, which comes after the root runs
+    under SVM.
   - T3: the root's intercept filter on SVM, as permission maps that verified code fills from a filter policy: the
     I/O map (#1346) and the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the
     policy says (#1347), are on main, and the filter that control blocks point at, proved to be the one that hv-virt
@@ -776,7 +780,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   vLAPIC must then see in its CPUID. On 2026-12-04 the owner approved the local APIC's local interrupts (#1156) and
   hv-boot's table of host bridges and their locks (#1264, #1265), all on main, and the model of what a VMCS holds
   across VMWRITEs and entries (#1332, in review, whose VMCLEAR and VMPTRLD rows still await the owner's approval).
-  M8's SVM models (#1330, #1338, #1342, #1351, #1359, #1361) await the owner's approval.
+  M8's SVM models (#1330, #1338, #1342, #1351, #1359, #1361, #1363) await the owner's approval.
 - **One-direction soundness** of the entry-check model (T8), within the conditions listed under T8.
 - **The platform.** All CPUs share the XSAVE layout, 5-level paging, and their CPUID features. hv checks the lock
   bits at boot (T3) on the host bridges that its table lists, and refuses any other; under the development-only

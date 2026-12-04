@@ -280,11 +280,12 @@ which reads the exit and the guest state back.
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
     the guest's side too, #1251) come with it.
 - In review, VMCS option B, which the owner approved on 2026-12-04: hv-intrinsics' wrappers carry a trusted model of
-  what a VMCS holds across VMWRITEs and entries (#1332), over which `run` skips the host-state and stable control
-  writes that wouldn't change the VMCS (#1349, #1352). Its obligation on the wiring: since the shadow was made, only
-  `run`, with that shadow, has written the VMCS. VMPTRLD's condition, that the CPU that last had a VMCS active
-  cleared it first, now also keeps its fields; hv-virt's `Processor::load` and hv-vmx's `Cpu::load` and `Cpu::clear`
-  keep it in verified code.
+  what a VMCS holds across VMWRITEs and entries (#1332; its VMCLEAR and VMPTRLD rows await the owner's approval), over
+  which `run` skips the host-state and stable control writes that wouldn't change the VMCS (#1349, #1352). Its
+  obligation on the wiring: since the shadow was made, only `run`, with that shadow, has written the VMCS. VMCLEAR and
+  VMPTRLD keep its fields, under VMPTRLD's condition that the CPU that last had the VMCS active cleared it first. For
+  children's blocks, hv-vp's verified dispatch meets hv-virt's `Processor::load`, whose placement hv-vmx's
+  `Cpu::load` and `Cpu::clear` track; the root's run loop and vmx-smoke load each of their VMCSs on one CPU only.
 - Obligations of the wiring:
   - the VMCS is current on this CPU (`load`), and only this CPU uses it;
   - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
