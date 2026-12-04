@@ -73,10 +73,23 @@ const VARIABLE: [u32; 32] = {
     msrs
 };
 
-/// Every MTRR that the root can have.
-fn mtrrs() -> impl Iterator<Item = u32> {
-    [MTRRCAP, DEF_TYPE].into_iter().chain(FIXED).chain(VARIABLE)
-}
+/// Every MTRR that the root can have: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs, and
+/// the variable ranges'.
+const MTRRS: [u32; 45] = {
+    let mut all = [MTRRCAP; 45];
+    all[1] = DEF_TYPE;
+    let mut i = 0;
+    while i < FIXED.len() {
+        all[2 + i] = FIXED[i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < VARIABLE.len() {
+        all[2 + FIXED.len() + i] = VARIABLE[i];
+        i += 1;
+    }
+    all
+};
 
 /// An MSR.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
@@ -87,7 +100,7 @@ pub(super) enum Msr {
         range: u8,
         offset: u32,
     },
-    /// One of the MTRRs (`mtrrs`), mod their number.
+    /// One of the MTRRs (`MTRRS`), mod their number.
     Mtrr(u8),
     Any(u32),
 }
@@ -99,10 +112,7 @@ impl Msr {
                 let (first, last, ..) = TABLE[usize::from(range) % TABLE.len()];
                 first + offset % (last - first + 1)
             }
-            Msr::Mtrr(n) => {
-                let n = usize::from(n) % mtrrs().count();
-                mtrrs().nth(n).expect("an MTRR")
-            }
+            Msr::Mtrr(n) => MTRRS[usize::from(n) % MTRRS.len()],
             Msr::Any(msr) => msr,
         }
     }
@@ -213,14 +223,14 @@ impl Shadow {
 
     /// Checks the root's read (`value` is `None`) or write of `value` to MTRR `msr`.
     fn check(&mut self, msr: u32, value: Option<u64>) {
-        let before: Vec<Option<u64>> = mtrrs().map(|m| self.mtrrs.read(m)).collect();
         assert_eq!(self.mtrrs.read(msr).is_some(), self.has(msr), "{msr:#x}");
         let Some(value) = value else {
             return;
         };
+        let before = MTRRS.map(|m| self.mtrrs.read(m));
         let valid = self.valid(msr, value);
         let write = self.mtrrs.write(msr, value);
-        for (m, old) in mtrrs().zip(before) {
+        for (m, old) in MTRRS.into_iter().zip(before) {
             let new = self.mtrrs.read(m);
             match write {
                 Write::Changed if m == msr => {
@@ -286,7 +296,7 @@ pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut
             assert_eq!(outcome, None, "{msr:#x}");
             return;
         }
-        _ if mtrrs().any(|m| m == msr) => Outcome::Mtrr,
+        _ if MTRRS.contains(&msr) => Outcome::Mtrr,
         _ => {
             // Every other MSR is the root's own or denied, exactly as its row says, and an MSR
             // that no row lists is denied. A row with a handler that the model doesn't name fails.

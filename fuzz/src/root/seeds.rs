@@ -134,7 +134,8 @@ fn write(msr: u32, value: u64) -> Access {
 /// The MSR seeds: each of the policy's ranges, read and written; the MSRs that it denies; and its
 /// handlers, as hv-partition's MSR tests check them.
 fn msrs() -> [(&'static str, Vec<Access>); 3] {
-    let table = (0..TABLE.len() as u8).flat_map(|range| {
+    let table = (0..TABLE.len()).flat_map(|i| {
+        let range = u8::try_from(i).expect("at most 256 ranges, as `Msr::Listed` reaches");
         let msr = Msr::Listed { range, offset: 0 };
         [None, Some(0)].map(|value| Access::Msr { msr, value })
     });
@@ -375,8 +376,9 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         .collect()
 }
 
-/// The number of `Access`'s variants.
+/// The number of `Access`'s variants, and of `Instruction`'s.
 const ACCESSES: u64 = 7;
+const INSTRUCTIONS: u64 = 7;
 
 impl Input {
     /// The bytes that libFuzzer passes for this input.
@@ -422,7 +424,7 @@ impl Access {
             }
             Access::Instruction(instruction) => {
                 out.variant(2, ACCESSES);
-                out.variant(*instruction as u64, 7);
+                out.variant(*instruction as u64, INSTRUCTIONS);
             }
             Access::Xsetbv {
                 config,
