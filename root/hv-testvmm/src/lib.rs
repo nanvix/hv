@@ -9,6 +9,7 @@
 //! while it runs.
 
 mod bench;
+mod cpus;
 mod map_bench;
 mod setup;
 mod stress;
