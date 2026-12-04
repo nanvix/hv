@@ -125,6 +125,14 @@ sequenceDiagram
 - The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
   VM-entry checks. A refused VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts
   back the state from before the entry, as for any failed check.
+- What the interface's entry promises of a child's run holds as on VMX:
+  - **Its IA32_DEBUGCTL gains no bit.** Without LBR virtualization, the backend switches IA32_DEBUGCTL in software,
+    so it reads the child's value after each #VMEXIT anyway, and checks in verified code that no bit appeared. A run
+    that breaks it puts back the state from before the entry and reports an unsupported exit, as the VMX backend
+    does. The check never fires in practice, since the processor only clears bits there.
+  - **A child that wasn't halted doesn't come back halted,** since the view has no halted state.
+  - **Registers that aren't well-formed read 0,** since the view maps only the well-formed ones, as the VMX
+    backend's does.
 
 ### Exits
 
