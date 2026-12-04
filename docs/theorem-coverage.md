@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-04, main at `dd8b30e8`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-04, main at `28fb2420`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -61,10 +61,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps | — | T4's gaps |
 | [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot; the boot table from the platform's description, which hv builds its frame table with; the root EPT's runs at boot | The chipset families' table (T3) | The boot inputs' raw reads are trusted |
 | [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; the intercept filter and the sleep checks; VT-d; the lock bits' check, which fails closed; the root's VMCSs; the SMI command port's case; the console's UART on any COM port; CR0.NW kept clear | The MTRR glue; the chipset families' table | Older families' host bridges, if v0 takes them |
-| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's and its protocol's steps, purges, and calls that change no EPT; the calls' kept relation, which every call of the table keeps; a hold's trace, its pairs, and settled EPTs; every CPU's state at a hold's end; kept's domain conjunct and drops clauses; the IOMMUs' caches through a hold; `system_ok` at a hold's end and at the start; the root's adapters | — | The glue's obligations (traces, the running clause) and boot's premises for the base; VPIDs |
+| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's and its protocol's steps, purges, and calls that change no EPT; the calls' kept relation, which every call of the table keeps; a hold's trace, its pairs, and settled EPTs; every CPU's state at a hold's end; kept's domain conjunct and drops clauses; the IOMMUs' caches through a hold; `system_ok` at a hold's end and at the start; the root's adapters; the glue's helpers; the IOMMUs' caches from takeover | — | The glue's obligations (traces, the running clause) and boot's premises for the base; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; NMIs unblocked after a cut-short delivery; the vLAPIC's models M1 to M3 and of its modes and timer, its vector sets, its register accesses, its IPIs, IA32_APIC_BASE, and its timer | What blocks a child's events; the slot's snapshot and its ghost view; the vLAPIC's local interrupts | The snapshot's use in the child loop; vLAPIC integration |
-| [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices, VP-call reasons included; what a child's block gives hv; hv-vp's register split; the software switch of CR2 and the debug registers; the mitigations across VM entries and exits; the children's filter and the exits that reach past their registers | The split's credit to the backend, and its refinement to the model; a child's CPUID in verified code | The other handled exits |
-| [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher; the VP calls, their decoding, the CPUID calls, and TranslateGva, with its result in the model; the memory calls' adapter; Stats' scopes and counters; shut-down VPs in the model and the port's contract; hv-vp's run and dispatch of a child's VP; the fast paths' ABI, their decoding, and SetHypercallPolicy, and the hypercall page, remote flush, and MSR-policy invariant in the model; the VMCALL glue, the adapters, the VP records and directory, and the shootdown port | Hookup; the VP port; DispatchVp's glue, inputs, and refusals; the port's shut-down VPs | DispatchVp's run and exit as the model's step; the fast paths in hv |
+| [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices, VP-call reasons included; what a child's block gives hv; hv-vp's register split; the software switch of CR2 and the debug registers; the mitigations across VM entries and exits; the children's filter and the exits that reach past their registers; the split's credit to the backend; each CPU's mitigations | The split's refinement to the model; a child's CPUID in verified code | The other handled exits; the CPU check for a child's IA32_SPEC_CTRL |
+| [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher; the VP calls, their decoding, the CPUID calls, and TranslateGva, with its result in the model; the memory calls' adapter; Stats' scopes and counters; shut-down VPs in the model and the port's contract; hv-vp's run and dispatch of a child's VP; the fast paths' ABI, their decoding, and SetHypercallPolicy, and the hypercall page, remote flush, and MSR-policy invariant in the model; the VMCALL glue, the adapters, the VP records and directory, the shootdown port and its glue, the VP port's first layers, and a child's HLT exiting | Hookup; the VP port; DispatchVp's glue, inputs, and refusals; the port's shut-down VPs | DispatchVp's run and exit as the model's step; the fast paths in hv |
 | [T8](#t8-vm-entry-validity) | Exact entry checks; one checked path, which writes every field the checks read; T8 for hv; enterable states; the entry checks' split, and its adoption for VMX; hv-vmx's block and exit decoding; the root's signals; only that path names the entry instructions; the field encodings as a test; the real-mode bridge; completion's single-step trap; the backend's `Processor`, its remaining pieces, and the per-CPU line; the root's VMCSs and run loop; the root's signal latch, NMI rewind, and CR0 mode switches; what a child's run keeps | Child VMCSs; CreateVp's real-mode block; DispatchVp's acceptance | What the checks can't see; states after the root's CR0 mode switches |
 | [T9](#t9-panic-and-ub-freedom) | Verus on every verified crate; trust report | — | Trusted code by review only |
 
@@ -276,23 +276,28 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     anything, with the root's EPT `settled` from `Partitions::new` (`lemma_system_start`, #1316), ept-manager. The
     adapters to hv-ept's root EPT (#680, root-vmx) and to the root's identity domain (#678, hypercall-core), trusted
     glue whose approved TRUSTED.md rows assume that hv-ept's and hv-iommu's contracts give the ports', the items of
-    #1079, #1086, #1171, and #1284 included (#1308). The root partition's half of T4 rests on them.
+    #1079, #1086, #1171, and #1284 included (#1308). The root partition's half of T4 rests on them. Helpers that build
+    what `lemma_system_hold` takes of each CPU's trace, step by step: the hold's timeline from the tables and the
+    tables that the hold dropped (`o1::hold::build`, #1320), ept-manager. Each IOMMU's caches are within bounds once
+    it completes boot's global IOTLB invalidation (`Iommu::lemma_dma_global`, #1319), vtd-iommu, which starts the
+    IOMMUs' part of the induction.
 - **Open.**
   - The rest of the run loop's induction. The run loop's glue owes three obligations (world-switch, orchestrator,
-    2026-12-04): the running clause at a hold's end, to discharge with #1206's protocol steps after #774's chain,
-    since the per-CPU traces don't model hv-spec's steps for the CPUs' protocol steps during the hold; building each
-    CPU's trace through a hold, with its two pair and fill premises; and handing each IOMMU's trace to
-    `o1::hold::units`. Boot is to give the base's premises (world-switch, with vtd-iommu for the IOMMUs' caches at
-    takeover; orchestrator, 2026-12-04): the protocol's state (`protocol_ok`, `agrees`), with no CPU in a partition or
-    holding a pair, no CPU caching anything, the EPT pointers, and `memory_ok` at the start, which is H1 at the start
-    and the IOMMUs' caches at takeover. H1 and the two timeline premises stay hypotheses. The induction also has to
-    cover the lock's holds outside VMCALLs: the DMA-fault drain, which changes no EPT, the root's MTRR writes, and
-    DispatchVp's parking of a shut-down VP (#1028), each of which keeps `kept` (#1273). What other CPUs' fills read
-    during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which
-    the walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only by
-    the writes that a model allows. Three cases outside the joint invariant, devices' writes and the IOMMUs' fills
-    while a hide or reveal is midway, the IOMMUs' caches at takeover, and DMA admitted before a hide's drain, rest on
-    hv-iommu's lemmas, the order of hv's steps, and boot's VT-d takeover
+    2026-12-04), which #1320's helpers thin: the running clause at a hold's end, to discharge with #1206's protocol
+    steps after #774's chain, since the per-CPU traces don't model hv-spec's steps for the CPUs' protocol steps during
+    the hold; building each CPU's trace through a hold, with its two pair and fill premises; and handing each IOMMU's
+    trace to `o1::hold::units`. Boot is to give the base's premises (world-switch, with vtd-iommu for the IOMMUs'
+    caches at takeover; orchestrator, 2026-12-04): the protocol's state (`protocol_ok`, `agrees`), with no CPU in a
+    partition or holding a pair, no CPU caching anything, the EPT pointers, and `memory_ok` at the start, which is H1
+    at the start and the IOMMUs' caches at takeover, which #1319 gives each unit from its takeover's end, to be
+    carried to the first `memory_ok` (ept-manager and vtd-iommu). H1 and the two timeline premises stay hypotheses.
+    The induction also has to cover the lock's holds outside VMCALLs: the DMA-fault drain, which changes no EPT, the
+    root's MTRR writes, and DispatchVp's parking of a shut-down VP (#1028), each of which keeps `kept` (#1273). What
+    other CPUs' fills read during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an
+    unmap's wait, which the walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical
+    memory changes only by the writes that a model allows. Three cases outside the joint invariant, devices' writes
+    and the IOMMUs' fills while a hide or reveal is midway, the IOMMUs' caches at takeover, and DMA admitted before a
+    hide's drain, rest on hv-iommu's lemmas, the order of hv's steps, and boot's VT-d takeover
     ([composition](composition.md#tlb-fills-in-review)).
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. Reusing that VPID's tag is safe trivially, since it never changes owner. A mistake in the
@@ -372,14 +377,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   the MSRs that a world switch switches, IA32_XSS excepted (#1302); and the exits that reach past a child's registers,
   with the state that DispatchVp loads into the CPU itself: XSETBV within the components that the VP's CPUID enables,
   a MOV to CR0 whose CR0 never sets CD or NW (#1296), and IA32_PRED_CMD as IBPB, with addresses checked for the CPU's
-  width (#1304), world-switch.
+  width (#1304), world-switch. The split's credit of CR2, DR0 to DR3, and DR6 to the backend (#853); and each CPU's
+  speculation mitigations, which hv-vp's verified `mitigation` module chooses and the glue applies, with hv's NMI
+  entry running the CPU's branch-history clear and IA32_SPEC_CTRL switched wherever a CPU has the MSR: a CPU that
+  lacks it where another has it, or a late one that has it where hv leaves the MSR alone, runs no guest
+  (`SpecCtrl::shared`, `SpecCtrl::fits`, #728), world-switch.
 - **In review.**
-  - The split's credit of CR2, DR0 to DR3, and DR6 to the backend (#853); the mitigations' glue, which also has hv's
-    NMI entry run the CPU's branch-history clear and switches IA32_SPEC_CTRL wherever a CPU has the MSR
-    (`SpecCtrl::shared`; a CPU that lacks it where another has it runs no guest) (#728); a child's
-    IA32_DEBUGCTL kept 0, its LBR and BTF writes ignored, since hv switches no LBR stack and a child's view has no
-    DEBUGCTL (#1249, which adopts that provisional rule of 2026-12-04, 12:55Z, before it lands); and the map from a
-    parked VP's record to the model's VP (#912), world-switch.
+  - A child's IA32_DEBUGCTL kept 0, its LBR and BTF writes ignored, since hv switches no LBR stack and a child's view
+    has no DEBUGCTL (#1249, which adopts that provisional rule of 2026-12-04, 12:55Z, before it lands); and the map
+    from a parked VP's record to the model's VP (#912), world-switch.
   - The event that hv injects follows from injection planning's guarantees (#222), from inputs that are the child's
     view (#1014), spec-model.
   - The refinement from hv-vp's register split to the model's T6, spec-model. While a child's VP runs, every
@@ -401,6 +407,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     follow-up.
   - Trusted: the DispatchVp glue's switch of XCR0, the XSAVE components, and the software-switched MSRs, with IBPB
     both ways (approved), and the speculation controls in hv-vmx's entry and exit stubs.
+  - A child's IA32_SPEC_CTRL value, whether the child or the VMM sets it through the VP port, must never reach a CPU
+    that lacks one of its bits. DispatchVp's chain (#774) is to meet it with a check in verified code, like
+    `covers`: a CPU whose IA32_SPEC_CTRL bits differ from the boot CPU's runs no children, which fails closed with no
+    cost at each entry (world-switch; provisional, orchestrator, 2026-12-04).
   - Assumed: all CPUs share the XSAVE layout, 5-level paging, and their CPUID features. Microarchitectural channels
     are out of scope.
 
@@ -472,14 +482,18 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     result, unused until the hookup (#679), and the adapters for children's EPTs and the root's identity domain
     (#678), hypercall-core; the root EPT's adapter (#680), root-vmx; and the VP records' state, the slots' events, and
     the partitions' MSR policy (#1298), hv's directory of the children's VPs over its pool's frames (#1299), and the
-    partition table's shootdown port, verified over hv-shootdown's protocol (#691), world-switch. The VP port's first
-    layer: the blocks that hv's glue implements, with a child VP's control block that hv-vp builds and verifies on two
-    trusted primitives (#821), hypercall-core.
+    partition table's shootdown port, verified over hv-shootdown's protocol (#691), with hv's side of the EPT
+    invalidation protocol: the port's shared parts and per-CPU dispatchers, and the kicks, purges, and INVEPT that it
+    needs (#701), world-switch. The VP port's first layers: the blocks that hv's glue implements, with a child VP's
+    control block that hv-vp builds and verifies on two trusted primitives (#821), and the policy: the MSR policy
+    words, the single register values, what CPUID hv offers and accepts for a child, and the register check (#845,
+    #847, #857, #858), hypercall-core. A child's HLT always exits, so a parked VP is never halted, which DispatchVp's
+    third stage uses (#1322, which superseded #1247), world-switch.
 - **In review.**
   - The hookup (#749), which serves every call but DispatchVp from the root over the glue that's on main (#679), and
     discovery's limits leaf, which reports the partition cap (#779), hypercall-core. hv-vp's VP port, as a stack that
-    lands on main layer by layer (its base's pieces and first layer are on main: #1296, #1298, #1302, #821): the
-    policy (#845, #857, #847, #858), hypercall-core; the registers, the XSAVE state and the checks and writes of a VP's
+    lands on main layer by layer (its base's pieces and first layers are on main: #1296, #1298, #1302, #821, #845,
+    #847, #857, #858): the registers, the XSAVE state and the checks and writes of a VP's
     CPUID table, the child's memory reader, and TranslateGva's walk (#865, #867, #1279, #873, #875, #882, #888, #891,
     #898, #903, #905, #907, #1290, #1294, #1297, #1300, #1301), vp-regs; then the register page, the port's state,
     its proofs, and its implementation (#1310 to #1314), hypercall-core. The port verifies with no trusted items on
@@ -488,19 +502,19 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     only its own glue once it retargets to main (hypercall-core).
   - DispatchVp's dispatch, world-switch. The VP records' state (#1298, which superseded #727) and hv's directory over
     its pool's frames (#1299, which superseded #729) are on main, and world-switch/integration now lies inside main,
-    with #626's and #632's fixes (#1175) and #682's (#1239). On #749's route: the shootdown port's glue (#701), over
-    the port, which is on main (#691), and the mitigations' glue (#728), which feeds #774. The dispatch hooks (#748)
-    and the glue (#774), with the chain stacked on it (#881, #929, #943, #959, #976, #980, #1025, #1083), and on
-    #1083: the GVA fill for exit messages (#1224); a child's HLT always exits (#1247), so a parked VP is never halted,
-    which the third stage's invariant uses; and hv handles a child's IA32_DEBUGCTL writes that its MSR policy covers
-    (#1249, which adopts the provisional rule of 2026-12-04, 12:55Z, before it lands: LBR and BTF ignored, DEBUGCTL
-    read back as 0, #GP for other bits), which `lemma_route`'s premise, `covered` as the policy's membership, needs.
-    Its refinement's first stages, on the map from a parked VP's record to the model's VP (#912): #980 relates a
-    dispatch's inputs to the model's VP view, which covers the rest of the chain: a refused DispatchVp changes no VP
-    state (#943, #980), and what a run starts from (#980). The third stage's first step: for a record that hv can
-    check (`checkable`), DispatchVp refuses the VP exactly when its view is outside hv-vp's enterable states
-    (`enterable`, #1233). That every parked record is checkable, which builds on what hv-virt promises of a child's
-    run and of its block's registers (#1282, on main, vmx-enable), and on the frame that the host's handlers keep to:
+    with #626's and #632's fixes (#1175) and #682's (#1239); the shootdown port's glue (#701) and the mitigations'
+    glue (#728), which feed #774, are on main too. The dispatch hooks (#748) and the glue (#774), with the chain
+    stacked on it (#881, #929, #943, #959, #976, #980, #1025, #1083), and on #1083: the GVA fill for exit messages
+    (#1224); and hv handles a child's IA32_DEBUGCTL writes that its MSR policy covers (#1249, which adopts the
+    provisional rule of 2026-12-04, 12:55Z, before it lands: LBR and BTF ignored, DEBUGCTL read back as 0, #GP for
+    other bits), which `lemma_route`'s premise, `covered` as the policy's membership, needs. The chain is also to keep
+    a child's IA32_SPEC_CTRL off CPUs that lack one of its bits (T6, "Open"). Its refinement's first stages, on the
+    map from a parked VP's record to the model's VP (#912): #980 relates a dispatch's inputs to the model's VP view,
+    which covers the rest of the chain: a refused DispatchVp changes no VP state (#943, #980), and what a run starts
+    from (#980). The third stage's first step: for a record that hv can check (`checkable`), DispatchVp refuses the VP
+    exactly when its view is outside hv-vp's enterable states (`enterable`, #1233). That every parked record is
+    checkable, which builds on what hv-virt promises of a child's run and of its block's registers (#1282, on main,
+    vmx-enable), on a child's HLT always exiting (#1322, on main), and on the frame that the host's handlers keep to:
     hv-vp's run handles a child's CR0, CR4, and CR8 writes in verified code, and the glue changes only general
     registers, and XCR0 and IA32_XSS in the record, and completes the instruction (`child::spec::handled`, #1283, on
     #1249), and that hv-vp's `enterable` is the model's `Platform::enterable` (on main as a set that may be infinite,
