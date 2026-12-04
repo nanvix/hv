@@ -62,23 +62,23 @@ policy, and the [verification architecture](architecture/verification.md) shows 
   `vm_enter`. Only the files that the [restricted names](#restricted-names) table lists may use them. The trust
   report checks the code of hv's and hvloader's binaries: the files that hv, hvloader, and the workspace packages
   that they build on, with all their features, compile outside `#[cfg(test)]` modules and items, and the `.s` and
-  `.S` files in those packages. A use is an identifier, raw or not, or a word, in any case, of a string literal
-  that `asm!`, `global_asm!`, or `naked_asm!` is given, or of an assembly file; comments, doc comments among them,
-  and other literals hold none. CI fails on a use in a file that the table doesn't list for it, and on a listed
-  name that its file no longer uses. It also fails where that code comes from a source that the report doesn't
-  read: `include!` (the identifier `include`, raw or not), a module declared outside a module's items, such as in
-  a function or a macro, and in an assembly macro's arguments, another macro (`concat!`, `include_str!`), a
-  metavariable, or a directive that includes a file (`.include`, `#include`, `.incbin`), which also counts in an
-  assembly file. Listing a file is a trusted-base change, which needs the orchestrator's approval. A listed file
-  mustn't open another way in, such as a public `write_field` that executes VMWRITE: a function there that executes
-  or calls a restricted name, directly or through the file's other functions, is restricted itself, so its name
-  joins the report's list (`RESTRICTED` in `xtask/src/trust/restricted.rs`) and its callers' files join the table.
-  The exceptions are a function private to the file that runs only on the listed paths, as `run.rs`'s `put` and
-  `write_fields` do, and the checked path's entry, `hv_vmx::run::run`, which checks the VMCS before it writes it or
-  enters. Reviewing a change to a listed file includes checking this. The report reads tokens, so an instruction
-  that assembly encodes as raw bytes (`.byte 0x0f, 0x01, 0xc2`), and assembly given to an assembly macro under
-  another name, through an import's `as` or a metavariable (`$asm!("vmlaunch")`), escape it: review still covers
-  those.
+  `.S` files in those packages. A use is an identifier, raw or not, or a word, in any case and with or without an
+  AT&T size suffix (`vmwriteq`), of a string literal that `asm!`, `global_asm!`, or `naked_asm!` is given, or of an
+  assembly file; comments, doc comments among them, and other literals hold none. CI fails on a use in a file that
+  the table doesn't list for it, and on a listed name that its file no longer uses. It also fails where that code
+  comes from a source that the report doesn't read: `include!` (the identifier `include`, raw or not), a module
+  declared outside a module's items, such as in a function or a macro, an assembly macro renamed with `as`, and in
+  an assembly macro's arguments, a template that isn't a string literal (what `concat!`, `include_str!`, or a
+  metavariable gives), or a directive that includes a file (`.include`, `#include`, `.incbin`), which also counts
+  in an assembly file. Listing a file is a trusted-base change, which needs the orchestrator's approval. A listed
+  file mustn't open another way in, such as a public `write_field` that executes VMWRITE: a function there that
+  executes or calls a restricted name, directly or through the file's other functions, is restricted itself, so
+  its name joins the report's list (`RESTRICTED` in `xtask/src/trust/restricted.rs`) and its callers' files join
+  the table. The exceptions are a function private to the file that runs only on the listed paths, as `run.rs`'s
+  `put` and `write_fields` do, and the checked path's entry, `hv_vmx::run::run`, which checks the VMCS before it
+  writes it or enters. Reviewing a change to a listed file includes checking this. The report reads tokens, so an
+  instruction that assembly encodes as raw bytes (`.byte 0x0f, 0x01, 0xc2`), and an assembly macro that a
+  metavariable names (`$asm!("vmlaunch")`), escape it: review still covers those.
 - The trusted base doesn't grow without review. A PR that adds an entry, or widens what an entry trusts, lists the
   change under "Trusted base" in its description and needs explicit approval. The owner delegated routine
   approvals on 2026-12-02:

@@ -28,6 +28,20 @@ const RESTRICTED: [(&str, &str); 4] = [
 /// The macros whose string literals are assembly.
 const ASSEMBLY: [&str; 3] = ["asm", "global_asm", "naked_asm"];
 
+/// The keywords that start an assembly macro's operands and options, as opposed to its templates.
+const OPERANDS: [&str; 10] = [
+    "clobber_abi",
+    "const",
+    "in",
+    "inlateout",
+    "inout",
+    "label",
+    "lateout",
+    "options",
+    "out",
+    "sym",
+];
+
 /// The assembler directives that bring in a file, in any case.
 const INCLUDES: [&str; 3] = [".include", "#include", ".incbin"];
 
@@ -59,14 +73,14 @@ pub fn theorem(name: &str) -> &'static str {
 /// What `source`, a Rust file, holds outside tests:
 /// - the uses of restricted names: each identifier that is one, raw or not, and each word of the
 ///   string literals that `asm!`, `global_asm!`, and `naked_asm!` are given that is one, in any
-///   case. Comments, doc comments among them, and other literals hold none;
+///   case ([`words`]). Comments, doc comments among them, and other literals hold none;
 /// - where it brings in code that the scan doesn't read: the identifier `include`, raw or not,
 ///   through which `include!` reads a file; the keyword `mod` anywhere but among a module's items,
 ///   such as in a function or a macro, where the trust report's walk doesn't follow a declaration
-///   to its file; and in an assembly macro's arguments, a macro or a metavariable, whose text comes
-///   from elsewhere, and a directive that includes a file ([`INCLUDES`]). A module's items are a
-///   file's, an inline module's among them, and an outermost `verus!`'s among them, as in
-///   `blind_spots`.
+///   to its file; an assembly macro renamed with `as`; and in an assembly macro's arguments, a
+///   template that isn't a string literal ([`templates`]), and a directive that includes a file
+///   ([`INCLUDES`]). A module's items are a file's, an inline module's among them, and an
+///   outermost `verus!`'s among them, as in `blind_spots`.
 ///
 /// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
 /// under `#[cfg(test)]` ([`test_item`]).
@@ -139,8 +153,8 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                 let verus = bang
                     && unraw(&text(i - 2)) == "verus"
                     && (i < 3 || !is_punct(&tokens, i - 3, ':'));
-                if place.assembly && bang && matches!(tokens[i - 2], TokenTree::Ident(_)) {
-                    found.unread.push((line, format!("{}!", text(i - 2))));
+                if invoked {
+                    found.unread.extend(templates(group.stream()));
                 }
                 let inner = Place {
                     items: place.items && (module || (verus && !place.verus)),
@@ -155,6 +169,15 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     found.unread.push((line, format!("{ident}!")));
                 } else if ident == "mod" && !place.items {
                     found.unread.push((line, "mod".to_owned()));
+                } else if ident == "as"
+                    && i > 0
+                    && assembly_macro(&tokens[i - 1])
+                    && text(i + 1) != "_"
+                {
+                    // An assembly macro under another name, whose literals the scan wouldn't read.
+                    found
+                        .unread
+                        .push((line, format!("{} as {}", text(i - 1), text(i + 1))));
                 } else if let Some(name) = restricted(&name) {
                     found.uses.push(Reference {
                         line,
@@ -162,9 +185,6 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                         assembly: false,
                     });
                 }
-            }
-            TokenTree::Punct(punct) if place.assembly && punct.as_char() == '$' => {
-                found.unread.push((line, format!("${}", text(i + 1))));
             }
             TokenTree::Literal(literal) if place.assembly => {
                 let text = string(&literal.to_string()).unwrap_or_default();
@@ -242,16 +262,50 @@ fn assembly_macro(token: &TokenTree) -> bool {
     ASSEMBLY.contains(&unraw(&name.to_string()).as_str())
 }
 
+/// The templates among `arguments`, an assembly macro's, that aren't a string literal, each with
+/// its line and the tokens that it starts with: assembly from elsewhere, such as what `concat!`,
+/// `include_str!`, or a metavariable gives. Past its attributes, an argument is a template unless
+/// it's an operand or an option, which starts with one of [`OPERANDS`], or with a name and `=`.
+fn templates(arguments: TokenStream) -> Vec<(usize, String)> {
+    let tokens: Vec<_> = arguments.into_iter().collect();
+    let mut found = Vec::new();
+    for argument in
+        tokens.split(|token| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ','))
+    {
+        let mut k = 0;
+        while is_punct(argument, k, '#') && is_group(argument, k + 1, Delimiter::Bracket) {
+            k += 2;
+        }
+        let argument = &argument[k..];
+        let Some(first) = argument.first() else {
+            continue;
+        };
+        let literal = argument.len() == 1 && matches!(first, TokenTree::Literal(_));
+        let operand = matches!(first, TokenTree::Ident(name)
+            if OPERANDS.contains(&name.to_string().as_str()) || is_punct(argument, 1, '='));
+        if !literal && !operand {
+            let start = (argument.iter())
+                .take_while(|token| !matches!(token, TokenTree::Group(_)))
+                .map(ToString::to_string)
+                .collect();
+            found.push((first.span().start().line, start));
+        }
+    }
+    found
+}
+
 /// Whether the token at `j` in `tokens` is a group with `delimiter`.
 fn is_group(tokens: &[TokenTree], j: usize, delimiter: Delimiter) -> bool {
     matches!(tokens.get(j), Some(TokenTree::Group(group)) if group.delimiter() == delimiter)
 }
 
 /// The restricted names among the words of `text`, its runs of letters, digits, and underscores,
-/// in any case.
+/// in any case, and with or without an AT&T size suffix, `l` or `q`, as in `vmwriteq`.
 fn words(text: &str) -> impl Iterator<Item = &'static str> + '_ {
-    (text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
-        .filter_map(|word| restricted(&word.to_ascii_lowercase()))
+    (text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))).filter_map(|word| {
+        let word = word.to_ascii_lowercase();
+        restricted(&word).or_else(|| restricted(word.strip_suffix(['l', 'q'])?))
+    })
 }
 
 /// The restricted name that `name` is, if any.

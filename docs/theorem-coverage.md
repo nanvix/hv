@@ -413,8 +413,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - Review facts that connect the proofs to the hardware: the field encodings match the SDM's (vmx-enable), as a
     cross-check against Linux's `enum vmcs_field` confirmed on 2026-12-03, and once #1110 lands, the table row that
     each encoding later added to `vmcs::field` needs in its test, which has no coverage check. Review also covers
-    what the trust report can't see: instruction bytes that assembly encodes as raw bytes, and assembly given to an
-    assembly macro under another name, through an import's `as` or a metavariable.
+    what the trust report can't see: instruction bytes that assembly encodes as raw bytes, and an assembly macro
+    that a macro's metavariable names.
   - The model of the entry checks is assumed sound in one direction: a state that passes the modeled checks passes
     the hardware's. The owner approved this, for entries from 64-bit mode at CPL 0, outside SMM and SEAM, without
     MOV SS blocking, and with a current VMCS that isn't a shadow VMCS. That hv's entry path meets those conditions

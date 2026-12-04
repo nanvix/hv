@@ -26,6 +26,7 @@ fn enter(gprs: &mut Gprs) {
 naked_asm!("push rbp", "VMLAUNCH");
 core::arch::asm!("nop\nvmresume", options(nostack));
 global_asm!(r"call vm_enter");
+asm!("vmwriteq {}, {}", in(reg) value, in(reg) field, options(att_syntax));
 "#;
     assert_eq!(
         uses(source),
@@ -36,6 +37,7 @@ global_asm!(r"call vm_enter");
             (6, "vmlaunch", true),
             (7, "vmresume", true),
             (8, "vm_enter", true),
+            (9, "vmwrite", true),
         ]
     );
 }
@@ -87,12 +89,20 @@ fn a_test_only_statement_is_code() {
 
 #[test]
 fn every_word_of_an_assembly_file_is_a_use() {
-    let source =
-        "entry:\n    VMLAUNCH\n    # vmresume, then vm_enter\n    .byte 0x0f, 0x01, 0xc2\n";
+    let source = "entry:\n    VMLAUNCH\n    # vmresume, then vm_enter\n    vmwritel %eax, %ebx\n    \
+                  .byte 0x0f, 0x01, 0xc2\n";
     let found: Vec<_> = (assembly(source).uses.into_iter())
         .map(|reference| (reference.line, reference.name))
         .collect();
-    assert_eq!(found, [(2, "vmlaunch"), (3, "vmresume"), (3, "vm_enter")]);
+    assert_eq!(
+        found,
+        [
+            (2, "vmlaunch"),
+            (3, "vmresume"),
+            (3, "vm_enter"),
+            (4, "vmwrite")
+        ]
+    );
     assert_eq!(
         assembly("    .INCLUDE \"vmx.s\"\n").unread,
         [(1, ".include".to_owned())]
@@ -123,6 +133,12 @@ macro_rules! enter {
     ($instruction:literal) => { asm!($instruction) };
 }
 global_asm!(".include \"entry.s\"");
+core::arch::asm!(concat!("vm", "launch"), options(nostack));
+global_asm!("jmp {to}", to = const BASE + offset_of!(Parameters, entry), options(att_syntax));
+macro_rules! read {
+    ($low:ident) => { asm!(#[cfg(all())] "rdtsc", out("eax") $low, sym $crate::tsc) };
+}
+use core::arch::{asm as run, global_asm as _};
 "#;
     let expected = [
         (2, "include!"),
@@ -132,6 +148,8 @@ global_asm!(".include \"entry.s\"");
         (18, "include_str!"),
         (20, "$instruction"),
         (22, ".include"),
+        (23, "concat!"),
+        (28, "asm as run"),
     ];
     let expected: Vec<_> = (expected.into_iter())
         .map(|(line, what)| (line, what.to_owned()))
