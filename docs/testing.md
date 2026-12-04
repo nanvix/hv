@@ -44,7 +44,7 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
 | Scenario | Introduced by | Passes when |
 |---|---|---|
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
-| `svm-probe` | `svm-backend` | The nested-SVM probe (`tests/probes/svm-probe`), booted directly with `-kernel` on a CPU with SVM and nested paging (`svm = true`), runs a guest under SVM: CPUID, HLT, I/O, nested-page-fault, and CR3-write exits, each checked, then exits with 0x10. In CI under TCG; on the development host under WHPX, on an AMD host |
+| `svm-probe` | `svm-backend` | The nested-SVM probe (`tests/probes/svm-probe`), booted directly with `-kernel` on a CPU with SVM and nested paging (`svm = true`), runs a guest under SVM: CPUID, HLT, I/O, nested-page-fault, and CR3-write exits; VMRUN's consistency checks; nested remaps with TLB_CONTROL and ASIDs, and INVLPGA; VMLOAD and VMSAVE; CLGI and STGI; the INTR and VINTR intercepts and V_IRQ; EXITINTINFO; and TSC_OFFSET. Each is checked, then it exits with 0x10. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
 | `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |

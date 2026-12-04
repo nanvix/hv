@@ -2,12 +2,13 @@
 // Licensed under the MIT License.
 
 //! A VP's vLAPIC: its registers, its IA32_APIC_BASE, whose mode decides which interface reaches
-//! the registers, its TSC-deadline timer, its local interrupts, and its IPIs' sends and receipts,
-//! verified against hv-hwspec's models of IA32_APIC_BASE's writes (`hv_hwspec::msr`), of the local
-//! APIC across power-up, INIT, and changes of mode (`hv_hwspec::lapic::mode`), of the timer
-//! (`hv_hwspec::lapic::timer`), of local interrupts (`hv_hwspec::lapic::local`), and of IPIs
-//! (`hv_hwspec::lapic::ipi`). Each operation that can detect an error raises the error interrupt
-//! for the first one since the last ESR write.
+//! the registers, its TSC-deadline timer, its local interrupts, its IPIs' sends and receipts, the
+//! VMM's fixed interrupts, CR8, and the interrupt that hv injects next, verified against
+//! hv-hwspec's models of IA32_APIC_BASE's writes (`hv_hwspec::msr`), of fixed interrupts
+//! (`hv_hwspec::lapic`), of the local APIC across power-up, INIT, and changes of mode
+//! (`hv_hwspec::lapic::mode`), of the timer (`hv_hwspec::lapic::timer`), of local interrupts
+//! (`hv_hwspec::lapic::local`), and of IPIs (`hv_hwspec::lapic::ipi`). Each operation that can
+//! detect an error raises the error interrupt for the first one since the last ESR write.
 
 use vstd::prelude::*;
 
@@ -36,6 +37,8 @@ use hv_hwspec::lapic::regs::{rdmsr_faults, wrmsr_faults, x2apic_reg, xapic_reg};
 use hv_hwspec::lapic::timer::{
     deadline_after, deadline_read_allows, deadline_write_allows, due, expire_allows, timer_mode,
 };
+#[cfg(verus_only)]
+use hv_hwspec::lapic::{cr8_from_tpr, dispatch, pending, receive_fixed, tpr_from_cr8};
 #[cfg(verus_only)]
 use hv_hwspec::msr::{apic_base_write_faults, apic_mode};
 
@@ -475,6 +478,79 @@ impl Vlapic {
             mid,
             self@.1,
         ));
+    }
+
+    /// A fixed interrupt with `vector` that the VMM asserts for its device models, level-triggered
+    /// if `level` holds. An illegal vector raises the error interrupt.
+    pub fn assert_fixed(&mut self, vector: u8, level: bool)
+        ensures
+            final(self)@.0 == old(self)@.0,
+            final(self)@.2 == old(self)@.2,
+            exists|mid: Apic|
+                #![trigger error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)]
+                {
+                    &&& receive_fixed(old(self)@.1.ints, mid.ints, vector, level)
+                    &&& mid == (Apic { ints: mid.ints, ..old(self)@.1 })
+                    &&& error_allows(old(self)@.1.ints.errors, mid, final(self)@.1)
+                },
+    {
+        let errors = self.regs.errors();
+        self.regs.receive(vector, level);
+        let ghost mid = self.regs@;
+        self.regs.raise_error(errors);
+        assert(receive_fixed(old(self)@.1.ints, mid.ints, vector, level) && error_allows(
+            old(self)@.1.ints.errors,
+            mid,
+            self@.1,
+        ));
+    }
+
+    /// The vector that the vLAPIC dispatches to the VP next, once the VP can take an interrupt:
+    /// the highest one requested, if its class is above the processor-priority class.
+    pub fn pending(&self) -> (r: Option<u8>)
+        ensures
+            r == pending(self@.1.ints),
+    {
+        self.regs.pending()
+    }
+
+    /// Dispatches `vector`, which `pending` returned, as hv injects it into the VP: it moves from
+    /// the IRR to the ISR.
+    pub fn dispatch(&mut self, vector: u8)
+        ensures
+            final(self)@.0 == old(self)@.0,
+            final(self)@.1 == (Apic { ints: dispatch(old(self)@.1.ints, vector), ..old(self)@.1 }),
+            final(self)@.2 == old(self)@.2,
+    {
+        self.regs.dispatch(vector);
+    }
+
+    /// What a MOV from CR8 reads: the task-priority class.
+    pub fn cr8(&self) -> (r: u64)
+        ensures
+            r == cr8_from_tpr(self@.1.ints.tpr),
+    {
+        self.regs.cr8()
+    }
+
+    /// A MOV to CR8 of `value`: `false` if it sets one of bits 63:4, which are reserved, so that it
+    /// raises #GP, and then nothing changes; otherwise the TPR's class becomes `value`.
+    pub fn set_cr8(&mut self, value: u64) -> (ok: bool)
+        ensures
+            ok == (value >> 4u64 == 0),
+            final(self)@.0 == old(self)@.0,
+            final(self)@.2 == old(self)@.2,
+            !ok ==> final(self)@ == old(self)@,
+            ok ==> final(self)@.1 == (Apic {
+                ints: Lapic { tpr: tpr_from_cr8(value), ..old(self)@.1.ints },
+                ..old(self)@.1
+            }),
+    {
+        if value >> 4u64 != 0 {
+            return false;
+        }
+        self.regs.set_cr8(value);
+        true
     }
 }
 
