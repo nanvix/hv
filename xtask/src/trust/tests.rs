@@ -5,7 +5,7 @@ use super::outside::Module;
 use super::scan::{Finding, scan};
 use super::{
     UNVERIFIED, dedup_unverified, entries, foundations, module, module_file, reachable_members,
-    repeated, walk,
+    repeated, sites, walk,
 };
 use crate::workspace::{Origin, Package};
 
@@ -78,6 +78,34 @@ fn code_blocks_and_html_comments_list_nothing() {
 "#;
     let entry = |item: &str, location: &str| (item.to_owned(), location.to_owned());
     assert_eq!(entries(markdown), [entry("live::item", "live.rs")]);
+}
+
+#[test]
+fn sites_come_from_tables_with_names_and_location_columns() {
+    let markdown = "\
+| Location | Names | Why it may use them |
+|---|---|---|
+| `crates/hv-vmx/src/run.rs` | `vmlaunch`, `vmwrite` | The checked path |
+
+| Item | Location | Why it's trusted | How it's validated |
+|---|---|---|---|
+| `hv_intrinsics::vmx::vmwrite` | `crates/hv-intrinsics/src/vmx.rs` | One instruction | Review |
+";
+    let pair = |first: &str, second: &str| (first.to_owned(), second.to_owned());
+    assert_eq!(
+        sites(markdown),
+        [
+            pair("vmlaunch", "crates/hv-vmx/src/run.rs"),
+            pair("vmwrite", "crates/hv-vmx/src/run.rs"),
+        ]
+    );
+    assert_eq!(
+        entries(markdown),
+        [pair(
+            "hv_intrinsics::vmx::vmwrite",
+            "crates/hv-intrinsics/src/vmx.rs"
+        )]
+    );
 }
 
 #[test]

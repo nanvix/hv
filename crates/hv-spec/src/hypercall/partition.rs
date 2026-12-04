@@ -5,7 +5,7 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::partition::property;
-use hv_abi_verus::policy::HANDLEABLE_MSRS;
+use hv_abi_verus::policy::{HANDLEABLE_MSRS, HYPERVISOR_MSRS};
 
 use crate::prim::*;
 use crate::state::*;
@@ -28,11 +28,15 @@ pub open spec fn default_props() -> Map<nat, int> {
     Map::empty().insert(property::TSC_OFFSET.0 as nat, 0)
 }
 
-/// The MSRs that hv handles for a new partition: every one that it can handle. Accesses to the
-/// others, such as IA32_APIC_BASE and the x2APIC range, exit to the VMM.
+/// The MSRs that hv handles for a new partition: every one that it can handle, but the synthetic
+/// MSRs in the hypervisor range, 4000_0000h to 4FFF_FFFFh, which a VMM opts into with the fast
+/// paths that they belong to (`fast_path`). Accesses to the others, such as IA32_APIC_BASE and the
+/// x2APIC range, exit to the VMM.
 #[verifier::opaque]
 pub open spec fn default_msrs() -> Set<nat> {
-    handleable_msrs()
+    handleable_msrs().filter(
+        |m: nat| !(HYPERVISOR_MSRS.first as nat <= m <= HYPERVISOR_MSRS.last as nat),
+    )
 }
 
 /// The MSRs that hv can handle for a child: the ones whose state it switches, and
@@ -80,12 +84,14 @@ pub open spec fn deletable(s: State, p: PartitionId) -> bool {
 }
 
 /// Creating child `id`: it starts in setup, with the default properties and MSR policy, no
-/// memory or VPs, and a new generation (§4.5).
+/// hypercall policy, a cleared hypercall page, no memory or VPs, and a new generation (§4.5).
 pub open spec fn create(s: State, id: PartitionId) -> State {
     let child = Partition {
         phase: Phase::Setup,
         props: default_props(),
         policy: Policy { msrs: default_msrs() },
+        hypercall_policy: Set::empty(),
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
         aspace: Map::empty(),
         large: Set::empty(),
         vps: Map::empty(),
@@ -133,8 +139,13 @@ pub open spec fn set_msr_policy(s: State, p: PartitionId, msrs: Set<nat>) -> Sta
     s.with_partition(p, Partition { policy: Policy { msrs }, ..s.partitions[p] })
 }
 
-/// Finalizing a child: its VPs can run, and its properties, MSR policy, VPs, and their CPUID
-/// tables are fixed from then on.
+/// Setting the hypercall policy of a child in setup.
+pub open spec fn set_hypercall_policy(s: State, p: PartitionId, codes: Set<nat>) -> State {
+    s.with_partition(p, Partition { hypercall_policy: codes, ..s.partitions[p] })
+}
+
+/// Finalizing a child: its VPs can run, and its properties, policies, VPs, and their CPUID tables
+/// are fixed from then on.
 pub open spec fn finalize(s: State, p: PartitionId) -> State {
     s.with_partition(p, Partition { phase: Phase::Finalized, ..s.partitions[p] })
 }

@@ -380,6 +380,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "libhv",
  "libhv-fake",
 ]
@@ -544,6 +545,10 @@ dependencies = [
 
 [[package]]
 name = "perf-payload"
+version = "0.1.0"
+
+[[package]]
+name = "probe-payload"
 version = "0.1.0"
 
 [[package]]
