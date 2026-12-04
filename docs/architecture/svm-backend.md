@@ -5,7 +5,7 @@ Plan: §9.4 `svm-backend`, §7.6 (CI under TCG), and §2's SVM backend decision;
 backend implements.
 
 M8 adds a second backend, `hv-svm`, for AMD-V (SVM). It implements the virtualization interface's traits as they
-stand, so the run loop, exit routing, event planning, INIT/SIPI, and their proofs serve SVM unchanged. Three choices
+stand, so the run loop, exit routing, event planning, INIT/SIPI, and their proofs serve SVM unchanged. Four choices
 shape it:
 - **No optional assists** (owner, 2026-12-03). The backend does without next-RIP saving, decode assists, flushes by
   ASID, and virtual NMIs, on hardware too. QEMU's TCG lacks all four, so one code path runs everywhere, and CI runs
@@ -16,6 +16,8 @@ shape it:
 - **Parallel to the DispatchVp chain** (owner, 2026-12-04). M8 runs on the AMD development host, whose WHPX gives
   QEMU guests nested SVM. It changes no interface that the chain uses: whatever SVM needs beyond the interface stays
   inside `hv-svm`, and the few cross-line items wait for the chain ([below](#cross-line-items)).
+- **Mitigations first** (2026-12-04). No guest but hv's own test guests runs under SVM, neither the root nor a
+  child, until hv's speculation mitigations for AMD land ([the gate](#cross-line-items)).
 
 ## Components
 
@@ -85,10 +87,10 @@ than a VMCB field:
   CSTAR, SFMASK, and the SYSENTER MSRs), which the backend moves around each VMRUN; and DR0 to DR3, XCR0, IA32_XSS,
   and the other MSRs that no VMRUN switches, which are switched in software, as on VMX ([T6](#cross-line-items)).
 - **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks, so the backend picks intercepts per block:
-  - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0 or
-    LMSW changes a bit other than TS or MP. It has the full CR0 write intercept, which also catches CLTS, if it owns
-    TS or MP, or while an owned bit's shadow differs from the VMCB's CR0. A block that owns CR4 bits has the CR4
-    write intercept, since CR4 has no selective one.
+  - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0
+    changes a bit other than TS or MP, and on every LMSW (Table 15-7). It has the full CR0 write intercept, which
+    also catches CLTS, if it owns TS or MP, or while an owned bit's shadow differs from the VMCB's CR0. A block that
+    owns CR4 bits has the CR4 write intercept, since CR4 has no selective one.
   - **Reads:** the CR0 read intercept, which also catches SMSW, and the CR4 read intercept are on only while an owned
     bit's shadow differs from the VMCB's register, as KVM does; otherwise the register holds what a read returns.
   - The backend completes, itself, exactly the accesses that VMX would run natively: reads, which return the
@@ -124,7 +126,7 @@ sequenceDiagram
         H->>G: VMRUN (GIF = 1 in the guest)
         G-->>H: #VMEXIT (GIF = 0)
         H->>H: VMSAVE the guest's state, VMLOAD hv's own, disable interrupts
-        H->>H: speculation barriers (later in M8), before any interrupt can arrive
+        H->>H: the speculation mitigations (a gate, below), before any interrupt can arrive
         H->>H: STGI: a kick that waited reaches hv's NMI handler
     end
 ```
@@ -192,9 +194,9 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
     address-size prefixes don't change a length; only the prefix count and the 15-byte limit do.
   - MOV to or from a control register ignores ModRM's mod field: it's always the register form, three bytes after
     its prefixes. ModRM's fields name the control register and the general register.
-  - LMSW and SMSW are decoded in their register forms. Their memory forms exit only while the full CR0 intercepts are
-    on, or for an LMSW that changes PE or EM, and v0 refuses them as unsupported; ModRM's addressing forms can join
-    the decoder if a guest needs them.
+  - LMSW and SMSW are decoded in their register forms. Their memory forms exit for every LMSW in a block that owns
+    CR0 bits, and for SMSW while the CR0 read intercept is on, and v0 refuses them as unsupported: no guest that hv
+    runs in v0 uses them, and ModRM's addressing forms can join the decoder if one does.
   - On AMD, LOCK MOV CR0 is the alternate encoding of MOV CR8, so a CR8 exit may carry LOCK.
 - **Refusal:** if the fetch fails, or the bytes aren't an instruction of the kind that the exit names, the exit is
   unsupported. The guest runs no further, and nothing outside it is affected.
@@ -217,10 +219,12 @@ instructions as on VMX.
 - **NMI blocking and the NMI window:** without vNMI, the CPU doesn't track a guest's NMI blocking across exits, so hv
   does, and reports it as the view's blocking:
   - set when an injected NMI's delivery completes;
-  - cleared when the guest's IRET completes, or when it raises a fault that the guest takes, since an IRET unblocks
-    NMIs even when it faults. While hv tracks a blocked NMI, the IRET intercept is on, whether or not the block asked
-    for an NMI window, and after the IRET exit the backend steps the guest over the IRET, with the guest's exceptions
-    intercepted for the step. A nested fault during the step leaves the IRET to run again, still blocked.
+  - cleared when an IRET completes, or, for an IRET that switches tasks, once the outgoing TSS's update completes
+    (§8.1.4). Unlike on Intel, an IRET that faults leaves NMIs blocked until a later IRET, normally the fault
+    handler's, completes. While hv tracks a blocked NMI, the IRET intercept is on, whether or not the block asked for
+    an NMI window; it's taken before the IRET executes (Table 15-7), and the backend then steps the guest over the
+    IRET, with the guest's exceptions intercepted for the step. If the IRET faults, the blocking and the IRET
+    intercept stay, so the handler's IRET is caught too; a nested fault during the step leaves the IRET to run again.
   - The step's end is the NMI window. The backend reports it only to a block that asked for an NMI window, as the
     interface allows; otherwise it takes the IRET's exit and the step itself, and enters the guest again after
     another gate check, without returning an exit.
@@ -360,11 +364,13 @@ appear on COM1.
   can move to the nightly runs once the stages below run in CI.
 - **hv's SVM stages,** one scenario each, added as their layers land. Earlier ones keep running, so a failure names
   its layer, and each runs as a step of CI's checks:
-  1. `svm-smoke`: SVM detected and enabled on every CPU, four of them, without a guest;
+  1. `svm-smoke`: SVM detected and enabled on every CPU, four of them, without a guest (#1345);
   2. `svm-guest`: a flat test guest run through the VMCB layer, without the root (a test feature, like VMX's):
      CPUID, HLT, and I/O exits, lengths from the decoder, and an injected event; then the same guest under NPT, with
-     a nested fault on an unmapped page and a remap with the deferred flush;
-  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT;
+     a nested fault on an unmapped page and a remap with the deferred flush. Like the probe's guests, it runs only
+     code that hv's test build supplies, so it doesn't wait for the mitigations ([cross-line items](#cross-line-items));
+  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, once the
+     mitigations have landed;
   4. children: the child scenarios gain SVM variants once the DispatchVp chain is on `main`.
 - **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
   shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
@@ -381,7 +387,8 @@ a dev-only override, as VMX's QEMU scenarios do without a catch-all VT-d unit.
 
 ## Cross-line items
 
-These touch crates that the DispatchVp chain uses, so they wait for the chain and for their owners' agreement:
+These touch crates that the DispatchVp chain uses, or gate what runs under SVM, so they wait for the chain and for
+their owners' agreement:
 - **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
   DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
   others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
@@ -403,13 +410,20 @@ These touch crates that the DispatchVp chain uses, so they wait for the chain an
 - **The interface's nested types, virt-arch-abstraction:** `hv-virt`'s rights and memory types, which `hv-vp` and
   `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
   nested-paging trait built on the format trait, waits for the chain.
-- **Mitigations, world-switch:** IBPB on both directions of each dispatch (the owner's rule), IA32_SPEC_CTRL, the
-  return-stack fill after #VMEXIT, and SRSO. Their first step, #1341, has `hv-vp`'s mitigation choice read AMD's
-  enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS, STIBP, SSBD, and PSFD) beside Intel's, so that hv finds IBPB and
-  switches IA32_SPEC_CTRL on AMD. BHI on AMD, SRSO, the return-stack fill and IBPB around VMRUN, and VIRT_SSBD
-  follow. The mitigations run before STGI, so no NMI can arrive first, and every path out of a conditional one
-  reaches an LFENCE before hv's first return (#1309). They land before any AMD hardware run with untrusted children;
-  TCG can't test them.
+- **The speculation mitigations, a gate, world-switch:** no guest but hv's own test guests runs under SVM until
+  they land, neither the root nor a child. They cover:
+  - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
+    IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
+  - the return-stack fill after #VMEXIT, and IBPB around VMRUN on both directions of each dispatch (the owner's
+    rule);
+  - SRSO;
+  - speculative store bypass: VIRT_SSBD, or SSBD through IA32_SPEC_CTRL.
+
+  Their first step, #1341, has `hv-vp`'s mitigation choice read AMD's enumeration (CPUID 8000_0008h's EBX: IBPB,
+  IBRS, STIBP, SSBD, and PSFD) beside Intel's. Until the rest lands, hv's IA32_SPEC_CTRL value on AMD is 0, which is
+  safe only while no guest of that kind runs. The mitigations run before STGI, so no NMI can arrive first, and every
+  path out of a conditional one reaches an LFENCE before hv's first return (#1309). TCG can't test them, so WHPX and
+  bare-metal runs check them.
 
 ## Work plan
 
@@ -448,16 +462,18 @@ flowchart LR
     M4 --> C1
     M4 --> N6
     V10 --> N6
-    P["svm-probe in CI"] --> S["SVM scenario stages"]
+    P["svm-probe in CI"] --> S["svm-smoke, svm-guest"]
     W --> S
     V10 --> S
-    N4 --> S
+    S --> R["svm-root-smoke, then children"]
+    N4 --> R
+    V5 --> MIT["AMD mitigations: the gate"] --> R
 ```
 
 The probe is part 0 (#1059, #1060), the PLAN order is #1326, and `svm-probe` joins CI in #1328. AMD-Vi follows the
 root's run under SVM. The cross-line items don't: the partitions' ports, T4's cache model, the root's CR policy, the
-root's machine checks, and VMMCALL in `hvdrv` come before the root runs under SVM; T6, the mitigations, and the
-interface's nested types come before children do.
+root's machine checks, VMMCALL in `hvdrv`, and the mitigations, which gate every guest but hv's own test guests, come
+before the root runs under SVM; T6 and the interface's nested types come before children do.
 
 ## Open points
 
