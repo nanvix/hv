@@ -52,8 +52,9 @@ Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by
 
 The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAPIC to x2APIC before it starts the
 root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively. Under another
-hypervisor, whose nested VMX may hold such an interrupt until the vCPU next exits, the root also exits on PAUSE, so
-that the root's spin loops let it in ([nested-probe.md](../nested-probe.md), fallback 9).
+hypervisor, whose nested VMX may hold such an interrupt until the vCPU next exits, the root also exits on PAUSE, on
+which Linux's busy loops spin, so that a busy root vCPU still gets its interrupts ([nested
+probe](../nested-probe.md), fallback 9).
 - The root stays in x2APIC mode. hv presents each x2APIC as locked, as firmware may on recent Intel CPUs
   (`IA32_ARCH_CAPABILITIES` bit 21 and `IA32_XAPIC_DISABLE_STATUS` bit 0), so an `IA32_APIC_BASE` write that would
   leave x2APIC mode gets the architectural #GP. Linux checks that lock, and keeps x2APIC mode even though it has no
