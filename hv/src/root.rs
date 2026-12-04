@@ -338,7 +338,9 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let mut block = block(index, vmx, &record);
     let mut ids = [None; MAX_CPUS];
     let root = sipi::root_cpus(&mut ids);
-    let latch = sipi::latch(cpu);
+    let mut taker = sipi::latch(cpu)
+        .taker()
+        .expect("only the CPU's own run loop takes its latch's signals");
     let signature = hv_intrinsics::cpu::cpuid(1, 0).eax;
     let bsp = start.is_some();
     let mut local = Local { index, nmi: false };
@@ -365,8 +367,8 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             // waits before the park first takes its latch, even if a SIPI is latched already.
             watchdog::leave();
             let parked = Parked { index };
-            latch::Wait::wait(&parked, latch);
-            if latch::park(latch, &mut block, &mut local, bsp, signature, &parked)
+            latch::Wait::wait(&parked, sipi::latch(cpu));
+            if latch::park(&mut taker, &mut block, &mut local, bsp, signature, &parked)
                 == signal::Next::Reset
             {
                 reset(index, "INIT at the bootstrap processor's vCPU");
@@ -375,7 +377,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             started(index, &block);
             continue;
         }
-        let pending = latch.take();
+        let pending = taker.take();
         if pending.init {
             info!("root vCPU {index}: INIT");
             interrupted = None;

@@ -4,15 +4,25 @@
 //! The test guest of the `root-smoke` scenario (feature `test-root`), which runs as the root until
 //! the root kernel's loader does (`linux-direct-boot`): a real-mode program in a root page below
 //! 1 MiB. The bootstrap processor's vCPU checks that its CPUID hides the hypervisor and VMX and
-//! shows hv's discovery leaves, and loads XCR0 through XSETBV, which hv runs for it. Then it starts
-//! every root AP as Linux does, with INIT, INIT de-assert, SIPI, and SIPI to all but itself through
-//! the x2APIC ICR, which hv emulates. Each AP's vCPU starts at the program's page, notes its x2APIC
-//! ID, counts itself in, and halts with interrupts off, as Linux leaves a CPU that it took offline.
-//! Once all have, the bootstrap processor's vCPU brings each AP back as Linux's CPU hotplug does,
-//! with INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the vector of the
-//! restart page, the page below the program's. Each AP's vCPU restarts there, checks that INIT
-//! reset its registers, and counts itself in again. Once all have, the bootstrap processor's vCPU
-//! ends the run through QEMU's isa-debug-exit with 0x20, or with 0x21 if a check failed.
+//! shows hv's discovery leaves, and loads XCR0 through XSETBV, which hv runs for it. It runs what
+//! else hv does on the CPU for it: INVD, which hv runs as WBINVD; a write of IA32_MISC_ENABLE's own
+//! value, which hv's MSR policy passes on; and, where the FADT lists PM1a's control register, a
+//! word read of it and word and doubleword writes of what it read, with SLP_EN clear, which hv's
+//! port policy forwards. Then it starts every root AP as Linux does, with INIT, INIT de-assert,
+//! SIPI, and SIPI to all but itself through the x2APIC ICR, which hv emulates. Each AP's vCPU
+//! starts at the program's page, notes its x2APIC ID, and switches to long mode as Linux's
+//! trampoline does: protected mode, then CR4.PAE, IA32_EFER.LME, and CR0.PG, under page tables that
+//! hv writes beside the program. hv emulates the CR0 writes that switch modes. The vCPU then sets
+//! CR2 and the debug registers, which no VM transition switches, so hv does in software; counts
+//! itself in; and halts in 64-bit mode with interrupts off, as Linux leaves a CPU that it took
+//! offline. Once all have, the bootstrap processor's vCPU sets a variable-range MTRR that the root
+//! doesn't use, UC over RAM that it doesn't touch, reads it back, and clears it, while the APs'
+//! vCPUs run, and it writes IA32_MTRR_DEF_TYPE's own value. Then it brings each AP back as Linux's
+//! CPU hotplug does, with INIT, INIT de-assert, SIPI, and SIPI to the AP's x2APIC ID, now with the
+//! vector of the restart page, the page below the program's. Each AP's vCPU restarts there in real
+//! mode, checks that INIT reset its registers, CR2 and the debug registers among them, and counts
+//! itself in again. Once all have, the bootstrap processor's vCPU ends the run through QEMU's
+//! isa-debug-exit with 0x20, or with 0x21 if a check failed.
 
 use core::arch::global_asm;
 use core::ptr;
@@ -20,7 +30,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use hv_abi::boot::PAGE_SIZE;
 use hv_abi::discovery::SIGNATURE;
+use hv_intrinsics::{cpu, msr};
 use hv_mm::table::{FrameTable, Owner};
+use hv_partition::root::mtrr::{CAP_VCNT, DEF_TYPE, MAX_VARIABLE, MTRRCAP, PHYSBASE0};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 use hv_vmx::block::Block;
@@ -29,15 +41,36 @@ use crate::log::{error, info};
 use crate::percpu::{self, Role};
 use crate::{memory, stop};
 
-/// Where the program keeps its data in its page: the x2APIC IDs of the APs that started, as a
-/// bitmap; the APs' count at the start and at the restart (words); the count to wait for (a
-/// word); and the SIPI vectors of the program's page and of the restart page (doublewords).
+/// Where the program keeps its data in its page: the variable-range MTRR that it sets and clears,
+/// as the MSR of its IA32_MTRR_PHYSBASEn (a doubleword, 0 if there's none to use) and the values
+/// of that MSR and of IA32_MTRR_PHYSMASKn (quadwords); the GDTR of its GDT; the far pointers to its
+/// 32-bit and 64-bit code; the CR3 of its page tables; the x2APIC IDs of the APs that started, as
+/// a bitmap; the port of PM1a's control register (a word, 0 if the FADT lists none); the APs'
+/// count at the start and at the restart (words); the count to wait for (a word); and the SIPI
+/// vectors of the program's page and of the restart page (doublewords).
+const MTRR: u64 = 0x780;
+const MTRR_BASE: u64 = 0x788;
+const MTRR_MASK: u64 = 0x790;
+const GDTR: u64 = 0x7a0;
+const FAR32: u64 = 0x7a8;
+const FAR64: u64 = 0x7b0;
+const CR3: u64 = 0x7b8;
 const IDS: u64 = 0x7c0;
+const PM1: u64 = 0x7e0;
 const COUNT: u64 = 0x7f0;
 const RESTARTED: u64 = 0x7f2;
 const EXPECTED: u64 = 0x7f4;
 const VECTOR: u64 = 0x7f8;
 const RESTART: u64 = 0x7fc;
+
+/// The selectors of the GDT's 32-bit code, data, and 64-bit code segments.
+const CODE32: u16 = 0x08;
+const DATA: u16 = 0x10;
+const CODE64: u16 = 0x18;
+
+/// The frames below the restart page that hold the APs' page tables, a PML4, a PDPT, and a PD,
+/// which identity-map the first GiB with 2 MiB pages.
+const TABLES: u64 = 3;
 
 /// The bits of the ID bitmap: an AP with a larger x2APIC ID fails the run.
 const IDS_BITS: u32 = 256;
@@ -51,14 +84,28 @@ const BSP_ENTRY: u64 = 0x100;
 /// The frames that a SIPI's vector can name, below the EBDA: the program's page is one of them.
 const SIPI_FRAMES: u64 = 0xa0;
 
+/// The RAM that the program's MTRR makes UC: the first MiB of 2 MiB of root RAM, aligned, which
+/// the root's EPT may map with one large page, so that setting the MTRR splits it. `reserve` looks
+/// for the 2 MiB from 16 MiB up to 1 GiB.
+const RETYPED_SIZE: u64 = 1 << 20;
+const RETYPED_SPAN: u64 = (2 << 20) / PAGE_SIZE;
+const RETYPED_FIRST: u64 = (16 << 20) / PAGE_SIZE;
+const RETYPED_LIMIT: u64 = (1 << 30) / PAGE_SIZE;
+
+/// CPUID.01H:EDX\[12\]: the processor has MTRRs.
+const CPUID_MTRR: u32 = 1 << 12;
+
+/// IA32_MTRR_PHYSMASKn's valid bit.
+const MTRR_VALID: u64 = 1 << 11;
+
 global_asm!(
     ".pushsection .rodata.hv_root_smoke, \"a\"",
     ".balign 256",
     ".global hv_root_smoke_start",
     "hv_root_smoke_start:",
     ".code16",
-    // An AP's vCPU starts here: it notes its x2APIC ID, counts itself in, and halts with
-    // interrupts off, with the marker in EBX.
+    // An AP's vCPU starts here: it notes its x2APIC ID and switches to protected mode, keeping its
+    // page's address in EDI.
     "cli",
     "mov ax, cs",
     "mov ds, ax",
@@ -67,8 +114,14 @@ global_asm!(
     "cmp eax, {ids_bits}",
     "jae 6f",
     "lock bts dword ptr [{ids}], eax",
-    "mov ebx, {marker}",
-    "lock inc word ptr [{count}]",
+    "xor edi, edi",
+    "mov di, cs",
+    "shl edi, 4",
+    "lgdt [{gdtr}]",
+    "mov eax, cr0",
+    "or eax, 1",
+    "mov cr0, eax",
+    "jmp fword ptr [{far32}]",
     "2:",
     "hlt",
     "jmp 2b",
@@ -100,6 +153,22 @@ global_asm!(
     "cpuid",
     "cmp ebx, {signature}",
     "jne 4f",
+    // INVD, then WBINVD, which hv doesn't intercept; IA32_MISC_ENABLE written back; PM1a's control
+    // register read, then written back as a word and as a doubleword, with SLP_EN clear.
+    "invd",
+    "wbinvd",
+    "mov ecx, {misc_enable}",
+    "rdmsr",
+    "wrmsr",
+    "mov dx, word ptr [{pm1}]",
+    "test dx, dx",
+    "jz 10f",
+    "in ax, dx",
+    "and ax, {awake}",
+    "out dx, ax",
+    "movzx eax, ax",
+    "out dx, eax",
+    "10:",
     "mov ecx, {icr}",
     "xor edx, edx",
     "mov eax, {init}",
@@ -115,6 +184,33 @@ global_asm!(
     "mov ax, word ptr [{expected}]",
     "cmp word ptr [{count}], ax",
     "jne 3b",
+    // With the APs' vCPUs running, it sets a variable-range MTRR that it doesn't use, UC over RAM
+    // that it doesn't touch, reads it back, and clears it again; and it writes
+    // IA32_MTRR_DEF_TYPE's own value.
+    "mov ecx, dword ptr [{mtrr}]",
+    "test ecx, ecx",
+    "jz 11f",
+    "mov eax, dword ptr [{mtrr_base}]",
+    "mov edx, dword ptr [{mtrr_base} + 4]",
+    "wrmsr",
+    "inc ecx",
+    "mov eax, dword ptr [{mtrr_mask}]",
+    "mov edx, dword ptr [{mtrr_mask} + 4]",
+    "wrmsr",
+    "rdmsr",
+    "cmp eax, dword ptr [{mtrr_mask}]",
+    "jne 4f",
+    "cmp edx, dword ptr [{mtrr_mask} + 4]",
+    "jne 4f",
+    "xor eax, eax",
+    "xor edx, edx",
+    "wrmsr",
+    "dec ecx",
+    "wrmsr",
+    "11:",
+    "mov ecx, {def_type}",
+    "rdmsr",
+    "wrmsr",
     // Then it brings each AP back as Linux's CPU hotplug does, at the restart page: INIT, INIT
     // de-assert, SIPI, and SIPI to the AP's x2APIC ID, in EDX.
     "mov ecx, {icr}",
@@ -149,11 +245,63 @@ global_asm!(
     "mov al, {fail}",
     "out {exit}, al",
     "jmp 5b",
+    // An AP's vCPU continues here in 32-bit protected mode, with flat segments: it loads the page
+    // tables, then sets CR4.PAE, IA32_EFER.LME, and CR0.PG, which activates IA-32e mode.
+    ".code32",
+    ".global hv_root_smoke_code32",
+    "hv_root_smoke_code32:",
+    "mov ax, {data}",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov ss, ax",
+    "mov eax, [edi + {cr3}]",
+    "mov cr3, eax",
+    "mov eax, cr4",
+    "or eax, 1 << 5",
+    "mov cr4, eax",
+    "mov ecx, 0xc0000080",
+    "rdmsr",
+    "or eax, 1 << 8",
+    "wrmsr",
+    "mov eax, cr0",
+    "or eax, 1 << 31",
+    "mov cr0, eax",
+    "jmp fword ptr [edi + {far64}]",
+    // And here in 64-bit mode: it sets CR2 and the debug registers, which INIT resets, with no
+    // breakpoint enabled; counts itself in; and halts with interrupts off, with the marker in EBX.
+    ".code64",
+    ".global hv_root_smoke_code64",
+    "hv_root_smoke_code64:",
+    "mov edi, edi",
+    "mov eax, {marker}",
+    "mov cr2, rax",
+    "mov dr0, rax",
+    "mov dr1, rax",
+    "mov dr2, rax",
+    "mov dr3, rax",
+    "mov eax, {dr6_set}",
+    "mov dr6, rax",
+    "mov eax, {dr7_set}",
+    "mov dr7, rax",
+    "mov ebx, {marker}",
+    "lock inc word ptr [rdi + {count}]",
+    "2:",
+    "hlt",
+    "jmp 2b",
+    // The GDT: 32-bit code, data, and 64-bit code.
+    ".balign 8",
+    ".global hv_root_smoke_gdt",
+    "hv_root_smoke_gdt:",
+    ".quad 0",
+    ".quad 0x00cf9b000000ffff",
+    ".quad 0x00cf93000000ffff",
+    ".quad 0x00af9b000000ffff",
     ".global hv_root_smoke_end",
     "hv_root_smoke_end:",
-    // An AP's vCPU restarts here, in the restart page: it checks that INIT cleared EBX and left the
-    // processor's signature in EDX, counts itself in again, in the program's page above, and
-    // halts.
+    ".code16",
+    // An AP's vCPU restarts here, in the restart page: it checks that INIT cleared EBX, left the
+    // processor's signature in EDX, cleared CR2 and DR0 to DR3, and reset DR6 and DR7; counts
+    // itself in again, in the program's page above; and halts.
     ".global hv_root_smoke_restart_start",
     "hv_root_smoke_restart_start:",
     "cli",
@@ -163,6 +311,22 @@ global_asm!(
     "mov eax, 1",
     "cpuid",
     "cmp eax, esi",
+    "jne 4f",
+    "mov eax, cr2",
+    "mov ecx, dr0",
+    "or eax, ecx",
+    "mov ecx, dr1",
+    "or eax, ecx",
+    "mov ecx, dr2",
+    "or eax, ecx",
+    "mov ecx, dr3",
+    "or eax, ecx",
+    "jnz 4f",
+    "mov eax, dr6",
+    "cmp eax, {dr6_init}",
+    "jne 4f",
+    "mov eax, dr7",
+    "cmp eax, {dr7_init}",
     "jne 4f",
     "mov ax, cs",
     "add ax, {page}",
@@ -187,6 +351,17 @@ global_asm!(
     ids = const IDS,
     ids_bits = const IDS_BITS,
     marker = const MARKER,
+    // DR6 with B0 set, and DR7 with the reserved bit 10 and LE and GE but no breakpoint enabled;
+    // and both as INIT leaves them (SDM Vol. 3A Table 12-1).
+    dr6_set = const 0xffff_0ff1u32,
+    dr7_set = const 0x700u32,
+    dr6_init = const 0xffff_0ff0u32,
+    dr7_init = const 0x400u32,
+    gdtr = const GDTR,
+    far32 = const FAR32,
+    far64 = const FAR64,
+    cr3 = const CR3,
+    data = const DATA,
     // The segment of a real-mode page.
     page = const PAGE_SIZE >> 4,
     // CPUID.01H:ECX's hypervisor (bit 31) and VMX (bit 5) bits, which hv hides.
@@ -196,6 +371,14 @@ global_asm!(
     osxsave = const 1u32 << 18,
     vendor = const hv_abi::discovery::LEAF_VENDOR,
     signature = const SIGNATURE[0],
+    misc_enable = const 0x1a0,
+    pm1 = const PM1,
+    mtrr = const MTRR,
+    mtrr_base = const MTRR_BASE,
+    mtrr_mask = const MTRR_MASK,
+    def_type = const DEF_TYPE,
+    // PM1 control's bits but SLP_EN (bit 13).
+    awake = const !(1u16 << 13),
     x2apic_id = const 0x802,
     icr = const 0x830,
     // Linux's INIT, INIT de-assert, and STARTUP, to all but the sender (ICR bits 19:18).
@@ -212,37 +395,83 @@ global_asm!(
 );
 
 unsafe extern "C" {
-    /// The program, and the code of its restart page, from the assembly above.
+    /// The program, its 32-bit and 64-bit code and GDT within it, and the code of its restart
+    /// page, from the assembly above.
     static hv_root_smoke_start: u8;
+    static hv_root_smoke_code32: u8;
+    static hv_root_smoke_code64: u8;
+    static hv_root_smoke_gdt: u8;
     static hv_root_smoke_end: u8;
     static hv_root_smoke_restart_start: u8;
     static hv_root_smoke_restart_end: u8;
 }
 
-/// The frame of the program's page (`reserve`). The restart page is the frame below it.
+/// The frame of the program's page (`reserve`). The restart page is the frame below it, and the
+/// page tables are the `TABLES` frames below that.
 static PAGE: AtomicU64 = AtomicU64::new(0);
 
+/// The first frame of the 2 MiB of root RAM that the program's MTRR retypes (`reserve`), or 0 if
+/// there's none.
+static RETYPED: AtomicU64 = AtomicU64::new(0);
+
 /// Picks the program's page in hv's frame `table` at boot: the highest root frame that a SIPI can
-/// name, above the real-mode interrupt vectors, whose frame below, the restart page, is root RAM
-/// too.
+/// name, above the real-mode interrupt vectors, whose frames below, the restart page and the page
+/// tables, are root RAM too. Also picks the RAM that the program's MTRR retypes.
 pub fn reserve(table: &FrameTable) {
     let frames = table.frames().min(SIPI_FRAMES);
-    let root = |f| table.owner(f) == Owner::Root;
-    match (2..frames).rev().find(|&f| root(f) && root(f - 1)) {
+    let first = TABLES + 2;
+    match (first..frames)
+        .rev()
+        .find(|&f| (0..first).all(|i| table.owner(f - i) == Owner::Root))
+    {
         Some(frame) => PAGE.store(frame, Ordering::Relaxed),
-        None => stop::fatal(|| error!("root-smoke: no two root pages below 1 MiB")),
+        None => stop::fatal(|| error!("root-smoke: no {first} root pages below 1 MiB")),
+    }
+    let end = table.frames().min(RETYPED_LIMIT);
+    if let Some(frame) = (RETYPED_FIRST..=end.saturating_sub(RETYPED_SPAN))
+        .step_by(RETYPED_SPAN as usize)
+        .find(|&f| (f..f + RETYPED_SPAN).all(|g| table.owner(g) == Owner::Root))
+    {
+        RETYPED.store(frame, Ordering::Relaxed);
     }
 }
 
-/// Writes the program into its page and the restart code into the restart page, with the number
-/// of root APs to wait for, and starts the bootstrap processor's vCPU in the program's page, in
-/// real mode.
+/// The variable-range MTRR that the program sets and clears, as the MSR of its
+/// IA32_MTRR_PHYSBASEn and the values for it and for its IA32_MTRR_PHYSMASKn: UC over the first
+/// MiB of the RAM that `reserve` picked, in the last of the root's pairs that's unused. None if
+/// the processor has no MTRRs, every pair is in use, or `reserve` found no RAM.
+fn mtrr_pair() -> Option<(u32, u64, u64)> {
+    let frame = RETYPED.load(Ordering::Relaxed);
+    if frame == 0 || cpu::cpuid(1, 0).edx & CPUID_MTRR == 0 {
+        return None;
+    }
+    // SAFETY: CPUID enumerates the MTRRs, and reading them has no side effect.
+    let cap = unsafe { msr::read(MTRRCAP) };
+    let count = (cap & CAP_VCNT).min(MAX_VARIABLE) as u32;
+    // SAFETY: as above, for the pairs that IA32_MTRRCAP enumerates. The root's MTRRs are still
+    // this processor's, since the root hasn't run yet.
+    let pair = (0..count)
+        .rev()
+        .find(|i| unsafe { msr::read(PHYSBASE0 + 2 * i + 1) } & MTRR_VALID == 0)?;
+    let maxphyaddr = cpu::cpuid(0x8000_0008, 0).eax & 0xff;
+    let mask = ((1u64 << maxphyaddr) - 1) & !(RETYPED_SIZE - 1) | MTRR_VALID;
+    Some((PHYSBASE0 + 2 * pair, frame * PAGE_SIZE, mask))
+}
+
+/// Writes the program into its page, with the APs' GDTR, far pointers, and page tables, the port
+/// of PM1a's control register, the MTRR that it sets, and the number of root APs to wait for, and
+/// the restart code into the restart page. Then starts the bootstrap processor's vCPU in the
+/// program's page, in real mode.
 pub fn start(block: &mut Block) {
     let frame = PAGE.load(Ordering::Relaxed);
     let base = frame * PAGE_SIZE;
     let restart = base - PAGE_SIZE;
     let start = &raw const hv_root_smoke_start;
     let len = &raw const hv_root_smoke_end as usize - start as usize;
+    if len as u64 > MTRR {
+        stop::fatal(|| error!("root-smoke: the program overlaps its data"));
+    }
+    let offset = |label: *const u8| label as u64 - start as u64;
     let restart_start = &raw const hv_root_smoke_restart_start;
     let restart_len = &raw const hv_root_smoke_restart_end as usize - restart_start as usize;
     let aps = percpu::cpus()
@@ -250,28 +479,91 @@ pub fn start(block: &mut Block) {
         .filter(|cpu| cpu.index != 0 && cpu.role == Role::Root)
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
         .count();
-    // SAFETY: both pages are root RAM, which the root doesn't run in yet and hv's direct map maps,
+    let pm1 = super::shared()
+        .and_then(|record| record.facts.io.pm1a)
+        .map_or(0, |pm1| pm1.port);
+    let mtrr = mtrr_pair();
+    // SAFETY: the pages are root RAM, which the root doesn't run in yet and hv's direct map maps,
     // and the program ends below its data.
     unsafe {
         ptr::copy_nonoverlapping(restart_start, memory::virt(restart), restart_len);
+        let pml4 = identity_map(restart - TABLES * PAGE_SIZE);
         let page = memory::virt(base);
         ptr::copy_nonoverlapping(start, page, len);
+        let gdt = base + offset(&raw const hv_root_smoke_gdt);
+        write(page, GDTR, 4 * 8 - 1, 2);
+        write(page, GDTR + 2, gdt, 4);
+        write(
+            page,
+            FAR32,
+            base + offset(&raw const hv_root_smoke_code32),
+            4,
+        );
+        write(page, FAR32 + 4, CODE32.into(), 2);
+        write(
+            page,
+            FAR64,
+            base + offset(&raw const hv_root_smoke_code64),
+            4,
+        );
+        write(page, FAR64 + 4, CODE64.into(), 2);
+        write(page, CR3, pml4, 4);
         ptr::write_bytes(page.add(IDS as usize), 0, IDS_BITS as usize / 8);
-        page.add(COUNT as usize).cast::<u16>().write_volatile(0);
-        page.add(RESTARTED as usize).cast::<u16>().write_volatile(0);
-        page.add(EXPECTED as usize)
-            .cast::<u16>()
-            .write_volatile(aps as u16);
-        page.add(VECTOR as usize)
-            .cast::<u32>()
-            .write_volatile(frame as u32);
-        page.add(RESTART as usize)
-            .cast::<u32>()
-            .write_volatile(frame as u32 - 1);
+        write(page, PM1, pm1.into(), 2);
+        let (msr, value, mask) = mtrr.unwrap_or((0, 0, 0));
+        write(page, MTRR, msr.into(), 4);
+        write(page, MTRR_BASE, value, 8);
+        write(page, MTRR_MASK, mask, 8);
+        write(page, COUNT, 0, 2);
+        write(page, RESTARTED, 0, 2);
+        write(page, EXPECTED, aps as u64, 2);
+        write(page, VECTOR, frame, 4);
+        write(page, RESTART, frame - 1, 4);
     }
     block.set_reg(Reg::Selector(Segment::Cs), frame << 8);
     block.set_reg(Reg::Base(Segment::Cs), base);
     block.set_reg(Reg::Rip, BSP_ENTRY);
     info!("root-smoke: the program at {base:#x} waits for {aps} APs");
     info!("root-smoke: the restart page at {restart:#x}");
+    match mtrr {
+        Some((msr, value, _)) => info!("root-smoke: MTRR {msr:#x} retypes {value:#x}"),
+        None => info!("root-smoke: no MTRR to set"),
+    }
+}
+
+/// Writes the `size` low bytes of `value` at `offset` in the page at `page`.
+///
+/// # Safety
+///
+/// The page is writable, and the bytes lie in it.
+unsafe fn write(page: *mut u8, offset: u64, value: u64, size: usize) {
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        let bytes = value.to_le_bytes();
+        ptr::copy_nonoverlapping(bytes.as_ptr(), page.add(offset as usize), size);
+    }
+}
+
+/// Writes page tables that identity-map the first GiB with 2 MiB pages, a PD, a PDPT, and a PML4,
+/// into the three frames from `low`, and returns the PML4's address.
+///
+/// # Safety
+///
+/// The frames are root RAM, which the root doesn't run in yet and hv's direct map maps.
+unsafe fn identity_map(low: u64) -> u64 {
+    let (pd, pdpt, pml4) = (low, low + PAGE_SIZE, low + 2 * PAGE_SIZE);
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        for table in [pd, pdpt, pml4] {
+            ptr::write_bytes(memory::virt(table), 0, PAGE_SIZE as usize);
+        }
+        let entries = memory::virt(pd).cast::<u64>();
+        for i in 0..512 {
+            // Present, writable, and 2 MiB.
+            entries.add(i).write((i as u64) << 21 | 0x83);
+        }
+        memory::virt(pdpt).cast::<u64>().write(pd | 0x3);
+        memory::virt(pml4).cast::<u64>().write(pdpt | 0x3);
+    }
+    pml4
 }
