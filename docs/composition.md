@@ -37,12 +37,12 @@ that stays unproven; see each path's "Nothing checks".
   with no events and no run pages. `init` leaves the activity open, so parked APs count. Its platform holds the boot
   facts that hv checked or set:
   - the lock bits are closed (`locked`). hv refuses to start while one is open, or while it doesn't know the host
-    bridge (#1254, #1257), and a lock MSR that the processor lacks counts as open (#1262). It knows no chipset family
-    yet, so it refuses every real one, and wherever it starts without the development-only override, which every
-    QEMU scenario sets but `platform-locks`, `locked` holds vacuously. The families' table (#1264) and SMRR's
-    coverage of TSEG on every CPU (#1265), in review and held for the owner, make it a real check, with
-    MSR_BIOS_DONE's IA_UNTRUSTED for the VT-d register windows, MCHBAR, and PCIEXBAR, which have no lock bit
-    (provisional scope, pending the owner);
+    bridge (#1254, #1257), and a lock MSR that the processor lacks counts as open (#1262). hv-boot's table lists the
+    host bridges of the IA_UNTRUSTED families that v0 supports and the 12 locks that each needs (#1264, owner-approved
+    hardware model), with MSR_BIOS_DONE's IA_UNTRUSTED for the VT-d register windows, MCHBAR, and PCIEXBAR, which have
+    no lock bit, so `locked` is checked on every host bridge that hv starts on without the development-only override,
+    which every QEMU scenario sets but `platform-locks`. SMRR must cover TSEG, and each AP's SMRR must match the
+    bootstrap processor's (#1265);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
     that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268): hv refuses to
@@ -211,7 +211,7 @@ sequenceDiagram
 | Caches | none | CR0.CD and CR0.NW cleared, after a WBINVD where either was set, before the log starts and before the APs copy this CR0 through the trampoline, so every CPU runs with its caches on and coherent, and the root never runs with NW (T3's `cr0_clear`, #1289) | TRUSTED: hv's boot sequence; boot-smoke checks that both read clear |
 | BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
-| Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open` (`table::known` and `smrr_covers` in review) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
+| Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open`, the table's `known` (#1264), and `smrr_range` and `smrr_covers` (#1265) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
 | ACPI | `hv_acpi`'s RSDP, MADT, FADT, HPET and DMAR parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
 | CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
 | hv's address space | `hv_paging::hv`'s builder | Describes hv's image by parts at its link addresses, each with its own rights and the page below the boot stack left out; the boot pool, the persistent log and the framebuffer at their identity addresses; and RAM and the ACPI tables in the direct map, which leaves out the image, so nothing maps hv's code writable. Maps the CPUs' stacks above guard pages, then loads CR3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario |
@@ -428,11 +428,11 @@ with #1028 and #1085 above them, are on main, and so are the adapters for the ro
 the root's identity domain (#678), the partition table's shootdown port over hv-shootdown (#691) and its glue (#701),
 the VP records' state, the slots' events, and the partitions' MSR policy (#1298), hv's directory of the children's VPs
 over its pool's frames (`hv/src/world.rs`, #1299), the children's filter (#1302), the VP port's first layers, with
-#810's control block, built and verified on two trusted primitives (#821), and the policy (#845, #847, #857, #858),
-and the glue's side of Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and
-`Table::census` (#1123, #679). In review:
-- the ports: the rest of the VP directory's port implementation, a stack from #865, whose parent layers are on main,
-  up to the port's implementation (#1310 to #1314); the blocks glue comes with the VP port;
+#810's control block, built and verified on two trusted primitives (#821), the policy (#845, #847, #857, #858), and
+the register layers (#865 to #907), and the glue's side of Stats' exits and frames scopes, which the dispatcher
+serves (#1108): `stats::exits()` and `Table::census` (#1123, #679). In review:
+- the ports: the rest of the VP directory's port implementation, the child's memory reader and TranslateGva's walk
+  (#1290 to #1301), up to the port's implementation (#1310 to #1314); the blocks glue comes with the VP port;
 - DispatchVp (#774) and the MTRR arm (#758);
 - #749, which implements `Table::census` over `Partitions::census`.
 

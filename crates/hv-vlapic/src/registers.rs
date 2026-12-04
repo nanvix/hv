@@ -41,6 +41,8 @@ use hv_hwspec::lapic::regs::{
 #[cfg(verus_only)]
 use hv_hwspec::lapic::timer::timer_mode;
 #[cfg(verus_only)]
+use hv_hwspec::lapic::{cr8_from_tpr, dispatch, pending, tpr_from_cr8};
+#[cfg(verus_only)]
 use hv_hwspec::msr::ApicMode;
 
 #[cfg(verus_keep_ghost)]
@@ -274,6 +276,53 @@ impl Registers {
         if before == 0 && self.fixed.errors() != 0 && entry & 0x1_0000 == 0 {
             self.fixed.receive((entry & 0xff) as u8, false);
         }
+    }
+
+    /// Receives a fixed interrupt with `vector`, level-triggered if `level` holds, such as one
+    /// that the VMM asserts for its device models.
+    pub fn receive(&mut self, vector: u8, level: bool)
+        ensures
+            receive_fixed(old(self)@.ints, final(self)@.ints, vector, level),
+            final(self)@ == (Apic { ints: final(self)@.ints, ..old(self)@ }),
+    {
+        self.fixed.receive(vector, level);
+    }
+
+    /// The vector that the vLAPIC dispatches to the VP next, once the VP can take an interrupt:
+    /// the highest one requested, if its class is above the processor-priority class.
+    pub fn pending(&self) -> (r: Option<u8>)
+        ensures
+            r == pending(self@.ints),
+    {
+        self.fixed.pending()
+    }
+
+    /// Dispatches `vector` to the VP: it moves from the IRR to the ISR.
+    pub fn dispatch(&mut self, vector: u8)
+        ensures
+            final(self)@ == (Apic { ints: dispatch(old(self)@.ints, vector), ..old(self)@ }),
+    {
+        self.fixed.dispatch(vector);
+    }
+
+    /// What a MOV from CR8 reads: the task-priority class.
+    pub fn cr8(&self) -> (r: u64)
+        ensures
+            r == cr8_from_tpr(self@.ints.tpr),
+    {
+        self.fixed.cr8()
+    }
+
+    /// A MOV to CR8 of `value`, whose reserved bits 63:4 the caller checked: the TPR's class
+    /// becomes `value`, and its sub-class 0.
+    pub fn set_cr8(&mut self, value: u64)
+        ensures
+            final(self)@ == (Apic {
+                ints: Lapic { tpr: tpr_from_cr8(value), ..old(self)@.ints },
+                ..old(self)@
+            }),
+    {
+        self.fixed.set_cr8(value);
     }
 
     /// What the IPI send path needs of this vLAPIC: its IDs, its LDR and DFR, and whether it's
