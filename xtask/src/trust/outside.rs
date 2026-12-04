@@ -111,7 +111,7 @@ const KEYWORDS: [&str; 16] = [
 
 /// The keywords that start an item, which ends as [`end`] says, rather than a statement, in a
 /// block.
-const ITEMS: [&str; 12] = [
+pub(super) const ITEMS: [&str; 12] = [
     "const",
     "enum",
     "fn",
@@ -1257,7 +1257,7 @@ fn statement_end(tokens: &[TokenTree], start: usize) -> usize {
 }
 
 /// Whether the token at `j` in `tokens` is the punctuation `c`.
-fn is_punct(tokens: &[TokenTree], j: usize, c: char) -> bool {
+pub(super) fn is_punct(tokens: &[TokenTree], j: usize, c: char) -> bool {
     matches!(tokens.get(j), Some(TokenTree::Punct(punct)) if punct.as_char() == c)
 }
 
@@ -1356,7 +1356,7 @@ fn is_named(token: &TokenTree, name: &str) -> bool {
 }
 
 /// Whether `attribute`, the bracketed part of an attribute, is `cfg(test)`.
-fn cfg_test(attribute: &Group) -> bool {
+pub(super) fn cfg_test(attribute: &Group) -> bool {
     let tokens: Vec<_> = attribute.stream().into_iter().collect();
     let [cfg, TokenTree::Group(predicate)] = tokens.as_slice() else {
         return false;
@@ -1436,7 +1436,7 @@ fn applies(tokens: &[TokenTree], name: &str) -> bool {
 /// any `;` that follows them. A constant, static, or type alias ends only at its `;`, because its
 /// value may hold braces. In an item with `generics`, braces inside `<...>`, as in
 /// `Bound<{ 1 }>`, are a constant argument rather than the body.
-fn end(tokens: &[TokenTree], start: usize, at_semicolon: bool, generics: bool) -> usize {
+pub(super) fn end(tokens: &[TokenTree], start: usize, at_semicolon: bool, generics: bool) -> usize {
     let mut depth = 0usize;
     for (j, token) in tokens.iter().enumerate().skip(start) {
         let arrow = j > 0 && (is_punct(tokens, j - 1, '-') || is_punct(tokens, j - 1, '='));
