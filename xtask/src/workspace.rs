@@ -118,6 +118,12 @@ impl Workspace {
         (self.scope.as_ref()).is_none_or(|scope| scope.contains(name))
     }
 
+    /// Whether the commands work on everything: no [`Workspace::limit`], or a shared input, such
+    /// as `.github/`, changed.
+    pub fn checks_everything(&self) -> bool {
+        self.scope.is_none()
+    }
+
     /// A `cargo` command that runs in the workspace root.
     pub fn cargo(&self) -> Command {
         // `cargo xtask` runs xtask with CARGO set to its own cargo.

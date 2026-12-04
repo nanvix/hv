@@ -49,6 +49,9 @@ pub enum Exit {
     Invd,
     /// WBINVD or WBNOINVD.
     Wbinvd,
+    /// RDPMC, which hv intercepts for every child (`Intercepts::child_safe`): the PMU is hidden
+    /// from children, so hv injects #GP.
+    Rdpmc,
     Xsetbv,
     /// GETSEC (VMX only; SVM's SKINIT is a virtualization instruction).
     Getsec,
@@ -61,13 +64,29 @@ pub enum Exit {
     /// Port I/O of `size` bytes (1, 2, or 4).
     PortIo { port: u16, size: u8, write: bool, string: bool, rep: bool },
     /// A guest-physical access that the nested tables don't allow (VMX: EPT violation; SVM:
-    /// nested page fault).
-    NestedFault { gpa: u64, access: Rights },
+    /// nested page fault), with the guest-linear address behind it if the backend reports one.
+    NestedFault { gpa: u64, access: Rights, linear: Option<Linear> },
     /// A malformed nested paging structure (VMX: EPT misconfiguration; SVM: a nested page fault
     /// on a reserved bit).
     NestedMisconfig { gpa: u64 },
+    /// The processor's gate held the entry back (`Processor::enter`): the guest didn't run, and
+    /// `ExitInfo::interrupted` holds the injection that the entry would have made. hv has work
+    /// for the CPU first, such as a kick whose NMI arrived while the CPU was in hv.
+    Gated,
     /// An exit that hv never enables, by the backend's reason code.
     Unsupported { reason: u32 },
+}
+
+/// The guest-linear address behind a nested fault, which the VMM's exit message carries, so that
+/// its instruction emulator needn't walk the guest's page tables for that access (hv-abi's memory
+/// intercepts). VMX reports it when the exit qualification's bit 7 is set; SVM's nested page
+/// faults don't report one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Linear {
+    pub addr: u64,
+    /// The fault's guest-physical address is the translation of `addr`, rather than a guest
+    /// paging-structure entry that translating it accessed (VMX: the qualification's bit 8).
+    pub translated: bool,
 }
 
 /// The operation of a control-register access.
@@ -113,10 +132,12 @@ pub enum Disposition {
     /// child's CPU to the root (`HANDLED_LIMIT`).
     Deliver,
     /// At the root: hv serves its mailbox and pends an NMI that no request explains for the
-    /// root, then re-enters.
+    /// root, then re-enters. An entry that the gate held back (`Exit::Gated`) is a kick that came
+    /// before the entry: hv serves its mailbox and enters again.
     Nmi,
     /// The CPU returns to the root: to take a physical interrupt or, as the child's VMM, to handle
-    /// the exit, or to inject the event for which it asked for a window.
+    /// the exit, or to inject the event for which it asked for a window. After an entry that the
+    /// gate held back, the root dispatches the VP again (DispatchVp's interrupted outcome).
     ToRoot,
     /// The root's hypercall: hv's dispatcher runs it, or injects #UD if the root's user mode
     /// issued it.
@@ -145,7 +166,7 @@ pub open spec fn spec_route(
         (Exit::Init, _) => Disposition::Drop,
         (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
-        (Exit::Nmi, true) => Disposition::Nmi,
+        (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
@@ -157,7 +178,8 @@ pub open spec fn spec_route(
             | Exit::Unsupported { .. }
             | Exit::Hlt
             | Exit::PortIo { .. }
-            | Exit::NestedFault { .. },
+            | Exit::NestedFault { .. }
+            | Exit::Gated,
             false,
         ) => Disposition::ToRoot,
         _ => Disposition::Handle,
@@ -176,7 +198,7 @@ pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool) -> (d: Dis
         (Exit::Init, _) => Disposition::Drop,
         (Exit::NestedMisconfig { .. }, _) => Disposition::Reset,
         (Exit::ExternalInterrupt, true) => Disposition::Drop,
-        (Exit::Nmi, true) => Disposition::Nmi,
+        (Exit::Nmi | Exit::Gated, true) => Disposition::Nmi,
         (Exit::Hypercall, true) => Disposition::Hypercall,
         (Exit::TripleFault | Exit::Unsupported { .. }, true) => Disposition::Reset,
         (Exit::Msr { .. }, false) if !covered => Disposition::ToRoot,
@@ -188,7 +210,8 @@ pub fn route(exit: Exit, root: bool, covered: bool, vmm_window: bool) -> (d: Dis
             | Exit::Unsupported { .. }
             | Exit::Hlt
             | Exit::PortIo { .. }
-            | Exit::NestedFault { .. },
+            | Exit::NestedFault { .. }
+            | Exit::Gated,
             false,
         ) => Disposition::ToRoot,
         _ => Disposition::Handle,

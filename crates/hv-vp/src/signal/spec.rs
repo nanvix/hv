@@ -52,9 +52,9 @@ pub open spec fn init_gprs(g: Guest, signature: u32) -> Guest {
 }
 
 /// RIP, RFLAGS, and the control and debug registers after INIT: RIP FFF0H, RFLAGS 2, CR0 with
-/// ET and the old CD and NW, CR2 to CR4 0, DR0 to DR3 0, DR6 FFFF_0FF0H, DR7 400H, and IA32_EFER
-/// 0, as the root sees them. The control block holds the CR0 and CR4 that the root runs with,
-/// which also have NE and VMXE.
+/// ET and the old CD and NW, CR2 to CR4 0, DR0 to DR3 0, DR6 FFFF_0FF0H, DR7 400H, no pending
+/// debug exceptions, and IA32_EFER 0, as the root sees them. The control block holds the CR0 and
+/// CR4 that the root runs with, which also have NE and VMXE.
 pub open spec fn init_control(g: Guest) -> Guest {
     g.with_reg(Reg::Rip, 0xfff0).with_reg(Reg::Rflags, 2).with_reg(
         Reg::Cr0,
@@ -65,7 +65,7 @@ pub open spec fn init_control(g: Guest) -> Guest {
     ).with_reg(Reg::Dr(1), 0).with_reg(Reg::Dr(2), 0).with_reg(Reg::Dr(3), 0).with_reg(
         Reg::Dr6,
         0xffff_0ff0,
-    ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::Efer, 0)
+    ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::PendingDebug, 0).with_reg(Reg::Efer, 0)
 }
 
 /// The segment and descriptor-table registers after INIT: CS F000H with base FFFF_0000H, the

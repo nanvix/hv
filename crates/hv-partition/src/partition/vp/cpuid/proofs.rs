@@ -3,6 +3,7 @@
 
 use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, set_cpuid};
 use hv_spec::hypercall::{Call, valid};
+use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::{CpuidKey, State, Vp};
 use vstd::prelude::*;
@@ -109,6 +110,7 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
 )
     requires
         before.refines(pre),
+        inv(pre),
         before.live(v.partition),
         before.vps.vps(v.partition).contains_key(v.index),
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
@@ -246,6 +248,9 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         assert(after.frames@[f] != before.frames@[f]);
     }
     crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_taken(before, after, pre);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
 }
 
 } // verus!

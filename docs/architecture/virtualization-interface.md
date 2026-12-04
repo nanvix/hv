@@ -46,7 +46,7 @@ flowchart TB
 | Exits | Normalized exit reasons with their operands, and where each goes | Exit reason and qualification | Exit code and EXITINFO |
 | Events | One injection per entry, and windows for the events that wait | Entry interruption information; window exiting | EVENTINJ; virtual interrupt and IRET intercepts |
 | Nested paging | What a leaf of a partition's nested tables means: rights and a memory type | EPT | NPT |
-| Invalidation | Dropping cached translations by partition, by VP, or all | INVEPT, INVVPID | ASID flushes |
+| Invalidation | Dropping cached translations by partition, by VP, or all | INVEPT, INVVPID | The TLB control at VMRUN, without flushes by ASID |
 | AP signals | INIT and SIPI as hv-level signals | x2APIC ICR intercept | The same |
 
 ## Capabilities and the nested-VMX fallbacks
@@ -72,6 +72,9 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   and shows in their result (IA32_UMWAIT_CONTROL). A child's XSAVES and XRSTORS reach only its own state
   components: hv switches IA32_XSS, which VM transitions don't, at every world switch.
 - **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
+- **SVM without its optional assists** (M8): the SVM backend does without next-RIP saving, decode assists, flushes by
+  ASID, and virtual NMIs, which QEMU's software emulator doesn't offer, so CI can run its scenarios there; a manual
+  run on an AMD host checks how it invalidates (owner decision, 2026-12-03).
 - The capabilities are the same on every CPU (the intersection over hybrid cores), so a VP migrates with its
   controls. Entry validity is still checked per CPU.
 
@@ -104,9 +107,18 @@ stateDiagram-v2
 **What an entry requires:**
 - the CPU's current block, active on that CPU;
 - a block that passes the backend's entry checks for that CPU (T8). hv checks a block that it changed since the last
-  exit, and an exit leaves the block passing them without a trusted assumption: the backend checks the state that the
-  hardware saved, and should a check fail, it puts back the state from before the entry and reports an unsupported
-  exit;
+  exit, and the check is exact: it fails only for a block that the entry checks would refuse, so DispatchVp refuses
+  exactly the VP states that the hardware would. On a canonical block, whose state beyond the view the backend
+  derives from the view, with no injection planned, NMI exits on with the NMI window, and the guest outside 32-bit
+  PAE paging (whose page-directory pointers the view leaves out, so hv refuses that mode in v0), the checks split
+  into the block's controls with the CPU's host state, and the guest's state, which they read through its
+  registers, activity, and blocking alone, with the CPU's entry capabilities.
+  hv checks at boot that every CPU's entry capabilities are the bootstrap processor's, so the VP states that hv
+  accepts are one set. hv keeps each block's controls well formed for the CPUs' shared capabilities (the nested
+  tables' root aligned and addressable, a VP tag that the CPUs have, allowed intercepts with NMI exits, the guest
+  timer only where there is one, and a usable filter), so they pass on whichever CPU runs the block. An exit leaves the block passing the checks without a trusted assumption:
+  the backend checks the state that the hardware saved, and should a check fail, it puts back the state from before
+  the entry and reports an unsupported exit;
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
 - the forced intercepts on, only available ones, and NMI exits;

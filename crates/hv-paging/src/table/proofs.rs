@@ -9,7 +9,7 @@ use hv_hwspec::table::table_index;
 
 use super::spec::*;
 use super::*;
-use crate::format::{encodable, page_size};
+use crate::format::{MAX_PHYS, encodable, page_size};
 
 verus! {
 
@@ -468,6 +468,87 @@ pub proof fn lemma_shrinking_concat(h: Seq<Map<u64, Seq<u64>>>, s: int, g: Seq<M
             assert(g[k + 1] == h[k + 1]);
             assert(h[k + 1].dom() <= h[k].dom());
         }
+    }
+}
+
+/// A history whose memories only gain frames from `s` up to its memory `h.len() - 1`, and from
+/// there on, only gains them from `s`: changes that each give no table up compose.
+pub proof fn lemma_growing_concat(h: Seq<Map<u64, Seq<u64>>>, s: int, g: Seq<Map<u64, Seq<u64>>>)
+    requires
+        growing(h, s),
+        growing(g, h.len() - 1),
+        h.len() <= g.len(),
+        forall|j: int| 0 <= j < h.len() ==> #[trigger] g[j] == h[j],
+    ensures
+        growing(g, s),
+{
+    assert forall|k: int| s <= k < g.len() - 1 implies #[trigger] g[k].dom() <= g[k + 1].dom() by {
+        if k < h.len() - 1 {
+            assert(g[k] == h[k]);
+            assert(g[k + 1] == h[k + 1]);
+            assert(h[k].dom() <= h[k + 1].dom());
+        }
+    }
+}
+
+/// A table that a walk reaches, reading only well-formed entries, is in the memory.
+pub proof fn lemma_visits_dom<F: Format>(
+    mem: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    va: u64,
+    t: u64,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<F>(mem, table, level, va, max_leaf, max_phys),
+        visits::<F>(mem, table, level, va, t),
+    ensures
+        mem.contains_key(t),
+    decreases level,
+{
+    if table != t {
+        if let Entry::Table { addr } = F::interp(mem[table][table_index(va, level) as int], level) {
+            lemma_visits_dom::<F>(mem, addr, (level - 1) as nat, va, t, max_leaf, max_phys);
+        }
+    }
+}
+
+/// The changes of a disciplined history whose memories only gain frames drop no table: a change
+/// that drops one gives it up next (`step_ok`).
+pub proof fn lemma_no_drop<F: Format>(
+    h: Seq<Map<u64, Seq<u64>>>,
+    s: int,
+    root: u64,
+    levels: nat,
+    max_leaf: nat,
+    max_phys: u64,
+    k: int,
+    va: u64,
+    t: u64,
+)
+    requires
+        disciplined::<F>(h, s, root, levels, max_leaf, max_phys),
+        growing(h, s),
+        s <= k < h.len() - 1,
+        visits::<F>(h[k], root, levels, va, t),
+    ensures
+        !unvisited::<F>(h[k + 1], root, levels, t),
+{
+    reveal(disciplined);
+    reveal(step_ok);
+    if k > s {
+        assert(step_ok::<F>(h, k - 1, root, levels, max_leaf, max_phys));
+        assert(h[(k - 1) + 1] == h[k]);
+    }
+    assert(walk_wf::<F>(h[k], root, levels, va, max_leaf, max_phys));
+    lemma_visits_dom::<F>(h[k], root, levels, va, t, max_leaf, max_phys);
+    if unvisited::<F>(h[k + 1], root, levels, t) {
+        assert(step_ok::<F>(h, k, root, levels, max_leaf, max_phys));
+        assert(h[k + 2] == h[k + 1].remove(t));
+        assert(h[k].dom() <= h[k + 1].dom());
+        assert(h[k + 1].dom() <= h[k + 2].dom());
     }
 }
 
@@ -1933,6 +2014,32 @@ impl<F: Format, M: TableMem> PageTable<F, M> {
                 self.max_phys,
             ) by {
             self.lemma_walk_wf(va);
+        }
+    }
+
+    /// The root table is one of the tables.
+    pub proof fn lemma_root_frame(&self)
+        requires
+            self.wf(),
+        ensures
+            self.frames().contains(self.spec_root()),
+    {
+    }
+
+    /// Every frame that holds a table is at an aligned address below the tables' bound, which is
+    /// at most 2^52.
+    pub proof fn lemma_frames_ok(&self)
+        requires
+            self.wf(),
+        ensures
+            self.spec_max_phys() <= MAX_PHYS,
+            forall|t: u64| #[trigger]
+                self.frames().contains(t) ==> t % 0x1000 == 0 && t < self.spec_max_phys(),
+    {
+        assert forall|t: u64| #[trigger] self.frames().contains(t) implies t % 0x1000 == 0 && t
+            < self.spec_max_phys() by {
+            assert(self.nodes@.contains_key(t));
+            assert(self.node_ok(t));
         }
     }
 }

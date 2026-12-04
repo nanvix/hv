@@ -32,7 +32,12 @@ that stays unproven; see each path's "Nothing checks".
   - nothing is cached yet: no TLB or IOTLB entries, and no flushed generations.
 
   That state abstracts to `init`: one running root VP per CPU, with no events and no run pages. `init` leaves the
-  activity open, so parked APs count.
+  activity open, so parked APs count. Its platform holds the boot facts that hv checked or set:
+  - the lock bits are closed (`locked`);
+  - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
+    (`intercepts::confines`, T3). That needs the policies' description and its proof, and hv-vp's proof that its ICR
+    emulation meets `ipi_confined` (both in review, stacked on the PR that adds `confines`), and boot's refusal of
+    sleep registers that hv doesn't police (#608).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -74,6 +79,41 @@ and doesn't prove that every interleaving reduces to them. Since the abstraction
 linearization point and the end of its shootdown, a CPU that made a hypercall other than DispatchVp reaches a
 boundary only once the call's shootdown has finished. DispatchVp's VMCALL is still in progress at the child's
 entries and at the child exits that hv handles, and those are boundaries of their own.
+
+## TLB fills (in review)
+
+A CPU's TLB fills and evictions are model steps only if what the CPU really caches lies within the model's TLBs
+(T4's O1 and O2, [verification](architecture/verification.md)). hv-partition proves that against hv-hwspec's TLB
+model (#971; in review: #986, and #1010 to #1030 for the partition table). The proof takes two facts about physical
+memory as hypotheses:
+- an EPT's tables in memory hold its current memory, as hv-paging's ghost history records it, at every fill and
+  after each of hv's stores to them;
+- a table that an unmap dropped reads as not present until the unmap's invalidation has finished.
+
+Guests' writes between calls keep both: writes to frames that hold no table keep what fills read (#1032), and
+guests' writes miss the tables (in review: #1047). A guest's write reaches only a frame that its
+CPU's walks and cached translations allow (hv-hwspec's `may_access`). Between calls, that's a frame of the address
+space of the partition that the CPU runs: what the CPU uses is within hv-spec's TLB (T4's link), which holds only
+current translations of the partition that a CPU runs. No address space translates to one of hv's frames (T2), and
+every table is in one of them. No table is dropped and unreleased between calls, since the quarantine is empty then.
+The rest is the composition's:
+
+| Obligation | Checked by |
+|---|---|
+| Physical memory changes only by writes that a model allows: hv's stores, as its tables' history records them; a guest's, where `may_access` allows; a device's, where `dma_may_access` allows | TRUSTED: `DirectMem`'s rows and the hardware models |
+| hv writes an EPT's tables only through hv-paging's `DirectMem`, each store landing as the history records, and uses their frames for nothing else meanwhile | TRUSTED: `DirectMem`'s rows; review |
+| A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
+| The root's EPT tables are in frames of hv's own memory, as its root table is | Verified, in review: hv-ept says which frames hold the root EPT's tables (#1065), and its port names them and their reserve, which `Partitions::new` checks is `Hv` (#1079); the adapter's sentence follows in #680 |
+| No device writes hv's frames, which hold every table: no device domain translates to an hv-owned frame, the pool's included (T2). The pool takes a deposited frame only once the root's caches no longer reach it (#932) | Verified, in review: the IOMMUs' tables are in hv's own memory (#1086), devices' writes between calls miss every table (#1087), and guests' and devices' writes together keep every table and each IOMMU's caches within bounds (`memory_ok`, #1089); the adapter's sentence follows in #678, and hv-iommu's lemmas that the port forwards are #1094, with #1095's step lemmas |
+| Devices' writes while hv is partway through a hide or a reveal, between two of its writes to the domain's tables | Open: hv-iommu proves each IOMMU's cache invariant after every table write (#807's `lemma_write`), but the port holds no history of the domain's tables, so no `memory_ok` is stated for those states. It rests on that lemma and on the ordering at the call's linearization point |
+| The IOMMUs' caches at takeover, the induction's base: each unit's `dma_ok` before hv's first call | Open: hv-iommu gives it after boot's global context-cache and IOTLB invalidations (`cache::lemma_contexts_invalidated`, then `lemma_global`), but no proof carries it to the first `memory_ok`. It rests on those lemmas, on boot's VT-d takeover sequence (in review: #451 and #544), and on a trusted assumption of `Regs::new` (TRUSTED.md): firmware hands each unit over with no command in progress |
+| A DMA write that an IOMMU admitted before a hide and that hasn't completed (hv-hwspec's `PendingDma`) | Open: the drain, an IOTLB invalidation with both drain hints that hv waits for (TRUSTED: `Regs::wait_status`), completes every such DMA write, so none is left between calls. Between a hide and its drain, such a DMA write may reach the hidden frame, which the partition table takes for no table while the drain is pending (#932); the port states nothing about `PendingDma` itself |
+| Guests' and devices' writes during a call, between its linearization point and the end of its invalidation | The ordering of transitions at their linearization points ("Transitions and the abstraction") |
+
+What stays unchecked is the run loop's part: carrying `memory_ok`, what the CPUs cache (`cpus_ok`), and each IOMMU's
+caches from one call to the next, from the start state, in which nothing is cached. What guests and devices reach
+depends on the caches that T4 bounds, so the facts hold together, step by step; the IOMMUs' fill, evict, and drain
+steps reach the port later, as #986's did for the CPUs.
 
 ## Boot
 
@@ -220,7 +260,8 @@ Nothing checks:
 ## The child run loop: DispatchVp (in review)
 
 `hv/src/world.rs` ([partitions and the world switch](architecture/partitions-and-world-switch.md)): #729 and #774,
-with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
+with hv-vp's dispatcher in #632 to #682, #748 and #881, and the token that parks a shut-down VP (#1031, merged into
+the integration branch).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -234,9 +275,10 @@ with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
   1. releases the table lock;
   2. checks the partition and the VP;
   3. runs `hv_vp::dispatch::dispatch`;
-  4. writes the exit message;
-  5. loads the root's block again;
-  6. completes the VMCALL.
+  4. parks a VP that the dispatch hands back shut down, under the table lock (`park_shut`);
+  5. writes the exit message;
+  6. loads the root's block again;
+  7. completes the VMCALL.
 - **Verified contracts.**
   - `hv_vp::dispatch::dispatch`, which requires that the binding is this CPU's and that the capabilities are the
     CPU's. It ensures that no block is current once it succeeds, and that a failure leaves the current block as it
@@ -251,30 +293,39 @@ with hv-vp's dispatcher in #632 to #682, #748, #881 and #901.
 | Only the calling CPU uses its binding cell | Review |
 | The capabilities that the glue asserts are the shared ones that `world::start` checked | Review; TRUSTED: the VP directory |
 | The root's block is loaded again after a run, which leaves no block current | Review; vmx-root-payloads' `world` case |
-| The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review |
+| The run page stays root RAM while the VP exists, and its inputs are read once each | CreateVp's verified frame checks; review. hv-vp's verified `page::rewrite` writes the register page (#774) |
 | The switch carries XCR0, the children's XSAVE state, the switched MSRs, CR2, DR0 to DR3 and DR6, with IBPB both ways. Which state must switch is verified (`lemma_filter_switched`, T6's `lemma_disjoint`) | TRUSTED: the DispatchVp glue; the `world` case |
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
 | An NMI exit is reflected to the root before anything unblocks NMIs | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
+| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified, in review: hv-vp's `inputs::take` and `restore` put back what they took when the checks refuse (#943), the pending event is refused before anything is taken (#881), and a refused DispatchVp leaves the VP's view unchanged (#980) |
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
-  A T6 refinement would close that. #912, which maps a parked VP's record to hv-spec's model of the VP, is a
-  prerequisite for it;
+  #1013 (in review, on #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
+  must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
+  holds, given hv's ownership of CR0's and CR4's bits. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't
+  hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter` that it
+  loads `loaded` would close that, with those two MSRs' values as a separate part of it;
 - the capabilities assumption above;
-- that a dispatch refused at the entry checks leaves the dirty fields and the pending event alone (#774
-  follow-up);
-- the hooks for #MC and the watchdog, which aren't in the child loop yet;
+- the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `nmi` hooks, which wait for
+  main to reach the integration branch. The child loop's `Stop::MachineCheck` and its `entering` and `exited` hooks
+  are there (#1035, merged into the integration branch), and #774's glue sends #MC to the fatal path and counts
+  exits;
 - a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, for which #912's mapping is also a
   prerequisite.
 
 ## Hypercall entry (in review)
 
-`hv/src/hypercall.rs`: the glue is #679, hooked up in #749. The pieces it composes are in review too:
-- the dispatcher: #375 to #589, and #755;
-- the forwarders: #609 and #611, and vp-calls' #789 to #793;
-- the ports: #678, #680, #691/#701, #727/#729, and #810;
-- DispatchVp (#774) and the MTRR arm (#758).
+`hv/src/hypercall.rs`: the glue is #679, hooked up in #749. Of the pieces it composes, the dispatcher (#375 to #589,
+and #755) and the partition and memory calls' forwarders (#609, #611) are on main. In review:
+- the VP calls' adapters: #675 to #793 (#675 fits the forwarders to the VP port; #676, #683, #700, #709, #715,
+  #791 and #792 decode the calls; #793 implements `VpCalls`), with #1028 and #1085 above them;
+- the ports: #678, #680, #691/#701, #727/#729, and #810 (merged into `world-switch/blocks-glue`), and the VP
+  directory's port implementation (#821 to #891, and the port's own PRs from `hypercall-core/vp-port-impl`, which
+  #749 merges);
+- DispatchVp (#774) and the MTRR arm (#758);
+- the glue for Stats' exits and frames scopes, after #1108, in #679 and #749.
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
@@ -307,3 +358,28 @@ All of these are in TRUSTED.md's "hv's hypercall glue" row (in review). Nothing 
   and no proof composes T7 over the run loop yet;
 - that the exit's instruction length is the VMCALL's;
 - the rep deadline (liveness).
+
+## T4 for the caches that the CPUs really hold (in review)
+
+hv-spec states T4 over modeled caches. What the CPUs really cache is hv-hwspec's `TlbState`, which hv-paging
+models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it within hv-spec's TLB (#962, #971,
+#986, and the O1 table line from #1010):
+- `cpus_ok`: what each CPU caches is what hv-paging's model allows for its live pairs, with the quarantine as the
+  tables that hv dropped and hasn't released (`dead`). `partition::o1::cpu`'s lemmas keep it through every step:
+  - the CPU's fills, evictions and INVEPT;
+  - its protocol steps;
+  - hv's EPT changes, new generations, and releases.
+  The table's invariant gives those lemmas part of what they take of each EPT: each EPT's history is disciplined
+  from every generation's start (`discs`). Their other premises are open until the table gives them too; the table
+  below lists them.
+- `lemma_o1_reads`: then each translation that a CPU may use for the partition that it runs is one that
+  `o1_read` allows, and `lemma_t4_o1` puts it within `st.cpus[c].tlb`. `Model::caches` for the table is these
+  hypotheses (#956).
+
+| Obligation | Checked by |
+|---|---|
+| Each CPU runs each partition with an EPT pointer that locates its EPT's root: 4 levels, with the capabilities that hv's tables need (`eptps_ok`) | Review; vmx-smoke, root-smoke |
+| Physical memory holds each partition's current EPT memory, and reads the tables that hv dropped and hasn't released as not present (`mem_ok`) | The two physical-memory facts of "TLB fills" (#1002) |
+| Distinct partitions' EPT roots differ, so a CPU's fill for one partition caches nothing tagged as another's (`lemma_cpu_fill`'s premise) | Verified: a child's root table is one of its own tables, and `Partitions::new` checks that the root's is one of hv's frames, which no call takes (`lemma_roots`, `lemma_fill_tags`) |
+| The tables that a call drops from an EPT join the quarantine, `dead` (`lemma_cpu_call`'s premise) | Open |
+| When hv releases a dropped table, no memory of its EPT since the wait's generation began reaches it (`lemma_cpu_release`'s premise) | Verified: the quarantined tables are in no memory of their EPT from the start of the partition's generation on (`unreached`, in the table's invariant), so walks from there visit none of them (`lemma_release_ok`) |

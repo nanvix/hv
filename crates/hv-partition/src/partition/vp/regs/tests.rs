@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 
 use super::*;
+use crate::doubles::vps::{Directory, INVALID};
 use crate::partition::Phase;
-use crate::ports::vps::mock::{Directory, INVALID};
 
 const RAX: u32 = 0x0002_0000;
 const RCX: u32 = 0x0002_0001;
