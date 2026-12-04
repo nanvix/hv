@@ -250,7 +250,10 @@ impl Vps for Directory {
     fn park_shut(&mut self, p: u16, i: u32, _: ()) {
         assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
         assert!(self.exists(p, i) && self.held.is_none());
-        // The dispatch that kept the VP, which ran it until now, ends.
+        // Only a VP that a triple fault shut down parks, and the double has no Shutdown activity
+        // of its own: `halted` marks it inactive.
+        assert!(self.halted.contains(&(p, i)));
+        // The dispatch that kept the VP ends.
         assert!(self.running.remove(&(p, i)).is_some());
     }
 
