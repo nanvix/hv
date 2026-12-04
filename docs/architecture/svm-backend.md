@@ -60,9 +60,11 @@ flowchart TB
 ### Capabilities
 
 The backend reports what the interface's capabilities ask, from CPUID and the VMCB's intercept vectors:
-- **Intercepts:** SVM forces no exit but VMRUN's own intercept, which every VMCB needs, and the backend forces
-  machine-check exits too ([entry and exit](#entry-and-exit)). Every intercept that hv uses exists on every SVM CPU,
-  so the intercepts that a child can't turn off map one to one.
+- **Intercepts:** SVM forces no exit but VMRUN's own intercept, which every VMCB needs. The backend also forces
+  machine-check exits ([entry and exit](#entry-and-exit)) and the intercepts of the other SVM instructions (VMLOAD,
+  VMSAVE, CLGI, STGI, SKINIT, INVLPGA, and VMMCALL): every guest runs with EFER.SVME set, so an SVM instruction that
+  a guest could run would act on the host's state, VMLOAD and VMSAVE through system-physical addresses. Every
+  intercept that hv uses exists on every SVM CPU, so the intercepts that a child can't turn off map one to one.
 - **Bounded runs:** SVM has no preemption timer, so runs are bounded by external-interrupt exits, the interface's
   fallback. A block with that intercept, a child's, runs with virtual interrupt masking (V_INTR_MASKING), and hv
   enters it with interrupts enabled under GIF=0, so neither the guest's IF nor its CR8 can hold off the interrupt
@@ -105,7 +107,9 @@ than a VMCB field:
   which a partition's blocks share, as VMX's bitmaps are shared.
 
 Load and clear have no hardware step: a VMCB holds no state on a CPU between runs, since the clean bits stay 0, so
-VP migration needs nothing beyond the interface's rules.
+VP migration needs nothing beyond the interface's rules. A VMCB enables nothing beyond nested paging: no LBR or
+VMLOAD and VMSAVE virtualization, virtual GIF, vNMI, AVIC, or clean bits, TLB_CONTROL is 0 or 1, and the bytes that
+hv doesn't name stay 0, which the model of VMRUN's checks assumes.
 
 ### Entry and exit
 
@@ -414,8 +418,8 @@ their owners' agreement:
   they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
-  - the return-stack fill after #VMEXIT, and IBPB around VMRUN on both directions of each dispatch (the owner's
-    rule);
+  - the return-stack fill after #VMEXIT (or the VMCB's CLEAR_RAP on CPUs with ERAPS), and IBPB around VMRUN on
+    both directions of each dispatch (the owner's rule);
   - SRSO;
   - speculative store bypass: VIRT_SSBD, or SSBD through IA32_SPEC_CTRL.
 
