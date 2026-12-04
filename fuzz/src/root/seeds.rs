@@ -3,8 +3,8 @@
 
 //! The seed corpus, fuzz/corpus/root/: the root policies' tests, as runs. The CPUID seeds are the
 //! rows of hv-partition's fixtures (crates/hv-partition/tests/fixtures/): a nested-VMX CPUID dump,
-//! and the rules one by one. The MSR and MTRR seeds are the cases of its MSR and MTRR tests, and
-//! each of the MSR policy's ranges.
+//! and the rules one by one. The MSR, MTRR, and I/O seeds are the cases of its MSR, MTRR, and I/O
+//! tests, and each of the MSR policy's ranges.
 //!
 //! [`Input::to_bytes`] gives the bytes that libFuzzer passes for an input ([`Encoder`]). `cargo run
 //! --manifest-path fuzz/Cargo.toml --no-default-features --example seeds` writes the corpus, and
@@ -13,6 +13,7 @@
 use hv_partition::root::cr::{CR4_FRED, CR4_SMXE, CR4_UINTR};
 use hv_partition::root::msr::TABLE;
 
+use super::io::{Pm1, Port, Ports, Size};
 use super::msrs::{Boot, Env, Msr};
 use super::{Access, Config, Input, Instruction, Leaf, Subleaf};
 use crate::encode::Encoder;
@@ -79,7 +80,7 @@ fn xsetbv(ecx: u32, values: &[u64], native: u64) -> impl Iterator<Item = Access>
 }
 
 /// The CPU under nested VMX of hv-partition's MSR tests (tests/root_msr.rs).
-const NESTED: Env = Env {
+pub(crate) const NESTED: Env = Env {
     feature_control: 0x5,
     arch_capabilities: 0,
     core_capabilities: None,
@@ -247,6 +248,107 @@ fn msrs() -> [(&'static str, Vec<Access>); 3] {
     ]
 }
 
+/// QEMU's q35, as hv-partition's I/O tests have it (tests/root_io.rs): hv's console on COM1,
+/// PM1a_CNT at 604H (2 bytes), no PM1b, and \_S5_ = (0, 0).
+pub(crate) const Q35: Ports = Ports {
+    com1: true,
+    pm1a: Some(Pm1 {
+        port: 0x604,
+        len: 2,
+    }),
+    pm1b: None,
+    s5: Some((0, 0)),
+};
+
+/// An access of `size` bytes at `port` on `ports`: an IN if `write` is `None`, an OUT of `write`
+/// otherwise.
+fn io(ports: Ports, port: u16, size: u32, write: Option<u32>, string: bool) -> Access {
+    let size = match size {
+        1 => Size::Byte,
+        2 => Size::Word,
+        _ => Size::Dword,
+    };
+    let port = Port::Any(port);
+    Access::Io {
+        ports,
+        port,
+        size,
+        write,
+        string,
+    }
+}
+
+/// The I/O seeds, as hv-partition's I/O tests check the policy: the filter, COM1, the sleep
+/// requests, and string I/O, also past FFFFh.
+fn ports() -> [(&'static str, Vec<Access>); 4] {
+    let ins = (0x3f8..=0x3ff).chain([0x0, 0x2f8, 0x3f7, 0x400, 0x600, 0x603, 0x604, 0x605]);
+    let ins = ins
+        .chain([0x606, 0xcf8, 0xffff])
+        .map(|p| io(Q35, p, 1, None, false));
+    let serial_free = Ports { com1: false, ..Q35 };
+    let filter = ins.chain([io(serial_free, 0x3f8, 1, None, false)]);
+    let com1 = [
+        io(Q35, 0x3fd, 1, None, false),
+        io(Q35, 0x3fe, 2, None, false),
+        io(Q35, 0x3f6, 4, None, false),
+        io(Q35, 0x3f8, 1, Some(0x41), false),
+        io(Q35, 0x3f8, 1, Some(0x41), true),
+    ];
+    let q35 = [
+        (0x604, 2, 0x2000),
+        (0x604, 2, 0x2401),
+        (0x604, 2, 0x2801),
+        (0x605, 1, 0x24),
+        (0x604, 1, 0x01),
+        (0x604, 2, 0x0401),
+        (0x602, 4, 0x2400_0000),
+        (0x600, 4, 0x2400_0000),
+    ];
+    let unknown = Ports { s5: None, ..Q35 };
+    let pch = Ports {
+        pm1b: Some(Pm1 {
+            port: 0x804,
+            len: 2,
+        }),
+        s5: Some((7, 5)),
+        ..Q35
+    };
+    let others = [
+        (unknown, 0x604, 0x2000),
+        (unknown, 0x604, 0x0001),
+        (pch, 0x604, 0x3c00),
+        (pch, 0x804, 0x3c00),
+        (pch, 0x804, 0x3400),
+    ];
+    let sleep = q35.map(|(port, size, value)| io(Q35, port, size, Some(value), false));
+    let others = others.map(|(ports, port, value)| io(ports, port, 2, Some(value), false));
+    // A PM1_CNT_LEN below 2, which the model takes as 2, and a string access across its first port.
+    let short = Ports {
+        com1: false,
+        pm1a: Some(Pm1 {
+            port: 0x604,
+            len: 0,
+        }),
+        ..Q35
+    };
+    let string = [
+        io(Q35, 0x604, 2, None, false),
+        io(Q35, 0x604, 2, Some(0x2000), true),
+        io(Q35, 0x60, 1, None, true),
+        io(Q35, 0xffff, 2, None, true),
+        io(Q35, 0xfffd, 4, Some(0), true),
+        io(Q35, 0xfffc, 4, None, true),
+        io(Q35, 0xffff, 2, None, false),
+        io(short, 0x603, 2, None, true),
+    ];
+    [
+        ("io-filter", filter.collect()),
+        ("io-com1", com1.to_vec()),
+        ("io-sleep", sleep.into_iter().chain(others).collect()),
+        ("io-string", string.to_vec()),
+    ]
+}
+
 /// The MTRR seeds, as hv-partition's MTRR tests check the shadow: its reads, valid writes,
 /// invalid ones, and the capabilities' limits.
 fn mtrrs() -> [(&'static str, Vec<Access>); 3] {
@@ -370,14 +472,14 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
             },
         ),
     ];
-    let msrs = msrs().into_iter().chain(mtrrs());
+    let msrs = msrs().into_iter().chain(mtrrs()).chain(ports());
     cpu.into_iter()
         .chain(msrs.map(|(name, accesses)| (name, Input { accesses })))
         .collect()
 }
 
 /// The number of `Access`'s variants, and of `Instruction`'s.
-const ACCESSES: u64 = 7;
+const ACCESSES: u64 = 8;
 const INSTRUCTIONS: u64 = 7;
 
 impl Input {
@@ -451,12 +553,59 @@ impl Access {
                 msr.encode(out);
                 out.option(value, |value, out| out.u64(*value));
             }
+            Access::Io {
+                ports,
+                port,
+                size,
+                write,
+                string,
+            } => {
+                out.variant(7, ACCESSES);
+                ports.encode(out);
+                port.encode(out);
+                out.variant(*size as u64, 3);
+                out.option(write, |value, out| out.u32(*value));
+                out.bool(*string);
+            }
         }
     }
 }
 
+impl Ports {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
+        out.bool(self.com1);
+        for register in [self.pm1a, self.pm1b] {
+            out.option(&register, |r, out| {
+                out.u16(r.port);
+                out.u8(r.len);
+            });
+        }
+        out.option(&self.s5, |&(a, b), out| {
+            out.u8(a);
+            out.u8(b);
+        });
+    }
+}
+
+impl Port {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
+        let (index, n) = match *self {
+            Port::Com1(n) => (0, n),
+            Port::Pm1a(n) => (1, n),
+            Port::Pm1b(n) => (2, n),
+            Port::Any(port) => {
+                out.variant(3, 4);
+                out.u16(port);
+                return;
+            }
+        };
+        out.variant(index, 4);
+        out.u8(n);
+    }
+}
+
 impl Env {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         out.u64(self.feature_control);
         out.u64(self.arch_capabilities);
         out.option(&self.core_capabilities, |value, out| out.u64(*value));
@@ -478,7 +627,7 @@ impl Boot {
 }
 
 impl Msr {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         match self {
             Msr::Listed { range, offset } => {
                 out.variant(0, 3);

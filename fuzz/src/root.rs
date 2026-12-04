@@ -18,18 +18,21 @@
 //!   the root's vCPU, and a triple fault resets the platform;
 //! - XSETBV loads XCR0 with any value that the SDM allows of the states that the root's CPUID view
 //!   reports, and raises #GP for any other value or XCR;
-//! - the MSRs, and the MTRRs through the root's shadow: see `msrs`.
+//! - the MSRs, and the MTRRs through the root's shadow: see `msrs`;
+//! - port I/O: see `io`.
 
 use arbitrary::Arbitrary;
 use hv_partition::root::cpuid::{self, Regs, view};
 use hv_partition::root::cr::{actual_cr0, actual_cr4, visible_cr4};
 use hv_partition::root::exits::{self, Effect, Exit, decide};
 
-mod msrs;
-mod seeds;
+pub(crate) mod io;
+pub(crate) mod msrs;
+pub(crate) mod seeds;
 #[cfg(test)]
 mod tests;
 
+use io::{Port, Ports, Size};
 use msrs::{Boot, Env, Msr};
 pub use seeds::seeds;
 
@@ -139,6 +142,15 @@ enum Access {
     Mtrrs(Box<Boot>),
     /// RDMSR (`value` is `None`) or WRMSR of `value`.
     Msr { msr: Msr, value: Option<u64> },
+    /// An access of `size` at `port`: an IN if `write` is `None` and an OUT of `write` otherwise,
+    /// string I/O (INS or OUTS) if `string`, on a platform whose ports are `ports`.
+    Io {
+        ports: Ports,
+        port: Port,
+        size: Size,
+        write: Option<u32>,
+        string: bool,
+    },
 }
 
 /// What the root's CPUID view depends on besides the CPU's results (`cpuid::Config`).
@@ -243,6 +255,13 @@ pub fn run(input: Input) {
             Access::Msrs(cpu) => env = cpu,
             Access::Mtrrs(boot) => shadow = boot.shadow(),
             Access::Msr { msr, value } => msrs::check(msr.value(), value, &env, shadow.as_mut()),
+            Access::Io {
+                ports,
+                port,
+                size,
+                write,
+                string,
+            } => io::check(port, size, write, string, &ports),
         }
     }
 }
