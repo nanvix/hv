@@ -137,6 +137,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
     proof fn lemma_t4(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) {
         self.lemma_t4_caches(st, reads);
     }
+
+    /// Every pair of tables for now: what the run loop's invariant needs of the table's calls
+    /// (`o1::call::kept`) comes with the lemmas that use it.
+    open spec fn kept(&self, old: &Self) -> bool {
+        true
+    }
+
+    proof fn lemma_kept_refl(&self) {
+    }
+
+    proof fn lemma_kept_trans(&self, mid: &Self, old: &Self) {
+    }
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> PartitionCalls for Partitions<

@@ -237,14 +237,20 @@ impl FrameTable {
             }
             i += 1;
         }
-        let mut table = FrameTable { codes: vec![RESERVED; span as usize], limit };
+        let mut table = FrameTable { codes: vec![RESERVED; span as usize], limit, hv: 0, root: 0 };
         assert(table@ =~= spec::described(regions@, 0, limit as nat));
+        proof {
+            assert forall|f: nat| f < limit implies #[trigger] table@[f]
+                == FrameState::Reserved by {}
+            proofs::lemma_none_counted(table@, limit as nat);
+        }
         let mut i = 0;
         while i < regions.len()
             invariant
                 crate::region::spec::valid(regions@, limit as nat),
                 i <= regions@.len(),
                 table.inv(),
+                table.counted(),
                 table.limit == limit,
                 table.codes@.len() == span,
                 forall|j: int|
@@ -429,10 +435,12 @@ impl FrameTable {
     fn set_range(&mut self, start: u64, end: u64, code: u16)
         requires
             old(self).inv(),
+            old(self).counted(),
             start <= end <= old(self).codes@.len(),
             valid_code(code),
         ensures
             final(self).inv(),
+            final(self).counted(),
             final(self).limit == old(self).limit,
             final(self).codes@.len() == old(self).codes@.len(),
             final(self)@ == with_range(old(self)@, start as nat, end as nat, state_of(code)),
@@ -445,15 +453,12 @@ impl FrameTable {
                 self.limit == limit,
                 self.codes@.len() == len,
                 self.inv(),
+                self.counted(),
                 valid_code(code),
                 self@ == with_range(initial, start as nat, frame as nat, state_of(code)),
             decreases end - frame,
         {
-            let ghost before = *self;
-            self.codes[frame as usize] = code;
-            proof {
-                super::proofs::lemma_set(before, *self, frame as int, code);
-            }
+            self.write(frame, code);
             frame += 1;
             assert(self@ =~= with_range(initial, start as nat, frame as nat, state_of(code)));
         }

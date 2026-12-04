@@ -113,8 +113,15 @@ pub const PROC2_USED: u64 = 0xa2;
 /// The secondary controls that let guests execute instructions natively, which would raise #UD
 /// in VMX non-root operation without them (Table 27-7): enable RDTSCP (bit 3), enable INVPCID
 /// (12), enable XSAVES/XRSTORS (20), and enable user wait and pause (26). hv's VMCSs set the ones
-/// that the processor allows, and hv-virt's capabilities report them (`Caps::offer`).
+/// that the processor allows, and hv-virt's capabilities report them (`Caps::offer`), but a
+/// child's VMCS leaves user wait and pause off (`PROC2_USER_WAIT`).
 pub const PROC2_NATIVE: u64 = 0x0410_1008;
+
+/// Enable user wait and pause (bit 26), which a child's VMCS leaves off, so that TPAUSE, UMONITOR,
+/// and UMWAIT raise #UD in a child, as on a processor without them: they would run against the
+/// CPU's IA32_UMWAIT_CONTROL, which hv doesn't switch, and UMWAIT and TPAUSE report in CF whether
+/// its time limit ended the wait.
+pub const PROC2_USER_WAIT: u64 = 0x0400_0000;
 
 /// The primary VM-exit controls that hv's VMCSs set (Table 27-14): save debug controls (bit 2),
 /// host address-space size (9), save and load IA32_PAT (18, 19), and save and load IA32_EFER (20,
@@ -193,6 +200,8 @@ pub enum Missing {
 pub struct Caps {
     pub(crate) vmx: VmxCaps,
     pub(crate) pschange_mc_no: bool,
+    /// Another hypervisor runs hv, as CPUID.01H:ECX[31] reports (`spec::hypervisor`).
+    pub(crate) hypervisor: bool,
 }
 
 impl Caps {
@@ -202,6 +211,23 @@ impl Caps {
             *vmx == self@,
     {
         &self.vmx
+    }
+
+    /// Whether `other`'s capabilities that VM-entry checks depend on are this processor's. hv-virt
+    /// requires every CPU that runs guests to have the bootstrap processor's
+    /// (`Processor::EntryCaps`), so that a VP that passes the checks on one passes them on any.
+    pub fn same_entry_caps(&self, other: &Caps) -> (r: bool)
+        ensures
+            r == (self@ == other@),
+    {
+        let (a, b) = (&self.vmx, &other.vmx);
+        a.basic == b.basic && a.pinbased == b.pinbased && a.procbased == b.procbased && a.procbased2
+            == b.procbased2 && a.exit == b.exit && a.entry == b.entry && a.misc == b.misc
+            && a.cr0_fixed0 == b.cr0_fixed0 && a.cr0_fixed1 == b.cr0_fixed1 && a.cr4_fixed0
+            == b.cr4_fixed0 && a.cr4_fixed1 == b.cr4_fixed1 && a.ept_vpid_cap == b.ept_vpid_cap
+            && a.maxphyaddr == b.maxphyaddr && a.tme_keyid_bits == b.tme_keyid_bits
+            && a.linear_width == b.linear_width && a.nx == b.nx && a.lam == b.lam && a.sgx == b.sgx
+            && a.rtm == b.rtm && a.debugctl_supported == b.debugctl_supported
     }
 
     /// Whether the processor enumerates PSCHANGE_MC_NO (`spec::pschange_mc_no`): a guest can't
@@ -342,7 +368,7 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
     ensures
         r is Ok <==> spec::supported(*raw),
         r matches Ok(caps) ==> caps@ == spec::vmx_caps(*raw) && caps.spec_pschange_mc_no()
-            == spec::pschange_mc_no(*raw),
+            == spec::pschange_mc_no(*raw) && caps.spec_hypervisor() == spec::hypervisor(*raw),
 {
     let vmx = vmx_caps(raw);
     if !bit(raw.cpuid_1_ecx as u64, 5) {
@@ -384,6 +410,7 @@ pub fn discover(raw: &Raw) -> (r: Result<Caps, Missing>)
         Caps {
             vmx,
             pschange_mc_no: bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6),
+            hypervisor: bit(raw.cpuid_1_ecx as u64, 31),
         },
     )
 }
