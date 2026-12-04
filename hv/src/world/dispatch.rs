@@ -89,7 +89,7 @@ pub fn dispatch_vp(
 /// Dispatches VP `vp` of child `partition` on `cpu`, and returns the outcome, or why it didn't run
 /// the VP. Only an outcome leaves no block current on `vmx`.
 fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchOutcome, Status> {
-    let (Some(vps), Some(xsave)) = (directory(), xsave()) else {
+    let Some(vps) = directory() else {
         return Err(Status::INVALID_PARTITION_ID);
     };
     if partition == 0 || partition >= capacity() {
@@ -103,8 +103,13 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     if vp >= MAX_VPS {
         return Err(Status::INVALID_VP_INDEX);
     }
-    // A child's IA32_SPEC_CTRL value moves with its VP, so only the CPUs that enumerate the boot
-    // CPU's controls of the MSR run children (hv-vp's verified `Enumerated::same_controls`).
+    // Children run only where hv can switch their XSAVE state, which needs XSAVEC and XSAVES
+    // (`xsave_areas`), and, since a child's IA32_SPEC_CTRL value moves with its VP, only on the CPUs
+    // that enumerate the boot CPU's controls of the MSR (hv-vp's verified
+    // `Enumerated::same_controls`).
+    let Some(xsave) = xsave() else {
+        return Err(Status::FEATURE_UNAVAILABLE);
+    };
     if !mitigation::runs_children() {
         return Err(Status::FEATURE_UNAVAILABLE);
     }
