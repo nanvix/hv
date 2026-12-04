@@ -424,7 +424,7 @@ fn delete_vp_takes_a_64_bit_index_and_fails_on_a_running_vp() {
 }
 
 #[test]
-fn translate_gva_writes_its_result_and_refuses_reserved_flags() {
+fn translate_gva_writes_its_result_and_refuses_reserved_bits() {
     let mut t = child_with_vp(true);
     let mut out = [0xff; PAGE_SIZE];
     let cases = [
@@ -448,6 +448,13 @@ fn translate_gva_writes_its_result_and_refuses_reserved_flags() {
     let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::SUCCESS, 16));
     assert_eq!(out[..16], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // A register page with a reserved dirty bit fails the call, which leaves the page as it was.
+    let mut registers = [0; PAGE_SIZE];
+    put(&mut registers, 4, 1 << 5, 4);
+    t.directory().register_pages.insert((1, 0), registers);
+    let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INVALID_PARAMETER, 0));
+    assert_eq!(t.directory().register_pages[&(1, 0)], registers);
     t.directory().running.insert((1, 0), 3);
     let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::INVALID_VP_STATE, 0));

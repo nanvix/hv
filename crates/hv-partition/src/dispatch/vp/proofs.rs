@@ -2,13 +2,18 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::event::translate_flags;
+use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::policy::call_code::SET_VP_CPUID;
+use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
 use hv_hypercall::call::spec::simple_ran;
+use hv_hypercall::page::proofs::lemma_le_bytes;
+use hv_hypercall::page::spec::le_bytes as page_le_bytes;
 use hv_spec::abi::code;
 use hv_spec::abi::decode::policy::decode as decode_policy;
 use hv_spec::abi::decode::policy::{
     cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
 };
+use hv_spec::abi::decode::vp::dirty_wf;
 use hv_spec::abi::decode::{Inputs, invalid, le_u16, le_u32, value};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
@@ -167,6 +172,52 @@ pub(super) proof fn lemma_translate_flags(flags: u64)
         requires
             flags & !15u64 == 0,
     ;
+}
+
+/// A page of zeros sets no reserved dirty bit.
+pub(super) proof fn lemma_zero_page(p: Seq<u8>)
+    requires
+        p.len() == PAGE_SIZE,
+        forall|k: int| 0 <= k < p.len() ==> p[k] == 0,
+    ensures
+        dirty_wf(p),
+{
+    assert(p[4] == 0 && p[5] == 0 && p[6] == 0 && p[7] == 0);
+    assert(((0u8 as u16) | ((0u8 as u16) << 8)) == 0) by (bit_vector);
+    assert(le_u16(p, 4) == 0 && le_u16(p, 6) == 0);
+    assert(((0u16 as u32) | ((0u16 as u32) << 16)) == 0) by (bit_vector);
+    assert(le_u32(p, 4) == 0);
+    assert(0u32 & DIRTY_RESERVED == 0) by (bit_vector);
+}
+
+/// TRANSLATE_GVA's output page, `blank` before it, holds hv-spec's encoding of the translation
+/// once the call writes the walk's result at 0 (`first`), a zero reserved field at 4 (`second`),
+/// and the guest-physical page at 8 (`third`).
+pub(super) proof fn lemma_translation_bytes(
+    result: u32,
+    page: u64,
+    blank: Seq<u8>,
+    first: Seq<u8>,
+    second: Seq<u8>,
+    third: Seq<u8>,
+)
+    requires
+        blank.len() == PAGE_SIZE,
+        first == blank.take(0) + le_bytes(result as nat, 4) + blank.skip(4),
+        second == first.take(4) + le_bytes(0, 4) + first.skip(8),
+        third == second.take(8) + page_le_bytes(page) + second.skip(16),
+    ensures
+        third.take(16) == le_bytes(result as nat, 4) + le_bytes(0, 4) + le_bytes(page as nat, 8),
+{
+    lemma_le_bytes_len(result as nat, 4);
+    lemma_le_bytes_len(0, 4);
+    lemma_le_bytes(page);
+    assert(first.take(4) =~= le_bytes(result as nat, 4));
+    assert(second.take(8) =~= le_bytes(result as nat, 4) + le_bytes(0, 4));
+    assert(third.take(16) =~= le_bytes(result as nat, 4) + le_bytes(0, 4) + le_bytes(
+        page as nat,
+        8,
+    ));
 }
 
 /// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input
