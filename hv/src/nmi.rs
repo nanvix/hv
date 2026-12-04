@@ -33,10 +33,18 @@
 //! the registers and `iretq` left: the exit then saves the guest's value, and a rewound entry
 //! loads it again. A CPU that can't take hv's value runs no guest, so its entry leaves the MSR
 //! alone, rather than fault on it.
+//!
+//! Where a CPU clears the branch history after its exits from children, rather than run with
+//! BHI_DIS_S (`hv_vmx::cpu::Mitigations::clear_bhb`), an NMI after an exit but before that clear
+//! would run hv's code on the history that the child left. So the entry, with hv's IA32_SPEC_CTRL
+//! in place, runs the same clear before the handler on such a CPU (`protect_bhb`), and fences
+//! again.
 
 use core::arch::global_asm;
 use core::mem::offset_of;
 use core::sync::atomic::{AtomicU64, Ordering};
+
+use hv_vmx::cpu::BhbClear;
 
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{percpu, root, shootdown, smp, stop, watchdog};
@@ -51,6 +59,11 @@ const NO_SPEC_CTRL: u64 = u64::MAX;
 /// own, once the CPU checked that it can take it, or [`NO_SPEC_CTRL`] until then
 /// (`protect_spec_ctrl`).
 static HV_SPEC_CTRL: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(NO_SPEC_CTRL) }; MAX_CPUS];
+
+/// The branch-history clear that each CPU's NMI entry runs before the handler, by CPU index: the
+/// sequence's outer loop count in bits 63:32 and its inner one in bits 31:0, or 0 for none
+/// (`protect_bhb`).
+static HV_BHB: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 global_asm!(
     ".global hv_nmi_entry",
@@ -86,6 +99,37 @@ global_asm!(
     // Nothing runs ahead of the decision, on either path, or of the write.
     "2:",
     "lfence",
+    // The branch history that the interrupted code left, cleared on a CPU that clears it after
+    // its exits, as the exit does (Intel's Branch History Injection guidance, ID 824191, listings
+    // 1 and 2), with this CPU's loop counts: an NMI may come before the exit's clear.
+    "mov eax, dword ptr gs:[{index}]",
+    "lea rsi, [rip + {bhb}]",
+    "mov rsi, qword ptr [rsi + rax * 8]",
+    "test rsi, rsi",
+    "jz 9f",
+    "mov rcx, rsi",
+    "shr rcx, 32",
+    "call 4f",
+    "jmp 8f",
+    ".balign 64",
+    "4:",
+    "call 5f",
+    "ret",
+    ".balign 64",
+    "5:",
+    "mov eax, esi",
+    "6:",
+    "jmp 7f",
+    "nop",
+    "7:",
+    "sub eax, 1",
+    "jnz 6b",
+    "sub ecx, 1",
+    "jnz 4b",
+    "ret",
+    "8:",
+    "lfence",
+    "9:",
     // The processor's frame, above the nine registers and the two quadwords, is the handler's
     // argument.
     "lea rdi, [rsp + 88]",
@@ -108,6 +152,7 @@ global_asm!(
     none = const NO_SPEC_CTRL as i64,
     index = const offset_of!(PerCpu, index),
     values = sym HV_SPEC_CTRL,
+    bhb = sym HV_BHB,
     spec_ctrl = const SPEC_CTRL,
     handle = sym handle,
 );
@@ -165,6 +210,20 @@ extern "C" fn handle(frame: &mut Frame) {
 pub fn protect_spec_ctrl(cpu: &PerCpu, value: Option<u64>) {
     if let Some(v) = HV_SPEC_CTRL.get(cpu.index as usize) {
         v.store(value.unwrap_or(NO_SPEC_CTRL), Ordering::Relaxed);
+    }
+}
+
+/// Has hv's NMI entry on the CPU whose data is `cpu` clear the branch history with `clear` before
+/// the handler runs, as the CPU's VMX exits from children do
+/// (`hv_vmx::cpu::Mitigations::clear_bhb`), or not if there's none. Each CPU calls it for itself,
+/// before it first enters a guest.
+pub fn protect_bhb(cpu: &PerCpu, clear: Option<BhbClear>) {
+    let loops = clear.map_or(0, |c| {
+        let (outer, inner) = c.loops();
+        (u64::from(outer) << 32) | u64::from(inner)
+    });
+    if let Some(v) = HV_BHB.get(cpu.index as usize) {
+        v.store(loops, Ordering::Relaxed);
     }
 }
 

@@ -162,6 +162,8 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
         fill_rsb: chosen.rsb_fill,
         clear_bhb: chosen.clears_bhb(spec_ctrl).then_some(BhbClear::Long),
     };
+    // An NMI between an exit and the exit's branch-history clear runs the clear in its entry.
+    nmi::protect_bhb(cpu, m.clear_bhb);
     // SAFETY: the CPU has what `m` turns on: IA32_SPEC_CTRL with the controls that the value sets
     // (`covers`), and IA32_FLUSH_CMD where `choose` flushes L1D. hv's NMI entry restores the
     // value that it finds, and nothing else in hv writes the MSR.
