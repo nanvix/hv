@@ -1,0 +1,170 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The table that hv boots with, from the platform's description (§4.2): the memory map's
+//! regions, as hv-boot sorts them; the layout of hv's memory, as hv-boot validates it from
+//! BootInfo; the processor's physical-address width; and the DMAR's records. hv's glue only
+//! reads these out of the firmware's structures and CPUID: which frames are hv's, the root's, or
+//! reserved is decided here.
+
+use alloc::vec::Vec;
+
+use hv_boot::info::Layout;
+use hv_boot::map::Kind;
+
+#[cfg(verus_only)]
+use super::build::LOW_FRAMES;
+use super::build::{Range, Refusal};
+use super::dmar::{Rmrr, Unit};
+use super::*;
+use crate::region::{Region, RegionKind};
+
+#[cfg(verus_keep_ghost)]
+mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The frames that the processor's physical addresses reach, from CPUID 80000008H:EAX, whose
+/// bits 7:0 give their width: taken as at least 32 bits, and at most 52, x86-64's most.
+pub fn frame_limit(address_sizes: u32) -> (limit: u64)
+    ensures
+        limit == spec::frame_limit(address_sizes),
+        LOW_FRAMES <= limit <= hv_boot::info::MAX_FRAMES,
+{
+    proof {
+        proofs::lemma_frame_limit(address_sizes);
+    }
+    let bits = ((address_sizes & 0xff) as u64).clamp(32, 52);
+    1u64 << (bits - 12)
+}
+
+impl FrameTable {
+    /// Builds the table that hv boots with (§4.2) from the platform's description: the memory
+    /// map's `regions`, as hv-boot sorts them, over the frames that the processor's physical
+    /// addresses reach ([`frame_limit`] of CPUID 80000008H:EAX, `address_sizes`); with hv's
+    /// ranges in `layout` (`Layout::hv`: its own memory, and the memory that hvloader hands over
+    /// with it) made hv's for good; and with the DMAR's `rmrrs` reserved and its `units`'
+    /// registers made hv's, as [`FrameTable::boot_dmar`] does. hv refuses to start on an error.
+    pub fn from_platform(
+        regions: &[hv_boot::regions::Region],
+        layout: &Layout,
+        address_sizes: u32,
+        rmrrs: &[Rmrr],
+        units: &[Unit],
+    ) -> (result: Result<FrameTable, Refusal>)
+        ensures
+            match result {
+                Ok(table) => {
+                    &&& table.wf()
+                    &&& table.spec_frames() == spec::frame_limit(address_sizes)
+                    &&& build::spec::booting(table@)
+                    &&& table@ == spec::platform(regions@, *layout, address_sizes, rmrrs@, units@)
+                    &&& build::spec::hv_ranges(
+                        table@,
+                        dmar::spec::unit_ranges(units@),
+                        units@.len() as int,
+                    )
+                    &&& dmar::spec::reserved(table@, rmrrs@)
+                },
+                Err(Refusal::Rmrr(rmrr)) => rmrrs@.contains(rmrr) && !rmrr.valid(),
+                Err(Refusal::RmrrUnit { rmrr, unit }) => {
+                    &&& rmrrs@.contains(rmrr)
+                    &&& units@.contains(unit)
+                    &&& dmar::spec::share(rmrr, unit)
+                },
+                Err(Refusal::Unit(unit)) => units@.contains(unit) && !unit.valid(),
+                Err(refusal) => refusal is Map ==> !(spec::frame_limit(address_sizes) <= usize::MAX
+                    && crate::region::spec::valid(
+                    spec::table_regions(regions@),
+                    spec::frame_limit(address_sizes) as nat,
+                )),
+            },
+    {
+        let limit = frame_limit(address_sizes);
+        let described = table_regions(regions);
+        let hv = hv_ranges(layout);
+        FrameTable::boot_dmar(described.as_slice(), limit, hv.as_slice(), rmrrs, units)
+    }
+}
+
+/// The kind, in the table, of memory that hv-boot classifies as `kind`.
+fn region_kind(kind: Kind) -> (table_kind: RegionKind)
+    ensures
+        table_kind == spec::region_kind(kind),
+{
+    match kind {
+        Kind::Ram => RegionKind::Ram,
+        Kind::Hv => RegionKind::Hv,
+        Kind::Firmware(_) => RegionKind::Reserved,
+    }
+}
+
+/// hv-boot's `regions` as the table's.
+fn table_regions(regions: &[hv_boot::regions::Region]) -> (described: Vec<Region>)
+    ensures
+        described@ == spec::table_regions(regions@),
+{
+    let mut described: Vec<Region> = Vec::with_capacity(regions.len());
+    let mut i = 0;
+    while i < regions.len()
+        invariant
+            i <= regions@.len(),
+            described@ == spec::table_regions(regions@.take(i as int)),
+        decreases regions@.len() - i,
+    {
+        let region = regions[i];
+        described.push(
+            Region { start: region.start, pages: region.pages, kind: region_kind(region.kind) },
+        );
+        assert(regions@.take(i + 1) =~= regions@.take(i as int).push(region));
+        assert(spec::table_regions(regions@.take(i + 1)) =~= spec::table_regions(
+            regions@.take(i as int),
+        ).push(spec::table_region(region)));
+        i += 1;
+    }
+    assert(regions@.take(regions@.len() as int) =~= regions@);
+    described
+}
+
+/// hv's ranges in `layout` (`Layout::hv`), as the table's: the empty ones, such as an absent
+/// persistent log region, have no frames to keep.
+fn hv_ranges(layout: &Layout) -> (ranges: Vec<Range>)
+    ensures
+        ranges@ == spec::nonempty(layout.hv()),
+{
+    let frames = [
+        layout.image,
+        layout.pool,
+        layout.trampoline,
+        layout.persistent_log,
+        layout.page_tables,
+        layout.stack,
+        layout.boot_info,
+        layout.memory_map,
+    ];
+    assert(frames@ =~= layout.hv());
+    let mut ranges: Vec<Range> = Vec::with_capacity(frames.len());
+    let mut i = 0;
+    while i < frames.len()
+        invariant
+            i <= frames@.len(),
+            frames@ == layout.hv(),
+            ranges@ == spec::nonempty(frames@.take(i as int)),
+        decreases frames@.len() - i,
+    {
+        let held = frames[i];
+        assert(frames@.take(i + 1).drop_last() =~= frames@.take(i as int));
+        if held.start < held.end {
+            ranges.push(Range { start: held.start, pages: held.end - held.start });
+        }
+        i += 1;
+    }
+    assert(frames@.take(frames@.len() as int) =~= frames@);
+    ranges
+}
+
+} // verus!

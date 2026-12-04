@@ -11,8 +11,9 @@
 //!
 //! - `/dev/hv` exists only under hv, and only root opens it. Each open file manages only the
 //!   partitions that it created, and closing it tears them down.
-//! - Every argument is a `repr(C)` struct whose size the ioctl number encodes. Its reserved fields
-//!   must be zero, or the ioctl fails with `EINVAL`, and they're zero on output.
+//! - Every argument is a `repr(C)` struct whose size the ioctl number encodes. An input's reserved
+//!   fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output. An argument
+//!   that's only output, as [`GET_INFO`]'s and [`GET_INFO_EX`]'s are, isn't read.
 //! - An ioctl that makes hypercalls writes the HV_STATUS of the one that failed to its `status`
 //!   field, or zero, and the errno says what failed. [`DELETE_PARTITION`]'s teardown can finish
 //!   after the ioctl returns, so it has no status.
@@ -24,8 +25,8 @@
 pub const DEVICE: &str = "/dev/hv";
 
 /// This interface's version, which [`GET_INFO`] reports. A later version adds ioctls, and doesn't
-/// change what this version's mean.
-pub const VERSION: u32 = 0;
+/// change what this version's mean. Version 1 adds [`GET_INFO_EX`].
+pub const VERSION: u32 = 1;
 
 /// The ioctl type of `/dev/hv`, which Linux's ioctl registry leaves unused, next to `/dev/mshv`'s
 /// `0xB8`.
@@ -60,6 +61,8 @@ pub const GET_VP_STATE: u32 = ioc(READ | WRITE, 0x09, size_of::<VpState>());
 pub const SET_VP_STATE: u32 = ioc(READ | WRITE, 0x0a, size_of::<VpState>());
 /// [`Hvcall`]: makes one of the hypercalls in [`HVCALLS`], with the caller's input and output.
 pub const HVCALL: u32 = ioc(READ | WRITE, 0x0b, size_of::<Hvcall>());
+/// [`InfoEx`]: what hv's discovery leaves report beyond [`Info`]. From version 1 on.
+pub const GET_INFO_EX: u32 = ioc(READ, 0x0c, size_of::<InfoEx>());
 
 /// The page size.
 pub const PAGE_SIZE: usize = 4096;
@@ -70,7 +73,7 @@ pub const RUN_PAGE_SIZE: usize = 2 * PAGE_SIZE;
 /// The hypercalls that [`HVCALL`] makes: hv-abi's simple calls whose inputs hold no root frames.
 /// An input that names a partition names it first, and it must be one of the file's; the reads of
 /// hv's counters and of the root's properties may name the root (partition 0).
-pub const HVCALLS: [u16; 11] = [
+pub const HVCALLS: [u16; 12] = [
     0x0003, // GET_PARTITION_PROPERTY
     0x0004, // SET_PARTITION_PROPERTY
     0x0204, // GET_VP_REGISTERS
@@ -80,6 +83,7 @@ pub const HVCALLS: [u16; 11] = [
     0x0401, // GET_SUPPORTED_CPUID
     0x0402, // SET_VP_CPUID
     0x0403, // SET_MSR_POLICY
+    0x0404, // SET_HYPERCALL_POLICY
     0x0501, // LOG_READ
     0x0502, // STATS
 ];
@@ -103,6 +107,17 @@ pub struct Info {
     pub max_partitions: u32,
     /// The TSC's frequency, in Hz.
     pub tsc_frequency: u64,
+}
+
+/// [`GET_INFO_EX`]'s output: what hv's discovery leaves report beyond [`Info`]. A later version
+/// fills reserved fields instead of resizing it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InfoEx {
+    /// The Hyper-V enlightenment fast paths that hv has, as hv-abi's `FastPaths`: the leaf's
+    /// value, or 0 from an hv whose discovery leaves end before it.
+    pub fast_paths: u32,
+    pub reserved: [u32; 7],
 }
 
 /// [`CREATE_PARTITION`]'s argument.
@@ -250,6 +265,7 @@ const fn ioc(direction: u32, number: u32, size: usize) -> u32 {
 
 const _: () = {
     assert!(size_of::<Info>() == 32);
+    assert!(size_of::<InfoEx>() == 32);
     assert!(size_of::<CreatePartition>() == 24);
     assert!(size_of::<Partition>() == 16);
     assert!(size_of::<MapGpa>() == 40);
