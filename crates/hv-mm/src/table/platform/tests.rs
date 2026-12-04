@@ -67,31 +67,60 @@ fn hvs_ranges_and_the_units_registers_are_hvs_and_the_rmrrs_reserved() {
         base: 0xfed9_0000,
         size: 0,
     }];
-    let table = boot(&layout(), &rmrrs, &units).unwrap();
+    let given = layout();
+    let table = boot(&given, &rmrrs, &units).unwrap();
     assert_eq!(table.frames(), 1 << 27);
-    let last = table.frames() - 1;
-    let hv = [0x10, 0x1000, 0x11ff, 0x1221, 0x2000, 0x2fff, 0xfed90];
-    let root = [
-        0, 0xf, 0x11, 0x6f, 0x72, 0x3000, 0x4000, 0x5fff, 0x6000, 0x7_ffff,
+    let hv = [
+        given.image,
+        given.pool,
+        given.trampoline,
+        given.page_tables,
+        given.stack,
+        given.boot_info,
+        given.memory_map,
+        frames(0xfed90, 0xfed91),
     ];
-    let reserved = [0xa0, 0xe0, 0xff, 0x70, 0x71, 0x8_0000, 0xfed91, last];
-    for (frames, owner) in [
+    // The root's payloads, and the RAM around hv's ranges and the RMRR.
+    let root = [
+        given.kernel,
+        given.initrd,
+        given.cmdline,
+        frames(0, 0x10),
+        frames(0x11, 0x70),
+        frames(0x72, 0xa0),
+        frames(0x1222, 0x2000),
+        frames(0x3000, 0x4000),
+        frames(0x7_ffff, 0x8_0000),
+    ];
+    let reserved = [
+        frames(0x70, 0x72),
+        frames(0xa0, 0x100),
+        frames(0x8_0000, 0x8_0001),
+        frames(0xfed91, 0xfed92),
+        frames((1 << 27) - 1, 1 << 27),
+    ];
+    for (ranges, owner) in [
         (&hv[..], Owner::Hv),
         (&root[..], Owner::Root),
         (&reserved[..], Owner::Reserved),
     ] {
-        for &frame in frames {
-            assert_eq!(table.owner(frame), owner, "{frame:#x}");
+        for range in ranges {
+            for frame in [range.start, range.end - 1] {
+                assert_eq!(table.owner(frame), owner, "{frame:#x}");
+            }
         }
     }
 }
 
 #[test]
 fn an_empty_range_keeps_nothing_wherever_it_starts() {
-    let mut no_log = layout();
-    no_log.persistent_log = frames(1 << 26, 1 << 26);
-    let table = boot(&no_log, &[], &[]).unwrap();
-    assert_eq!(table.owner(1 << 26), Owner::Reserved);
+    // Above the table's codes, where hv couldn't carve even an empty range, and inside RAM.
+    for (start, owner) in [(1 << 26, Owner::Reserved), (0x3000, Owner::Root)] {
+        let mut no_log = layout();
+        no_log.persistent_log = frames(start, start);
+        let table = boot(&no_log, &[], &[]).unwrap();
+        assert_eq!(table.owner(start), owner);
+    }
 }
 
 #[test]
