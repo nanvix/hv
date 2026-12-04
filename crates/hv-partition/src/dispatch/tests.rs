@@ -7,6 +7,7 @@ use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
 use hv_abi_verus::policy::{
     HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX,
 };
+use hv_abi_verus::register::register_name;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
@@ -378,6 +379,131 @@ fn get_supported_cpuid_writes_16_bytes_of_results_per_query() {
     assert_eq!(out[..16], [7, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(out[16..32], [0; 16]);
     assert_eq!(out[32], 0xff);
+}
+
+/// The CPU that the tests' calls come from. The VPs that the tests run, run on CPU 3.
+const ME: u32 = 0;
+
+/// TRANSLATE_GVA's input for VP `index` of child `p`: the reserved field `reserved`, the checks
+/// `flags`, and guest-virtual page `gva_page`.
+fn translate(p: u64, index: u32, reserved: u32, flags: u64, gva_page: u64) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, reserved.into(), 4);
+    put(&mut page, 16, flags, 8);
+    put(&mut page, 24, gva_page, 8);
+    page
+}
+
+/// A table with child 1, finalized if `finalized`, and its VP 0.
+fn child_with_vp(finalized: bool) -> Table {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let vp = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(t.create_vp_call(pre(), &vp).0, code::SUCCESS);
+    if finalized {
+        let r = PartitionCalls::finalize_partition(&mut t, pre(), 1).0;
+        assert_eq!(r, Ok(()));
+    }
+    t
+}
+
+#[test]
+fn delete_vp_takes_a_64_bit_index_and_fails_on_a_running_vp() {
+    let mut t = child_with_vp(true);
+    let call = |t: &mut Table, p, index| t.delete_vp_call(pre(), ME, p, index).0;
+    assert_eq!(call(&mut t, 2, 0), code::INVALID_PARTITION_ID);
+    for index in [1, MAX_VPS.into(), 1 << 32, u64::MAX] {
+        assert_eq!(call(&mut t, 1, index), code::INVALID_VP_INDEX);
+    }
+    t.directory().running.insert((1, 0), 3);
+    assert_eq!(call(&mut t, 1, 0), code::INVALID_VP_STATE);
+    t.directory().running.clear();
+    assert_eq!(call(&mut t, 1, 0), code::SUCCESS);
+    assert_eq!(call(&mut t, 1, 0), code::INVALID_VP_INDEX);
+}
+
+#[test]
+fn translate_gva_writes_its_result_and_refuses_reserved_flags() {
+    let mut t = child_with_vp(true);
+    let mut out = [0xff; PAGE_SIZE];
+    let cases = [
+        (translate(1, 0, 1, 0b1011, 5), code::INVALID_PARAMETER),
+        (translate(1, 0, 0, 1 << 4, 5), code::INVALID_PARAMETER),
+        (translate(1, 0, 0, 1 << 63, 5), code::INVALID_PARAMETER),
+        (translate(2, 0, 0, 0b1011, 5), code::INVALID_PARTITION_ID),
+        (translate(1, 1, 0, 0b1011, 5), code::INVALID_VP_INDEX),
+    ];
+    for (page, status) in cases {
+        let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
+        assert_eq!((st, length), (status, 0));
+    }
+    // The double maps guest-virtual page 5 to guest-physical page 0x105.
+    let page = translate(1, 0, 0, 0b1011, 5);
+    let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 16));
+    assert_eq!(out[..16], [0, 0, 0, 0, 0, 0, 0, 0, 5, 1, 0, 0, 0, 0, 0, 0]);
+    // A failed walk is still a successful call.
+    let page = translate(1, 0, 0, 0, 0x1000);
+    let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 16));
+    assert_eq!(out[..16], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    t.directory().running.insert((1, 0), 3);
+    let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INVALID_VP_STATE, 0));
+}
+
+/// GET_VP_REGISTERS' input for VP `index` of child `p`: the count `count`, and `names`.
+fn get_registers(p: u64, index: u32, count: u32, names: &[u32]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, count.into(), 4);
+    for (k, &name) in names.iter().enumerate() {
+        put(&mut page, 16 + 4 * k, name.into(), 4);
+    }
+    page
+}
+
+#[test]
+fn get_vp_registers_writes_16_bytes_per_name_from_the_register_page() {
+    let mut t = child_with_vp(true);
+    let (rax, rip) = (register_name::RAX.0, register_name::RIP.0);
+    // The register page's dirty general registers give RAX.
+    let mut registers = [0; PAGE_SIZE];
+    put(&mut registers, 4, 1, 4);
+    put(&mut registers, 8, 7, 8);
+    t.directory().register_pages.insert((1, 0), registers);
+    let mut out = [0xff; PAGE_SIZE];
+    let page = get_registers(1, 0, 2, &[rip, rax, rip]);
+    let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 32));
+    assert_eq!(out[..16], 0xfff0u128.to_le_bytes());
+    assert_eq!(out[16..32], 7u128.to_le_bytes());
+    assert_eq!(out[32], 0xff);
+    let cases = [
+        (get_registers(1, 0, 257, &[]), code::INVALID_PARAMETER),
+        (
+            get_registers(1, 0, 2, &[rip, 0x0009_9999]),
+            code::UNKNOWN_REGISTER_NAME,
+        ),
+        (get_registers(2, 0, 1, &[rip]), code::INVALID_PARTITION_ID),
+        (get_registers(1, 1, 1, &[rip]), code::INVALID_VP_INDEX),
+    ];
+    for (page, status) in cases {
+        let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+        assert_eq!((st, length), (status, 0));
+    }
+    // A reserved dirty bit, and a VP that runs.
+    put(&mut registers, 4, 1 << 5, 4);
+    t.directory().register_pages.insert((1, 0), registers);
+    let page = get_registers(1, 0, 1, &[rip]);
+    let (st, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!(st, code::INVALID_PARAMETER);
+    t.directory().running.insert((1, 0), 3);
+    let (st, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
+    assert_eq!(st, code::INVALID_VP_STATE);
 }
 
 #[test]

@@ -85,6 +85,7 @@ pub fn handle<H, C: Clock>(
         inv(pre@),
     ensures
         final(h).refines(r.1@),
+        final(h).kept(old(h)),
         r.0 is Ud == ((regs.ss_attributes >> 5u16) & 3 != 0),
         r.0 is Ud || r.0 is DispatchVp ==> r.1@ == pre@,
         r.0 matches Return::DispatchVp { partition, vp } ==> spec::dispatch(
@@ -109,6 +110,9 @@ pub fn handle<H, C: Clock>(
     hide(hv_spec::abi::decode::form);
     hide(spec::handled);
     hide(spec::handled_in);
+    proof {
+        h.lemma_kept_refl();
+    }
     if (regs.ss_attributes >> 5u16) & 3 != 0 {
         return (Return::Ud, pre);
     }
@@ -186,6 +190,7 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
         d.code != DISPATCH_VP.0,
     ensures
         final(h).refines(r.1@),
+        final(h).kept(old(h)),
         r.0 is Complete,
         spec::handled(pre@, r.1@, cpu as nat, regs, input@, final(output)@, r.0),
 {
@@ -197,9 +202,11 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
     hide(spec::handled);
     hide(spec::handled_in);
     let ghost i = spec::inputs(regs, input@);
+    let ghost start = *h;
     proof {
         proofs::lemma_class(pre@, i);
         proofs::lemma_shift8(d.code);
+        h.lemma_kept_refl();
     }
     let ghost mut j = i;
     let class = d.code >> 8u16;
@@ -251,7 +258,11 @@ fn simple<H: PartitionCalls + VpCalls + DiagCalls + RootPages>(
         r
     };
     if let Form::Simple { output: true } = d.form {
+        let ghost called = *h;
         h.copy_out(post, regs.r8 / PAGE_SIZE as u64, output, 0, length);
+        proof {
+            h.lemma_kept_trans(&called, &start);
+        }
     }
     let ret = complete(s, 0);
     proof {
@@ -286,6 +297,7 @@ fn run_reps<H: MemoryCalls + RootPages, C: Clock>(
         d.form is Rep,
     ensures
         final(h).refines(r.1@),
+        final(h).kept(old(h)),
         r.0 is Complete || r.0 is Continue,
         spec::handled_in(pre@, r.1@, regs, input@, final(output)@, r.0),
         r.0 is Continue ==> final(clock).passed(),
@@ -296,8 +308,10 @@ fn run_reps<H: MemoryCalls + RootPages, C: Clock>(
     hide(hv_spec::abi::decode::memory::decode);
     hide(spec::handled_in);
     let ghost i = spec::inputs(regs, input@);
+    let ghost start = *h;
     proof {
         proofs::lemma_class(pre@, i);
+        h.lemma_kept_refl();
     }
     let reps = match call::memory::reps(regs.rcx, d.count, input) {
         Some(reps) => reps,
@@ -319,7 +333,11 @@ fn run_reps<H: MemoryCalls + RootPages, C: Clock>(
     let (end, status, post, Ghost(outs), _) = rep::run(h, clock, pre, call, input, output);
     if reps.has_output() {
         let (at, length) = (8 * d.start as usize, 8 * (end - d.start) as usize);
+        let ghost ran = *h;
         h.copy_out(post, regs.r8 / PAGE_SIZE as u64, output, at, length);
+        proof {
+            h.lemma_kept_trans(&ran, &start);
+        }
     }
     let ret = match status {
         Some(s) => complete(s, end),

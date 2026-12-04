@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::env::vps_run;
+use hv_spec::env::{runs_settle, vps_run};
 use hv_spec::hypercall::partition::tsc_offset_property;
 use hv_spec::hypercall::vp::proofs::lemma_dispatch;
 use hv_spec::hypercall::vp::{
@@ -125,6 +125,45 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
     crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
+/// A call that refreshed VP `v` of a child takes effect where the VP ran meanwhile: from the view
+/// `pre`, only the VP's registers, activity, and pending events changed, which other CPUs'
+/// dispatches may do while the call runs on CPU `me`. A VP of a child in setup doesn't run, so
+/// its call doesn't refresh it.
+pub(super) proof fn lemma_settles(pre: State, lin: State, v: VpRef, me: CpuId)
+    requires
+        inv(pre),
+        inv(lin),
+        refreshed(pre, lin, v),
+        v.partition != ROOT,
+        pre.vp(v).run is Idle,
+        pre.partitions[v.partition].phase is Setup ==> lin.vp(v) == pre.vp(v),
+    ensures
+        runs_settle(pre, lin, me),
+{
+    assert(lin.partitions.dom() =~= pre.partitions.dom());
+    assert forall|p: PartitionId|
+        #![trigger lin.partitions[p]]
+        lin.partitions.contains_key(p) implies vps_run(pre.partitions[p], lin.partitions[p]) by {
+        let (a, b) = (pre.partitions[p], lin.partitions[p]);
+        assert(b.vps.dom() =~= a.vps.dom());
+        assert forall|i: VpIndex| #![trigger b.vps[i]] b.vps.contains_key(i) implies b.vps[i]
+            == Vp {
+            run: b.vps[i].run,
+            regs: b.vps[i].regs,
+            activity: b.vps[i].activity,
+            events: b.vps[i].events,
+            ..a.vps[i]
+        } by {}
+        if a.phase is Setup {
+            assert(b.vps =~= a.vps);
+        }
+    }
+    // The VP that `me` runs isn't `v`, which is idle.
+    if pre.cpus.contains_key(me) && pre.cpus[me].mode is Child {
+        assert(pre.vp(pre.running(me)).run == (RunState::Running { cpu: me }));
+    }
+}
+
 /// A call that found VP `v` of a finalized child running on CPU `c`, which isn't `me`, the
 /// caller's, fails where that CPU's dispatch ran the VP: `pre` with `v` running on `c`. No child
 /// VP runs in the lock holder's view, so `c` is a root CPU there, as a dispatch needs. The lock
@@ -156,6 +195,7 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
         assert(t.vps.vps(w.partition).contains_key(w.index));
     }
     assert(s.partitions[v.partition] == t.child_view(v.partition));
+    assert(t.vps.vps(v.partition).contains_key(v.index));
     lemma_dispatch(s, c, v, 0);
     assert(lin.partitions.dom() =~= s.partitions.dom());
     assert(lin.cpus.dom() =~= s.cpus.dom());
@@ -172,6 +212,10 @@ pub(super) proof fn lemma_hold_failed<A: AddressSpace, S: Shootdown, E: RootEpt,
             events: b.vps[i].events,
             ..a.vps[i]
         } by {}
+    }
+    // The VP that `me` runs isn't `v`, which is idle.
+    if s.cpus.contains_key(me) && s.cpus[me].mode is Child {
+        assert(s.vp(s.running(me)).run == (RunState::Running { cpu: me }));
     }
 }
 
