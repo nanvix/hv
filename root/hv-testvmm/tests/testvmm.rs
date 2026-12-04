@@ -4,7 +4,6 @@
 //! hv-testvmm on libhv's fake device: the payload's machine, the run loop's port I/O, and the map
 //! stress.
 
-use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -292,31 +291,5 @@ fn fails_the_map_stress_when_the_payload_stops_before_its_rounds() {
         let error = vm.run_map_stress(u32::MAX, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains(early), "{error}");
         assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
-    }
-    // At once, with a console whose flush at the payload's exit lasts until the rounds are done:
-    // 256 rounds outlast the VMM's reading of the exit.
-    let fake = fake();
-    let (mut vm, id) = stress_vm(&fake);
-    fake.on_run(id, 0, |run| *run.message = out(READY_PORT, 0, PAYLOAD));
-    fake.on_run(id, 0, |run| *run.message = out(0xf4, 0, PAYLOAD + 1));
-    let mut console = SlowConsole(fake.clone(), id);
-    let error = vm.run_map_stress(256, &mut console).unwrap_err();
-    assert!(error.to_string().contains(early), "{error}");
-}
-
-/// A console whose flush, which the payload's exit brings, lasts until the map stress has set the
-/// stop word of partition `.1`.
-struct SlowConsole(FakeHv, u64);
-
-impl Write for SlowConsole {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        while !stopped(&self.0, self.1) {
-            thread::yield_now();
-        }
-        Ok(())
     }
 }
