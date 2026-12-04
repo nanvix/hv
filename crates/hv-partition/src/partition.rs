@@ -32,6 +32,8 @@ use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
+use hv_shootdown::protocol::ShootdownProtocol;
+#[cfg(verus_only)]
 use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_property};
 #[cfg(verus_only)]
 use hv_spec::hypercall::{Call, Output, output, valid};
@@ -240,7 +242,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
     /// generations, on a platform without the enlightenments' fast paths, which hv doesn't have
     /// yet: its discovery leaf for them reads as zeros. The root's generation begins at its EPT's
-    /// last memory, so its EPT is `settled`. It refuses an EPT whose root table isn't
+    /// last memory, so its EPT is `settled`. The table keeps the shootdown port that it's given, so
+    /// a state of hv-shootdown's protocol agrees with it once it agrees with the port's view
+    /// (`agrees`). It refuses an EPT whose root table isn't
     /// one of hv's frames: no partition's EPT may share it, since CPUs tag what they cache with it
     /// (T4). It also refuses an EPT or a domain whose reserve, where its tables come from, the boot
     /// pool in hv, holds a frame that isn't in hv's own memory: no guest or device may write a
@@ -279,6 +283,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
                     == 0 ==> table->0.refines(s),
             table is Some ==> table->0.settled(ROOT),
+            table is Some ==> forall|s: ShootdownProtocol::State|
+                #![trigger table->0.agrees(s)]
+                s.ops == cpus.ops() && s.gens == cpus.gens() && s.last == cpus.last()
+                    ==> table->0.agrees(s),
     {
         let root_table = ept.root() / 4096;
         proof {

@@ -355,7 +355,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// with the shootdown protocol at its start on CPUs 0 to `cpus - 1` and the partition
     /// identifiers 0 to `ids - 1` (`start_state`): the table that `new` built refines `st`, an
     /// initial state of hv-spec, whose CPUs are the protocol's, and its port's view is the
-    /// protocol's (`agrees`, which hv-vp's `Table::new` gives); every CPU is idle, so none is in a
+    /// protocol's (`agrees`, which `new` gives for the port that hv-vp's `Table::new` built); every
+    /// CPU is idle, so none is in a
     /// partition or holds a pair, and none caches anything; the EPT pointers `eptp` locate the
     /// EPTs; and boot took over each IOMMU of domain `d`, the one that boot built, while physical
     /// memory held every table (`lemma_memory_start`).
