@@ -437,6 +437,68 @@ no kick call.
 | Forwarding APIC MMIO, `IA32_APIC_BASE`, the x2APIC and synthetic MSRs, VMCALL, and HLT | The default MSR policy holds none of these MSRs; `UNMAPPED_GPA`, `HYPERCALL_INTERCEPT`, `X64_HALT` |
 | The TSC frequency and a per-partition TSC offset | Leaf `4000_0005h`; `TSC_OFFSET` |
 
+## Enlightenment fast paths
+
+> **Status: defined in hv-abi, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle
+> parts of the Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)).
+> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`,
+> and `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`), and discovery announces each fast
+> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` fails with
+> `INVALID_HYPERCALL_CODE`, as any unknown call does.
+
+A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
+partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its
+end:
+
+| Bit | Fast path | TLFS hypercalls | Synthetic MSRs | Needs |
+|---|---|---|---|---|
+| 0 | Hypercall page | None | `4000_0000h` and `4000_0001h`: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL` | — |
+| 1 | Remote TLB flush | `0002h`, `0003h`, `0013h`, and `0014h`: `HvCallFlushVirtualAddressSpace` and `HvCallFlushVirtualAddressList`, each with its `Ex` form | None | Bit 0 |
+| 2 | IPI | `000Bh` and `0015h`: `HvCallSendSyntheticClusterIpi` and its `Ex` form | None | Bit 0, and hv's APIC (stage B) |
+
+- **Discovery.** Leaf `4000_0006h`'s EAX has bit n set when hv has fast path n, and such an hv reports `4000_0006h`
+  as its highest leaf.
+- **The MSR policy.** `HANDLEABLE_MSRS` grows with the synthetic MSRs of the fast paths that hv has, but a new
+  child's policy holds only the handleable MSRs outside the hypervisor range, `4000_0000h` to `4FFF_FFFFh`: the same
+  ones as in v0. `SetMsrPolicy` also fails with `INVALID_PARAMETER` for a policy that holds part of a fast path's
+  MSRs, or those of a fast path that needs stage B in a partition without it.
+- **The hypercall policy.** `SetHypercallPolicy` (`0404h`, simple) takes a child in setup and a list of TLFS call
+  codes: a 16-byte header with the partition and the count, then up to 2040 two-byte codes. They replace the child's
+  hypercall policy, empty when the partition is created. `FinalizePartition` fixes it with the MSR policy. It fails
+  with `INVALID_PARTITION_ID` if the partition isn't a child, `INVALID_PARTITION_STATE` once it's finalized, and
+  `INVALID_PARAMETER` for a reserved bit, a count above 2040, a code that no fast path of hv's takes, part of a fast
+  path's codes, or a fast path that needs stage B in a partition without it. `FinalizePartition` fails with
+  `INVALID_PARAMETER` if the hypercall policy isn't empty but the MSR policy lacks the hypercall page's MSRs.
+- **The hypercall page.** hv handles the two MSRs for the partition as a whole, as OpenVMM's emulator does in step 1,
+  so that the two paths match. The guest OS ID is a plain value. A write to the hypercall MSR raises #GP if it sets
+  a reserved bit, or if the MSR's lock bit is set. A write that enables the page, or moves it, writes the
+  emulator's page in place into the frame that the child maps at the guest page that it names: the CPU's hypercall
+  instruction and a RET at its start, among INT3s. The write is atomic with respect to the partition's mapping
+  calls, and if the child maps no frame there, it raises #GP and changes nothing. Disabling the page leaves its
+  bytes. hv then raises #UD itself for a child's VMCALL outside protected mode, above CPL 0, or while the page is
+  disabled, as the TLFS says, and the VMM sees only the other calls.
+- **Handled hypercalls.** A child's VMCALL that the TLFS allows, and whose TLFS call code is in its partition's
+  hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, with the TLFS's checks of its
+  control word and inputs, and completes it as a VMM would ([exit messages](#exit-messages)): the result in RAX, or
+  in EDX:EAX in the 32-bit form, any fast outputs, and RIP past the VMCALL. Every other allowed VMCALL exits with
+  `HYPERCALL_INTERCEPT`, as in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS
+  VP index too.
+- **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
+  restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
+  that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
+  as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
+- **The hypercall page's registers.** `HvRegisterHypercall` (0009_0001h) and `HvRegisterGuestOsId` (0009_0002h)
+  hold the two MSRs' values, zero when the partition is created, for a child whose MSR policy holds the page's
+  MSRs; for any other partition they fail with `UNKNOWN_REGISTER_NAME`. A VMM may read them at any time that the VP
+  is idle, such as when it needs the guest's identity. Setting the hypercall register takes any value without a
+  reserved bit, the lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves
+  it, writes the page as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame
+  there.
+- **Flushes.** When a flush returns, none of its target VPs can use a translation that it cached before the call.
+  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole.
+- **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
+  ICR write in physical destination mode. The call's target VTL must be 0, the only VTL that children have.
+
 ## The boot protocol
 
 `hv-abi` also defines BootInfo, which hvloader hands to hv ([boot](architecture/boot.md)): a header with a magic
