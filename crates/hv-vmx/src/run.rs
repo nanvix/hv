@@ -250,7 +250,9 @@ pub fn instruction_error() -> Result<u64, VmFail> {
 }
 
 /// Writes `value` to the field of the current VMCS whose encoding is `encoding`, which `held`, the
-/// VMCS's model, then has.
+/// VMCS's model, then has. hv writes only whole fields, with values that fit them: `put` refuses
+/// any other write, which VMWRITE would apply to half a field or truncate, so that the model stays
+/// exact (`vmx::writable`).
 ///
 /// # Safety
 ///
@@ -259,7 +261,11 @@ unsafe fn put(held: &mut Held, encoding: u32, value: u64) -> (r: Result<(), VmFa
     ensures
         r is Ok ==> final(held).fields() == old(held).fields().insert(encoding, value),
 {
+    if !vmx::is_writable(encoding, value) {
+        return Err(VmFail::Valid);
+    }
     // SAFETY: the caller guarantees that the value is sound, and that `held` models the VMCS.
+
     unsafe { vmx::vmwrite(encoding, value, held) }
 }
 

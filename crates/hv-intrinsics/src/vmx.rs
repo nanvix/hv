@@ -324,17 +324,17 @@ pub enum Entry {
 /// - host RSP (0x6C14), which the trampoline sets;
 /// - the VM-entry controls (0x4012) and the VM-entry interruption information (0x4016), which every
 ///   VM exit updates: "IA-32e mode guest" and the valid bit (§30.2);
-/// - the EPT pointer (0x201A, and 0x201B for its high half), which VMFUNC's EPTP switching would
-///   change, were it on.
+/// - the EPTP index (0x0004) and the EPT pointer (0x201A, and 0x201B for its high half), which
+///   VMFUNC's EPTP switching would change, were it on.
 pub open spec fn volatile(f: u32) -> bool {
-    f == 0x6c14 || f == 0x4012 || f == 0x4016 || f == 0x201a || f == 0x201b
+    f == 0x6c14 || f == 0x4012 || f == 0x4016 || f == 0x0004 || f == 0x201a || f == 0x201b
 }
 
 /// Whether a VMCS keeps field `f` across an entry through `vm_enter` and its exit, whatever the
 /// outcome: a control or host-state field (bits 11:10 of its encoding are 0 or 3, Appendix B),
 /// unless it's `volatile`.
 pub open spec fn survives(f: u32) -> bool {
-    let kind = (f >> 10u32) & 3;
+    let kind = (f as int / 1024) % 4;
     (kind == 0 || kind == 3) && !volatile(f)
 }
 
@@ -344,6 +344,27 @@ pub open spec fn kept(fields: Map<u32, u64>) -> Map<u32, u64> {
     fields.restrict(fields.dom().filter(|f: u32| survives(f)))
 }
 
+/// Whether VMWRITE writes `value` to field `f` whole, so that the field then holds `value`
+/// (§33.3 VMWRITE, Appendix B):
+/// - `f` names a whole field: bit 0 is 0, where 1 names the high half of a 64-bit field;
+/// - `value` fits the field's width, which bits 14:13 give: 16 bits for 0, 64 for 1, 32 for 2,
+///   and the natural width, 64 bits in IA-32e mode, for 3. VMWRITE drops the bits beyond it.
+pub open spec fn writable(f: u32, value: u64) -> bool {
+    let width = (f as int / 8192) % 4;
+    &&& f & 1 == 0
+    &&& width == 0 ==> value < 0x1_0000
+    &&& width == 2 ==> value < 0x1_0000_0000
+}
+
+/// `writable`.
+pub fn is_writable(f: u32, value: u64) -> (r: bool)
+    ensures
+        r == writable(f, value),
+{
+    let width = (f / 8192) % 4;
+    f & 1 == 0 && (width != 0 || value < 0x1_0000) && (width != 2 || value < 0x1_0000_0000)
+}
+
 /// What hv knows a VMCS to hold (ghost): the values of fields that hv wrote with `vmwrite` since
 /// the model was made (`Held::unknown`), and that no entry through `vmlaunch` or `vmresume` changed
 /// since (`kept`).
@@ -351,11 +372,12 @@ pub open spec fn kept(fields: Map<u32, u64>) -> Map<u32, u64> {
 /// follows the VMCS.
 ///
 /// The model is trusted (docs/TRUSTED.md):
-/// - VMWRITE writes the field.
+/// - VMWRITE writes the field, if the write is `writable`.
 /// - An entry, whether the guest runs and exits, the entry fails, or the gate holds it back, keeps
 ///   every control and host-state field but the `volatile` ones.
-/// - VMCLEAR and VMPTRLD keep every field, on any processor, so the model stays true when the VMCS
-///   moves to another processor (§27.11).
+/// - VMCLEAR and VMPTRLD keep every field. That holds when another processor loads the VMCS too,
+///   provided that the processor that last had it active cleared it first, as the SDM requires
+///   before a VMCS moves (§27.11.1): `vmptrld`'s caller guarantees that.
 pub struct Held {
     // Only ghost code reads the model, and plain builds erase it.
     #[allow(dead_code)]
@@ -538,8 +560,9 @@ pub unsafe fn vmclear(vmcs: u64) -> Result<(), VmFail>
 }
 
 /// Makes the VMCS at physical address `vmcs` current and active on this processor (§33.3
-/// VMPTRLD), with every field that it held, on whichever processor last had it, so its model
-/// (`Held`) stays true.
+/// VMPTRLD), with every field that it held, so its model (`Held`) stays true. That needs the
+/// VMCS active nowhere else, which the safety condition gives: a processor that had it active
+/// cleared it before this one loads it (§27.11.1).
 ///
 /// # Safety
 ///
@@ -590,8 +613,9 @@ pub fn vmread(field: u32) -> Result<u64, VmFail>
 }
 
 /// Writes `value` to the field with encoding `field` of the current VMCS (§33.3 VMWRITE,
-/// Appendix B), which `held` models: `held` then has the field's new value. After a failure, which
-/// writes no field, `held` claims nothing.
+/// Appendix B), which `held` models: `held` then has the field's new value, if the write is
+/// `writable`. After any other write, which may write only part of a field or drop bits of
+/// `value`, or after a failure, which writes no field, `held` claims nothing.
 ///
 /// # Safety
 ///
@@ -603,8 +627,11 @@ pub fn vmread(field: u32) -> Result<u64, VmFail>
 #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
 pub unsafe fn vmwrite(field: u32, value: u64, held: &mut Held) -> (r: Result<(), VmFail>)
     ensures
-        r is Ok ==> final(held).fields() == old(held).fields().insert(field, value),
-        r is Err ==> final(held).fields() == Map::<u32, u64>::empty(),
+        r is Ok && writable(field, value) ==> final(held).fields() == old(held).fields().insert(
+            field,
+            value,
+        ),
+        r is Err || !writable(field, value) ==> final(held).fields() == Map::<u32, u64>::empty(),
     opens_invariants none
     no_unwind
 {
