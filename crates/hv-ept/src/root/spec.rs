@@ -1,16 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The runs of frames that the root's identity EPT can map, and what it maps.
+//! The runs of frames that the root's identity tables can map, and what they map.
 
 use vstd::prelude::*;
 
 use super::*;
 use crate::child::spec::translations;
 use crate::child::{MAX_GFN, Page, Rights};
-use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::page_size;
 use hv_paging::mem::TableMem;
+use hv_paging::nested::{MemType, Nested};
 use hv_paging::table::spec::{disciplined, growing, low, translates};
 use hv_paging::table::{Leaf, PageTable};
 
@@ -26,8 +26,8 @@ pub open spec fn caps_ok(caps: Caps) -> bool {
     13 <= caps.maxphyaddr <= 52
 }
 
-/// The end of the frames that the root's EPT maps, and that hold its tables: 2^MAXPHYADDR, but
-/// no more than [`GPA_END`], where 4-level EPT stops.
+/// The end of the frames that the root's tables map, and that hold them: 2^MAXPHYADDR, but no
+/// more than [`GPA_END`], where 4-level nested paging stops.
 pub open spec fn max_phys(caps: Caps) -> u64 {
     if caps.maxphyaddr >= 48 {
         GPA_END
@@ -36,13 +36,14 @@ pub open spec fn max_phys(caps: Caps) -> u64 {
     }
 }
 
-/// Whether `t` is an EPT memory type: UC (0), WC (1), WT (4), WP (5), or WB (6).
+/// Whether `t` is the code of a memory type (`MemType::of_code`): UC (0), WC (1), WT (4), WP (5),
+/// or WB (6).
 pub open spec fn memtype_ok(t: u8) -> bool {
     t == 0 || t == 1 || t == 4 || t == 5 || t == 6
 }
 
-/// Whether the root's EPT can map `r`, with frames below `max`: its address is aligned, it has
-/// frames, they end by `max`, and its memory type is one that EPT defines.
+/// Whether the root's tables can map `r`, with frames below `max`: its address is aligned, it has
+/// frames, they end by `max`, and its memory type is one that MTRRs define.
 pub open spec fn run_ok(r: Run, max: u64) -> bool {
     &&& r.start % 0x1000 == 0
     &&& r.pages > 0
@@ -55,16 +56,16 @@ pub open spec fn sorted(r: Run, next: Run) -> bool {
     r.start + size(r.pages) <= next.start
 }
 
-/// Whether the root's EPT can map `runs` on a processor with `caps`: every run can be mapped, and
-/// the runs are sorted and disjoint.
+/// Whether the root's tables can map `runs` on a processor with `caps`: every run can be mapped,
+/// and the runs are sorted and disjoint.
 pub open spec fn valid(runs: Seq<Run>, caps: Caps) -> bool {
     &&& caps_ok(caps)
     &&& forall|k: int| 0 <= k < runs.len() ==> run_ok(#[trigger] runs[k], max_phys(caps))
     &&& forall|k: int| 0 < k < runs.len() ==> sorted(runs[k - 1], #[trigger] runs[k])
 }
 
-/// The highest level of the root's EPT whose entries map pages: 1 GiB pages if the processor has
-/// them and 2 MiB ones, 2 MiB pages if it has those.
+/// The highest level of the root's tables whose entries map pages: 1 GiB pages if the processor
+/// has them and 2 MiB ones, 2 MiB pages if it has those.
 pub open spec fn max_leaf(caps: Caps) -> u64 {
     if caps.page_2m && caps.page_1g {
         3
@@ -75,10 +76,19 @@ pub open spec fn max_leaf(caps: Caps) -> u64 {
     }
 }
 
-/// The attributes of the root's mappings with memory type `memtype`: readable, writable, and
-/// executable, with IPAT clear, and unmarked.
-pub open spec fn attrs(memtype: u8) -> Attrs {
-    Attrs { read: true, write: true, execute: true, memtype, ipat: false, mark: false }
+/// The memory type whose code is `code`, or UC if `code` names none.
+pub open spec fn memtype_of(code: u8) -> MemType {
+    match MemType::of_code(code) {
+        Some(m) => m,
+        None => MemType::Uncacheable,
+    }
+}
+
+/// The attributes, in format `F`, of the root's mappings with memory type `memtype`: readable,
+/// writable, and executable, with the root's PAT combining with the type (EPT: IPAT clear), and
+/// unmarked.
+pub open spec fn attrs<F: Nested>(memtype: u8) -> F::Attrs {
+    F::page(Rights { read: true, write: true, execute: true }, memtype_of(memtype), true, false)
 }
 
 /// Whether `gpa` is the address of one of the frames of `r`.
@@ -86,17 +96,20 @@ pub open spec fn in_run(r: Run, gpa: u64) -> bool {
     r.start <= gpa < r.start + size(r.pages)
 }
 
-/// Whether `view`, the view of the root's EPT, maps the frames of `runs` and nothing else: each
-/// guest-physical address of a run's frame onto itself, with the run's attributes, and no other
-/// address below `GPA_END`.
-pub open spec fn identity(view: spec_fn(u64) -> Option<Leaf<Attrs>>, runs: Seq<Run>) -> bool {
+/// Whether `view`, the view of the root's tables of format `F`, maps the frames of `runs` and
+/// nothing else: each guest-physical address of a run's frame onto itself, with the run's
+/// attributes, and no other address below `GPA_END`.
+pub open spec fn identity<F: Nested>(
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    runs: Seq<Run>,
+) -> bool {
     &&& forall|k: int, gpa: u64|
         #![trigger runs[k], view(gpa)]
         0 <= k < runs.len() && in_run(runs[k], gpa) ==> translates(
             view(gpa),
             gpa,
             gpa as int,
-            attrs(runs[k].memtype),
+            attrs::<F>(runs[k].memtype),
         )
     &&& forall|gpa: u64|
         #![trigger view(gpa)]
@@ -116,14 +129,18 @@ pub open spec fn covered(runs: Seq<Run>, k: int, x: u64) -> bool {
 
 /// `identity` for the first `k` runs, in terms of the walked bits of addresses: what `build`
 /// keeps as it maps the runs one after the other.
-pub open spec fn mapped(view: spec_fn(u64) -> Option<Leaf<Attrs>>, runs: Seq<Run>, k: int) -> bool {
+pub open spec fn mapped<F: Nested>(
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    runs: Seq<Run>,
+    k: int,
+) -> bool {
     &&& forall|c: int, x: u64|
         #![trigger runs[c], view(x)]
         0 <= c < k && in_low(runs[c].start, runs[c].pages, x) ==> translates(
             view(x),
             x,
             runs[c].start + (low(x) - low(runs[c].start)),
-            attrs(runs[c].memtype),
+            attrs::<F>(runs[c].memtype),
         )
     &&& forall|x: u64| #![trigger view(x)] !covered(runs, k, x) ==> view(x) is None
 }
@@ -142,18 +159,18 @@ pub open spec fn run_types(runs: Seq<Run>) -> IMap<u64, u8> {
     )
 }
 
-/// Whether `leaf`, the page that maps `gpa` in the root's EPT, is what the root's frames say: the
-/// identity with the frame's memory type if the root reaches the frame (it's in `types` and not
-/// `hidden`), and nothing otherwise.
-pub open spec fn reaches(
-    leaf: Option<Leaf<Attrs>>,
+/// Whether `leaf`, the page that maps `gpa` in the root's tables of format `F`, is what the root's
+/// frames say: the identity with the frame's memory type if the root reaches the frame (it's in
+/// `types` and not `hidden`), and nothing otherwise.
+pub open spec fn reaches<F: Nested>(
+    leaf: Option<Leaf<F::Attrs>>,
     types: IMap<u64, u8>,
     hidden: Set<u64>,
     gpa: u64,
 ) -> bool {
     let f = page(gpa);
     if types.contains_key(f) && !hidden.contains(f) {
-        translates(leaf, gpa, gpa as int, attrs(types[f]))
+        translates(leaf, gpa, gpa as int, attrs::<F>(types[f]))
     } else {
         leaf is None
     }
@@ -175,7 +192,7 @@ pub open spec fn retyped(types: IMap<u64, u8>, run: Run, upto: u64) -> IMap<u64,
 
 /// Whether no page of `view` contains both `b - 1` and `b`: a boundary that pages may end at
 /// but not cross.
-pub open spec fn clean(view: spec_fn(u64) -> Option<Leaf<Attrs>>, b: u64) -> bool {
+pub open spec fn clean<A>(view: spec_fn(u64) -> Option<Leaf<A>>, b: u64) -> bool {
     forall|v: u64|
         #![trigger view(v)]
         v < GPA_END && view(v) is Some ==> !(view(v)->0.addr < b < view(v)->0.addr + page_size(
@@ -183,8 +200,8 @@ pub open spec fn clean(view: spec_fn(u64) -> Option<Leaf<Attrs>>, b: u64) -> boo
         ))
 }
 
-impl<M: TableMem> RootEpt<M> {
-    /// The frames that the root's EPT maps or hid, by address, with their memory types.
+impl<F: Nested, M: TableMem> Root<F, M> {
+    /// The frames that the root's tables map or hid, by address, with their memory types.
     pub open(super) spec fn types(&self) -> IMap<u64, u8> {
         self.types@
     }
@@ -200,7 +217,7 @@ impl<M: TableMem> RootEpt<M> {
     }
 
     /// The tables.
-    pub open(super) spec fn table(&self) -> PageTable<Ept, M> {
+    pub open(super) spec fn table(&self) -> PageTable<F, M> {
         self.table
     }
 
@@ -212,7 +229,7 @@ impl<M: TableMem> RootEpt<M> {
     /// What each memory in the history translates each guest frame to.
     pub open spec fn memories(&self) -> Seq<Map<nat, Page>> {
         self.history().map_values(
-            |m: Map<u64, Seq<u64>>| translations::<Ept>(m, self.table().spec_root()),
+            |m: Map<u64, Seq<u64>>| translations::<F>(m, self.table().spec_root()),
         )
     }
 
@@ -224,7 +241,7 @@ impl<M: TableMem> RootEpt<M> {
         &&& old.history().len() <= self.history().len()
         &&& forall|k: int|
             0 <= k < old.history().len() ==> #[trigger] self.history()[k] == old.history()[k]
-        &&& disciplined::<Ept>(
+        &&& disciplined::<F>(
             self.history(),
             old.history().len() - 1,
             self.table().spec_root(),
@@ -249,9 +266,9 @@ impl<M: TableMem> RootEpt<M> {
         )
     }
 
-    /// The invariant: the tables are a well-formed 4-level EPT whose every address below
-    /// `GPA_END` `reaches` what the frames say, and every hidden frame keeps its slot, so that it
-    /// comes back without memory.
+    /// The invariant: the tables are well-formed 4-level tables of format `F` whose every address
+    /// below `GPA_END` `reaches` what the frames say, and every hidden frame keeps its slot, so
+    /// that it comes back without memory.
     pub open(super) spec fn wf(&self) -> bool {
         &&& self.table.wf()
         &&& self.table.spec_levels() == 4
@@ -265,7 +282,12 @@ impl<M: TableMem> RootEpt<M> {
             }
         &&& forall|f: u64| #[trigger] self.hidden@.contains(f) ==> self.types@.contains_key(f)
         &&& forall|gpa: u64|
-            gpa < GPA_END ==> reaches(#[trigger] self.table@(gpa), self.types@, self.hidden@, gpa)
+            gpa < GPA_END ==> reaches::<F>(
+                #[trigger] self.table@(gpa),
+                self.types@,
+                self.hidden@,
+                gpa,
+            )
         &&& forall|f: u64| #[trigger] self.hidden@.contains(f) ==> self.table.slot(f, 1)
     }
 }
