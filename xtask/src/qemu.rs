@@ -359,13 +359,11 @@ fn esp_files(
 /// passes them the disk's command line and the scenario's arguments.
 fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
-    let cmdline = root_cmdline(&boot.cmdline, root.cmdline.as_deref());
-    let toml = hv_toml(&cmdline)?;
-    Ok(boot.files(toml))
+    root_boot_files(boot, root.cmdline.as_deref())
 }
 
-/// The root's command line in a scenario: the disk's, then `no_timer_check`, then the scenario's
-/// arguments, if any.
+/// The ESP files that boot `boot`'s kernel and initramfs, with an hv.toml whose command line is the
+/// disk's, then `no_timer_check`, then the scenario's arguments, if any.
 ///
 /// At boot, Linux checks that the PIT's ticks reach it through the I/O APIC: more than 4 must arrive
 /// within 40,000,000,000/HZ TSC cycles, which it waits before it knows the TSC's frequency. Under
@@ -373,11 +371,15 @@ fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>
 /// with "IO-APIC + timer doesn't work!", although the route works. Only the scenarios skip the
 /// check: the disk's own command line, which the bare-metal image boots with (`cargo xtask image
 /// usb`), keeps it.
-fn root_cmdline(disk: &str, scenario: Option<&str>) -> String {
-    [disk, "no_timer_check", scenario.unwrap_or_default()]
-        .join(" ")
-        .trim()
-        .to_owned()
+fn root_boot_files(boot: RootBoot, args: Option<&str>) -> Result<Vec<(String, Vec<u8>)>> {
+    let cmdline = [
+        boot.cmdline.as_str(),
+        "no_timer_check",
+        args.unwrap_or_default(),
+    ]
+    .join(" ");
+    let toml = hv_toml(cmdline.trim())?;
+    Ok(boot.files(toml))
 }
 
 /// hvloader's configuration for hv and a root kernel and initramfs on the ESP, with `cmdline`. It

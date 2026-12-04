@@ -1,19 +1,37 @@
 use super::scenario::{Exit, Serial};
 use super::{
-    check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, root_cmdline,
+    check_exit, check_markers, check_outcome, first_missing, hv_toml, printable, root_boot_files,
     version,
 };
+use crate::esp::RootBoot;
 
 #[test]
-fn the_roots_cmdline_skips_linuxs_timer_check() {
-    // After the disk's command line, so that the scenario's own arguments, such as a quoted
-    // `systemd.run`, still come last.
+fn the_roots_hv_toml_skips_linuxs_timer_check() {
+    let boot = |cmdline: &str| RootBoot {
+        kernel: b"kernel".to_vec(),
+        initrd: b"initrd".to_vec(),
+        cmdline: cmdline.to_owned(),
+    };
+    // The root's command line, as hvloader reads it from the hv.toml on the ESP.
+    let cmdline = |files: Vec<(String, Vec<u8>)>| {
+        let (_, toml) = files
+            .into_iter()
+            .find(|(path, _)| path == "EFI/hv/hv.toml")
+            .unwrap();
+        let toml = String::from_utf8(toml).unwrap();
+        hvloader_core::config::parse(&toml)
+            .unwrap()
+            .root
+            .cmdline
+            .to_owned()
+    };
     let disk = "root=PARTUUID=0f1e console=ttyS1,115200";
-    assert_eq!(
-        root_cmdline(disk, Some("systemd.unit=multi-user.target")),
-        "root=PARTUUID=0f1e console=ttyS1,115200 no_timer_check systemd.unit=multi-user.target"
-    );
-    assert_eq!(root_cmdline(disk, None), format!("{disk} no_timer_check"));
+    // A scenario's arguments end with a quoted `systemd.run`, as child-linux's do; it stays last.
+    let args = r#"printk.devkmsg=on systemd.run="/usr/bin/sh -c 'exec bash /run/hv-esp/hv-test/driver.sh'""#;
+    let files = root_boot_files(boot(disk), Some(args)).unwrap();
+    assert_eq!(cmdline(files), format!("{disk} no_timer_check {args}"));
+    let files = root_boot_files(boot(disk), None).unwrap();
+    assert_eq!(cmdline(files), format!("{disk} no_timer_check"));
 }
 
 #[test]
