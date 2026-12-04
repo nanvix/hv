@@ -20,7 +20,9 @@
 //!   then can't steer hv's indirect branches.
 //!
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
-//! runs with it, can restore it on any CPU.
+//! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
+//! does between CPUs, so only the CPUs that enumerate the boot CPU's controls of the MSR run
+//! children (`Enumerated::same_controls`).
 
 use vstd::prelude::*;
 
@@ -53,6 +55,10 @@ pub const ARCH_CAPABILITIES: u32 = 1 << 29;
 
 /// CPUID.(EAX=7,ECX=2):EDX's BHI_CTRL: IA32_SPEC_CTRL has BHI_DIS_S.
 pub const BHI_CTRL: u32 = 1 << 4;
+
+/// CPUID.(EAX=7,ECX=2):EDX's bits that enumerate controls of IA32_SPEC_CTRL: PSFD, IPRED_CTRL,
+/// RRSBA_CTRL, DDPD_U, and BHI_CTRL.
+pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
 
 /// IA32_ARCH_CAPABILITIES's RDCL_NO: L1TF doesn't affect the CPU.
 pub const RDCL_NO: u64 = 1 << 0;
@@ -150,6 +156,26 @@ impl Enumerated {
         ||| self.leaf7_edx & MD_CLEAR != 0 && buffers
         ||| caps & FB_CLEAR != 0 && mmio
         ||| caps & RFDS_CLEAR != 0 && caps & RFDS_NO == 0
+    }
+
+    /// The controls of IA32_SPEC_CTRL that the CPU enumerates, which decide the values that the
+    /// MSR takes: CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB, STIBP, and SSBD, and
+    /// CPUID.(EAX=7,ECX=2):EDX's PSFD, IPRED_CTRL, RRSBA_CTRL, DDPD_U, and BHI_CTRL.
+    pub open spec fn controls(self) -> (u32, u32) {
+        (self.leaf7_edx & SPEC_CTRL_MSR, self.leaf7_2_edx & SPEC_CTRL_CONTROLS)
+    }
+
+    /// Whether CPU `e` enumerates the same controls of IA32_SPEC_CTRL as this one, so that the MSR
+    /// takes the same values on both. A guest writes the MSR natively, and a child's VP moves
+    /// between CPUs with the value that its guest wrote, which hv's entries load. So only the CPUs
+    /// with the boot CPU's controls run children: on one that lacked a control that the value
+    /// sets, the load would fault in hv.
+    pub fn same_controls(self, e: Enumerated) -> (r: bool)
+        ensures
+            r == (self.controls() == e.controls()),
+    {
+        self.leaf7_edx & SPEC_CTRL_MSR == e.leaf7_edx & SPEC_CTRL_MSR && self.leaf7_2_edx
+            & SPEC_CTRL_CONTROLS == e.leaf7_2_edx & SPEC_CTRL_CONTROLS
     }
 
     /// The mitigations for this CPU: IBPB and the L1D flush where the CPU has them and, for the

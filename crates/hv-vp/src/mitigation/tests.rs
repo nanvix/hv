@@ -174,3 +174,43 @@ fn a_late_cpu_with_the_msr_runs_no_guest_where_hv_leaves_it_alone() {
         assert!(!none.covers(late), "CPUID.7.0:EDX {bit:#x}");
     }
 }
+
+#[test]
+fn only_cpus_with_the_boot_cpus_spec_ctrl_controls_run_children() {
+    let boot = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    assert!(boot.same_controls(boot));
+    let without_bhi_ctrl = Enumerated {
+        leaf7_2_edx: 0,
+        ..boot
+    };
+    assert!(
+        !boot.same_controls(without_bhi_ctrl),
+        "a child's BHI_DIS_S would fault there"
+    );
+    assert!(!without_bhi_ctrl.same_controls(boot));
+    let with_stibp = Enumerated {
+        leaf7_edx: LEAF7 | STIBP,
+        ..boot
+    };
+    assert!(!boot.same_controls(with_stibp));
+    for bit in 0..5 {
+        let other = Enumerated {
+            leaf7_2_edx: BHI_CTRL ^ (1 << bit),
+            ..boot
+        };
+        assert!(!boot.same_controls(other), "CPUID.7.2:EDX bit {bit}");
+    }
+    let other_mitigations = Enumerated {
+        leaf7_edx: LEAF7 & !MD_CLEAR,
+        leaf7_2_edx: BHI_CTRL | (1 << 5),
+        arch_capabilities: 0,
+    };
+    assert!(
+        boot.same_controls(other_mitigations),
+        "only the MSR's controls count"
+    );
+}

@@ -228,7 +228,10 @@ hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler rest
 control goes in it only where every CPU has it. hv leaves the register alone only where no CPU has it: a CPU that lacks it,
 where another has it, runs no guest, since a guest's native writes of the register would otherwise stay in hv and
 reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
-value's controls, or if it has the register where hv leaves it alone.
+value's controls, or if it has the register where hv leaves it alone. A guest's own value of the register moves with
+its VP, and a child's VP moves between CPUs, so only the CPUs that enumerate the boot CPU's controls of the register run
+children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. Real CPUs,
+hybrid ones included, enumerate the same controls on every core, so this costs no CPU in practice.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
