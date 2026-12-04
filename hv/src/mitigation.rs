@@ -101,8 +101,9 @@ fn enumerated(index: usize) -> Enumerated {
 
 /// Has hv-vp's verified `SpecCtrl::shared` choose hv's IA32_SPEC_CTRL from what the online CPUs
 /// enumerated, which each CPU then takes (`apply`): a CPU that lacks the MSR where another has it
-/// can't take it, and runs no guest. The bootstrap processor runs this once the APs are online, and
-/// before any CPU enters a guest.
+/// can't take it, nor can a CPU that comes online later with the MSR where none had it, and such a
+/// CPU runs no guest. The bootstrap processor runs this once the APs are online, and before any
+/// CPU enters a guest.
 pub fn share() {
     let mut cpus = [Enumerated {
         leaf7_edx: 0,
@@ -129,9 +130,10 @@ pub fn share() {
 
 /// Hands the mitigations of the CPU that runs this, whose data is `cpu`, to hv-vmx's entry and
 /// exit, `vmx`, which loads hv's IA32_SPEC_CTRL, and has hv's NMI handler run with that value on
-/// the CPU (`nmi::protect_spec_ctrl`). Returns false, applying nothing, if the CPU can't take hv's
-/// value (`SpecCtrl::covers`), as when it came online after the bootstrap processor shared it and
-/// lacks one of its controls: the CPU must then run no guest.
+/// the CPU (`nmi::protect_spec_ctrl`). Returns false, applying nothing, if the CPU can't run guests
+/// with hv's value (`SpecCtrl::covers`), as when it came online after the bootstrap processor
+/// shared it and lacks one of its controls, or has the MSR where hv leaves it alone: the CPU must
+/// then run no guest.
 ///
 /// # Safety
 ///
@@ -165,8 +167,12 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
     // An NMI between an exit and the exit's branch-history clear runs the clear in its entry.
     nmi::protect_bhb(cpu, m.clear_bhb);
     // SAFETY: the CPU has what `m` turns on: IA32_SPEC_CTRL with the controls that the value sets
-    // (`covers`), and IA32_FLUSH_CMD where `choose` flushes L1D. hv's NMI entry restores the
-    // value that it finds, and nothing else in hv writes the MSR.
+    // (`covers`), and IA32_FLUSH_CMD where `choose` flushes L1D. The MSR takes every value that a
+    // guest gives it here: the root's vCPU runs only on this CPU, so its values are ones that this
+    // CPU took. Children, whose VPs move between CPUs, run only in tests so far (child-smoke and
+    // vmx-smoke), under QEMU, whose CPUs all enumerate the same controls; DispatchVp's glue must
+    // keep a child's value off a CPU that lacks one of its controls before it runs children. hv's
+    // NMI entry restores the value that it finds, and nothing else in hv writes the MSR.
     unsafe { vmx.set_mitigations(m) };
     ENUMERATIONS[index]
         .ibpb

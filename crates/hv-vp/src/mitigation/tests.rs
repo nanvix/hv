@@ -147,3 +147,30 @@ fn a_cpu_without_the_msr_runs_no_guest_where_another_has_it() {
     assert_eq!(none.value(), None);
     assert!(none.covers(no_msr));
 }
+
+#[test]
+fn a_late_cpu_with_the_msr_runs_no_guest_where_hv_leaves_it_alone() {
+    let no_msr = Enumerated {
+        leaf7_edx: LEAF7 & !IBRS_IBPB,
+        leaf7_2_edx: 0,
+        arch_capabilities: 0,
+    };
+    let none = SpecCtrl::shared(&[no_msr]);
+    assert_eq!(none.value(), None);
+    let late = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL,
+        arch_capabilities: IBRS_ALL,
+    };
+    assert!(
+        !none.covers(late),
+        "hv wouldn't switch the MSR, so its guests' writes would stay in hv"
+    );
+    for bit in [STIBP, SSBD] {
+        let late = Enumerated {
+            leaf7_edx: no_msr.leaf7_edx | bit,
+            ..no_msr
+        };
+        assert!(!none.covers(late), "CPUID.7.0:EDX {bit:#x}");
+    }
+}

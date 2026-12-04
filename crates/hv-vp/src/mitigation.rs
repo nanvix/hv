@@ -209,6 +209,14 @@ impl SpecCtrl {
         &&& self.bhi_dis_s ==> e.leaf7_2_edx & BHI_CTRL != 0
     }
 
+    /// CPU `e` can run guests with hv's value: it holds the value (`admits`), and it has the MSR
+    /// only where hv switches it. Where hv leaves the MSR alone, a guest's native writes of it
+    /// would stay in hv, and reach the next partition.
+    pub open spec fn fits(self, e: Enumerated) -> bool {
+        &&& self.admits(e)
+        &&& !self.msr ==> e.leaf7_edx & SPEC_CTRL_MSR == 0
+    }
+
     /// What the value can hold once CPU `e` is seen too: `e` can hold it, and so can every CPU
     /// that could hold it before.
     pub fn with(self, e: Enumerated) -> (r: SpecCtrl)
@@ -235,18 +243,19 @@ impl SpecCtrl {
     /// MSR can hold, so that hv switches the MSR wherever a CPU has it. A CPU that lacks it where
     /// another has it can't take the value (`covers`), so it runs no guest: were the value left
     /// off on every CPU instead, a guest's native writes of the MSR would stay in hv and reach the
-    /// next partition.
+    /// next partition. For the same reason, where none of `cpus` has the MSR, a CPU that comes
+    /// online later with it can't take the value either.
     pub fn shared(cpus: &[Enumerated]) -> (s: SpecCtrl)
         ensures
             forall|i: int|
                 0 <= i < cpus.len() && (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR != 0
-                    ==> s.admits(cpus@[i]),
+                    ==> s.fits(cpus@[i]),
             (exists|i: int|
                 0 <= i < cpus.len() && (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR != 0)
                 ==> s.msr,
             (forall|i: int|
                 0 <= i < cpus.len() ==> (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR == 0)
-                ==> forall|i: int| 0 <= i < cpus.len() ==> s.admits(#[trigger] cpus@[i]),
+                ==> forall|i: int| 0 <= i < cpus.len() ==> s.fits(#[trigger] cpus@[i]),
     {
         let mut any = false;
         let mut i: usize = 0;
@@ -284,11 +293,13 @@ impl SpecCtrl {
         s
     }
 
-    /// Whether CPU `e` can hold hv's value: a CPU that wasn't seen may lack one of its controls,
-    /// and then it must not run guests, since hv's entry and exit would load the value there.
+    /// Whether CPU `e` can run guests with hv's value (`fits`). A CPU that wasn't seen may lack one
+    /// of its controls, where hv's entry and exit would load the value, or have the MSR where hv
+    /// leaves it alone, which would keep its guests' writes of the MSR in hv. Either way, it must
+    /// not run guests.
     pub fn covers(self, e: Enumerated) -> (r: bool)
         ensures
-            r == self.admits(e),
+            r == self.fits(e),
     {
         let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
             e.arch_capabilities
@@ -296,7 +307,8 @@ impl SpecCtrl {
             0
         };
         (!self.msr || e.leaf7_edx & SPEC_CTRL_MSR != 0) && (!self.ibrs || caps & IBRS_ALL != 0) && (
-        !self.bhi_dis_s || e.leaf7_2_edx & BHI_CTRL != 0)
+        !self.bhi_dis_s || e.leaf7_2_edx & BHI_CTRL != 0) && (self.msr || e.leaf7_edx
+            & SPEC_CTRL_MSR == 0)
     }
 
     /// hv's IA32_SPEC_CTRL, or `None` where the CPUs lack the MSR (`shared`: where none has it), so

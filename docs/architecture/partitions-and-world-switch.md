@@ -224,8 +224,8 @@ CPUID and `IA32_ARCH_CAPABILITIES`, since a hybrid CPU's core types enumerate di
 hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler restores wherever the NMI lands, so a
 control goes in it only where every CPU has it. hv leaves the register alone only where no CPU has it: a CPU that lacks it,
 where another has it, runs no guest, since a guest's native writes of the register would otherwise stay in hv and
-reach the next partition. A CPU that comes online after hv chose the value, and lacks one of its controls, runs no guest
-either.
+reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
+value's controls, or if it has the register where hv leaves it alone.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then
