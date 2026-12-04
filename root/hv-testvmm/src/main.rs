@@ -22,8 +22,9 @@ struct Cli {
     /// The partition's memory, in MiB
     #[arg(long, default_value_t = 16)]
     memory_mib: u64,
-    /// Runs map-payload under the map stress: unmaps a guest page and maps it back ROUNDS times
-    /// while the payload runs, and checks that the payload never reaches an unmapped page
+    /// Runs map-payload under the map stress, with the VP's thread moving between CPUs: unmaps a
+    /// guest page and maps it back ROUNDS times while the payload runs, and checks that the payload
+    /// never reaches an unmapped page
     #[arg(long, value_name = "ROUNDS")]
     map_stress: Option<u32>,
     /// Completes the exit-latency benchmarks' writes to port 0xE0 and to guest page 0x3FFF_F000

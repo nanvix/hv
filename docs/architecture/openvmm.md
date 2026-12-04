@@ -12,10 +12,11 @@ other components.
 The backend lands in steps, and the sections below describe the design. On the fork's `hv/main`:
 - **Built:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID, reaches VP
   state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O and MMIO,
-  answers MSR exits, and runs OpenVMM's APIC: it injects the APIC's events through the run page, and halts a VP in
-  the VMM until its APIC has an event for it.
-- **In review, in this order:** starting APs with INIT and SIPI, which the backend ignores until then, so a child's
-  other VPs never start; the APIC's registers, through MMIO and MSRs; and then the Hyper-V interface.
+  answers MSR exits, and runs OpenVMM's APIC: it injects the APIC's events through the run page, halts a VP in the
+  VMM until its APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through
+  MMIO and MSRs. Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state,
+  which is in review on hv's side.
+- **In review:** the Hyper-V interface.
 
 Until a handler lands, its exit ends the run with an error that names it.
 
@@ -100,7 +101,8 @@ sequenceDiagram
   bit or hv's own leaves, and keeps only what hv reports that it can virtualize: features, the XSAVE layout, and
   address widths. Over that, it merges the VMM's own leaves, which can hide features but not add them, and the
   topology. It gives each VP its APIC ID, and hides the TSC-deadline timer, which the user-mode APIC lacks, and
-  x2APIC when the topology has none. The leaves from `0x4000_0000` belong to the VMM, for the Hyper-V interface.
+  x2APIC when the topology has none; where it has x2APIC, each APIC starts in x2APIC mode. The leaves from
+  `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write, such as a ROM, is
@@ -196,7 +198,9 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   VP.
 - hv injects external interrupts only from vector 16 on, so the VMM drops a PIC interrupt whose vector the guest
   put below 16, as only a real-mode BIOS does, and ends it on its PIC, as the guest's EOI would.
-- EOIs, the APIC page, which isn't mapped in the child, and the x2APIC MSRs reach the APIC as exits.
+- EOIs, the APIC page, which isn't mapped in the child, and the x2APIC MSRs reach the APIC as exits. The APIC's task
+  priority is the VP's CR8, which hv keeps, since hv handles a child's CR8 accesses itself: the VMM reads and sets it
+  through hv's register calls, so its priority class is all that the TPR holds.
 - INIT and SIPI are APIC work too: on INIT, the VMM resets the VP's registers and keeps it from running; on SIPI, it
   starts the VP in real mode at the start-up page.
 
@@ -230,6 +234,9 @@ children a TSC-based reference page instead of a clock MSR that exits on every r
 
 - Mapping a range that the guest may not write through `hvdrv`'s pins for reading alone, instead of a copy
   (`openvmm-virt-hv`).
+- Guest memory whose mapping changes while it's mapped, such as OpenVMM's device regions, which v0 refuses: either
+  `virt_hv` unmaps a range in hv whenever OpenVMM changes it, or `hvdrv` follows the VMM's address space itself, as
+  an MMU notifier would, which would change `hvdrv`'s design and is the owner's call (`openvmm-virt-hv`, later).
 
 Related: [root-side software](root-software.md), [exits and interrupts](exits-and-interrupts.md), [vLAPIC](vlapic.md),
 [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md).
