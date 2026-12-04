@@ -77,10 +77,11 @@ pub enum Part {
 impl Block {
     /// A VP's block, with its VMCS in the frame at `region`: inactive and clear, with the controls
     /// that hv always sets on `caps`'s processor, `filter`, a real-mode guest at address 0 with
-    /// its other registers 0, and no injection, window, timer, or translation. Its EPT pointer and
-    /// VPID are 0, which fail the entry checks until `set_translation`. `host` is a placeholder:
-    /// every entry writes the entering processor's host state. `child` tells whether the VP is a
-    /// child's, for good: hv-virt then enters it only with the exits that every child needs.
+    /// its other registers 0, and no injection, window, timer, translation, or TSC offset. Its EPT
+    /// pointer and VPID are 0, which fail the entry checks until `set_translation`. `host` is a
+    /// placeholder: every entry writes the entering processor's host state. `child` tells whether
+    /// the VP is a child's, for good: hv-virt then enters it only with the exits that every child
+    /// needs.
     ///
     /// # Safety
     ///
@@ -94,6 +95,7 @@ impl Block {
             b.guest().injection is None,
             !b.guest().interrupt_window && !b.guest().nmi_window,
             b.guest().timer is None,
+            b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
             b.is_canonical(),
             forall|c: virt::Caps| #[trigger]
@@ -904,7 +906,8 @@ impl ControlBlock for Block {
         }
     }
 
-    /// The offset goes in the VMCS's TSC-offset field, which `run` writes at each entry.
+    /// The TSC-offset field (`Unchecked::tsc_offset`), which every entry writes: "use TSC
+    /// offsetting" is always on.
     fn set_tsc_offset(&mut self, offset: u64) {
         self.vmcs.unchecked.tsc_offset = offset;
         proof {
