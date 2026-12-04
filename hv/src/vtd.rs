@@ -243,14 +243,20 @@ pub fn log(report: DmaFault) {
     }
 }
 
-/// Logs the faults that the units reported, at most `MAX_REPORTS`, and clears their records.
-pub fn log_faults(iommu: &mut Vtd) {
+/// Logs the faults that the units reported, at most `MAX_REPORTS`, clears their records, and
+/// returns how many recorded faults it logged.
+pub fn log_faults(iommu: &mut Vtd) -> usize {
+    let mut logged = 0;
     for _ in 0..MAX_REPORTS {
         let Some(report) = iommu.next_fault() else {
             break;
         };
+        if matches!(report, DmaFault::Recorded { .. }) {
+            logged += 1;
+        }
         log(report);
     }
+    logged
 }
 
 /// Frames for VT-d's tables, from the boot pool, one at a time: the pool hands each frame out
