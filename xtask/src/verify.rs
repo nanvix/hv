@@ -68,9 +68,12 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let threads = threads(args.threads, env::var_os(THREADS_VAR))?;
     let mut commands = Vec::new();
     for package in crates {
-        // A crate that trusts nothing must keep it that way, unless it uses VerusSync, whose
-        // generated code fails --no-cheating.
-        let no_cheating = !package.verus_sync && trust::findings(workspace, package)?.is_empty();
+        // A crate that trusts nothing, in its sources or in the macros of the workspace packages
+        // that it builds on, must keep it that way, unless it uses VerusSync, whose generated code
+        // fails --no-cheating.
+        let no_cheating = !package.verus_sync
+            && trust::findings(workspace, package)?.is_empty()
+            && trust::borrowed(workspace, package)?.is_empty();
         let mut cargo = workspace.cargo();
         // Unset, the verus driver sets VERUS_Z3_PATH for its children only, and then cargo
         // re-verifies everything on every run.

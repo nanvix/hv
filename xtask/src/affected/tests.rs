@@ -19,6 +19,9 @@ fn workspace() -> Vec<Package> {
         rlimit: None,
         verus_sync: false,
         dependencies: dependencies.iter().map(|&d| d.to_owned()).collect(),
+        builds_on: Vec::new(),
+        proc_macro: false,
+        roots: Vec::new(),
     };
     vec![
         package("hv-abi", "crates/hv-abi", &[]),
@@ -54,6 +57,16 @@ fn a_change_affects_its_package_and_every_dependent() {
 fn files_outside_every_package_affect_none() {
     assert_eq!(affected(&["docs/ci.md", "README.md"]), names(&[]));
     assert_eq!(affected(&[]), names(&[]));
+}
+
+#[test]
+fn a_change_in_fuzz_affects_the_fuzz_targets_alone() {
+    let fuzz = affected(&["fuzz/src/lib.rs", "fuzz/corpus/hypercalls/lifecycle"]);
+    assert_eq!(fuzz, names(&["fuzz"]));
+    assert_eq!(
+        affected(&["fuzz/Cargo.toml", "crates/hv-acpi/src/lib.rs"]),
+        names(&["fuzz", "hv-acpi"])
+    );
 }
 
 #[test]

@@ -29,8 +29,8 @@ use super::layout::spec::ascending;
 
 verus! {
 
-/// The e820 type of the memory-map kind `k`: RAM stays RAM, hv's memory is reserved, and the
-/// firmware's memory keeps its class.
+/// The e820 type of the memory-map kind `k`: RAM stays RAM, hv's memory and the firmware's MMIO
+/// are reserved, and the firmware's memory keeps its class.
 pub fn kind(k: MapKind) -> (r: Kind)
     ensures
         r == spec::kind(k),
@@ -39,7 +39,7 @@ pub fn kind(k: MapKind) -> (r: Kind)
         MapKind::Ram => Kind::Ram,
         MapKind::Hv => Kind::Reserved,
         MapKind::Firmware(f) => match f {
-            FirmwareKind::Reserved => Kind::Reserved,
+            FirmwareKind::Reserved | FirmwareKind::Mmio => Kind::Reserved,
             FirmwareKind::AcpiReclaim => Kind::Acpi,
             FirmwareKind::AcpiNvs => Kind::Nvs,
             FirmwareKind::Unusable => Kind::Unusable,

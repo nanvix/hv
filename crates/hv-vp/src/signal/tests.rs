@@ -184,6 +184,15 @@ fn init_resets_a_running_ap_to_the_init_state() {
 }
 
 #[test]
+fn init_drops_a_pending_single_step_trap() {
+    let mut block = running();
+    block.set_reg(Reg::PendingDebug, 0x10);
+    signal(&mut block, false, &[INIT, sipi(0x9a)]);
+    assert_eq!(block.activity, Activity::Active);
+    assert_eq!(block.reg(Reg::PendingDebug), 0);
+}
+
+#[test]
 fn init_at_an_ap_resets_the_state_outside_the_block_once() {
     assert_eq!(local_resets(false, &[INIT]), 1);
     assert_eq!(local_resets(false, &[INIT, sipi(0x9a), INIT]), 1);

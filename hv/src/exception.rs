@@ -3,9 +3,9 @@
 
 //! The exception stubs and handler. Every exception is fatal in hv, with one exception: a #GP at
 //! an instruction that hv's fixup table lists (`.hv_fixup`, which `hv_intrinsics::msr::try_write`
-//! adds its WRMSR to) resumes at the address that the table gives for it. Otherwise the handler
-//! logs a diagnostic and stops hv. NMIs aren't exceptions in this sense: vector 2's entry is the
-//! NMI handler, which returns (`nmi`).
+//! and `try_read` add their WRMSR and RDMSR to) resumes at the address that the table gives for
+//! it. Otherwise the handler logs a diagnostic and stops hv. NMIs aren't exceptions in this sense:
+//! vector 2's entry is the NMI handler, which returns (`nmi`).
 //!
 //! Each vector's stub pushes an error code of 0 unless the processor pushed one, then the vector,
 //! and jumps to a common stub that saves the general-purpose registers and calls the handler
@@ -18,12 +18,13 @@ use core::slice;
 use hv_intrinsics::cr;
 
 use crate::log::error;
-use crate::{gdt, stop};
+use crate::{gdt, mce, stop};
 
 /// The exception vectors.
 pub const VECTORS: usize = 32;
 const GENERAL_PROTECTION: u64 = 13;
 const PAGE_FAULT: u64 = 14;
+const MACHINE_CHECK: u64 = 18;
 
 /// The vectors' mnemonics (SDM Vol. 3A §7.15; #HV, #VC, and #SX are AMD's).
 const NAMES: [&str; VECTORS] = [
@@ -182,4 +183,8 @@ fn report(f: &Frame) {
         "r13 {:#018x} r14 {:#018x} r15 {:#018x}",
         f.r13, f.r14, f.r15
     );
+    // Last, since a fault while it reads them would end the report.
+    if f.vector == MACHINE_CHECK {
+        mce::report();
+    }
 }

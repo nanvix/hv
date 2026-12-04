@@ -2,9 +2,10 @@
 // Licensed under the MIT License.
 
 //! NMIs. An NMI is the kick that makes a CPU serve its mailbox (docs/architecture/root-partition.md),
-//! so hv returns from NMIs, unlike from exceptions. It takes them on their own stack (IST2).
+//! so hv returns from NMIs, unlike from exceptions. It takes them on their own stack (IST2). Once
+//! another CPU reports a fatal error, though, the NMI stops the CPU for good (`stop`).
 //!
-//! The CPU's kick flag says whether a kick explains an NMI (`smp::nmi`). An NMI that no kick
+//! The CPU's kick flag says whether a kick explains an NMI (`smp::take_kick`). An NMI that no kick
 //! explains comes from the platform or the root, which hv owes it: its root vCPU gets it as a
 //! virtual NMI (`root::nmi`), except on a parked CPU, which drops it for good, as a processor in
 //! the wait-for-SIPI state does. The handler must never fault: the fault's `iretq` would unblock
@@ -32,7 +33,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use hv_intrinsics::msr;
 
-use crate::{percpu, root, smp};
+use crate::{percpu, root, smp, stop, watchdog};
 
 /// IA32_SPEC_CTRL (SDM Vol. 4 Table 2-2).
 const SPEC_CTRL: u32 = 0x48;
@@ -53,7 +54,7 @@ global_asm!(
     ".irp register, rax,rcx,rdx,rsi,rdi,r8,r9,r10,r11",
     "push \\register",
     ".endr",
-    // The handler gets the processor's frame, above the nine registers.
+    // The processor's frame, above the nine registers, is the handler's argument.
     "lea rdi, [rsp + 72]",
     "cld",
     "call {handle}",
@@ -73,12 +74,12 @@ unsafe extern "C" {
 /// The frame that the processor pushes for an NMI in 64-bit mode (SDM Vol. 3A §7.14.2), which
 /// `iretq` returns through.
 #[repr(C)]
-struct Frame {
-    rip: u64,
-    cs: u64,
-    rflags: u64,
-    rsp: u64,
-    ss: u64,
+pub struct Frame {
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
 }
 
 extern "C" fn handle(frame: &mut Frame) {
@@ -88,7 +89,22 @@ extern "C" fn handle(frame: &mut Frame) {
     // The handler may have interrupted a record that holds the log's lock: what it logs skips the
     // lock while the flag is set.
     cpu.in_nmi.store(true, Ordering::Relaxed);
-    if !smp::nmi() {
+    // The kick goes first: what a kicker stored before kicking, the watchdog's request to report
+    // among them, is then visible below, even if its kick found this NMI already in flight.
+    let kicked = smp::take_kick();
+    // Once another CPU reports a fatal error, whose kick this may be, this CPU stops for good, with
+    // NMIs blocked, wherever the NMI interrupted it.
+    stop::park_if_stopping();
+    // The watchdog found the CPU in hv for too long: it reports where the NMI interrupted it, and
+    // stops hv. If the CPU went back to its partition since the check, the NMI is only a kick, and
+    // so it is once hv is stopping: a CPU that reports a fatal error, and then waits to reset,
+    // keeps its stamp, and a second report would cut the first one short.
+    if cpu.report.swap(false, Ordering::Acquire) && !stop::stopping() && watchdog::stuck(cpu) {
+        watchdog::report(cpu, frame);
+    }
+    smp::serve();
+    // An NMI that no kick explains is the root's, which its vCPU gets.
+    if !kicked {
         root::nmi(cpu);
     }
     rewind(frame);
