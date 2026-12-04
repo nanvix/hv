@@ -27,9 +27,13 @@ struct Cli {
     /// never reaches an unmapped page
     #[arg(long, value_name = "ROUNDS")]
     map_stress: Option<u32>,
+    /// Runs probe-payload's GPA probes: answers its reads of addresses above its memory, where hv
+    /// must map nothing, skips its writes, and checks that each access that exits is a probe
+    #[arg(long, conflicts_with = "map_stress")]
+    probe: bool,
     /// Completes the exit-latency benchmarks' writes to port 0xE0 and to guest page 0x3FFF_F000
     /// too, and prints the TSC's frequency and the RUN_VP round trips of their exits
-    #[arg(long, conflicts_with = "map_stress")]
+    #[arg(long, conflicts_with_all = ["map_stress", "probe"])]
     bench: bool,
     /// The payload's flat image
     payload: PathBuf,
@@ -56,6 +60,9 @@ fn run(cli: &Cli) -> Result<u8> {
         return vm.run_map_stress(rounds, stdout);
     }
     let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
+    if cli.probe {
+        return vm.run_probes(stdout);
+    }
     if !cli.bench {
         return vm.run(stdout);
     }

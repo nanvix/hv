@@ -6,10 +6,12 @@
 //! mode with interrupts off, identity-mapped memory, and the stack at the top of memory. It
 //! prints by writing bytes to port 0xE9, and ends by writing its exit status to port 0xF4. Under
 //! the map stress ([`TestVm::run_map_stress`]), another thread unmaps and maps back guest pages
-//! while it runs.
+//! while it runs; under the GPA probes ([`TestVm::run_probes`]), the VMM answers its accesses to
+//! addresses above its memory, where hv must map nothing.
 
 mod bench;
 mod cpus;
+mod probe;
 mod setup;
 mod stress;
 
@@ -23,6 +25,7 @@ use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit, Hv, MapFlags, Partition, Vp};
 
 pub use bench::{BENCH_MMIO, BENCH_PORT, RoundTrips, report};
+pub use probe::{ANSWER, PROBES, probes};
 pub use setup::PAYLOAD;
 pub use stress::{READY_PORT, STOP, WINDOW, WINDOW_PAGES};
 
