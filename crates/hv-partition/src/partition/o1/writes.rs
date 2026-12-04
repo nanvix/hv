@@ -29,7 +29,8 @@ use hv_paging::ept::cache::{
 };
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
-use hv_shootdown::refinement::{abs_cpu, protocol_ok};
+use hv_shootdown::refinement::proofs::lemma_reads_within;
+use hv_shootdown::refinement::{abs_cpu, covered, holds, protocol_ok};
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::{FrameState, State, TlbEntry};
@@ -112,11 +113,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.refines(st),
             protocol_ok(s),
             self.agrees(s),
-            forall|c: CpuId| #[trigger]
-                st.cpus.contains_key(c) ==> {
-                    &&& s.local.contains_key(c)
-                    &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
-                },
+            s.local.contains_key(c),
+            s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
             self.eptps_ok(eptp, caps),
             self.mem_ok(pm),
             self.cpus_ok(s, tlbs, caps, eptp),
@@ -189,7 +187,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 tlbs(c).combined.contains(cc) && combined_usable(cc, ctx) && cc.perms.allows(
                     AccessKind::Write,
                 ) && frame_number(cc.frame) == frame_number(a);
-            self.lemma_o1_reads(st, s, |d: CpuId| Set::<TlbEntry>::empty(), tlbs, pm, caps, eptp);
+            self.lemma_cache_ok(st, s, tlbs, pm, caps, eptp, c, q);
+            self.lemma_combined(
+                s,
+                c,
+                q,
+                s.local[c].flushed_gen(q),
+                tlbs(c),
+                self.dead()(q),
+                caps,
+                eptp(q),
+                self.ept_max_leaf(q),
+                self.ept_max_phys(q),
+                cc,
+            );
             choose|e: TlbEntry|
                 {
                     &&& #[trigger] self.o1_read(s, c, e)
@@ -201,9 +212,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// Between calls, a write that the guest that CPU `c` runs may make, by what `c` walks and
     /// caches, reaches a frame that isn't one of hv's. The translation that it goes through is one
-    /// that `o1_read` allows `c` (`lemma_guest_read`), so one that hv-spec's TLB holds
-    /// (`lemma_t4_o1`). hv-spec's TLB holds only current translations of the partition that a CPU
-    /// runs (`inv_tlbs`), and no address space translates to one of hv's frames (T2).
+    /// that `o1_read` allows `c` (`lemma_guest_read`), so one that hv-spec's CPU `c` caches: `c`'s
+    /// pairs are covered (`lemma_pairs_covered`), and hv-shootdown's `lemma_reads_within` puts the
+    /// translation among them. hv-spec's TLB holds only current translations of the partition that
+    /// a CPU runs (`inv_tlbs`), and no address space translates to one of hv's frames (T2). Only `c`
+    /// needs to run its partition: the other CPUs may be between two partitions.
     pub proof fn lemma_guest_write(
         &self,
         st: State,
@@ -221,42 +234,101 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(st),
             protocol_ok(s),
             self.agrees(s),
-            forall|c: CpuId| #[trigger]
-                st.cpus.contains_key(c) ==> {
-                    &&& s.local.contains_key(c)
-                    &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
-                    &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
-                },
+            st.cpus.contains_key(c),
+            s.local.contains_key(c),
+            st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode),
+            s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
             self.eptps_ok(eptp, caps),
             self.mem_ok(pm),
             self.cpus_ok(s, tlbs, caps, eptp),
-            st.cpus.contains_key(c),
             ctx.eptp == eptp(st.running(c).partition),
             may_access(pm, caps, tlbs(c), ctx, a, AccessKind::Write),
         ensures
             !st.hv_owned(frame_number(a) as nat),
     {
         let e = self.lemma_guest_read(st, s, tlbs, pm, caps, eptp, c, ctx, a);
-        let reads = |d: CpuId|
-            if d == c {
-                set![e]
-            } else {
-                Set::<TlbEntry>::empty()
+        let mems = |p: PartitionId| self.memories(p);
+        let from = |p: PartitionId, t: nat| self.start(p, t);
+        self.lemma_pairs_covered(st, s, c);
+        assert forall|p: PartitionId, t: nat| #[trigger]
+            s.local[c].tlb.contains((p, t)) implies covered(
+            mems(p),
+            from(p, t),
+            self.history(),
+            p,
+            t,
+            s.gens[p],
+        ) by {}
+        // The read's pair and memory, which `o1_read` names (`lemma_reads`).
+        self.lemma_reads(s);
+        let (t, k) = choose|t: nat, k: int|
+            #![trigger s.local[c].tlb.contains((e.partition, t)), self.memories(e.partition)[k]]
+            {
+                &&& s.local[c].tlb.contains((e.partition, t))
+                &&& self.start(e.partition, t) <= k < self.memories(e.partition).len()
+                &&& holds(self.memories(e.partition)[k], e.gfn, e.mapping)
             };
-        assert forall|d: CpuId, x: TlbEntry|
-            st.cpus.contains_key(d) && #[trigger] reads(d).contains(x) implies self.o1_read(
-            s,
-            d,
-            x,
-        ) by {
-            assert(d == c && x == e);
+        assert forall|x: TlbEntry| #[trigger] set![e].contains(x) implies exists|u: nat, j: int|
+            #![trigger s.local[c].tlb.contains((x.partition, u)), mems(x.partition)[j]]
+            {
+                &&& s.local[c].tlb.contains((x.partition, u))
+                &&& from(x.partition, u) <= j < mems(x.partition).len()
+                &&& holds(mems(x.partition)[j], x.gfn, x.mapping)
+            } by {
+            assert(x == e);
+            assert(mems(x.partition)[k] == self.memories(e.partition)[k]);
+            assert(s.local[c].tlb.contains((x.partition, t)));
+            assert(from(x.partition, t) <= k < mems(x.partition).len());
+            assert(holds(mems(x.partition)[k], x.gfn, x.mapping));
         }
-        self.lemma_t4_o1(st, s, reads);
-        assert(reads(c).contains(e));
+        lemma_reads_within(s, self.history(), c, mems, from, set![e]);
+        assert(set![e].contains(e));
         assert(st.cpus[c].tlb.contains(e));
         assert(st.tlb_current(e));
         lemma_inv_t2(st);
         assert(!st.hv_owned(st.aspace(e.partition)[e.gfn].frame));
+    }
+
+    /// Each pair that CPU `c` holds is of a live partition, at a generation up to its own, whose
+    /// EPT is covered from the memory at which that generation began: `lemma_t4`'s premise, for one
+    /// CPU. Between calls, no unmap or retirement is in progress.
+    proof fn lemma_pairs_covered(&self, st: State, s: ShootdownProtocol::State, c: CpuId)
+        requires
+            self.refines(st),
+            protocol_ok(s),
+            self.agrees(s),
+            s.local.contains_key(c),
+        ensures
+            forall|p: PartitionId, t: nat| #[trigger]
+                s.local[c].tlb.contains((p, t)) ==> covered(
+                    self.memories(p),
+                    self.start(p, t),
+                    self.history(),
+                    p,
+                    t,
+                    s.gens[p],
+                ),
+    {
+        self.cpus.lemma_view();
+        let l = s.local[c];
+        assert(l.ok(s.gens, s.last));
+        assert forall|p: PartitionId, t: nat| #[trigger] l.tlb.contains((p, t)) implies covered(
+            self.memories(p),
+            self.start(p, t),
+            self.history(),
+            p,
+            t,
+            s.gens[p],
+        ) by {
+            assert(s.ops.contains_key(p));
+            if s.ops[p] is Free {
+                assert(l.clean(p));
+            }
+            assert(!self.cpus.pending(p));
+            assert(self.cpus.generation(p) is Some);
+            self.lemma_covered(st, p, 0);
+            self.lemma_covered(st, p, t);
+        }
     }
 
     /// Between calls, guests' writes keep `mem_ok`. Each reaches a frame that isn't one of hv's

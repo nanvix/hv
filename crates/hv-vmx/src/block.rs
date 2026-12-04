@@ -99,9 +99,13 @@ impl Block {
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
             b.is_canonical(),
             forall|c: virt::Caps| #[trigger]
-                b.filter_ok(c) == spec::filter_frames_ok(filter.pa(), c.phys_width),
+                b.filter_ok(c) == spec::filter_frames_ok(
+                    filter.io_pa(),
+                    filter.msr_pa(),
+                    c.phys_width,
+                ),
     {
-        let pa = filter.pa();
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
         let choice = Choice {
             external_interrupts: false,
             idle_exits: false,
@@ -109,9 +113,9 @@ impl Block {
             user_wait: !child,
             eptp: 0,
             vpid: 0,
-            io_bitmap_a: pa,
-            io_bitmap_b: pa + 0x1000,
-            msr_bitmap: pa + 0x2000,
+            io_bitmap_a: io,
+            io_bitmap_b: io + 0x1000,
+            msr_bitmap: msr,
         };
         let checked = Checked {
             controls: vmcs::controls(caps, &choice),
@@ -756,10 +760,10 @@ impl ControlBlock for Block {
         crate::filter::spec::covered(msr)
     }
 
-    /// The bitmaps' three frames, from `Filter::pa`, are 4-KByte aligned and lie below
-    /// 2^`caps.phys_width`.
+    /// The bitmaps' three frames, the I/O bitmaps' two from `Filter::io_pa` and the MSR bitmap's at
+    /// `Filter::msr_pa`, are 4-KByte aligned and lie below 2^`caps.phys_width`.
     open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
-        spec::filter_frames_ok(filter.pa(), caps.phys_width)
+        spec::filter_frames_ok(filter.io_pa(), filter.msr_pa(), caps.phys_width)
     }
 
     /// The bitmaps that the controls name do (`Block::bitmaps_ok`).
@@ -883,11 +887,11 @@ impl ControlBlock for Block {
     }
 
     fn set_filter(&mut self, filter: &Filter) {
-        let pa = filter.pa();
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
         self.filter = *filter;
-        self.vmcs.checked.controls.io_bitmap_a = pa;
-        self.vmcs.checked.controls.io_bitmap_b = pa + 0x1000;
-        self.vmcs.checked.controls.msr_bitmap = pa + 0x2000;
+        self.vmcs.checked.controls.io_bitmap_a = io;
+        self.vmcs.checked.controls.io_bitmap_b = io + 0x1000;
+        self.vmcs.checked.controls.msr_bitmap = msr;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
