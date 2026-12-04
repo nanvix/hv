@@ -110,3 +110,11 @@ fn hv_handles_the_rest_itself() {
     }
     assert_eq!(root(Exit::Init), Disposition::Drop);
 }
+
+#[test]
+fn a_childs_machine_check_resets_and_the_root_takes_its_own() {
+    for entry in [false, true] {
+        assert_eq!(child(Exit::MachineCheck { entry }), Disposition::Reset);
+        assert_eq!(root(Exit::MachineCheck { entry }), Disposition::Handle);
+    }
+}
