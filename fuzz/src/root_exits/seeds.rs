@@ -186,6 +186,7 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         step(None, io(0x3f8, Width::Byte, true, true), 1),
         step(None, io(0x60, Width::Byte, false, true), 1),
         step(None, io(0x60, Width::Odd(3), false, false), 1),
+        step(None, io(0xffff, Width::Word, false, false), 1),
     ];
     // The caller completes an ICR write the same way, single step included.
     let icr = [once(), vec![step(rax(0x4500), msr(0x830, true), 2)]].concat();
