@@ -4,7 +4,7 @@
 use super::*;
 
 extern crate std;
-use crate::tests::{Observe, on_both_formats};
+use crate::tests::Observe;
 use hv_paging::mem::{DirectLoad, DirectMem};
 use std::alloc::{self, Layout};
 use std::vec::Vec;
@@ -107,27 +107,43 @@ impl Drop for Pool {
     }
 }
 
-on_both_formats!(
-    a_new_address_space_maps_nothing,
-    an_address_space_needs_a_root_table,
-    map_translates_guest_frames_with_their_rights,
-    the_childs_pat_applies_only_if_the_processor_self_snoops,
-    unmap_gives_back_the_tables_that_empty,
-    map_without_memory_changes_nothing,
-    protect_changes_only_the_rights,
-    a_large_page_maps_512_frames_with_one_leaf,
-    without_large_leaves_a_large_page_is_a_table_of_4k_leaves,
-    without_large_leaves_unmap_large_gives_back_the_table,
-    without_large_leaves_protect_large_changes_every_leaf,
-    without_large_leaves_map_large_needs_one_more_table,
-    contiguous_4k_pages_are_not_a_large_page,
-    unmap_large_removes_the_whole_page_and_its_tables,
-    protect_large_changes_only_the_rights,
-    map_large_without_memory_changes_nothing,
-    maps_any_says_whether_a_large_pages_frames_are_mapped,
-    allows_says_whether_the_tables_grant_an_access,
-    allows_walks_both_forms_of_a_large_page,
-);
+/// Defines the tests of this file on the nested format `$format`.
+macro_rules! cases {
+    ($format:ty) => {
+        crate::tests::instances!(
+            $format;
+            a_new_address_space_maps_nothing,
+            an_address_space_needs_a_root_table,
+            map_translates_guest_frames_with_their_rights,
+            the_childs_pat_applies_only_if_the_processor_self_snoops,
+            unmap_gives_back_the_tables_that_empty,
+            map_without_memory_changes_nothing,
+            protect_changes_only_the_rights,
+            a_large_page_maps_512_frames_with_one_leaf,
+            without_large_leaves_a_large_page_is_a_table_of_4k_leaves,
+            without_large_leaves_unmap_large_gives_back_the_table,
+            without_large_leaves_protect_large_changes_every_leaf,
+            without_large_leaves_map_large_needs_one_more_table,
+            contiguous_4k_pages_are_not_a_large_page,
+            unmap_large_removes_the_whole_page_and_its_tables,
+            protect_large_changes_only_the_rights,
+            map_large_without_memory_changes_nothing,
+            maps_any_says_whether_a_large_pages_frames_are_mapped,
+            allows_says_whether_the_tables_grant_an_access,
+            allows_walks_both_forms_of_a_large_page,
+        );
+    };
+}
+
+/// The tests on EPT.
+mod ept {
+    cases!(hv_paging::ept::Ept);
+}
+
+/// The tests on NPT.
+mod npt {
+    cases!(hv_paging::npt::Npt);
+}
 
 fn a_new_address_space_maps_nothing<F: Observe>() {
     let mut pool = Pool::new(1);

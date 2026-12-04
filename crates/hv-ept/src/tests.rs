@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! What the tests of the root's tables and the children's address spaces share: what they read of
-//! a page's attributes in either nested format, and a way to run each test on both formats.
+//! a page's attributes in either nested format, and a way to run each test on a format.
 
 use hv_paging::ept::{self, Ept};
 use hv_paging::hv::PAT;
@@ -36,27 +36,17 @@ impl Observe for Npt {
     }
 }
 
-/// Runs each named generic test on both formats, as the tests `ept::<name>` and `npt::<name>`.
-macro_rules! on_both_formats {
-    ($($name:ident),* $(,)?) => {
-        mod ept {
-            $(
-                #[test]
-                fn $name() {
-                    super::$name::<hv_paging::ept::Ept>();
-                }
-            )*
-        }
-
-        mod npt {
-            $(
-                #[test]
-                fn $name() {
-                    super::$name::<hv_paging::npt::Npt>();
-                }
-            )*
-        }
+/// Defines, for each named test function, which is generic over the nested format, a test of the
+/// same name that runs it on `$format`.
+macro_rules! instances {
+    ($format:ty; $($name:ident),* $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                super::$name::<$format>();
+            }
+        )*
     };
 }
 
-pub(crate) use on_both_formats;
+pub(crate) use instances;

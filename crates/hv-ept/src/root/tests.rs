@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use super::*;
-use crate::tests::{Observe, on_both_formats};
+use crate::tests::Observe;
 
 const WB: u8 = 6;
 const UC: u8 = 0;
@@ -134,21 +134,37 @@ fn translate<F: Observe>(table: &PageTable<F, DirectMem>, gpa: u64) -> Option<(u
     Some((leaf.addr + gpa % size, memtype, leaf.level))
 }
 
-on_both_formats!(
-    build_maps_each_run_at_its_own_address,
-    build_uses_the_pages_that_the_processor_has,
-    build_checks_the_runs_and_needs_frames,
-    new_maps_the_runs_with_nothing_hidden,
-    hide_splits_the_page_around_the_frame_and_reveal_needs_no_memory,
-    hide_without_memory_changes_nothing,
-    retype_splits_only_the_pages_that_cross_the_runs_ends,
-    split_at_keeps_the_types_and_retype_within_needs_no_memory,
-    retype_of_whole_pages_needs_no_memory,
-    retype_without_memory_changes_no_type,
-    retype_without_memory_for_the_end_changes_no_type,
-    retype_up_to_the_end_of_the_space_splits_nothing_at_zero,
-    retype_passes_hidden_frames,
-);
+/// Defines the tests of this file that build tables on the nested format `$format`.
+macro_rules! cases {
+    ($format:ty) => {
+        crate::tests::instances!(
+            $format;
+            build_maps_each_run_at_its_own_address,
+            build_uses_the_pages_that_the_processor_has,
+            build_checks_the_runs_and_needs_frames,
+            new_maps_the_runs_with_nothing_hidden,
+            hide_splits_the_page_around_the_frame_and_reveal_needs_no_memory,
+            hide_without_memory_changes_nothing,
+            retype_splits_only_the_pages_that_cross_the_runs_ends,
+            split_at_keeps_the_types_and_retype_within_needs_no_memory,
+            retype_of_whole_pages_needs_no_memory,
+            retype_without_memory_changes_no_type,
+            retype_without_memory_for_the_end_changes_no_type,
+            retype_up_to_the_end_of_the_space_splits_nothing_at_zero,
+            retype_passes_hidden_frames,
+        );
+    };
+}
+
+/// The tests on EPT.
+mod ept {
+    cases!(hv_paging::ept::Ept);
+}
+
+/// The tests on NPT.
+mod npt {
+    cases!(hv_paging::npt::Npt);
+}
 
 fn build_maps_each_run_at_its_own_address<F: Observe>() {
     let arena = Arena::new(16);
