@@ -19,14 +19,16 @@ use hv_spec::hypercall::proofs::lemma_returned_pool_moves;
 use hv_spec::hypercall::{Hypercall, Outcome, Output, Status, cpl, effect, hypercall, returned};
 use hv_spec::invariant::inv;
 use hv_spec::prim::{CpuId, ROOT, Regs, VpRef};
-use hv_spec::state::State;
+use hv_spec::state::{State, TlbEntry};
+use hv_spec::theorems::t4_tlb_safety;
 
 use super::spec::{
     applied, encodes, failed, handled, handled_in, ran, rep_outcome, simple_mid, simple_outcome,
-    wrote,
+    with_caches, wrote,
 };
 use super::{Return, VmcallRegs};
 use crate::call::spec::{simple_ran, simple_wrote};
+use crate::handler::Model;
 use crate::rep::{self, RepCall};
 use decode::decode;
 
@@ -117,6 +119,32 @@ pub proof fn lemma_t7(
         };
     assert(lin.cpus.contains_key(cpu));
     lemma_hypercall(lin, mid, after, cpu, decode(lin, i), outcome, len);
+}
+
+/// T4 for hv's CPUs, next to T7: whenever the components refine `s` with the CPUs' real caches
+/// `reads`, as they refine the state after each VMCALL that `handle` runs, hv-spec's T4
+/// (`hv_spec::theorems::t4_tlb_safety`) holds with those caches (`with_caches`). A CPU uses only
+/// current translations of the partition that it runs, and holds a stale one of another partition
+/// only while its flushed generation is behind, so it flushes it before it runs that partition.
+pub proof fn lemma_t4<H: Model>(h: &H, s: State, reads: spec_fn(CpuId) -> Set<TlbEntry>)
+    requires
+        h.refines(s),
+        h.caches(s, reads),
+    ensures
+        t4_tlb_safety(with_caches(s, reads)),
+{
+    h.lemma_t4(s, reads);
+    let w = with_caches(s, reads);
+    assert forall|c: CpuId, e: TlbEntry|
+        w.cpus.contains_key(c) && #[trigger] w.cpus[c].tlb.contains(e) implies {
+        &&& s.cpus.contains_key(c)
+        &&& s.cpus[c].tlb.contains(e)
+        &&& w.running(c) == s.running(c)
+        &&& w.cpus[c].flushed_gen(e.partition) == s.cpus[c].flushed_gen(e.partition)
+    } by {
+        assert(s.cpus.contains_key(c));
+        assert(reads(c).subset_of(s.cpus[c].tlb));
+    }
 }
 
 /// The root's CPL, which hv-spec reads from SS's attributes in the TLFS segment format at bit 112
