@@ -175,7 +175,10 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         match route(info.exit, root, false, false) {
             Disposition::Deliver | Disposition::Drop => {}
             Disposition::Handle
-                if matches!(info.exit, Exit::Exception { .. } | Exit::MachineCheck) =>
+                if matches!(
+                    info.exit,
+                    Exit::Exception { .. } | Exit::MachineCheck { .. }
+                ) =>
             {
                 let Reflection::Inject {
                     now,
@@ -713,11 +716,12 @@ fn the_root_takes_its_machine_check_and_a_childs_leaves_the_loop() {
     let mut root = root_block(0x1000, caps(true));
     root.set_reg(Reg::Rflags, IF | 2);
     cpu.load(&mut root);
-    // A machine check during the entry that injected an interrupt: #MC goes first.
-    let interrupt = Injection::Interrupt { vector: 0x30 };
-    let mut entry = Run::exit(Exit::MachineCheck, 0);
-    entry.exit.interrupted = Some(interrupt);
-    cpu.script([entry, Run::exit(Exit::Hypercall, 3)]);
+    // A machine check fails the entry that would have injected an interrupt: #MC goes first, and
+    // the interrupt, which the guest never took, waits.
+    cpu.script([
+        Run::exit(Exit::MachineCheck { entry: true }, 0),
+        Run::exit(Exit::Hypercall, 3),
+    ]);
     let mut pending = Pending::interrupt(0x30);
     assert_eq!(
         run(&mut cpu, &mut root, &mut pending, true),
@@ -727,16 +731,17 @@ fn the_root_takes_its_machine_check_and_a_childs_leaves_the_loop() {
         vector: 18,
         error_code: None,
     };
-    assert_eq!(root.injected, [interrupt, mc]);
+    assert_eq!(root.injected, [mc]);
     assert_eq!(pending, Pending::interrupt(0x30));
 
     let mut cpu = Cpu::new(0, caps(true));
     let mut vp = child(0x1000);
     cpu.load(&mut vp);
-    cpu.script([Run::exit(Exit::MachineCheck, 0)]);
+    let machine_check = Exit::MachineCheck { entry: false };
+    cpu.script([Run::exit(machine_check, 0)]);
     assert_eq!(
         run(&mut cpu, &mut vp, &mut Pending::default(), false),
-        stop(Exit::MachineCheck, 0)
+        stop(machine_check, 0)
     );
     assert!(vp.injected.is_empty(), "hv never reflects a child's #MC");
 }

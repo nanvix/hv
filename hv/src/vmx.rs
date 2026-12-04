@@ -14,13 +14,14 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use hv_abi::boot::BootInfo;
 use hv_virt::caps::Caps;
+use hv_vmx::caps::LargeLeaves;
 use hv_vmx::cpu::{self, HostTables, Region};
 use hv_vmx::offer;
 
 use crate::gdt;
 use crate::idt;
 use crate::log::{error, info};
-use crate::percpu::{MAX_CPUS, PerCpu};
+use crate::percpu::{self, MAX_CPUS, PerCpu};
 
 /// The CPUs' VMXON regions, by CPU index.
 static mut REGIONS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS];
@@ -30,12 +31,14 @@ static mut REGIONS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS]
 /// processor records it before any CPU enters VMX operation.
 static IMAGE_OFFSET: AtomicU64 = AtomicU64::new(0);
 
-/// What the CPUs share: written once (`claimed`), then `published`.
+/// What the CPUs share: written once (`claimed`), then `published`, with the CPUs that share the
+/// capabilities (`members`, a bit per CPU index), which alone run guests.
 struct Shared {
     claimed: AtomicBool,
     published: AtomicBool,
     caps: UnsafeCell<Option<Caps>>,
     large_leaves: UnsafeCell<Option<bool>>,
+    members: AtomicU64,
 }
 
 // SAFETY: only the call to `share` that claims the shared values writes them, before it publishes
@@ -47,6 +50,7 @@ static SHARED: Shared = Shared {
     published: AtomicBool::new(false),
     caps: UnsafeCell::new(None),
     large_leaves: UnsafeCell::new(None),
+    members: AtomicU64::new(0),
 };
 
 /// The physical address of `addr`, a linear address in hv's image.
@@ -111,10 +115,14 @@ fn tables(cpu: &PerCpu) -> HostTables {
 }
 
 /// Logs how many of the online CPUs are in VMX root operation, and publishes the capabilities that
-/// they all share (`hv_vmx::offer::meet` over their offers), so that hv-virt's generic code sees
-/// the same capabilities on every CPU: each CPU adopts them (`Cpu::share`) before it runs a guest.
-/// It also publishes, and logs, how children's large pages are backed (`large_leaves`). Only the
-/// first call publishes.
+/// the ones that run guests share (`hv_vmx::offer::meet` over their offers), so that hv-virt's
+/// generic code sees the same capabilities on every one: each adopts them (`Cpu::share`) before it
+/// runs a guest. Those CPUs are the ones online and in VMX operation now whose capabilities that
+/// VM-entry checks depend on are the bootstrap processor's, as hv-virt requires
+/// (`Processor::EntryCaps`). Any other CPU, such as an AP that comes online only after this, runs
+/// no guests (`shared`). It also publishes, and logs, how children's large pages are backed
+/// (`large_leaves`), as the verified `hv_vmx::caps::LargeLeaves` decides from every CPU in VMX
+/// operation. Only the first call publishes.
 ///
 /// # Safety
 ///
@@ -122,24 +130,47 @@ fn tables(cpu: &PerCpu) -> HostTables {
 /// state mutably (`PerCpu::vmx_mut`), and holds no mutable reference to its own.
 pub unsafe fn share(cpus: &[PerCpu]) {
     let online = || cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire));
-    // SAFETY: this is the bootstrap processor, which reads its own VMX state and an AP's once it
-    // has seen the AP online; the APs hold theirs mutably only once the shared capabilities are
-    // published, below.
-    let vmx = || online().filter_map(|cpu| unsafe { cpu.vmx() });
-    let met = vmx()
-        .map(|vmx| vmx.caps().offer())
-        .reduce(|a, b| offer::meet(&a, &b));
-    let large_leaves = vmx()
-        .map(|vmx| vmx.caps().pschange_mc_no())
-        .reduce(|a, b| a && b);
+    /// The VMX state of `cpu`, as the bootstrap processor reads it here.
+    fn vmx(cpu: &PerCpu) -> Option<&hv_vmx::cpu::Cpu> {
+        // SAFETY: this is the bootstrap processor, which reads its own VMX state and an AP's once
+        // it has seen the AP online; the APs hold theirs mutably only once the shared capabilities
+        // are published, below.
+        unsafe { cpu.vmx() }
+    }
+    let bsp = cpus.first().and_then(vmx);
+    let mut members = 0u64;
+    let mut met = None;
+    let mut count = 0;
+    let mut leaves = LargeLeaves::start();
+    for cpu in online() {
+        let Some(this) = vmx(cpu) else {
+            continue;
+        };
+        count += 1;
+        leaves.add(this.caps());
+        if !bsp.is_some_and(|bsp| bsp.caps().same_entry_caps(this.caps())) {
+            error!(
+                "vmx: CPU {}: VMX capabilities unlike the bootstrap processor's: it runs no guests",
+                cpu.index
+            );
+            continue;
+        }
+        members |= 1 << cpu.index;
+        let own = this.caps().offer();
+        met = Some(match met {
+            Some(met) => offer::meet(&met, &own),
+            None => own,
+        });
+    }
+    let large_leaves = met.map(|_| leaves.allowed());
     info!(
-        "vmx: {} of {} online CPUs in VMX operation",
-        vmx().count(),
-        online().count()
+        "vmx: {count} of {} online CPUs in VMX operation, {} to run guests",
+        online().count(),
+        members.count_ones()
     );
     match large_leaves {
         Some(true) => info!("vmx: children's large pages: 2 MiB EPT leaves"),
-        Some(false) => info!("vmx: children's large pages: 4 KiB EPT entries (iTLB multihit)"),
+        Some(false) => info!("vmx: children's large pages: tables of 4 KiB EPT entries"),
         None => {}
     }
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
@@ -151,26 +182,33 @@ pub unsafe fn share(cpus: &[PerCpu]) {
         *SHARED.caps.get() = met;
         *SHARED.large_leaves.get() = large_leaves;
     }
+    SHARED.members.store(members, Ordering::Relaxed);
     SHARED.published.store(true, Ordering::Release);
 }
 
-/// The capabilities that every CPU in VMX operation shares, once the bootstrap processor has
-/// published them (`share`); `None` before, or if no CPU is in VMX operation.
+/// The capabilities that the CPUs that run guests share, once the bootstrap processor has
+/// published them (`share`), for the CPU that runs this: `None` before, or if this CPU runs no
+/// guests, because it wasn't online and in VMX operation then, or its capabilities that VM-entry
+/// checks depend on aren't the bootstrap processor's.
 pub fn shared() -> Option<Caps> {
-    if SHARED.published.load(Ordering::Acquire) {
-        // SAFETY: the capabilities never change once published.
-        unsafe { *SHARED.caps.get() }
-    } else {
-        None
+    if !SHARED.published.load(Ordering::Acquire) {
+        return None;
     }
+    let member = 1u64 << percpu::current().index;
+    if SHARED.members.load(Ordering::Relaxed) & member == 0 {
+        return None;
+    }
+    // SAFETY: the capabilities never change once published.
+    unsafe { *SHARED.caps.get() }
 }
 
 /// Whether children's large pages may be 2 MiB EPT leaves: whether every CPU in VMX operation
-/// enumerates PSCHANGE_MC_NO (`hv_vmx::caps::Caps::pschange_mc_no`). If one doesn't, a guest
-/// could cause a machine check on it by executing from a page whose size its EPT changes (iTLB
-/// multihit, CVE-2018-12207), and a child's VPs may run on any CPU, so every child's large page is
-/// a table of 512 4-KiB entries instead (owner decision, 2026-12-02). `None` before the bootstrap
-/// processor publishes it (`share`), or if no CPU is in VMX operation.
+/// allows them (`hv_vmx::caps::LargeLeaves`): its EPT supports 2-MByte pages, without which such a
+/// leaf is an EPT misconfiguration, and it enumerates PSCHANGE_MC_NO, without which a guest could
+/// cause a machine check on it by executing from a page whose size its EPT changes (iTLB
+/// multihit, CVE-2018-12207). A child's VPs may run on any CPU, so if one CPU doesn't allow them,
+/// every child's large page is a table of 512 4-KiB entries instead (owner decision, 2026-12-02).
+/// `None` before the bootstrap processor publishes it (`share`), or if no CPU is in VMX operation.
 pub fn large_leaves() -> Option<bool> {
     if SHARED.published.load(Ordering::Acquire) {
         // SAFETY: the shared values never change once published.
