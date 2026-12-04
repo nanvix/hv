@@ -83,6 +83,11 @@ impl Bundle {
             "plan.toml has format {}, not {FORMAT}",
             plan.format
         );
+        // The run's name names the report's directory.
+        ensure!(
+            name(&plan.run),
+            "plan.toml: the run's name breaks the formats' rule for names"
+        );
         let mut problems = Vec::new();
         let mut state: Option<State> = json(dir, "state.json", &mut problems);
         if let Some(state) = &mut state {
@@ -118,6 +123,24 @@ fn json<T: DeserializeOwned>(dir: &Path, path: &str, problems: &mut Vec<String>)
     parse()
         .map_err(|error| problems.push(format!("{path}: {error:#}")))
         .ok()
+}
+
+/// Whether `name` keeps the formats' rule for names, which become file names: 1 to 32 lowercase
+/// letters, digits, and `-`, starting with a letter or a digit, and none of Windows' reserved
+/// device names.
+fn name(name: &str) -> bool {
+    const RESERVED: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let device = |prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9'))
+    };
+    let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    (1..=32).contains(&name.len())
+        && name.bytes().all(allowed)
+        && !name.starts_with('-')
+        && !RESERVED.contains(&name)
+        && !device("com")
+        && !device("lpt")
 }
 
 fn scrub(text: &mut Option<String>) {

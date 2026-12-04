@@ -47,8 +47,7 @@ fn patterns(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let (mut at, mut copied) = (0, 0);
     while at < bytes.len() {
-        let after = |b: u8| b.is_ascii_hexdigit() || b == b'-' || b == b':';
-        let found = if at > 0 && after(bytes[at - 1]) {
+        let found = if continues(bytes, at) {
             None
         } else if shape(bytes, at, &[8, 4, 4, 4, 12], b'-') {
             Some((36, "<uuid>"))
@@ -71,8 +70,28 @@ fn patterns(line: &str) -> String {
     out
 }
 
+/// Whether the hex digits at `at` continue those before them, as a longer value's later groups
+/// do: the byte before is a hex digit, or a separator after a word of hex digits. A separator
+/// after another word, such as a label's `MAC:`, starts a new value.
+fn continues(bytes: &[u8], at: usize) -> bool {
+    let Some(&before) = at.checked_sub(1).and_then(|before| bytes.get(before)) else {
+        return false;
+    };
+    if before.is_ascii_hexdigit() {
+        return true;
+    }
+    if before != b':' && before != b'-' {
+        return false;
+    }
+    let word: Vec<u8> = (bytes[..at - 1].iter().rev())
+        .take_while(|b| b.is_ascii_alphanumeric())
+        .copied()
+        .collect();
+    !word.is_empty() && word.iter().all(u8::is_ascii_hexdigit)
+}
+
 /// Whether `bytes` hold, from `at` on, groups of hex digits of these lengths separated by
-/// `separator`, with neither a hex digit nor the separator right after them.
+/// `separator`, and no more of them: no hex digit right after, nor the separator and a hex digit.
 fn shape(bytes: &[u8], mut at: usize, groups: &[usize], separator: u8) -> bool {
     for (index, &length) in groups.iter().enumerate() {
         if index > 0 {
@@ -89,9 +108,8 @@ fn shape(bytes: &[u8], mut at: usize, groups: &[usize], separator: u8) -> bool {
         }
         at += length;
     }
-    !bytes
-        .get(at)
-        .is_some_and(|&b| b.is_ascii_hexdigit() || b == separator)
+    let hex = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_hexdigit);
+    !hex(at) && !(bytes.get(at) == Some(&separator) && hex(at + 1))
 }
 
 #[cfg(test)]

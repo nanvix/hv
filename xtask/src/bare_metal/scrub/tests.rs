@@ -25,6 +25,9 @@ fn drops_serials_asset_tags_uuids_and_macs() {
             "link/ether <mac> brd <mac>",
         ),
         ("eth0: MAC 02-00-00-AA-BB-CC, up", "eth0: MAC <mac>, up"),
+        ("MAC:02:00:00:aa:bb:cc", "MAC:<mac>"),
+        ("UUID:01234567-89ab-cdef-0123-456789ABCDEF", "UUID:<uuid>"),
+        ("addr 02:00:00:aa:bb:cc: link up", "addr <mac>: link up"),
     ];
     for (raw, scrubbed) in cases {
         assert_eq!(line(raw), scrubbed, "{raw}");
@@ -39,6 +42,7 @@ fn keeps_what_debugging_needs() {
         "commit 0123456789abcdef0123456789abcdef01234567 at 12:34:56",
         "pci 0000:00:1f.3: [8086:1234] type 00 class 0x040300",
         "fe80::1, and 02:00:00:aa:bb:cc:dd, which is no MAC",
+        "inet6 fe80::200:ff:fe00:1/64 and EUI-64 02-00-00-ff-fe-aa-bb-cc",
         "Serial Number:",
     ] {
         assert_eq!(line(kept), kept);

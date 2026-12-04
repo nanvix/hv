@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::{env, fs, process};
 
 use super::super::bundle::Bundle;
-use super::{facts, markdown};
+use super::{facts, markdown, write};
 
 const PLAN: &str = r#"
 format = 1
@@ -103,5 +103,44 @@ fn needs_a_plan_of_its_format_but_not_a_state() {
     assert!(bundle.problems[0].starts_with("state.json: "));
     fs::remove_file(dir.join("plan.toml")).unwrap();
     assert!(Bundle::load(&dir).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn refuses_a_run_that_names_no_file_of_its_own() {
+    for run in [
+        "../../outside",
+        "/out",
+        "",
+        "-a",
+        "Lab",
+        "nul",
+        "com1",
+        &"a".repeat(33),
+    ] {
+        let plan = PLAN.replace("lab-a-001", run);
+        let dir = bundle("run", &[("plan.toml", &plan)]);
+        let error = Bundle::load(&dir).err().unwrap();
+        assert!(error.to_string().contains("name"), "{run}: {error:#}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn scrubs_every_string_that_it_writes() {
+    let mac = "02-00-00-aa-bb-cc";
+    let plan = PLAN
+        .replace("lab-a-001", mac)
+        .replace("\"debug\"", "\"02-00-00-aa-bb-dd\"");
+    let dir = bundle("scrub", &[("plan.toml", &plan)]);
+    let out = dir.join("report");
+    write(&Bundle::load(&dir).unwrap(), &out).unwrap();
+    for file in ["report.md", "facts.json"] {
+        let text = fs::read_to_string(out.join(file)).unwrap();
+        assert!(
+            text.contains("<mac>") && !text.contains("02-00-00"),
+            "{file}:\n{text}"
+        );
+    }
     fs::remove_dir_all(&dir).unwrap();
 }

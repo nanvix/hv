@@ -10,8 +10,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::bundle::{Bundle, Step};
+use super::scrub;
 
 #[derive(Serialize)]
 struct Facts<'a> {
@@ -36,16 +38,32 @@ struct StepFacts<'a> {
     reason: Option<&'a str>,
 }
 
-/// Writes `bundle`'s report to `out`.
+/// Writes `bundle`'s report to `out`. Every string that it writes is scrubbed once more, whatever
+/// field of the bundle it comes from.
 pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
     let facts = facts(bundle);
+    let mut json = serde_json::to_value(&facts)?;
+    scrub_strings(&mut json);
+    let md: String = markdown(&facts)
+        .lines()
+        .map(|line| scrub::line(line) + "\n")
+        .collect();
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
     fs::write(
         out.join("facts.json"),
-        serde_json::to_string_pretty(&facts)? + "\n",
+        serde_json::to_string_pretty(&json)? + "\n",
     )?;
-    fs::write(out.join("report.md"), markdown(&facts))?;
+    fs::write(out.join("report.md"), md)?;
     Ok(())
+}
+
+fn scrub_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = scrub::line(text),
+        Value::Array(values) => values.iter_mut().for_each(scrub_strings),
+        Value::Object(fields) => fields.values_mut().for_each(scrub_strings),
+        _ => {}
+    }
 }
 
 fn facts(bundle: &Bundle) -> Facts<'_> {
