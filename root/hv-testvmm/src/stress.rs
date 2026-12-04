@@ -54,26 +54,31 @@ struct State {
     /// The payload has touched every page.
     ready: bool,
     mapped: [bool; WINDOW_PAGES],
+    /// The stress has done all its rounds, and is about to set the stop word.
+    done: bool,
     /// The stress has ended: no page will be mapped again.
     ended: bool,
 }
 
 impl Window {
-    /// Allocates the window, and maps each of its pages into `partition`, readable and writable.
-    pub(crate) fn map(partition: &Partition) -> Result<Self> {
-        let window = Self {
+    /// Allocates the window, which [`Window::map`] maps into a partition. Its owner must drop the
+    /// partition first.
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self {
             memory: Memory::new(WINDOW_PAGES * PAGE_SIZE, PAGE_SIZE)?,
             state: Mutex::new(State {
                 ready: false,
                 mapped: [true; WINDOW_PAGES],
+                done: false,
                 ended: false,
             }),
             changed: Condvar::new(),
-        };
-        for page in 0..WINDOW_PAGES {
-            window.map_page(partition, page)?;
-        }
-        Ok(window)
+        })
+    }
+
+    /// Maps each of the window's pages into `partition`, readable and writable.
+    pub(crate) fn map(&self, partition: &Partition) -> Result<()> {
+        (0..WINDOW_PAGES).try_for_each(|page| self.map_page(partition, page))
     }
 
     /// The first word of page `page`.
@@ -91,8 +96,9 @@ impl Window {
             writable: true,
             executable: false,
         };
-        // SAFETY: The window's memory outlives the partition (`TestVm`'s fields drop in order), and
-        // only raw pointers reach it.
+        // SAFETY: The window's memory outlives the partition: its owner drops the partition first
+        // (`TestVm`'s fields drop in order, and `TestVm::build` makes the window before the
+        // partition), and only raw pointers reach it.
         unsafe { partition.map_gpa_range(self.page(page).cast(), PAGE_SIZE, gpa, flags) }?;
         Ok(())
     }
@@ -122,6 +128,12 @@ impl Window {
     fn end(&self) {
         self.state().ended = true;
         self.changed.notify_all();
+    }
+
+    /// Notes that the stress has done all its rounds, before it sets the stop word: a payload that
+    /// exits with status 0 before then hasn't waited for it.
+    fn finish(&self) {
+        self.state().done = true;
     }
 
     /// Notes that the payload has touched every page, which starts the rounds.
@@ -216,10 +228,12 @@ impl TestVm {
             .context("the VM has no window for the map stress")?;
         let stop = Stop(memory.ptr.as_ptr().wrapping_add(STOP as usize).cast());
         let partition = &*partition;
-        let requested = rounds;
         let (ran, churned) = thread::scope(|scope| {
             let churn = scope.spawn(move || {
                 let churned = churn(partition, window, rounds);
+                if matches!(churned, Ok(done) if done == rounds) {
+                    window.finish();
+                }
                 stop.set();
                 window.end();
                 churned
@@ -230,14 +244,14 @@ impl TestVm {
             (ran, churn.join())
         });
         let rounds = churned.map_err(|_| anyhow!("the map stress's thread panicked"))??;
-        let (status, exits) = ran?;
+        let (status, exits, waited) = ran?;
         writeln!(
             console,
             "hv-testvmm: map stress: {rounds} rounds; exits for an unmapped page: {exits}"
         )
         .context("failed to write the console")?;
-        if status == 0 && rounds < requested {
-            bail!("the payload exited after {rounds} of the stress's {requested} rounds");
+        if status == 0 && !waited {
+            bail!("the payload exited with status 0 before the stress's rounds were done");
         }
         Ok(status)
     }
@@ -272,10 +286,11 @@ fn churn(partition: &Partition, window: &Window, rounds: u32) -> Result<u32> {
     Ok(rounds)
 }
 
-/// Runs the VP until the payload exits, and returns its exit status and the exits for an unmapped
-/// page of the window. Such an exit waits until the page is mapped again; the payload's write to
-/// [`READY_PORT`] starts the rounds.
-fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u64)> {
+/// Runs the VP until the payload exits, and returns its exit status, the exits for an unmapped
+/// page of the window, and whether the stress had done all its rounds when the payload exited.
+/// Such an exit waits until the page is mapped again; the payload's write to [`READY_PORT`] starts
+/// the rounds.
+fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u64, bool)> {
     let mut exits = 0;
     loop {
         // Once the stress has ended, every page is mapped: no exit may report one unmapped.
@@ -295,7 +310,7 @@ fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u6
             }
             Err(io) => {
                 if let Some(status) = complete(vp, &io, console)? {
-                    return Ok((status, exits));
+                    return Ok((status, exits, window.state().done));
                 }
             }
             Ok(gpa) => {

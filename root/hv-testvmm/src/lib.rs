@@ -72,6 +72,9 @@ impl TestVm {
         let bytes = memory.as_mut_slice();
         setup::write_tables(bytes);
         bytes[PAYLOAD as usize..][..payload.len()].copy_from_slice(payload);
+        // The window, like the memory, comes before the partition, which goes first on every
+        // return, an error's included.
+        let window = window.then(stress::Window::new).transpose()?;
         let cpuid = setup::cpuid(hv)?;
         let partition = hv.create_partition()?;
         let flags = MapFlags {
@@ -80,9 +83,9 @@ impl TestVm {
         };
         // SAFETY: The memory outlives the partition, and nothing references it from now on.
         unsafe { partition.map_gpa_range(memory.ptr.as_ptr(), size as usize, 0, flags) }?;
-        let window = window
-            .then(|| stress::Window::map(&partition))
-            .transpose()?;
+        if let Some(window) = &window {
+            window.map(&partition)?;
+        }
         let vp = partition.create_vp(0)?;
         // hv checks the registers against the VP's CPUID features.
         vp.set_cpuid(&cpuid)?;

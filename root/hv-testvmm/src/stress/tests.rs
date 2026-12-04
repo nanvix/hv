@@ -9,11 +9,14 @@ use libhv_fake::FakeHv;
 
 use super::*;
 
-/// A window mapped into a partition of a fake hv.
+/// A window mapped into a partition of a fake hv. The caller's bindings drop the partition before
+/// the window, as `(window, partition, fake)` do.
 fn window() -> (Window, Partition, FakeHv) {
     let fake = FakeHv::new();
+    let window = Window::new().unwrap();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
-    (Window::map(&partition).unwrap(), partition, fake)
+    window.map(&partition).unwrap();
+    (window, partition, fake)
 }
 
 fn mapped_gpas(fake: &FakeHv, partition: &Partition) -> Vec<u64> {
