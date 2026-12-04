@@ -54,6 +54,7 @@ pub unsafe trait Device: Send + Sync {
 #[derive(Debug)]
 pub enum Ioctl<'a> {
     GetInfo(&'a mut uapi::Info),
+    GetInfoEx(&'a mut uapi::InfoEx),
     CreatePartition(&'a mut uapi::CreatePartition),
     DeletePartition(&'a mut u64),
     FinalizePartition(&'a mut uapi::Partition),
