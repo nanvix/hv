@@ -528,10 +528,7 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
 /// Runs `f` on the log ring between two records: it takes its turn with the records that other
 /// CPUs write, and holds the ring as a record does, so that none writes to it meanwhile. Not for
 /// the NMI handler or a fatal error's report.
-#[allow(
-    dead_code,
-    reason = "the hypercall hookup, next on world-switch/integration, uses it"
-)]
+#[allow(dead_code, reason = "the hypercall hookup (#749) uses it")]
 pub fn with_ring<R>(f: impl FnOnce(&LogRing) -> R) -> R {
     let record = RECORD.lock();
     let me = percpu::current().index + 1;
