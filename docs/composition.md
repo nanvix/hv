@@ -104,8 +104,8 @@ about physical memory as hypotheses:
 
 A hold of the table's lock that changes EPTs doesn't stop the other CPUs. They go on filling and evicting, and
 take the shootdown protocol's steps on their own state. hv-partition's `o1::hold` follows one CPU through a hold
-(in review). It takes the two facts above for each fill (hv-paging's `trace`, #1274), and two more about the
-hold's timeline:
+(#1281, #1285, #1291). It takes the two facts above for each fill (hv-paging's `trace`, #1274), and two more about
+the hold's timeline:
 - each EPT's memories follow one another in the order of its history: the memory current at a CPU's step is never
   earlier than the one current at its previous step. This rests on `DirectMem`'s rows (hv's stores land as the
   history records them, in its order, since x86 doesn't reorder stores), so hv-partition can't prove it. It sees
@@ -116,6 +116,14 @@ hold's timeline:
   hv-shootdown's transitions order the bump before any check that reads it, and generations only grow
   (`ShootdownProtocol`'s `generations` invariant). Discharging it needs a model of the hold's steps of all the
   CPUs and of hv in one sequence, which the per-CPU trace leaves out (option (B'), 2026-12-04).
+
+From those, `o1::hold::call` gives what the CPU caches at the hold's end: `cpu_ok` for the table that the hold left
+(`lemma_hold_cpu`, in review). Besides the run loop's facts at the hold's start and end, it takes three premises:
+- the CPU holds no pair of a partition that the hold created, which has no VPs yet;
+- at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue is to give
+  this premise and the previous one;
+- each EPT is `settled` at the hold's end: no table has left it since its current generation began. This is to
+  follow from `settled` at the hold's start and the calls' `kept` (#1292).
 
 Guests' writes between calls keep both: writes to frames that hold no table keep what fills read (#1032), and
 guests' writes miss the tables (#1047). A guest's write reaches only a frame that its
