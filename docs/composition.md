@@ -51,9 +51,9 @@ that stays unproven; see each path's "Nothing checks".
     request. A hardware-reduced FADT names none, since ACPI has OSPM ignore its SMI_CMD, so the platform's
     `root_intercepts` record no SMI command port there. CR0.NW stays clear while the root runs (`cr0_clear`, #1287):
     hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD and NW as they are (SDM Vol. 3C
-    §28.3.2.1, §28.5.1), so the processor keeps hv's own, which boot clears. The bootstrap processor clears CD and
-    NW, after a WBINVD, before the APs copy its CR0 through the trampoline, and boot-smoke checks that both read
-    clear (#1289).
+    §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own, which boot clears. The
+    bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through
+    the trampoline, and boot-smoke checks that both read clear (#1289).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -168,6 +168,7 @@ sequenceDiagram
     B->>V: hv-boot: check the host bridge's locks
     B->>V: hv-acpi: RSDP, MADT, FADT, HPET, DMAR, on the entry identity map
     B->>V: hv-smp: CPU roles (topology), TSC calibration
+    B->>V: hv-boot and hv-acpi: the root kernel's boot setup, on the entry identity map (#742)
     B->>V: hv-paging: build hv's page tables
     B->>B: load CR3, move to its own stacks, x2APIC on
     B->>V: hv-vmx: discover the capabilities, VMXON (cpu::enter)
@@ -176,7 +177,7 @@ sequenceDiagram
     A->>V: hv-vmx: VMXON (cpu::enter)
     A-->>B: online
     B->>V: hv-smp's mailbox: an NMI kick round trip with each CPU
-    B->>B: share the root's record (root::share), then enter the root at its kernel's entry (#742)
+    B->>B: root::share, then enter the root at its kernel's 64-bit entry (#742), or stop without a kernel
     A->>A: a root AP that runs guests: the root run loop, parked until the root's SIPI (#610)
 ```
 
@@ -184,7 +185,7 @@ sequenceDiagram
 |---|---|---|---|
 | Entry | none | hvloader passes the address of a BootInfo in identity-mapped memory; `main` copies it out and checks its magic and version before it trusts any field | TRUSTED: hv's boot sequence, hvloader; every scenario |
 | Descriptor tables | none | The GDT, TSS and GS base, then the IDT, before anything can fault; CR4.MCE only once the IDT handles #MC | TRUSTED: GDT and TSS, IDT, per-CPU data; the exception scenarios |
-| Caches | none | CR0.CD and CR0.NW cleared, after a WBINVD, before the log starts and before the APs copy this CR0 through the trampoline, so every CPU runs with its caches on and coherent, and the root never runs with NW (T3's `cr0_clear`, #1289) | TRUSTED: hv's boot sequence; boot-smoke checks that both read clear |
+| Caches | none | CR0.CD and CR0.NW cleared, after a WBINVD where either was set, before the log starts and before the APs copy this CR0 through the trampoline, so every CPU runs with its caches on and coherent, and the root never runs with NW (T3's `cr0_clear`, #1289) | TRUSTED: hv's boot sequence; boot-smoke checks that both read clear |
 | BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
 | Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open` (`table::known` and `smrr_covers` in review) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
@@ -222,12 +223,15 @@ On `main`, after the kick round trips, the bootstrap processor has:
 - built the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it (#607), and
   published the root's policies and intercept filter (#608), in the record that the root's vCPUs share
   (`root::share`);
-- loaded the root kernel that hvloader brought into the root's RAM, through hv-boot's verified Linux boot protocol
-  (#742).
+- loaded the root kernel at boot, on the entry identity map, after the root's EPT and before hv moves to its own
+  page tables: hv-boot's verified Linux boot protocol places the kernel, the initrd, and the boot parameters in the
+  root's RAM, with hv-acpi's root view (#742).
 
 It then runs its root vCPU from the kernel's 64-bit entry point (#742), and each AP with the root role that runs
-guests runs its root vCPU, parked until the root's SIPI (#610). Without a kernel, or where hv runs no root, it stops
-(`stop::done`). `stop::fatal` reports and resets once, with the first caller winning (#866, #906).
+guests runs its root vCPU, parked until the root's SIPI (#610). Right before the root's first entry, it hands the
+screen to the root (`log::hand_over_screen`). With no root EPT, or a kernel that hv can't boot, which it logs, there's
+no kernel, and the bootstrap processor stops (`stop::done`), as it does where hv runs no root; test-root builds run
+the test guest instead. `stop::fatal` reports and resets once, with the first caller winning (#866, #906).
 
 ## NMIs and VM exits
 
@@ -257,9 +261,10 @@ which reads the exit and the guest state back.
   - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
   - its EPT and bitmaps give the guest only what it may use;
   - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked;
-  - while hv switches IA32_SPEC_CTRL, the NMI handler loads hv's value before anything else (#668, on main), or no
-    NMI arrives while guests run (`Cpu::set_mitigations`' contract, #665); #728, the production caller, is in
-    review.
+  - while hv switches IA32_SPEC_CTRL, hv's NMI entry, in assembly, loads hv's value before any return or indirect
+    branch on each CPU that armed it (`protect_spec_ctrl`), fences, and puts the interrupted value back last (#668,
+    on main); or no NMI arrives while guests run (`Cpu::set_mitigations`' contract, #665). #728, the production
+    caller, is in review.
 - Checked by:
   - the trust report: only `run`'s file and hv-intrinsics' wrappers name VMWRITE, VMLAUNCH and VMRESUME (#1102),
     and review checks that those files open no other way to them;

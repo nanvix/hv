@@ -61,7 +61,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps | — | T4's gaps |
 | [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records; VT-d's bring-up at boot; the boot table from the platform's description, which hv builds its frame table with; the root EPT's runs at boot | The chipset families' table (T3) | The boot inputs' raw reads are trusted |
 | [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement; the intercept filter and the sleep checks; VT-d; the lock bits' check, which fails closed; the root's VMCSs; the SMI command port's case; the console's UART on any COM port; CR0.NW kept clear | The MTRR glue; the chipset families' table | Older families' host bridges, if v0 takes them |
-| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's and its protocol's steps, purges, and calls that change no EPT; the calls' kept relation, which every call of the table keeps; a hold's trace, its pairs, and settled EPTs | The adapters; one CPU's state at a hold's end; kept's domain conjunct | The run loop's induction through EPT changes; VPIDs |
+| [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU, with a call's dropped tables in the quarantine; O2; guests' and devices' writes; the IOMMUs' caches; the run loop's invariant under hardware's and its protocol's steps, purges, and calls that change no EPT; the calls' kept relation, which every call of the table keeps; a hold's trace, its pairs, and settled EPTs | The adapters; one CPU's state at a hold's end; kept's domain conjunct and drops clauses | The run loop's induction through EPT changes; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; NMIs unblocked after a cut-short delivery; the vLAPIC's models M1 to M3 and of its modes and timer, its vector sets, its register accesses, its IPIs, IA32_APIC_BASE, and its timer | What blocks a child's events; the slot's snapshot and its ghost view; the vLAPIC's local interrupts | The snapshot's use in the child loop; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices, VP-call reasons included; what a child's block gives hv; hv-vp's register split; the software switch of CR2 and the debug registers; the mitigations across VM entries and exits | The split's credit to the backend, and its refinement to the model; a child's CPUID in verified code | The other handled exits |
 | [T7](#t7-hypercall-correctness) | Partition and memory calls; the model's ABI and its outputs; the dispatcher; the VP calls, their decoding, the CPUID calls, and TranslateGva, with its result in the model; the memory calls' adapter; Stats' scopes and counters; shut-down VPs in the model and the port's contract; hv-vp's run and dispatch of a child's VP; the fast paths' ABI, their decoding, and SetHypercallPolicy, and the hypercall page, remote flush, and MSR-policy invariant in the model | Hookup; the VP port; DispatchVp's glue, inputs, and refusals; the port's shut-down VPs | DispatchVp's run and exit as the model's step; the fast paths in hv |
@@ -158,7 +158,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   override, which every QEMU scenario sets but `platform-locks`, which leaves it unset to check the refusal, the lock
   bits are an assumption about the platform.
 - **In review.**
-  - The glue that applies the root's MTRR writes (#758), root-vmx.
+  - The glue that applies the root's MTRR writes (#758), and the adapter from hv-partition's root port to hv-ept's
+    root EPT, which is trusted glue (#680, a draft that now targets main), root-vmx.
   - The table of the chipset families that hv accepts (#1264), which makes the lock check a real one, and SMRR's
     coverage of TSEG on every CPU (#1265), vtd-iommu, both held for the owner's approval of the hardware model. On
     each family: MSR_BIOS_DONE's IA_UNTRUSTED and its package bit, which make the host bridge's memory-map registers
@@ -266,11 +267,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - One CPU's `cpu_ok` at the end of a hold that changes EPTs (`lemma_hold_cpu`, #1293), ept-manager, given that the
     CPU holds no pair of a partition that the hold created, that at each fill it runs a partition of the table at
     the hold's start or end, which the run loop's glue is to give, and that each EPT is `settled` at the hold's end.
-    `kept`'s clauses for each EPT's drops are to give that (#1292), on its domain conjunct (#1286), hypercall-core,
-    over the IOMMU port's drain count (#1284), ept-manager.
+    `kept`'s clauses for each EPT's drops (#1292), on its domain conjunct (#1286), hypercall-core, over the IOMMU
+    port's drain count (#1284), ept-manager, and a clause for the children that a hold creates, which follows from
+    hypercall-core, are to give that.
 - **Open.**
-  - The rest of the run loop's induction: the CPU-wide step and `system_ok`'s assembly at a hold's end, which carry
-    `system_ok` through the calls that change an EPT, and the start state, in which nothing is cached. It also has to
+  - The rest of the run loop's induction: the CPU-wide step and `system_ok`'s assembly at a hold's end, with
+    `memory_ok` and the running clause there as premises, which the memory side and the run loop's glue are to give,
+    and the start state, in which nothing is cached. It also has to
     cover the lock's holds outside VMCALLs: the DMA-fault drain, which changes no EPT, the root's MTRR writes, and
     DispatchVp's parking of a shut-down VP (#1028), each of which keeps `kept` (#1273). What other CPUs' fills read
     during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which
@@ -465,8 +468,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     state (#943, #980), and what a run starts from (#980). The third stage's first step: for a record that hv can
     check (`checkable`), DispatchVp refuses the VP exactly when its view is outside hv-vp's enterable states
     (`enterable`, #1233). That every parked record is checkable, which builds on what hv-virt promises of a child's
-    run (#1282, on main, vmx-enable), and that hv-vp's `enterable` is the model's `Platform::enterable` (on main as a
-    set that may be infinite, #1228), are its next steps.
+    run and of its block's registers (#1282, on main, vmx-enable), and on the frame that the host's handlers keep to:
+    hv-vp's run handles a child's CR0, CR4, and CR8 writes in verified code, and the glue changes only general
+    registers, and XCR0 and IA32_XSS in the record, and completes the instruction (`child::spec::handled`, #1283, on
+    #1249), and that hv-vp's `enterable` is the model's `Platform::enterable` (on main as a set that may be infinite,
+    #1228), are its next steps.
   - hv's emulation of a child's MOV to CR0 that changes PG together with CD, NW or NE, and hv's ownership of a
     child's PG (#1025), world-switch.
   - The port's side of the shut-down VPs: a dispatch whose run ends in a triple fault keeps its claim, and the
@@ -544,9 +550,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#1251), vmx-enable, and the VM entry made restartable behind a per-CPU gate (#572), root-vmx. The root's VMCSs and
   run loop, which checks every entry and resets the platform if a check fails (#610), root-vmx. That a latch hands
   its CPU every signal once, in order (#759), with the NMI glue that the entry window assumes (#615, smp-bringup), and
-  the root's CR0 mode switches (#684, #685), root-vmx. What a child's run keeps, which hv-virt's `Processor::enter`
-  now promises and hv-vmx checks at every exit: a register that isn't well-formed reads 0, a child's IA32_DEBUGCTL
-  gains no bit, and a child that wasn't halted isn't halted after a run (#1282), vmx-enable.
+  the root's CR0 mode switches (#684, #685), root-vmx. What a child's run keeps (#1282), vmx-enable: hv-virt's
+  `Processor::enter` now promises that a child's IA32_DEBUGCTL gains no bit, and that a child that wasn't halted
+  isn't halted after a run. hv-vmx checks both at every exit, in the state that the exit saved; should a check fail,
+  it puts back the state from before the entry and reports an unsupported exit. `ControlBlock::lemma_absent` adds
+  that a register that isn't well-formed reads 0, which hv-vmx proves of its view.
 - **In review.**
   - The children's control blocks, built over hv-vmx's verified block constructor (#810, merged into a feature
     branch), and their entry checks (#748, #769), world-switch.
@@ -559,8 +567,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     VMCS mapping, which it also needs, are on main (#1017, #400 to #402), and so is the model's enterable states as a
     set that may be infinite, as that acceptance is (#1228, spec-model). For a record that hv can check
     (`checkable`), the refusal exactly when the VP's view is outside hv-vp's enterable states is in review (#1233,
-    world-switch); that every parked record is checkable, over what #1282 has hv-virt promise of a child's run, and
-    that those states are the model's, follow.
+    world-switch); that every parked record is checkable, over what #1282 has hv-virt promise of a child's run and of
+    its block's registers, and that those states are the model's, follow.
 - **Open.**
   - Review facts that connect the proofs to the hardware: the field encodings match the SDM's (vmx-enable), which
     #1110's second transcription and a cross-check against Linux's `enum vmcs_field` (2026-12-03) back, and each
