@@ -159,6 +159,7 @@ impl Block {
             Exit::Wbinvd => x.wbinvd,
             Exit::Rdpmc => x.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
+            Exit::MachineCheck { entry } => entry || x.exceptions & (1 << 18) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer.is_some(),
@@ -223,6 +224,10 @@ impl ControlBlock for Block {
         self.filter = filter.clone();
     }
 
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        (self.cr0_owned, self.cr4_owned)
+    }
+
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
         (self.cr0_owned, self.cr4_owned) = (cr0, cr4);
     }
@@ -233,6 +238,10 @@ impl ControlBlock for Block {
 
     fn set_tsc_offset(&mut self, offset: u64) {
         self.tsc_offset = offset;
+    }
+
+    fn nested_root(&self) -> u64 {
+        self.nested_root
     }
 
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
@@ -263,6 +272,7 @@ fn well_formed(info: &ExitInfo) -> bool {
             software,
         } => {
             vector < 32
+                && vector != 18
                 && (vector != 1 || payload & !DEBUG_CONDITIONS == 0)
                 && (matches!(vector, 1 | 14) || payload == 0)
                 && (!software
@@ -281,6 +291,7 @@ impl Run {
                 exit,
                 insn_len,
                 interrupted: None,
+                reason: 0,
             },
         }
     }
@@ -375,7 +386,12 @@ impl Processor for Cpu {
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
-        if run.exit.exit == Exit::Gated {
+        // Nothing runs after a gated entry or a machine check that fails the entry: the block keeps
+        // its launch state, and the planned injection comes back.
+        if matches!(
+            run.exit.exit,
+            Exit::Gated | Exit::MachineCheck { entry: true }
+        ) {
             return ExitInfo {
                 interrupted: block.injection.take(),
                 ..run.exit
