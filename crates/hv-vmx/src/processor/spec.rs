@@ -3,16 +3,38 @@
 
 //! What the VM-entry checks make of a guest's view (`Processor::accepts`): the guest state that a
 //! view stands for (`guest`), checked with the controls that the guest-state checks read of a
-//! canonical block (`controls`).
+//! canonical block (`controls`). And what they make of the controls that a block enters with,
+//! with no injection (`Processor::controls_ok`): the checks on those controls without the windows
+//! and the IA-32e mode control (`plain`), and on the processor's host state (`controls_pass`).
 
 use hv_hwspec::vmx::caps::VmxCaps;
-use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest, guest_modeled, guest_state_ok};
+use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
 use hv_virt::guest::spec::GuestState;
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
 verus! {
+
+/// Controls `c` without what `Processor::controls_ok` sets aside: the injection and the windows,
+/// which the guest's blocking decides, and the IA-32e mode control, which its EFER does.
+pub open spec fn plain(c: VmcsControls) -> VmcsControls {
+    VmcsControls {
+        proc1: c.proc1 & !0x40_0004,
+        entry: c.entry & !0x200,
+        event: 0,
+        event_error_code: 0,
+        entry_instruction_length: 0,
+        ..c
+    }
+}
+
+/// The checks on controls `c`, as a block with no injection enters with them, and on host state
+/// `h`, on a processor with capabilities `caps` (`Processor::controls_ok`).
+pub open spec fn controls_pass(caps: VmxCaps, c: VmcsControls, h: VmcsHost) -> bool {
+    controls_modeled(c) && controls_ok(caps, c, 0) && host_state_ok(caps, c, h)
+}
 
 /// The access rights that `view::access_rights` makes of attributes `a`: unusable if the segment
 /// isn't present.

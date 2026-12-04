@@ -37,6 +37,7 @@ pub(super) proof fn lemma_unchanged<A: AddressSpace, S: Shootdown, E: RootEpt, I
         after.root.ept.reserve() == before.root.ept.reserve(),
         after.root.ept.view() == before.root.ept.view(),
         after.root.iommu.wf(),
+        after.root.iommu.reserve() == before.root.iommu.reserve(),
         after.root.iommu.view() == before.root.iommu.view(),
         after.root.iommu.stale() <= before.root.iommu.stale(),
         forall|f: Frame|
@@ -128,6 +129,7 @@ pub(super) proof fn lemma_deposited<A: AddressSpace, S: Shootdown, E: RootEpt, I
         mid.root.ept.view() == before.root.ept.view().remove(f),
         mid.root.ept.hidden() == before.root.ept.hidden().insert(f),
         mid.root.iommu.wf(),
+        mid.root.iommu.reserve() == before.root.iommu.reserve(),
         mid.root.iommu.view() == before.root.iommu.view().remove(f),
         mid.root.iommu.hidden() == before.root.iommu.hidden().insert(f),
         after.frames == mid.frames,
@@ -199,6 +201,7 @@ pub(super) proof fn lemma_withdrawn<A: AddressSpace, S: Shootdown, E: RootEpt, I
         ),
         after.root.ept.hidden() == before.root.ept.hidden().remove(f),
         after.root.iommu.wf(),
+        after.root.iommu.reserve() == before.root.iommu.reserve(),
         after.root.iommu.view() == before.root.iommu.view().insert(
             f,
             Mapping { frame: f, perms: Perms::dma() },

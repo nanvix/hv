@@ -22,9 +22,13 @@ struct Cli {
     /// The partition's memory, in MiB
     #[arg(long, default_value_t = 16)]
     memory_mib: u64,
-    /// Complete the exit-latency benchmarks' writes to port 0xE0 and to guest page 0x3FFF_F000
-    /// too, and print the TSC's frequency and the RUN_VP round trips of their exits
-    #[arg(long)]
+    /// Runs map-payload under the map stress: unmaps a guest page and maps it back ROUNDS times
+    /// while the payload runs, and checks that the payload never reaches an unmapped page
+    #[arg(long, value_name = "ROUNDS")]
+    map_stress: Option<u32>,
+    /// Completes the exit-latency benchmarks' writes to port 0xE0 and to guest page 0x3FFF_F000
+    /// too, and prints the TSC's frequency and the RUN_VP round trips of their exits
+    #[arg(long, conflicts_with = "map_stress")]
     bench: bool,
     /// The payload's flat image
     payload: PathBuf,
@@ -45,8 +49,12 @@ fn run(cli: &Cli) -> Result<u8> {
     let image =
         fs::read(payload).with_context(|| format!("failed to read {}", payload.display()))?;
     let hv = Hv::open()?;
-    let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
     let stdout = &mut io::stdout().lock();
+    if let Some(rounds) = cli.map_stress {
+        let mut vm = TestVm::with_window(&hv, cli.memory_mib, &image)?;
+        return vm.run_map_stress(rounds, stdout);
+    }
+    let mut vm = TestVm::new(&hv, cli.memory_mib, &image)?;
     if !cli.bench {
         return vm.run(stdout);
     }
