@@ -49,9 +49,10 @@ flowchart TB
   transitive, so a whole VMCALL keeps it too: what the run loop's invariant needs of each hold of the table's lock
   beyond refinement. For the table (`o1::call::kept`), each partition still in it keeps its EPT's root and bounds,
   its EPT's history grows only by steps that keep what hardware that walks it relies on, and its generations and
-  release index only grow; a child created since is a later holder of its identifier. The table's calls outside
-  VMCALLs, the DMA-fault drain, the root's MTRR writes, and the parking of a VP that a triple fault shut down, keep
-  it too.
+  release index only grow; a child created since is a later holder of its identifier. The root's identity domain
+  keeps its IOMMUs and the links between its tables, its successful drains only grow, and until one succeeds, DMA
+  reaches every frame that it reached. The table's calls outside VMCALLs, the DMA-fault drain, the root's MTRR
+  writes, and the parking of a VP that a triple fault shut down, keep it too.
 - **The diagnostics** are the dispatcher's own: `LogRead` reads the log ring. `Stats` for hv as a whole combines the
   partition table's counts with the log's size; its exits scope adds up each CPU's counts of its VM exits, and its
   frames scope is the frame table's census of its frames by owner. For a child or one of its VPs, `Stats` comes from

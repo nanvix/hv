@@ -11,13 +11,17 @@
 //! its release index only grows, or moves to a memory that the hold reached. A deleted child's
 //! identifier is reused, so the table counts the children that held each one (`incarnation`): a
 //! child that the hold created is a later one, of which the table that it found knew nothing.
+//! The root's identity domain keeps its IOMMUs and the links between its tables, and until a drain
+//! succeeds, DMA reaches every frame that it reached.
 
 use hv_spec::prim::*;
 use vstd::prelude::*;
 
 use super::super::spec::{incarnated, started};
 use super::table::{extends, lemma_extends};
+use super::units::widens;
 use super::*;
+use crate::ports::same_units;
 
 verus! {
 
@@ -49,9 +53,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 }
 
+/// Domain `new` keeps what domain `old` had: the same IOMMUs, and the entries of old's tables that
+/// link tables (`kept_by`). Its drains only grow, and until one succeeds, DMA reaches every frame
+/// that it reached in `old` (`widens`).
+pub(in crate::partition) open spec fn domain_kept<I: Iommu>(old: I, new: I) -> bool {
+    new == old || (same_units(&old, &new) && old.kept_by(&new) && old.drains() <= new.drains() && (
+    new.drains() == old.drains() ==> widens(old, new)))
+}
+
 /// Table `t2`, which a hold of the lock left, keeps what the run loop's invariant needs of table
-/// `t`, which it found: every partition of `t` that's still in `t2` keeps its EPT, and every
-/// other child of `t2` is a later incarnation of its identifier.
+/// `t`, which it found: every partition of `t` that's still in `t2` keeps its EPT, every other
+/// child of `t2` is a later incarnation of its identifier, and the root's identity domain keeps
+/// its IOMMUs and its tables' links.
 pub open(in crate::partition) spec fn kept<
     A: AddressSpace,
     S: Shootdown,
@@ -63,6 +76,7 @@ pub open(in crate::partition) spec fn kept<
     &&& forall|p: PartitionId| #[trigger] t2.same_partition(t, p) ==> t2.ept_kept(t, p)
     &&& forall|p: PartitionId|
         t2.live(p) && !#[trigger] t2.same_partition(t, p) ==> t2.incarnation(p) > t.incarnation(p)
+    &&& domain_kept(t.domain(), t2.domain())
 }
 
 /// A table keeps itself.
@@ -115,6 +129,69 @@ pub proof fn lemma_kept_trans<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
             assert(t3.incarnation(p) > t2.incarnation(p));
         }
     }
+    lemma_domain_kept_trans(t1.domain(), t2.domain(), t3.domain());
+}
+
+/// A domain keeps through two holds what it keeps through each.
+pub(in crate::partition) proof fn lemma_domain_kept_trans<I: Iommu>(d1: I, d2: I, d3: I)
+    requires
+        domain_kept(d1, d2),
+        domain_kept(d2, d3),
+    ensures
+        domain_kept(d1, d3),
+{
+    if d3 != d2 && d2 != d1 {
+        d1.lemma_kept_by_trans(&d2, &d3);
+        assert forall|i: nat| i < d1.units() implies #[trigger] d3.unit_caps(i) == d1.unit_caps(i)
+            && d3.unit_root(i) == d1.unit_root(i) by {
+            assert(d2.unit_caps(i) == d1.unit_caps(i));
+            assert(d3.unit_caps(i) == d2.unit_caps(i));
+        }
+    }
+}
+
+/// A hide of frame `f`, which keeps the IOMMUs, the tables' links and the drains, keeps the
+/// domain: DMA reaches `f` as a stale frame.
+pub(in crate::partition) proof fn lemma_domain_hide<I: Iommu>(old: I, new: I, f: nat)
+    requires
+        same_units(&old, &new),
+        old.kept_by(&new),
+        new.drains() == old.drains(),
+        new.view().dom() == old.view().dom().remove(f),
+        new.stale() == old.stale().insert(f),
+    ensures
+        domain_kept(old, new),
+{
+    assert(widens(old, new));
+}
+
+/// A reveal of frame `f`, which keeps the IOMMUs, the tables' links and the drains, keeps the
+/// domain: DMA reaches `f` as a translated frame.
+pub(in crate::partition) proof fn lemma_domain_reveal<I: Iommu>(old: I, new: I, f: nat)
+    requires
+        same_units(&old, &new),
+        old.kept_by(&new),
+        new.drains() == old.drains(),
+        new.view().dom() == old.view().dom().insert(f),
+        new.stale() == old.stale().remove(f),
+    ensures
+        domain_kept(old, new),
+{
+    assert(widens(old, new));
+}
+
+/// A domain call that keeps the IOMMUs, the tables' links, the drains, the translations and the
+/// stale frames, such as a fault read or a failed hide or drain, keeps the domain.
+pub(in crate::partition) proof fn lemma_domain_same<I: Iommu>(old: I, new: I)
+    requires
+        same_units(&old, &new),
+        old.kept_by(&new),
+        new.drains() == old.drains(),
+        new.view() == old.view(),
+        new.stale() == old.stale(),
+    ensures
+        domain_kept(old, new),
+{
 }
 
 /// Partition `p`'s EPT keeps through two holds what it keeps through each.
@@ -144,9 +221,9 @@ proof fn lemma_ept_kept_trans<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     }
 }
 
-/// A step that changed at most the root's EPT and generations, as `table::lemma_discs_root`
-/// takes it, keeps `kept`, once it kept the incarnations and moved a release index only to a
-/// memory that the step reached.
+/// A step that changed at most the root's EPT, its identity domain and generations, as
+/// `table::lemma_discs_root` takes it, keeps `kept`, once it kept the incarnations and the domain
+/// and moved a release index only to a memory that the step reached.
 pub(in crate::partition) proof fn lemma_kept_root<
     A: AddressSpace,
     S: Shootdown,
@@ -181,6 +258,7 @@ pub(in crate::partition) proof fn lemma_kept_root<
         forall|q: PartitionId| #[trigger]
             after.released_at(q) == before.released_at(q) || before.ept_history(q).len() - 1
                 <= after.released_at(q),
+        domain_kept(before.domain(), after.domain()),
     ensures
         kept(after, before),
 {
@@ -196,8 +274,8 @@ pub(in crate::partition) proof fn lemma_kept_root<
 }
 
 /// A step that changed at most child `p`'s EPT and generations, as `table::lemma_discs_child`
-/// takes it, keeps `kept`, once it kept the incarnations and moved a release index only to a
-/// memory that the step reached.
+/// takes it, keeps `kept`, once it kept the incarnations and the domain and moved a release index
+/// only to a memory that the step reached.
 pub(in crate::partition) proof fn lemma_kept_child<
     A: AddressSpace,
     S: Shootdown,
@@ -235,6 +313,7 @@ pub(in crate::partition) proof fn lemma_kept_child<
         forall|q: PartitionId| #[trigger]
             after.released_at(q) == before.released_at(q) || before.ept_history(q).len() - 1
                 <= after.released_at(q),
+        domain_kept(before.domain(), after.domain()),
     ensures
         kept(after, before),
 {
@@ -250,7 +329,7 @@ pub(in crate::partition) proof fn lemma_kept_child<
 }
 
 /// A step that creates child `id`, keeping every other partition's EPT, generation and release,
-/// keeps `kept`: `id` is a later incarnation of its identifier.
+/// and the domain, keeps `kept`: `id` is a later incarnation of its identifier.
 pub(in crate::partition) proof fn lemma_kept_create<
     A: AddressSpace,
     S: Shootdown,
@@ -270,6 +349,7 @@ pub(in crate::partition) proof fn lemma_kept_create<
             q != id ==> #[trigger] (after.from@)(q, t) == (before.from@)(q, t),
         forall|q: PartitionId| q != id ==> #[trigger] after.released_at(q) == before.released_at(q),
         after.incarnations@ == incarnated(before.incarnations@, id),
+        domain_kept(before.domain(), after.domain()),
     ensures
         kept(after, before),
 {

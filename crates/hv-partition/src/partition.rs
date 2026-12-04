@@ -407,6 +407,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let fault = self.root.iommu.next_fault();
         proof {
             proofs::lemma_faults_taken(before, *self);
+            o1::call::lemma_domain_same(before.root.iommu, self.root.iommu);
             o1::call::lemma_kept_root(before, *self);
         }
         fault

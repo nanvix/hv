@@ -33,6 +33,10 @@ pub spec const MISC_ENABLE_PINNED: u64 = 0x4_0044_0000;
 /// user posted-interrupt descriptor names, past hv's emulation of the ICR.
 pub spec const CR4_CONFINED: u64 = 0x200_6000;
 
+/// CR0.NW (bit 29). With CR0.CD set, NW stops the caches' coherency (SDM Vol. 3A, table 12-5), on
+/// which the state that hv's CPUs share relies.
+pub spec const CR0_CONFINED: u64 = 0x2000_0000;
+
 impl RootIntercepts {
     /// What hv does with the root's read, or write if `write`, of MSR `msr`.
     pub open spec fn msr(self, msr: nat, write: bool) -> MsrHandling {
@@ -202,7 +206,8 @@ pub open spec fn ipi_confined(sends: Seq<PhysicalIpi>, root: spec_fn(nat) -> boo
 /// - hv shadows the MTRRs and emulates the ICR.
 /// - IA32_DEBUGCTL never turns the branch trace store on, IA32_XSS never adds Processor Trace's
 ///   state, and IA32_MISC_ENABLE keeps the bits that hv relies on.
-/// - The root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR.
+/// - The root can't set CR4.VMXE, CR4.SMXE, or CR4.UINTR, and the processor's CR0.NW stays clear
+///   while it runs, so the root never stops the caches' coherency.
 /// - VMX instructions and GETSEC raise #UD, and INVD runs as WBINVD, so the root never discards
 ///   hv's dirty cache lines.
 /// - Every PM1 control register has the byte that holds SLP_EN and SLP_TYP, the PM1 control
@@ -227,6 +232,7 @@ pub open spec fn confines(i: RootIntercepts) -> bool {
     &&& keeps_clear(i.msr(IA32_XSS, true), XSS_PT)
     &&& pins(i.msr(IA32_MISC_ENABLE, true), MISC_ENABLE_PINNED)
     &&& i.cr4_owned & CR4_CONFINED == CR4_CONFINED
+    &&& i.cr0_clear & CR0_CONFINED == CR0_CONFINED
     &&& i.vmx is Ud
     &&& i.getsec is Ud
     &&& i.invd is Wbinvd
