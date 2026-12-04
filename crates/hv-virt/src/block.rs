@@ -68,6 +68,12 @@ pub trait ControlBlock {
             forall|r: Reg| r.wf() ==> #[trigger] r.fits(self.guest().reg(r)),
     ;
 
+    /// A register that isn't well-formed reads 0: the view maps only well-formed ones.
+    proof fn lemma_absent(&self)
+        ensures
+            forall|r: Reg| !r.wf() ==> #[trigger] self.guest().reg(r) == 0,
+    ;
+
     fn reg(&self, r: Reg) -> (v: u64)
         requires
             r.wf(),

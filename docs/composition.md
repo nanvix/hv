@@ -49,7 +49,11 @@ that stays unproven; see each path's "Nothing checks".
     start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't an I/O
     port, and the port policy polices the FADT's SMI command port, if it names one, against the FADT's S4BIOS
     request. A hardware-reduced FADT names none, since ACPI has OSPM ignore its SMI_CMD, so the platform's
-    `root_intercepts` record no SMI command port there.
+    `root_intercepts` record no SMI command port there. CR0.NW stays clear while the root runs (`cr0_clear`, #1287):
+    hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD and NW as they are (SDM Vol. 3C
+    §28.3.2.1, §28.5.1), so the processor keeps hv's own, which boot clears. The bootstrap processor clears CD and
+    NW, after a WBINVD, before the APs copy its CR0 through the trampoline, and boot-smoke checks that both read
+    clear (#1289).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -101,6 +105,21 @@ about physical memory as hypotheses:
 - an EPT's tables in memory hold its current memory, as hv-paging's ghost history records it, at every fill and
   after each of hv's stores to them;
 - a table that an unmap dropped reads as not present until the unmap's invalidation has finished.
+
+A hold of the table's lock that changes EPTs doesn't stop the other CPUs. They go on filling and evicting, and
+take the shootdown protocol's steps on their own state. hv-partition's `o1::hold` follows one CPU through a hold
+(in review). It takes the two facts above for each fill (hv-paging's `trace`, #1274), and two more about the
+hold's timeline:
+- each EPT's memories follow one another in the order of its history: the memory current at a CPU's step is never
+  earlier than the one current at its previous step. This rests on `DirectMem`'s rows (hv's stores land as the
+  history records them, in its order, since x86 doesn't reorder stores), so hv-partition can't prove it. It sees
+  only the table at a hold's start and end;
+- a CPU's check of a partition reads a generation that's at least the partition's generation at the hold's start,
+  and that began at or before the memory current at the check. Each half follows from verified facts plus the
+  first timeline fact. The table records each generation's start as the memory current at its bump (`started`).
+  hv-shootdown's transitions order the bump before any check that reads it, and generations only grow
+  (`ShootdownProtocol`'s `generations` invariant). Discharging it needs a model of the hold's steps of all the
+  CPUs and of hv in one sequence, which the per-CPU trace leaves out (option (B'), 2026-12-04).
 
 Guests' writes between calls keep both: writes to frames that hold no table keep what fills read (#1032), and
 guests' writes miss the tables (#1047). A guest's write reaches only a frame that its
