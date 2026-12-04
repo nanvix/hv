@@ -16,6 +16,11 @@
 //! so it enters `p` without a flush. A CPU whose pair is stale flushes `p` before it runs `p`
 //! again, so an unmap's wait, which doesn't wait for it, may release the tables that the pair
 //! stands for meanwhile.
+//!
+//! A CPU caches only mappings tagged with the EPT roots of partitions that it holds pairs of
+//! (`tags_paired`). A new partition's root comes from the pool, and no CPU holds a pair of the
+//! new partition, so the partition starts with nothing cached under its root
+//! (`lemma_unpaired`).
 
 use hv_hwspec::addr::{PhysMem, frame_number};
 use hv_hwspec::ept::{EptCaps, EptTranslation, ept_is_leaf, ept_phys_addr, eptrta};
@@ -61,6 +66,76 @@ pub open spec fn live_pair(l: Local, gens: Map<nat, nat>, p: nat, t: nat) -> boo
     }
 }
 
+/// Whether a CPU whose protocol state is `l` holds a pair of a partition whose EPT root, as the
+/// EPT pointers `eptp` locate it, is `rta`.
+pub open spec fn paired(l: Local, eptp: spec_fn(PartitionId) -> u64, rta: u64) -> bool {
+    exists|p: PartitionId, t: nat| #[trigger] l.tlb.contains((p, t)) && eptrta(eptp(p)) == rta
+}
+
+/// Whether every mapping in hardware cache `tlb` is tagged with the EPTRTA of a partition that
+/// the CPU, whose protocol state is `l`, holds a pair of. The CPU fills only while it runs a
+/// partition, which it holds a pair of. It drops a partition's pairs only by flushing the
+/// partition or by a purge, and either one drops what the cache holds of the partition. So the
+/// cache holds nothing tagged with a frame that's the root of no such partition, such as a new
+/// partition's root, which comes from the pool (`lemma_unpaired`).
+pub open spec fn tags_paired(l: Local, tlb: TlbState, eptp: spec_fn(PartitionId) -> u64) -> bool {
+    &&& forall|g: GuestPhysCached| #[trigger]
+        tlb.guest_phys.contains(g) ==> paired(l, eptp, g.eptrta)
+    &&& forall|m: CombinedCached| #[trigger] tlb.combined.contains(m) ==> paired(l, eptp, m.eptrta)
+}
+
+/// A CPU whose cache's tags are paired caches nothing tagged with the EPT root of partition `p`
+/// when no partition that it holds a pair of has that root.
+pub proof fn lemma_unpaired(
+    l: Local,
+    tlb: TlbState,
+    eptp: spec_fn(PartitionId) -> u64,
+    p: PartitionId,
+)
+    requires
+        tags_paired(l, tlb, eptp),
+        forall|q: PartitionId, t: nat| #[trigger]
+            l.tlb.contains((q, t)) ==> eptrta(eptp(q)) != eptrta(eptp(p)),
+    ensures
+        tlb_clean(tlb, eptp(p)),
+{
+    assert forall|g: GuestPhysCached| #[trigger] tlb.guest_phys.contains(g) implies g.eptrta
+        != eptrta(eptp(p)) by {
+        assert(paired(l, eptp, g.eptrta));
+        let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
+            l.tlb.contains((q, t)) && eptrta(eptp(q)) == g.eptrta;
+        assert(l.tlb.contains((q, t)));
+    }
+    assert forall|m: CombinedCached| #[trigger] tlb.combined.contains(m) implies m.eptrta != eptrta(
+        eptp(p),
+    ) by {
+        assert(paired(l, eptp, m.eptrta));
+        let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
+            l.tlb.contains((q, t)) && eptrta(eptp(q)) == m.eptrta;
+        assert(l.tlb.contains((q, t)));
+    }
+}
+
+/// A CPU that holds at least the pairs of `l` keeps the cache's tags paired.
+pub(super) proof fn lemma_paired_more(
+    l: Local,
+    l2: Local,
+    tlb: TlbState,
+    eptp: spec_fn(PartitionId) -> u64,
+)
+    requires
+        tags_paired(l, tlb, eptp),
+        l.tlb <= l2.tlb,
+    ensures
+        tags_paired(l2, tlb, eptp),
+{
+    assert forall|rta: u64| paired(l, eptp, rta) implies #[trigger] paired(l2, eptp, rta) by {
+        let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
+            l.tlb.contains((q, t)) && eptrta(eptp(q)) == rta;
+        assert(l2.tlb.contains((q, t)));
+    }
+}
+
 /// `tlb_ok` depends only on what's tagged with the EPTRTA of `eptp`.
 proof fn lemma_tagged(
     tlb: TlbState,
@@ -82,7 +157,7 @@ proof fn lemma_tagged(
 
 /// A cache that holds nothing tagged with the EPTRTA of `eptp` is what hv-paging's model allows,
 /// from any memory on.
-proof fn lemma_clean_ok(
+pub(super) proof fn lemma_clean_ok(
     tlb: TlbState,
     h: Seq<Map<u64, Seq<u64>>>,
     n: int,
@@ -99,7 +174,7 @@ proof fn lemma_clean_ok(
 }
 
 /// `tlb_ok` reads only the memories up to `n`, so a history that extends `h` from there keeps it.
-proof fn lemma_prefix(
+pub(super) proof fn lemma_prefix(
     tlb: TlbState,
     h: Seq<Map<u64, Seq<u64>>>,
     h2: Seq<Map<u64, Seq<u64>>>,
@@ -201,6 +276,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 eptp(p),
             );
         }
+        assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
+            l,
+            eptp,
+            c.eptrta,
+        ) by {
+            assert(tlb.guest_phys.contains(c));
+        }
+        assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
+            l,
+            eptp,
+            m.eptrta,
+        ) by {
+            assert(tlb.combined.contains(m));
+        }
     }
 
     /// The CPU's flush of partition `p` at generation `g`, with INVEPT for p's EPT pointer, drops
@@ -247,6 +336,28 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(l.clean(q));
             }
         }
+        // INVEPT for p's EPT pointer leaves nothing tagged with p's EPTRTA, so what's left is
+        // tagged with another partition's, whose pairs the flush keeps.
+        assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
+            l2,
+            eptp,
+            c.eptrta,
+        ) by {
+            assert(paired(l, eptp, c.eptrta));
+            let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
+                l.tlb.contains((q, t)) && eptrta(eptp(q)) == c.eptrta;
+            assert(l2.tlb.contains((q, t)));
+        }
+        assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
+            l2,
+            eptp,
+            m.eptrta,
+        ) by {
+            assert(paired(l, eptp, m.eptrta));
+            let (q, t) = choose|q: PartitionId, t: nat| #[trigger]
+                l.tlb.contains((q, t)) && eptrta(eptp(q)) == m.eptrta;
+            assert(l2.tlb.contains((q, t)));
+        }
     }
 
     /// The CPU publishes that it dispatches partition `q`: its live pairs are now only its current
@@ -274,6 +385,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
     {
         let l2 = Local { phase: Phase::Published { p: q }, ..l };
+        lemma_paired_more(l, l2, tlb, eptp);
         assert forall|p: PartitionId, t: nat| #[trigger]
             l2.tlb.contains((p, t)) && live_pair(l2, gens, p, t) implies live_pair(
             l,
@@ -314,6 +426,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
     {
         let l2 = Local { phase: Phase::Checked { p, g: gens[p] }, ..l };
+        lemma_paired_more(l, l2, tlb, eptp);
         assert forall|q: PartitionId, t: nat| #[trigger]
             l2.tlb.contains((q, t)) && live_pair(l2, gens, q, t) implies live_pair(
             l,
@@ -362,6 +475,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         let f = l.flushed_gen(p);
         let l2 = Local { phase: Phase::Inside { p }, tlb: l.tlb.insert((p, f)), ..l };
+        lemma_paired_more(l, l2, tlb, eptp);
         assert forall|q: PartitionId, t: nat| #[trigger]
             l2.tlb.contains((q, t)) && live_pair(l2, gens, q, t) implies tlb_ok(
             tlb,
@@ -481,6 +595,28 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 assert(l.tlb.contains((q, l.flushed_gen(q))));
             }
             assert(tagged_within(tlb2, tlb, eptp(p)));
+        }
+        // The fill's mapping is tagged with q's EPTRTA, and the CPU holds a pair of q.
+        assert(paired(l, eptp, eptrta(eptp(q)))) by {
+            assert(l.tlb.contains((q, l.flushed_gen(q))));
+        }
+        assert forall|c: GuestPhysCached| #[trigger] tlb2.guest_phys.contains(c) implies paired(
+            l,
+            eptp,
+            c.eptrta,
+        ) by {
+            if !tlb.guest_phys.contains(c) {
+                assert(c.eptrta == eptrta(ctx.eptp));
+            }
+        }
+        assert forall|m: CombinedCached| #[trigger] tlb2.combined.contains(m) implies paired(
+            l,
+            eptp,
+            m.eptrta,
+        ) by {
+            if !tlb.combined.contains(m) {
+                assert(m.eptrta == eptrta(ctx.eptp));
+            }
         }
     }
 

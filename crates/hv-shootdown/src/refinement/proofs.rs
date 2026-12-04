@@ -431,4 +431,25 @@ pub proof fn lemma_caches(
     }
 }
 
+/// The protocol's state when hv starts meets the protocol's invariant: every CPU is idle, so it
+/// runs and caches nothing, and the root's generation, the only one issued, is the last.
+pub proof fn lemma_start_state(cpus: nat, ids: nat)
+    requires
+        1 <= ids,
+    ensures
+        protocol_ok(start_state(cpus, ids)),
+{
+    let s = start_state(cpus, ids);
+    assert(s.gens.dom() =~= s.ops.dom());
+    assert(s.closed.dom() =~= s.ops.dom());
+    assert(s.shapes());
+    assert(s.generations());
+    assert(s.closing());
+    assert forall|c: nat| #[trigger] s.local.contains_key(c) implies s.local[c].ok(s.gens, s.last)
+        && s.word[c] == s.local[c].word() by {}
+    assert(s.locals());
+    assert(s.freshness());
+    assert(s.retirement());
+}
+
 } // verus!

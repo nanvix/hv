@@ -5,7 +5,11 @@
 //! or doesn't virtualize, VMX and the hypervisor bit among them, plus hv's discovery leaves
 //! (docs/PLAN.md sections 4.3 and 4.8, and `root-vmx`'s CPUID view). hv shows the x2APIC, which it
 //! switches the root's APICs to, and IA32_ARCH_CAPABILITIES, which presents that x2APIC as locked.
-//! When hv runs nested, it hides MONITOR and MWAIT too.
+//! When hv runs nested, it hides MONITOR and MWAIT too. The limits leaf reports the partition cap
+//! that hv.toml sets, which the command line repeats (`partitions=`).
+
+use hv_abi::boot::DEFAULT_PARTITIONS;
+use hv_abi::discovery::LEAF_LIMITS;
 
 use crate::cmdline::{self, Env};
 use crate::harness::Harness;
@@ -139,4 +143,14 @@ pub fn run(h: &mut Harness) {
     } else {
         h.check("hv's discovery leaves are absent", !signed);
     }
+    let cap = match cmdline::value(h.boot().cmdline, b"partitions") {
+        Some(value) => core::str::from_utf8(value)
+            .ok()
+            .and_then(|value| value.parse().ok()),
+        None => Some(DEFAULT_PARTITIONS),
+    };
+    h.check_under_hv(
+        "hv's limits leaf reports hv.toml's partition cap, the root's included",
+        || Some(x86::cpuid(LEAF_LIMITS, 0).ecx) == cap,
+    );
 }
