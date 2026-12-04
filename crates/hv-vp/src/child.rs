@@ -29,7 +29,7 @@ use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 
 use crate::dispatch::{CHILD_VPID, pae_paging};
 #[cfg(verus_keep_ghost)]
-use crate::exits::debugctl_written;
+use crate::exits::debugctl_ok;
 use crate::exits::{self, IA32_DEBUGCTL};
 use crate::inputs::Inputs;
 use crate::record::Record;
@@ -254,28 +254,28 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
 }
 
 /// Handles a child's WRMSR of EDX:EAX to IA32_DEBUGCTL, which the partition's MSR policy covers:
-/// the VP's IA32_DEBUGCTL takes what `exits::debugctl_written` keeps of the value, and the WRMSR
-/// of `len` bytes completes, so that its single step follows the new BTF, as for the root's
-/// writes; or the WRMSR raises #GP, and nothing changes.
+/// if `exits::debugctl_ok` accepts the value, the VP's IA32_DEBUGCTL stays 0 and the WRMSR of
+/// `len` bytes completes; otherwise the WRMSR raises #GP, and nothing changes.
 fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
     ensures
         final(block).placement() == old(block).placement(),
-        match debugctl_written(edx_eax_of(old(block).guest())) {
-            Some(v) => h == Handled::Done && final(block).guest() == completed(
-                old(block).guest().with_reg(Reg::DebugCtl, v),
+        if debugctl_ok(edx_eax_of(old(block).guest())) {
+            h == Handled::Done && final(block).guest() == completed(
+                old(block).guest().with_reg(Reg::DebugCtl, 0),
                 len,
-            ),
-            None => h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block)
-                == *old(block),
+            )
+        } else {
+            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
+                block,
+            )
         },
 {
-    match exits::write_debugctl(edx_eax(block)) {
-        Some(v) => {
-            block.set_reg(Reg::DebugCtl, v);
-            complete(block, len);
-            Handled::Done
-        },
-        None => Handled::Raise { vector: 13, error_code: Some(0) },
+    if exits::write_debugctl(edx_eax(block)) {
+        block.set_reg(Reg::DebugCtl, 0);
+        complete(block, len);
+        Handled::Done
+    } else {
+        Handled::Raise { vector: 13, error_code: Some(0) }
     }
 }
 

@@ -9,10 +9,10 @@
 //! hv-hwspec's model of its instruction and keeps what isolation needs: a child's XCR0 enables only
 //! XSAVE components that its area holds (`switch::CHILD_XSTATE`), the CR0 that it runs with never
 //! sets CD or NW, which could leave the caches incoherent for the CPU's next partition, and its
-//! IA32_DEBUGCTL never turns on the LBR stack, which hv doesn't switch. hv's glue reads the
-//! operands from the VP, applies the results, and completes the instruction or raises #GP, but for
-//! IA32_DEBUGCTL's writes, which the run handles itself (`child::run`). Before
-//! a dispatch loads a VP's software-switched state, which the VMM may have set, `loadable` and
+//! IA32_DEBUGCTL stays 0, so it never turns on the LBR stack, which hv doesn't switch. hv's glue
+//! reads the operands from the VP, applies the results, and completes the instruction or raises
+//! #GP, but for IA32_DEBUGCTL's writes, which the run handles itself (`child::run`). Before a
+//! dispatch loads a VP's software-switched state, which the VMM may have set, `loadable` and
 //! `area_loadable` check that the CPU takes it and that it keeps the same bounds.
 
 use vstd::prelude::*;
@@ -300,36 +300,25 @@ pub const DEBUGCTL_LBR: u64 = 0x1;
 /// IA32_DEBUGCTL's BTF (bit 1): with RFLAGS.TF, the processor single-steps taken branches only.
 pub const DEBUGCTL_BTF: u64 = 0x2;
 
-/// What a child's WRMSR of `value` to IA32_DEBUGCTL, which its MSR policy covers, leaves in the
-/// VP's IA32_DEBUGCTL, or `None` for #GP. BTF stays as written. LBR reads back clear, since hv
-/// switches no LBR stack for children, so the write drops it, as KVM does without LBR
-/// virtualization. Any other bit raises #GP: the bits that the CPU reserves, and those of the
-/// features that hv keeps from children, such as the branch trace store and bus-lock detection.
-pub open spec fn debugctl_written(value: u64) -> Option<u64> {
-    if value & !(DEBUGCTL_LBR | DEBUGCTL_BTF) == 0 {
-        Some(value & DEBUGCTL_BTF)
-    } else {
-        None
-    }
+/// Whether a child's WRMSR of `value` to IA32_DEBUGCTL, which its MSR policy covers, completes,
+/// rather than raising #GP. hv accepts LBR and BTF and ignores both, so the register reads back 0,
+/// as KVM does where it doesn't virtualize them: hv switches no LBR stack for children, and
+/// hv-spec's model of a VP has no IA32_DEBUGCTL, while VM entry's checks read BTF (SDM Vol. 3C
+/// §29.3.1.5), so a BTF that the model can't see would let DispatchVp refuse a VP that the model
+/// can enter. A child's single steps over branches only (Linux's `PTRACE_SINGLEBLOCK`) then step
+/// over every instruction. Any other bit raises #GP: the bits that the CPU reserves, and those of
+/// the features that hv keeps from children, such as the branch trace store and bus-lock detection.
+pub open spec fn debugctl_ok(value: u64) -> bool {
+    value & !(DEBUGCTL_LBR | DEBUGCTL_BTF) == 0
 }
 
-/// What a child's WRMSR of `value` to IA32_DEBUGCTL leaves in it (`debugctl_written`): at most BTF,
-/// which every CPU that hv runs on supports.
-pub fn write_debugctl(value: u64) -> (v: Option<u64>)
+/// `debugctl_ok`: whether a child's WRMSR of `value` to IA32_DEBUGCTL completes, leaving the
+/// register 0.
+pub fn write_debugctl(value: u64) -> (ok: bool)
     ensures
-        v == debugctl_written(value),
-        v matches Some(w) ==> w & !DEBUGCTL_BTF == 0,
+        ok == debugctl_ok(value),
 {
-    if value & !(DEBUGCTL_LBR | DEBUGCTL_BTF) == 0 {
-        let w = value & DEBUGCTL_BTF;
-        assert(w & !0x2u64 == 0) by (bit_vector)
-            requires
-                w == value & 0x2u64,
-        ;
-        Some(w)
-    } else {
-        None
-    }
+    value & !(DEBUGCTL_LBR | DEBUGCTL_BTF) == 0
 }
 
 } // verus!

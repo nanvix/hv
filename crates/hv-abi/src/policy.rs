@@ -26,8 +26,8 @@
 //!   child always reaches some of them natively, whatever its policy: the SYSENTER and SYSCALL
 //!   MSRs, `IA32_PAT`, `IA32_SPEC_CTRL`, `IA32_EFER`, the FS, GS, and kernel GS bases,
 //!   `IA32_TSC_AUX`, and `IA32_DEBUGCTL`'s reads. The policy decides for the accesses that exit:
-//!   `IA32_XSS`'s and `IA32_PRED_CMD`'s. `IA32_DEBUGCTL`'s writes exit too, but go to the VMM
-//!   until hv handles them.
+//!   `IA32_XSS`'s, `IA32_PRED_CMD`'s, and `IA32_DEBUGCTL`'s writes, of which hv accepts LBR and
+//!   BTF and ignores both, so the register reads back 0, and raises #GP for any other bit.
 //! - **Hypercalls** are per partition too, once hv has Hyper-V enlightenment fast paths, which a
 //!   child's VMM opts into during setup ([`FAST_PATHS`]; not in v0, docs/abi.md, "Enlightenment
 //!   fast paths"). hv then handles a child's TLFS hypercalls in its partition's hypercall policy,

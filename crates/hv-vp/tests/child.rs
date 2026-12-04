@@ -559,7 +559,7 @@ const DEBUGCTL: Exit = Exit::Msr {
 };
 
 #[test]
-fn hv_applies_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
+fn hv_handles_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
     let policy = || Hv {
         debugctl: true,
         ..Hv::default()
@@ -573,8 +573,8 @@ fn hv_applies_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
     );
     assert_eq!(
         (rec.block.reg(Reg::DebugCtl), rec.block.reg(Reg::Rip)),
-        (2, 2),
-        "BTF stays, and LBR reads back clear"
+        (0, 2),
+        "LBR and BTF read back clear"
     );
     // Any other bit raises #GP, and changes nothing.
     let (mut cpu, mut rec) = child([Run::exit(DEBUGCTL, 2), Run::exit(IO, 1)]);

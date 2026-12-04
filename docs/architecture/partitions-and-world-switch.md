@@ -213,10 +213,11 @@ below. The proof checks the split against the hardware model of VM transitions (
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
-and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A child reads its own `DEBUGCTL`, but its writes
-exit. Where the partition's MSR policy holds `DEBUGCTL`, as a new child's does, hv applies a write: BTF as written,
-LBR dropped, so that it reads back clear, since hv switches no LBR stack, and #GP for any other bit, as hv-vp's proofs
-check. Otherwise the VMM gets the write. A hidden CPUID bit doesn't stop a MOV to CR0 or CR4 on a CPU that has the
+and indirect-branch tracking), WAITPKG, Intel PT, LBR, or the PMU. A child reads its own `DEBUGCTL`, which stays 0,
+and its writes exit. Where the partition's MSR policy holds `DEBUGCTL`, as a new child's does, hv accepts a write of
+LBR and BTF and ignores both, as KVM does where it doesn't virtualize them, since hv switches no LBR stack and the
+model has no `DEBUGCTL`, whose BTF VM entry's checks read, and raises #GP for any other bit, as hv-vp's proofs check.
+Otherwise the VMM gets the write. A hidden CPUID bit doesn't stop a MOV to CR0 or CR4 on a CPU that has the
 feature, so hv also owns, for children, CR0.CD and CR0.NW, which VM transitions don't switch, and the CR4 enables of
 Key Locker, CET, PKS, UINTR, and FRED, whose state neither VM transitions nor hv switch: no child can turn them on.
 hv owns PG too, so that every switch of paging, and of IA-32e mode with it, goes through hv as the root's do, rather
