@@ -5,9 +5,9 @@ use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
+use crate::doubles::ports::{Cpus, Domain, Flush, RootMap, Space, ram};
+use crate::doubles::vps::Directory;
 use crate::ports::Rights;
-use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space, ram};
-use crate::ports::vps::mock::Directory;
 
 pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 

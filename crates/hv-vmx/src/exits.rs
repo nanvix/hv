@@ -230,7 +230,7 @@ fn exception(raw: &run::Exit, block: &Block) -> (e: Exit)
 }
 
 /// An exit for a control-register access, by its exit qualification (Table 30-3), if hv owns
-/// bits of the register or it's CR8.
+/// bits of the register, or it's CR8 and both CR8 exits are on (`Intercepts::cr8`).
 fn cr_access(raw: &run::Exit, block: &Block) -> (e: Exit)
     ensures
         e.wf(),

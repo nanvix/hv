@@ -7,7 +7,7 @@ use hv_partition::ports::spec::cpuid_of;
 use hv_partition::ports::vps::CpuidEntry;
 use hv_spec::abi::cpu_support;
 use hv_spec::abi::decode::{le_u32, le_u64};
-use hv_spec::abi::xsave::{area_size, features, has, mxcsr_init, xcomp_bv};
+use hv_spec::abi::xsave::{HEADER_END, area_size, features, has, mxcsr_init, xcomp_bv};
 use hv_spec::state::CpuidKey;
 
 use super::super::policy::Limits;
@@ -136,13 +136,13 @@ pub proof fn lemma_table_kept<B>(
 }
 
 /// The PKRU that XSAVE area `area` of components `e` holds (`xsave::pkru`): PKRU's state, the
-/// area's last component, if `e` has it and XSTATE_BV holds it (bit 9, in byte 513), and 0, its
-/// initial configuration, otherwise. A CPU that reports PKRU's component smaller than PKRU, which
-/// none does, reads as 0 too.
+/// area's last component, if `e` has it, XSTATE_BV holds it (bit 9, in byte 513), and it lies past
+/// the XSAVE header, as on every CPU; and 0, its initial configuration, otherwise. A CPU that
+/// reports PKRU's component smaller than PKRU, which none does, reads as 0 too.
 pub open spec fn pkru_of(e: u64, area: Seq<u8>) -> u32 {
     let size = cpu_support((0xd, 9)).0;
     let end = area_size(e);
-    if has(e, 9) && area[513] & 2 != 0 && 4 <= size <= end {
+    if has(e, 9) && area[513] & 2 != 0 && 4 <= size && HEADER_END + size <= end {
         le_u32(area, end - size)
     } else {
         0

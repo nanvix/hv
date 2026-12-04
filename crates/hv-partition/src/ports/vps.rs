@@ -34,6 +34,8 @@ use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
 use hv_spec::hypercall::supported_cpuid;
 #[cfg(verus_only)]
+use hv_spec::hypercall::translate;
+#[cfg(verus_only)]
 use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, VpRef};
@@ -48,9 +50,6 @@ use super::{AddressSpace, NoMemory};
 use crate::partition::vp::page::{reads, shows};
 #[cfg(verus_only)]
 use crate::partition::vp::spec::regs_of;
-
-#[cfg(test)]
-pub mod mock;
 
 verus! {
 
@@ -119,13 +118,14 @@ pub trait Vps: Sized {
     spec fn handleable() -> Set<nat>;
 
     /// Whether hv accepts `result` for `key` in a child VP's CPUID table (hv-abi's
-    /// `cpuid_allowed`): any results in the hypervisor leaves, which the VMM emulates, and
-    /// elsewhere only features that hv can virtualize.
+    /// `cpuid_allowed`): any results in the hypervisor leaves, 4000_0000h to 4FFF_FFFFh (hv-spec's
+    /// `exit::hypervisor_leaf`), which the VMM emulates, and elsewhere only features that hv can
+    /// virtualize.
     spec fn cpuid_allowed(key: CpuidKey, result: (nat, nat, nat, nat)) -> bool;
 
     /// What hv can virtualize for CPUID leaf and subleaf `query` (hv-abi's `supported_cpuid`): the
     /// CPU's results, but for the features whose state hv doesn't switch or that a child must not
-    /// see, and nothing in the hypervisor leaves, which are the VMM's.
+    /// see, and nothing in the hypervisor leaves, 4000_0000h to 4FFF_FFFFh, which are the VMM's.
     spec fn supported(query: (nat, nat)) -> (nat, nat, nat, nat);
 
     /// Register `name` is one of v0's (hv-abi's `known_register`).
@@ -242,11 +242,13 @@ pub trait Vps: Sized {
             self.wf(),
     ;
 
-    /// The number of pool frames that child `p`'s VPs' records hold, for GetStats, which doesn't
-    /// specify it.
-    fn vp_frames(&self, p: u16) -> u64
+    /// The number of pool frames that child `p`'s VPs' records hold, its metadata in the VP
+    /// directory, which GetStats counts among the child's (hv-abi's `PartitionStats`).
+    fn vp_frames(&self, p: u16) -> (n: u64)
         requires
             self.wf(),
+        ensures
+            n as nat == self.metadata(p as nat).len(),
     ;
 
     /// VP `i` of child `p`'s counters, for GetStats, which doesn't specify them. A dispatch may
@@ -590,7 +592,8 @@ pub trait Vps: Sized {
     /// still, would in the VP's state, with the register page's dirty fields `dirty` in place of
     /// the VP's own: the walk's result code (hv-abi's `TranslateResult`) and, if it succeeds, the
     /// guest-physical page. The walk reads the VP's guest page tables through `space`, the child's
-    /// address space, and changes nothing, not even their accessed and dirty bits.
+    /// address space, and changes nothing, not even their accessed and dirty bits. The result is
+    /// hv-spec's `translate::vp_gva` through the words that the walk read.
     fn translate<A: AddressSpace>(
         &self,
         space: &A,
@@ -599,7 +602,7 @@ pub trait Vps: Sized {
         dirty: &[(u32, u128)],
         gva_page: u64,
         flags: u64,
-    ) -> (u32, u64)
+    ) -> (r: (u32, u64))
         requires
             self.wf(),
             space.wf(),
@@ -608,6 +611,16 @@ pub trait Vps: Sized {
                 VpRef { partition: p as nat, index: i as nat },
             ),
             flags < 16,
+        ensures
+            exists|memory: Map<nat, nat>| #[trigger]
+                translate::vp_gva(
+                    space.view(),
+                    self.vps(p as nat)[i as nat],
+                    gva_page as nat,
+                    flags as nat,
+                    regs_of(dirty@),
+                    memory,
+                ) == (r.0 as nat, r.1 as nat),
     ;
 
     /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.

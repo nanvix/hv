@@ -56,6 +56,26 @@ impl Memo {
         }
     }
 
+    /// The words that the memo read from index `i` on, by guest-physical address, with the values
+    /// that it read; a word that it found unreadable first isn't there.
+    pub open(super) spec fn words_from(&self, i: int) -> Map<nat, nat>
+        decreases MEMO_WORDS - i,
+    {
+        if i < 0 || i >= self.len || i >= MEMO_WORDS {
+            Map::empty()
+        } else if self.readable@[i] {
+            self.words_from(i + 1).insert(self.addrs@[i] as nat, self.values@[i] as nat)
+        } else {
+            self.words_from(i + 1).remove(self.addrs@[i] as nat)
+        }
+    }
+
+    /// The words that the memo read, by guest-physical address, with the values that it read
+    /// (`proofs::lemma_words`).
+    pub open(super) spec fn words(&self) -> Map<nat, nat> {
+        self.words_from(0)
+    }
+
     /// Whether each word that the memo holds is readable exactly when `raw` can read it.
     pub open spec fn agrees<R: RawReader>(&self, raw: &R) -> bool {
         forall|gpa: u64| #[trigger]
