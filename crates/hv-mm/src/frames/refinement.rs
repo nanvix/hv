@@ -35,6 +35,18 @@ pub proof fn lemma_boot(s: State)
 {
 }
 
+/// The other direction: what `init` asks of a state's frames is exactly `booting`, which the table
+/// that `FrameTable::from_platform` builds meets. So that table can be an initial state's frames.
+pub proof fn lemma_initial(s: State)
+    requires
+        booting(s.frames),
+    ensures
+        forall|f: Frame| #[trigger]
+            s.frames.contains_key(f) ==> s.frames[f] is Hv || s.frames[f] is Root
+                || s.frames[f] is Reserved,
+{
+}
+
 /// Sharing implements the frame change of a map rep: guest frame `g` of child `p` to frame `f`.
 /// A share fails only on a frame that isn't the root's, where the rep isn't valid either.
 pub proof fn lemma_share(

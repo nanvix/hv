@@ -3,9 +3,10 @@
 
 //! The root's port I/O policy: COM1 while hv owns it, and the ACPI sleep requests.
 
-use hv_partition::root::io::{Config, Outcome, Pm1, exits, handle};
+use hv_partition::root::io::{Config, Outcome, Pm1, Smi, exits, handle};
 
-/// QEMU's q35: hv's console on COM1, PM1a_CNT at 604H (2 bytes), no PM1b, and \_S5_ = (0, 0).
+/// QEMU's q35: hv's console on COM1, PM1a_CNT at 604H (2 bytes), no PM1b, \_S5_ = (0, 0), and no
+/// SMI command port.
 const Q35: Config = Config {
     com1: true,
     pm1a: Some(Pm1 {
@@ -14,6 +15,7 @@ const Q35: Config = Config {
     }),
     pm1b: None,
     s5: Some((0, 0)),
+    smi: None,
 };
 
 #[test]
@@ -67,14 +69,25 @@ fn sleep_requests_other_than_s5_are_dropped() {
 }
 
 #[test]
-fn string_io_that_wraps_past_ffffh_raises_gp() {
-    // Every filter intercepts an access that wraps around to port 0, and hv emulates no INS or
-    // OUTS, so the root gets #GP instead of an exit that hv would leave unhandled.
+fn an_access_that_wraps_past_ffffh_raises_gp() {
+    // Every filter intercepts an access that wraps around to port 0. hv emulates no INS or OUTS,
+    // and the ports that a plain IN or OUT reaches from 0 again could be ones that it polices, so
+    // the root gets #GP for any of them.
     assert_eq!(handle(0xffff, 2, None, true, &Q35), Outcome::Gp);
     assert_eq!(handle(0xfffd, 4, Some(0), true, &Q35), Outcome::Gp);
     assert_eq!(handle(0xfffc, 4, None, true, &Q35), Outcome::Forward);
-    // Plain IN and OUT that wrap are hv's to perform: the CPU wraps them as the root would.
-    assert_eq!(handle(0xffff, 2, None, false, &Q35), Outcome::Forward);
+    assert_eq!(handle(0xffff, 2, None, false, &Q35), Outcome::Gp);
+    assert_eq!(handle(0xfffc, 4, Some(0), false, &Q35), Outcome::Forward);
+    // With a PM1 control register at port 0, a wrapping OUT would reach its SLP_EN byte.
+    let low = Config {
+        pm1a: Some(Pm1 { port: 0, len: 2 }),
+        ..Q35
+    };
+    assert_eq!(
+        handle(0xfffe, 4, Some(0x2400_0000), false, &low),
+        Outcome::Gp
+    );
+    assert_eq!(handle(0, 2, Some(0x2400), false, &low), Outcome::Dropped);
 }
 
 #[test]
@@ -112,4 +125,36 @@ fn each_register_checks_its_own_s5_type() {
         handle(0x804, 2, Some(0x3400), false, &pch),
         Outcome::Forward
     );
+}
+
+#[test]
+fn s4bios_requests_at_the_smi_command_port_are_dropped() {
+    // The APM control port at B2H, where S4BIOS_REQ is F2H; ACPI_ENABLE (F0H) and every other
+    // command pass.
+    let smm = Config {
+        smi: Some(Smi {
+            port: 0xb2,
+            s4bios: 0xf2,
+        }),
+        ..Q35
+    };
+    assert!(exits(0xb2, &smm) && !exits(0xb3, &smm) && !exits(0xb2, &Q35));
+    let cases = [
+        (0xb2, 1, 0xf2, Outcome::Dropped),
+        (0xb2, 1, 0xf0, Outcome::Forward),
+        (0xb2, 2, 0x00f2, Outcome::Dropped),
+        (0xb2, 2, 0xf200, Outcome::Forward),
+        (0xb1, 2, 0xf200, Outcome::Dropped),
+        (0xb0, 4, 0x00f2_0000, Outcome::Dropped),
+        (0xb3, 1, 0xf2, Outcome::Forward),
+    ];
+    for (port, size, value, outcome) in cases {
+        assert_eq!(
+            handle(port, size, Some(value), false, &smm),
+            outcome,
+            "{port:#x} {value:#x}"
+        );
+    }
+    assert_eq!(handle(0xb2, 1, None, false, &smm), Outcome::Forward);
+    assert_eq!(handle(0xb2, 1, Some(0xf0), true, &smm), Outcome::Gp);
 }

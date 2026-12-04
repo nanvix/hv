@@ -4,6 +4,8 @@ image = '\EFI\hv\hv.elf'
 log = "info"
 serial = "com1"
 reserve_mib = 64
+# QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL: development only, unsafe.
+unsafe_vtd_without_catch_all = true
 
 [root]
 kernel = '\EFI\hv\vmlinuz'

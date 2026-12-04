@@ -65,10 +65,30 @@ fn boots_uefi_on_openvmm() {
     let manifest = "memory_mib = 512\n[boot]\nmode = \"uefi\"\nfirmware = \"/images/msvm.fd\"";
     let (program, args) = run(manifest);
     assert_eq!(program, OPENVMM);
+    // The firmware's APIC starts in x2APIC mode, unless `args` sets the mode itself.
     assert!(
-        args.ends_with("--com1 stderr --uefi firmware=/images/msvm.fd"),
+        args.ends_with("--com1 stderr --uefi firmware=/images/msvm.fd --x2apic on"),
         "{args}"
     );
+    for mode in [r#"["--x2apic", "off"]"#, r#"["--x2apic=supported"]"#] {
+        let (_, args) = run(&format!("args = {mode}\n{manifest}"));
+        assert_eq!(args.matches("--x2apic").count(), 1, "{args}");
+        assert!(!args.contains("--x2apic on"), "{args}");
+    }
+}
+
+#[test]
+fn takes_the_backends_options_from_args() {
+    let manifest = "memory_mib = 512\n[boot]\nmode = \"uefi\"\nfirmware = \"/images/msvm.fd\"";
+    for backend in [
+        r#"["--hypervisor", "hv:stimer_floor_ms=0"]"#,
+        r#"["--hypervisor=hv:stimer_floor_ms=0"]"#,
+    ] {
+        let (_, args) = run(&format!("args = {backend}\n{manifest}"));
+        assert_eq!(args.matches("--hypervisor").count(), 1, "{args}");
+        assert!(args.starts_with("--processors 1 "), "{args}");
+        assert!(args.ends_with("hv:stimer_floor_ms=0"), "{args}");
+    }
 }
 
 #[test]
