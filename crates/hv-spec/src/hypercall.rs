@@ -17,6 +17,8 @@ use crate::prim::*;
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
+pub mod fast_path;
+#[cfg(verus_keep_ghost)]
 pub mod memory;
 #[cfg(verus_keep_ghost)]
 pub mod partition;
@@ -38,6 +40,9 @@ pub enum Call {
     GetProperty { partition: PartitionId, prop: nat },
     SetProperty { partition: PartitionId, prop: nat, value: int },
     SetMsrPolicy { partition: PartitionId, msrs: Set<nat> },
+    /// Sets the TLFS hypercalls, by call code, that hv handles for the child's VPs
+    /// (`fast_path`).
+    SetHypercallPolicy { partition: PartitionId, codes: Set<nat> },
     FinalizePartition { partition: PartitionId },
     /// Creates VP `vp`, with the root frames `run_page` as its run page.
     CreateVp { vp: VpRef, run_page: Set<Frame> },
@@ -264,9 +269,20 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             partition::in_setup(s, partition) && partition::property_valid(prop, value)
         },
         Call::SetMsrPolicy { partition, msrs } => {
-            partition::in_setup(s, partition) && msrs.subset_of(partition::handleable_msrs())
+            &&& partition::in_setup(s, partition)
+            &&& msrs.subset_of(partition::handleable_msrs())
+            &&& fast_path::msr_policy_valid(s, partition, msrs)
         },
-        Call::FinalizePartition { partition } => partition::in_setup(s, partition),
+        Call::SetHypercallPolicy { partition, codes } => {
+            partition::in_setup(s, partition) && fast_path::hypercall_policy_valid(
+                s,
+                partition,
+                codes,
+            )
+        },
+        Call::FinalizePartition { partition } => {
+            partition::in_setup(s, partition) && fast_path::needs_met(s.partitions[partition])
+        },
         Call::CreateVp { vp, run_page } => {
             &&& partition::in_setup(s, vp.partition)
             &&& vp.index < vp::max_vps()
@@ -330,6 +346,11 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
             value,
         ),
         Call::SetMsrPolicy { partition, msrs } => partition::set_msr_policy(s, partition, msrs),
+        Call::SetHypercallPolicy { partition, codes } => partition::set_hypercall_policy(
+            s,
+            partition,
+            codes,
+        ),
         Call::FinalizePartition { partition } => partition::finalize(s, partition),
         Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::delete(s, vp),
