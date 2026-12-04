@@ -226,7 +226,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
-    let root_ept = ept.as_ref().map(root::RootSpace::root);
+    let root_ept = ept.as_ref().map(hv_partition::ports::RootEpt::root);
     partitions(
         frames,
         ept,
