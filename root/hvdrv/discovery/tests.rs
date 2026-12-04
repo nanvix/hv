@@ -12,7 +12,7 @@ fn hv(leaf: u32) -> CpuidResult {
     match leaf {
         LEAF_VENDOR => registers(LEAF_MAX, SIGNATURE),
         LEAF_PRIVILEGES => registers(Privileges::ROOT.0, [0; 3]),
-        LEAF_LIMITS => registers(64, [48, 0, 0]),
+        LEAF_LIMITS => registers(64, [48, 256, 0]),
         LEAF_TSC_FREQUENCY => registers(0x0bad_cafe, [1, 0, 0]),
         _ => registers(0, [0; 3]),
     }
@@ -32,7 +32,29 @@ fn decodes_hvs_leaves() {
     };
     assert_eq!((found.version, found.features.0), (0, 0));
     assert_eq!((found.max_vps, found.gpa_width), (64, 48));
+    assert_eq!(found.max_partitions, 256);
     assert_eq!(found.tsc_frequency, 0x1_0bad_cafe);
+}
+
+#[test]
+fn reads_the_fast_paths_only_from_an_hv_whose_leaves_reach_them() {
+    let fast = FastPaths(FastPaths::HYPERCALL_PAGE.0 | FastPaths::IPI.0);
+    let leaves = |max| {
+        move |leaf| match leaf {
+            LEAF_VENDOR => registers(max, SIGNATURE),
+            LEAF_FAST_PATHS => registers(fast.0, [0; 3]),
+            _ => hv(leaf),
+        }
+    };
+    // hv v0's leaves end before the fast paths' leaf, whatever the CPU returns there.
+    let Ok(v0) = decode(leaves(LEAF_MAX)) else {
+        panic!("hv not found")
+    };
+    assert_eq!(v0.fast_paths.0, 0);
+    let Ok(found) = decode(leaves(LEAF_FAST_PATHS)) else {
+        panic!("hv not found")
+    };
+    assert_eq!(found.fast_paths.0, fast.0);
 }
 
 #[test]

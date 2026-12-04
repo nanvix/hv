@@ -3,8 +3,9 @@
 
 //! The ABI's encoding (docs/abi.md): how the root's registers carry a hypercall's control word
 //! and result, how hv decodes a call from them and its input (`decode`), what CPL the root calls
-//! hv at, and hv's discovery leaves. hv-abi defines the encoding, and the definitions here use its
-//! values through hv-abi-verus, whose constants are checked against hv-abi at compile time.
+//! hv at, hv's discovery leaves, and the CPUID bits that follow a VP's registers (`cpuid`). hv-abi
+//! defines the encoding, and the definitions here use its values through hv-abi-verus, whose
+//! constants are checked against hv-abi at compile time.
 //!
 //! The model names a register by its TLFS number (`RegisterName`). Values are integers: a
 //! 64-bit register's value is below 2^64, and a segment register's is its 128-bit TLFS format. A
@@ -15,8 +16,10 @@ use vstd::prelude::*;
 use hv_abi_verus::discovery::{self, privileges};
 use hv_abi_verus::hypercall::{call_result, control, status};
 use hv_abi_verus::policy::{
-    LEAF_1_FEATURES, LEAF_7_0_FEATURES, LEAF_7_N_FEATURES, LEAF_8000_0001_FEATURES,
-    LEAF_8000_0007_FEATURES, LEAF_8000_0008_FEATURES,
+    LEAF_1_FEATURES, LEAF_1_OFFERED, LEAF_7_0_FEATURES, LEAF_7_0_OFFERED, LEAF_7_1_OFFERED,
+    LEAF_7_2_OFFERED, LEAF_7_N_FEATURES, LEAF_8000_0001_FEATURES, LEAF_8000_0001_OFFERED,
+    LEAF_8000_0007_FEATURES, LEAF_8000_0007_OFFERED, LEAF_8000_0008_FEATURES,
+    LEAF_8000_0008_OFFERED,
 };
 use hv_abi_verus::register::{RegisterName, register_name};
 use hv_abi_verus::vp::dispatch_outcome;
@@ -27,6 +30,8 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
+pub mod child;
+pub mod cpuid;
 pub mod decode;
 pub mod encode;
 pub mod explain;
@@ -40,7 +45,9 @@ pub open spec fn reg(name: RegisterName) -> RegId {
     name.0 as nat
 }
 
-/// The length of VMCALL, which RIP moves past when a call completes.
+/// The length of the VMCALL instruction without prefixes, `0F 01 C1`. A VMCALL with prefixes is
+/// longer, up to 15 bytes, and hv resumes the root past the whole instruction, as the VM exit
+/// reports its length (`past_vmcall`).
 pub spec const VMCALL_LENGTH: nat = 3;
 
 /// The values of a 64-bit register: below 2^64.
@@ -164,24 +171,46 @@ pub open spec fn result_value(st: Status, reps: nat) -> nat {
     status_value(st) + reps * pow2(call_result::REPS_SHIFT as nat)
 }
 
-/// `regs` with RIP past the VMCALL.
-pub open spec fn past_vmcall(regs: Regs) -> Regs {
-    let rip = reg(register_name::RIP);
-    regs.insert(rip, (regs[rip] + VMCALL_LENGTH) % (U64_RANGE as int))
+/// A VP with registers `regs` runs in 64-bit mode: IA32_EFER.LMA (bit 10) and CS.L, bit 13 of
+/// CS's attributes, which the TLFS segment format holds at bit 112.
+pub open spec fn long_mode(regs: Regs) -> bool {
+    &&& field(reg_value(regs, reg(register_name::EFER)) as nat, 10, 2) == 1
+    &&& field(reg_value(regs, reg(register_name::CS)) as nat, 125, 2) == 1
 }
 
-/// The root VP's registers once hv returns `outcome` from its VMCALL (`hypercall::vmcall_return`).
-/// A completed call returns the result value in RAX, past the VMCALL; none of the calls that
-/// complete this way has outputs in registers. A continued rep call changes only the start index
-/// in RCX, to the first rep left.
-pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
+/// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
+/// instruction that it emulates for the root (hv-vp's `root::completed`): RIP past the
+/// instruction, wrapping at 2^64 in 64-bit mode and at 2^32 outside it, and the interrupt state
+/// without the blocking by STI or MOV SS that the instruction was under (TLFS `InterruptShadow`,
+/// bit 0).
+pub open spec fn past_vmcall(regs: Regs, len: nat) -> Regs {
+    let rip = reg(register_name::RIP);
+    let width = if long_mode(regs) {
+        U64_RANGE
+    } else {
+        0x1_0000_0000
+    };
+    let state = reg(register_name::INTERRUPT_STATE);
+    let shadow = field(reg_value(regs, state) as nat, 0, 2);
+    regs.insert(rip, (reg_value(regs, rip) + len) % (width as int)).insert(
+        state,
+        reg_value(regs, state) - shadow,
+    )
+}
+
+/// The root VP's registers once hv returns `outcome` from its VMCALL, `len` bytes long
+/// (`hypercall::vmcall_return`). A completed call returns the result value in RAX, past the
+/// VMCALL; none of the calls that complete this way has outputs in registers. A continued rep call
+/// changes only the start index in RCX, to the first rep left, and the root executes the VMCALL
+/// again.
+pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
     match outcome.status {
-        Some(st) => past_vmcall(regs).insert(
+        Some(st) => past_vmcall(regs, len).insert(
             reg(register_name::RAX),
             result_value(st, outcome.reps) as int,
         ),
         None => {
-            let rcx = regs[reg(register_name::RCX)] as nat;
+            let rcx = reg_value(regs, reg(register_name::RCX)) as nat;
             let next = control_word(code(rcx), fast(rcx), rep_count(rcx), outcome.reps);
             regs.insert(reg(register_name::RCX), next as int)
         },
@@ -198,18 +227,19 @@ pub open spec fn for_vmm(exit: Exit) -> bool {
 }
 
 /// The root VP's registers once DispatchVp returns, after `exit` ended the child's run
-/// (`exit::dispatch_return`): the call succeeds, past the VMCALL, with its outcome in RDX. An exit
-/// for the VMM gives `EXIT`, and its message is in the run page, root memory, which the model
-/// leaves out. Any other return carries nothing for the VMM and gives `INTERRUPTED`, on which
-/// hvdrv dispatches again: a physical interrupt or an NMI, or one of hv's bounds on a dispatch
-/// (`Exit::Yield`), after which the child resumes where it stopped (docs/abi.md).
-pub open spec fn dispatch_return(root: Regs, exit: Exit) -> Regs {
+/// (`exit::dispatch_return`): the call succeeds, past the VMCALL, `len` bytes long, with its
+/// outcome in RDX. An exit for the VMM gives `EXIT`, and its message is in the run page, root
+/// memory, which the model leaves out. Any other return carries nothing for the VMM and gives
+/// `INTERRUPTED`, on which hvdrv dispatches again: a physical interrupt or an NMI, or one of hv's
+/// bounds on a dispatch (`Exit::Yield`), after which the child resumes where it stopped
+/// (docs/abi.md).
+pub open spec fn dispatch_return(root: Regs, exit: Exit, len: nat) -> Regs {
     let outcome = if for_vmm(exit) {
         dispatch_outcome::EXIT.0
     } else {
         dispatch_outcome::INTERRUPTED.0
     };
-    past_vmcall(root).insert(
+    past_vmcall(root, len).insert(
         reg(register_name::RAX),
         result_value(Status::Success, 0) as int,
     ).insert(reg(register_name::RDX), outcome as int)
@@ -218,7 +248,7 @@ pub open spec fn dispatch_return(root: Regs, exit: Exit) -> Regs {
 /// The CPL of a VP with registers `regs` (`hypercall::cpl`): SS.DPL, bits 6:5 of SS's attributes,
 /// which the TLFS segment format holds at bit 112.
 pub open spec fn cpl(regs: Regs) -> nat {
-    field(regs[reg(register_name::SS)] as nat, 117, 4)
+    field(reg_value(regs, reg(register_name::SS)) as nat, 117, 4)
 }
 
 /// The width, in bits, of the guest-physical addresses that hv maps for a child, as the limits
@@ -241,48 +271,39 @@ pub proof fn lemma_max_gfn()
 
 /// What CPUID leaf and subleaf `query` returns to a child on hv's CPUs before hv's own choices
 /// (`cpu_support`): a table that hv's glue fills once at boot from the boot CPU's results, for
-/// leaves 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 to 9), 8000_0001h, 8000_0007h, and
-/// 8000_0008h, and that every CPU reads. It holds the fields that hv's CPUs agree on, their
-/// features and XSAVE layout: the fields that identify a CPU or its topology (leaf 1's EAX and EBX,
-/// and 8000_0008h's ECX) are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
-/// IA32_XSS. It leaves out the instructions that hv's CPUs can't let a child run natively (RDTSCP
-/// and RDPID, INVPCID, and XSAVES and XRSTORS, as their VM-execution controls allow). Every other
-/// leaf is zeros.
+/// leaves 1, 7 (subleaves 0 to 2), 0Dh (subleaves 0 and 1, the components' being
+/// `xsave::layout`), 8000_0001h, 8000_0007h, and 8000_0008h, and that every CPU reads. It holds
+/// the fields that hv's CPUs agree on, their features and XSAVE layout: the fields that identify
+/// a CPU or its topology (leaf 1's EAX and EBX, and 8000_0008h's ECX) are zeros, as is 0Dh's EBX
+/// in subleaves 0 and 1, which follows XCR0 and IA32_XSS. It leaves out the instructions that
+/// hv's CPUs can't let a child run natively (RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS,
+/// as their VM-execution controls allow). Every other leaf is zeros.
 #[verifier::opaque]
 pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
     arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
 }
 
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, in EAX,
-/// EBX, ECX, and EDX, among `feature_bits`: an allowlist, since a feature stays hidden until hv
-/// supports its state (docs/architecture/partitions-and-world-switch.md, "The v0 feature set"),
-/// so a new CPU's features never reach a child unreviewed. Leaf 1 offers the instruction-set
-/// extensions, PCID, x2APIC and the APIC, MTRRs, PAT, and machine checks, but not the debug
-/// store, MONITOR and MWAIT, VMX, SMX, the power and thermal controls, the performance
-/// capabilities, direct cache access, or the TSC deadline. Leaf 7 offers the instruction-set
-/// extensions, FSGSBASE, SMEP, SMAP, UMIP, PKU, LASS, LAM, RDPID, and the speculation
-/// controls of IA32_SPEC_CTRL, but not SGX, MPX, RDT, Processor Trace, WAITPKG, CET, Key Locker,
-/// PKS, user interrupts, ENQCMD, PCONFIG, architectural LBRs, AMX, FRED, HRESET, the immediate
-/// and list forms of RDMSR and WRMSR, the MSRs that only the VMM could answer
-/// (IA32_TSC_ADJUST, IA32_ARCH_CAPABILITIES, IA32_CORE_CAPABILITIES, IA32_FLUSH_CMD), or the
-/// hybrid flag, nor yet LA57, whose addresses DispatchVp checks for 48 bits. The extended leaves
-/// offer LAHF, LZCNT, PREFETCHW, SYSCALL, NX, 1-GByte pages, RDTSCP, long mode, the invariant TSC,
-/// and WBNOINVD.
+/// EBX, ECX, and EDX: hv-abi's `policy::child_features`, an allowlist among `feature_bits`, since
+/// a feature stays hidden until hv supports its state
+/// (docs/architecture/partitions-and-world-switch.md, "The v0 feature set"), so a new CPU's
+/// features never reach a child unreviewed. hv-abi's `LEAF_*_OFFERED` say what each leaf offers
+/// and holds back, and the model takes them as they are.
 pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
     if leaf == 1 {
-        [0u32, 0, 0x76fa_3203, 0x1f8b_fbff]
+        LEAF_1_OFFERED
     } else if leaf == 7 && subleaf == 0 {
-        [0u32, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8c81_4d1c]
+        LEAF_7_0_OFFERED
     } else if leaf == 7 && subleaf == 1 {
-        [0x0480_1cf0u32, 0, 0, 0x4430]
+        LEAF_7_1_OFFERED
     } else if leaf == 7 && subleaf == 2 {
-        [0u32, 0, 0, 0x3f]
+        LEAF_7_2_OFFERED
     } else if leaf == 0x8000_0001 {
-        [0u32, 0, 0x121, 0x2c10_0800]
+        LEAF_8000_0001_OFFERED
     } else if leaf == 0x8000_0007 {
-        [0u32, 0, 0, 0x100]
+        LEAF_8000_0007_OFFERED
     } else if leaf == 0x8000_0008 {
-        [0u32, 0x200, 0, 0]
+        LEAF_8000_0008_OFFERED
     } else {
         [0u32, 0, 0, 0]
     }
@@ -293,7 +314,7 @@ pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
 /// child. Leaf 0Dh keeps the CPU's XSAVE layout for the components that a child may enable
 /// (`xsave::CHILD_XSTATE`): subleaf 0 reports those components, and the most bytes that XSAVE
 /// needs, subleaf 1 the CPU's XSAVE instructions but XFD and no supervisor component, the
-/// subleaves of those components their sizes, offsets, and alignment, and every other subleaf
+/// subleaves of those components the CPU's layout (`xsave::layout`), and every other subleaf
 /// zeros (`xsave::leaf_0d_supported`). Leaf 8000_0008h reports its address widths
 /// (`leaf_supported`). Every other leaf reports the feature bits that hv offers
 /// (`child_features`) and zeros elsewhere: the signature, the topology, the caches, and the rest
@@ -309,7 +330,7 @@ pub open spec fn cpu_support(query: (nat, nat)) -> (nat, nat, nat, nat) {
         } else if subleaf == 1 {
             ((a & 0xf) as nat, 0, 0, 0)
         } else if subleaf <= xsave::LAST_COMPONENT && xsave::has(xsave::CHILD_XSTATE, subleaf) {
-            (a as nat, b as nat, c as nat, d as nat)
+            xsave::layout(subleaf)
         } else {
             (0, 0, 0, 0)
         }
@@ -409,7 +430,8 @@ pub proof fn lemma_supported_allowed(key: CpuidKey)
 }
 
 /// Every feature bit that hv offers a child (`child_features`) is one that hv-abi lists
-/// (`feature_bits`).
+/// (`feature_bits`). The literals are hv-abi's values, so a change to an allowlist there fails this
+/// proof until they follow it.
 pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
     ensures
         ({
@@ -426,7 +448,7 @@ pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
             by (bit_vector);
     } else if leaf == 7 && subleaf == 0 {
         assert(0xfdbf_2ff9u32 & !0xffff_ffffu32 == 0 && 0x1a40_5f4fu32 & !0xffff_ffefu32 == 0
-            && 0x8c81_4d1cu32 & !0xffff_ffffu32 == 0) by (bit_vector);
+            && 0x8881_4d1cu32 & !0xffff_ffffu32 == 0) by (bit_vector);
     } else if leaf == 7 {
         assert(0x0480_1cf0u32 & !0xffff_ffffu32 == 0 && 0x4430u32 & !0xffff_ffffu32 == 0 && 0x3fu32
             & !0xffff_ffffu32 == 0) by (bit_vector);
@@ -440,14 +462,26 @@ pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
     }
 }
 
-/// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`). In v0, the
-/// internal activity state, the TSC deadline, and pending event 1 hold only zero; every other
-/// register takes the values that `register_value_valid` allows for the VP's CPUID table. Nothing
-/// else of the VP matters, so a call that checks all its values before it writes any gets the
-/// same answers whatever it writes first.
+/// The registers that hold only zero in v0: the internal activity state and the TSC deadline,
+/// which the VMM keeps itself, pending event 1, since an exception's event fits in pending event 0,
+/// and the CET registers (S_CET, SSP, and the interrupt SSP table address, #786), since children
+/// don't see CET.
+pub open spec fn zero_only(id: RegId) -> bool {
+    ||| id == reg(register_name::INTERNAL_ACTIVITY_STATE)
+    ||| id == reg(register_name::TSC_DEADLINE)
+    ||| id == reg(register_name::PENDING_EVENT1)
+    ||| id == reg(register_name::S_CET)
+    ||| id == reg(register_name::SSP)
+    ||| id == reg(register_name::INTERRUPT_SSP_TABLE_ADDR)
+}
+
+/// Whether register `id` of VP `v` may hold `value` (`hypercall::vp::values_valid`): zero for the
+/// registers that hold only zero in v0 (`zero_only`), and otherwise the values that
+/// `register_value_valid` allows for the VP's CPUID table. Nothing else of the VP matters, so a
+/// call that checks all its values before it writes any gets the same answers whatever it writes
+/// first.
 pub open spec fn value_valid(v: Vp, id: RegId, value: int) -> bool {
-    if id == reg(register_name::INTERNAL_ACTIVITY_STATE) || id == reg(register_name::TSC_DEADLINE)
-        || id == reg(register_name::PENDING_EVENT1) {
+    if zero_only(id) {
         value == 0
     } else {
         register_value_valid(v.cpuid, id, value)
@@ -470,11 +504,16 @@ pub open spec fn register_value_valid(
 /// EAX, EBX, ECX, and EDX of hv's discovery leaf `leaf` (`exit::discovery`), whatever the subleaf,
 /// on `platform`: the limits leaf reports the partition cap that hv set at boot, the root's
 /// included, and the TSC frequency leaf the frequency that hv calibrated then. v0 offers no
-/// features, and the root may make every call.
+/// features, and the root may make every call. The fast-path leaf reports the enlightenments'
+/// fast paths that hv has, and an hv that has any reports it as its highest leaf.
 pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat) {
     if leaf == discovery::LEAF_VENDOR as nat {
         (
-            discovery::LEAF_MAX as nat,
+            if platform.fast_paths == 0 {
+                discovery::LEAF_MAX as nat
+            } else {
+                discovery::LEAF_FAST_PATHS as nat
+            },
             discovery::SIGNATURE@[0] as nat,
             discovery::SIGNATURE@[1] as nat,
             discovery::SIGNATURE@[2] as nat,
@@ -487,6 +526,8 @@ pub open spec fn discovery(platform: Platform, leaf: nat) -> (nat, nat, nat, nat
         (max_vps(), guest_width(), platform.partition_cap, 0)
     } else if leaf == discovery::LEAF_TSC_FREQUENCY as nat {
         (platform.tsc_frequency % pow2(32), platform.tsc_frequency / pow2(32), 0, 0)
+    } else if leaf == discovery::LEAF_FAST_PATHS as nat {
+        (platform.fast_paths, 0, 0, 0)
     } else {
         (0, 0, 0, 0)
     }
