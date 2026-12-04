@@ -161,15 +161,9 @@ pub unsafe fn run(cpu: &PerCpu) {
     // SAFETY: `supported` turns on only what CPUID enumerates, with the CPU's own IA32_SPEC_CTRL,
     // and nothing else in hv writes the MSR.
     unsafe { vmx.set_mitigations(mitigations) };
-    // The bootstrap processor runs this before any AP starts, and every CPU holds the same value,
-    // so hv's NMI handler runs with it, on each CPU that has the MSR, until the mitigations are
-    // shared.
-    if let (0, Some(value)) = (cpu.index, mitigations.spec_ctrl) {
-        nmi::protect_spec_ctrl(value);
-    }
-    if mitigations.spec_ctrl.is_some() {
-        nmi::take_spec_ctrl(cpu);
-    }
+    // The CPU's NMI handler runs with the CPU's own value, which its guests run with, until the
+    // CPU takes hv's shared one (`mitigation::apply`).
+    nmi::protect_spec_ctrl(cpu, mitigations.spec_ctrl);
     info!("vmx: CPU {}: mitigations {mitigations:?}", cpu.index);
     run_vmcs(cpu.index, vmx);
     run_virt(cpu.index, vmx);
