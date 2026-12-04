@@ -6,6 +6,7 @@
 //! frames from the domain and then drains every unit; a withdrawal reveals frames, which needs
 //! neither memory nor an invalidation.
 
+use crate::caps::{AW_4_LEVEL, Caps};
 use crate::command::Timeout;
 use crate::context::ROOT_DID;
 use crate::descriptor;
@@ -19,8 +20,6 @@ use hv_paging::mem::{FrameAlloc, TableMem};
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
-use crate::caps::{AW_4_LEVEL, Caps};
-#[cfg(verus_only)]
 use crate::descriptor::spec::{Desc, IotlbInvalidation, decode, drain_all};
 #[cfg(verus_only)]
 use crate::dma::{outcome, width};
@@ -33,6 +32,8 @@ use hv_hwspec::vtd::{DmaRequest, dma_outcome};
 #[cfg(verus_only)]
 use hv_paging::table::spec::agrees;
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(test)]
 mod tests;
 
@@ -47,6 +48,29 @@ pub open spec fn fits(caps: Caps, limit: u64, max_leaf: u64) -> bool {
     &&& bit(caps.sagaw, AW_4_LEVEL)
     &&& max_leaf >= 2 ==> caps.page_2m
     &&& max_leaf >= 3 ==> caps.page_1g
+}
+
+/// Checks that a unit with capabilities `caps` can translate with tables and pages below `limit`,
+/// and pages of up to `max_leaf` levels.
+pub fn check_fits(caps: &Caps, limit: u64, max_leaf: u64) -> (ok: bool)
+    ensures
+        ok == fits(*caps, limit, max_leaf),
+{
+    if caps.haw < 12 || caps.haw > 52 || limit > 1u64 << caps.haw {
+        return false;
+    }
+    caps.sagaw & (1u64 << AW_4_LEVEL) != 0 && (max_leaf < 2 || caps.page_2m) && (max_leaf < 3
+        || caps.page_1g)
+}
+
+/// What a unit reports through its fault registers (§7.1.3): a DMA fault that it recorded, or
+/// that it dropped faults because its fault-recording registers were full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaFault {
+    /// Unit `unit` recorded `fault`.
+    Recorded { unit: usize, fault: Fault },
+    /// Unit `unit` dropped faults: its fault-recording registers were full (FSTS_REG.PFO).
+    Lost { unit: usize },
 }
 
 /// hv's units, its tables below `limit`, the identity domain that they reference, and the
@@ -123,6 +147,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.domain.contents()
     }
 
+    /// `new` is this VT-d after hides and reveals: the same units, tables, and bound, and a
+    /// domain that keeps every entry of this domain's tables that references a table.
+    pub closed spec fn kept_by(&self, new: &Self) -> bool {
+        &&& new.units@ == self.units@
+        &&& new.tables == self.tables
+        &&& new.limit@ == self.limit@
+        &&& self.domain.kept_by(&new.domain)
+    }
+
     /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet.
     pub fn new(tables: Tables<M>, domain: Domain<M, A>, limit: Ghost<u64>) -> (iommu: Self)
         requires
@@ -187,13 +220,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The units may still
     /// cache its translation until the next drain. If it runs out of tables, nothing changes.
+    /// Either way, it keeps the tables.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
             old(self).mapped().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).units().len() == old(self).units().len(),
+            old(self).kept_by(final(self)),
+            final(self).units() == old(self).units(),
+            final(self).spec_root() == old(self).spec_root(),
             final(self).tables_contents() == old(self).tables_contents(),
             r is Ok ==> {
                 &&& final(self).mapped() == old(self).mapped().remove(frame as nat)
@@ -214,14 +250,17 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     }
 
     /// Reveals frame `frame`, which the domain hid, to the root's devices again. It needs no
-    /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0).
+    /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0). It
+    /// keeps the tables.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).units().len() == old(self).units().len(),
+            old(self).kept_by(final(self)),
+            final(self).units() == old(self).units(),
+            final(self).spec_root() == old(self).spec_root(),
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
@@ -343,6 +382,84 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             assert(self.units@ =~= prev.update(i as int, unit));
         }
         fault
+    }
+
+    /// Takes the first report that the units have, in unit order: a fault that a unit recorded,
+    /// whose record it clears, or, once the unit's records are empty, that it dropped faults,
+    /// which it clears so that the unit records faults again. One call goes through the units
+    /// once, but a device that keeps faulting refills their records: callers bound how many
+    /// reports they take at a time.
+    pub fn next_fault(&mut self) -> (r: Option<DmaFault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).units().len() == old(self).units().len(),
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
+            final(self).spec_root() == old(self).spec_root(),
+    {
+        proof {
+            assert forall|j: int| 0 <= j < self.units@.len() implies {
+                &&& #[trigger] self.units@[j].wf()
+                &&& self.units@[j].hw().rta == self.tables.spec_root()
+                &&& fits(self.units@[j].spec_caps(), self.limit@, self.domain.spec_max_leaf())
+            } by {
+                assert(old(self).units@[j].wf());
+            }
+        }
+        let mut i: usize = 0;
+        while i < self.units.len()
+            invariant
+                self.tables == old(self).tables,
+                self.domain == old(self).domain,
+                self.limit == old(self).limit,
+                self.stale == old(self).stale,
+                self.units@.len() == old(self).units@.len(),
+                i <= self.units@.len(),
+                old(self).wf(),
+                forall|j: int|
+                    0 <= j < self.units@.len() ==> {
+                        &&& #[trigger] self.units@[j].wf()
+                        &&& self.units@[j].hw().rta == self.tables.spec_root()
+                        &&& fits(
+                            self.units@[j].spec_caps(),
+                            self.limit@,
+                            self.domain.spec_max_leaf(),
+                        )
+                    },
+            decreases self.units@.len() - i,
+        {
+            let ghost prev = self.units@;
+            let mut unit = self.units.remove(i);
+            let ghost before = unit;
+            proof {
+                assert(before == prev[i as int]);
+                assert(prev[i as int].wf());
+            }
+            let fault = unit.take_fault();
+            let lost = if fault.is_none() {
+                unit.take_overflow()
+            } else {
+                false
+            };
+            proof {
+                assert(unit.hw() == before.hw() && unit.spec_caps() == before.spec_caps());
+            }
+            self.units.insert(i, unit);
+            proof {
+                assert(self.units@ =~= prev.update(i as int, unit));
+            }
+            if let Some(fault) = fault {
+                return Some(DmaFault::Recorded { unit: i, fault });
+            }
+            if lost {
+                return Some(DmaFault::Lost { unit: i });
+            }
+            i += 1;
+        }
+        None
     }
 
     /// The number of units.

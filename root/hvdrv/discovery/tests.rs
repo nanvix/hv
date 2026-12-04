@@ -37,6 +37,27 @@ fn decodes_hvs_leaves() {
 }
 
 #[test]
+fn reads_the_fast_paths_only_from_an_hv_whose_leaves_reach_them() {
+    let fast = FastPaths(FastPaths::HYPERCALL_PAGE.0 | FastPaths::IPI.0);
+    let leaves = |max| {
+        move |leaf| match leaf {
+            LEAF_VENDOR => registers(max, SIGNATURE),
+            LEAF_FAST_PATHS => registers(fast.0, [0; 3]),
+            _ => hv(leaf),
+        }
+    };
+    // hv v0's leaves end before the fast paths' leaf, whatever the CPU returns there.
+    let Ok(v0) = decode(leaves(LEAF_MAX)) else {
+        panic!("hv not found")
+    };
+    assert_eq!(v0.fast_paths.0, 0);
+    let Ok(found) = decode(leaves(LEAF_FAST_PATHS)) else {
+        panic!("hv not found")
+    };
+    assert_eq!(found.fast_paths.0, fast.0);
+}
+
+#[test]
 fn refuses_other_signatures() {
     let hyper_v = absent(|_| registers(0x4000_000b, [0x7263_694d, 0x666f_736f, 0x7648_2074]));
     let text = r#"the hypervisor signature is "Microsoft Hv""#;
