@@ -55,9 +55,11 @@ use super::{Frames, Vps, Xsave, capacity, directory, la57, xsave};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::space;
-use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop};
+use crate::{hypercall, mce, memory, mitigation, root, shootdown, stats, stop, watchdog};
 
-/// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`).
+/// What each CPU remembers of the children's VPs that it ran (`hv_vp::dispatch::Binding`): one
+/// binding per CPU, which only that CPU uses, for all of its dispatches, as `dispatch`'s flush
+/// decision requires.
 struct Bindings([UnsafeCell<Binding>; MAX_CPUS]);
 
 // SAFETY: only the CPU itself uses its binding, from its root vCPU's run loop, one DispatchVp at a
@@ -134,6 +136,9 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     binding.cpu = u64::from(cpu.index);
     let key = partition * MAX_VPS + vp;
     let (outcome, shut) = dispatch(vmx, binding, slot, key, &mut host, Ghost::assume_new());
+    // Back in hv for the root's VMCALL, however the run ended: an entry that the gate held back
+    // cleared the watchdog's stamp, and the run loop tells `exited` of no exit for it.
+    watchdog::enter();
     if let Some(claim) = shut {
         park_shut(partition, vp, claim);
     }
@@ -664,14 +669,22 @@ impl Host<Block> for Child<'_> {
         self.vps.tsc_offset(u64::from(self.partition))
     }
 
-    fn entering(&mut self) {}
+    fn entering(&mut self) {
+        // Once another CPU has reported a fatal error, no CPU enters a partition again (`stop`).
+        stop::park_if_stopping();
+        watchdog::leave();
+    }
 
     fn exited(&mut self, reason: u32) {
+        watchdog::enter();
+        watchdog::check();
         stats::exit(false, reason);
     }
 
     fn nmi(&mut self) {
-        // SAFETY: the run calls it right after the NMI's exit, before anything unblocks NMIs.
+        // SAFETY: the run calls it right after the NMI's exit, before anything unblocks NMIs. hv's
+        // NMI handler, which this runs, stops the CPU for good right after it takes the kick if
+        // another CPU has reported a fatal error (`stop::park_if_stopping`).
         unsafe { root::reflect_nmi() };
     }
 
