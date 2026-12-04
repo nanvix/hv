@@ -15,9 +15,9 @@
 //! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
 //! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
 //! INIT does, as the processor would. The NMIs that reach a vCPU while it waits for its SIPI are
-//! dropped when the SIPI starts it (`started`). A delivery that the event plan holds back waits
-//! across entries until the vCPU can take it, and an NMI or external interrupt that a delivery
-//! going first displaces is owed again (`keep`, `first`).
+//! dropped (`Parked`). A delivery that the event plan holds back waits across entries until the
+//! vCPU can take it, and an NMI or external interrupt that a delivery going first displaces is
+//! owed again (`keep`, `first`).
 //!
 //! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
 //! it: an INIT or SIPI latched for the vCPU, or an NMI that the root is owed. Whoever brings the
@@ -235,6 +235,22 @@ impl signal::Local for Local {
     }
 }
 
+/// How the root vCPU of the CPU with index `index` waits for its SIPI: spinning on its latch, as
+/// `sipi::Spin` does, until the latch holds signals, then dropping the NMIs that came meanwhile,
+/// as a processor that waits for a SIPI drops them. hv takes the latch's signals only after such a
+/// wait (`run`), which returns at once if they're already there, so the drop comes before the SIPI
+/// starts the vCPU, never after: an NMI that comes once the drop is done stays owed.
+struct Parked {
+    index: usize,
+}
+
+impl latch::Wait for Parked {
+    fn wait(&self, signals: &latch::Latch) {
+        latch::Wait::wait(&sipi::Spin, signals);
+        NMIS[self.index].store(false, Ordering::Relaxed);
+    }
+}
+
 /// The delivery to redo after an entry that returned `returned`, the delivery that its exit cut
 /// short, or the planned injection of an entry that ran nothing. Without one, the delivery that
 /// the plan held back, `deferred`, still waits for the vCPU to take it; a returned delivery goes
@@ -333,6 +349,22 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let mut held: Option<u8> = None;
     loop {
         GATES[index].swap(0, Ordering::SeqCst);
+        if block.activity() == Activity::WaitForSipi {
+            // A vCPU that waits for its SIPI, as an AP's does at first, is the root's, as a
+            // processor in the wait-for-SIPI state is: the watchdog doesn't time hv meanwhile. It
+            // waits before the park first takes its latch, even if a SIPI is latched already.
+            watchdog::leave();
+            let parked = Parked { index };
+            latch::Wait::wait(&parked, latch);
+            if latch::park(latch, &mut block, &mut local, bsp, signature, &parked)
+                == signal::Next::Reset
+            {
+                reset(index, "INIT at the bootstrap processor's vCPU");
+            }
+            watchdog::enter();
+            started(index, &block);
+            continue;
+        }
         let pending = latch.take();
         if pending.init {
             info!("root vCPU {index}: INIT");
@@ -341,26 +373,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             vmx.flush(Flush::Vp(VPID));
             held = None;
         }
-        let waiting = block.activity() == Activity::WaitForSipi;
         match signal::apply(&mut block, &mut local, bsp, pending, signature) {
             signal::Next::Enter => {
-                if pending.sipi.is_some() && (pending.init || waiting) {
+                if pending.sipi.is_some() && pending.init {
                     started(index, &block);
                 }
             }
-            signal::Next::Park => {
-                // A vCPU that waits for its SIPI is the root's, as a processor in the
-                // wait-for-SIPI state is: the watchdog doesn't time hv meanwhile.
-                watchdog::leave();
-                if latch::park(latch, &mut block, &mut local, bsp, signature, &sipi::Spin)
-                    == signal::Next::Reset
-                {
-                    reset(index, "INIT at the bootstrap processor's vCPU");
-                }
-                watchdog::enter();
-                started(index, &block);
-                continue;
-            }
+            // INIT left the vCPU waiting for its SIPI: the loop parks it next.
+            signal::Next::Park => continue,
             signal::Next::Reset => reset(index, "INIT at the bootstrap processor's vCPU"),
         }
         local.nmi |= NMIS[index].swap(false, Ordering::SeqCst);
@@ -559,13 +579,8 @@ fn machine_check(
     }
 }
 
-/// Takes the root vCPU of `block`, on the CPU with index `index`, out of its wait for a SIPI, which
-/// a SIPI ended: drops the NMIs that reached the vCPU before it runs, as a processor that waits for
-/// a SIPI drops them, whether hv waited for the SIPI or found it already latched (`latch::park`
-/// waits only for signals that its latch doesn't hold yet). An NMI that comes once the vCPU runs
-/// stays owed. Then logs where the SIPI started the vCPU.
+/// Logs where a SIPI started the root vCPU of `block`, on the CPU with index `index`.
 fn started(index: usize, block: &Block) {
-    NMIS[index].store(false, Ordering::Relaxed);
     info!(
         "root vCPU {index}: SIPI to {:04X}:0000",
         block.reg(Reg::Selector(Segment::Cs))
