@@ -9,20 +9,18 @@ the backend does, from creating a child to running its VPs. [OpenVMM integration
 the contracts down at the ABI level, and [root-side software](root-software.md) places the VMM among the root's
 other components.
 
-The backend lands in steps, and the sections below describe the design. On the fork's `hv/main`:
-- **Built:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID, reaches VP
-  state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O and MMIO,
-  answers MSR exits, and runs OpenVMM's APIC: it injects the APIC's events through the run page, halts a VP in the
-  VMM until its APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through
-  MMIO and MSRs. Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state,
-  which is in review on hv's side.
-- **In review:** the rest of the Hyper-V interface, which OpenVMM gives a child with its `--hv` option. Its CPUID
-  leaves and synthetic MSRs are built: the hypercall page, the VP index, the reference counter, the TSC's and the
-  APIC timer's frequencies, and the invariant-TSC control. In review, in this order: the SynIC, the hypercalls that
-  VMBus uses (`HvPostMessage` and `HvSignalEvent`), the reference TSC page, and a 50 ms floor on the period of
-  synthetic timers, a v0 limit.
+The backend lands in steps, and the sections below describe the design. On the fork's `hv/main`, it's built:
+- **Partitions and VPs:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID,
+  reaches VP state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O
+  and MMIO, and answers MSR exits.
+- **OpenVMM's APIC:** the backend injects the APIC's events through the run page, halts a VP in the VMM until its
+  APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through MMIO and MSRs.
+  Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state, which is in
+  review on hv's side.
+- **The Hyper-V interface,** which OpenVMM gives a child with its `--hv` option: its CPUID leaves and synthetic
+  MSRs, the SynIC, the hypercalls that VMBus uses, and the reference TSC page ([below](#the-hyper-v-interface)).
 
-Until a handler lands, its exit ends the run with an error that names it.
+The root image builds the fork at the commit that hv pins ([below](#components)), which can lag behind `hv/main`.
 
 ## Components
 
@@ -171,9 +169,11 @@ flowchart TB
     consult the map;
   - MSRs: the backend answers the MSRs that Linux reads at boot, as OpenVMM answers its guests elsewhere. The MTRRs
     go to hv's MTRR registers, and the others, such as the feature-control and machine-check MSRs, read as a
-    processor without VMX or machine-check banks would. Every other MSR gets #GP, raised through hv's pending-event
-    register, with RIP left on the instruction, until the user-mode APIC and `hv1` take theirs. VMCALLs go to
-    `hv1`'s hypercall dispatcher;
+    processor without VMX or machine-check banks would. The user-mode APIC answers `IA32_APIC_BASE` and the x2APIC
+    MSRs, and with `--hv`, `hv1` answers the synthetic MSRs. Every other MSR gets #GP, raised through hv's
+    pending-event register, with RIP left on the instruction;
+  - with `--hv`, VMCALLs from the child's kernel go to `hv1`'s hypercall dispatcher; a VMCALL from user mode, or
+    without `--hv`, gets #UD ([below](#the-hyper-v-interface));
   - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction;
   - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
   - a triple fault halts the VP, and an invalid VP state or a message that ABI v0 doesn't define is a fatal error.
@@ -224,13 +224,26 @@ VP state that hv keeps. `virt_hv` will pick the stage for each partition when it
 
 ## The Hyper-V interface
 
-With OpenVMM's `--hv` option, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
-messages and events once the SynIC and its hypercalls land. For reference time, hv reports the TSC frequency and
-applies one TSC offset per partition, which the VMM sets as a partition property or by writing any of its VPs' TSC
-registers, as in Hyper-V. So the VMM can give children a TSC-based reference page instead of a clock MSR that exits
-on every read. In v0, periodic synthetic timers fire at most every 50 ms by default (in review): under nested
-virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
-until its stack overflows. An option of the VMM changes the floor, or removes it.
+With OpenVMM's `--hv` option, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards: the hypercall page, the
+VP index, the reference counter, the TSC's and the APIC timer's frequencies, the invariant-TSC control, and the
+SynIC, through which VMBus passes its messages and events.
+- **The SynIC:** its message and event flags pages, and its synthetic timers in direct mode. Their interrupts go to
+  the VP's user-mode APIC. A VP's queue holds at most 4096 messages for each SINT, so a child that never takes its
+  messages can't grow the VMM's memory without bound; a message to a full queue, to a VP that doesn't exist, or to a
+  SINT past the last is dropped, with a warning. The SynIC's state isn't saved yet, so saving a child with `--hv`
+  fails with an error.
+- **Hypercalls:** the two that VMBus uses, `HvPostMessage` and `HvSignalEvent`; others fail with
+  `HV_STATUS_INVALID_HYPERCALL_CODE`.
+- **Reference time:** hv reports the TSC frequency and applies one TSC offset per partition, which the VMM sets as a
+  partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM gives children a
+  TSC-based reference page instead of a clock MSR that exits on every read, and the page, the reference counter, and
+  the synthetic timers all follow the child's TSC.
+- **A floor on periodic timers:** in v0, periodic synthetic timers fire at most every 50 ms by default: under nested
+  virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
+  until its stack overflows. An option of the VMM changes the floor, or removes it. One-shot timers, which Linux
+  uses, keep their deadlines. The floor is provisional (2026-12-04), until exits get cheaper.
+
+hv's own verified handling of parts of this interface comes later ([enlightenments](enlightenments.md)).
 
 ## Design rationale
 
