@@ -233,11 +233,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// that the root may access, which hid the pool's frames, with no IOTLB caching a hidden
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
-    /// generations. It refuses an EPT whose root table isn't one of hv's frames: no partition's
-    /// EPT may share it, since CPUs tag what they cache with it (T4). It also refuses an EPT or a
-    /// domain whose reserve, where its tables come from, the boot pool in hv, holds a frame that
-    /// isn't in hv's own memory: no guest or device may write a table that CPUs or IOMMUs walk
-    /// (T4's O1).
+    /// generations, on a platform without the enlightenments' fast paths, which hv doesn't have
+    /// yet: its discovery leaf for them reads as zeros. It refuses an EPT whose root table isn't
+    /// one of hv's frames: no partition's EPT may share it, since CPUs tag what they cache with it
+    /// (T4). It also refuses an EPT or a domain whose reserve, where its tables come from, the boot
+    /// pool in hv, holds a frame that isn't in hv's own memory: no guest or device may write a
+    /// table that CPUs or IOMMUs walk (T4's O1).
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
         Option<Self>)
         requires
@@ -269,7 +270,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 #![trigger table->0.refines(s)]
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
-                    ==> table->0.refines(s),
+                    && s.platform.fast_paths == 0 ==> table->0.refines(s),
     {
         let root_table = ept.root() / 4096;
         proof {
@@ -286,7 +287,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !in_hv(&frames, start, end) {
             proof {
                 let g = choose|g: Frame|
-                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
                 assert(ept.reserve().contains(g));
             }
             return None;
@@ -295,7 +296,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !in_hv(&frames, start, end) {
             proof {
                 let g = choose|g: Frame|
-                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
                 assert(iommu.reserve().contains(g));
             }
             return None;
@@ -341,11 +342,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 #![trigger table.refines(s)]
                 init(s) && s.frames == table.frames@ && s.platform.partition_cap == capacity
                     && s.last_gen == table.cpus.last() && s.partitions[ROOT].ept_gen
-                    == table.cpus.generation(ROOT)->0 implies table.refines(s) by {
+                    == table.cpus.generation(ROOT)->0 && s.platform.fast_paths
+                    == 0 implies table.refines(s) by {
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table);
                 o1::table::lemma_discs_new(table);
                 o1::release::lemma_unreached_none(table);
+                o1::drops::lemma_drops_new(table);
                 proofs::lemma_new(table, s);
             }
         }
@@ -534,6 +537,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             pool_side::lemma_taken(before, *self, pre@);
             o1::table::lemma_discs_create(before, *self, id as nat);
             o1::release::lemma_unreached_none(*self);
+            self.child(id as nat).space.lemma_tables();
+            o1::drops::lemma_drops_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
