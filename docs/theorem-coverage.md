@@ -98,10 +98,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   into frames (#1105), and the boot table built from the DMAR's records in verified code, so that the glue only copies
   their fields, refusing an RMRR that shares a frame with a remapping unit's registers (#1106), frame-ownership.
   VT-d's bring-up at boot in verified code, vtd-iommu: the root's identity domain maps every frame below its bound
-  that hv doesn't keep (#450), and `boot::start` takes every unit over with it (#451). A unit reaches no memory at
-  or above the host address width, so it never reads a queue from, or writes a status word to, a page other than
-  hv's (#515), and the takeover turns off the protected memory regions that firmware may have left on, once
-  translation is on (#424).
+  that hv doesn't keep (#450), and `boot::start` takes every unit over with it, after checking that every unit fits
+  (#451). A unit reaches no memory at or above the host address width, so it never reads a queue from, or writes a
+  status word to, a page other than hv's (#515), and the takeover turns off the protected memory regions that
+  firmware may have left on, once translation is on (#424).
 - **In review.** The root EPT's runs taken from the frame table at boot (#607), root-vmx. The boot table built from
   the platform's description: the memory map's kinds, hv's ranges from the validated layout, the physical-address
   limit from CPUID, and the DMAR's records (#1142), with hv's ranges and the units' registers proved hv's, the RMRRs
@@ -200,10 +200,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     ept-manager.
   - Devices' writes: the IOMMUs' tables are in hv's own memory (#1086), devices' writes between calls miss every
     table (#1087), and guests' and devices' writes together keep every table and each IOMMU's caches within bounds
-    (`memory_ok`, #1089), as do the IOMMUs' own fills, evictions, drains, hides, and reveals, through the lemmas
-    that the IOMMU port forwards (#1171), ept-manager. hv-iommu's cache invariant: what the units' caches may hold
-    between drains (#436), fills keep it, and DMA through such caches reaches only allowed frames (#437), and hides
-    and reveals keep it (#443), vtd-iommu.
+    (`memory_ok`, #1089), as do the IOMMUs' own fills, evictions, drains, hides, reveals, and fault reads, through
+    the lemmas that the IOMMU port forwards (#1171), ept-manager. hv-iommu's cache invariant: what the units' caches
+    may hold between drains (#436), fills keep it, and DMA through such caches reaches only allowed frames (#437),
+    and hides and reveals keep it (#443), vtd-iommu.
 - **In review.**
   - The run loop's induction, ept-manager: `system_ok`, an invariant of the machine between calls, which every
     hardware step between calls keeps (#1188), relaxed for a CPU that is between two partitions (#1199), and kept by
@@ -217,10 +217,16 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     and #1086 are on the integration branch, for #678 and #680 to forward (#1118, ept-manager).
 - **Open.**
   - The rest of the run loop's induction: carrying `system_ok` through the calls that change an EPT, and from the
-    start state, in which nothing is cached. Physical memory changes only by the writes that a model allows. Three
-    cases outside the joint invariant, devices' writes while a hide or reveal is midway, the IOMMUs' caches at
-    takeover, and DMA admitted before a hide's drain, rest on hv-iommu's lemmas, the order of hv's steps, and boot's
-    VT-d takeover ([composition](composition.md#tlb-fills-in-review)).
+    start state, in which nothing is cached. Those calls' facts are to reach it through hv-hypercall's
+    `Model::kept`, a reflexive and transitive relation between two states that every component call keeps and that
+    `handle` chains over one hold of the lock (hv-partition's `o1::call::kept`, provisionally approved on
+    2026-12-04; hypercall-core, after #749). It also has to cover the lock's holds outside VMCALLs: the DMA-fault
+    drain, which changes no EPT, and the root's MTRR writes. What other CPUs' fills read during a call needs no
+    software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the walk's shootdown
+    hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the writes that a
+    model allows. Three cases outside the joint invariant, devices' writes while a hide or reveal is midway, the
+    IOMMUs' caches at takeover, and DMA admitted before a hide's drain, rest on hv-iommu's lemmas, the order of hv's
+    steps, and boot's VT-d takeover ([composition](composition.md#tlb-fills-in-review)).
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. Reusing that VPID's tag is safe trivially, since it never changes owner. A mistake in the
     flush rule could confuse only one partition's own VPs, since the EPT root keeps partitions apart
@@ -247,14 +253,16 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   blocks a child's events in hv-vp agrees with the model's (#1099, on #1014), which gives the
   third of #1078's facts, spec-model. The VP slot's event words, kept as a VerusSync protocol (#1149, #1150), what a
   read of them reports (#1201), a read of them all as they were at one time (#1202), and their ghost view, which
-  ties them to the events that they stand for (#1215), spec-model: they give #1078's other two facts, given the
-  DispatchVp glue's link from the protocol's events to the model VP's. The vLAPIC's TSC-deadline timer (#938), on
+  ties them to the events that they stand for (#1215), spec-model: they give #1078's other two facts, given two
+  premises in the DispatchVp glue's TRUSTED row: no write clears the words while the dispatching CPU reads them
+  (#1202), and the slot's events are the model VP's (with the call site). The vLAPIC's TSC-deadline timer (#938), on
   its model (#933), which the owner approved on 2026-12-03, and its LINT pins and error interrupt (#1177, #1178), on
   their model, which awaits the owner's approval (#1156), with its injection interface, CR8, and the VMM's fixed
   interrupts (#1179), vlapic-hv.
-- **Open.** The snapshot's call site in hv-vp's child loop, with the facts that it needs about vector 2, the NMI's
-  (world-switch). For the vLAPIC: integration after `child-tests`, where hv gives the send path only the sender's
-  partition's VPs, so that its receivers refine hv-spec's `ipi` step (vlapic-hv).
+- **Open.** The snapshot's call site in hv-vp's child loop, which gives `Slot::snapshot`'s `shows` to
+  `lemma_plan_injects_first`, with the DispatchVp glue row's link from the slot's events to the model VP's, approved
+  for that PR (world-switch). For the vLAPIC: integration after `child-tests`, where hv gives the send path only the
+  sender's partition's VPs, so that its receivers refine hv-spec's `ipi` step (vlapic-hv).
 
 ## T6: CPU-state isolation
 
@@ -366,10 +374,13 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     that changes a VP's state (#1085), on hv-vp's implementation of the VP directory's port, whose pieces are in the
     stack from #821 to #891, hypercall-core; the checks and writes of the XSAVE state and of a VP's CPUID table
     (#898, #900, #903, #905, #907), guest-pt-walker.
-  - DispatchVp's dispatch: hv-vp's hold, run, and park of a child's VP (#632, #682, #727, #748), and its glue
-    (#774), with the ABI fixes stacked on it (#881, #929, #943, #959), world-switch. Its refinement's first
-    stages, on the map from a parked VP's record to the model's VP (#912): a refused DispatchVp changes no VP state
-    (#943, #980), and what a run starts from (#980), world-switch.
+  - DispatchVp's dispatch, world-switch. On main's line: hv-vp's hold, run, and park of a child's VP (#632), with the
+    state switch (#636), the mitigations (#638), the slot's CPUs (#682), the shut-down token (#1196), and the entry
+    and exit hooks (#1197). On the integration branch: the VP state (#727), the dispatch hooks (#748), and #626's and
+    #632's fixes (#1175). The glue (#774), with the chain stacked on it (#881, #929, #943, #959, #976, #980, #1025,
+    #1083). Its refinement's first stages, on the map from a parked VP's record to the model's VP (#912): #980
+    relates a dispatch's inputs to the model's VP view, which covers the rest of the chain: a refused DispatchVp
+    changes no VP state (#943, #980), and what a run starts from (#980).
   - hv's emulation of a child's MOV to CR0 that changes PG together with CD, NW or NE, and hv's ownership of a
     child's PG (#1025), world-switch.
   - The shut-down VPs' clause: hv-partition's port contract for them (#1028), which merges the model's clause (#883),
@@ -395,9 +406,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - The VP port's spec, proofs, and implementation, which follow its pieces' stack (#821 to #891), aren't open yet:
     the port verifies with no trusted items on its staging branch (`hypercall-core/vp-port-impl`), which the hookup
     (#749) merges (hypercall-core).
-  - Until #1111 lands, TranslateGva's result is left open in the model, so only the walker's proofs back it; then
-    the port's walk needs a proof that it refines the model's translation (vp-regs), on guest-pt-walker's lemmas
-    (#1091, #1100).
+  - Until #1111 lands, TranslateGva's result is left open in the model, so on main only the walker's proofs back it.
+    On the port's staging branch (`hypercall-core/vp-port-impl`), the port's walk refines the model's translation,
+    and hv-partition's TranslateGva and the dispatcher prove the output (vp-regs, on #1091, #1100, #1140, #1194).
+    On main, #1111 gains that wiring once #700 lands.
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the
     root run loop's trusted glue (root-vmx). The hypercall glue is trusted (approved): it holds the lock from the
     table's first use to the VMCALL's end, copies root frames only after the table says the root reaches them,
@@ -406,9 +418,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     through the table's verified fault drain.
   - While a call runs, the model lets other CPUs change a shut-down VP's state, which they can't, until #1028 with
     #883, and the port's implementation for shut-down VPs on #1031's token, land (world-switch, hypercall-core).
-  - The fast paths in hv, which follow the model: finalization's new check in the dispatcher, and the page's
-    registers in the VP calls (hypercall-core); and a child's VMCALLs, page MSRs, and remote flushes in its run loop
-    (world-switch).
+  - The fast paths in hv, which follow the model: finalization's new check in the dispatcher, the page's registers
+    in the VP calls, and discovery's fast-path leaf, 4000_0006h's EAX, with the highest leaf reaching it once hv has
+    a fast path (hypercall-core); a child's VMCALLs, page MSRs, and remote flushes in its run loop (world-switch);
+    and the IPI fast path, which needs hv's own APICs (stage B).
 
 ## T8: VM-entry validity
 
@@ -433,24 +446,24 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   request (#398, #575), root-vmx. The trust report checks that only hv-intrinsics' VMX wrappers and hv-vmx's `run`
   name VMWRITE, VMLAUNCH, VMRESUME, or the entry trampoline, as identifiers or in assembly, TRUSTED.md's restricted
   names, and that the code that it checks comes from no source that it doesn't read (#1102, with #1180's fix for a
-  guarded match arm's binding), xtask-build-test. A
-  test checks each VMCS field encoding in `vmcs::field` against a second transcription of the SDM's (#1110),
-  xtask-build-test. hv-vmx's adoption of the entry split, vmx-enable: a run keeps hv's CR0 and CR4 bits and states
-  what an entry and an exit leave of the shadow (#1152), an exit's guest state is put in the view's form (#1153),
-  a block enters with controls taken from the processor that runs it (#1155), and `accepts` is specified as the
-  checks on the guest state that a view stands for (#1158); a canonical block's guest state checks like its view's
-  (#1167), the checks split for VMX (#1168), hv's controls and host state pass on every CPU that keeps `cpu_ok`
-  (#1172), and every `Cpu` keeps it (#1174). The bridge from a real-mode view to the checks, for a canonical block
-  with bit 12 of its pending debug exceptions clear (#965), vp-regs. Completing an instruction leaves the single-step
-  trap that the processor would raise pending and clears RF (#1151), world-switch, and a test checks that a halted
-  guest with TF set needs that trap (#1204), vmx-enable. hv-vp's child loop runs the entry checks before every entry
-  of a child's VP (#620), world-switch.
+  guarded match arm's binding), xtask-build-test. A test checks each VMCS field encoding in `vmcs::field` against a
+  second transcription of the SDM's (#1110), xtask-build-test. hv-vmx's adoption of the entry split, vmx-enable: a
+  run keeps hv's CR0 and CR4 bits and states what an entry and an exit leave of the shadow (#1152), an exit's guest
+  state is put in the view's form (#1153), a block enters with controls taken from the processor that runs it
+  (#1155), and `accepts` is specified as the checks on the guest state that a view stands for (#1158); a canonical
+  block's guest state checks like its view's (#1167), the checks split for VMX (#1168), hv's controls and host state
+  pass on every CPU that keeps `cpu_ok` (#1172), and every `Cpu` keeps it (#1174). The bridge from a real-mode view
+  to the checks, for a canonical block with bit 12 of its pending debug exceptions clear (#965), vp-regs. Completing
+  an instruction leaves the single-step trap that the processor would raise pending and clears RF (#1151),
+  world-switch, and a test checks that a halted guest with TF set needs that trap (#1204), vmx-enable. hv-vp's child
+  loop runs the entry checks before every entry of a child's VP (#620), world-switch.
 - **In review.**
   - The rest of hv-vmx's backend for hv-virt: #423's `Processor` implementation, which makes `accepts` #1158's
-    spec, and the stack above it to #816, with the per-CPU line (#508, #565, and root-vmx's #572 and #665),
-    vmx-enable. The root's VMCSs and run loop, which checks every entry and resets the platform if a check
-    fails (#572, #610), root-vmx. The children's control blocks, built over hv-vmx's verified block constructor, and
-    their entry checks (#748, #769, #810), world-switch.
+    spec, then #514 and #585, and the drafts above them to #816, with the per-CPU line (#508, #565, and root-vmx's
+    #572 and #665), which is being rebuilt on them, vmx-enable. The root's VMCSs and run loop, which checks every
+    entry and resets the platform if a check fails (#572, #610), root-vmx. The children's control blocks, built over
+    hv-vmx's verified block constructor (#810, merged into a feature branch), and their entry checks (#748, #769),
+    world-switch.
   - That a latch hands its CPU every signal once, in order (#759), with the NMI glue that the entry window assumes
     (#615, smp-bringup), and the root's CR0 mode switches (#684, #685), root-vmx.
   - CreateVp's block in real mode (#931), vp-regs.
@@ -514,16 +527,18 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   direct map's base stays trusted wiring.
   From them, hv-mm's verified `FrameTable::boot` builds exactly the model's initial frame table, or refuses, and
   `FrameTable::from_platform` (#1142), through `boot_dmar` and `boot`, is to be the glue's entry point. Main's boot
-  calls neither yet, and the glue that calls `boot` is in review (#607, root-vmx). The rest of the model's initial
-  state has no such proof yet: verified code builds the root's EPT, its identity domain, and its VMCSs, but no
-  statement ties hv's whole state at boot, with the root's VPs, the CPUs, and the platform facts that the invariant
-  records (the lock bits, SMT, the TSC frequency, the partition cap, the VP states that the CPUs can enter, and the
-  root's intercepts), to one of the model's initial states. It's part of the composition above.
+  calls neither yet, and the glue that calls `boot` is in review (vtd-iommu's `frames::table` in #544, and #607,
+  root-vmx). The rest of the model's initial state has no such proof yet: verified code builds the root's EPT, its
+  identity domain, and its VMCSs, but no statement ties hv's whole state at boot, with the root's VPs, the CPUs, and
+  the platform facts that the invariant records (the lock bits, SMT, the TSC frequency, the partition cap, the VP
+  states that the CPUs can enter, and the root's intercepts), to one of the model's initial states. It's part of the
+  composition above.
 - **Liveness and timing** are out of scope: lock fairness, the end of a shootdown's wait, and whether the INIT and
   SIPI states and the root's CR0 mode switches pass the checks.
 - **Validation on hardware.** The entry-check model has no real-CPU probe, VT-d takeover is unvalidated on bare
-  metal, where hv also refuses to start if the firmware's invalidation queue won't stop (#990, owner-confirmed on
-  2026-12-03), and the ACPI layouts are checked against QEMU's fixtures only. These wait for the test machine.
+  metal, where hv will refuse to start if the firmware's invalidation queue won't stop (#990, in review;
+  owner-confirmed on 2026-12-03), and the ACPI layouts are checked against QEMU's fixtures only. These wait for the
+  test machine.
 
 ## Assumptions and decisions the theorems rest on
 
@@ -559,7 +574,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Before VT-d is on.** The theorems' DMA sides hold from the moment hv enables VT-d, which hv's design does first
   at boot. hv-iommu's takeover of a unit that firmware left on, which keeps translation on throughout, is on main
   (#360, #366), with the verified bring-up that boot's glue calls (#450, #451), but main's hv doesn't enable VT-d
-  yet: that glue is in review (#544, vtd-iommu), so on main
-  nothing keeps the root's devices within the DMA sides of T2 and T3. The threat model assumes that no malicious DMA
-  happens between the loader's start and that moment, unless the firmware's pre-boot DMA protection covers the
-  window and hv takes it over ([threat model](threat-model.md)).
+  yet: that glue is in review (#544, vtd-iommu), so on main nothing keeps the root's devices within the DMA sides of
+  T2 and T3. The threat model assumes that no malicious DMA happens between the loader's start and that moment,
+  unless the firmware's pre-boot DMA protection covers the window and hv takes it over
+  ([threat model](threat-model.md)).
