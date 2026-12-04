@@ -222,8 +222,9 @@ pub struct Platform {
     /// any one virtualization architecture. Acceptance is a function of the registers and the
     /// activity because the backend keeps every other input of the checks in a canonical form
     /// (an orchestrator decision); in v0 it also refuses 32-bit PAE paging mode, whose page-
-    /// directory pointers no register holds.
-    pub enterable: Set<(Regs, Activity)>,
+    /// directory pointers no register holds. It's an `ISet`, since registers hold unbounded values
+    /// and the checks leave most of them free, so infinitely many states pass.
+    pub enterable: ISet<(Regs, Activity)>,
     /// The root's intercepts, which hv sets at boot: which of the root's accesses run natively,
     /// and what hv does with the others. They keep the root from reaching past its address space
     /// and its domains through the processor and the platform (`intercepts::confines`, T3).

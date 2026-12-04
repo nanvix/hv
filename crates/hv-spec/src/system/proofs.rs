@@ -96,7 +96,7 @@ pub proof fn lemma_init_exists()
             cores: map![cpu => core],
             tsc_frequency: 1_000_000_000,
             partition_cap: 256,
-            enterable: Set::empty(),
+            enterable: ISet::empty(),
             root_intercepts: intercepts,
             fast_paths: 0,
         },
