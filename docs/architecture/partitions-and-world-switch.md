@@ -251,8 +251,8 @@ on the older CPUs whose only control is the family-specific `LS_CFG`, a guest ca
 
 The fixes for Zen 1 and Zen 2 follow Linux's lists of models. Zen 2's fix against Zenbleed is set on every Zen 2,
 although the microcode fixes Zenbleed too on recent revisions; skipping it there is a later refinement for performance.
-The registers that hv sets as each CPU starts are AMD's, in the range that every guest's accesses exit for, so no guest
-can clear their bits.
+The registers that hv sets as each CPU starts are AMD's, in the range that every guest's accesses exit for, and hv's
+MSR policies keep their bits: the root's pins them, and a child's accesses go to its VMM, which can't write them.
 
 These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
 branches too (IBPB_BRTYPE), without which IBPB after exits doesn't fully mitigate SRSO; and AMD's fix for TSA, without
