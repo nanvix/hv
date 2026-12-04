@@ -63,10 +63,12 @@ struct State {
 }
 
 impl FakeHv {
-    /// A device that reports hv-abi v0, 256 VPs a partition, 48-bit guest addresses, at most 256
-    /// partitions with the root, and a TSC at 1 GHz.
+    /// A device of hvdrv's current interface version that reports hv-abi v0, 256 VPs a partition,
+    /// 48-bit guest addresses, at most 256 partitions with the root, a TSC at 1 GHz, and no fast
+    /// paths.
     pub fn new() -> Self {
         let info = uapi::Info {
+            version: uapi::VERSION,
             max_vps: 256,
             gpa_width: 48,
             max_partitions: 256,
@@ -181,9 +183,9 @@ impl FakeHv {
         self.state().partitions[&partition].msr_policy.clone()
     }
 
-    /// Gives hv the fast paths in `paths` (docs/abi.md, "Enlightenment fast paths"):
-    /// `SET_HYPERCALL_POLICY`, which an hv without fast paths doesn't know, then takes their
-    /// TLFS hypercalls, and `SET_MSR_POLICY` their synthetic MSRs.
+    /// Gives hv the fast paths in `paths` (docs/abi.md, "Enlightenment fast paths"), which
+    /// `GET_INFO_EX` then reports: `SET_HYPERCALL_POLICY`, which an hv without fast paths doesn't
+    /// know, takes their TLFS hypercalls, and `SET_MSR_POLICY` their synthetic MSRs.
     pub fn set_fast_paths(&self, paths: FastPaths) {
         self.state().fast_paths = paths;
     }
@@ -295,10 +297,22 @@ fn fail(arg_status: &mut u16, kind: io::ErrorKind, status: Status) -> io::Result
     Err(kind.into())
 }
 
+/// The error of an ioctl that hvdrv's version doesn't know: ENOTTY on Linux, where hvdrv runs,
+/// and an unsupported request where the fake runs without Linux's error numbers.
+fn unknown_ioctl() -> io::Error {
+    /// Linux's ENOTTY.
+    const ENOTTY: i32 = 25;
+    if cfg!(target_os = "linux") {
+        io::Error::from_raw_os_error(ENOTTY)
+    } else {
+        io::ErrorKind::Unsupported.into()
+    }
+}
+
 /// The `status` field of `ioctl`'s argument, if it has one.
 fn status<'a>(ioctl: &'a mut Ioctl<'_>) -> Option<&'a mut u16> {
     match ioctl {
-        Ioctl::GetInfo(_) | Ioctl::DeletePartition(_) => None,
+        Ioctl::GetInfo(_) | Ioctl::GetInfoEx(_) | Ioctl::DeletePartition(_) => None,
         Ioctl::CreatePartition(arg) => Some(&mut arg.status),
         Ioctl::FinalizePartition(arg) => Some(&mut arg.status),
         Ioctl::MapGpa(arg) => Some(&mut arg.status),
@@ -379,6 +393,16 @@ unsafe impl Device for FakeHv {
         }
         match ioctl {
             Ioctl::GetInfo(info) => *info = state.info,
+            Ioctl::GetInfoEx(extended) => {
+                // hvdrv's version 0 doesn't know the ioctl.
+                if state.info.version < 1 {
+                    return Err(unknown_ioctl());
+                }
+                *extended = uapi::InfoEx {
+                    fast_paths: state.fast_paths.0,
+                    ..Default::default()
+                };
+            }
             Ioctl::CreatePartition(arg) => {
                 // hv holds the root and its children, at most `max_partitions` in all.
                 let cap = state.info.max_partitions as usize;

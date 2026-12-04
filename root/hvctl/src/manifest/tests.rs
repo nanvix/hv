@@ -103,6 +103,18 @@ fn rejects_invalid_manifests() {
             LINUX.replace("disk.raw", "disk.raw,ro"),
             "OpenVMM's options reserve",
         ),
+        (
+            format!("args = [\"--hypervisor\", \"hvf\"]\n{LINUX}"),
+            "hv backend only",
+        ),
+        (
+            format!("args = [\"--hypervisor\"]\n{LINUX}"),
+            "--hypervisor has no value",
+        ),
+        (
+            format!("args = [\"--hypervisor=hv\", \"--hypervisor\", \"hv\"]\n{LINUX}"),
+            "--hypervisor twice",
+        ),
     ];
     for (text, error) in cases {
         let message = format!("{:#}", Manifest::parse(&text, "test").unwrap_err());

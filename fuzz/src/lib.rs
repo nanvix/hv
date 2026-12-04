@@ -11,5 +11,7 @@ pub mod doubles;
 mod encode;
 pub mod partitions;
 pub mod ports;
+pub mod root;
+pub mod root_exits;
 pub mod vmcall;
 pub mod walker;

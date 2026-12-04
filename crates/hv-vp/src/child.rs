@@ -185,6 +185,7 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
         final(block).guest().cr0_owned == old(block).guest().cr0_owned,
         final(block).guest().cr4_owned == old(block).guest().cr4_owned,
         final(block).guest().activity == old(block).guest().activity,
+        final(block).guest().vp_tag == old(block).guest().vp_tag,
 {
     block.set_reg(Reg::Rflags, r.rflags);
     block.set_reg(Reg::Dr6, r.dr6);
