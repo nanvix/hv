@@ -2,8 +2,8 @@
 // Licensed under the MIT License.
 
 //! What a child's VPs may hold and see: so far, the MSRs that hv can handle for a child, the
-//! policy words that the directory keeps of them, and the CPUID results that hv can virtualize and
-//! accepts (`cpuid`).
+//! policy words that the directory keeps of them, checks of single register values (`values`), and
+//! the CPUID results that hv can virtualize and accepts (`cpuid`).
 
 use vstd::prelude::*;
 
@@ -26,6 +26,7 @@ mod proofs;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+pub mod values;
 
 pub use cpuid::{allowed, supported};
 
