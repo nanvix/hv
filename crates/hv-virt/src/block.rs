@@ -148,6 +148,13 @@ pub trait ControlBlock {
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == Self::filter_wf(filter, c),
     ;
 
+    /// The bits of CR0 and CR4 that hv owns, and what the guest reads for them: the guest reads
+    /// a register's owned bits from the shadow and the others from its actual value.
+    fn cr_ownership(&self) -> (r: (Owned, Owned))
+        ensures
+            r == (self.guest().cr0_owned, self.guest().cr4_owned),
+    ;
+
     /// Sets the bits of CR0 and CR4 that hv owns, and what the guest reads for them.
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned)
         ensures
@@ -157,13 +164,28 @@ pub trait ControlBlock {
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
     ;
 
-    /// Arms the guest timer for `deadline`, in TSC ticks, or disarms it.
+    /// Arms the guest timer for `deadline`, in the CPU's TSC ticks, or disarms it.
     fn set_timer(&mut self, deadline: Option<u64>)
         ensures
             final(self).guest() == (Guest { timer: deadline, ..old(self).guest() }),
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    /// Sets the guest's TSC offset: its TSC then reads as the CPU's plus `offset`, modulo 2^64.
+    fn set_tsc_offset(&mut self, offset: u64)
+        ensures
+            final(self).guest() == (Guest { tsc_offset: offset, ..old(self).guest() }),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    /// The root of the partition's nested tables (`set_translation`).
+    fn nested_root(&self) -> (r: u64)
+        ensures
+            r == self.guest().nested_root,
     ;
 
     /// Sets the root of the partition's nested tables and the VP's tag.
