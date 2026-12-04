@@ -134,7 +134,7 @@ fn delete_partition_refuses_a_child_with_a_vp() {
 }
 
 fn delete_vp(t: &mut Table, p: u64, index: u32) -> Result<(), Error> {
-    t.delete_vp(p, index, ME, Ghost::assume_new()).0
+    t.delete_vp(p, index.into(), ME, Ghost::assume_new()).0
 }
 
 #[test]
