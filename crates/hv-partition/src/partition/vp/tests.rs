@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 use hv_mm::table::Owner;
 
 use super::*;
+use crate::doubles::vps::{INVALID, RFLAGS, Record};
 use crate::partition::tests::{Table, table};
 use crate::ports::Rights;
-use crate::ports::vps::mock::{INVALID, RFLAGS, Record};
 
 fn create_vp(t: &mut Table, p: u64, index: u32, run_page: [u64; 2]) -> Result<(), Error> {
     t.create_vp(p, index, run_page, Ghost::assume_new()).0
@@ -459,4 +459,48 @@ fn interrupts_refuse_missing_children_and_vps() {
         );
     }
     assert!(!t.vps.events.contains_key(&(1, 0)));
+}
+
+fn translate_gva(t: &mut Table, p: u64, index: u32, gva_page: u64) -> Result<(u32, u64), Error> {
+    let r = t.translate_gva(p, index, gva_page, 0b1011, Ghost::assume_new());
+    assert!(t.vps.held.is_none());
+    r.0
+}
+
+#[test]
+fn a_walk_that_fails_is_a_successful_call() {
+    let mut t = vp();
+    assert_eq!(translate_gva(&mut t, 1, 0, 0x10), Ok((0, 0x110)));
+    // TLFS's HV_TRANSLATE_GVA_PAGE_NOT_PRESENT.
+    assert_eq!(translate_gva(&mut t, 1, 0, 0x1000), Ok((1, 0)));
+}
+
+#[test]
+fn walks_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // The double's walks require the hold.
+    assert_eq!(translate_gva(&mut t, 1, 0, 0x10), Ok((0, 0x110)));
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        translate_gva(&mut t, 1, 0, 0x10),
+        Err(Error::Invalid(Reason::VpState))
+    );
+}
+
+#[test]
+fn walks_refuse_missing_children_and_vps() {
+    let mut t = vp();
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            translate_gva(&mut t, p, 0, 0x10),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            translate_gva(&mut t, 1, index, 0x10),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
 }
