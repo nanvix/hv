@@ -178,6 +178,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         while k < count as usize
             invariant
                 self.refines(pre@),
+                inv(pre@),
                 runs_settle(pre@, pre@, me as nat),
                 count == le_u32(input@, 12),
                 count <= GET_REGISTERS_MAX,
@@ -192,6 +193,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             if !known(n) {
                 proof {
                     assert(!known_register(le_u32(input@, 16 + 4 * k) as nat));
+                    proofs::lemma_vp_registers(pre@, decode::header_vp(input@));
                 }
                 return (
                     code::UNKNOWN_REGISTER_NAME,
