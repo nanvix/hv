@@ -2,8 +2,7 @@
 // Licensed under the MIT License.
 
 //! Doubles of hv-partition's ports. The address space, the CPUs, and the VP directory are
-//! hv-partition's own, which its host tests use: fuzz/ compiles their files
-//! (crates/hv-partition/src/ports/mock.rs and vps/mock.rs) as they are, so a change to a port that
+//! hv-partition's own ([`crate::doubles`]), which its host tests use, so a change to a port that
 //! updates them keeps the targets building, with one double per port. The root's identity maps,
 //! in its EPT and in its IOMMU domain, have doubles of their own here, since a run turns their
 //! failures on and off and reads what they hid while the partition table owns them: [`Switch`]es
@@ -17,36 +16,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-// What hv-partition's doubles take from its `ports` and `ports::vps` modules, through
-// `use super::*`. A glob import from another crate brings only public items, so the names that
-// those modules import for themselves, and that the doubles use or may use, are imported here as
-// well, vstd's prelude among them.
-#[allow(unused_imports)]
-use hv_abi_verus::diag::VpStats;
-#[allow(unused_imports)]
-use hv_hypercall::page::Page;
-#[allow(unused_imports)]
-use hv_mm::frames::Frames;
 use hv_paging::mem::DirectMem;
-#[allow(unused_imports)]
-use hv_partition::ports::vps::*;
-#[allow(unused_imports)]
-use hv_partition::ports::*;
-#[allow(unused_imports)]
-use vstd::prelude::*;
+use hv_partition::ports::{Iommu, NoMemory, RootEpt, Timeout};
 
-pub use mock::{Cpus, Space};
-pub use vps_mock::Directory;
+pub use crate::doubles::ports::{Cpus, Space};
+pub use crate::doubles::vps::Directory;
 
-/// hv-partition's doubles of the address space and the CPUs, and of the identity maps, which the
-/// targets don't use.
-#[path = "../../crates/hv-partition/src/ports/mock.rs"]
-pub mod mock;
-
-/// hv-partition's double of the VP directory. Both doubles' paths start from this file's
-/// directory, since a path through an inline module's would cross a directory that doesn't exist.
-#[path = "../../crates/hv-partition/src/ports/vps/mock.rs"]
-pub mod vps_mock;
 /// Memory that a pool zeroes the frames that it frees or hands back through: a buffer that holds
 /// the frames below an end, at their address plus its base. It's freed when dropped, after the
 /// partition table that uses it.
@@ -141,11 +116,12 @@ impl RootMap {
     }
 }
 
-/// The root's EPT: its identity map, and the MTRR values that its memory types follow, one value
-/// for all of them. While the map's `full` is on, splits fail too; while `splits` is on, new MTRR
-/// values cut a large page.
+/// The root's EPT: its identity map, the address of its root table, and the MTRR values that its
+/// memory types follow, one value for all of them. While the map's `full` is on, splits fail too;
+/// while `splits` is on, new MTRR values cut a large page.
 pub struct Ept {
     pub map: RootMap,
+    pub root: u64,
     pub mtrrs: u64,
     pub splits: Switch,
 }
@@ -163,6 +139,15 @@ impl RootEpt for Ept {
 
     fn current_mtrrs(&self) -> &u64 {
         &self.mtrrs
+    }
+
+    fn root(&self) -> u64 {
+        self.root
+    }
+
+    /// The root table's frame: the double's tables come from nowhere else.
+    fn reserve_span(&self) -> (u64, u64) {
+        (self.root / 4096, self.root / 4096 + 1)
     }
 
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
@@ -187,6 +172,11 @@ pub struct Domain {
 
 impl Iommu for Domain {
     type Fault = u64;
+
+    /// None: the double's domain holds no tables in memory.
+    fn reserve_span(&self) -> (u64, u64) {
+        (0, 0)
+    }
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
