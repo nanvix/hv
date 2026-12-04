@@ -35,10 +35,12 @@ that stays unproven; see each path's "Nothing checks".
   That state abstracts to `init`: one running root VP per CPU, with no events and no run pages. `init` leaves the
   activity open, so parked APs count. Its platform holds the boot facts that hv checked or set:
   - the lock bits are closed (`locked`). hv refuses to start while one is open, or while it doesn't know the host
-    bridge (#1254, #1257). It knows no chipset family yet, so it refuses every real one, and wherever it starts
-    without the development-only override, which every QEMU scenario sets but `platform-locks`, `locked` holds
-    vacuously. The families' table, next, makes it a real check, with MSR_BIOS_DONE's IA_UNTRUSTED for the VT-d
-    register windows, MCHBAR, and PCIEXBAR, which have no lock bit (provisional scope, pending the owner);
+    bridge (#1254, #1257), and a lock MSR that the processor lacks counts as open (#1262). It knows no chipset family
+    yet, so it refuses every real one, and wherever it starts without the development-only override, which every
+    QEMU scenario sets but `platform-locks`, `locked` holds vacuously. The families' table (#1264) and SMRR's
+    coverage of TSEG on every CPU (#1265), in review and held for the owner, make it a real check, with
+    MSR_BIOS_DONE's IA_UNTRUSTED for the VT-d register windows, MCHBAR, and PCIEXBAR, which have no lock bit
+    (provisional scope, pending the owner);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs the policies' description and its proof (#1104), hv-vp's proof that its
     ICR emulation meets `ipi_confined` (#1135), and boot's refusal of sleep registers that hv doesn't police (#608,
@@ -121,8 +123,9 @@ to the next, from the start state, in which nothing is cached. What guests and d
 that T4 bounds, so the facts hold together, step by step. `system_ok`, an invariant of the machine between calls,
 is on main, with what keeps it: hardware's steps (#1188), a CPU between two partitions (#1199), the run loop's
 protocol steps (#1206), purges, and the calls that change no EPT (#1207). The calls that change an EPT are to reach
-it through hv-hypercall's `Model::kept`, which every component call keeps (#1220). The IOMMUs' fill, evict, and
-drain steps reached the port with #1171.
+it through hv-hypercall's `Model::kept`, which every component call keeps (#1220). hv-partition's is still `true`;
+its definition, what one hold of the table's lock keeps (`o1::call::kept`, #1270), is on main, with the calls'
+proofs of it to follow. The IOMMUs' fill, evict, and drain steps reached the port with #1171.
 
 ## Boot
 
@@ -138,6 +141,7 @@ sequenceDiagram
     L->>B: main(BootInfo), on the entry page tables
     B->>B: copy BootInfo, GDT and TSS, IDT, CR4.MCE
     B->>V: hv-boot: validate BootInfo, the memory map, and the command line
+    B->>V: hv-boot: check the host bridge's locks
     B->>V: hv-boot's bump allocator under hv-smp's ticket lock: the boot pool
     B->>V: hv-acpi: RSDP, MADT, FADT, HPET, DMAR, on the entry identity map
     B->>V: hv-smp: CPU roles (topology), TSC calibration
@@ -157,6 +161,7 @@ sequenceDiagram
 | Entry | none | hvloader passes the address of a BootInfo in identity-mapped memory; `main` copies it out and checks its magic and version before it trusts any field | TRUSTED: hv's boot sequence, hvloader; every scenario |
 | Descriptor tables | none | The GDT, TSS and GS base, then the IDT, before anything can fault; CR4.MCE only once the IDT handles #MC | TRUSTED: GDT and TSS, IDT, per-CPU data; the exception scenarios |
 | BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
+| Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open` (`table::known` and `smrr_covers` in review) | Only the bootstrap processor runs; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
 | ACPI | `hv_acpi`'s RSDP, MADT, FADT, HPET and DMAR parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
 | CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
@@ -183,7 +188,10 @@ Nothing checks:
 - the order itself, beyond boot-smoke and smp-smoke running it end to end.
 
 On `main`, hv stops after the kick round trips, once it has:
-- published the capabilities that all CPUs share (`hv_vmx::offer::meet`) once the APs are online (#508);
+- checked the platform's locks (#1257, #1262);
+- published, once the APs are online, the capabilities that the CPUs that run guests share (`hv_vmx::offer::meet`):
+  those online then whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`); any other CPU,
+  such as a late AP, gets none and runs no guests (#508);
 - built the frame table and started VT-d (#544, #1235), and the run-time frames, with the deposit pool that hv.toml
   sizes (#549);
 - built the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it (#607), and
@@ -206,22 +214,28 @@ which reads the exit and the guest state back.
 
 - Verified: `run` enters only with a shadow that passes hv-hwspec's VM-entry checks, and the VMCS that the entry
   finds passes them too (T8; `hv_vmx::run::proofs::lemma_t8`, #894, #899).
-- On main too, hv-vmx's hv-virt backend (#332 to #816) adds more:
-  - `Processor::enter` rechecks the state that an exit saved;
+- On main too, hv-vmx's hv-virt backend (#332 to #1251) adds more:
+  - `Processor::enter` rechecks the state that an exit saved, and when a machine check fails the entry, hands the
+    block back unchanged with its injection still pending (#508);
   - it switches CR2, DR0 to DR3 and DR6 (#816), keeps the CR bits that hv owns, and drops the NMI blocking of an
     interrupted NMI delivery (#785, which superseded #802);
-  - the run loops' entry gate (#572) and the speculative-execution mitigations (#665) come with it.
+  - the run loops' entry gate (#572) and the speculative-execution mitigations (#665; vmx-smoke checks them, from
+    the guest's side too, #1251) come with it.
 - Obligations of the wiring:
   - the VMCS is current on this CPU (`load`), and only this CPU uses it;
   - its host state is this CPU's (`cpu::host_state`): hv's page tables, the exit path, and this CPU's stack;
   - its EPT and bitmaps give the guest only what it may use;
-  - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked.
+  - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked;
+  - while hv switches IA32_SPEC_CTRL, the NMI handler loads hv's value before anything else (#668), or no NMI
+    arrives while guests run (`Cpu::set_mitigations`' contract, #665); #728, the production caller, merges after
+    #668.
 - Checked by:
   - the trust report: only `run`'s file and hv-intrinsics' wrappers name VMWRITE, VMLAUNCH and VMRESUME (#1102),
     and review checks that those files open no other way to them;
   - a test and review: the field encodings are SDM Vol. 3D Appendix B's (#1110);
   - TRUSTED: the VM entry and exit trampolines and the VMX instruction wrappers;
-  - vmx-smoke: CPUID and VMCALL exits on every CPU.
+  - vmx-smoke: CPUID and VMCALL exits on every CPU, from a VMCS shadow and through hv-virt (#1244), with every
+    mitigation that the CPU supports and a guest-side IA32_SPEC_CTRL round trip (#1251).
 
 ## The root run loop (in review)
 
