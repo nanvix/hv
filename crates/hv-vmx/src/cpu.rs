@@ -248,7 +248,12 @@ impl Cpu {
     /// `rehost`).
     #[verifier::type_invariant]
     pub open(crate) spec fn inv(&self) -> bool {
-        crate::processor::spec::cpu_ok(self.caps@, self.shared, self.host)
+        crate::processor::spec::cpu_ok(
+            self.caps@,
+            self.caps.spec_hypervisor(),
+            self.shared,
+            self.host,
+        )
     }
 
     /// The processor's VMX capabilities.
