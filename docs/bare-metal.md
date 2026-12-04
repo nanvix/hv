@@ -467,6 +467,7 @@ before it hands over: the number after the highest directory there, or `0000`. I
   "end": "2026-01-01T09:19:02Z",
   "outcome": "done",
   "reason": null,
+  "fresh": false,
   "written_by": "this-boot"
 }
 ```
@@ -479,6 +480,7 @@ before it hands over: the number after the highest directory there, or `0000`. I
   `hv-stopped` (hv refused to start, or stopped on a fatal error, before the root came up), `hung` (the platform
   watchdog reset the machine), or `unknown`.
 - `reason` is the first error line, such as hv's `hv refuses to start: …`, or null.
+- `fresh` says whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
 - `written_by` is `this-boot`, or `next-boot` for a boot that never reached the runner, such as a boot of hv that
   refused to start: the next boot's runner writes it from the state and `prevlog.bin`.
 
@@ -539,11 +541,13 @@ configuration space, at 00:00.0, through the legacy configuration ports, and 2 f
 | 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's configuration, its IDs at offset 0 included, and the bootstrap processor's MSRs. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
 | 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
+| 9 | MTRRs | Readings of IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs |
+| 10 | VT-d queues | 32-byte records, one per DRHD: the register base, then IQH, IQT, and IQA (`u64` each), read where ECAP reports queued invalidation, and 0 otherwise |
 
-A native boot writes sections 2 to 6 and 8, and a boot of hv writes them all. hv's link address and image size come
-from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless ExitBootServices failed
-once because the map changed after the record was written: hvloader then retries with a new map, which the record
-can't show.
+A native boot writes sections 2 to 6 and 8 to 10, and a boot of hv writes them all. hv's link address and image
+size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless
+ExitBootServices failed once because the map changed after the record was written: hvloader then retries with a new
+map, which the record can't show.
 
 #### `prevlog.bin`
 
@@ -554,8 +558,10 @@ count is below the ring's size, the copy has zeros for the ring's bytes past the
 and which may hold what the memory held before; the region itself stays as it is.
 
 The report checks the header too, decodes the ring's text by hv's rule (only printable ASCII and line breaks pass),
-and writes it as `prevlog.txt`. The region keeps the last boot of hv's log across native boots, and the header's
-boot count tells a fresh log from one that an earlier boot already copied.
+and writes it as `prevlog.txt`. A copy holds the log of the boot of hv before it, unless that boot stopped before it
+took the region over and so left the previous log in place. The report tells the two apart by comparing each copy
+with the copy before it, count and text, and by `boot.json`'s `fresh`. After a `fresh` start, the region's count
+starts again at 0, so a log can repeat an earlier log's count and even its text, and it's still new.
 
 #### The bundle
 
