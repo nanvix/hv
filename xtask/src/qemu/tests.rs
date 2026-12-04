@@ -32,6 +32,11 @@ fn the_roots_hv_toml_skips_linuxs_timer_check() {
     assert_eq!(cmdline(files), format!("{disk} no_timer_check {args}"));
     let files = root_boot_files(boot(disk), None).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check"));
+    // The parts are one space apart, whatever whitespace surrounds them, and empty ones add none.
+    let files = root_boot_files(boot(disk), Some("  quiet ")).unwrap();
+    assert_eq!(cmdline(files), format!("{disk} no_timer_check quiet"));
+    let files = root_boot_files(boot(""), Some(" ")).unwrap();
+    assert_eq!(cmdline(files), "no_timer_check");
 }
 
 #[test]
