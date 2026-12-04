@@ -119,3 +119,35 @@ fn boot_refuses_records_that_make_no_sense() {
         }))
     );
 }
+
+#[test]
+fn the_identity_domain_stops_at_the_memory_that_the_platform_describes() {
+    // The span covers the first 4 GiB, frames 0..1 << 20, of a table of 1 << 24 frames.
+    let table = FrameTable::boot_dmar(&regions(), 1 << 24, &[], &[], &[]).unwrap();
+    let above = Rmrr {
+        base: 0x2_0000_0800,
+        last: 0x2_0000_1000,
+    };
+    let beyond = Rmrr {
+        base: 1 << 40,
+        last: (1 << 40) + 0xfff,
+    };
+    let empty = Rmrr {
+        base: 1 << 40,
+        last: (1 << 40) - 1,
+    };
+    // A host address width of 39 bits, the field plus one.
+    assert_eq!(table.domain_bound(38, &[]), 1 << 20);
+    assert_eq!(table.domain_bound(38, &[above, empty]), 0x20_0002);
+    assert_eq!(table.domain_bound(31, &[above]), 1 << 20);
+    assert_eq!(table.domain_bound(38, &[beyond]), 1 << 24);
+    assert_eq!(table.domain_bound(23, &[beyond]), 1 << 12);
+    assert_eq!(table.domain_bound(5, &[]), 1);
+    // A 52-bit host address width, past what the domain's 4-level tables translate.
+    let far = Rmrr {
+        base: 1 << 50,
+        last: (1 << 50) + 0xfff,
+    };
+    let wide = FrameTable::boot_dmar(&regions(), 1 << 40, &[], &[], &[]).unwrap();
+    assert_eq!(wide.domain_bound(51, &[far]), 1 << 36);
+}
