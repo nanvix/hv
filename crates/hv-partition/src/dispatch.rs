@@ -58,6 +58,7 @@ fn status(e: Error) -> (st: Status)
         Error::Invalid(Reason::RegisterValue) => code::INVALID_REGISTER_VALUE,
         Error::Invalid(Reason::Cpuid) => code::CPUID_FEATURE_VALIDATION_ERROR,
         Error::Invalid(Reason::CpuidXsave) => code::CPUID_XSAVE_FEATURE_VALIDATION_ERROR,
+        Error::Invalid(Reason::Buffer) => code::INSUFFICIENT_BUFFER,
         Error::InsufficientMemory => code::INSUFFICIENT_MEMORY,
     }
 }
@@ -135,6 +136,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Model for Part
 
     proof fn lemma_t4(&self, st: State, reads: spec_fn(CpuId) -> Set<TlbEntry>) {
         self.lemma_t4_caches(st, reads);
+    }
+
+    /// Every pair of tables for now: what the run loop's invariant needs of the table's calls
+    /// (`o1::call::kept`) comes with the lemmas that use it.
+    open spec fn kept(&self, old: &Self) -> bool {
+        true
+    }
+
+    proof fn lemma_kept_refl(&self) {
+    }
+
+    proof fn lemma_kept_trans(&self, mid: &Self, old: &Self) {
     }
 }
 
