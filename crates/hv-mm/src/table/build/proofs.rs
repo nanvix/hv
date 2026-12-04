@@ -10,9 +10,24 @@ use vstd::prelude::*;
 use super::Range;
 use super::spec::{covered, described, hv_ranges, with_ranges};
 use crate::region::Region;
+use crate::table::scan::proofs::lemma_count_run;
+use crate::table::scan::spec::count;
 use crate::table::spec::with_range;
 
 verus! {
+
+/// A table whose frames below `limit` are all reserved counts none as hv's or the root's, as a
+/// new table starts.
+pub(super) proof fn lemma_none_counted(m: Map<Frame, FrameState>, limit: nat)
+    requires
+        forall|f: nat| f < limit ==> #[trigger] m[f] == FrameState::Reserved,
+    ensures
+        count(m, FrameState::Hv, limit) == 0,
+        count(m, FrameState::Root, limit) == 0,
+{
+    lemma_count_run(m, FrameState::Hv, FrameState::Reserved, 0, limit);
+    lemma_count_run(m, FrameState::Root, FrameState::Reserved, 0, limit);
+}
 
 /// The table that the first `n` regions describe covers the frames below `limit`.
 pub(crate) proof fn lemma_described_dom(regions: Seq<Region>, n: int, limit: nat)

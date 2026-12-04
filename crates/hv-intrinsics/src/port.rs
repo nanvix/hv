@@ -80,7 +80,8 @@ pub unsafe fn write_u8(port: u16, value: u8)
 ///
 /// # Safety
 ///
-/// The write must have no side effect that can break memory safety.
+/// The write must have no side effect that can break memory safety, such as a DMA transfer into
+/// memory that hv uses.
 #[verifier::external_body]
 pub unsafe fn write_u16(port: u16, value: u16)
     opens_invariants none
@@ -94,7 +95,8 @@ pub unsafe fn write_u16(port: u16, value: u16)
 ///
 /// # Safety
 ///
-/// The write must have no side effect that can break memory safety.
+/// The write must have no side effect that can break memory safety, such as a DMA transfer into
+/// memory that hv uses.
 #[verifier::external_body]
 pub unsafe fn write_u32(port: u16, value: u32)
     opens_invariants none

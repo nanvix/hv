@@ -59,8 +59,9 @@ flowchart LR
 - **Address spaces.** The root's is the identity map over the frames it may access. A child's translates only to
   frames shared with it, each from a single guest frame.
 - **Device domains.** A domain translates DMA for its devices, never beyond its owner's address space. The root's
-  identity domain covers the same frames as its address space, child memory included: children trust the root, so
-  its devices are kept only from hv's frames and its pool.
+  identity domain covers the root's address space below the end of the memory that the platform describes (the
+  first 4 GiB, RAM, hv's regions, and the RMRRs), child memory included: children trust the root, so below that end
+  its devices are kept only from hv's frames and its pool ([boot](boot.md#vt-d-first)).
 - **Run ownership.** A child VP runs on at most one CPU, and each CPU runs its root VP or the one child VP that root
   VP dispatched.
 - **Invalidation.** CPUs cache translations under their partition's tag. A call that removes translations or rights
@@ -77,8 +78,8 @@ flowchart LR
   call does bounded work: a partition is deleted only once the root has unmapped its memory and deleted its VPs.
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
-the boot preconditions: hv refuses to start while a chipset or firmware lock bit is open, and SMT is off unless
-enabled explicitly.
+the boot preconditions: no chipset or firmware lock bit is open, which hv is to check at boot (not implemented yet),
+and SMT is off unless enabled explicitly.
 
 T6 is stated over what a child observes, its view (owner decision, 2026-12-03): its VPs' architectural state,
 activities, run states, and pending events; the frames that it reaches; the CPUs that run its VPs; its interrupt
@@ -133,11 +134,12 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 `Shared(Root, P)`, and T2 still keeps every device away from `Hv` and `HvPool` frames.
 
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
-models describe. It refuses to start while a chipset or firmware lock bit is open, because the root could then remap
-memory or move the IOMMU's registers underneath the models. It also refuses to start unless VT-d supports draining
-and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and it refuses units in caching mode
-(CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). If QEMU's q35 machine leaves the lock
-bits open, an explicit, documented dev-only override lets hv start there, without that guarantee.
+models describe. It is to refuse to start while a chipset or firmware lock bit is open, because the root could then
+remap memory or move the IOMMU's registers underneath the models; that check isn't implemented yet. It also refuses
+to start unless VT-d supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and
+it refuses units in caching mode (CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). If
+QEMU's q35 machine leaves the lock bits open, an explicit, documented dev-only override will let hv start there,
+without that guarantee.
 
 **Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so hv doesn't assume that it passes
 the entry checks again: the backend checks the saved state against an executable refinement of the entry checks, and
@@ -281,7 +283,7 @@ memory meanwhile holds the old tables unchanged, and then one write links it.
   its calls on another's. They carry only the root's decisions, never register state, and T6 leaves them out, as it
   does timing.
 - Hardware behavior beyond the models, errata, firmware, and SMM.
-- Whether the lock bits that hv checks cover every register that could remap memory or move the IOMMU: the
+- Whether the lock bits that hv is to check cover every register that could remap memory or move the IOMMU: the
   [threat model](../threat-model.md) assumes they do.
 - The root-side software, and the root's behavior toward its children, including its devices' DMA into their RAM.
 - Liveness and timing: for example, how long a shootdown takes.

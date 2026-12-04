@@ -79,8 +79,8 @@ impl Frames {
     /// hv's, the root's, or reserved, and an empty pool that can hold `capacity` frames and zeroes
     /// them through `memory`. The memory holds no frame yet, and needn't reach one before the pool
     /// first zeroes a frame, when a frame is released or withdrawn: hv passes its direct map, which
-    /// reaches every RAM frame once its processors run on hv's page tables. Counting the classes of
-    /// the census reads the table once.
+    /// reaches every RAM frame once its processors run on hv's page tables. The census starts from
+    /// the counts that the table keeps, without reading it.
     pub fn new(table: FrameTable, capacity: usize, memory: DirectMem) -> (frames: Frames)
         requires
             table.wf(),
@@ -93,8 +93,8 @@ impl Frames {
             frames.capacity() == capacity,
     {
         let limit = table.frames();
-        let hv = table.count(Owner::Hv, limit);
-        let root = table.count(Owner::Root, limit);
+        let hv = table.hv_count();
+        let root = table.root_count();
         proof {
             proofs::lemma_count_class(table@, FrameState::Hv, limit as nat);
             proofs::lemma_count_class(table@, FrameState::Root, limit as nat);
