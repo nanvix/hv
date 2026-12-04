@@ -322,7 +322,12 @@ pub(super) proof fn lemma_le_bytes_split(x: nat, a: nat, b: nat)
         assert(pow(256, 0) == 1) by {
             reveal(pow);
         }
-        assert(x / pow(256, 0) as nat == x);
+        // With the module's other facts in context, the division by one needs its own query.
+        let p = pow(256, 0);
+        assert(x / p as nat == x) by (nonlinear_arith)
+            requires
+                p == 1,
+        ;
         assert(le_bytes(x, 0) =~= Seq::<u8>::empty());
         assert(le_bytes(x, 0) + le_bytes(x, b) =~= le_bytes(x, b));
     } else {
