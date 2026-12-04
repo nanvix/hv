@@ -17,6 +17,8 @@
 //!   (`lemma_no_drop`).
 //! - A release takes the partition's frames out of the quarantine. From then on, the invariant
 //!   counts only the partition's later changes (`released`).
+//! - A new partition's changes count from its EPT's current memory on.
+//! - A call that keeps every EPT, the releases and every quarantined frame keeps it.
 
 use hv_paging::ept::Ept;
 use hv_paging::ept::cache::dropped;
