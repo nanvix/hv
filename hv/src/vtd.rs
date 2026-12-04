@@ -40,6 +40,10 @@ const MAX_REPORTS: usize = 64;
 /// with.
 const CPUID_CLFLUSH: u32 = 1 << 19;
 
+/// The invalidation wait descriptor's type (VT-d §6.5.2.8), which `firmware_queue` reads from the
+/// last descriptor of firmware's queue.
+const WAIT_DESCRIPTOR: u64 = 0x5;
+
 /// hv's VT-d units, translating with the root identity domain.
 pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
 
@@ -292,11 +296,18 @@ fn firmware_queue(
     // SAFETY: the entry identity map reaches the descriptor, in memory that the memory map lists
     // as RAM, so the read has no side effect, and the unit fetched the descriptor already.
     let lo = unsafe { core::ptr::read_volatile(last as *const u64) };
-    error!(
-        "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on; its last \
-         descriptor, at {last:#x}, has type {:#x}, not a wait (0x5)",
-        (lo & 0xf) | (((lo >> 9) & 7) << 4)
-    );
+    let kind = (lo & 0xf) | (((lo >> 9) & 7) << 4);
+    if kind == WAIT_DESCRIPTOR {
+        error!(
+            "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on, \
+             although its last descriptor, at {last:#x}, is a wait ({WAIT_DESCRIPTOR:#x})"
+        );
+    } else {
+        error!(
+            "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on; its \
+             last descriptor, at {last:#x}, has type {kind:#x}, not a wait ({WAIT_DESCRIPTOR:#x})"
+        );
+    }
 }
 
 /// Whether the memory map's `regions` list all of `start..start + len` as memory that a read

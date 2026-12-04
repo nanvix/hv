@@ -204,7 +204,8 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
   wait of its own to firmware's queue (confirmed by the owner, 2026-12-03). The symptom is `hv refuses to start: VT-d
   unit N keeps firmware's invalidation queue on; its last descriptor, at 0x…, has type T, not a wait (0x5)`; or
   `… isn't in RAM that the entry identity map reaches` when the memory map doesn't list the descriptor's address as
-  RAM, so hv doesn't read it; or `… it hasn't fetched the descriptors from H up to T` if the unit never fetches them.
+  RAM, so hv doesn't read it; or `… it hasn't fetched the descriptors from H up to T` if the unit never fetches them;
+  or `… on, although its last descriptor, at 0x…, is a wait (0x5)` if the unit keeps the queue on anyway.
   **Revisit on the test machine:** if real firmware trips this, record the log, and ask the owner about option (b),
   hv appending its own wait to firmware's queue before turning it off.
 - **Invalid ACPI tables.** Every table in the root's view (each that the RSDT or XSDT lists, and the FADT's DSDT
