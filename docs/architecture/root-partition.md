@@ -185,11 +185,12 @@ sequenceDiagram
     FRED (hv's VMX model assumes that FRED transitions are off);
   - instructions that need a VM-execution control the backend doesn't enable, since they'd raise #UD; and, under
     nested VMX, MONITOR and MWAIT, because HLT, MWAIT, and MONITOR exiting are forced there;
-  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, HFI and
-    Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX force-abort, architectural LBRs,
-    HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and fields, and only their dedicated
-    leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH, HRESET's 20H, and PCONFIG's
-    1BH): the leaves they share with other features keep the rest of their enumeration;
+  - the features that work only through MSRs that the root's MSR policy denies: silicon debug, DCA, HDC, fast
+    `IA32_HWP_REQUEST` access, HFI and Thread Director, RDT, MPX, bus-lock detection, ENQCMD, user interrupts, TSX
+    force-abort, architectural LBRs, HRESET, PPIN, and Key Locker's IWKey backup. hv clears their feature bits and
+    fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
+    and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
+    features keep the rest of their enumeration;
   - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and
@@ -221,8 +222,8 @@ memory and DMA, and the intercepts keep it from reaching past them through the p
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
 policies answer as hv-spec's handlings say. That proof covers the platforms whose only sleep registers are PM1
 control registers in I/O space and whose FADT names no SMI command port; the others wait for the sleep item in
-[open points](#open-points). What T3 needs of the ICR's emulation, no physical INIT or SIPI and IPIs only to root
-vCPUs, is hv-vp's to prove.
+[open points](#open-points). hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs
+only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|

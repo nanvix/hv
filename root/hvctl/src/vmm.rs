@@ -46,6 +46,17 @@ pub fn command(manifest: &Manifest) -> (&'static str, Vec<OsString>) {
         Boot::Uefi { firmware } => {
             let firmware = format!("firmware={}", firmware.display());
             boot.extend(["--uefi".into(), firmware.into()]);
+            // The firmware's APIC starts in x2APIC mode, so that its accesses, such as each timer
+            // tick's EOI, are MSR exits rather than MMIO that the VMM decodes and emulates. Each
+            // tick then costs the firmware fewer and cheaper exits, and a tick that takes longer
+            // than the timer's period lets the next one nest (docs/hvctl.md).
+            let mode_set = manifest
+                .args
+                .iter()
+                .any(|arg| arg == "--x2apic" || arg.starts_with("--x2apic="));
+            if !mode_set {
+                boot.extend(["--x2apic".into(), "on".into()]);
+            }
         }
     }
     (OPENVMM, openvmm(manifest, boot))

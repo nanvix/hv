@@ -11,8 +11,8 @@ use core::fmt;
 use crate::{
     cpu::{CpuidResult, cpuid},
     hv_abi::discovery::{
-        Features, LEAF_FEATURES, LEAF_LIMITS, LEAF_MAX, LEAF_PRIVILEGES, LEAF_TSC_FREQUENCY,
-        LEAF_VENDOR, LEAF_VERSION, Privileges, SIGNATURE,
+        FastPaths, Features, LEAF_FAST_PATHS, LEAF_FEATURES, LEAF_LIMITS, LEAF_MAX,
+        LEAF_PRIVILEGES, LEAF_TSC_FREQUENCY, LEAF_VENDOR, LEAF_VERSION, Privileges, SIGNATURE,
     },
 };
 
@@ -30,6 +30,8 @@ pub(crate) struct Hv {
     pub(crate) max_partitions: u32,
     /// The TSC's frequency, in Hz.
     pub(crate) tsc_frequency: u64,
+    /// The enlightenment fast paths that hv has: none from an hv whose leaves end before theirs.
+    pub(crate) fast_paths: FastPaths,
 }
 
 /// Why hvdrv found no hv that it can use.
@@ -63,6 +65,11 @@ fn decode(cpuid: impl Fn(u32) -> CpuidResult) -> Result<Hv, Absent> {
     }
     let limits = cpuid(LEAF_LIMITS);
     let tsc = cpuid(LEAF_TSC_FREQUENCY);
+    let fast_paths = if vendor.eax >= LEAF_FAST_PATHS {
+        FastPaths(cpuid(LEAF_FAST_PATHS).eax)
+    } else {
+        FastPaths(0)
+    };
     Ok(Hv {
         version: cpuid(LEAF_VERSION).eax,
         features: Features(cpuid(LEAF_FEATURES).eax),
@@ -70,6 +77,7 @@ fn decode(cpuid: impl Fn(u32) -> CpuidResult) -> Result<Hv, Absent> {
         gpa_width: limits.ebx,
         max_partitions: limits.ecx,
         tsc_frequency: u64::from(tsc.ebx) << 32 | u64::from(tsc.eax),
+        fast_paths,
     })
 }
 
