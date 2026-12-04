@@ -603,13 +603,15 @@ fn state_reads_report_the_size_and_need_pages_that_hold_the_state() {
     t.vps
         .regs
         .insert((1, 0), [(XMM0 + 1, 7), (XMM0 + 6, 8)].into());
+    // The bytes of the first page past the state stay as the root left them.
+    t.vps.root.borrow_mut().insert(0x40, [0x5a; 4096]);
     let (r, n, first) = get_vp_state(&mut t, 1, 0, 1, &[(XMM0, 9), (RAX, 1)]);
     assert_eq!((r, n), (Ok(()), size));
     let mut state = reset_state();
     state[160..176].copy_from_slice(&9u128.to_le_bytes());
     state[256..272].copy_from_slice(&8u128.to_le_bytes());
     assert_eq!(first[..STATE_SIZE], state[..]);
-    assert_eq!(first[STATE_SIZE..], [0; 4096 - STATE_SIZE]);
+    assert_eq!(first[STATE_SIZE..], [0x5a; 4096 - STATE_SIZE]);
 }
 
 #[test]
