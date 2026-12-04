@@ -35,9 +35,10 @@ that stays unproven; see each path's "Nothing checks".
   activity open, so parked APs count. Its platform holds the boot facts that hv checked or set:
   - the lock bits are closed (`locked`);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
-    (`intercepts::confines`, T3). That needs the policies' description and its proof, and hv-vp's proof that its ICR
-    emulation meets `ipi_confined` (both in review, stacked on the PR that adds `confines`), and boot's refusal of
-    sleep registers that hv doesn't police (#608).
+    (`intercepts::confines`, T3). That needs the policies' description and its proof (#1104), hv-vp's proof that its
+    ICR emulation meets `ipi_confined` (#1135), and boot's refusal of sleep registers that hv doesn't police (#608).
+    Until #608's policy for the SMI command port lands with acpi-root-view's follow-up, the proof covers only
+    platforms whose FADT names no SMI command port.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
