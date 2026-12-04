@@ -10,4 +10,5 @@ pub mod acpi;
 pub mod doubles;
 pub mod partitions;
 pub mod ports;
+pub mod vmcall;
 pub mod walker;

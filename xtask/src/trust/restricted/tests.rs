@@ -1,19 +1,23 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{assembly, references, string};
+use super::{Found, Reference, assembly, references, string};
 
-/// The uses that [`references`] finds in `source`: line, name, and whether it's assembly's.
+/// The uses that [`references`] finds in `source`, a verified crate's file: line, name, and
+/// whether it's assembly's.
 fn uses(source: &str) -> Vec<(usize, &'static str, bool)> {
-    let found = references(source).expect("the source tokenizes");
+    let found = references(source, true).expect("the source tokenizes");
     (found.uses.into_iter())
         .map(|reference| (reference.line, reference.name, reference.assembly))
         .collect()
 }
 
-/// Where [`references`] finds that `source` brings in code that the scan doesn't read.
+/// Where [`references`] finds that `source`, a verified crate's file, brings in code that the scan
+/// doesn't read.
 fn unread(source: &str) -> Vec<(usize, String)> {
-    references(source).expect("the source tokenizes").unread
+    references(source, true)
+        .expect("the source tokenizes")
+        .unread
 }
 
 #[test]
@@ -212,6 +216,34 @@ asm!("/* {size} */", size = const core::mem::size_of::<Result<u8, u16>>());
         .collect();
     assert_eq!(unread(source), expected);
     assert_eq!(uses(source), []);
+}
+
+#[test]
+fn verus_is_another_macro_outside_the_verified_crates() {
+    // Only a verified crate can't give the name to a macro of its own, which may drop the
+    // attribute or put the module elsewhere.
+    let source = r#"
+macro_rules! verus {
+    (#[cfg(test)] fn $f:ident() $b:block) => { unsafe fn $f() $b };
+}
+verus! {
+    #[cfg(test)]
+    fn enter() { core::arch::asm!("vmlaunch"); }
+}
+verus! {
+    mod entry;
+}
+"#;
+    let found = references(source, false).expect("the source tokenizes");
+    let vmlaunch = Reference {
+        line: 7,
+        name: "vmlaunch",
+        assembly: true,
+    };
+    assert_eq!(found.uses, [vmlaunch]);
+    assert_eq!(found.unread, [(10, "mod".to_owned())]);
+    let verified = references(source, true).expect("the source tokenizes");
+    assert_eq!(verified, Found::default());
 }
 
 #[test]

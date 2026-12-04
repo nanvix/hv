@@ -80,15 +80,21 @@ pub fn theorem(name: &str) -> &'static str {
 ///   to its file; an assembly macro renamed with `as`; and in an assembly macro's arguments, a
 ///   template that isn't a string literal ([`templates`]), and a directive that includes a file
 ///   ([`INCLUDES`]). A module's items are a file's, an inline module's among them, and an
-///   outermost `verus!`'s among them, as in `blind_spots`.
+///   outermost Verus `verus!`'s among them, as in `blind_spots`.
 ///
 /// Tests are the modules and blocks whose inner attributes hold `#![cfg(test)]`, and the items
 /// under `#[cfg(test)]` ([`test_item`]), outside another macro's input ([`Place::opaque`]).
-pub fn references(source: &str) -> Result<Found> {
+///
+/// `verified` says whether the file is a verified crate's, where the report's other checks keep a
+/// bare `verus!` Verus's: no macro or import there takes the name (`blind_spots`), and the crate
+/// builds only on the workspace and Verus. Elsewhere, as in hv's own code, a macro of the crate's
+/// could take the name, and drop a `#[cfg(test)]` or move a module, so `verus!` is another macro.
+pub fn references(source: &str, verified: bool) -> Result<Found> {
     let tokens = TokenStream::from_str(source)
         .map_err(|error| anyhow!("{error} at line {}", error.span().start().line))?;
     let mut found = Found::default();
     let place = Place {
+        verified,
         items: true,
         verus: false,
         assembly: false,
@@ -118,15 +124,17 @@ pub fn assembly(source: &str) -> Found {
 /// Where [`walk`] scans.
 #[derive(Clone, Copy)]
 struct Place {
+    /// Whether the file is a verified crate's, where a bare `verus!` is Verus's ([`references`]).
+    verified: bool,
     /// Whether the tokens are a module's items ([`references`]).
     items: bool,
-    /// Whether they're in `verus!`.
+    /// Whether they're in Verus's `verus!`.
     verus: bool,
     /// Whether they're an assembly macro's arguments.
     assembly: bool,
-    /// Whether they're input to a macro other than `verus!`, its arguments or a `macro_rules!`
-    /// definition, where `cfg` means nothing until the macro puts the tokens somewhere: so no test
-    /// is skipped there.
+    /// Whether they're input to a macro other than Verus's `verus!`, its arguments or a
+    /// `macro_rules!` definition, where `cfg` means nothing until the macro puts the tokens
+    /// somewhere: so no test is skipped there.
     opaque: bool,
 }
 
@@ -160,10 +168,12 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     && matches!(tokens[i - 2], TokenTree::Ident(_));
                 // The arguments of `asm!`, or of `core::arch::asm!`.
                 let invoked = bang && assembly_macro(&tokens[i - 2]);
-                // An inline module's body, and that of a `verus!` that no path qualifies.
+                // An inline module's body, and that of a `verus!` that no path qualifies in a
+                // verified crate.
                 let module =
                     i >= 2 && text(i - 2) == "mod" && group.delimiter() == Delimiter::Brace;
-                let verus = bang
+                let verus = place.verified
+                    && bang
                     && unraw(&text(i - 2)) == "verus"
                     && (i < 3 || !is_punct(&tokens, i - 3, ':'));
                 // Another macro's arguments, or a `macro_rules!` definition's rules.
@@ -177,6 +187,7 @@ fn walk(tokens: TokenStream, place: Place, found: &mut Found) {
                     verus: place.verus || verus,
                     assembly: place.assembly || invoked,
                     opaque: place.opaque || input,
+                    ..place
                 };
                 walk(group.stream(), inner, found);
             }
