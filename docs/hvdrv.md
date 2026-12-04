@@ -95,10 +95,11 @@ at a time.
 | `HVCALL` | `Hvcall` | Makes a hypercall from a short list, with an input that the caller encodes | One of `HVCALLS` |
 
 Every argument is a `repr(C)` struct whose size the ioctl number encodes (type `0xB9`, which Linux's registry leaves
-unused). Its reserved fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output. A later
-version of the interface adds ioctls, and `GET_INFO` reports the version. Version 1 is additive: it adds `GET_INFO_EX`,
-since a field added to `Info` would change `GET_INFO`'s number, and `GET_INFO` and every other ioctl of version 0 stay
-as they are. A caller that finds version 0 treats `InfoEx` as zeros.
+unused). An input's reserved fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output; an
+argument that's only output, as `GET_INFO`'s and `GET_INFO_EX`'s are, isn't read. A later version of the interface
+adds ioctls, and `GET_INFO` reports the version. Version 1 is additive: it adds `GET_INFO_EX`, since a field added to
+`Info` would change `GET_INFO`'s number, and `GET_INFO` and every other ioctl of version 0 stay as they are. A caller
+that finds version 0 treats `InfoEx` as zeros.
 
 **Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.

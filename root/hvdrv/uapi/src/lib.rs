@@ -11,8 +11,9 @@
 //!
 //! - `/dev/hv` exists only under hv, and only root opens it. Each open file manages only the
 //!   partitions that it created, and closing it tears them down.
-//! - Every argument is a `repr(C)` struct whose size the ioctl number encodes. Its reserved fields
-//!   must be zero, or the ioctl fails with `EINVAL`, and they're zero on output.
+//! - Every argument is a `repr(C)` struct whose size the ioctl number encodes. An input's reserved
+//!   fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output. An argument
+//!   that's only output, as [`GET_INFO`]'s and [`GET_INFO_EX`]'s are, isn't read.
 //! - An ioctl that makes hypercalls writes the HV_STATUS of the one that failed to its `status`
 //!   field, or zero, and the errno says what failed. [`DELETE_PARTITION`]'s teardown can finish
 //!   after the ioctl returns, so it has no status.
