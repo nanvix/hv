@@ -65,10 +65,16 @@ fn boots_uefi_on_openvmm() {
     let manifest = "memory_mib = 512\n[boot]\nmode = \"uefi\"\nfirmware = \"/images/msvm.fd\"";
     let (program, args) = run(manifest);
     assert_eq!(program, OPENVMM);
+    // The firmware's APIC starts in x2APIC mode, unless `args` sets the mode itself.
     assert!(
-        args.ends_with("--com1 stderr --uefi firmware=/images/msvm.fd"),
+        args.ends_with("--com1 stderr --uefi firmware=/images/msvm.fd --x2apic on"),
         "{args}"
     );
+    for mode in [r#"["--x2apic", "off"]"#, r#"["--x2apic=supported"]"#] {
+        let (_, args) = run(&format!("args = {mode}\n{manifest}"));
+        assert_eq!(args.matches("--x2apic").count(), 1, "{args}");
+        assert!(!args.contains("--x2apic on"), "{args}");
+    }
 }
 
 #[test]
