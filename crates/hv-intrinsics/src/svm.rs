@@ -47,8 +47,9 @@ verus! {
 /// - with `kick`, kicks the CPU itself as another CPU would: it sets the CPU's kick flag, and if
 ///   the flag was clear, sends an NMI to the CPU's own x2APIC ID, which waits until VMRUN has
 ///   entered the guest. If it was set, a kick is in flight already, and its NMI does the same;
-/// - with `switch.spec_ctrl`, loads the guest's IA32_SPEC_CTRL unless it's hv's, and with
-///   `switch.clear_divider`, divides 0 by 1, which leaves no quotient of hv's in the divider for
+/// - with `switch.spec_ctrl`, loads the guest's IA32_SPEC_CTRL unless it's hv's: the MSR then
+///   holds hv's value already, which the caller guarantees and every exit writes back. With
+///   `switch.clear_divider`, it divides 0 by 1, which leaves no quotient of hv's in the divider for
 ///   the guest's first division to return (AMD's DIV0 erratum, CVE-2023-20588);
 /// - VMLOADs the guest's state from `vmcb`, loads the guest's general-purpose registers, and sets
 ///   RFLAGS.IF, which VMRUN saves as hv's: with V_INTR_MASKING, it lets physical interrupts make
@@ -63,7 +64,9 @@ verus! {
 /// and runs IBPB with `switch.ibpb`. Both paths, entered or gated, run an LFENCE, so that a check
 /// that the processor mispredicted resolves before hv's return, then set GIF (STGI), which lets in
 /// what waited: an SMI, which SMM handles in hv's context, and an NMI, which hv's NMI handler
-/// takes. An interrupt waits on until hv sets RFLAGS.IF.
+/// takes. An interrupt waits on until hv sets RFLAGS.IF. An LFENCE serializes dispatch on AMD's
+/// processors where CPUID Fn8000_0021_EAX[2] says so, or once DE_CFG's bit 1 is set, which the
+/// mitigations' glue does before a CPU's first VMRUN.
 ///
 /// # Safety
 ///
