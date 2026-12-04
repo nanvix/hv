@@ -1,31 +1,37 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Lock, Name, Register, closed, config_address, family, first_open};
+use super::table::{INTEL, LOCKS, known};
+use super::{Name, closed, config_address, first_open};
 
-const TOLUD: Lock = Lock {
-    name: Name::Tolud,
-    register: Register::Config(0xbc),
-    all: 1,
-    any: 0,
-    memory: true,
-};
+/// What a platform whose firmware closed every lock reads, in [`LOCKS`]'s order: MSR_BIOS_DONE
+/// with IA_UNTRUSTED on every thread, SMRR valid over 8 MiB, then each lock bit set.
+const LOCKED: [Option<u64>; 12] = [
+    Some(0x3),
+    Some(0xff80_0800),
+    Some(0x01c1),
+    Some(0x4),
+    Some(0x0040_0001),
+    Some(0x31),
+    Some(0x0000_0001),
+    Some(0x8000_0001),
+    Some(0x7c00_0001),
+    Some(0x7b80_0001),
+    Some(0x7b00_0001),
+    Some(0x7c00_0001),
+];
 
-const SMRAMC: Lock = Lock {
-    name: Name::Smramc,
-    register: Register::Config(0x88),
-    all: 1 << 4,
-    any: 0,
-    memory: false,
-};
+/// [`LOCKED`], with the value at `index` replaced by `value`.
+fn locked_but(index: usize, value: Option<u64>) -> [Option<u64>; 12] {
+    let mut values = LOCKED;
+    values[index] = value;
+    values
+}
 
-const SMRR: Lock = Lock {
-    name: Name::SmrrPhysMask,
-    register: Register::Msr(0x1f3),
-    all: 1 << 11,
-    any: 0xffff_f000,
-    memory: false,
-};
+/// The index of `name`'s lock in [`LOCKS`].
+fn index(name: Name) -> usize {
+    LOCKS.iter().position(|lock| lock.name == name).unwrap()
+}
 
 #[test]
 fn addresses_the_host_bridges_doublewords() {
@@ -36,50 +42,63 @@ fn addresses_the_host_bridges_doublewords() {
 
 #[test]
 fn closes_a_lock_only_with_all_its_bits() {
-    assert!(closed(&TOLUD, Some(0x7f80_0001), false));
-    assert!(!closed(&TOLUD, Some(0x7f80_0000), false));
-    assert!(closed(&SMRAMC, Some(0x1a), false));
-    assert!(!closed(&SMRAMC, Some(0x0a), false));
+    let (bios_done, tolud) = (&LOCKS[index(Name::BiosDone)], &LOCKS[index(Name::Tolud)]);
+    assert!(closed(bios_done, Some(0x3)));
+    // IA_UNTRUSTED on this thread, but not on every thread of the package.
+    assert!(!closed(bios_done, Some(0x1)));
+    assert!(closed(tolud, Some(0x7c00_0001)));
+    assert!(!closed(tolud, Some(0x7c00_0000)));
 }
 
 #[test]
 fn closes_a_lock_with_any_bits_only_with_one_of_them() {
     // SMRR's mask must be valid and cover some range.
-    assert!(closed(&SMRR, Some(0xff80_0800), false));
-    assert!(!closed(&SMRR, Some(0xff80_0000), false));
-    assert!(!closed(&SMRR, Some(0x0000_0800), false));
+    let smrr = &LOCKS[index(Name::SmrrPhysMask)];
+    assert!(closed(smrr, Some(0xff80_0800)));
+    assert!(!closed(smrr, Some(0xff80_0000)));
+    assert!(!closed(smrr, Some(0x0000_0800)));
 }
 
 #[test]
-fn ia_untrusted_closes_only_the_memory_maps_locks() {
-    assert!(closed(&TOLUD, Some(0), true));
-    assert!(!closed(&SMRAMC, Some(0), true));
-    assert!(!closed(&SMRR, Some(0), true));
-}
-
-#[test]
-fn an_unreadable_register_leaves_its_lock_open() {
-    assert!(!closed(&SMRR, None, false));
-    assert!(!closed(&TOLUD, None, true));
-    assert_eq!(first_open(&[TOLUD, SMRR], &[Some(1), None], false), Some(1));
+fn a_register_that_reads_0_or_not_at_all_leaves_its_lock_open() {
+    for lock in &LOCKS {
+        assert!(!closed(lock, Some(0)), "{:?}", lock.name);
+        assert!(!closed(lock, None), "{:?}", lock.name);
+    }
 }
 
 #[test]
 fn finds_the_first_open_lock() {
-    let locks = [TOLUD, SMRAMC, SMRR];
-    let all = [Some(1), Some(0x10), Some(0xff80_0800)];
-    assert_eq!(first_open(&locks, &all, false), None);
-    assert_eq!(first_open(&locks, &[Some(0); 3], false), Some(0));
-    let smrr_open = [Some(1), Some(0x10), Some(0xff80_0000)];
-    assert_eq!(first_open(&locks, &smrr_open, false), Some(2));
-    let untrusted = [Some(0), Some(0x10), Some(0xff80_0800)];
-    assert_eq!(first_open(&locks, &untrusted, true), None);
-    let smramc_open = [Some(0), Some(0), Some(0xff80_0800)];
-    assert_eq!(first_open(&locks, &smramc_open, true), Some(1));
-    assert_eq!(first_open(&[], &[], false), None);
+    assert_eq!(first_open(&LOCKS, &LOCKED), None);
+    assert_eq!(first_open(&LOCKS, &[Some(0); 12]), Some(0));
+    for (name, value) in [
+        // MSR_BIOS_DONE on a processor that doesn't have it.
+        (Name::BiosDone, None),
+        (Name::BiosDone, Some(0x1)),
+        (Name::SmrrPhysMask, Some(0xff80_0000)),
+        // PAVP off, which the datasheets say needs no lock, but hv requires it all the same.
+        (Name::Pavpc, Some(0x0)),
+        (Name::Pam0, Some(0x30)),
+        (Name::Tolud, Some(0x7c00_0000)),
+    ] {
+        let at = index(name);
+        assert_eq!(
+            first_open(&LOCKS, &locked_but(at, value)),
+            Some(at),
+            "{name:?}"
+        );
+    }
+    assert_eq!(first_open(&[], &[]), None);
 }
 
 #[test]
-fn knows_no_family_yet() {
-    assert!(family(0x8086, 0x29c0).is_none());
+fn knows_the_host_bridges_of_the_datasheets_families() {
+    for device in [0x9a14, 0x4610, 0x4660, 0x4641, 0xa700, 0xa740] {
+        assert!(known(INTEL, device), "{device:#x}");
+    }
+    // QEMU's q35; a 12th generation U line, whose volume 2 hv's table doesn't follow; and a listed
+    // device ID of another vendor.
+    assert!(!known(INTEL, 0x29c0));
+    assert!(!known(INTEL, 0x4601));
+    assert!(!known(0x1022, 0x4610));
 }
