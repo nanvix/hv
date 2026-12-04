@@ -127,6 +127,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
             msrs: [0; 7],
         },
         snapshot: Snapshot::ZERO,
+        outcome: DispatchOutcome::INTERRUPTED,
     };
     // SAFETY: only this CPU's run loop uses its binding, one dispatch at a time.
     let binding = unsafe { &mut *BINDINGS.0[index].get() };
@@ -140,18 +141,16 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         park_shut(partition, vp, claim);
     }
     match outcome {
-        Ok(stop) => Ok(host.end(stop)),
-        Err(refusal) => {
-            host.refused();
-            Err(match refusal {
-                Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
-                Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
-                Refusal::Slot(Observed::Running { .. } | Observed::Shutdown)
-                | Refusal::Shutdown => Status::INVALID_VP_STATE,
-                Refusal::Inputs => host.bad,
-                Refusal::Invalid | Refusal::Events => Status::INVALID_REGISTER_VALUE,
-            })
-        }
+        Ok(_) => Ok(host.outcome),
+        Err(refusal) => Err(match refusal {
+            Refusal::Slot(Observed::Empty) => Status::INVALID_VP_INDEX,
+            Refusal::Slot(Observed::Setup) => Status::INVALID_PARTITION_STATE,
+            Refusal::Slot(Observed::Running { .. } | Observed::Shutdown) | Refusal::Shutdown => {
+                Status::INVALID_VP_STATE
+            }
+            Refusal::Inputs => host.bad,
+            Refusal::Invalid | Refusal::Events => Status::INVALID_REGISTER_VALUE,
+        }),
     }
 }
 
@@ -255,6 +254,8 @@ struct Child<'a> {
     taken: bool,
     root: Saved,
     snapshot: Snapshot,
+    /// DispatchVp's outcome of a run, which `ended` writes.
+    outcome: DispatchOutcome,
 }
 
 impl Child<'_> {
@@ -271,10 +272,11 @@ impl Child<'_> {
         self.xsave.host & CHILD_XSTATE
     }
 
-    /// Ends a dispatch that hv refused after `prepare` took the injection: it's pending now.
-    fn refused(&self) {
+    /// Clears the run page's injection once `prepare` took it: it's pending in hv now.
+    fn clear_injection(&self) {
         if self.taken {
-            // SAFETY: the run page is root RAM, which the VP keeps while it exists.
+            // SAFETY: the run page is root RAM, which the VP keeps while it exists, and the
+            // dispatch still holds the VP (`Host::refused`, `Host::ended`).
             unsafe {
                 addr_of_mut!((*self.control()).injection).write_volatile(PendingInterruption(0))
             };
@@ -284,7 +286,7 @@ impl Child<'_> {
     /// Ends the dispatch that stopped for `stop`: writes the exit message, if the VMM gets one,
     /// and returns the outcome.
     fn end(&self, stop: Stop) -> DispatchOutcome {
-        self.refused();
+        self.clear_injection();
         let message = match stop {
             Stop::Interrupted => return DispatchOutcome::INTERRUPTED,
             Stop::Reset => stop::fatal(|| error!("world: a child's nested tables are malformed")),
@@ -312,7 +314,7 @@ impl Child<'_> {
                 self.header(0, AccessType::READ, false),
             ),
         };
-        // SAFETY: as in `refused`.
+        // SAFETY: as in `clear_injection`.
         unsafe { addr_of_mut!((*self.control()).message).write_volatile(message) };
         DispatchOutcome::EXIT
     }
@@ -633,6 +635,14 @@ impl Host<Block> for Child<'_> {
         // SAFETY: the VP's run page is the root's RAM: CreateVp checked it, and the partition
         // table keeps it the root's while the VP exists.
         unsafe { page::rewrite::<Block, Frames>(rec) };
+    }
+
+    fn refused(&mut self) {
+        self.clear_injection();
+    }
+
+    fn ended(&mut self, stop: Stop) {
+        self.outcome = self.end(stop);
     }
 
     fn events(&mut self) -> Events {

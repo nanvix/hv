@@ -18,7 +18,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run, take_event};
-use hv_vp::directory::slot::{Observed, Stats};
+use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
 use hv_vp::record::Record;
@@ -100,7 +100,7 @@ fn block() -> Block {
 /// hv's side of a run: the VP's asserted events and its VMM's windows, and handlers that answer
 /// CPUID and raise #GP for RDPMC.
 #[derive(Default)]
-struct Hv {
+struct Hv<'a> {
     nmi: bool,
     vectors: Vec<u8>,
     windows: Option<Windows>,
@@ -122,9 +122,15 @@ struct Hv {
     offset: u64,
     /// A TSC offset that a call on another CPU sets while hv handles the next CPUID.
     retsc: Option<u64>,
+    /// VP 0's slot, which CPU 7 looks at as each run ends.
+    slot: Option<&'a Slot<Record<Block>, Heap>>,
+    /// What CPU 7 found in the slot as each run ended: none if it held the VP itself.
+    ended: Vec<Option<Observed>>,
+    /// The dispatches that hv refused once it held the VP.
+    refused: u32,
 }
 
-impl Host<Block> for Hv {
+impl Host<Block> for Hv<'_> {
     fn prepare(&mut self, _: &mut Record<Block>) -> bool {
         !self.bad_inputs
     }
@@ -136,6 +142,17 @@ impl Host<Block> for Hv {
 
     fn leave(&mut self, _: &mut Record<Block>) {
         self.left += 1;
+    }
+
+    fn refused(&mut self) {
+        self.refused += 1;
+    }
+
+    fn ended(&mut self, _: Stop) {
+        if let Some(slot) = self.slot {
+            let seen = slot.hold(7).map(|claim| slot.park(claim)).err();
+            self.ended.push(seen);
+        }
     }
 
     fn events(&mut self) -> Events {
@@ -597,7 +614,7 @@ fn go_with(
     cpu: &mut Cpu,
     binding: &mut Binding,
     dir: &Directory<Record<Block>, Heap>,
-    hv: &mut Hv,
+    hv: &mut Hv<'_>,
 ) -> Result<Stop, Refusal> {
     let (outcome, shut) = dispatch(cpu, binding, dir.slot(0, 0), 0, hv, Ghost::assume_new());
     if let Some(claim) = shut {
@@ -773,6 +790,33 @@ fn a_vp_holds_a_delivery_or_an_exception_event_but_not_both() {
     assert_eq!(
         held(&event, |rec| (rec.event0, rec.block.injected.clone())),
         (0, vec![pf])
+    );
+}
+
+#[test]
+fn a_dispatch_ends_while_it_still_holds_the_vp() {
+    let dir = idle(|_| {});
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let mut hv = Hv {
+        slot: Some(dir.slot(0, 0)),
+        ..Hv::default()
+    };
+    cpu.script([Run::exit(Exit::Hlt, 1)]);
+    let stop = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(stop, Ok(exit(Exit::Hlt, 1)));
+    assert_eq!(
+        hv.ended,
+        [Some(Observed::Running { cpu: 0 })],
+        "no partition call can take the VP before its run ends"
+    );
+    hv.bad_inputs = true;
+    let refused = go_with(&mut cpu, &mut binding, &dir, &mut hv);
+    assert_eq!(refused, Err(Refusal::Inputs));
+    assert_eq!(
+        (hv.refused, hv.ended.len()),
+        (1, 1),
+        "a refused dispatch ends too"
     );
 }
 
