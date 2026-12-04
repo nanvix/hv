@@ -11,12 +11,13 @@
 //!   switch runs;
 //! - the root's memory, which hv reaches through its direct map: hv copies the input page in, and
 //!   the output out, only while the table says that the root reaches the frame;
-//! - hv's log ring, for LogRead, and the counters of the table and of the log, for Stats.
+//! - hv's log ring, for LogRead, and for Stats the counters of the table, of the log, and of the
+//!   exits, and the frame table's census.
 
 use core::cell::OnceCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use hv_abi::diag::{HvStats, PartitionStats, VpStats};
+use hv_abi::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
 use hv_abi::hypercall::{PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_console::ring::LogRing;
@@ -26,6 +27,7 @@ use hv_hypercall::rep::Clock;
 use hv_hypercall::result;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
+use hv_mm::frames::Census;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
 use hv_spec::state::State;
@@ -39,7 +41,7 @@ use vstd::prelude::Ghost;
 
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{log, memory, stop, tsc};
+use crate::{log, memory, stats, stop, tsc};
 
 /// How long one execution of a rep call may run before it continues, in microseconds: about
 /// 50 µs after the exit (docs/PLAN.md §4.8).
@@ -66,6 +68,9 @@ pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
 
     /// The children, the frames in hv's pool, and those of them that hold no metadata.
     fn counts(&self) -> (u64, u64, u64);
+
+    /// The frame table's census: how many of its frames each owner holds.
+    fn census(&self) -> Census;
 
     /// The counters of child `partition`.
     fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> Result<PartitionStats, Status>;
@@ -365,6 +370,23 @@ impl<T: Table> DiagCalls for Components<T> {
             pool_frames,
             pool_free,
             log_bytes: log::with_ring(LogRing::written),
+        }
+    }
+
+    fn exit_stats(&self) -> ExitStats {
+        stats::exits()
+    }
+
+    fn frame_stats(&self) -> FrameStats {
+        let census = self.table().census();
+        FrameStats {
+            frames: census.frames,
+            hv: census.hv,
+            root: census.root,
+            shared: census.shared,
+            pool_free: census.pool_free,
+            pool_used: census.pool_used,
+            reserved: census.reserved,
         }
     }
 
