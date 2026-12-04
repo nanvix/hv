@@ -135,13 +135,13 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
 models describe. It refuses to start unless firmware closed the host bridge's registers, because the root could
-otherwise remap memory or move the IOMMU's registers underneath the models. It checks them by the host bridge's
-family: its lock bits, and on the families that have it, MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every
-host-bridge register read-only outside SMM. It refuses a family that it doesn't know, which, until its table of
-families lands, is every one. hv also refuses to start unless VT-d supports draining and needs no write-buffer
-flushing (RWBF = 0), as the VT-d models assume, and it refuses units in caching mode (CM = 1), which may cache
-non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such locks, so an explicit, documented
-dev-only override lets hv start there, without that guarantee.
+otherwise remap memory or move the IOMMU's registers underneath the models. It checks them on the Intel Core lines
+that its table of host bridges lists: MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every host-bridge register
+read-only outside SMM, SMRR, and the lock bits that those lines still have. It refuses every other host bridge. hv
+also refuses to start unless VT-d supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d
+models assume, and it refuses units in caching mode (CM = 1), which may cache non-present entries
+([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such locks, so an explicit, documented dev-only override
+lets hv start there, without that guarantee.
 
 **Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so hv doesn't assume that it passes
 the entry checks again: the backend checks the saved state against an executable refinement of the entry checks, and
