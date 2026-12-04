@@ -7,7 +7,7 @@ use hv_hwspec::svm::caps::SvmCaps;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use vstd::prelude::*;
 
-use super::MACHINE_CHECK;
+use super::{EXCEPTIONS, MACHINE_CHECK};
 
 verus! {
 
@@ -27,7 +27,8 @@ pub open spec fn forced() -> Intercepts {
     }
 }
 
-/// The exits that the backend allows: every one of hv-virt's, each intercept that SVM has.
+/// The exits that the backend allows: every one of hv-virt's, each intercept that SVM has, but
+/// #TS's (`EXCEPTIONS`).
 pub open spec fn available() -> Intercepts {
     Intercepts {
         external_interrupt: true,
@@ -39,7 +40,7 @@ pub open spec fn available() -> Intercepts {
         wbinvd: true,
         rdpmc: true,
         cr8: true,
-        exceptions: u32::MAX,
+        exceptions: EXCEPTIONS,
     }
 }
 
