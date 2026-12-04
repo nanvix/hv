@@ -81,6 +81,9 @@ pub struct RootIntercepts {
     pub msr_default: MsrHandling,
     /// The CR4 bits that the root can't set: a write that sets one exits, and hv raises #GP.
     pub cr4_owned: u64,
+    /// The CR0 bits that the processor's CR0 never has while the root runs: a MOV to CR0 that
+    /// changes one exits, and the read shadow keeps the root's own values.
+    pub cr0_clear: u64,
     /// What hv does with the VMX instructions other than VMCALL, the hypercall.
     pub vmx: Answer,
     pub getsec: Answer,

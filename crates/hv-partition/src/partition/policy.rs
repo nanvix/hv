@@ -43,6 +43,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|k: int| 0 <= k < ranges@.len() ==> #[trigger] ranges@[k].0 <= ranges@[k].1,
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let msrs = msr_set(ranges@);
                 let call = Call::SetMsrPolicy { partition: p as nat, msrs };
@@ -126,6 +127,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let set = code_set(codes@);
                 let call = Call::SetHypercallPolicy { partition: p as nat, codes: set };
