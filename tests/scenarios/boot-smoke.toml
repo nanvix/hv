@@ -16,6 +16,7 @@ com1 = [
     "hvloader: starting hv",
     "hv: persistent log: boot 0, with no log from a previous boot",
     "hv: VT-d: identity domain on every unit",
+    "hv: deposit pool: up to ",
     "hv: BootInfo v4",
     "hv: partitions: at most 256",
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
