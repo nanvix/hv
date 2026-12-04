@@ -234,7 +234,7 @@ SVM, as the [SVM backend's gate](svm-backend.md#cross-line-items) says):
 | Mitigation | Where the CPU needs it | When |
 |---|---|---|
 | Automatic IBRS | Wherever it has it | Set in hv's `EFER` as the CPU starts, so a guest's branch training can't steer hv's indirect branches; it also clears the return predictions at every exit |
-| IBRS | It has IBRS but not Automatic IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write |
+| IBRS | Every CPU has IBRS | Set in the speculation controls that hv runs with, which hv writes after every exit of every guest, since AMD's IBRS guards only against branches from before the write. It's redundant on CPUs with Automatic IBRS, but it keeps one without it that comes online later protected too |
 | IBPB after exits | Branch Type Confusion (families 15h to 17h, and Hygon's 18h) or SRSO (17h, Hygon's 18h, 19h, and 1Ah) affects it, and for SRSO, it can't reduce speculation instead | After every exit from a child, before hv's first return |
 | BpSpecReduce | SRSO affects it, and it has the control in `BP_CFG` | Set in `BP_CFG` as the CPU starts, for hv's lifetime |
 | VERW | TSA affects it (families 19h and 1Ah) | In its memory form, as the last instruction before every entry into a child; it clears what TSA reads where the microcode has the fix |
@@ -242,16 +242,20 @@ SVM, as the [SVM backend's gate](svm-backend.md#cross-line-items) says):
 IBPB at every partition change and the RSB fill apply on AMD's CPUs too, and the IBPB before hv enters the root after
 a child also keeps the child's branch training from reaching the root's VMM (VMSCAPE). hv can't use Linux's safe RET
 against SRSO and Branch Type Confusion, whose return thunks stable Rust can't build, so it takes IBPB after a child's
-exits instead, as Linux's `spec_rstack_overflow=ibpb-vmexit` does. TSA's VERW doesn't wait for the CPUID bit that says
-VERW clears what TSA reads: family 19h never sets it, even with the fix, and a VERW without the fix is harmless. Family
-19h never sets the bit for TSA's third variant either, which doesn't affect it, so there the other two variants' bits
-decide. A family that AMD's bulletins don't list gets an entry when AMD says it's affected. A guest disables speculative
-store bypass through `IA32_SPEC_CTRL`'s SSBD, which moves with its VP like the rest of the register. hv doesn't offer
-`VIRT_SSBD` in v0, so on the older CPUs whose only control is the family-specific `LS_CFG`, a guest can't.
+exits instead, as Linux's `spec_rstack_overflow=ibpb-vmexit` does. A guest disables speculative store bypass through
+`IA32_SPEC_CTRL`'s SSBD, which moves with its VP like the rest of the register. hv doesn't offer `VIRT_SSBD` in v0, so
+on the older CPUs whose only control is the family-specific `LS_CFG`, a guest can't.
+
+These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
+branches too (IBPB_BRTYPE), without which IBPB after exits doesn't fully mitigate SRSO; and AMD's fix for TSA, without
+which VERW clears nothing that TSA reads. Whether hv runs children on a CPU that lacks it is still open. TSA's VERW
+doesn't wait for the CPUID bit that says VERW clears what TSA reads: family 19h never sets it, even with the fix, and a
+VERW without the fix is harmless. Family 19h never sets the bit for TSA's third variant either, which doesn't affect
+it, so there the other two variants' bits decide. A family that AMD's bulletins don't list gets an entry when AMD says
+it's affected.
 
 hv runs with one `IA32_SPEC_CTRL` value on every CPU, which its NMI handler restores wherever the NMI lands, so a
-control goes in it only where every CPU has it, and IBRS, on AMD's CPUs, only where one of them lacks Automatic IBRS.
-hv leaves the register alone only where no CPU has it: a CPU that lacks it,
+control goes in it only where every CPU has it. hv leaves the register alone only where no CPU has it: a CPU that lacks it,
 where another has it, runs no guest, since a guest's native writes of the register would otherwise stay in hv and
 reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
 value's controls, or if it has the register where hv leaves it alone. A guest's own value of the register moves with
