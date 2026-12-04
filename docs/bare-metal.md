@@ -36,15 +36,18 @@ These apply to every step on the bare-metal test machine.
    - keeps Linux's internal-storage drivers from loading, in its boots with hv and without (`nvme`, `ahci`, `vmd`,
      `mmc_block`, and `ufshcd_pci`), so that neither the root nor a probe ever sees an internal disk;
    - mounts only partitions of the stick it booted from, found by their GUIDs.
-7. **Suspend BitLocker for the session.** Before the session's first firmware change, from the machine's own OS,
-   suspend BitLocker until it's resumed (`manage-bde -protectors -disable C: -RebootCount 0`), with the recovery
-   key at hand anyway (rule 2). Resume it once the settings are restored (`manage-bde -protectors -enable C:`).
+7. **Suspend any TPM-bound disk encryption for the session.** If the machine's own OS uses BitLocker or another
+   TPM-bound disk encryption, suspend it from that OS before the session's first firmware change, until it's
+   resumed, with the recovery key at hand anyway (rule 2), and resume it once the settings are restored (rule 8).
+   For BitLocker on the OS volume, `manage-bde -protectors -disable C: -RebootCount 0` suspends it, and
+   `manage-bde -protectors -enable C:` resumes it.
 8. **Restore everything at the session's end:**
    - the boot order;
    - Secure Boot, back on;
    - every other setting written down under rule 5.
 
-   Then check that the machine boots its own OS without the stick, and resume BitLocker (rule 7).
+   Then check that the machine boots its own OS without the stick, and resume the disk encryption that rule 7
+   suspended, if any.
 
 ## Machine record
 
@@ -68,7 +71,7 @@ serial numbers, asset tags, and anything else that identifies the machine.
       off (PLAN.md §3.3). A managed machine may forbid either, or report it.
 - [ ] The disk-encryption recovery key of every internal disk is at hand, and the firmware settings are written
       down. Firmware changes and booting the USB stick change the TPM's measurements, so the machine's own OS may
-      ask for the key on its next boot. BitLocker is suspended for the session (rule 7).
+      ask for the key on its next boot. Any TPM-bound disk encryption is suspended for the session (rule 7).
 - [ ] A USB stick of 8 GB or more whose contents may be lost.
 - [ ] The USB image is built and written to the stick ([below](#the-usb-image)).
 - [ ] A way to see the consoles: the display shows hvloader, hv, and the root; a serial port or IPMI SOL, if the
@@ -283,8 +286,8 @@ A refusal is a finding: record the log in the table below, and ask the owner bef
 
 1. Power off, and remove the USB stick: the machine boots its own OS.
 2. Restore the firmware settings that were written down, including the boot order and Secure Boot (rule 8).
-3. If disk-encryption recovery starts, enter the recovery key. Once the machine's own OS is up, resume BitLocker
-   if it was suspended (rule 7).
+3. If disk-encryption recovery starts, enter the recovery key. Once the machine's own OS is up, resume the disk
+   encryption that rule 7 suspended, if any.
 
 ## Findings
 
