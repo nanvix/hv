@@ -26,7 +26,7 @@ use hv_vp::signal::{Local, Next, Pending, apply};
 
 use crate::log::{error, info};
 use crate::percpu::{self, MAX_CPUS, PerCpu, Role};
-use crate::{apic, smp, tsc, vmx};
+use crate::{apic, smp, tsc};
 
 /// Each CPU's latch of the INIT and SIPI signals for its root vCPU, by CPU index.
 static LATCHES: [Latch; MAX_CPUS] = [const { Latch::new() }; MAX_CPUS];
@@ -37,19 +37,16 @@ pub fn latch(cpu: &PerCpu) -> &'static Latch {
 }
 
 /// The x2APIC IDs of the root's vCPUs by CPU index, written to `ids`: `None` for the SMT
-/// siblings, which run none, and for a root CPU that doesn't run guests (`vmx::runs_guests`),
-/// which runs none either: one that didn't come online, or whose VMX setup failed or whose entry
-/// capabilities aren't the bootstrap processor's. INIT and SIPI to such a CPU's ID start nothing,
-/// as for a sibling, and the root gives up on it as on a CPU that fails to start; hv never kicks a
-/// CPU that can't ack. hv calls this once the bootstrap processor has published the CPUs that run
-/// guests, which never change after that, so every vCPU's table is the same: an AP that comes
-/// online only later, after `ap::start` gave up on it, stays out of it. `RootCpus` checks what the
-/// ICR emulation needs of the IDs, distinct IDs and no broadcast one, which hv's CPU list
-/// guarantees.
+/// siblings, which run none, and for a root CPU that didn't come online, which runs none either.
+/// INIT and SIPI to such a CPU's ID start nothing, as for a sibling, and the root gives up on it as
+/// on a CPU that fails to start; hv never kicks a CPU that can't ack. hv calls this after it
+/// started the APs; an AP that comes online only later, after `ap::start` gave up on it, stays out
+/// of the table. `RootCpus` checks what the ICR emulation needs of the IDs, distinct IDs and no
+/// broadcast one, which hv's CPU list guarantees.
 pub fn root_cpus(ids: &mut [Option<u32>; MAX_CPUS]) -> RootCpus<'_> {
     let cpus = percpu::cpus();
     for cpu in cpus {
-        let runs = cpu.role == Role::Root && vmx::runs_guests(cpu.index);
+        let runs = cpu.role == Role::Root && cpu.online.load(Ordering::Acquire);
         ids[cpu.index as usize] = runs.then_some(cpu.apic_id);
     }
     RootCpus::new(&ids[..cpus.len()]).expect("the root's vCPUs have distinct x2APIC IDs")
@@ -264,12 +261,8 @@ const START_TIMEOUT_US: u64 = 1_000_000;
 /// Checks the root's INIT and SIPI path before hv runs the root partition. As the root's BSP
 /// would, the BSP starts each root AP's vCPU with Linux's INIT, INIT de-assert, SIPI, and SIPI,
 /// then restarts them all as CPU hotplug does, with INIT and SIPIs to all but itself, and checks
-/// that no SMT sibling got a signal. It checks nothing where the bootstrap processor runs no
-/// guests, as without VMX: hv then runs no root, and no CPU is in the ICR emulation's table.
+/// that no SMT sibling got a signal.
 pub fn smoke() {
-    if !vmx::runs_guests(0) {
-        return;
-    }
     let mut ids = [None; MAX_CPUS];
     let root = root_cpus(&mut ids);
     let mut sink = Icr { sender: 0 };
