@@ -169,8 +169,9 @@ changes EPTs keeps `system_ok` (`lemma_system_hold`, #1315), given the run loop'
 `system_ok` holds at the start (`lemma_system_start`, #1316): no CPU is in a partition, holds a pair, or caches
 anything; the table that `new` built refines hv-spec's initial state, which has no child; and `new` gives the
 root's EPT `settled`. Boot's glue is to give the rest (T4's table): the protocol's state, the EPT pointers, and
-`memory_ok` there, which is H1 at the start and the IOMMUs' caches at takeover (`lemma_memory_start`, from a trace
-of each IOMMU from its takeover: the takeover row above).
+`memory_ok` there, which `lemma_memory_start` gives from H1 and its IOMMU analog at the start (memory holds each
+EPT's current memory and the domain's tables) and a trace of each IOMMU from boot's takeover of it (the takeover row
+above).
 
 ## Boot
 
