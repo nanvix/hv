@@ -16,6 +16,8 @@ pub mod proofs;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+#[cfg(verus_keep_ghost)]
+pub mod trace;
 
 verus! {
 

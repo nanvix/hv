@@ -57,6 +57,7 @@ pub enum Write {
 }
 
 /// The root's MTRRs.
+#[derive(Clone, Copy)]
 pub struct Mtrrs {
     cap: u64,
     def_type: u64,
