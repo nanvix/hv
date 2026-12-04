@@ -181,6 +181,9 @@ pub struct Partitions<A, S, E, I, V> {
     /// The root's generation when its invalidation was last done: every CPU that runs the root
     /// flushed it at that generation or a later one.
     root_flushed: Ghost<nat>,
+    /// For each partition, the memory of its EPT that was current when hv last released the tables
+    /// that its changes dropped: every table that they dropped since is quarantined (T4).
+    released: Ghost<spec_fn(PartitionId) -> nat>,
 }
 
 /// Whether the frame table marks every frame from `start` up to `end` as hv's.
@@ -283,7 +286,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !in_hv(&frames, start, end) {
             proof {
                 let g = choose|g: Frame|
-                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
                 assert(ept.reserve().contains(g));
             }
             return None;
@@ -292,7 +295,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !in_hv(&frames, start, end) {
             proof {
                 let g = choose|g: Frame|
-                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
                 assert(iommu.reserve().contains(g));
             }
             return None;
@@ -331,6 +334,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
             vps,
             root_flushed: Ghost(generation),
+            released: Ghost(|p: PartitionId| current),
         };
         proof {
             assert forall|s: State|
@@ -342,6 +346,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 pool_side::lemma_hidden_new(table);
                 o1::table::lemma_discs_new(table);
                 o1::release::lemma_unreached_none(table);
+                o1::drops::lemma_drops_new(table);
                 proofs::lemma_new(table, s);
             }
         }
@@ -513,6 +518,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 (self.child(id as nat).space.memories().len() - 1) as nat,
             ),
         );
+        // Its changes count from its EPT's current memory on, as if just released.
+        self.released = Ghost(self.releasing(id as nat));
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             self.child(id as nat).space.lemma_empty();
@@ -528,6 +535,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             pool_side::lemma_taken(before, *self, pre@);
             o1::table::lemma_discs_create(before, *self, id as nat);
             o1::release::lemma_unreached_none(*self);
+            self.child(id as nat).space.lemma_tables();
+            o1::drops::lemma_drops_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
