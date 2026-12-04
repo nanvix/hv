@@ -230,6 +230,9 @@ children a TSC-based reference page instead of a clock MSR that exits on every r
 
 - Mapping a range that the guest may not write through `hvdrv`'s pins for reading alone, instead of a copy
   (`openvmm-virt-hv`).
+- Guest memory whose mapping changes while it's mapped, such as OpenVMM's device regions, which v0 refuses: either
+  `virt_hv` unmaps a range in hv whenever OpenVMM changes it, or `hvdrv` follows the VMM's address space itself, as
+  an MMU notifier would, which would change `hvdrv`'s design and is the owner's call (`openvmm-virt-hv`, later).
 
 Related: [root-side software](root-software.md), [exits and interrupts](exits-and-interrupts.md), [vLAPIC](vlapic.md),
 [partitions and the world switch](partitions-and-world-switch.md), [hypercall interface](hypercall-interface.md).
