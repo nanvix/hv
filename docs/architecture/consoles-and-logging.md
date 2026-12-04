@@ -30,9 +30,18 @@ stateDiagram-v2
     RootOwned --> [*]: the reporting CPU hits another fatal error before the screen is complete, so no full screen and no delay
 ```
 
+When hv starts the Linux root, it hands the screen over right before the root's first entry: a last record,
+that the screen is the root's now, appears on every console, and from then on hv's records go to the serial console,
+the log ring, and the persistent log region, but not to the screen. The hand-over waits for any record that is being
+drawn, so none is drawing when the root's kernel takes the framebuffer, and a second hand-over does nothing.
+
 After the hand-over, hv draws only after a fatal error. Once the report of one is complete, hv draws the panic screen
-if it has a GOP console. Then it stops the platform explicitly: it waits the panic delay when it has drawn a panic
-screen ([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then resets through the chipset's reset
+if it has a GOP console: it takes the screen back without asking, and repaints every pixel, over whatever the root
+drew, in the mode that GOP reported, which the root's generic framebuffer driver keeps. By then the fatal path has
+stopped the other CPUs ([crash diagnostics](crash-diagnostics.md#stopping-the-other-cpus)), so the root's vCPUs draw
+no more, unless one of them didn't stop; the serial console and the persistent log region have the report regardless.
+Then hv stops the platform explicitly: it waits the panic delay when it has drawn a panic screen
+([crash diagnostics](crash-diagnostics.md#the-panic-screen)), and then resets through the chipset's reset
 control register (port 0xCF9). When CPUID reports a hypervisor, as in test runs, hv first writes QEMU's
 `isa-debug-exit` port, which ends the run if the VM has that device, usually before hv gets to the reset. A VM
 without the device goes on as bare metal does, to the delay if hv drew a panic screen, and then the reset, and so

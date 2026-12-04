@@ -15,7 +15,7 @@ use crate::table::spec::{state_of, valid_code};
 use hv_spec::state::FrameState;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub(crate) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
