@@ -10,7 +10,8 @@
 //! value for every CPU (`mitigation::SpecCtrl::shared`, `share`). Each CPU then checks that it can
 //! take the value, has its NMI handler run with it, and hands its mitigations to hv-vmx's entry and
 //! exit before it first enters a guest (`apply`). IBPB on each partition change is DispatchVp's
-//! (`ibpb`).
+//! (`ibpb`), and so is running children only on the CPUs that enumerate the bootstrap processor's
+//! controls of IA32_SPEC_CTRL (`runs_children`), since a child's value moves with its VP.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
@@ -29,14 +30,15 @@ const ARCH_CAPABILITIES_MSR: u32 = 0x10a;
 const PRED_CMD_MSR: u32 = 0x49;
 const IBPB: u64 = 1 << 0;
 
-/// What a CPU enumerated, once it has (`known`), and whether it has IBPB, once it applied its
-/// mitigations.
+/// What a CPU enumerated, once it has (`known`), and, once it applied its mitigations, whether it
+/// has IBPB and whether it may run children.
 struct Enumeration {
     known: AtomicBool,
     leaf7_edx: AtomicU32,
     leaf7_2_edx: AtomicU32,
     arch_capabilities: AtomicU64,
     ibpb: AtomicBool,
+    children: AtomicBool,
 }
 
 static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
@@ -46,6 +48,7 @@ static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
         leaf7_2_edx: AtomicU32::new(0),
         arch_capabilities: AtomicU64::new(0),
         ibpb: AtomicBool::new(false),
+        children: AtomicBool::new(false),
     }
 }; MAX_CPUS];
 
@@ -55,6 +58,10 @@ const MSR: u8 = 1 << 0;
 const IBRS: u8 = 1 << 1;
 const BHI_DIS_S: u8 = 1 << 2;
 const PUBLISHED: u8 = 1 << 7;
+
+/// The bootstrap processor's index, which `share` sets before it publishes `SHARED`: the CPUs whose
+/// controls of IA32_SPEC_CTRL are the bootstrap processor's run children.
+static BOOT: AtomicU32 = AtomicU32::new(0);
 
 /// Records what the CPU that runs this, whose data is `cpu`, enumerates for its mitigations: CPUID
 /// leaf 7's EDX for subleaves 0 and 2, and IA32_ARCH_CAPABILITIES where CPUID lists it, each read
@@ -125,6 +132,7 @@ pub fn share() {
     }
     let bit = |set: bool, bit: u8| if set { bit } else { 0 };
     let bits = bit(allowed.msr, MSR) | bit(allowed.ibrs, IBRS) | bit(allowed.bhi_dis_s, BHI_DIS_S);
+    BOOT.store(percpu::current().index, Ordering::Relaxed);
     SHARED.store(bits | PUBLISHED, Ordering::Release);
 }
 
@@ -169,16 +177,32 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
     // SAFETY: the CPU has what `m` turns on: IA32_SPEC_CTRL with the controls that the value sets
     // (`covers`), and IA32_FLUSH_CMD where `choose` flushes L1D. The MSR takes every value that a
     // guest gives it here: the root's vCPU runs only on this CPU, so its values are ones that this
-    // CPU took. Children, whose VPs move between CPUs, run only in tests so far (child-smoke and
-    // vmx-smoke), under QEMU, whose CPUs all enumerate the same controls; DispatchVp's glue must
-    // keep a child's value off a CPU that lacks one of its controls before it runs children. hv's
-    // NMI entry restores the value that it finds, and nothing else in hv writes the MSR.
+    // CPU took. A child's VP moves between CPUs, so children run only on the CPUs that enumerate
+    // the bootstrap processor's controls of the MSR, where it takes the same values: DispatchVp's
+    // glue checks `runs_children` before it runs a child. The tests that run child blocks
+    // (child-smoke and vmx-smoke) run under QEMU, whose CPUs all enumerate the same controls.
+    // hv's NMI entry restores the value that it finds, and nothing else in hv writes the MSR.
     unsafe { vmx.set_mitigations(m) };
-    ENUMERATIONS[index]
-        .ibpb
-        .store(chosen.ibpb, Ordering::Relaxed);
+    let children = enumerated(BOOT.load(Ordering::Relaxed) as usize).same_controls(e);
+    let record = &ENUMERATIONS[index];
+    record.ibpb.store(chosen.ibpb, Ordering::Relaxed);
+    record.children.store(children, Ordering::Relaxed);
     info!("mitigations: CPU {index}: {m:?}, IBPB {}", chosen.ibpb);
+    if !children {
+        info!("mitigations: CPU {index} runs no children: its IA32_SPEC_CTRL controls differ");
+    }
     true
+}
+
+/// Whether the CPU that runs this may run children: it enumerates the bootstrap processor's
+/// controls of IA32_SPEC_CTRL (hv-vp's verified `Enumerated::same_controls`), which `apply`
+/// checked, so that a child's value, which its VP carries between CPUs, is one that the MSR takes
+/// here too. False before the CPU applied its mitigations.
+#[allow(dead_code, reason = "DispatchVp checks it before each child")]
+pub fn runs_children() -> bool {
+    ENUMERATIONS[percpu::current().index as usize]
+        .children
+        .load(Ordering::Relaxed)
 }
 
 /// Has the CPU that runs this drop the branch predictions trained so far (IBPB), on a partition
