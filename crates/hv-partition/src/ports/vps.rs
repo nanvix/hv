@@ -16,6 +16,7 @@
 //! the lock holder last read them. Those are exact while nothing can run the VP: when its child is
 //! in setup, and while the lock holder holds it.
 
+use hv_abi_verus::diag::VpStats;
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
@@ -30,9 +31,6 @@ use vstd::prelude::*;
 use super::NoMemory;
 #[cfg(verus_only)]
 use super::spec::{cpuid_of, msr_set, pool_of, retabled};
-
-#[cfg(test)]
-pub mod mock;
 
 verus! {
 
@@ -189,6 +187,29 @@ pub trait Vps: Sized {
             self.wf(),
         ensures
             exists == self.vps(p as nat).contains_key(i as nat),
+    ;
+
+    /// The number of child `p`'s VPs, for GetStats, which doesn't specify it.
+    fn vp_count(&self, p: u16) -> u32
+        requires
+            self.wf(),
+    ;
+
+    /// The number of pool frames that child `p`'s VPs' records hold, its metadata in the VP
+    /// directory, which GetStats counts among the child's (hv-abi's `PartitionStats`).
+    fn vp_frames(&self, p: u16) -> (n: u64)
+        requires
+            self.wf(),
+        ensures
+            n as nat == self.metadata(p as nat).len(),
+    ;
+
+    /// VP `i` of child `p`'s counters, for GetStats, which doesn't specify them. A dispatch may
+    /// change them meanwhile, so reading them needs no hold.
+    fn stats(&self, p: u16, i: u32) -> VpStats
+        requires
+            self.wf(),
+            self.vps(p as nat).contains_key(i as nat),
     ;
 
     /// Whether frame `frame` is in the run page of a VP.

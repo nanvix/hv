@@ -11,9 +11,12 @@ extern crate std;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use super::*;
-use crate::partition::Phase;
+use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_mm::frames::Frames;
+use hv_partition::partition::Phase;
+use hv_partition::ports::NoMemory;
+use hv_partition::ports::vps::*;
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and its child's EPT root.
@@ -130,6 +133,23 @@ impl Vps for Directory {
 
     fn exists(&self, p: u16, i: u32) -> bool {
         self.run_pages.contains_key(&(p, i))
+    }
+
+    fn vp_count(&self, p: u16) -> u32 {
+        self.run_pages.keys().filter(|&&(q, _)| q == p).count() as u32
+    }
+
+    fn vp_frames(&self, p: u16) -> u64 {
+        let records = self.records.iter().filter(|&(&(q, _), _)| q == p);
+        records.map(|(_, record)| record.frames.len() as u64).sum()
+    }
+
+    fn stats(&self, p: u16, i: u32) -> VpStats {
+        assert!(self.exists(p, i));
+        VpStats {
+            dispatches: i.into(),
+            ..VpStats::default()
+        }
     }
 
     fn in_run_page(&self, frame: u64) -> bool {
