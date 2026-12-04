@@ -356,7 +356,11 @@ impl Cpu {
                 == prepared.vmcs.checked.guest.cr0 & prepared.vmcs.unchecked.cr0_mask,
             outcome is Ok ==> old(block).vmcs.checked.guest.cr4 & prepared.vmcs.unchecked.cr4_mask
                 == prepared.vmcs.checked.guest.cr4 & prepared.vmcs.unchecked.cr4_mask,
-            *old(block) == (Block { vmcs: old(block).vmcs, ..prepared }),
+            *old(block) == (Block {
+                vmcs: old(block).vmcs,
+                spec_ctrl: old(block).spec_ctrl,
+                ..prepared
+            }),
             saved.guest == prepared.vmcs.checked.guest,
             saved.gprs == prepared.vmcs.gprs,
             saved.rsp == prepared.vmcs.unchecked.rsp,
@@ -664,6 +668,7 @@ impl Processor for Cpu {
                 block.child,
             )
         };
+        block.spec_ctrl = switch.guest_spec_ctrl;
         if matches!(ran, Err(run::NotRun::Failed(_))) {
             // A VMX instruction failed although the shadow passed the checks, which leaves the
             // VMCS's launch state unknown: the processor stops there.
@@ -677,7 +682,6 @@ impl Processor for Cpu {
                 self.spec_controls_ok(&b) == old(self).spec_controls_ok(&b) by {}
         }
         let info = self.conclude(block, ran, saved, soft, planned, Ghost(prepared));
-        block.spec_ctrl = switch.guest_spec_ctrl;
         proof {
             proofs::lemma_adopted_again(
                 self.caps@,
