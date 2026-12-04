@@ -179,7 +179,8 @@ const ENTRY_ALWAYS: u64 = 0xc004;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
 /// 0-settings) and that hv always sets, the native-instruction controls that the processor
-/// allows (`caps::PROC2_NATIVE`), plus `choice`.
+/// allows (`caps::PROC2_NATIVE`), plus `choice`. IA-32e mode guest is on only where `choice` asks
+/// for it, since no processor of hv's forces it (`caps::ENTRY_FORCEABLE`).
 pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
     ensures
         c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
@@ -187,6 +188,7 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
         c.io_bitmap_a == choice.io_bitmap_a && c.io_bitmap_b == choice.io_bitmap_b,
         c.msr_bitmap == choice.msr_bitmap,
         !choice.user_wait ==> c.proc2 & 0x0400_0000 == 0,
+        c.ia32e_guest() == choice.ia32e,
 {
     let vmx = caps.vmx();
     let native = if choice.user_wait {
@@ -242,6 +244,21 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
                 entry == (0xc004u64 | 0x200u64) || entry == (0xc004u64 | 0u64),
                 always == 0xa2u64,
         ;
+        // IA-32e mode guest is off unless `choice` asks for it: no processor of hv's forces it on.
+        use_type_invariant(caps);
+        let e = vmx.entry & 0xffff_ffff;
+        if choice.ia32e {
+            assert(((e | entry) as u32) as u64 & (1u64 << 9u64) != 0) by (bit_vector)
+                requires
+                    entry == 0xc004u64 | 0x200u64,
+            ;
+        } else {
+            assert(((e | entry) as u32) as u64 & (1u64 << 9u64) == 0) by (bit_vector)
+                requires
+                    entry == 0xc004u64 | 0u64,
+                    e & !0xd1ffu64 == 0,
+            ;
+        }
     }
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
@@ -276,10 +293,11 @@ pub const PROC_CHOSEN: u64 = 0x6040_0c84;
 /// `tag`, enters on a processor with capabilities `caps` (`spec::adopted`). A block moves between
 /// processors, so an entry takes what the processor forces on and allows from its own
 /// capabilities, and from the block only the exits, windows, addresses, and injection that hv-virt
-/// chose, and whether user wait and pause run natively (`spec::native`).
-pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsControls)
+/// chose, and whether user wait and pause run natively (`user_wait`, `spec::native`).
+pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64, user_wait: bool) -> (r:
+    VmcsControls)
     ensures
-        r == spec::adopted(caps@, *c, root, tag),
+        r == spec::adopted(caps@, *c, root, tag, user_wait),
 {
     let vmx = caps.vmx();
     let cr8: u64 = if c.proc1 & 0x18_0000 == 0x18_0000 {
@@ -287,8 +305,10 @@ pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsCont
     } else {
         0
     };
-    // A child's block keeps user wait and pause off (`Block::new`), wherever it runs.
-    let native = if c.proc2 & 0x0400_0000 != 0 {
+    // A child's block keeps user wait and pause off (`Block::new`), wherever it runs. The choice
+    // comes from the block rather than from `c`, which lacks them after an entry on a processor
+    // that doesn't allow them, so that the root's blocks get them back where it does.
+    let native = if user_wait {
         PROC2_NATIVE
     } else {
         PROC2_NATIVE & !PROC2_USER_WAIT

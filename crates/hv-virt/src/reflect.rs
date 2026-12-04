@@ -56,7 +56,7 @@ pub struct Recorded {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Combined {
     /// The new exception goes first, and then `after`, an NMI or an external interrupt whose
-    /// delivery it cut short, once the guest can take it.
+    /// delivery it cut short or came before (`preempt`), once the guest can take it.
     First { after: Option<Injection> },
     /// A double fault replaces both.
     Double,
@@ -72,7 +72,8 @@ pub enum Reflection {
     /// DispatchVp's interrupted outcome, and enters the VP again only when the root dispatches
     /// it.
     Inject { now: Injection, after: Option<Injection>, recorded: Recorded, to_root: bool },
-    /// The VP shuts down, as on a triple fault: the exception arose while it took a double fault.
+    /// The VP shuts down, as on a triple fault: the exception arose while it took a double fault,
+    /// or a machine check came while it took or awaited another one.
     Shutdown,
 }
 
@@ -142,7 +143,10 @@ pub open spec fn spec_reflect(e: Exit, insn_len: u8, before: Recorded) -> (Injec
                 (Injection::Exception { vector, error_code }, Recorded { rflags, dr6, dr7, cr2 })
             }
         },
-        Exit::MachineCheck => (Injection::Exception { vector: 18, error_code: None }, before),
+        Exit::MachineCheck { .. } => (
+            Injection::Exception { vector: 18, error_code: None },
+            before,
+        ),
         _ => (Injection::Nmi, before),
     }
 }
@@ -185,7 +189,10 @@ pub fn reflect(e: Exit, insn_len: u8, before: Recorded) -> (r: (Injection, Recor
                 (Injection::Exception { vector, error_code }, Recorded { rflags, dr6, dr7, cr2 })
             }
         },
-        Exit::MachineCheck => (Injection::Exception { vector: 18, error_code: None }, before),
+        Exit::MachineCheck { .. } => (
+            Injection::Exception { vector: 18, error_code: None },
+            before,
+        ),
         _ => (Injection::Nmi, before),
     }
 }
@@ -274,24 +281,70 @@ pub fn combine(interrupted: Option<Injection>, vector: u8) -> (c: Combined)
     }
 }
 
+/// How a machine check that failed the VM entry combines with `planned`, the injection that the
+/// entry would have made, whose delivery never began. The machine check outranks every other
+/// event, so it goes first, and the CPU's rule for concurrent events applies (SDM Vol. 3A,
+/// "Priority Among Concurrent Exceptions and Interrupts"): a planned NMI or external interrupt
+/// stays pending, to be delivered after it, and a planned exception or software event is
+/// discarded. A fault or a software event arises again when its instruction runs again, and a
+/// trap is lost, as on the CPU. A planned machine check, which the entry was to inject for an
+/// earlier one, shuts the guest down, as one during another's delivery does (`shuts_down`).
+pub open spec fn spec_preempt(planned: Option<Injection>) -> Combined {
+    match planned {
+        Some(Injection::Exception { vector, .. }) => if vector == 18 {
+            Combined::Shutdown
+        } else {
+            Combined::First { after: None }
+        },
+        Some(Injection::Nmi) | Some(Injection::Interrupt { .. }) => Combined::First {
+            after: planned,
+        },
+        _ => Combined::First { after: None },
+    }
+}
+
+#[verifier::when_used_as_spec(spec_preempt)]
+pub fn preempt(planned: Option<Injection>) -> (c: Combined)
+    ensures
+        c == preempt(planned),
+{
+    match planned {
+        Some(Injection::Exception { vector, .. }) => if vector == 18 {
+            Combined::Shutdown
+        } else {
+            Combined::First { after: None }
+        },
+        Some(Injection::Nmi) | Some(Injection::Interrupt { .. }) => Combined::First {
+            after: planned,
+        },
+        _ => Combined::First { after: None },
+    }
+}
+
 /// What hv does once it intercepts exception exit `info` of a VP of the root (`root`) or a
 /// child, or takes the root's machine check, whose state that a delivery records is `before`: the
 /// exception's reflection (`reflect`), combined with the delivery that the exit interrupted
-/// (`combine`). A double fault records nothing else of the exceptions that it replaces, but a
-/// page fault's CR2 stays: the CPU loads CR2 whenever it detects a page fault, even one that
+/// (`combine`), or with the injection that the entry planned, after a machine check that failed
+/// the entry (`preempt`). A double fault records nothing else of the exceptions that it replaces,
+/// but a page fault's CR2 stays: the CPU loads CR2 whenever it detects a page fault, even one that
 /// becomes a double fault (SDM Vol. 3A, "Interrupt 14—Page-Fault Exception (#PF)"). After an exit
 /// that interrupted a delivery, as every exit of an exception-delivery loop does, hv returns a
 /// child's CPU to the root (`to_root`); at the root, it enters the root again, which only delays
 /// the root itself.
 pub open spec fn spec_reflection(info: ExitInfo, before: Recorded, root: bool) -> Reflection {
     let reflected = reflect(info.exit, info.insn_len, before);
-    let vector = match info.exit {
-        Exit::Exception { vector, .. } => vector,
-        Exit::MachineCheck => 18,
-        _ => 0,
+    let (vector, failed_entry) = match info.exit {
+        Exit::Exception { vector, .. } => (vector, false),
+        Exit::MachineCheck { entry } => (18, entry),
+        _ => (0, false),
     };
     let to_root = !root && info.interrupted is Some;
-    match combine(info.interrupted, vector) {
+    let combined = if failed_entry {
+        preempt(info.interrupted)
+    } else {
+        combine(info.interrupted, vector)
+    };
+    match combined {
         Combined::First { after } => Reflection::Inject {
             now: reflected.0,
             after,
@@ -316,13 +369,18 @@ pub fn reflection(info: ExitInfo, before: Recorded, root: bool) -> (r: Reflectio
         r == reflection(info, before, root),
 {
     let reflected = reflect(info.exit, info.insn_len, before);
-    let vector = match info.exit {
-        Exit::Exception { vector, .. } => vector,
-        Exit::MachineCheck => 18,
-        _ => 0,
+    let (vector, failed_entry) = match info.exit {
+        Exit::Exception { vector, .. } => (vector, false),
+        Exit::MachineCheck { entry } => (18, entry),
+        _ => (0, false),
     };
     let to_root = !root && info.interrupted.is_some();
-    match combine(info.interrupted, vector) {
+    let combined = if failed_entry {
+        preempt(info.interrupted)
+    } else {
+        combine(info.interrupted, vector)
+    };
+    match combined {
         Combined::First { after } => Reflection::Inject {
             now: reflected.0,
             after,
