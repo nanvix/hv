@@ -21,6 +21,7 @@ use vstd::invariant::{AtomicInvariant, InvariantPredicate};
 #[cfg(verus_only)]
 use vstd::invariant::{create_open_invariant_credit, open_atomic_invariant_in_proof};
 use vstd::prelude::*;
+use vstd::tokens::InstanceId;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -207,7 +208,7 @@ impl EventWords {
     }
 
     /// The words of no event.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let tracked (
             Tracked(instance),
             Tracked(words),
