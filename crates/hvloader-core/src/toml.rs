@@ -1,7 +1,7 @@
 //! The subset of TOML that `hv.toml` uses: comments, `[table]` headers, and `key = value` pairs
 //! with bare keys, one per line. A value is a basic string (`"..."`, with TOML's escapes), a literal
-//! string (`'...'`), or a decimal integer. Strings can't contain control characters other than
-//! tab, escaped or not.
+//! string (`'...'`), a decimal integer, or a boolean (`true` or `false`). Strings can't contain
+//! control characters other than tab, escaped or not.
 
 use alloc::string::String;
 
@@ -20,6 +20,7 @@ pub enum Line<'a> {
 pub enum Value {
     String(String),
     Integer(u64),
+    Boolean(bool),
 }
 
 /// Parses a line; an error says what's wrong with it.
@@ -94,7 +95,11 @@ impl<'a> Cursor<'a> {
         } else if self.0.starts_with(|c: char| c.is_ascii_digit()) {
             self.integer().map(Value::Integer)
         } else {
-            Err("expected a string or an integer")
+            match self.take_while(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+                "true" => Ok(Value::Boolean(true)),
+                "false" => Ok(Value::Boolean(false)),
+                _ => Err("expected a string, an integer, or a boolean"),
+            }
         }
     }
 

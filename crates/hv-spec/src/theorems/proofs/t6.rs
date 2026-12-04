@@ -13,6 +13,7 @@ use vstd::prelude::*;
 
 use super::super::*;
 use crate::env::pend;
+use crate::exit::proofs::flush_shaped;
 use crate::invariant::*;
 use crate::state::proofs::lemma_running;
 
@@ -34,15 +35,27 @@ pub open spec fn vp_agree(a: Vp, b: Vp, foreign: bool) -> bool {
     }
 }
 
-/// Partitions `a` and `b` agree: equal but for their VPs, which agree one by one.
+/// Partitions `a` and `b` agree: equal but for their VPs, which agree one by one, and, outside the
+/// observer, their hypercall pages and remote flushes, which are registers too or set from them.
 pub open spec fn part_agree(a: Partition, b: Partition, foreign: bool) -> bool {
-    &&& Partition { vps: b.vps, ..a } == b
+    &&& if foreign {
+        Partition {
+            vps: b.vps,
+            hypercall_page: b.hypercall_page,
+            stale: b.stale,
+            flushes: b.flushes,
+            ..a
+        } == b
+    } else {
+        Partition { vps: b.vps, ..a } == b
+    }
     &&& a.vps.dom() == b.vps.dom()
     &&& forall|i: VpIndex| #[trigger]
         a.vps.contains_key(i) ==> vp_agree(a.vps[i], b.vps[i], foreign)
 }
 
-/// States `s1` and `s2` agree for child `p`: equal but for the registers of VPs outside `p`.
+/// States `s1` and `s2` agree for child `p`: equal but for the registers of the partitions other
+/// than `p`.
 pub open spec fn agree(s1: State, s2: State, p: PartitionId) -> bool {
     &&& State { partitions: s2.partitions, ..s1 } == s2
     &&& s1.partitions.dom() == s2.partitions.dom()
@@ -196,6 +209,41 @@ pub proof fn lemma_agree_fields(s1: State, s2: State, p: PartitionId, t1: State,
     ensures
         agree(t1, t2, p),
 {
+}
+
+/// Steps that change only a partition's remote flush marks, its waits, and its VPs' registers
+/// keep states agreeing, if they leave `p`'s partition alike.
+pub proof fn lemma_agree_flush_shaped(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    q: PartitionId,
+    t1: State,
+    t2: State,
+)
+    requires
+        agree(s1, s2, p),
+        s1.partitions.contains_key(q),
+        flush_shaped(s1, t1, q),
+        flush_shaped(s2, t2, q),
+        q == p ==> t1.partitions[q] == t2.partitions[q],
+    ensures
+        agree(t1, t2, p),
+{
+    lemma_agree_part(s1, s2, p, q);
+    let (a, b) = (t1.partitions[q], t2.partitions[q]);
+    if q != p {
+        let (x, y) = (s1.partitions[q], s2.partitions[q]);
+        assert forall|i: VpIndex| #[trigger] a.vps.contains_key(i) implies vp_agree(
+            a.vps[i],
+            b.vps[i],
+            true,
+        ) by {
+            assert(x.vps.contains_key(i));
+            assert(vp_agree(x.vps[i], y.vps[i], true));
+        }
+    }
+    lemma_agree_with_partition(s1, s2, p, q, a, b);
 }
 
 /// Invalidating a partition keeps states agreeing.
