@@ -3,8 +3,11 @@
 
 use hv_abi_verus::event::translate_flags;
 use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::hypercall::status::UNKNOWN_REGISTER_NAME;
 use hv_abi_verus::policy::call_code::SET_VP_CPUID;
 use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
+use hv_abi_verus::vp::GET_REGISTERS_MAX;
+use hv_abi_verus::vp::call_code::GET_VP_REGISTERS;
 use hv_hypercall::call::spec::simple_ran;
 use hv_hypercall::page::proofs::{lemma_le_bytes, lemma_le_bytes_mod};
 use hv_hypercall::page::spec::le_bytes as page_le_bytes;
@@ -13,8 +16,11 @@ use hv_spec::abi::decode::policy::decode as decode_policy;
 use hv_spec::abi::decode::policy::{
     cpuid_entries, cpuid_entry_wf, cpuid_key, msr_ranges, tlfs_codes,
 };
-use hv_spec::abi::decode::vp::{dirty_wf, known_register, names as decode_names, vp_register};
-use hv_spec::abi::decode::{Inputs, invalid, le_u16, le_u32, value};
+use hv_spec::abi::decode::vp::{
+    decode as decode_vp, dirty_wf, has_run_page, known_register, names as decode_names, vp_dirty,
+    vp_register,
+};
+use hv_spec::abi::decode::{Inputs, header_vp, invalid, le_u16, le_u32, malformed, value};
 use hv_spec::abi::encode::proofs::lemma_le_bytes_len;
 use hv_spec::abi::encode::{cpuid_results, le_bytes};
 use hv_spec::abi::encode::{reg_bytes, register_values};
@@ -381,6 +387,60 @@ pub(super) proof fn lemma_vp_registers(s: State, v: VpRef)
     if s.is_child(v.partition) {
         lemma_no_page_kept(s, v.partition);
     }
+}
+
+/// GET_VP_REGISTERS' decoding in `s` of input `i`, whose count is at most `GET_REGISTERS_MAX` and
+/// whose names are v0's: invalid for a malformed register page of a VP with a run page, and
+/// otherwise a read of the names' registers, with the register page's dirty ones.
+pub open spec fn get_registers_call(s: State, i: Inputs) -> Hypercall {
+    let v = header_vp(i.page);
+    if has_run_page(s, v) && !dirty_wf(i.registers) {
+        invalid(i)
+    } else {
+        Hypercall::Simple {
+            call: Call::GetVpState {
+                vp: v,
+                ids: decode_names(i.page, le_u32(i.page, 12) as nat),
+                dirty: vp_dirty(s, i, v),
+            },
+        }
+    }
+}
+
+/// GET_VP_REGISTERS with more names than `GET_REGISTERS_MAX` doesn't decode.
+pub(super) proof fn lemma_get_registers_count(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        le_u32(i.page, 12) > GET_REGISTERS_MAX,
+    ensures
+        decode_vp(s, i) == invalid(i),
+{
+}
+
+/// GET_VP_REGISTERS whose name `k` isn't one of its VP's registers fails with
+/// `UNKNOWN_REGISTER_NAME`.
+pub(super) proof fn lemma_get_registers_unknown(s: State, i: Inputs, k: int)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        0 <= k < le_u32(i.page, 12) <= GET_REGISTERS_MAX,
+        !vp_register(s, header_vp(i.page), le_u32(i.page, 16 + 4 * k) as nat),
+    ensures
+        decode_vp(s, i) == malformed(i.rcx, UNKNOWN_REGISTER_NAME),
+{
+}
+
+/// GET_VP_REGISTERS whose names are all v0's decodes as `get_registers_call`.
+pub(super) proof fn lemma_get_registers_known(s: State, i: Inputs)
+    requires
+        code(i.rcx) == value(GET_VP_REGISTERS),
+        le_u32(i.page, 12) <= GET_REGISTERS_MAX,
+        forall|k: int|
+            0 <= k < le_u32(i.page, 12) ==> known_register(
+                #[trigger] le_u32(i.page, 16 + 4 * k) as nat,
+            ),
+    ensures
+        decode_vp(s, i) == get_registers_call(s, i),
+{
 }
 
 /// GET_VP_REGISTERS' values take 16 bytes each.
