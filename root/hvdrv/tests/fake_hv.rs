@@ -20,8 +20,8 @@ use kernel::bindings;
 use crate::hv_abi::{
     diag::{HvStats, LogReadHeader, LogReadInput, StatsInput, StatsScope, VpStats},
     discovery::{
-        LEAF_LIMITS, LEAF_MAX, LEAF_PRIVILEGES, LEAF_TSC_FREQUENCY, LEAF_VENDOR, Privileges,
-        SIGNATURE,
+        FastPaths, LEAF_FAST_PATHS, LEAF_LIMITS, LEAF_PRIVILEGES, LEAF_TSC_FREQUENCY, LEAF_VENDOR,
+        Privileges, SIGNATURE,
     },
     hypercall::{CallCode, CallResult, Control, Status},
     memory::{
@@ -76,14 +76,20 @@ const PAGE: usize = 4096;
 /// The fake hv's log.
 const LOG: &[u8] = b"fake hv\n";
 
-/// The fake hv's answer to CPUID for `leaf`: its discovery leaves, and zeros elsewhere.
+/// The fast paths that the fake hv reports, though it has none of them: only GET_INFO_EX shows
+/// them.
+const FAST_PATHS: FastPaths = FastPaths(FastPaths::HYPERCALL_PAGE.0 | FastPaths::IPI.0);
+
+/// The fake hv's answer to CPUID for `leaf`: its discovery leaves, up to the fast paths' leaf, and
+/// zeros elsewhere.
 pub(crate) fn cpuid(leaf: u32) -> CpuidResult {
     let [ebx, ecx, edx] = SIGNATURE;
     let (eax, ebx, ecx, edx) = match leaf {
-        LEAF_VENDOR => (LEAF_MAX, ebx, ecx, edx),
+        LEAF_VENDOR => (LEAF_FAST_PATHS, ebx, ecx, edx),
         LEAF_PRIVILEGES => (Privileges::ROOT.0, 0, 0, 0),
         LEAF_LIMITS => (MAX_VPS, GPA_WIDTH, MAX_PARTITIONS, 0),
         LEAF_TSC_FREQUENCY => (TSC_FREQUENCY, 0, 0, 0),
+        LEAF_FAST_PATHS => (FAST_PATHS.0, 0, 0, 0),
         _ => (0, 0, 0, 0),
     };
     CpuidResult { eax, ebx, ecx, edx }

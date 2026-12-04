@@ -18,6 +18,8 @@ use std::{
     process::ExitCode,
 };
 
+use hv_abi::discovery::FastPaths;
+
 #[allow(dead_code, unused_attributes)]
 #[path = "../../../../crates/hv-abi/src/lib.rs"]
 mod hv_abi;
@@ -64,6 +66,13 @@ const FAKE_INFO: uapi::Info = uapi::Info {
     tsc_frequency: 1_000_000_000,
 };
 
+/// What `GET_INFO_EX` reports for the fake hv: the fast paths that it claims, the hypercall page and
+/// IPIs.
+const FAKE_INFO_EX: uapi::InfoEx = uapi::InfoEx {
+    fast_paths: FastPaths::HYPERCALL_PAGE.0 | FastPaths::IPI.0,
+    reserved: [0; 7],
+};
+
 /// A case's result: why it failed, if it did.
 type Outcome = Result<(), String>;
 
@@ -71,7 +80,7 @@ type Outcome = Result<(), String>;
 type Case = (&'static str, fn(&File) -> Outcome);
 
 /// The cases, in the order they run. Each leaves no partition behind.
-const CASES: [Case; 25] = [
+const CASES: [Case; 26] = [
     ("info", info),
     ("unknown-ioctls", unknown_ioctls),
     ("partitions", partitions::lifecycle),
@@ -83,6 +92,7 @@ const CASES: [Case; 25] = [
     ("memory-large-pages", memory::large_pages),
     ("memory-unmapping", memory::unmapping),
     ("memory-arguments", memory::arguments),
+    ("memory-read-only", memory::read_only),
     ("memory-rollback", memory::rollback),
     ("vps", vps::lifecycle),
     ("vp-mappings", vps::mappings),
@@ -126,6 +136,15 @@ fn info(file: &File) -> Outcome {
     call(file, uapi::GET_INFO, &mut info).map_err(|error| format!("GET_INFO: {error}"))?;
     if info != FAKE_INFO {
         return Err(format!("GET_INFO: {info:?}"));
+    }
+    // The output's reserved fields are zero, whatever the argument held.
+    let mut ex = uapi::InfoEx {
+        fast_paths: 0,
+        reserved: [u32::MAX; 7],
+    };
+    call(file, uapi::GET_INFO_EX, &mut ex).map_err(|error| format!("GET_INFO_EX: {error}"))?;
+    if ex != FAKE_INFO_EX {
+        return Err(format!("GET_INFO_EX: {ex:?}"));
     }
     Ok(())
 }

@@ -44,6 +44,9 @@ pub const MEMORY_SP: u64 = 0x4_0000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FirmwareKind {
     Reserved,
+    /// MMIO that the firmware lists (`EfiMemoryMappedIO` and `EfiMemoryMappedIOPortSpace`), which
+    /// Linux's e820 map reserves, but which the root's EPT must tell from memory.
+    Mmio,
     AcpiReclaim,
     AcpiNvs,
     Unusable,
@@ -196,6 +199,7 @@ pub fn descriptor(map: &[u8], descriptor_size: u32, index: usize) -> (d: Descrip
 /// as Linux's EFI stub classifies it for its e820 map (`setup_e820`, with soft reservation on),
 /// except that memory types it doesn't know are reserved, and so is unaccepted memory: the stub
 /// accepts it and makes it RAM, but hv can't accept memory, and UEFI requires that before use.
+/// MMIO keeps a class of its own, which the e820 map reserves as the stub does.
 pub fn kind(memory_type: u32, attribute: u64) -> (k: Kind)
     ensures
         k == spec::kind(memory_type, attribute),
@@ -214,6 +218,8 @@ pub fn kind(memory_type: u32, attribute: u64) -> (k: Kind)
         Kind::Firmware(FirmwareKind::Unusable)
     } else if memory_type == memory_type::PERSISTENT.0 {
         Kind::Firmware(FirmwareKind::Persistent)
+    } else if memory_type == memory_type::MMIO.0 || memory_type == memory_type::MMIO_PORT_SPACE.0 {
+        Kind::Firmware(FirmwareKind::Mmio)
     } else {
         Kind::Firmware(FirmwareKind::Reserved)
     }

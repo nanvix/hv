@@ -75,8 +75,8 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     (cpu, rec)
 }
 
-/// A child's control block: the intercepts that a child can't turn off, and hv owning the child's
-/// bits of CR0 and CR4.
+/// A child's control block: the intercepts that a child can't turn off, hv owning the child's bits
+/// of CR0 and CR4, and the children's VP tag.
 fn block() -> Block {
     use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
@@ -263,6 +263,36 @@ fn a_fault_that_hv_raises_has_rf_set_as_its_delivery_would() {
 }
 
 #[test]
+fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    // RFLAGS.IF and TF.
+    rec.block.set_reg(Reg::Rflags, 0x302);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()).0,
+        exit(Exit::Hlt, 1)
+    );
+    assert_eq!(
+        rec.block.reg(Reg::PendingDebug),
+        0x10,
+        "the VMM's next dispatch delivers the trap"
+    );
+}
+
+#[test]
+fn a_machine_check_stops_hv() {
+    // At an exit, and one that failed the entry, which ran nothing.
+    for entry in [false, true] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::MachineCheck { entry }, 0)]);
+        let (stop, _, entered) = run(&mut cpu, &mut rec, &mut Hv::default());
+        assert_eq!(
+            (stop, entered),
+            (Stop::MachineCheck, !entry),
+            "entry: {entry}"
+        );
+    }
+}
+
+#[test]
 fn physical_interrupts_and_nmis_return_to_the_root() {
     let script = [
         Run::exit(Exit::ExternalInterrupt, 0),
@@ -318,15 +348,6 @@ fn hv_learns_of_each_entry_and_of_each_exit_that_reached_the_processor() {
     assert_eq!(
         (hv.entries, hv.reasons.as_slice()),
         (3, [10, 12].as_slice())
-    );
-}
-
-#[test]
-fn a_machine_check_stops_hv() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::MachineCheck, 0)]);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        Stop::MachineCheck
     );
 }
 
@@ -391,21 +412,6 @@ fn hv_completes_hlt_before_the_vmm_sees_it() {
         exit(Exit::Hlt, 1)
     );
     assert_eq!(rec.block.reg(Reg::Rip), 0x101);
-}
-
-#[test]
-fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
-    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
-    rec.block.set_reg(Reg::Rflags, IF | 0x102);
-    assert_eq!(
-        run(&mut cpu, &mut rec, &mut Hv::default()).0,
-        exit(Exit::Hlt, 1)
-    );
-    assert_eq!(
-        rec.block.reg(Reg::PendingDebug),
-        0x10,
-        "the VMM's next dispatch delivers the trap"
-    );
 }
 
 #[test]
@@ -713,36 +719,6 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
 }
 
 #[test]
-fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
-    let dir = idle(|_| {});
-    let slot = dir.slot(0, 0);
-    let mut cpu = Cpu::new(0, caps());
-    let mut binding = Binding { cpu: 0, last: None };
-    cpu.script([Run::exit(Exit::TripleFault, 0)]);
-    let (outcome, shut) = dispatch(
-        &mut cpu,
-        &mut binding,
-        slot,
-        0,
-        &mut Hv::default(),
-        Ghost::assume_new(),
-    );
-    assert_eq!(outcome, Ok(Stop::Shutdown));
-    let claim = shut.expect("the dispatch hands the shut-down VP back");
-    assert_eq!(
-        slot.hold(1).err(),
-        Some(Observed::Running { cpu: 0 }),
-        "until its caller parks it, the VP is the dispatching CPU's"
-    );
-    let token = slot.park_shut(claim);
-    assert_eq!(slot.hold(1).err(), Some(Observed::Shutdown));
-    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Shutdown));
-    let mut claim = slot.hold_shut(token);
-    assert_eq!(claim.get_mut().block.activity(), Activity::Shutdown);
-    let _token = slot.park_shut(claim);
-}
-
-#[test]
 fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged() {
     let dir = idle(|_| {});
     add(&dir, 1, |_| {});
@@ -787,4 +763,34 @@ fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged
         flushes(0, 0),
         "a VP whose registers were set since its last run"
     );
+}
+
+#[test]
+fn a_vp_that_shuts_down_comes_back_to_park_behind_its_token() {
+    let dir = idle(|_| {});
+    let slot = dir.slot(0, 0);
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.script([Run::exit(Exit::TripleFault, 0)]);
+    let (outcome, shut) = dispatch(
+        &mut cpu,
+        &mut binding,
+        slot,
+        0,
+        &mut Hv::default(),
+        Ghost::assume_new(),
+    );
+    assert_eq!(outcome, Ok(Stop::Shutdown));
+    let claim = shut.expect("the dispatch hands the shut-down VP back");
+    assert_eq!(
+        slot.hold(1).err(),
+        Some(Observed::Running { cpu: 0 }),
+        "until its caller parks it, the VP is the dispatching CPU's"
+    );
+    let token = slot.park_shut(claim);
+    assert_eq!(slot.hold(1).err(), Some(Observed::Shutdown));
+    assert_eq!(go(&mut cpu, &mut binding, &dir), Err(Refusal::Shutdown));
+    let mut claim = slot.hold_shut(token);
+    assert_eq!(claim.get_mut().block.activity(), Activity::Shutdown);
+    let _token = slot.park_shut(claim);
 }

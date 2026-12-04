@@ -95,4 +95,40 @@ pub(super) proof fn lemma_extends_trans(a: Memo, b: Memo, c: Memo)
     }
 }
 
+/// The words that `m` read from index `i` on are those that it finds there, readable, with the
+/// values that it read.
+proof fn lemma_words_from(m: Memo, i: int)
+    ensures
+        forall|gpa: u64|
+            #![trigger m.find_from(gpa, i)]
+            m.words_from(i).contains_key(gpa as nat) <==> (m.find_from(gpa, i) matches Some(k)
+                && m.readable@[k]),
+        forall|gpa: u64|
+            #![trigger m.find_from(gpa, i)]
+            m.find_from(gpa, i) matches Some(k) ==> (m.readable@[k] ==> m.words_from(i)[gpa as nat]
+                == m.values@[k] as nat),
+    decreases MEMO_WORDS - i,
+{
+    if 0 <= i < m.len && i < MEMO_WORDS {
+        lemma_words_from(m, i + 1);
+        assert forall|gpa: u64|
+            #![trigger m.find_from(gpa, i)]
+            m.addrs@[i] != gpa implies m.find_from(gpa, i) == m.find_from(gpa, i + 1) && (gpa as nat
+            != m.addrs@[i] as nat) by {}
+    }
+}
+
+/// The words that the memo read are those that a read from it returns, with those values.
+pub proof fn lemma_words(m: Memo)
+    ensures
+        forall|gpa: u64|
+            #![trigger m.read_spec(gpa)]
+            m.words().contains_key(gpa as nat) <==> m.read_spec(gpa) is Some,
+        forall|gpa: u64|
+            #![trigger m.read_spec(gpa)]
+            m.read_spec(gpa) matches Some(v) ==> m.words()[gpa as nat] == v as nat,
+{
+    lemma_words_from(m, 0);
+}
+
 } // verus!
