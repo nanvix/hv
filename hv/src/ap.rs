@@ -21,6 +21,8 @@ use hv_smp::x2apic::Icr;
 #[cfg(feature = "test-child")]
 use crate::child_smoke;
 use crate::percpu::{self, PerCpu, Role};
+#[cfg(feature = "test-shootdown")]
+use crate::shootdown_smoke;
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
@@ -110,6 +112,8 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
             child_smoke::migrate(cpu)
         };
         cpu.online.store(true, Ordering::Release);
+        #[cfg(feature = "test-shootdown")]
+        shootdown_smoke::ap(cpu);
         #[cfg(feature = "test-hang")]
         crate::hooks::hang(cpu);
         if cpu.role == Role::Root {

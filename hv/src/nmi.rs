@@ -8,10 +8,12 @@
 //! The CPU's kick flag says whether a kick explains an NMI (`smp::take_kick`). An NMI that no kick
 //! explains comes from the platform or the root, which hv owes it: its root vCPU gets it as a
 //! virtual NMI (`root::nmi`), except on a parked CPU, which drops it for good, as a processor in
-//! the wait-for-SIPI state does. The handler must never fault: the fault's `iretq` would unblock
-//! NMIs, and a nested NMI would reuse the same stack. hv's exception handlers stop hv instead of
-//! returning, except at the instructions of the fixup table, which the handler doesn't run, so a
-//! fault in the handler can't get that far.
+//! the wait-for-SIPI state does. Every NMI also serves the CPU's side of the EPT invalidation
+//! protocol (`shootdown::nmi`), so the CPU acks unmaps and purges its TLB wherever it is in hv. The
+//! handler must never fault: the fault's `iretq` would unblock NMIs, and a nested NMI would reuse
+//! the same stack. hv's exception handlers stop hv instead of returning, except at the
+//! instructions of the fixup table, which the handler doesn't run, so a fault in the handler can't
+//! get that far.
 //!
 //! An NMI that interrupts the VM-entry window (`hv_intrinsics::vmx`, from `hv_entry_window_start`
 //! to `hv_entry_window_end`) returns to the window's start, so the check of the CPU's entry gate
@@ -19,7 +21,8 @@
 //! entering until its run loop takes it. `hv_vp::signal::window` models this and proves that,
 //! with the rewind, a CPU never enters while it holds a signal whose kick it acknowledged. The
 //! restart assumes that the NMI's handling leaves the current VMCS and `vm_enter`'s frame alone:
-//! no request that the handler serves may load, clear, or write a VMCS.
+//! no request that the handler serves may load, clear, or write a VMCS. The shootdown's INVEPT
+//! touches no VMCS, and a rewound entry runs on the TLB that it flushed.
 //!
 //! The VMX trampoline runs two short spans of hv's code with the guest's IA32_SPEC_CTRL: in the
 //! entry window, after it loads the guest's value, and after an exit, until it restores hv's. An
@@ -36,7 +39,7 @@ use core::mem::offset_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{percpu, root, smp, stop, watchdog};
+use crate::{percpu, root, shootdown, smp, stop, watchdog};
 
 /// IA32_SPEC_CTRL (SDM Vol. 4 Table 2-2).
 const SPEC_CTRL: u32 = 0x48;
@@ -149,6 +152,7 @@ extern "C" fn handle(frame: &mut Frame) {
     if !kicked {
         root::nmi(cpu);
     }
+    shootdown::nmi();
     rewind(frame);
     cpu.in_nmi.store(false, Ordering::Relaxed);
 }

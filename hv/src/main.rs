@@ -41,6 +41,9 @@ mod percpu;
 #[allow(dead_code, reason = "the hypercall hookup (#749) uses them")]
 mod ports;
 mod root;
+mod shootdown;
+#[cfg(feature = "test-shootdown")]
+mod shootdown_smoke;
 mod sipi;
 mod smp;
 mod stacks;
@@ -266,6 +269,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
+    #[cfg(feature = "test-shootdown")]
+    shootdown_smoke::run();
     root::share(
         ept.as_ref().map(hv_partition::ports::RootEpt::root),
         root::Facts {

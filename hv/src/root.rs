@@ -63,7 +63,7 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, sipi, stats, stop, vmx, watchdog};
+use crate::{apic, shootdown, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -305,7 +305,8 @@ fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
 /// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at
 /// once if hv runs no root, or if the CPU doesn't run guests (`vmx::runs_guests`): it isn't in VMX
 /// operation, or the bootstrap processor left it out of the shared capabilities, so it runs no
-/// root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`).
+/// root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`). It also returns if the CPU
+/// takes no part in the EPT invalidation protocol (`shootdown::admits`).
 pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let Some(record) = shared() else {
         return;
@@ -313,6 +314,10 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let index = cpu.index as usize;
     if !vmx::runs_guests(cpu.index) {
         error!("root vCPU {index}: none, the CPU doesn't run guests");
+        return;
+    }
+    if !shootdown::admits(cpu) {
+        error!("root vCPU {index}: none, the CPU takes no part in the EPT invalidation protocol");
         return;
     }
     // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
@@ -411,6 +416,11 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         let owned = cr0_shadow(block.reg(Reg::Cr0), cr0.shadow);
         if owned != cr0.shadow {
             block.set_cr_ownership(cr0_owned(owned), cr4_owned());
+        }
+        // The CPU publishes the root before it checks the root's EPT generation, which an unmap
+        // bumps before it reads the CPUs' words (`shootdown`).
+        if !shootdown::enter(hv_vp::shootdown::ROOT) {
+            reset(index, "the root's partition identifier is closed");
         }
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
