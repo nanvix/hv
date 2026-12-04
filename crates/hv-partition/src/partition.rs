@@ -302,6 +302,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
             return None;
         }
+        proof {
+            // The reserves' frames are hv's. Stating it here, by the checks, keeps the
+            // postcondition from deriving it alongside the refinement's proof.
+            assert(forall|f: Frame| #[trigger]
+                ept.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv);
+            assert(forall|f: Frame| #[trigger]
+                iommu.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv);
+        }
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
             invariant
