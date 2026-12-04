@@ -558,8 +558,6 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs, soft: &mut SoftSwitch, child: bo
             old(vmcs).launched,
             old(vmcs).launched,
         ),
-        r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
-            ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
         // T8 at the hardware: unless `run` refused the shadow, and so executed no VMLAUNCH or
         // VMRESUME, the VMCS that its entry finds, the shadow written over whatever the VMCS held
         // before, passes the VM-entry checks (`spec::ran`, and `proofs::lemma_t8` for hv-spec's T8).
@@ -571,6 +569,8 @@ pub unsafe fn run(caps: &Caps, vmcs: &mut Vmcs, soft: &mut SoftSwitch, child: bo
         r is Ok ==> final(vmcs).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask == old(
             vmcs,
         ).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask,
+        r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
+            ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
 {
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
