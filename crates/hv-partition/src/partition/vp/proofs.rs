@@ -99,7 +99,9 @@ pub(super) proof fn lemma_kept<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iom
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
     ensures
         after.refines(s),
+        crate::partition::o1::call::kept(after, before),
 {
+    crate::partition::o1::call::lemma_kept_root(before, after);
     assert forall|q: PartitionId| #[trigger] after.live(q) implies after.child(q).space.wf() by {
         assert(before.live(q));
     }
@@ -293,7 +295,9 @@ pub(super) proof fn lemma_created<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
     ensures
         pool_moves(create(pre, v, pages), State { frames: after.frames@, ..create(pre, v, pages) }),
         after.refines(State { frames: after.frames@, ..create(pre, v, pages) }),
+        crate::partition::o1::call::kept(after, before),
 {
+    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let created = create(pre, v, pages);
     let post = State { frames: after.frames@, ..created };
@@ -420,7 +424,9 @@ pub(super) proof fn lemma_deleted<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         valid(pre, Call::DeleteVp { vp: v }),
         pool_moves(delete(pre, v), State { frames: after.frames@, ..delete(pre, v) }),
         after.refines(State { frames: after.frames@, ..delete(pre, v) }),
+        crate::partition::o1::call::kept(after, before),
 {
+    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let deleted = delete(pre, v);
     let post = State { frames: after.frames@, ..deleted };
@@ -711,7 +717,9 @@ pub(super) proof fn lemma_refreshed<A: AddressSpace, S: Shootdown, E: RootEpt, I
             &&& inv(lin)
             &&& after.refines(lin)
         }),
+        crate::partition::o1::call::kept(after, before),
 {
+    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let vp = after.vps.vps(p)[v.index];
     let lin = pre.with_vp(v, vp);
@@ -866,7 +874,14 @@ pub(super) proof fn lemma_written<A: AddressSpace, S: Shootdown, E: RootEpt, I: 
         regs.dom().disjoint(page_registers()),
     ensures
         after.refines(set_state(pre.with_vp(v, vp), v, regs, activity, o)),
+        crate::partition::o1::call::kept(after, before),
 {
+    assert forall|q: PartitionId| #[trigger] after.live(q) implies before.live(q) && after.child(
+        q,
+    ).space == before.child(q).space by {
+        assert(after.children@[q as int] == before.children@[q as int] || q == v.partition);
+    }
+    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let lin = pre.with_vp(v, vp);
     let x = Vp { regs: vp.regs.union_prefer_right(regs.remove(TSC as nat)), activity, ..vp };
@@ -973,7 +988,9 @@ pub(super) proof fn lemma_vp_changed<A: AddressSpace, S: Shootdown, E: RootEpt, 
         vp.run == before.vps.vps(v.partition)[v.index].run,
     ensures
         after.refines(pre.with_vp(v, vp)),
+        crate::partition::o1::call::kept(after, before),
 {
+    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let post = pre.with_vp(v, vp);
     assert(pre.partitions[p] == before.child_view(p));

@@ -17,6 +17,8 @@ use hv_abi_verus::vp::call_code::{GET_VP_STATE, SET_VP_STATE};
 use hv_abi_verus::vp::{VP_STATE_MAX_PAGES, state_type};
 #[cfg(verus_only)]
 use hv_hypercall::call::spec::{simple_ran, simple_wrote};
+#[cfg(verus_only)]
+use hv_hypercall::handler::Model;
 use hv_hypercall::page::{Page, read_u32, read_u64, write_u64};
 #[cfg(verus_only)]
 use hv_spec::abi::code as call_code;
@@ -177,6 +179,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
@@ -342,6 +345,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 values_valid(vp, regs) == valid_all::<V>(vp.cpuid, regs),
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             r.1 == 0,
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
