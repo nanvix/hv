@@ -12,16 +12,28 @@ pub open spec fn overlaps(port: int, size: int, first: int, len: int) -> bool {
     port < first + len && first < port + size
 }
 
+/// Whether an access of `size` bytes at `port` touches the UART at base port `console`.
+pub open spec fn in_uart(console: Option<u16>, port: int, size: int) -> bool {
+    console matches Some(base) && overlaps(port, size, base as int, UART_LEN as int)
+}
+
 /// Whether an access of `size` bytes at `port` touches PM1 control register `pm1`.
 pub open spec fn in_pm1(pm1: Option<Pm1>, port: int, size: int) -> bool {
     pm1 matches Some(b) && overlaps(port, size, b.port as int, b.len as int)
 }
 
-/// The root's accesses to `port` that exit: COM1 while hv owns it, and the PM1 control registers.
+/// Whether an access of `size` bytes at `port` touches the SMI command port `smi`.
+pub open spec fn in_smi(smi: Option<Smi>, port: int, size: int) -> bool {
+    smi matches Some(s) && overlaps(port, size, s.port as int, 1)
+}
+
+/// The root's accesses to `port` that exit: the UART of hv's serial console, the PM1 control
+/// registers, and the SMI command port.
 pub open spec fn exits(port: u16, c: Config) -> bool {
-    ||| c.com1 && overlaps(port as int, 1, COM1 as int, COM1_LEN as int)
+    ||| in_uart(c.console, port as int, 1)
     ||| in_pm1(c.pm1a, port as int, 1)
     ||| in_pm1(c.pm1b, port as int, 1)
+    ||| in_smi(c.smi, port as int, 1)
 }
 
 /// Byte `i` of `value`.
@@ -48,6 +60,15 @@ pub open spec fn refused(
     }
 }
 
+/// Whether the write of `value`, `size` bytes at `port`, writes the S4BIOS request to the SMI
+/// command port `smi`: the byte that it writes to the port is S4BIOS_REQ (ACPI 6.5 §5.2.9).
+pub open spec fn s4bios(smi: Option<Smi>, port: int, size: int, value: u32) -> bool {
+    smi matches Some(s) && {
+        &&& port <= s.port as int && (s.port as int) < port + size
+        &&& byte(value, s.port as int - port) == s.s4bios as u32
+    }
+}
+
 /// All ones in an access of `size` bytes.
 pub open spec fn ones(size: u32) -> u32
     recommends
@@ -63,11 +84,13 @@ pub open spec fn ones(size: u32) -> u32
 }
 
 /// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
-/// an OUT of `write` otherwise, which exits: an access that touches COM1 while hv owns it reads
-/// all ones or is dropped; a write to a PM1 control register that requests a sleep state other
-/// than S5 is dropped; hv performs any other access as the root issued it. String I/O to COM1 or a
-/// PM1 control register, or that wraps past port FFFFh, raises #GP, since hv doesn't emulate INS
-/// and OUTS, and every filter intercepts an access that wraps.
+/// an OUT of `write` otherwise, which exits. An access that wraps past port FFFFh raises #GP:
+/// every filter intercepts it, and the ports that it reaches from 0 again could be ones that hv
+/// owns or polices. Otherwise, an access that touches the UART of hv's serial console reads all
+/// ones or is dropped; a write to a PM1 control register that requests a sleep state other than S5
+/// is dropped, as is a write of the S4BIOS request to the SMI command port; hv performs any other
+/// access as the root issued it. String I/O to the console's UART, a PM1 control register, or the
+/// SMI command port raises #GP too, since hv doesn't emulate INS and OUTS.
 pub open spec fn handle(
     port: u16,
     size: u32,
@@ -82,7 +105,9 @@ pub open spec fn handle(
         Some(s5) => (Some(s5.0), Some(s5.1)),
         None => (None, None),
     };
-    if c.com1 && overlaps(port as int, size as int, COM1 as int, COM1_LEN as int) {
+    if port as int + size as int > PORTS as int {
+        Outcome::Gp
+    } else if in_uart(c.console, port as int, size as int) {
         if string {
             Outcome::Gp
         } else if write is None {
@@ -91,14 +116,19 @@ pub open spec fn handle(
             Outcome::Dropped
         }
     } else if string {
-        if port as int + size as int > PORTS as int || in_pm1(c.pm1a, port as int, size as int)
-            || in_pm1(c.pm1b, port as int, size as int) {
+        if in_pm1(c.pm1a, port as int, size as int) || in_pm1(c.pm1b, port as int, size as int)
+            || in_smi(c.smi, port as int, size as int) {
             Outcome::Gp
         } else {
             Outcome::Forward
         }
     } else if write matches Some(v) && (refused(c.pm1a, typa, port as int, size as int, v)
-        || refused(c.pm1b, typb, port as int, size as int, v)) {
+        || refused(c.pm1b, typb, port as int, size as int, v) || s4bios(
+        c.smi,
+        port as int,
+        size as int,
+        v,
+    )) {
         Outcome::Dropped
     } else {
         Outcome::Forward

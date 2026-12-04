@@ -1,0 +1,30 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The nested-SVM probe (tests/probes/svm-probe; docs/PLAN.md section 7.6), which M8's SVM backend
+# and its scenarios rely on: QEMU boots it with `-kernel` under SeaBIOS, and it enables SVM, builds a
+# VMCB and nested page tables, and runs short guest snippets, checking each exit. Under TCG, with
+# `+svm,+npt`, as in CI, this shows that the runner's QEMU runs a hypervisor's guest under SVM with
+# nested paging. TCG lacks next-RIP saving, decode assists, flush-by-ASID, and virtual NMIs, which
+# the probe reports in INFO lines rather than checks. Under WHPX, it needs an AMD host, whose nested
+# SVM `-cpu host` exposes. The probe writes 0x10 to isa-debug-exit once every check passed, and 0x11
+# if one failed.
+timeout-secs = 120
+svm = true
+debug-exit = 0x10
+memory-mib = 256
+
+[kernel]
+manifest = "tests/probes/svm-probe/Cargo.toml"
+
+[serial]
+com1 = [
+    "PASS: CPUID exit",
+    "PASS: HLT exit",
+    "PASS: OUT exit",
+    "PASS: IN exit",
+    "PASS: resuming at EXITINFO2",
+    "PASS: nested page fault",
+    "PASS: CR3 write exit",
+    "svm-probe: passed",
+]

@@ -3,23 +3,39 @@
 
 //! The VMX smoke test, the test hook of the `vmx-smoke` scenario: every CPU in VMX root operation
 //! runs a trivial real-mode guest that exits at a CPUID (VMLAUNCH) and, resumed past it, at a
-//! VMCALL (VMRESUME). The CPUs share the guest's code page, an EPT that maps only that page, at a
-//! low guest-physical address, and empty I/O and MSR bitmaps, all in hv's image, and each CPU has a
-//! VMCS of its own, with the host state that the CPU took as it entered VMX operation. The
-//! bootstrap processor builds the shared pages and runs the guest itself, on hv's page tables,
-//! before it starts the APs, which run the guest as they start, one at a time.
+//! VMCALL (VMRESUME). It runs it twice: from a VMCS shadow of its own (`hv_vmx::run`), and then
+//! through hv-virt's `ControlBlock` and `Processor`, as hv's generic code does. The CPUs share the
+//! guest's code page, an EPT that maps only that page, at a low guest-physical address, and I/O and
+//! MSR bitmaps that intercept nothing, all in hv's image, and each CPU has a VMCS region of its
+//! own, with the host state that the CPU took as it entered VMX operation. The bootstrap processor
+//! builds the shared pages and runs the guest itself, on hv's page tables, before it starts the
+//! APs, which run the guest as they start, one at a time.
+//!
+//! Each CPU also checks that hv switches the soft registers between the root and a child: a
+//! child's guest gets the DR0 that hv set for it, and the root keeps its own (`run_soft`).
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use hv_vmx::caps::Caps;
-use hv_vmx::cpu::Region;
-use hv_vmx::run::{self, Exit, NotRun};
+use hv_intrinsics::cpu::cpuid;
+use hv_intrinsics::msr;
+use hv_intrinsics::vmx::Switch;
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::Intercepts;
+use hv_virt::exit::Exit as VirtExit;
+use hv_virt::filter::FilterPolicy;
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
+use hv_virt::processor::Processor;
+use hv_vmx::block::Block;
+use hv_vmx::cpu::{BhbClear, Cpu, Mitigations, Region};
+use hv_vmx::filter::{Bitmaps, Filter};
+use hv_vmx::run::{self, Exit, NotRun, SoftSwitch};
 use hv_vmx::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
 
 use crate::log::{error, info};
+use crate::nmi;
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::stop;
-use crate::vmx::physical;
+use crate::vmx::{self, physical};
 
 /// A 4-KByte page of the shared guest setup.
 #[repr(C, align(4096))]
@@ -30,21 +46,46 @@ const EPT_PML4: usize = 0;
 const EPT_PDPT: usize = 1;
 const EPT_PD: usize = 2;
 const EPT_PT: usize = 3;
-const IO_BITMAP_A: usize = 4;
-const IO_BITMAP_B: usize = 5;
-const MSR_BITMAP: usize = 6;
-const CODE: usize = 7;
+const CODE: usize = 4;
 
-static mut PAGES: [Page; 8] = [const { Page([0; 512]) }; 8];
+static mut PAGES: [Page; 5] = [const { Page([0; 512]) }; 5];
+
+/// The I/O and MSR bitmaps that the CPUs share, which intercept nothing.
+static mut BITMAPS: Bitmaps = Bitmaps {
+    io: [0; 1024],
+    msr: [0; 512],
+};
 
 /// The CPUs' VMCS regions, by CPU index.
 static mut VMCSS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS];
+
+/// The CPUs' VMCS regions for a child's block, by CPU index.
+static mut CHILD_VMCSS: [Region; MAX_CPUS] = [const { Region([0; 1024]) }; MAX_CPUS];
 
 /// The bootstrap processor has built the shared pages.
 static BUILT: AtomicBool = AtomicBool::new(false);
 
 /// The guest's code, at the start of its page: CPUID, VMCALL, then a loop.
 const GUEST_CODE: [u8; 7] = [0x0f, 0xa2, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
+
+/// The code that reads DR0, at `SOFT_RIP` in the same page: MOV EAX, DR0, VMCALL, then a loop.
+const SOFT_CODE: [u8; 8] = [0x0f, 0x21, 0xc0, 0x0f, 0x01, 0xc1, 0xeb, 0xfe];
+const SOFT_RIP: u64 = 0x10;
+
+/// The code that reads DR0 and then sets it, at `SET_RIP` in the same page: MOV EAX, DR0, MOV DR0,
+/// EBX, VMCALL, then a loop.
+const SET_CODE: [u8; 11] = [
+    0x0f, 0x21, 0xc0, 0x0f, 0x23, 0xc3, 0x0f, 0x01, 0xc1, 0xeb, 0xfe,
+];
+const SET_RIP: u64 = 0x20;
+
+/// The code that checks the IA32_SPEC_CTRL switch from the guest's side, at `SPEC_RIP` in the same
+/// page, with ECX = 48h: RDMSR, VMCALL, WRMSR, VMCALL, RDMSR, VMCALL, then a loop.
+const SPEC_CODE: [u8; 17] = [
+    0x0f, 0x32, 0x0f, 0x01, 0xc1, 0x0f, 0x30, 0x0f, 0x01, 0xc1, 0x0f, 0x32, 0x0f, 0x01, 0xc1, 0xeb,
+    0xfe,
+];
+const SPEC_RIP: u64 = 0x30;
 
 /// The guest-physical address of the guest's code page, which is its real-mode CS base: VM entry
 /// requires that base to fit in 32 bits, and hv's image may be anywhere.
@@ -54,16 +95,37 @@ const CODE_GPA: u64 = 0x1000;
 const EXIT_CPUID: u32 = 10;
 const EXIT_VMCALL: u32 = 18;
 
+/// IA32_SPEC_CTRL (SDM Vol. 4).
+const IA32_SPEC_CTRL: u32 = 0x48;
+
 /// The physical address of shared page `i`.
 fn page(i: usize) -> u64 {
     // SAFETY: only the address is taken.
     physical(unsafe { &raw const PAGES[i] } as u64)
 }
 
+/// The physical address of the shared bitmaps: I/O bitmap A, then B, then the MSR bitmap.
+fn bitmaps() -> u64 {
+    physical(&raw const BITMAPS as u64)
+}
+
+/// A filter policy that intercepts no MSR and no port.
+struct Native;
+
+impl FilterPolicy for Native {
+    fn msr_exits(&self, _msr: u32, _write: bool) -> bool {
+        false
+    }
+
+    fn port_exits(&self, _port: u16) -> bool {
+        false
+    }
+}
+
 /// Builds the guest's code page and its EPT: a 4-level walk that maps guest-physical `CODE_GPA` to
-/// the code page, readable, writable, executable, and write-back. The bitmaps stay empty, so
-/// nothing that the guest does exits but its CPUID and its VMCALL. The bootstrap processor calls
-/// this once, after `vmx::locate` and before it starts the APs.
+/// the code page, readable, writable, executable, and write-back. The bitmaps intercept nothing,
+/// so nothing that the guest does exits but its CPUID and its VMCALL. The bootstrap processor
+/// calls this once, after `vmx::locate` and before it starts the APs.
 pub fn build() {
     let code = page(CODE);
     let entries = [
@@ -80,37 +142,187 @@ pub fn build() {
     // SAFETY: as above.
     let bytes = unsafe { &mut *(&raw mut (*pages)[CODE]).cast::<[u8; 4096]>() };
     bytes[..GUEST_CODE.len()].copy_from_slice(&GUEST_CODE);
+    let soft = SOFT_RIP as usize;
+    bytes[soft..soft + SOFT_CODE.len()].copy_from_slice(&SOFT_CODE);
+    let set = SET_RIP as usize;
+    bytes[set..set + SET_CODE.len()].copy_from_slice(&SET_CODE);
+    let spec = SPEC_RIP as usize;
+    bytes[spec..spec + SPEC_CODE.len()].copy_from_slice(&SPEC_CODE);
+    let filters = &raw mut BITMAPS;
+    // SAFETY: as above, for the filter's bitmaps.
+    unsafe { (*filters).fill(&Native) };
     BUILT.store(true, Ordering::Release);
 }
 
-/// Runs the trivial guest on this CPU, whose data is `cpu`; any failure stops hv.
+/// Runs the trivial guest on this CPU, whose data is `cpu`, first from a VMCS shadow of its own
+/// and then through hv-virt, with every mitigation that the CPU supports; any failure stops hv.
 ///
 /// # Safety
 ///
-/// `cpu` is the data of the CPU that runs this.
+/// `cpu` is the data of the CPU that runs this, before it comes online.
 pub unsafe fn run(cpu: &PerCpu) {
-    // SAFETY: as the caller guarantees, this is the CPU's own data.
-    let Some(vmx) = (unsafe { cpu.vmx() }) else {
+    // SAFETY: as the caller guarantees, the CPU isn't online, so nothing else uses its VMX state.
+    let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
         stop::fatal(|| error!("vmx: CPU {}: not in VMX operation", cpu.index));
     };
     if !BUILT.load(Ordering::Acquire) {
         stop::fatal(|| error!("vmx: CPU {}: the guest isn't built", cpu.index));
     }
+    let mitigations = supported();
+    // SAFETY: `supported` turns on only what CPUID enumerates, with the CPU's own IA32_SPEC_CTRL,
+    // and nothing else in hv writes the MSR. No NMI reaches this CPU while it runs the smoke's
+    // guests, so hv's NMI handler never runs with a guest's IA32_SPEC_CTRL here: the bootstrap
+    // processor sends its NMI kicks only once every CPU has run them.
+    unsafe { vmx.set_mitigations(mitigations) };
+    // The CPU's NMI handler runs with the CPU's own value, which its guests run with, and clears
+    // the branch history as their exits do, until the CPU takes hv's shared mitigations
+    // (`mitigation::apply`).
+    nmi::protect_spec_ctrl(cpu, mitigations.spec_ctrl);
+    nmi::protect_bhb(cpu, mitigations.clear_bhb);
+    info!("vmx: CPU {}: mitigations {mitigations:?}", cpu.index);
+    run_vmcs(cpu.index, vmx);
+    run_virt(cpu.index, vmx);
+    run_soft(cpu.index, vmx);
+}
+
+/// Every mitigation that this CPU supports, so that the trampoline takes each of its paths, with
+/// hv's IA32_SPEC_CTRL as the CPU holds it.
+fn supported() -> Mitigations {
+    let edx = leaf_7_edx();
+    // CPUID.(EAX=07H,ECX=0):EDX enumerates IA32_SPEC_CTRL with any of bits 26, 27, and 31 (IBRS,
+    // STIBP, and SSBD), and IA32_FLUSH_CMD with bit 28.
+    let spec_ctrl = edx & 0x8c00_0000 != 0;
+    Mitigations {
+        // SAFETY: CPUID enumerates the MSR, which reads without side effects.
+        spec_ctrl: spec_ctrl.then(|| unsafe { msr::read(IA32_SPEC_CTRL) }),
+        flush_l1d: edx & (1 << 28) != 0,
+        verw: true,
+        fill_rsb: true,
+        clear_bhb: Some(BhbClear::Short),
+    }
+}
+
+/// CPUID.(EAX=07H,ECX=0):EDX, or 0 where the leaf doesn't exist.
+fn leaf_7_edx() -> u32 {
+    if cpuid(0, 0).eax >= 7 {
+        cpuid(7, 0).edx
+    } else {
+        0
+    }
+}
+
+/// A guest IA32_SPEC_CTRL that differs from hv's, `host`, in one control that the CPU has (IBRS,
+/// STIBP, or SSBD), so that an entry loads it and its exit loads hv's back.
+fn guest_spec_ctrl(host: u64) -> u64 {
+    let edx = leaf_7_edx();
+    let control = if edx & (1 << 26) != 0 {
+        1
+    } else if edx & (1 << 27) != 0 {
+        2
+    } else {
+        4
+    };
+    host ^ control
+}
+
+/// Another guest IA32_SPEC_CTRL, which differs from `first`: hv's, `host`, with another control
+/// that the CPU has flipped, so that it differs from hv's too, or hv's itself where the CPU has one
+/// control only.
+fn second_spec_ctrl(host: u64, first: u64) -> u64 {
+    let edx = leaf_7_edx();
+    // CPUID.(EAX=07H,ECX=0):EDX bits 26, 27, and 31 enumerate IBRS, STIBP, and SSBD, which are
+    // IA32_SPEC_CTRL bits 0, 1, and 2.
+    [(26, 1), (27, 2), (31, 4)]
+        .into_iter()
+        .filter(|&(bit, _)| edx & (1 << bit) != 0)
+        .map(|(_, control)| host ^ control)
+        .find(|&value| value != first)
+        .unwrap_or(host)
+}
+
+/// Checks the IA32_SPEC_CTRL switch from the guest's side on the CPU with index `index`, `vmx`,
+/// in `vmcs`: the guest reads the value that its entry loaded, then writes another, which its exit
+/// saves while hv gets its own back, and reads that one after the next entry. Without the switch,
+/// the guest would read hv's value, and the exit would save nothing.
+fn run_spec_ctrl(index: u32, vmx: &Cpu, vmcs: &mut Vmcs) {
+    let Some(host) = vmx.mitigations().spec_ctrl else {
+        return;
+    };
+    let first = guest_spec_ctrl(host);
+    let second = second_spec_ctrl(host, first);
+    let mut switch = vmx.switch(true, first);
+    vmcs.checked.guest.rip = SPEC_RIP;
+    // RDMSR and WRMSR take the MSR in ECX and the value in EDX:EAX.
+    vmcs.gprs[1] = u64::from(IA32_SPEC_CTRL);
+    vmcs.gprs[2] = 0;
+    spec_entry(index, vmx, vmcs, &mut switch);
+    let loaded = vmcs.gprs[0] & 0xffff_ffff;
+    vmcs.gprs[0] = second;
+    vmcs.gprs[2] = 0;
+    spec_entry(index, vmx, vmcs, &mut switch);
+    let saved = switch.guest_spec_ctrl;
+    spec_entry(index, vmx, vmcs, &mut switch);
+    let reloaded = vmcs.gprs[0] & 0xffff_ffff;
+    if loaded != first || saved != second || reloaded != second {
+        stop::fatal(|| {
+            error!(
+                "vmx: CPU {index}: the guest reads IA32_SPEC_CTRL {loaded:#x}, not {first:#x}; \
+                 its exit saves {saved:#x} and its next entry loads {reloaded:#x}, not {second:#x}"
+            )
+        });
+    }
+    info!("vmx: CPU {index}: the guest reads its IA32_SPEC_CTRL and keeps the one that it sets");
+}
+
+/// Enters the guest of `vmcs` on the CPU with index `index`, `vmx`, with the guest's
+/// IA32_SPEC_CTRL in `switch`, checks that it exits for VMCALL with hv's IA32_SPEC_CTRL back, and
+/// moves it past the VMCALL.
+fn spec_entry(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, switch: &mut Switch) {
+    // SAFETY: as for `enter`'s entries. The guest's code also reads and writes IA32_SPEC_CTRL,
+    // with values that the CPU accepts: hv's with one of the controls that the CPU has flipped.
+    match unsafe {
+        run::run(
+            vmx.caps(),
+            vmcs,
+            None,
+            switch,
+            &mut SoftSwitch::new(),
+            false,
+        )
+    } {
+        Ok(exit) if exit.reason == EXIT_VMCALL => {
+            // SAFETY: hv's mitigations name IA32_SPEC_CTRL, which reads without side effects.
+            let now = unsafe { msr::read(IA32_SPEC_CTRL) };
+            if Some(now) != vmx.mitigations().spec_ctrl {
+                stop::fatal(|| error!("vmx: CPU {index}: IA32_SPEC_CTRL {now:#x} after the exit"));
+            }
+            vmcs.checked.guest.rip += u64::from(exit.instruction_length);
+        }
+        Ok(exit) => stop::fatal(|| error!("vmx: CPU {index}: unexpected exit {exit:?}")),
+        Err(not_run) => {
+            stop::fatal(|| error!("vmx: CPU {index}: the guest didn't run: {not_run:?}"))
+        }
+    }
+}
+
+/// Runs the trivial guest from a VMCS shadow on the CPU with index `index`, `vmx`.
+fn run_vmcs(index: u32, vmx: &Cpu) {
     let caps = vmx.caps();
     let regions = &raw mut VMCSS;
     // SAFETY: only this CPU uses its VMCS region.
-    let region = unsafe { &mut (*regions)[cpu.index as usize] };
+    let region = unsafe { &mut (*regions)[index as usize] };
     region.0[0] = caps.revision();
     let pa = physical(region as *const Region as u64);
     let choice = Choice {
         external_interrupts: false,
         idle_exits: false,
         ia32e: false,
+        user_wait: true,
         eptp: page(EPT_PML4) | 0x1e,
         vpid: 1,
-        io_bitmap_a: page(IO_BITMAP_A),
-        io_bitmap_b: page(IO_BITMAP_B),
-        msr_bitmap: page(MSR_BITMAP),
+        io_bitmap_a: bitmaps(),
+        io_bitmap_b: bitmaps() + 0x1000,
+        msr_bitmap: bitmaps() + 0x2000,
     };
     let (host, host_sysenter_cs) = vmx.host();
     let checked = Checked {
@@ -130,50 +342,232 @@ pub unsafe fn run(cpu: &PerCpu) {
         cr4_mask: 0,
         cr4_read_shadow: 0,
         tsc_offset: 0,
+        xss_exiting: 0,
     };
     let mut vmcs = Vmcs::new(pa, checked, unchecked);
     // SAFETY: the CPU is in VMX root operation, and the VMCS region is its own and starts with
     // the revision identifier.
     if let Err(failed) = unsafe { run::load(&mut vmcs) } {
-        stop::fatal(|| {
-            error!(
-                "vmx: CPU {}: VMCLEAR or VMPTRLD failed: {failed:?}",
-                cpu.index
-            )
-        });
+        stop::fatal(|| error!("vmx: CPU {index}: VMCLEAR or VMPTRLD failed: {failed:?}"));
     }
-    let exit = enter(cpu, caps, &mut vmcs, EXIT_CPUID);
+    let exit = enter(index, vmx, &mut vmcs, EXIT_CPUID);
     vmcs.checked.guest.rip += u64::from(exit.instruction_length);
-    enter(cpu, caps, &mut vmcs, EXIT_VMCALL);
+    enter(index, vmx, &mut vmcs, EXIT_VMCALL);
+    run_spec_ctrl(index, vmx, &mut vmcs);
 }
 
-/// Enters the guest of `vmcs` on `cpu` and checks that it exits for `reason`.
-fn enter(cpu: &PerCpu, caps: &Caps, vmcs: &mut Vmcs, reason: u32) -> Exit {
+/// Enters the guest of `vmcs` on the CPU with index `index`, `vmx`, and checks that it exits for
+/// `reason`. The trampoline also takes the mitigations that only children's runs get, so that
+/// each of its paths runs, and the guest's IA32_SPEC_CTRL differs from hv's, so that the check
+/// sees the exit save the guest's value and load hv's back.
+fn enter(index: u32, vmx: &Cpu, vmcs: &mut Vmcs, reason: u32) -> Exit {
     let launched = vmcs.launched;
+    let host = vmx.mitigations().spec_ctrl;
+    let guest = host.map_or(0, guest_spec_ctrl);
+    let mut switch = vmx.switch(true, guest);
     // SAFETY: the VMCS is current, its host state is this CPU's, and its EPT maps only the
-    // guest's code page.
-    match unsafe { run::run(caps, vmcs) } {
+    // guest's code page. Its bitmaps intercept nothing, which is safe only because the guest's
+    // code is hv's own and runs nothing but CPUID and VMCALL. There's no gate, and the CPU
+    // supports the mitigations that `run` turned on and the guest's IA32_SPEC_CTRL. No child ran
+    // on this CPU yet, so a fresh soft-register switch describes it: its soft registers are the
+    // root's.
+    match unsafe {
+        run::run(
+            vmx.caps(),
+            vmcs,
+            None,
+            &mut switch,
+            &mut SoftSwitch::new(),
+            false,
+        )
+    } {
         Ok(exit) if exit.reason == reason => {
+            if let Some(host) = host {
+                // SAFETY: hv's mitigations name IA32_SPEC_CTRL, which reads without side effects.
+                let now = unsafe { msr::read(IA32_SPEC_CTRL) };
+                if switch.guest_spec_ctrl != guest || now != host {
+                    stop::fatal(|| {
+                        error!(
+                            "vmx: CPU {index}: IA32_SPEC_CTRL {now:#x} after the exit, guest's {:#x}",
+                            switch.guest_spec_ctrl
+                        )
+                    })
+                }
+            }
             info!(
-                "vmx: CPU {}: guest exit {} after {}",
-                cpu.index,
+                "vmx: CPU {index}: guest exit {} after {}",
                 exit.reason,
                 if launched { "VMRESUME" } else { "VMLAUNCH" }
             );
             exit
         }
-        Ok(exit) => stop::fatal(|| error!("vmx: CPU {}: unexpected exit {exit:?}", cpu.index)),
+        Ok(exit) => stop::fatal(|| error!("vmx: CPU {index}: unexpected exit {exit:?}")),
         Err(NotRun::Failed(failed)) => {
             let number = run::instruction_error();
             stop::fatal(|| {
                 error!(
-                    "vmx: CPU {}: entry failed: {failed:?}, VM-instruction error {number:?}",
-                    cpu.index
+                    "vmx: CPU {index}: entry failed: {failed:?}, VM-instruction error {number:?}"
                 )
             })
         }
         Err(NotRun::Invalid) => {
-            stop::fatal(|| error!("vmx: CPU {}: the VMCS fails the VM-entry checks", cpu.index))
+            stop::fatal(|| error!("vmx: CPU {index}: the VMCS fails the VM-entry checks"))
         }
+        Err(NotRun::Gated) => stop::fatal(|| error!("vmx: CPU {index}: gated without a gate")),
     }
+}
+
+/// Runs the trivial guest on the CPU with index `index`, `vmx`, through hv-virt, as hv's generic
+/// code does: a block on the CPU's VMCS region, which `load` clears first, with the shared EPT, a
+/// filter that intercepts nothing, and the intercepts that the CPU forces plus NMIs. The CPU
+/// checks the block before each entry.
+fn run_virt(index: u32, vmx: &mut Cpu) {
+    let regions = &raw const VMCSS;
+    // SAFETY: only the address is taken.
+    let pa = physical(unsafe { &raw const (*regions)[index as usize] } as u64);
+    let filters = &raw const BITMAPS;
+    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
+    // hv's image, at `bitmaps()`.
+    let filter = unsafe { Filter::new(&*filters, bitmaps()) };
+    let (host, _) = vmx.host();
+    // SAFETY: the region is this CPU's VMCS region, which starts with the revision identifier, and
+    // no other block uses it.
+    let mut block = unsafe { Block::new(vmx.caps(), host, pa, &filter, false) };
+    block.set_translation(page(EPT_PML4), 1 + u64::from(index));
+    block.set_intercepts(Intercepts {
+        nmi: true,
+        ..vmx.capabilities().forced
+    });
+    block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
+    vmx.load(&mut block);
+    let mut exits = [VirtExit::Unsupported { reason: 0 }; 2];
+    for exit in &mut exits {
+        if !vmx.check(&block) {
+            stop::fatal(|| error!("vmx: CPU {index}: the block fails the VM-entry checks"));
+        }
+        let info = vmx.enter(&mut block);
+        let rip = block.reg(Reg::Rip);
+        block.set_reg(Reg::Rip, rip + u64::from(info.insn_len));
+        *exit = info.exit;
+    }
+    vmx.clear(&mut block);
+    if exits != [VirtExit::Cpuid, VirtExit::Hypercall] {
+        stop::fatal(|| error!("vmx: CPU {index}: hv-virt exits {exits:?}"));
+    }
+    info!("vmx: CPU {index}: hv-virt exits Cpuid, then Hypercall");
+}
+
+/// Checks that hv switches the soft registers (CR2, DR0 to DR3, and DR6) between the root and a
+/// child on the CPU with index `index`, `vmx`: a root's guest reads the root's DR0; a child's
+/// guest reads the DR0 that hv set for it, then sets another, which the child's block holds after
+/// the exit; and a root's guest then reads the root's DR0 again, unchanged.
+fn run_soft(index: u32, vmx: &mut Cpu) {
+    let regions = &raw const VMCSS;
+    // SAFETY: only the address is taken.
+    let root = physical(unsafe { &raw const (*regions)[index as usize] } as u64);
+    let (before, _) = read_dr0(index, vmx, root, None);
+    // Two values that differ from each other and from the root's DR0.
+    let given = before ^ (0x5a5a_0100 | u64::from(index));
+    let set = before ^ (0xa5a5_0100 | u64::from(index));
+    let regions = &raw mut CHILD_VMCSS;
+    // SAFETY: only this CPU uses its child VMCS region.
+    let region = unsafe { &mut (*regions)[index as usize] };
+    region.0[0] = vmx.caps().revision();
+    let child = physical(region as *const Region as u64);
+    let (read, saved) = read_dr0(index, vmx, child, Some((given, set)));
+    if read != given || saved != set {
+        stop::fatal(|| {
+            error!(
+                "vmx: CPU {index}: a child reads DR0 {read:#x} and sets {saved:#x}, not \
+                 {given:#x} and {set:#x}"
+            )
+        });
+    }
+    let (after, _) = read_dr0(index, vmx, root, None);
+    if after != before {
+        stop::fatal(|| {
+            error!("vmx: CPU {index}: the root reads DR0 {after:#x} after a child, not {before:#x}")
+        });
+    }
+    info!("vmx: CPU {index}: a child reads and sets its own DR0, and the root keeps its own");
+}
+
+/// Runs a guest through hv-virt in a block on the VMCS region at `pa`, and returns the DR0 that the
+/// guest read and the block's DR0 after the exit. With `Some((given, set))` in `child`, it's a
+/// child's block, with DR0 = `given` and EBX = `set`, whose guest runs `SET_CODE`, which reads DR0
+/// and then sets it to `set`; otherwise it's the root's, whose guest runs `SOFT_CODE`, which only
+/// reads DR0.
+fn read_dr0(index: u32, vmx: &mut Cpu, pa: u64, child: Option<(u64, u64)>) -> (u64, u64) {
+    let filters = &raw const BITMAPS;
+    // SAFETY: the bitmaps don't change once the bootstrap processor has built them, and they're in
+    // hv's image, at `bitmaps()`.
+    let filter = unsafe { Filter::new(&*filters, bitmaps()) };
+    let (host, _) = vmx.host();
+    // SAFETY: the region is one of this CPU's VMCS regions, which starts with the revision
+    // identifier, and no other block uses it.
+    let mut block = unsafe { Block::new(vmx.caps(), host, pa, &filter, child.is_some()) };
+    let intercepts = Intercepts {
+        nmi: true,
+        ..vmx.capabilities().forced
+    };
+    let rip = match child {
+        Some((given, set)) => {
+            block.set_translation(page(EPT_PML4), 0x100 + u64::from(index));
+            block.set_intercepts(intercepts.for_child());
+            block.set_cr_ownership(
+                Owned {
+                    mask: CHILD_CR0,
+                    shadow: 0,
+                },
+                Owned {
+                    mask: CHILD_CR4,
+                    shadow: 0,
+                },
+            );
+            block.set_reg(Reg::Dr(0), given);
+            block.set_reg(Reg::Gpr(3), set);
+            SET_RIP
+        }
+        None => {
+            block.set_translation(page(EPT_PML4), 1 + u64::from(index));
+            block.set_intercepts(intercepts);
+            SOFT_RIP
+        }
+    };
+    block.set_reg(Reg::Base(Segment::Cs), CODE_GPA);
+    block.set_reg(Reg::Rip, rip);
+    vmx.load(&mut block);
+    if !vmx.check(&block) {
+        stop::fatal(|| error!("vmx: CPU {index}: the DR0 block fails the VM-entry checks"));
+    }
+    let info = vmx.enter(&mut block);
+    let read = (block.reg(Reg::Gpr(0)) & 0xffff_ffff, block.reg(Reg::Dr(0)));
+    vmx.clear(&mut block);
+    if info.exit != VirtExit::Hypercall {
+        stop::fatal(|| error!("vmx: CPU {index}: the DR0 guest exits {:?}", info.exit));
+    }
+    read
+}
+
+/// Adopts the capabilities that the CPUs share on the bootstrap processor, `cpu`, as every CPU
+/// does before it runs guests (`vmx::shared`), and runs the guest through hv-virt with them.
+///
+/// # Safety
+///
+/// `cpu` is the bootstrap processor's data, which runs this after `vmx::share`, and nothing else
+/// holds its VMX state.
+pub unsafe fn adopt(cpu: &PerCpu) {
+    let Some(shared) = vmx::shared() else {
+        stop::fatal(|| error!("vmx: the CPUs share no capabilities"));
+    };
+    // SAFETY: as the caller guarantees.
+    let Some(vmx) = (unsafe { cpu.vmx_mut() }) else {
+        stop::fatal(|| error!("vmx: CPU {}: not in VMX operation", cpu.index));
+    };
+    vmx.share(shared);
+    info!(
+        "vmx: CPU {}: adopts the capabilities that the CPUs share",
+        cpu.index
+    );
+    run_virt(cpu.index, vmx);
 }

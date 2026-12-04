@@ -10,11 +10,13 @@ use std::ptr;
 use std::slice;
 
 use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
+use libhv::hv_abi::discovery::FastPaths;
 use libhv::hv_abi::event::{InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
 use libhv::hv_abi::policy::{
-    CpuidEntry, HANDLEABLE_MSRS, MsrRange, XSAVE_COMPONENTS, feature_bits,
+    CpuidEntry, FAST_PATHS, FastPath, HANDLEABLE_MSRS, HYPERCALL_POLICY_MAX, MsrRange,
+    TlfsCallCode, XSAVE_COMPONENTS, child_features, feature_bits,
 };
 use libhv::hv_abi::register::RegisterName;
 use libhv::uapi;
@@ -31,6 +33,10 @@ impl Input<'_> {
         let (field, rest) = (self.0.split_first_chunk()).ok_or(io::ErrorKind::InvalidInput)?;
         self.0 = rest;
         Ok(*field)
+    }
+
+    fn u16(&mut self) -> io::Result<u16> {
+        self.take().map(u16::from_le_bytes)
     }
 
     fn u32(&mut self) -> io::Result<u32> {
@@ -52,26 +58,56 @@ impl Input<'_> {
     }
 }
 
-/// Why hv refuses a CPUID entry, with its leaf, subleaf, and flags, given what hv supports, if it
-/// does (docs/abi.md, "Policy"). An entry without the subleaf-significant flag has subleaf 0.
+/// What `GET_SUPPORTED_CPUID` answers at `leaf` and `subleaf`, given what the CPU reports
+/// (docs/abi.md, "Policy"):
+/// - the CPU's features among those that hv offers a child;
+/// - leaf 0Dh's XSAVE layout for the components that a child may enable, with the CPU's largest
+///   XSAVE area in subleaf 0's ECX;
+/// - and leaf 8000_0008h's address widths.
+///
+/// Every other field is zero, for the VMM to set: the vendor, the highest leaves, the signature,
+/// the topology, and the caches.
+fn supported_cpuid(cpu: &BTreeMap<(u32, u32), [u32; 4]>, leaf: u32, subleaf: u32) -> [u32; 4] {
+    /// CPUID.(0DH,1):EAX's XSAVE instructions: XSAVEOPT, XSAVEC, XGETBV with ECX 1, and XSAVES,
+    /// without XFD.
+    const XSAVE_INSTRUCTIONS: u32 = 0b1111;
+    let cpu = cpu.get(&(leaf, subleaf)).copied().unwrap_or_default();
+    match (leaf, subleaf) {
+        (0xd, 0) => [cpu[0] & XSAVE_COMPONENTS as u32, 0, cpu[2], 0],
+        (0xd, 1) => [cpu[0] & XSAVE_INSTRUCTIONS, 0, 0, 0],
+        (0xd, 2..=63) if XSAVE_COMPONENTS & 1 << subleaf != 0 => cpu,
+        (0xd, _) => [0; 4],
+        _ => {
+            let mut supported = cpu;
+            for (register, offered) in supported.iter_mut().zip(child_features(leaf, subleaf)) {
+                *register &= offered;
+            }
+            if leaf == 0x8000_0008 {
+                supported[0] = cpu[0] & 0xffff;
+            }
+            supported
+        }
+    }
+}
+
+/// Why hv refuses a CPUID entry, with its leaf, subleaf, and flags, given what the CPU reports, if
+/// it does (docs/abi.md, "Policy"). An entry without the subleaf-significant flag has subleaf 0.
 fn cpuid_refusal(
-    supported: &BTreeMap<(u32, u32), [u32; 4]>,
+    cpu: &BTreeMap<(u32, u32), [u32; 4]>,
     (leaf, subleaf, flags): (u32, u32, u32),
     entry: [u32; 4],
 ) -> Option<Status> {
-    /// CPUID.(0DH,1):EAX's XFD bit, which a child doesn't get.
-    const XFD: u32 = 1 << 4;
     let significant = flags & CpuidEntry::SUBLEAF_SIGNIFICANT != 0;
-    let cpu = supported.get(&(leaf, subleaf)).copied().unwrap_or_default();
+    let supported = supported_cpuid(cpu, leaf, subleaf);
     let [eax, _, ecx, edx] = entry;
     let (valid, refusal) = match leaf {
         0x4000_0000..=0x4fff_ffff => return None,
         0xd => {
             let valid = significant
                 && match subleaf {
-                    0 => eax & !(XSAVE_COMPONENTS as u32 & cpu[0]) == 0 && edx == 0,
-                    1 => eax & !(cpu[0] & !XFD) == 0 && ecx == 0 && edx == 0,
-                    2..=63 if XSAVE_COMPONENTS & 1 << subleaf != 0 => entry == cpu,
+                    0 => eax & !supported[0] == 0 && edx == 0,
+                    1 => eax & !supported[0] == 0 && ecx == 0 && edx == 0,
+                    2..=63 if XSAVE_COMPONENTS & 1 << subleaf != 0 => entry == supported,
                     _ => entry == [0; 4],
                 };
             (valid, Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR)
@@ -79,16 +115,32 @@ fn cpuid_refusal(
         _ => {
             let features = feature_bits(leaf, subleaf);
             let unsupported =
-                (entry.iter().zip(features).zip(cpu)).any(|((e, f), c)| e & f & !c != 0);
+                (entry.iter().zip(features).zip(supported)).any(|((e, f), s)| e & f & !s != 0);
             // Leaf 8000_0008h's physical and linear address widths may narrow, not widen.
             let width = |value: u32, shift: u32| value >> shift & 0xff;
-            let wider =
-                leaf == 0x8000_0008 && [0, 8].iter().any(|&s| width(eax, s) > width(cpu[0], s));
+            let wider = leaf == 0x8000_0008
+                && [0, 8]
+                    .iter()
+                    .any(|&s| width(eax, s) > width(supported[0], s));
             let valid = (leaf != 7 || significant) && !unsupported && !wider;
             (valid, Status::CPUID_FEATURE_VALIDATION_ERROR)
         }
     };
     (!valid).then_some(refusal)
+}
+
+/// hv's fast paths among hv-abi's: those in `paths`.
+fn fast_paths(paths: FastPaths) -> impl Iterator<Item = &'static FastPath> + Clone {
+    let all: &'static [FastPath] = &FAST_PATHS;
+    all.iter().filter(move |path| paths.0 & path.bit.0 != 0)
+}
+
+/// Whether a policy, which holds the `items` of fast path `path` that `held` says, takes the fast
+/// path whole or not at all, and not at all if it needs hv's own local APICs, which no child of the
+/// fake has (docs/abi.md, "Enlightenment fast paths").
+fn whole<T>(items: &[T], held: impl Fn(&T) -> bool, path: &FastPath) -> bool {
+    let count = items.iter().filter(|&item| held(item)).count();
+    count == 0 || (count == items.len() && !path.needs_apic)
 }
 
 pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()> {
@@ -208,6 +260,22 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                     let vp = state.partition(partition)?.vp(vp)?;
                     vec![vp.dispatches, vp.vmm_exits, 0, 0]
                 }
+                // The hv-wide scopes, which name no partition or VP.
+                StatsScope::EXITS if partition == 0 && vp == 0 => (state.exits.reasons.iter())
+                    .flat_map(|counts| [counts.root, counts.children])
+                    .collect(),
+                StatsScope::FRAMES if partition == 0 && vp == 0 => {
+                    let f = state.frames;
+                    vec![
+                        f.frames,
+                        f.hv,
+                        f.root,
+                        f.shared,
+                        f.pool_free,
+                        f.pool_used,
+                        f.reserved,
+                    ]
+                }
                 _ => {
                     return fail(
                         status,
@@ -228,12 +296,8 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 .iter_mut()
                 .take(count as usize)
             {
-                let query = (input.u32()?, input.u32()?);
-                let registers = state
-                    .supported_cpuid
-                    .get(&query)
-                    .copied()
-                    .unwrap_or_default();
+                let (leaf, subleaf) = (input.u32()?, input.u32()?);
+                let registers = supported_cpuid(&state.host_cpuid, leaf, subleaf);
                 let fields = result.as_chunks_mut::<4>().0.iter_mut();
                 for (field, register) in fields.zip(registers) {
                     *field = register.to_le_bytes();
@@ -253,9 +317,9 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 valid &= significant || subleaf == 0;
                 valid &= entries.insert((leaf, subleaf, flags), registers).is_none();
             }
-            let supported = &state.supported_cpuid;
+            let cpu = &state.host_cpuid;
             let refusal =
-                (entries.iter()).find_map(|(&key, &entry)| cpuid_refusal(supported, key, entry));
+                (entries.iter()).find_map(|(&key, &entry)| cpuid_refusal(cpu, key, entry));
             let partition = state.partition(partition)?;
             // hvdrv claims the VP before hv checks the call.
             partition.vp(vp)?.idle()?;
@@ -282,15 +346,22 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 let (first, last) = (input.u32()?, input.u32()?);
                 ranges.push(MsrRange { first, last });
             }
+            let paths = state.fast_paths;
             let partition = state.partition(partition)?;
+            // hv can handle v0's MSRs, and the synthetic MSRs of its fast paths.
+            let synthetic = fast_paths(paths).flat_map(|path| path.msrs.iter().copied());
+            let handleable: Vec<_> = HANDLEABLE_MSRS.into_iter().chain(synthetic).collect();
             // A range must be in order, and hold only MSRs that hv can handle.
             let valid = |range: &MsrRange| {
                 let msrs = range.first..=range.last;
-                let handleable = HANDLEABLE_MSRS.iter().filter(|&&msr| msrs.contains(&msr));
+                let handleable = handleable.iter().filter(|&&msr| msrs.contains(&msr));
                 !msrs.is_empty()
                     && handleable.count() as u64 == u64::from(range.last - range.first) + 1
             };
-            if reserved != 0 || !ranges.iter().all(valid) {
+            let held =
+                |msr: &u32| (ranges.iter()).any(|range| (range.first..=range.last).contains(msr));
+            let whole = FAST_PATHS.iter().all(|path| whole(path.msrs, held, path));
+            if reserved != 0 || !ranges.iter().all(valid) || !whole {
                 return fail(
                     status,
                     io::ErrorKind::InvalidInput,
@@ -302,6 +373,39 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 return fail(status, busy, Status::INVALID_PARTITION_STATE);
             }
             partition.msr_policy = ranges;
+        }
+        CallCode::SET_HYPERCALL_POLICY => {
+            let paths = state.fast_paths;
+            if paths == FastPaths::default() {
+                let unknown = io::ErrorKind::Unsupported;
+                return fail(status, unknown, Status::INVALID_HYPERCALL_CODE);
+            }
+            let (partition, count, reserved) = (input.u64()?, input.u32()?, input.u32()?);
+            let mut codes = Vec::new();
+            for _ in 0..count {
+                codes.push(TlfsCallCode(input.u16()?));
+            }
+            let partition = state.partition(partition)?;
+            // Each code must be a fast path's of hv's, and the fast paths whole.
+            let taken =
+                |code: &TlfsCallCode| fast_paths(paths).any(|p| p.hypercalls.contains(code));
+            let held = |code: &TlfsCallCode| codes.contains(code);
+            let whole = FAST_PATHS
+                .iter()
+                .all(|path| whole(path.hypercalls, held, path));
+            let valid = codes.iter().all(taken) && whole;
+            if reserved != 0 || count > HYPERCALL_POLICY_MAX || !valid {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
+            if partition.finalized {
+                let busy = io::ErrorKind::ResourceBusy;
+                return fail(status, busy, Status::INVALID_PARTITION_STATE);
+            }
+            partition.hypercall_policy = codes;
         }
         CallCode::ASSERT_INTERRUPT => {
             // hvdrv doesn't claim the VP: an interrupt may be asserted while it runs.

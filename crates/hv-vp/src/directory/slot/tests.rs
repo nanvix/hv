@@ -1,0 +1,208 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+extern crate std;
+
+use std::alloc::{Layout, alloc_zeroed};
+
+use super::super::Records;
+use super::*;
+
+/// Test records: a `u64` at the start of each frame, which hv reaches at the frame's address.
+pub struct Frames;
+
+impl Records<u64> for Frames {
+    fn exec_page<T>(frame: u64) -> *mut T {
+        frame as *mut T
+    }
+
+    unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
+        Tracked::assume_new()
+    }
+}
+
+/// A zeroed frame, which the test leaks.
+pub fn frame() -> u64 {
+    let layout = Layout::from_size_align(4096, 4096).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let frame = unsafe { alloc_zeroed(layout) } as u64;
+    assert!(frame != 0 && frame & !FRAME == 0);
+    frame
+}
+
+fn create(slot: &Slot<u64, Frames>, frame: u64) -> Claim<u64, Frames> {
+    slot.create(frame, Tracked::assume_new()).ok().unwrap()
+}
+
+#[test]
+fn new_slots_are_empty() {
+    let s = slots::<u64, Frames>(3, Ghost::assume_new());
+    assert_eq!(s.len(), 3);
+    assert!(
+        s.iter()
+            .all(|slot| slot.hold(0).err() == Some(Observed::Empty))
+    );
+}
+
+#[test]
+fn a_vp_in_setup_belongs_to_its_creator_until_it_parks_it() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let mut vp = create(&s[0], frame());
+    *vp.get_mut() = 42;
+    assert_eq!(s[0].hold(0).err(), Some(Observed::Setup));
+    let again = s[0].create(frame(), Tracked::assume_new());
+    assert!(again.is_err(), "a slot holds one VP");
+    s[0].park(vp);
+    let mut held = s[0].hold(0).ok().unwrap();
+    assert_eq!(*held.get_mut(), 42);
+    s[0].park(held);
+}
+
+#[test]
+fn a_running_vp_is_refused_until_its_cpu_parks_it() {
+    let s = slots::<u64, Frames>(2, Ghost::assume_new());
+    s[0].park(create(&s[0], frame()));
+    let running = s[0].run(s[0].hold(0).ok().unwrap(), 5);
+    assert_eq!(s[0].hold(0).err(), Some(Observed::Running { cpu: 5 }));
+    assert_eq!(s[1].hold(0).err(), Some(Observed::Empty));
+    s[0].park(running);
+    s[0].park(s[0].run(s[0].hold(0).ok().unwrap(), MAX_CPUS - 1));
+    assert!(s[0].hold(0).is_ok(), "a parked VP may run on any CPU");
+}
+
+#[test]
+fn a_shut_down_vp_comes_back_only_to_its_tokens_holder() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    s[0].park(create(&s[0], frame()));
+    let mut vp = s[0].hold(0).ok().unwrap();
+    *vp.get_mut() = 7;
+    let token = s[0].park_shut(vp);
+    assert_eq!(
+        s[0].hold(0).err(),
+        Some(Observed::Shutdown),
+        "no hold without the token"
+    );
+    let mut held = s[0].hold_shut(token);
+    assert_eq!(*held.get_mut(), 7, "the record that it parked");
+    s[0].park(held);
+    assert!(s[0].hold(0).is_ok(), "parked idle, it's anyone's again");
+}
+
+#[test]
+fn a_caller_waits_for_a_vp_that_its_own_cpu_seems_to_run() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    s[0].park(create(&s[0], frame()));
+    let running = s[0].run(s[0].hold(0).ok().unwrap(), 3);
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| s[0].hold(3).map(|held| s[0].park(held)));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !waiter.is_finished(),
+            "hold doesn't report the caller's CPU"
+        );
+        s[0].park(running);
+        assert!(waiter.join().unwrap().is_ok());
+    });
+}
+
+#[test]
+fn a_new_vp_counts_its_dispatches_from_zero() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let zero = Stats {
+        dispatches: 0,
+        vmm_exits: 0,
+        interrupted: 0,
+        hv_exits: 0,
+    };
+    s[0].park(create(&s[0], frame()));
+    s[0].count(true, 64);
+    s[0].count(false, 1);
+    let counted = Stats {
+        dispatches: 2,
+        vmm_exits: 1,
+        interrupted: 1,
+        hv_exits: 65,
+    };
+    assert_eq!(s[0].stats(), counted);
+    s[0].discard(s[0].hold(0).ok().unwrap());
+    s[0].park(create(&s[0], frame()));
+    assert_eq!(s[0].stats(), zero);
+}
+
+#[test]
+fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let none = Events {
+        nmi: false,
+        interrupt: None,
+    };
+    s[0].park(create(&s[0], frame()));
+    assert_eq!(s[0].events(), none);
+    let running = s[0].run(s[0].hold(0).ok().unwrap(), 1);
+    for vector in [0x20, 0xff, 0x41, 0x00] {
+        s[0].assert_interrupt(vector);
+    }
+    s[0].assert_nmi();
+    let all = Events {
+        nmi: true,
+        interrupt: Some(0xff),
+    };
+    assert_eq!(s[0].events(), all, "the highest vector first");
+    s[0].take(Injection::Nmi);
+    s[0].take(Injection::Interrupt { vector: 0xff });
+    s[0].take(Injection::Exception {
+        vector: 0x41,
+        error_code: None,
+    });
+    let left = Events {
+        nmi: false,
+        interrupt: Some(0x41),
+    };
+    assert_eq!(s[0].events(), left, "an exception was never asserted");
+    s[0].take(Injection::Interrupt { vector: 0x41 });
+    s[0].take(Injection::Interrupt { vector: 0x20 });
+    assert_eq!(s[0].events().interrupt, Some(0x00));
+    s[0].park(running);
+    s[0].discard(s[0].hold(0).ok().unwrap());
+    s[0].park(create(&s[0], frame()));
+    assert_eq!(s[0].events(), none, "a new VP has nothing asserted");
+}
+
+#[test]
+fn a_deleted_vp_leaves_its_slot_empty() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let first = frame();
+    let (freed, _) = s[0].discard(create(&s[0], first));
+    assert_eq!(freed, first);
+    assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
+    s[0].park(create(&s[0], frame()));
+    let held = s[0].hold(0).ok().unwrap();
+    s[0].discard(held);
+    assert_eq!(s[0].hold(0).err(), Some(Observed::Empty));
+}
+
+#[test]
+fn holders_take_turns_on_a_vp() {
+    const ROUNDS: u64 = 2000;
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    s[0].park(create(&s[0], frame()));
+    std::thread::scope(|scope| {
+        for cpu in 0..2 {
+            let slot = &s[0];
+            scope.spawn(move || {
+                let mut done = 0;
+                while done < ROUNDS {
+                    let Ok(held) = slot.hold(cpu) else {
+                        continue;
+                    };
+                    let mut running = slot.run(held, cpu);
+                    *running.get_mut() += 1;
+                    slot.park(running);
+                    done += 1;
+                }
+            });
+        }
+    });
+    let mut held = s[0].hold(0).ok().unwrap();
+    assert_eq!(*held.get_mut(), 2 * ROUNDS);
+}
