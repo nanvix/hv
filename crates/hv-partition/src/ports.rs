@@ -37,9 +37,9 @@ use hv_shootdown::refinement::{holds, old_or_new};
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
 
+pub mod ram;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
-pub mod ram;
 pub mod vps;
 
 pub use ram::HostRam;
