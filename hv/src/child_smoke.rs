@@ -8,12 +8,13 @@
 //! RDPMC, and CR8, and hv's ownership of the child's bits of CR0 and CR4) and a filter that sends
 //! every port access to its VMM. Its code writes port E9h, which goes to the VMM (the smoke test,
 //! which completes it), halts, which goes to the VMM too, and then loops on CPUID, which hv handles
-//! itself, so every later dispatch returns once hv has handled 64 exits in a row. The bootstrap
-//! processor builds the child and dispatches it three times, each AP dispatches it once as it
-//! starts, and the bootstrap processor dispatches it once more after the APs. Then it dispatches
-//! the child's second VP, whose #DB deliveries each raise another #DB (a data breakpoint on its
-//! interrupt table's entry), a delivery loop that hv's bounds still end, and last the first VP
-//! again with an interrupt waiting, which ends the run and stays for the root.
+//! itself, so every later dispatch returns once hv has handled 64 exits in a row, which the smoke
+//! counts. The bootstrap processor builds the child and dispatches it three times, each AP
+//! dispatches it once as it starts, and the bootstrap processor dispatches it once more after the
+//! APs. Then it dispatches the child's second VP, whose #DB deliveries each raise another #DB (a
+//! data breakpoint on its interrupt table's entry), a delivery loop that hv's bounds still end, and
+//! last the first VP again with an interrupt waiting, which ends the run with an external-interrupt
+//! exit before any CPUID, and stays for the root.
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -135,8 +136,14 @@ impl FilterPolicy for Ports {
 }
 
 /// hv's side of the child's runs: no events or windows, translations that never change, NMIs
-/// that go to hv's NMI handler, and CPUID, which hv answers with zeros.
-struct Smoke;
+/// that go to hv's NMI handler, and CPUID, which hv answers with zeros. It counts the CPUIDs that
+/// it answered in a dispatch, and keeps the raw reason of the dispatch's last exit that reached the
+/// processor.
+#[derive(Default)]
+struct Smoke {
+    cpuids: u32,
+    last: Option<u32>,
+}
 
 impl Host<Block> for Smoke {
     fn events(&mut self) -> Events {
@@ -170,7 +177,9 @@ impl Host<Block> for Smoke {
     // the exit statistics follow them.
     fn entering(&mut self) {}
 
-    fn exited(&mut self, _: u32) {}
+    fn exited(&mut self, reason: u32) {
+        self.last = Some(reason);
+    }
 
     fn nmi(&mut self) {
         // SAFETY: the loop calls this right after the NMI's exit, before anything unblocks NMIs.
@@ -189,6 +198,7 @@ impl Host<Block> for Smoke {
         if info.exit != Exit::Cpuid {
             return Handled::Vmm;
         }
+        self.cpuids += 1;
         for r in 0..4 {
             rec.block.set_reg(Reg::Gpr(r), 0);
         }
@@ -293,34 +303,52 @@ fn directory() -> &'static Directory<Record<Block>, Image> {
     }
 }
 
+/// What a dispatch did: why hv stopped, how many CPUIDs hv answered, and the raw reason of the last
+/// exit that reached the processor, if any did.
+#[derive(Clone, Copy, Debug)]
+struct Ran {
+    stop: Stop,
+    cpuids: u32,
+    last: Option<u32>,
+}
+
 /// Dispatches the child's VP `vp` on the CPU with index `index`, `vmx`, which remembers the children
-/// that it ran in `binding`, and returns why hv stopped.
-fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Stop {
+/// that it ran in `binding`, and says what the dispatch did.
+fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Ran {
     let slot = directory().slot(0, vp);
-    let (outcome, shut) = dispatch(vmx, binding, slot, vp, &mut Smoke, Ghost::assume_new());
+    let mut host = Smoke::default();
+    let (outcome, shut) = dispatch(vmx, binding, slot, vp, &mut host, Ghost::assume_new());
     if let Some(claim) = shut {
         let _token = slot.park_shut(claim);
         stop::fatal(|| error!("child: CPU {index}: the VP shut down"));
     }
     match outcome {
-        Ok(stop) => stop,
+        Ok(stop) => Ran {
+            stop,
+            cpuids: host.cpuids,
+            last: host.last,
+        },
         Err(refused) => stop::fatal(|| error!("child: CPU {index}: refused: {refused:?}")),
     }
 }
 
 /// Dispatches the child's first VP, as `go_vp` does.
-fn go(index: u32, vmx: &mut Cpu, binding: &mut Binding) -> Stop {
+fn go(index: u32, vmx: &mut Cpu, binding: &mut Binding) -> Ran {
     go_vp(index, vmx, binding, 0)
 }
 
-/// Dispatches the child's VP until hv returns for something other than a physical interrupt, and
-/// checks that it's `expected`.
+/// Dispatches the child's VP until hv returns for something other than a physical interrupt, an
+/// NMI, or a held-back entry, and checks that it's `expected`. A return that `expected` names as
+/// `Interrupted` counts only after `HANDLED_LIMIT` CPUIDs, the bound that it checks.
 fn expect(index: u32, vmx: &mut Cpu, binding: &mut Binding, expected: Stop) -> Stop {
     for _ in 0..16 {
-        let stop = go(index, vmx, binding);
-        if stop != Stop::Interrupted || expected == Stop::Interrupted {
+        let ran = go(index, vmx, binding);
+        let stop = ran.stop;
+        let early = stop == Stop::Interrupted
+            && (expected != Stop::Interrupted || ran.cpuids < HANDLED_LIMIT);
+        if !early {
             if stop != expected {
-                stop::fatal(|| error!("child: CPU {index}: {stop:?}, expected {expected:?}"));
+                stop::fatal(|| error!("child: CPU {index}: {ran:?}, expected {expected:?}"));
             }
             return stop;
         }
@@ -450,9 +478,18 @@ pub unsafe fn interrupt(cpu: &PerCpu) {
     while !requested() {
         hv_intrinsics::cpu::pause();
     }
-    let stop = go(index, vmx, &mut binding);
-    if stop != Stop::Interrupted || !requested() {
-        stop::fatal(|| error!("child: CPU {index}: {stop:?} with the interrupt sent"));
+    // An entry that the gate held back left nothing behind but the interrupt: try again.
+    let mut ran = go(index, vmx, &mut binding);
+    for _ in 0..16 {
+        if ran.stop != Stop::Interrupted || ran.last.is_some() {
+            break;
+        }
+        ran = go(index, vmx, &mut binding);
+    }
+    // The run's only exit must be the interrupt's (basic exit reason 1, SDM Vol. 3C, Appendix C),
+    // with no CPUID answered first.
+    if ran.stop != Stop::Interrupted || ran.last != Some(1) || ran.cpuids != 0 || !requested() {
+        stop::fatal(|| error!("child: CPU {index}: {ran:?} with the interrupt sent"));
     }
     info!("child: CPU {index}: a physical interrupt ended the run, and waits for the root");
 }
@@ -482,7 +519,7 @@ pub unsafe fn delivery_loop(cpu: &PerCpu) {
         last: None,
     };
     for _ in 0..LOOP_RUNS {
-        let stop = go_vp(index, vmx, &mut binding, 1);
+        let stop = go_vp(index, vmx, &mut binding, 1).stop;
         if stop != Stop::Interrupted {
             stop::fatal(|| error!("child: CPU {index}: the delivery loop stopped with {stop:?}"));
         }
