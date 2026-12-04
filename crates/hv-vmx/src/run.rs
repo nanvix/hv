@@ -8,8 +8,9 @@
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
 //! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS,
 //! but those that the VMCS holds already. `write_fields` makes its writes through what hv knows the
-//! VMCS to hold (`known::Known`): the trusted model `hv_intrinsics::vmx::Held`, with a copy of the
-//! host state, which `write_host` skips while the VMCS holds it (VMCS option B). And
+//! VMCS to hold (`known::Known`): the trusted model `hv_intrinsics::vmx::Held`, with copies of the
+//! stable controls and the host state, which `write_controls` and `write_host` skip while the
+//! VMCS holds them (VMCS option B). And
 //! `spec::entered` gives the fields that VM-entry checks read as the current VMCS then holds
 //! them, whatever it held before in the fields that `run` doesn't write. `run` ensures that they
 //! pass the checks too (`proofs`).
@@ -254,8 +255,8 @@ pub fn instruction_error() -> Result<u64, VmFail> {
 }
 
 /// Writes `value` to the field of the current VMCS whose encoding is `encoding`, which `held`, what
-/// hv knows the VMCS to hold, then has. The field isn't a host-state one while `held` keeps a copy
-/// of those. hv writes only whole fields, with values that fit them: `put` refuses any other
+/// hv knows the VMCS to hold, then has. The field is outside each group that `held` keeps a copy
+/// of. hv writes only whole fields, with values that fit them: `put` refuses any other
 /// write, which VMWRITE would apply to half a field or truncate, so that the model stays exact
 /// (`vmx::writable`).
 ///
@@ -264,33 +265,38 @@ pub fn instruction_error() -> Result<u64, VmFail> {
 /// As for `run`.
 unsafe fn put(held: &mut Known, encoding: u32, value: u64) -> (r: Result<(), VmFail>)
     requires
+        old(held).stable is Some ==> !spec::stable_key(encoding),
         old(held).host is Some ==> !spec::host_key(encoding),
     ensures
         r is Ok ==> final(held).fields() == old(held).fields().insert(encoding, value),
+        r is Ok ==> final(held).stable == old(held).stable,
         r is Ok ==> final(held).host == old(held).host,
 {
     proof {
         use_type_invariant(&*held);
+        proofs::lemma_stable_insert(held.fields(), encoding, value);
         proofs::lemma_host_insert(held.fields(), encoding, value);
     }
     if !vmx::is_writable(encoding, value) {
         return Err(VmFail::Valid);
     }
-    // The copy comes back once the model has the write.
+    // The copies come back once the model has the write.
 
-    let host = held.host;
+    let (stable, host) = (held.stable, held.host);
+    held.stable = None;
     held.host = None;
     // SAFETY: the caller guarantees that the value is sound, and that `held` is the VMCS's.
     let r = unsafe { vmx::vmwrite(encoding, value, &mut held.model) };
     if r.is_ok() {
+        held.stable = stable;
         held.host = host;
     }
     r
 }
 
 /// Enters the guest of the current VMCS, which `held` is of, with VMRESUME if `resume`, and
-/// VMLAUNCH if not (`vmx::vmlaunch`). `held` then has the fields that the entry keeps, and so does
-/// its copy (`vmx::kept`).
+/// VMLAUNCH if not (`vmx::vmlaunch`). `held` then has the fields that the entry keeps, and so do
+/// its copies (`vmx::kept`).
 ///
 /// # Safety
 ///
@@ -307,9 +313,11 @@ unsafe fn enter(
 {
     proof {
         use_type_invariant(&*held);
+        proofs::lemma_stable_kept(held.fields());
         proofs::lemma_host_kept(held.fields());
     }
-    let host = held.host;
+    let (stable, host) = (held.stable, held.host);
+    held.stable = None;
     held.host = None;
     let r = if resume {
         // SAFETY: as the caller guarantees.
@@ -318,6 +326,7 @@ unsafe fn enter(
         // SAFETY: as the caller guarantees.
         unsafe { vmx::vmlaunch(gprs, gate, switch, &mut held.model) }
     };
+    held.stable = stable;
     held.host = host;
     r
 }
@@ -351,6 +360,79 @@ unsafe fn write_segment(held: &mut Known, index: u32, s: &Segment) -> (r: Result
 /// gap and window (secondary bit 10), which no VMCS of hv's uses.
 fn fields_written(c: &VmcsControls) -> bool {
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
+}
+
+/// Writes `v`'s control fields to the current VMCS, which `v.held` is of, as `control_writes`
+/// gives them. If the VMCS holds `v`'s stable control fields already, only those of
+/// `entry_writes` (`Known::knows_stable`); otherwise all, and then `v.held` keeps a copy of the
+/// stable ones. Nothing else of `v` changes.
+///
+/// # Safety
+///
+/// As for `run`.
+unsafe fn write_controls(v: &mut Vmcs) -> (r: Result<(), VmFail>)
+    ensures
+        *final(v) == (Vmcs { held: final(v).held, ..*old(v) }),
+        r is Ok ==> final(v).held.fields() == spec::control_writes(old(v).held.fields(), *old(v)),
+{
+    let s = known::stable(v);
+    let (c, u) = (&v.checked.controls, &v.unchecked);
+    if v.held.knows_stable(&s) {
+        proof {
+            proofs::lemma_controls_known(v.held.fields(), *v);
+        }
+        let held = &mut v.held;
+        // SAFETY: the caller guarantees that the fields are sound.
+        unsafe {
+            put(held, field::ENTRY_CONTROLS, c.entry as u64)?;
+            put(held, field::EPT_POINTER, c.eptp)?;
+            put(held, field::ENTRY_INTERRUPTION_INFO, c.event as u64)?;
+            put(held, field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64)?;
+            put(held, field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)?;
+        }
+        return Ok(());
+    }
+    proof {
+        reveal(spec::control_writes);
+        proofs::lemma_controls_written(v.held.fields(), *v);
+    }
+    v.held.forget_stable();
+    let held = &mut v.held;
+    // SAFETY: the caller guarantees that the fields are sound.
+    unsafe {
+        put(held, field::PIN_CONTROLS, c.pin as u64)?;
+        put(held, field::PROC_CONTROLS, c.proc1 as u64)?;
+        put(held, field::PROC_CONTROLS2, c.proc2 as u64)?;
+        put(held, field::EXIT_CONTROLS, c.exit as u64)?;
+        put(held, field::ENTRY_CONTROLS, c.entry as u64)?;
+        put(held, field::CR3_TARGET_COUNT, c.cr3_target_count as u64)?;
+        put(held, field::IO_BITMAP_A, c.io_bitmap_a)?;
+        put(held, field::IO_BITMAP_B, c.io_bitmap_b)?;
+        put(held, field::MSR_BITMAP, c.msr_bitmap)?;
+        put(held, field::TSC_OFFSET, u.tsc_offset)?;
+        put(held, field::VPID, c.vpid as u64)?;
+        put(held, field::EPT_POINTER, c.eptp)?;
+        put(held, field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64)?;
+        put(held, field::EXIT_MSR_LOAD_COUNT, c.exit_msr_load_count as u64)?;
+        put(held, field::ENTRY_MSR_LOAD_COUNT, c.entry_msr_load_count as u64)?;
+        put(held, field::ENTRY_INTERRUPTION_INFO, c.event as u64)?;
+        put(held, field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64)?;
+        put(held, field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)?;
+        put(held, field::EXCEPTION_BITMAP, u.exception_bitmap as u64)?;
+        put(held, field::PF_ERROR_CODE_MASK, u.pf_error_code_mask as u64)?;
+        put(held, field::PF_ERROR_CODE_MATCH, u.pf_error_code_match as u64)?;
+        put(held, field::CR0_GUEST_HOST_MASK, u.cr0_mask)?;
+        put(held, field::CR0_READ_SHADOW, u.cr0_read_shadow)?;
+        put(held, field::CR4_GUEST_HOST_MASK, u.cr4_mask)?;
+        put(held, field::CR4_READ_SHADOW, u.cr4_read_shadow)?;
+        // With "use TSC scaling", the guest's TSC reads scale by the multiplier, which the check
+        // reads (§27.6.5). The field exists only where that control can be 1.
+        if c.proc2 & 0x200_0000 != 0 {
+            put(held, field::TSC_MULTIPLIER, c.tsc_multiplier)?;
+        }
+    }
+    held.remember_stable(s);
+    Ok(())
 }
 
 /// Writes `v`'s host-state fields to the current VMCS, which `v.held` is of, as `host_writes`
@@ -408,8 +490,9 @@ unsafe fn write_host(v: &mut Vmcs) -> (r: Result<(), VmFail>)
 }
 
 /// Writes every field of `v` to the current VMCS, which `v.held` is of, and which then has the
-/// writes over what it had before (`spec::writes`): the controls, the host-state fields unless the
-/// VMCS holds them already (`write_host`), and the guest's. Nothing else of `v` changes.
+/// writes over what it had before (`spec::writes`): the control and host-state fields that it
+/// doesn't hold already (`write_controls`, `write_host`), and the guest's. Nothing else of `v`
+/// changes.
 ///
 /// # Safety
 ///
@@ -420,44 +503,12 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
         r is Ok ==> final(v).held.fields() == spec::writes(old(v).held.fields(), *old(v)),
 {
     proof {
-        reveal(spec::control_writes);
         reveal(spec::guest_writes);
     }
     let ghost v0 = *v;
-    let (c, u) = (&v.checked.controls, &v.unchecked);
-    let held = &mut v.held;
     // SAFETY: the caller guarantees that the fields are sound.
     unsafe {
-        put(held, field::PIN_CONTROLS, c.pin as u64)?;
-        put(held, field::PROC_CONTROLS, c.proc1 as u64)?;
-        put(held, field::PROC_CONTROLS2, c.proc2 as u64)?;
-        put(held, field::EXIT_CONTROLS, c.exit as u64)?;
-        put(held, field::ENTRY_CONTROLS, c.entry as u64)?;
-        put(held, field::CR3_TARGET_COUNT, c.cr3_target_count as u64)?;
-        put(held, field::IO_BITMAP_A, c.io_bitmap_a)?;
-        put(held, field::IO_BITMAP_B, c.io_bitmap_b)?;
-        put(held, field::MSR_BITMAP, c.msr_bitmap)?;
-        put(held, field::TSC_OFFSET, u.tsc_offset)?;
-        put(held, field::VPID, c.vpid as u64)?;
-        put(held, field::EPT_POINTER, c.eptp)?;
-        put(held, field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64)?;
-        put(held, field::EXIT_MSR_LOAD_COUNT, c.exit_msr_load_count as u64)?;
-        put(held, field::ENTRY_MSR_LOAD_COUNT, c.entry_msr_load_count as u64)?;
-        put(held, field::ENTRY_INTERRUPTION_INFO, c.event as u64)?;
-        put(held, field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64)?;
-        put(held, field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)?;
-        put(held, field::EXCEPTION_BITMAP, u.exception_bitmap as u64)?;
-        put(held, field::PF_ERROR_CODE_MASK, u.pf_error_code_mask as u64)?;
-        put(held, field::PF_ERROR_CODE_MATCH, u.pf_error_code_match as u64)?;
-        put(held, field::CR0_GUEST_HOST_MASK, u.cr0_mask)?;
-        put(held, field::CR0_READ_SHADOW, u.cr0_read_shadow)?;
-        put(held, field::CR4_GUEST_HOST_MASK, u.cr4_mask)?;
-        put(held, field::CR4_READ_SHADOW, u.cr4_read_shadow)?;
-        // With "use TSC scaling", the guest's TSC reads scale by the multiplier, which the check
-        // reads (§27.6.5). The field exists only where that control can be 1.
-        if c.proc2 & 0x200_0000 != 0 {
-            put(held, field::TSC_MULTIPLIER, c.tsc_multiplier)?;
-        }
+        write_controls(v)?;
     }
     let ghost v1 = *v;
     // SAFETY: the caller guarantees that the fields are sound.
@@ -631,12 +682,13 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// IA32_SPEC_CTRL in `switch.guest_spec_ctrl`. A VM entry that fails after the checks leaves the
 /// launch state as it was (§29.8).
 ///
-/// The shadow's controls stay as the caller set them, since `run` writes them all again before
-/// the next entry. A VM exit also updates two VM-entry controls in the VMCS (§30.2): it clears the
-/// valid bit of the VM-entry interruption information, and it stores IA32_EFER.LMA in "IA-32e
-/// mode guest" (IA32_VMX_MISC[5], which discovery requires). So before the next `run`, the caller
-/// clears an event that it injected, or the entry injects it again, and sets "IA-32e mode guest"
-/// from the guest's IA32_EFER.LMA, which the check holds to it with "load IA32_EFER" (§29.3.1.1).
+/// The shadow's controls stay as the caller set them, since `run` writes again before the next
+/// entry each one that the VMCS doesn't hold already. A VM exit also updates two VM-entry controls
+/// in the VMCS (§30.2): it clears the valid bit of the VM-entry interruption information, and it
+/// stores IA32_EFER.LMA in "IA-32e mode guest" (IA32_VMX_MISC[5], which discovery requires); `run`
+/// writes both at every entry (`spec::entry_writes`). So before the next `run`, the caller clears
+/// an event that it injected, or the entry injects it again, and sets "IA-32e mode guest" from
+/// the guest's IA32_EFER.LMA, which the check holds to it with "load IA32_EFER" (§29.3.1.1).
 ///
 /// An exit that interrupts an NMI's delivery (`nmi_cut_short`) leaves the blocking by NMI that the
 /// delivery set, though no handler runs: `run` drops it from the state that it reads back, so that

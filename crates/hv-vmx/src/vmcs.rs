@@ -109,8 +109,8 @@ pub struct Vmcs {
     pub soft_set: u8,
     /// The launch state: VMLAUNCH makes it launched, and VMCLEAR clear (§27.11.3).
     pub launched: bool,
-    /// What hv knows the VMCS in the region to hold: its model, and a copy of the host-state fields
-    /// while the VMCS holds them. Only `run`'s writes and entries change it.
+    /// What hv knows the VMCS in the region to hold: its model, and copies of the stable controls and
+    /// of the host-state fields while the VMCS holds them. Only `run`'s writes and entries change it.
     pub held: Known,
 }
 
