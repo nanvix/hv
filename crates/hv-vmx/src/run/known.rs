@@ -1,17 +1,23 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What `run` knows a VMCS to hold, so that it can skip writes that wouldn't change it (VMCS option
-//! B): the VMCS's model (`hv_intrinsics::vmx::Held`), with copies of two groups of fields as `run`
-//! last wrote them.
+//! What `run` knows a VMCS to hold, so that it can skip writes that wouldn't change it (VMCS
+//! options B and A): the VMCS's model (`hv_intrinsics::vmx::Held`), with copies of groups of fields
+//! as `run` last wrote or read them.
 //! - The stable controls: the control fields that `run` writes but those of `spec::entry_writes`,
 //!   which change from entry to entry or across an exit (`Stable`).
 //! - The host state, with host IA32_SYSENTER_CS (`HostKey`).
+//! - The guest state that `run` reads back after an exit: its segment registers
+//!   (`GuestSegments`), and the rest but the VMCS link pointer, which an exit doesn't save
+//!   (`GuestRegs`).
 //!
 //! A copy holds only while the model has every field of its group with the copy's value
-//! (`Known::inv`), so a group that equals its copy is in the VMCS already. Every field of both
-//! groups survives an entry (`hv_intrinsics::vmx::survives`), so the copies do too.
+//! (`Known::inv`), so a group that equals its copy is in the VMCS already. Every control and
+//! host-state field survives an entry (`hv_intrinsics::vmx::survives`), so the first two copies do
+//! too. A guest-state field doesn't, so an entry drops the guest copies, and the reads after its
+//! exit make them again.
 
+use hv_hwspec::vmx::guest::Segment;
 use hv_intrinsics::vmx::Held;
 use vstd::prelude::*;
 
@@ -72,12 +78,126 @@ pub struct HostKey {
     pub efer: u64,
 }
 
+/// The guest-state fields of a shadow that `run` reads back after an exit but its segment
+/// registers and the VMCS link pointer, as the VMCS holds them.
+#[derive(Clone, Copy)]
+pub struct GuestRegs {
+    pub cr0: u64,
+    pub cr3: u64,
+    pub cr4: u64,
+    pub dr7: u64,
+    pub rsp: u64,
+    pub rip: u64,
+    pub rflags: u64,
+    pub gdtr_base: u64,
+    pub gdtr_limit: u32,
+    pub idtr_base: u64,
+    pub idtr_limit: u32,
+    pub debugctl: u64,
+    pub sysenter_cs: u32,
+    pub sysenter_esp: u64,
+    pub sysenter_eip: u64,
+    pub pat: u64,
+    pub efer: u64,
+    pub activity: u32,
+    pub interruptibility: u32,
+    pub pending_debug: u64,
+    pub pdpte0: u64,
+    pub pdpte1: u64,
+    pub pdpte2: u64,
+    pub pdpte3: u64,
+}
+
+/// A guest segment register, as the VMCS holds it.
+#[derive(Clone, Copy)]
+pub struct SegKey {
+    pub selector: u16,
+    pub base: u64,
+    pub limit: u32,
+    pub access_rights: u32,
+}
+
+/// A shadow's guest segment registers, in `field`'s order.
+#[derive(Clone, Copy)]
+pub struct GuestSegments {
+    pub es: SegKey,
+    pub cs: SegKey,
+    pub ss: SegKey,
+    pub ds: SegKey,
+    pub fs: SegKey,
+    pub gs: SegKey,
+    pub ldtr: SegKey,
+    pub tr: SegKey,
+}
+
 /// What `run` knows its VMCS to hold: the model, and the copies of the groups, which the VMCS holds
 /// while they're kept (`inv`).
 pub struct Known {
     pub(super) model: Held,
     pub(super) stable: Option<Stable>,
     pub(super) host: Option<HostKey>,
+    pub(super) regs: Option<GuestRegs>,
+    pub(super) segments: Option<GuestSegments>,
+}
+
+/// Shadow `v`'s guest-state fields that `GuestRegs` holds.
+pub fn regs(v: &Vmcs) -> (r: GuestRegs)
+    ensures
+        r == super::spec::regs_of(*v),
+{
+    let (g, u) = (&v.checked.guest, &v.unchecked);
+    GuestRegs {
+        cr0: g.cr0,
+        cr3: g.cr3,
+        cr4: g.cr4,
+        dr7: g.dr7,
+        rsp: u.rsp,
+        rip: g.rip,
+        rflags: g.rflags,
+        gdtr_base: g.gdtr_base,
+        gdtr_limit: g.gdtr_limit,
+        idtr_base: g.idtr_base,
+        idtr_limit: g.idtr_limit,
+        debugctl: g.debugctl,
+        sysenter_cs: u.guest_sysenter_cs,
+        sysenter_esp: g.sysenter_esp,
+        sysenter_eip: g.sysenter_eip,
+        pat: g.pat,
+        efer: g.efer,
+        activity: g.activity,
+        interruptibility: g.interruptibility,
+        pending_debug: g.pending_debug,
+        pdpte0: g.pdpte0,
+        pdpte1: g.pdpte1,
+        pdpte2: g.pdpte2,
+        pdpte3: g.pdpte3,
+    }
+}
+
+/// Segment register `s`.
+fn seg(s: &Segment) -> (k: SegKey)
+    ensures
+        k == super::spec::seg_of(*s),
+{
+    SegKey { selector: s.selector, base: s.base, limit: s.limit, access_rights: s.access_rights }
+}
+
+/// Shadow `v`'s guest segment registers.
+pub fn segments(v: &Vmcs) -> (s: GuestSegments)
+    ensures
+        s == super::spec::segments_of(*v),
+{
+    let g = &v.checked.guest;
+    GuestSegments {
+        es: seg(&g.es),
+        cs: seg(&g.cs),
+        ss: seg(&g.ss),
+        ds: seg(&g.ds),
+        fs: seg(&g.fs),
+        gs: seg(&g.gs),
+        ldtr: seg(&g.ldtr),
+        tr: seg(&g.tr),
+    }
 }
 
 /// Shadow `v`'s stable control fields.
@@ -183,7 +303,7 @@ impl Known {
         ensures
             k.fields() == Map::<u32, u64>::empty(),
     {
-        Known { model: Held::unknown(), stable: None, host: None }
+        Known { model: Held::unknown(), stable: None, host: None, regs: None, segments: None }
     }
 
     /// Whether the VMCS holds host-state fields `k` (`spec::host_known`).
@@ -268,6 +388,50 @@ impl Known {
             use_type_invariant(&*self);
         }
         self.host = Some(k);
+    }
+
+    /// Keeps `r` as the guest-state fields that `GuestRegs` holds, which the VMCS holds.
+    pub(super) fn remember_regs(&mut self, r: GuestRegs)
+        requires
+            super::spec::regs_known(old(self).fields(), r),
+        ensures
+            final(self).fields() == old(self).fields(),
+            final(self).regs == Some(r),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.regs = Some(r);
+    }
+
+    /// Keeps `s` as the guest segment registers, which the VMCS holds.
+    pub(super) fn remember_segments(&mut self, s: GuestSegments)
+        requires
+            super::spec::segments_known(old(self).fields(), s),
+        ensures
+            final(self).fields() == old(self).fields(),
+            final(self).segments == Some(s),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.segments = Some(s);
+    }
+
+    /// Drops the copies of the guest state, before `run` writes it.
+    pub(super) fn forget_guest(&mut self)
+        ensures
+            final(self).fields() == old(self).fields(),
+            final(self).stable == old(self).stable,
+            final(self).host == old(self).host,
+            final(self).regs is None,
+            final(self).segments is None,
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        self.regs = None;
+        self.segments = None;
     }
 }
 

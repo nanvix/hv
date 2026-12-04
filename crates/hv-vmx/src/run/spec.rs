@@ -17,7 +17,7 @@ use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use vstd::prelude::*;
 
-use super::known::{HostKey, Known, Stable};
+use super::known::{GuestRegs, GuestSegments, HostKey, Known, SegKey, Stable};
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
 
@@ -491,12 +491,165 @@ pub open spec fn entry_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     w.insert(field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)
 }
 
+/// Shadow `v`'s guest-state fields that `GuestRegs` holds (`known::regs`).
+pub open spec fn regs_of(v: Vmcs) -> GuestRegs {
+    let (g, u) = (v.checked.guest, v.unchecked);
+    GuestRegs {
+        cr0: g.cr0,
+        cr3: g.cr3,
+        cr4: g.cr4,
+        dr7: g.dr7,
+        rsp: u.rsp,
+        rip: g.rip,
+        rflags: g.rflags,
+        gdtr_base: g.gdtr_base,
+        gdtr_limit: g.gdtr_limit,
+        idtr_base: g.idtr_base,
+        idtr_limit: g.idtr_limit,
+        debugctl: g.debugctl,
+        sysenter_cs: u.guest_sysenter_cs,
+        sysenter_esp: g.sysenter_esp,
+        sysenter_eip: g.sysenter_eip,
+        pat: g.pat,
+        efer: g.efer,
+        activity: g.activity,
+        interruptibility: g.interruptibility,
+        pending_debug: g.pending_debug,
+        pdpte0: g.pdpte0,
+        pdpte1: g.pdpte1,
+        pdpte2: g.pdpte2,
+        pdpte3: g.pdpte3,
+    }
+}
+
+/// Segment register `s` (`known::seg`).
+pub open spec fn seg_of(s: Segment) -> SegKey {
+    SegKey { selector: s.selector, base: s.base, limit: s.limit, access_rights: s.access_rights }
+}
+
+/// Shadow `v`'s guest segment registers (`known::segments`).
+pub open spec fn segments_of(v: Vmcs) -> GuestSegments {
+    let g = v.checked.guest;
+    GuestSegments {
+        es: seg_of(g.es),
+        cs: seg_of(g.cs),
+        ss: seg_of(g.ss),
+        ds: seg_of(g.ds),
+        fs: seg_of(g.fs),
+        gs: seg_of(g.gs),
+        ldtr: seg_of(g.ldtr),
+        tr: seg_of(g.tr),
+    }
+}
+
+/// Whether `e` encodes one of the guest-state fields that `GuestRegs` holds.
+pub open spec fn regs_key(e: u32) -> bool {
+    ||| e == field::GUEST_CR0
+    ||| e == field::GUEST_CR3
+    ||| e == field::GUEST_CR4
+    ||| e == field::GUEST_DR7
+    ||| e == field::GUEST_RSP
+    ||| e == field::GUEST_RIP
+    ||| e == field::GUEST_RFLAGS
+    ||| e == field::GUEST_GDTR_BASE
+    ||| e == field::GUEST_GDTR_LIMIT
+    ||| e == field::GUEST_IDTR_BASE
+    ||| e == field::GUEST_IDTR_LIMIT
+    ||| e == field::GUEST_DEBUGCTL
+    ||| e == field::GUEST_SYSENTER_CS
+    ||| e == field::GUEST_SYSENTER_ESP
+    ||| e == field::GUEST_SYSENTER_EIP
+    ||| e == field::GUEST_PAT
+    ||| e == field::GUEST_EFER
+    ||| e == field::GUEST_ACTIVITY
+    ||| e == field::GUEST_INTERRUPTIBILITY
+    ||| e == field::GUEST_PENDING_DEBUG
+    ||| e == field::GUEST_PDPTE0
+    ||| e == field::GUEST_PDPTE1
+    ||| e == field::GUEST_PDPTE2
+    ||| e == field::GUEST_PDPTE3
+}
+
+/// Whether `e` encodes a field of a guest segment register: a selector, base, limit, or access
+/// rights, of the eight that `field` lists from ES on.
+pub open spec fn segments_key(e: u32) -> bool {
+    &&& e % 2 == 0
+    &&& {
+        ||| field::GUEST_ES_SELECTOR <= e <= field::GUEST_ES_SELECTOR + 14
+        ||| field::GUEST_ES_BASE <= e <= field::GUEST_ES_BASE + 14
+        ||| field::GUEST_ES_LIMIT <= e <= field::GUEST_ES_LIMIT + 14
+        ||| field::GUEST_ES_ACCESS_RIGHTS <= e <= field::GUEST_ES_ACCESS_RIGHTS + 14
+    }
+}
+
+/// Whether a VMCS with contents `m` holds guest-state fields `r`.
+pub open spec fn regs_known(m: Map<u32, u64>, r: GuestRegs) -> bool {
+    &&& m.contains_key(field::GUEST_CR0) && m[field::GUEST_CR0] == r.cr0
+    &&& m.contains_key(field::GUEST_CR3) && m[field::GUEST_CR3] == r.cr3
+    &&& m.contains_key(field::GUEST_CR4) && m[field::GUEST_CR4] == r.cr4
+    &&& m.contains_key(field::GUEST_DR7) && m[field::GUEST_DR7] == r.dr7
+    &&& m.contains_key(field::GUEST_RSP) && m[field::GUEST_RSP] == r.rsp
+    &&& m.contains_key(field::GUEST_RIP) && m[field::GUEST_RIP] == r.rip
+    &&& m.contains_key(field::GUEST_RFLAGS) && m[field::GUEST_RFLAGS] == r.rflags
+    &&& m.contains_key(field::GUEST_GDTR_BASE) && m[field::GUEST_GDTR_BASE] == r.gdtr_base
+    &&& m.contains_key(field::GUEST_GDTR_LIMIT) && m[field::GUEST_GDTR_LIMIT] == r.gdtr_limit as u64
+    &&& m.contains_key(field::GUEST_IDTR_BASE) && m[field::GUEST_IDTR_BASE] == r.idtr_base
+    &&& m.contains_key(field::GUEST_IDTR_LIMIT) && m[field::GUEST_IDTR_LIMIT] == r.idtr_limit as u64
+    &&& m.contains_key(field::GUEST_DEBUGCTL) && m[field::GUEST_DEBUGCTL] == r.debugctl
+    &&& m.contains_key(field::GUEST_SYSENTER_CS) && m[field::GUEST_SYSENTER_CS]
+        == r.sysenter_cs as u64
+    &&& m.contains_key(field::GUEST_SYSENTER_ESP) && m[field::GUEST_SYSENTER_ESP] == r.sysenter_esp
+    &&& m.contains_key(field::GUEST_SYSENTER_EIP) && m[field::GUEST_SYSENTER_EIP] == r.sysenter_eip
+    &&& m.contains_key(field::GUEST_PAT) && m[field::GUEST_PAT] == r.pat
+    &&& m.contains_key(field::GUEST_EFER) && m[field::GUEST_EFER] == r.efer
+    &&& m.contains_key(field::GUEST_ACTIVITY) && m[field::GUEST_ACTIVITY] == r.activity as u64
+    &&& m.contains_key(field::GUEST_INTERRUPTIBILITY) && m[field::GUEST_INTERRUPTIBILITY]
+        == r.interruptibility as u64
+    &&& m.contains_key(field::GUEST_PENDING_DEBUG) && m[field::GUEST_PENDING_DEBUG]
+        == r.pending_debug
+    &&& m.contains_key(field::GUEST_PDPTE0) && m[field::GUEST_PDPTE0] == r.pdpte0
+    &&& m.contains_key(field::GUEST_PDPTE1) && m[field::GUEST_PDPTE1] == r.pdpte1
+    &&& m.contains_key(field::GUEST_PDPTE2) && m[field::GUEST_PDPTE2] == r.pdpte2
+    &&& m.contains_key(field::GUEST_PDPTE3) && m[field::GUEST_PDPTE3] == r.pdpte3
+}
+
+/// Whether a VMCS with contents `m` holds `k` as guest segment register `index`, in `field`'s
+/// order.
+pub open spec fn segment_known(m: Map<u32, u64>, index: u32, k: SegKey) -> bool {
+    let (sel, base) = (
+        (field::GUEST_ES_SELECTOR + 2 * index) as u32,
+        (field::GUEST_ES_BASE + 2 * index) as u32,
+    );
+    let (limit, rights) = (
+        (field::GUEST_ES_LIMIT + 2 * index) as u32,
+        (field::GUEST_ES_ACCESS_RIGHTS + 2 * index) as u32,
+    );
+    &&& m.contains_key(sel) && m[sel] == k.selector as u64
+    &&& m.contains_key(base) && m[base] == k.base
+    &&& m.contains_key(limit) && m[limit] == k.limit as u64
+    &&& m.contains_key(rights) && m[rights] == k.access_rights as u64
+}
+
+/// Whether a VMCS with contents `m` holds guest segment registers `s`.
+pub open spec fn segments_known(m: Map<u32, u64>, s: GuestSegments) -> bool {
+    &&& segment_known(m, 0, s.es)
+    &&& segment_known(m, 1, s.cs)
+    &&& segment_known(m, 2, s.ss)
+    &&& segment_known(m, 3, s.ds)
+    &&& segment_known(m, 4, s.fs)
+    &&& segment_known(m, 5, s.gs)
+    &&& segment_known(m, 6, s.ldtr)
+    &&& segment_known(m, 7, s.tr)
+}
+
 impl Known {
     /// Each copy that `run` keeps holds in the VMCS's model.
     #[verifier::type_invariant]
     pub open(super) spec fn inv(&self) -> bool {
         &&& self.stable matches Some(s) ==> stable_known(self.model.fields(), s)
         &&& self.host matches Some(k) ==> host_known(self.model.fields(), k)
+        &&& self.regs matches Some(r) ==> regs_known(self.model.fields(), r)
+        &&& self.segments matches Some(s) ==> segments_known(self.model.fields(), s)
     }
 }
 

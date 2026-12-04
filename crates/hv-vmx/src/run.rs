@@ -278,15 +278,20 @@ unsafe fn get(held: &mut Known, encoding: u32) -> (r: Result<u64, VmFail>)
         }),
         r is Ok && !vmx::recorded(encoding) ==> final(held).fields() == old(held).fields(),
         r is Ok ==> final(held).stable == old(held).stable && final(held).host == old(held).host,
+        r is Ok ==> final(held).regs == old(held).regs && final(held).segments == old(
+            held,
+        ).segments,
 {
     proof {
         use_type_invariant(&*held);
     }
     let ghost before = held.fields();
-    let (stable, host) = (held.stable, held.host);
+    let (stable, host, regs, segments) = (held.stable, held.host, held.regs, held.segments);
     // The copies come back once the read has left the model with them.
     held.stable = None;
     held.host = None;
+    held.regs = None;
+    held.segments = None;
     // SAFETY: the caller guarantees that `held` is the current VMCS's.
     let r = unsafe { vmx::vmread(encoding, &mut held.model) };
     if r.is_ok() {
@@ -297,6 +302,8 @@ unsafe fn get(held: &mut Known, encoding: u32) -> (r: Result<u64, VmFail>)
         }
         held.stable = stable;
         held.host = host;
+        held.regs = regs;
+        held.segments = segments;
     }
     r
 }
@@ -314,35 +321,46 @@ unsafe fn put(held: &mut Known, encoding: u32, value: u64) -> (r: Result<(), VmF
     requires
         old(held).stable is Some ==> !spec::stable_key(encoding),
         old(held).host is Some ==> !spec::host_key(encoding),
+        old(held).regs is Some ==> !spec::regs_key(encoding),
+        old(held).segments is Some ==> !spec::segments_key(encoding),
     ensures
         r is Ok ==> final(held).fields() == old(held).fields().insert(encoding, value),
         r is Ok ==> final(held).stable == old(held).stable,
         r is Ok ==> final(held).host == old(held).host,
+        r is Ok ==> final(held).regs == old(held).regs,
+        r is Ok ==> final(held).segments == old(held).segments,
 {
     proof {
         use_type_invariant(&*held);
         proofs::lemma_stable_insert(held.fields(), encoding, value);
         proofs::lemma_host_insert(held.fields(), encoding, value);
+        proofs::lemma_regs_insert(held.fields(), encoding, value);
+        proofs::lemma_segments_insert(held.fields(), encoding, value);
     }
     if !vmx::is_writable(encoding, value) {
         return Err(VmFail::Valid);
     }
-    let (stable, host) = (held.stable, held.host);
+    let (stable, host, regs, segments) = (held.stable, held.host, held.regs, held.segments);
     // The copies come back once the model has the write.
     held.stable = None;
     held.host = None;
+    held.regs = None;
+    held.segments = None;
     // SAFETY: the caller guarantees that the value is sound, and that `held` is the VMCS's.
     let r = unsafe { vmx::vmwrite(encoding, value, &mut held.model) };
     if r.is_ok() {
         held.stable = stable;
         held.host = host;
+        held.regs = regs;
+        held.segments = segments;
     }
     r
 }
 
 /// Enters the guest of the current VMCS, which `held` is of, with VMRESUME if `resume`, and
 /// VMLAUNCH if not (`vmx::vmlaunch`). `held` then has the fields that the entry keeps, and so do
-/// its copies (`vmx::kept`).
+/// its copies of the stable controls and the host state (`vmx::kept`). No guest-state field
+/// survives an entry, so it drops its copies of the guest state.
 ///
 /// # Safety
 ///
@@ -365,6 +383,8 @@ unsafe fn enter(
     let (stable, host) = (held.stable, held.host);
     held.stable = None;
     held.host = None;
+    held.regs = None;
+    held.segments = None;
     let r = if resume {
         // SAFETY: as the caller guarantees.
         unsafe { vmx::vmresume(gprs, gate, switch, &mut held.model) }
@@ -378,7 +398,7 @@ unsafe fn enter(
 }
 
 /// Writes guest segment register `s`, at index `index` in `field`'s order, to the current VMCS,
-/// which `held` is of.
+/// which `held` is of, and which keeps no copy of the guest segment registers meanwhile.
 ///
 /// # Safety
 ///
@@ -386,8 +406,10 @@ unsafe fn enter(
 unsafe fn write_segment(held: &mut Known, index: u32, s: &Segment) -> (r: Result<(), VmFail>)
     requires
         index < 8,
+        old(held).segments is None,
     ensures
         r is Ok ==> final(held).fields() == spec::segment_writes(old(held).fields(), index, *s),
+        r is Ok ==> final(held).segments is None,
 {
     proof {
         reveal(spec::segment_writes);
@@ -564,6 +586,7 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     proof {
         proofs::lemma_host_writes_ignore_held(v1.held.fields(), v0, v1.held);
     }
+    v.held.forget_guest();
     let (c, g, u) = (&v.checked.controls, &v.checked.guest, &v.unchecked);
     let held = &mut v.held;
     // SAFETY: the caller guarantees that the fields are sound.
@@ -613,14 +636,20 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
 }
 
 /// Reads guest segment register `index`, in `field`'s order, from the current VMCS, which `held`
-/// is of.
+/// is of, which then holds it as far as `held` knows. The other segment registers that `held` knew
+/// the VMCS to hold, it still does.
 ///
 /// # Safety
 ///
 /// As for `get`.
-unsafe fn read_segment(held: &mut Known, index: u32) -> Result<Segment, VmFail>
+unsafe fn read_segment(held: &mut Known, index: u32) -> (r: Result<Segment, VmFail>)
     requires
         index < 8,
+    ensures
+        r matches Ok(s) ==> spec::segment_known(final(held).fields(), index, spec::seg_of(s)),
+        r is Ok ==> forall|j: u32, k: known::SegKey|
+            j < 8 && j != index && #[trigger] spec::segment_known(old(held).fields(), j, k)
+                ==> spec::segment_known(final(held).fields(), j, k),
 {
     // SAFETY: as the caller guarantees.
     unsafe {
@@ -636,12 +665,30 @@ unsafe fn read_segment(held: &mut Known, index: u32) -> Result<Segment, VmFail>
 }
 
 /// Reads the guest state that a VM exit saved (§30.3) from the current VMCS, which `v.held` is
-/// of, into `v`.
+/// of, into `v`, and keeps copies of it in `v.held` (`read_regs`, `read_segments`).
 ///
 /// # Safety
 ///
 /// As for `get`, for `v.held`.
 unsafe fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
+    ensures
+        spec::kept(*old(v), *final(v)),
+        final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
+{
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        read_regs(v)?;
+        read_segments(v)
+    }
+}
+
+/// Reads the guest-state fields that `known::GuestRegs` holds from the current VMCS, which
+/// `v.held` is of, into `v`, and keeps a copy of them in `v.held`.
+///
+/// # Safety
+///
+/// As for `get`, for `v.held`.
+unsafe fn read_regs(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     ensures
         spec::kept(*old(v), *final(v)),
         final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
@@ -655,14 +702,6 @@ unsafe fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
         v.unchecked.rsp = get(&mut v.held, field::GUEST_RSP)?;
         v.checked.guest.rip = get(&mut v.held, field::GUEST_RIP)?;
         v.checked.guest.rflags = get(&mut v.held, field::GUEST_RFLAGS)?;
-        v.checked.guest.es = read_segment(&mut v.held, 0)?;
-        v.checked.guest.cs = read_segment(&mut v.held, 1)?;
-        v.checked.guest.ss = read_segment(&mut v.held, 2)?;
-        v.checked.guest.ds = read_segment(&mut v.held, 3)?;
-        v.checked.guest.fs = read_segment(&mut v.held, 4)?;
-        v.checked.guest.gs = read_segment(&mut v.held, 5)?;
-        v.checked.guest.ldtr = read_segment(&mut v.held, 6)?;
-        v.checked.guest.tr = read_segment(&mut v.held, 7)?;
         v.checked.guest.gdtr_base = get(&mut v.held, field::GUEST_GDTR_BASE)?;
         v.checked.guest.gdtr_limit = get(&mut v.held, field::GUEST_GDTR_LIMIT)? as u32;
         v.checked.guest.idtr_base = get(&mut v.held, field::GUEST_IDTR_BASE)?;
@@ -681,6 +720,35 @@ unsafe fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
         v.checked.guest.pdpte2 = get(&mut v.held, field::GUEST_PDPTE2)?;
         v.checked.guest.pdpte3 = get(&mut v.held, field::GUEST_PDPTE3)?;
     }
+    let r = known::regs(v);
+    v.held.remember_regs(r);
+    Ok(())
+}
+
+/// Reads the guest segment registers from the current VMCS, which `v.held` is of, into `v`, and
+/// keeps a copy of them in `v.held`.
+///
+/// # Safety
+///
+/// As for `get`, for `v.held`.
+unsafe fn read_segments(v: &mut Vmcs) -> (r: Result<(), VmFail>)
+    ensures
+        spec::kept(*old(v), *final(v)),
+        final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
+{
+    // SAFETY: as the caller guarantees.
+    unsafe {
+        v.checked.guest.es = read_segment(&mut v.held, 0)?;
+        v.checked.guest.cs = read_segment(&mut v.held, 1)?;
+        v.checked.guest.ss = read_segment(&mut v.held, 2)?;
+        v.checked.guest.ds = read_segment(&mut v.held, 3)?;
+        v.checked.guest.fs = read_segment(&mut v.held, 4)?;
+        v.checked.guest.gs = read_segment(&mut v.held, 5)?;
+        v.checked.guest.ldtr = read_segment(&mut v.held, 6)?;
+        v.checked.guest.tr = read_segment(&mut v.held, 7)?;
+    }
+    let s = known::segments(v);
+    v.held.remember_segments(s);
     Ok(())
 }
 

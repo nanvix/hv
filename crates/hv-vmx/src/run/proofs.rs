@@ -18,11 +18,11 @@ use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
-use super::known::{HostKey, Known, Stable};
+use super::known::{GuestRegs, GuestSegments, HostKey, Known, Stable};
 use super::spec::{
     Entry, control_writes, entered, entry, entry_writes, guest_writes, host_key, host_known,
-    host_of, host_writes, made, passes, ran, segment_writes, stable_key, stable_known, stable_of,
-    writes,
+    host_of, host_writes, made, passes, ran, regs_key, regs_known, segment_writes, segments_key,
+    segments_known, stable_key, stable_known, stable_of, writes,
 };
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
@@ -359,17 +359,36 @@ pub proof fn lemma_stable_insert(m: Map<u32, u64>, e: u32, x: u64)
 }
 
 /// A read that the model records returns the model's value for a field that the model has, so it
-/// keeps both copies.
+/// keeps every copy.
 pub proof fn lemma_read_keeps(m: Map<u32, u64>, e: u32, v: u64)
     requires
         m.contains_key(e) ==> v == m[e],
     ensures
         forall|s: Stable| #[trigger] stable_known(m, s) ==> stable_known(m.insert(e, v), s),
         forall|k: HostKey| #[trigger] host_known(m, k) ==> host_known(m.insert(e, v), k),
+        forall|r: GuestRegs| #[trigger] regs_known(m, r) ==> regs_known(m.insert(e, v), r),
+        forall|s: GuestSegments| #[trigger]
+            segments_known(m, s) ==> segments_known(m.insert(e, v), s),
 {
     if m.contains_key(e) {
         assert(m.insert(e, v) =~= m);
     }
+}
+
+/// A write to a field other than one that `GuestRegs` holds keeps the copy of them.
+pub proof fn lemma_regs_insert(m: Map<u32, u64>, e: u32, x: u64)
+    ensures
+        forall|r: GuestRegs| #[trigger]
+            regs_known(m, r) && !regs_key(e) ==> regs_known(m.insert(e, x), r),
+{
+}
+
+/// A write to a field other than a guest segment register's keeps the copy of them.
+pub proof fn lemma_segments_insert(m: Map<u32, u64>, e: u32, x: u64)
+    ensures
+        forall|s: GuestSegments| #[trigger]
+            segments_known(m, s) && !segments_key(e) ==> segments_known(m.insert(e, x), s),
+{
 }
 
 } // verus!
