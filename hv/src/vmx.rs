@@ -130,10 +130,13 @@ fn tables(cpu: &PerCpu) -> HostTables {
 /// state mutably (`PerCpu::vmx_mut`), and holds no mutable reference to its own.
 pub unsafe fn share(cpus: &[PerCpu]) {
     let online = || cpus.iter().filter(|cpu| cpu.online.load(Ordering::Acquire));
-    // SAFETY: this is the bootstrap processor, which reads its own VMX state and an AP's once it
-    // has seen the AP online; the APs hold theirs mutably only once the shared capabilities are
-    // published, below.
-    let vmx = |cpu: &PerCpu| unsafe { cpu.vmx() };
+    /// The VMX state of `cpu`, as the bootstrap processor reads it here.
+    fn vmx(cpu: &PerCpu) -> Option<&hv_vmx::cpu::Cpu> {
+        // SAFETY: this is the bootstrap processor, which reads its own VMX state and an AP's once
+        // it has seen the AP online; the APs hold theirs mutably only once the shared capabilities
+        // are published, below.
+        unsafe { cpu.vmx() }
+    }
     let bsp = cpus.first().and_then(vmx);
     let mut members = 0u64;
     let mut met = None;
