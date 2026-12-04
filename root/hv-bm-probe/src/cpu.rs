@@ -125,13 +125,15 @@ struct Cpus {
     cpus: Vec<Record>,
 }
 
-/// Writes each online CPU's leaves to `cpuid/cpu<N>.txt`, and cpu.json. A CPU whose CPUID fails is
-/// left out, and an MSR that can't be read is null; either fails the collector once the records are
-/// written.
+/// Writes each online CPU's leaves to `cpuid/cpu<N>.txt`, in a directory that holds only this run's
+/// dumps, and cpu.json. A CPU whose CPUID fails is left out, and an MSR that can't be read is null;
+/// either fails the collector once the records are written.
 pub fn collect(ctx: &Ctx) -> Result<()> {
+    let cpus = sys::cpus(&ctx.root)?;
+    ctx.out.clear("cpuid")?;
     let mut records = Vec::new();
     let mut failed = Vec::new();
-    for n in sys::cpus(&ctx.root)? {
+    for n in cpus {
         let leaves = match read(ctx.cpu.as_ref(), n) {
             Ok(leaves) => leaves,
             Err(error) => {

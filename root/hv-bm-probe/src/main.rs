@@ -11,8 +11,11 @@
 //! - `cpu.json`: each CPU's identity, and what hv's choice of mitigations reads;
 //! - `vmx.json`: each CPU's IA32_FEATURE_CONTROL and VMX capability MSRs;
 //! - `firmware.json`: the firmware's vendor, version, and date, Secure Boot, and the TPM;
+//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, and what hv's
+//!   checks read of them;
 //! - `summary.json`: each collector's outcome.
 
+mod acpi;
 mod cpu;
 mod firmware;
 mod out;
@@ -63,6 +66,7 @@ const COLLECTORS: &[(&str, Collector)] = &[
     ("cpu", cpu::collect),
     ("vmx", vmx::collect),
     ("firmware", firmware::collect),
+    ("acpi", acpi::collect),
 ];
 
 /// summary.json: each collector's outcome, in the order they ran.

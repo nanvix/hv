@@ -183,3 +183,17 @@ fn leaves_out_a_cpu_whose_cpuid_fails() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn drops_the_dumps_of_an_earlier_run() {
+    let dir = scratch("cpu-earlier");
+    file(&dir, "/out/cpuid/cpu7.txt", "a CPU that is now offline\n");
+    collect(&machine(&dir, hybrid())).unwrap();
+    let mut dumps: Vec<_> = fs::read_dir(dir.join("out/cpuid"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    dumps.sort();
+    assert_eq!(dumps, ["cpu0.txt", "cpu1.txt"]);
+    fs::remove_dir_all(dir).unwrap();
+}

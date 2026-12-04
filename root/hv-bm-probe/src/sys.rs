@@ -102,7 +102,9 @@ impl Cpu for Native {
     fn rdmsr(&self, cpu: u32, index: u32) -> io::Result<Option<u64>> {
         let device = format!("/dev/cpu/{cpu}/msr");
         let file = File::open(path(&self.root, &device)).map_err(|error| match error.kind() {
-            ErrorKind::NotFound => io::Error::other(format!("no {device}: is Linux's msr module loaded?")),
+            ErrorKind::NotFound => {
+                io::Error::other(format!("no {device}: is Linux's msr module loaded?"))
+            }
             _ => error,
         })?;
         let mut value = [0; 8];
