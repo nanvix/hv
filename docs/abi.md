@@ -485,9 +485,15 @@ end:
   VP index too.
 - **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
   restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
-  that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS (the
-  hypercall page's are `HvRegisterGuestOsId`, 0009_0002h, and `HvRegisterHypercall`, 0009_0001h), and as new
-  `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
+  that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS, and
+  as new `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
+- **The hypercall page's registers.** `HvRegisterHypercall` (0009_0001h) and `HvRegisterGuestOsId` (0009_0002h)
+  hold the two MSRs' values, zero when the partition is created, for a child whose MSR policy holds the page's
+  MSRs; for any other partition they fail with `UNKNOWN_REGISTER_NAME`. A VMM may read them at any time that the VP
+  is idle, such as when it needs the guest's identity. Setting the hypercall register takes any value without a
+  reserved bit, the lock bit included, so a VMM can restore or reset it. A value that enables the page, or moves
+  it, writes the page as the guest's write would, or fails with `INVALID_REGISTER_VALUE` if the child maps no frame
+  there.
 - **Flushes.** When a flush returns, none of its target VPs can use a translation that it cached before the call.
   hv flushes more than the call asks, as the TLFS allows: each target's translations, whole.
 - **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
