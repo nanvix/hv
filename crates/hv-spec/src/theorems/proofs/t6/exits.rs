@@ -85,11 +85,51 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 } else {
                     lemma_t6_to_root(s1, s2, p, cpu, exit, info);
                 },
+                Exit::Msr { msr, write } => if page_exit(v, exit) {
+                    lemma_t6_page_access(s1, s2, p, v, msr, write, info);
+                } else {
+                    lemma_t6_handled(s1, s2, p, v, exit, info);
+                },
                 _ => lemma_t6_handled(s1, s2, p, v, exit, info),
             }
         },
         _ => {},
     }
+}
+
+/// An access to the hypercall page's MSRs keeps states agreeing: it reads and writes only the
+/// VP's partition, whose page is registers too when it's outside `p`.
+pub proof fn lemma_t6_page_access(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    v: VpRef,
+    msr: nat,
+    write: bool,
+    info: ExitInfo,
+)
+    requires
+        agree(s1, s2, p),
+        s1.has_vp(v),
+    ensures
+        agree(page_access(s1, v, msr, write, info), page_access(s2, v, msr, write, info), p),
+{
+    let q = v.partition;
+    lemma_agree_vp(s1, s2, p, v);
+    lemma_agree_part(s1, s2, p, q);
+    let (t1, t2) = (page_access(s1, v, msr, write, info), page_access(s2, v, msr, write, info));
+    let (a, b) = (t1.partitions[q], t2.partitions[q]);
+    assert(t1.partitions =~= s1.partitions.insert(q, a));
+    assert(t2.partitions =~= s2.partitions.insert(q, b));
+    if q == p {
+        assert(s1.partitions[q].vps =~= s2.partitions[q].vps);
+        assert(a == b);
+    } else {
+        assert(a.vps.dom() =~= b.vps.dom());
+    }
+    lemma_agree_with_partition(s1, s2, p, q, a, b);
+    assert(t1 == s1.with_partition(q, a));
+    assert(t2 == s2.with_partition(q, b));
 }
 
 /// An exit that hv handles keeps states agreeing: its effect on the VP depends only on the VP's
