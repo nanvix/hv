@@ -9,8 +9,26 @@ use vstd::prelude::*;
 pub use crate::x64::spec::{is_page, page_addr_mask, pat_index};
 
 use super::*;
+use crate::hv::PAT;
 
 verus! {
+
+/// The memory-type code that entry `index` of hv's PAT (`hv::PAT`) holds: an MTRR's code, or 7
+/// for UC-, which MTRRs don't have.
+pub open spec fn pat_code(index: u8) -> u8 {
+    ((PAT >> (8 * index as u64)) & 0xff) as u8
+}
+
+/// The entry of hv's PAT that holds `memtype`.
+pub open spec fn pat_of(memtype: MemType) -> u8 {
+    match memtype {
+        MemType::WriteBack => 0,
+        MemType::WriteThrough => 1,
+        MemType::Uncacheable => 3,
+        MemType::WriteCombining => 4,
+        MemType::WriteProtected => 5,
+    }
+}
 
 /// What `entry` means at `level`: absent unless P (bit 0) is set; a page's entry carries its R/W
 /// (bit 1) and NX (bit 63) flags, its PAT index, and the mark (bit 11).
