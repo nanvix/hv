@@ -24,6 +24,7 @@ mod gdt;
 ))]
 mod hooks;
 mod idt;
+mod locks;
 mod log;
 mod mce;
 mod memory;
@@ -75,8 +76,8 @@ const CPUID_XSAVE: u32 = 1 << 26;
 /// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, starts the
 /// pool that the root deposits frames into, moves to its own page tables, logs a summary of the
 /// BootInfo, starts the other CPUs, checks that NMI kicks reach every CPU, logs the DMA faults that
-/// VT-d recorded, and shares what the root's vCPUs need. Then it stops, since nothing loads the
-/// root kernel yet.
+/// VT-d recorded, and shares what the root's vCPUs need. Then it runs the root's bootstrap vCPU,
+/// or stops while nothing loads the root kernel.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -126,6 +127,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let _boot = log::start_persistent(layout.persistent_log);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
+    // Firmware must have locked the registers that place memory and closed SMRAM, or the root
+    // could remap memory around hv or write SMM code (docs/architecture/boot.md, "VT-d first").
+    locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
     let (dmar, io) = {
@@ -147,6 +151,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-takeover")]
     hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
     let ept = root::build(&table, &regions);
+    #[cfg(feature = "test-root")]
+    root::smoke::reserve(&table);
     #[cfg(feature = "test-dma")]
     hooks::dma::probe(&mut vtd, &table, layout.pool);
     frames::start(table, boot.hv.deposit_limit);
@@ -218,8 +224,13 @@ extern "C" fn main(boot_info: u64) -> ! {
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
+            partition_cap: boot.hv.partition_cap(),
         },
     );
+    // The root kernel's loader gives the bootstrap processor's root vCPU its start state
+    // (linux-direct-boot); until then, only the test guest runs as the root.
+    #[cfg(feature = "test-root")]
+    root::run(cpu, Some(&root::smoke::start));
     stop::done()
 }
 

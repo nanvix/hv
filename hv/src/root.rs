@@ -26,6 +26,8 @@
 mod ept;
 mod platform;
 mod policy;
+#[cfg(feature = "test-root")]
+pub mod smoke;
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -146,12 +148,21 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<u64> {
 /// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT
 /// whose root is `ept`, the capabilities that the CPUs share, the intercept filter of the root's
 /// policies, the platform's `facts`, and whether another hypervisor runs hv. Without the EPT or
-/// the capabilities, it publishes that hv runs no root. Only the first call publishes.
+/// the capabilities, it publishes that hv runs no root, and so it does where the processor forces
+/// external-interrupt exiting: the root takes its interrupts natively, and the loop has no way to
+/// hand it one that exits, which would exit again at each entry. Only the first call publishes.
 pub fn share(ept: Option<u64>, facts: Facts) {
     if SHARED.claimed.swap(true, Ordering::AcqRel) {
         return;
     }
     let record = match (ept, vmx::shared()) {
+        (Some(_), Some(caps)) if caps.forced.external_interrupt => {
+            error!(
+                "no root to run: the processor forces external-interrupt exiting, and the root \
+                 takes its interrupts natively"
+            );
+            None
+        }
         (Some(ept), Some(caps)) => {
             let bitmaps = &raw mut BITMAPS;
             // SAFETY: only the call that claimed the record fills the bitmaps, before it publishes
@@ -232,9 +243,10 @@ impl signal::Local for Local {
 }
 
 /// How the root vCPU of the CPU with index `index` waits for its SIPI: spinning on its latch, as
-/// `sipi::Spin` does. A vCPU that waits for a SIPI drops the NMIs that reach it, so each wait ends
-/// by dropping those that came meanwhile; an NMI that comes once the SIPI has started the vCPU
-/// stays owed.
+/// `sipi::Spin` does, until the latch holds signals, then dropping the NMIs that came meanwhile,
+/// as a processor that waits for a SIPI drops them. hv takes the latch's signals only after such a
+/// wait (`run`), which returns at once if they're already there, so the drop comes before the SIPI
+/// starts the vCPU, never after: an NMI that comes once the drop is done stays owed.
 struct Parked {
     index: usize,
 }
@@ -293,12 +305,18 @@ fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
 /// Runs the root vCPU of `cpu`, a CPU with the root role, for good, once the bootstrap processor
 /// has shared what the vCPUs need (`share`). The bootstrap processor's vCPU starts in the state
 /// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at
-/// once if hv runs no root, or if the CPU isn't in VMX operation, so it runs no root vCPU.
+/// once if hv runs no root, or if the CPU doesn't run guests (`vmx::runs_guests`): it isn't in VMX
+/// operation, or the bootstrap processor left it out of the shared capabilities, so it runs no
+/// root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`).
 pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let Some(record) = shared() else {
         return;
     };
     let index = cpu.index as usize;
+    if !vmx::runs_guests(cpu.index) {
+        error!("root vCPU {index}: none, the CPU doesn't run guests");
+        return;
+    }
     // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
     // that the CPUs share before it published the record, and only this loop holds the CPU's VMX
     // state from now on.
@@ -337,6 +355,22 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let mut held: Option<u8> = None;
     loop {
         GATES[index].swap(0, Ordering::SeqCst);
+        if block.activity() == Activity::WaitForSipi {
+            // A vCPU that waits for its SIPI, as an AP's does at first, is the root's, as a
+            // processor in the wait-for-SIPI state is: the watchdog doesn't time hv meanwhile. It
+            // waits before the park first takes its latch, even if a SIPI is latched already.
+            watchdog::leave();
+            let parked = Parked { index };
+            latch::Wait::wait(&parked, latch);
+            if latch::park(latch, &mut block, &mut local, bsp, signature, &parked)
+                == signal::Next::Reset
+            {
+                reset(index, "INIT at the bootstrap processor's vCPU");
+            }
+            watchdog::enter();
+            started(index, &block);
+            continue;
+        }
         let pending = latch.take();
         if pending.init {
             info!("root vCPU {index}: INIT");
@@ -345,27 +379,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             vmx.flush(Flush::Vp(VPID));
             held = None;
         }
-        let waiting = block.activity() == Activity::WaitForSipi;
         match signal::apply(&mut block, &mut local, bsp, pending, signature) {
             signal::Next::Enter => {
-                if pending.sipi.is_some() && (pending.init || waiting) {
+                if pending.sipi.is_some() && pending.init {
                     started(index, &block);
                 }
             }
-            signal::Next::Park => {
-                // A vCPU that waits for its SIPI is the root's, as a processor in the
-                // wait-for-SIPI state is: the watchdog doesn't time hv meanwhile.
-                watchdog::leave();
-                let parked = Parked { index };
-                if latch::park(latch, &mut block, &mut local, bsp, signature, &parked)
-                    == signal::Next::Reset
-                {
-                    reset(index, "INIT at the bootstrap processor's vCPU");
-                }
-                watchdog::enter();
-                started(index, &block);
-                continue;
-            }
+            // INIT left the vCPU waiting for its SIPI: the loop parks it next.
+            signal::Next::Park => continue,
             signal::Next::Reset => reset(index, "INIT at the bootstrap processor's vCPU"),
         }
         local.nmi |= NMIS[index].swap(false, Ordering::SeqCst);

@@ -1,21 +1,31 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
+use hv_abi_verus::policy::call_code::{
+    GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
+};
 use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
 use hv_abi_verus::policy::{
     HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX,
 };
 use hv_abi_verus::register::register_name;
+use hv_abi_verus::vp::call_code::{
+    CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS, SET_VP_STATE,
+};
+use hv_abi_verus::vp::state_type;
+use hv_hypercall::handler::VpCalls;
 use hv_hypercall::page::Page;
+use hv_hypercall::vmcall::VmcallRegs;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
 use hv_mm::table::FrameTable;
 
 use super::*;
 use crate::doubles::ports::{Cpus, Domain, RootMap, Space, ram};
-use crate::doubles::vps::{Directory, HIDDEN_LEAF, INVALID};
+use crate::doubles::vps::{Directory, HIDDEN_LEAF, INVALID, STATE_SIZE, reset_state};
 use crate::partition::TSC_OFFSET;
 use crate::ports::vps::MAX_VPS;
 
@@ -425,7 +435,7 @@ fn delete_vp_takes_a_64_bit_index_and_fails_on_a_running_vp() {
 }
 
 #[test]
-fn translate_gva_writes_its_result_and_refuses_reserved_flags() {
+fn translate_gva_writes_its_result_and_refuses_reserved_bits() {
     let mut t = child_with_vp(true);
     let mut out = [0xff; PAGE_SIZE];
     let cases = [
@@ -449,6 +459,16 @@ fn translate_gva_writes_its_result_and_refuses_reserved_flags() {
     let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::SUCCESS, 16));
     assert_eq!(out[..16], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // A register page with a reserved dirty bit fails the call, which leaves the page as it was.
+    let mut registers = [0; PAGE_SIZE];
+    put(&mut registers, 4, 1 << 5, 4);
+    t.directory()
+        .register_pages
+        .get_mut()
+        .insert((1, 0), registers);
+    let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INVALID_PARAMETER, 0));
+    assert_eq!(t.directory().register_pages.borrow()[&(1, 0)], registers);
     t.directory().running.insert((1, 0), 3);
     let (st, length, ..) = t.translate_gva_call(pre(), ME, &page, &mut out);
     assert_eq!((st, length), (code::INVALID_VP_STATE, 0));
@@ -474,7 +494,10 @@ fn get_vp_registers_writes_16_bytes_per_name_from_the_register_page() {
     let mut registers = [0; PAGE_SIZE];
     put(&mut registers, 4, 1, 4);
     put(&mut registers, 8, 7, 8);
-    t.directory().register_pages.insert((1, 0), registers);
+    t.directory()
+        .register_pages
+        .get_mut()
+        .insert((1, 0), registers);
     let mut out = [0xff; PAGE_SIZE];
     let page = get_registers(1, 0, 2, &[rip, rax, rip]);
     let (st, length, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
@@ -497,7 +520,10 @@ fn get_vp_registers_writes_16_bytes_per_name_from_the_register_page() {
     }
     // A reserved dirty bit, and a VP that runs.
     put(&mut registers, 4, 1 << 5, 4);
-    t.directory().register_pages.insert((1, 0), registers);
+    t.directory()
+        .register_pages
+        .get_mut()
+        .insert((1, 0), registers);
     let page = get_registers(1, 0, 1, &[rip]);
     let (st, ..) = t.get_vp_registers_call(pre(), ME, &page, &mut out);
     assert_eq!(st, code::INVALID_PARAMETER);
@@ -564,6 +590,109 @@ fn set_vp_registers_takes_the_last_value_per_name_and_checks_every_value_first()
         t.set_vp_registers_call(pre(), ME, &page).0,
         code::INVALID_VP_STATE
     );
+}
+
+/// The VMCALL registers of a call with code `code`, fast if `fast`, and RDX and R8 `rdx` and `r8`.
+fn vmcall(code: u16, fast: bool, rdx: u64, r8: u64) -> VmcallRegs {
+    let fast = if fast { 1 << 16 } else { 0 };
+    VmcallRegs {
+        rcx: u64::from(code) | fast,
+        rdx,
+        r8,
+        ss_attributes: 0,
+    }
+}
+
+#[test]
+fn vp_calls_reach_their_adapters_by_call_code() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let mut out = [0xff; PAGE_SIZE];
+    let mut call = |t: &mut Table, regs: VmcallRegs, input: &Page| {
+        let (st, length, ..) = t.vp_call(pre(), ME, regs, input, &mut out);
+        (st, length)
+    };
+    let none = [0; PAGE_SIZE];
+    let ok = (code::SUCCESS, 0);
+    let page = msr_policy(1, 0, 0, &[]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_MSR_POLICY.0, false, 0, 0), &page),
+        ok
+    );
+    let page = hypercall_policy(1, 0, 0, &[]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_HYPERCALL_POLICY.0, false, 0, 0), &page),
+        ok
+    );
+    // SET_MSR_POLICY takes these two ranges, but SET_HYPERCALL_POLICY reads two call codes, and hv
+    // has no fast path yet to take them.
+    let page = msr_policy(1, 2, 0, &[(0x174, 0x176), (0xc000_0080, 0xc000_0080)]);
+    let invalid = (code::INVALID_PARAMETER, 0);
+    assert_eq!(
+        call(&mut t, vmcall(SET_HYPERCALL_POLICY.0, false, 0, 0), &page),
+        invalid
+    );
+    let page = create_vp(1, 0, 0, [0x30, 0x31]);
+    assert_eq!(call(&mut t, vmcall(CREATE_VP.0, false, 0, 0), &page), ok);
+    let page = vp_cpuid(1, 0, 1, &[(HIDDEN_LEAF, 0, 0, 0, 0)]);
+    let refused = (code::CPUID_FEATURE_VALIDATION_ERROR, 0);
+    assert_eq!(
+        call(&mut t, vmcall(SET_VP_CPUID.0, false, 0, 0), &page),
+        refused
+    );
+    let page = interrupt(1, 0, NMI.0, 0, 0);
+    assert_eq!(
+        call(&mut t, vmcall(ASSERT_INTERRUPT.0, false, 0, 0), &page),
+        ok
+    );
+    let rip = register_name::RIP.0;
+    let page = set_registers(1, 0, 1, &[(rip, 0x1000, 0)]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_VP_REGISTERS.0, false, 0, 0), &page),
+        ok
+    );
+    let page = get_registers(1, 0, 1, &[rip]);
+    let read = (code::SUCCESS, 16);
+    assert_eq!(
+        call(&mut t, vmcall(GET_VP_REGISTERS.0, false, 0, 0), &page),
+        read
+    );
+    // The state calls. GET_VP_STATE reports the state's size, in 8 bytes, even with no pages to
+    // hold the state, and writes the state to its first page.
+    let xsave = state_type::XSAVE.0;
+    let size = (STATE_SIZE as u64).to_le_bytes();
+    let mut sized = [0xff; PAGE_SIZE];
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    let regs = vmcall(GET_VP_STATE.0, false, 0, 0);
+    let (st, length, ..) = t.vp_call(pre(), ME, regs, &page, &mut sized);
+    assert_eq!(
+        (st, length, sized[..8] == size),
+        (code::INSUFFICIENT_BUFFER, 8, true)
+    );
+    let mut sized = [0xff; PAGE_SIZE];
+    let page = state(1, 0, xsave, 1, 0, &[0x40]);
+    let regs = vmcall(GET_VP_STATE.0, false, 0, 0);
+    let (st, length, ..) = t.vp_call(pre(), ME, regs, &page, &mut sized);
+    assert_eq!((st, length, sized[..8] == size), (code::SUCCESS, 8, true));
+    // SET_VP_STATE takes the area back from that page, with XMM0 changed, and has no output.
+    let mut area = t.directory().root.borrow()[&0x40];
+    area[160..176].copy_from_slice(&3u128.to_le_bytes());
+    t.directory().root.borrow_mut().insert(0x40, area);
+    assert_eq!(call(&mut t, vmcall(SET_VP_STATE.0, false, 0, 0), &page), ok);
+    assert_eq!(t.directory().regs[&(1, 0)][&register_name::XMM0.0], 3);
+    let page = translate(1, 0, 0, 0, 5);
+    assert_eq!(
+        call(&mut t, vmcall(TRANSLATE_GVA.0, false, 0, 0), &page),
+        read
+    );
+    let page = supported(1, 0, &[(7, 0)]);
+    assert_eq!(
+        call(&mut t, vmcall(GET_SUPPORTED_CPUID.0, false, 0, 0), &page),
+        read
+    );
+    assert_eq!(call(&mut t, vmcall(DELETE_VP.0, true, 1, 0), &none), ok);
+    let gone = (code::INVALID_VP_INDEX, 0);
+    assert_eq!(call(&mut t, vmcall(DELETE_VP.0, true, 1, 0), &none), gone);
 }
 
 #[test]
@@ -671,6 +800,97 @@ fn passes_the_abi_access_rights_both_ways() {
     );
     assert_eq!(MemoryCalls::query_gpa(&t, pre(), 1, 6), Ok(None));
     MemoryCalls::end_reps(&mut t, pre());
+}
+
+/// GET_VP_STATE's and SET_VP_STATE's input for VP `index` of child `p`: the state type `kind`, the
+/// count `count`, the reserved field `reserved`, and the pages `pages`.
+fn state(p: u64, index: u32, kind: u32, count: u32, reserved: u32, pages: &[u64]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, index.into(), 4);
+    put(&mut page, 12, kind.into(), 4);
+    put(&mut page, 16, count.into(), 4);
+    put(&mut page, 20, reserved.into(), 4);
+    for (k, &frame) in pages.iter().enumerate() {
+        put(&mut page, 24 + 8 * k, frame, 8);
+    }
+    page
+}
+
+#[test]
+fn get_vp_state_reports_the_size_even_when_the_pages_cannot_hold_the_state() {
+    let mut t = child_with_vp(true);
+    let (xsave, apic) = (state_type::XSAVE.0, state_type::APIC.0);
+    let size = (STATE_SIZE as u64).to_le_bytes();
+    let mut out = [0xff; PAGE_SIZE];
+    // A VMM asks for the size with no pages.
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INSUFFICIENT_BUFFER, 8));
+    assert_eq!(out[..8], size);
+    let mut out = [0xff; PAGE_SIZE];
+    let page = state(1, 0, xsave, 2, 0, &[0x40, 0x41]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::SUCCESS, 8));
+    assert_eq!(out[..8], size);
+    assert_eq!(out[8], 0xff);
+    let first = t.directory().root.borrow()[&0x40];
+    assert_eq!(first[..STATE_SIZE], reset_state()[..]);
+    let cases = [
+        (state(1, 0, xsave, 1, 1, &[0x40]), code::INVALID_PARAMETER),
+        (state(1, 0, 3, 1, 0, &[0x40]), code::INVALID_PARAMETER),
+        (state(1, 0, xsave, 510, 0, &[]), code::INVALID_PARAMETER),
+        (state(1, 0, apic, 1, 0, &[0x40]), code::FEATURE_UNAVAILABLE),
+        (
+            state(1, 0, xsave, 2, 0, &[0x40, 0x150]),
+            code::ACCESS_DENIED,
+        ),
+        (state(2, 0, xsave, 0, 0, &[]), code::INVALID_PARTITION_ID),
+        (state(1, 1, xsave, 0, 0, &[]), code::INVALID_VP_INDEX),
+    ];
+    for (page, status) in cases {
+        let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+        assert_eq!((st, length), (status, 0));
+    }
+    // A VP that runs fails as the call's validity says, whatever the pages.
+    t.directory().running.insert((1, 0), 3);
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    let (st, length, ..) = t.get_vp_state_call(pre(), ME, &page, &mut out);
+    assert_eq!((st, length), (code::INVALID_VP_STATE, 0));
+}
+
+#[test]
+fn set_vp_state_takes_an_area_that_the_vp_can_take_from_the_first_page() {
+    let mut t = child_with_vp(true);
+    let xsave = state_type::XSAVE.0;
+    let mut area = [0; PAGE_SIZE];
+    area[..STATE_SIZE].copy_from_slice(&reset_state());
+    area[160..176].copy_from_slice(&3u128.to_le_bytes());
+    t.directory().root.borrow_mut().insert(0x40, area);
+    let page = state(1, 0, xsave, 1, 0, &[0x40]);
+    assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, code::SUCCESS);
+    assert_eq!(t.directory().regs[&(1, 0)][&register_name::XMM0.0], 3);
+    // A copy that the VP can't take, pages that can't hold the state, and the header's checks.
+    area[520] = 0;
+    t.directory().root.borrow_mut().insert(0x41, area);
+    let cases = [
+        (state(1, 0, xsave, 1, 0, &[0x41]), code::INVALID_PARAMETER),
+        (state(1, 0, xsave, 0, 0, &[]), code::INSUFFICIENT_BUFFER),
+        (state(1, 0, xsave, 1, 0, &[0x150]), code::ACCESS_DENIED),
+        (
+            state(2, 0, xsave, 1, 0, &[0x40]),
+            code::INVALID_PARTITION_ID,
+        ),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.set_vp_state_call(pre(), ME, &page).0, status);
+    }
+    t.directory().running.insert((1, 0), 3);
+    let page = state(1, 0, xsave, 0, 0, &[]);
+    assert_eq!(
+        t.set_vp_state_call(pre(), ME, &page).0,
+        code::INVALID_VP_STATE
+    );
 }
 
 #[test]

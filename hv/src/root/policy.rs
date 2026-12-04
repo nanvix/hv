@@ -8,8 +8,6 @@
 //! The bootstrap processor finds the platform's part at boot (`Facts`), and each CPU reads its
 //! own values as it starts its root vCPU.
 
-use core::sync::atomic::Ordering;
-
 use hv_abi::discovery::{GUEST_WIDTH, LEAF_MAX, MAX_VPS, Privileges, SIGNATURE, VERSION};
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas::{self, GenericAddress};
@@ -25,7 +23,7 @@ use hv_vp::root::Policy;
 
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
-use crate::stop;
+use crate::{stop, vmx};
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
@@ -47,14 +45,18 @@ pub struct Facts {
     pub io: io::Config,
     /// The TSC's frequency in Hz, which the discovery leaves report.
     pub tsc_hz: u64,
+    /// The most partitions that hv hosts, the root's included, as hv set it at boot from
+    /// `hv.toml` (`HvMemory::partition_cap`), which the limits leaf reports.
+    pub partition_cap: u32,
 }
 
 /// The root's port policy, for hv's console on port `serial_port` and the FADT `fadt`, whose
 /// DSDT `memory` holds. Stops hv where the policy couldn't police a register that requests a sleep
 /// state: a sleep control register (hardware-reduced ACPI), whose layout it doesn't know, in any
-/// address space; a PM1 control register outside I/O space; or one shorter than ACPI allows, whose
-/// byte that requests a sleep state it couldn't tell. The firmware's S4BIOS request goes through
-/// the SMI command port, which the policy polices wherever the FADT names one.
+/// address space; a PM1 control register outside I/O space; one shorter than ACPI allows, whose
+/// byte that requests a sleep state it couldn't tell; or a PM1 control register or SMI command
+/// port past port FFFFh, which names no port that it could police. The firmware's S4BIOS request
+/// goes through the SMI command port, which the policy polices wherever the FADT names one.
 pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io::Config {
     let mut config = io::Config {
         com1: serial_port == io::COM1,
@@ -94,13 +96,18 @@ pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io
     if (config.pm1a.is_some() || config.pm1b.is_some()) && len < 2 {
         stop::fatal(|| error!("hv refuses to start: PM1_CNT_LEN is {len}"));
     }
-    config.smi = u16::try_from(fadt.smi_cmd)
-        .ok()
-        .filter(|&port| port != 0)
-        .map(|port| io::Smi {
-            port,
-            s4bios: fadt.s4bios_req,
+    let Ok(smi_cmd) = u16::try_from(fadt.smi_cmd) else {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: the FADT's SMI_CMD, {:#x}, isn't an I/O port",
+                fadt.smi_cmd
+            )
         });
+    };
+    config.smi = (smi_cmd != 0).then_some(io::Smi {
+        port: smi_cmd,
+        s4bios: fadt.s4bios_req,
+    });
     let dsdt = match fadt.x_dsdt {
         Some(address) if address != 0 => address,
         _ => u64::from(fadt.dsdt),
@@ -118,10 +125,12 @@ pub fn io(serial_port: u16, fadt: Option<&Fadt>, memory: &impl AcpiMemory) -> io
 
 /// A PM1 control register of `len` bytes, at the I/O port that the FADT's extended field
 /// `extended`, which the FADT calls `name`, gives, or else its legacy field `legacy`: none if
-/// neither names one. Stops hv if the extended field names a register outside I/O space, which the
-/// port policy couldn't police.
+/// neither names one. Stops hv if the extended field names a register outside I/O space, or one
+/// that starts past its first port's bit 0, which the port policy couldn't police: it reads SLP_EN
+/// in the register's second byte. Stops hv too if the field names a port past FFFFh, which isn't
+/// an I/O port: the firmware's register is then one that hv can't know.
 fn pm1(name: &str, legacy: u32, extended: Option<GenericAddress>, len: u16) -> Option<Pm1> {
-    let port = match extended {
+    let (port, field) = match extended {
         Some(block) if block.address != 0 => {
             if block.space_id != gas::SYSTEM_IO {
                 stop::fatal(|| {
@@ -132,11 +141,27 @@ fn pm1(name: &str, legacy: u32, extended: Option<GenericAddress>, len: u16) -> O
                     )
                 });
             }
-            block.address
+            if block.bit_offset != 0 {
+                stop::fatal(|| {
+                    error!(
+                        "hv refuses to start: the FADT's {name}, at port {:#x}, starts at bit {}, \
+                         a sleep register that hv doesn't police",
+                        block.address, block.bit_offset
+                    )
+                });
+            }
+            (block.address, name)
         }
-        _ => u64::from(legacy),
+        _ => (u64::from(legacy), name.trim_start_matches("X_")),
     };
-    let port = u16::try_from(port).ok().filter(|&port| port != 0)?;
+    if port == 0 {
+        return None;
+    }
+    let Ok(port) = u16::try_from(port) else {
+        stop::fatal(|| {
+            error!("hv refuses to start: the FADT's {field}, {port:#x}, isn't an I/O port")
+        });
+    };
     Some(Pm1 { port, len })
 }
 
@@ -199,32 +224,33 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
         msr,
         io: facts.io,
         xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
-        discovery: discovery(facts.tsc_hz),
+        discovery: discovery(facts.tsc_hz, facts.partition_cap),
         halt_state: caps.halt_state,
     }
 }
 
-/// hv's discovery leaves, 4000_0000H to 4000_0005H, for a TSC of `tsc_hz` Hz (hv-abi's
-/// `discovery`): v0 offers no features, and the root may make every call.
-fn discovery(tsc_hz: u64) -> [Regs; 6] {
+/// hv's discovery leaves, 4000_0000H to 4000_0005H, for a TSC of `tsc_hz` Hz and a cap of
+/// `partition_cap` partitions (hv-abi's `discovery`, and hv-spec's `abi::discovery` without fast
+/// paths): v0 offers no features, and the root may make every call.
+fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 6] {
     let regs = |eax, ebx, ecx, edx| Regs { eax, ebx, ecx, edx };
     [
         regs(LEAF_MAX, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
         regs(VERSION, 0, 0, 0),
         regs(0, 0, 0, 0),
         regs(Privileges::ROOT.0, 0, 0, 0),
-        regs(MAX_VPS, GUEST_WIDTH, 0, 0),
+        regs(MAX_VPS, GUEST_WIDTH, partition_cap, 0),
         regs(tsc_hz as u32, (tsc_hz >> 32) as u32, 0, 0),
     ]
 }
 
 /// For each topology level type, 1 (SMT) to 6 (die group), that CPUID leaf 1FH, or else 0BH,
 /// lists, the number of the root's logical processors in `cpu`'s domain at that level: the CPUs
-/// that run root vCPUs, the root-role CPUs that came online as in the ICR emulation's table
-/// (`sipi::root_cpus`), whose x2APIC IDs agree with `cpu`'s above the level's shift. 0 for the
-/// others keeps the CPU's own counts. The processor has a leaf where the maximum basic leaf
-/// reaches it and its subleaf 0 reports a nonzero EBX[15:0], as the SDM detects leaves 1FH and
-/// 0BH: a processor may report 1FH empty and list its topology in 0BH.
+/// that run root vCPUs, the root-role CPUs that run guests (`vmx::runs_guests`), whose x2APIC IDs
+/// agree with `cpu`'s above the level's shift. 0 for the others keeps the CPU's own counts. The
+/// processor has a leaf where the maximum basic leaf reaches it and its subleaf 0 reports a nonzero
+/// EBX[15:0], as the SDM detects leaves 1FH and 0BH: a processor may report 1FH empty and list its
+/// topology in 0BH.
 fn topology(cpu: &PerCpu) -> [u16; 6] {
     let mut counts = [0; 6];
     let max = cpu::cpuid(0, 0).eax;
@@ -244,7 +270,7 @@ fn topology(cpu: &PerCpu) -> [u16; 6] {
                 .iter()
                 .filter(|c| {
                     c.role == Role::Root
-                        && c.online.load(Ordering::Acquire)
+                        && vmx::runs_guests(c.index)
                         && c.apic_id >> shift == cpu.apic_id >> shift
                 })
                 .count();
