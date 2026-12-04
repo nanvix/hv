@@ -209,11 +209,15 @@ pub struct Cpu {
 /// The platform as hv found and set it up at boot (§4.2, docs/threat-model.md). No step changes
 /// it.
 pub struct Platform {
-    /// The chipset and firmware lock bits are closed. hv refuses to start otherwise, so the root
-    /// can't use the devices and MMIO it owns to change how memory decodes or to bypass the
-    /// IOMMUs. The root keeps what those lock bits fix: PCI configuration (ports CF8h and CFCh, and
-    /// ECAM), the SMI command port, and the chipset's decode registers, such as TOLUD, TOUUD, the
-    /// remap range, TSEG, and the VT-d BAR.
+    /// The chipset's memory decode and the IOMMUs' register windows are fixed. The host
+    /// bridge's lock bits are closed, which fixes decode registers such as TOLUD, TOUUD, the remap
+    /// range, and TSEG. MSR_BIOS_DONE's IA_UNTRUSTED is set too, which makes every host-bridge
+    /// register that the OS may write read-only outside SMM, the ones without a lock bit included:
+    /// MCHBAR, PCIEXBAR, and the VT-d register windows. hv refuses to start otherwise, so it
+    /// supports only the families that have IA_UNTRUSTED, unless a development-only override
+    /// waives the check. So the root can't use the devices and MMIO it owns to change how memory
+    /// decodes or to bypass the IOMMUs, and it keeps PCI configuration (ports CF8h and CFCh, and
+    /// ECAM) and the SMI command port.
     pub locked: bool,
     /// SMT is on, which takes an explicit opt-in. It's off by default: hv then starts every sibling
     /// thread once and parks it, so only one hardware thread per core runs partitions.

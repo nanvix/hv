@@ -4,7 +4,8 @@
 //! The speculation mitigations that hv applies on every partition change, chosen from what each
 //! CPU enumerates (docs/architecture/partitions-and-world-switch.md, "Speculation mitigations").
 //! Hybrid CPUs enumerate differently by core type (RFDS affects only the Alder Lake E-cores), so
-//! each CPU chooses its own from its own CPUID and IA32_ARCH_CAPABILITIES.
+//! each CPU chooses its own from its own CPUID and IA32_ARCH_CAPABILITIES. Intel enumerates IBPB
+//! and IA32_SPEC_CTRL's controls in CPUID leaf 7, and AMD in leaf 80000008H, so hv reads both.
 //!
 //! When each applies:
 //! - IBPB, on every partition change: before hv enters a child after the root, and before it
@@ -20,7 +21,9 @@
 //!   then can't steer hv's indirect branches.
 //!
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
-//! runs with it, can restore it on any CPU.
+//! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
+//! does between CPUs, so only the CPUs that enumerate the boot CPU's controls of the MSR run
+//! children (`Enumerated::same_controls`).
 
 use vstd::prelude::*;
 
@@ -32,8 +35,18 @@ verus! {
 /// CPUID.(EAX=7,ECX=0):EDX's MD_CLEAR: VERW clears the CPU's buffers.
 pub const MD_CLEAR: u32 = 1 << 10;
 
-/// CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB: IA32_PRED_CMD has IBPB.
+/// CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB: IA32_PRED_CMD has IBPB, and IA32_SPEC_CTRL has IBRS.
 pub const IBRS_IBPB: u32 = 1 << 26;
+
+/// CPUID.(EAX=7,ECX=0):EDX's STIBP: IA32_SPEC_CTRL has STIBP.
+pub const STIBP: u32 = 1 << 27;
+
+/// CPUID.(EAX=7,ECX=0):EDX's SSBD: IA32_SPEC_CTRL has SSBD.
+pub const SSBD: u32 = 1 << 31;
+
+/// CPUID.(EAX=7,ECX=0):EDX's bits of which any one enumerates IA32_SPEC_CTRL: IBRS_IBPB, STIBP, and
+/// SSBD.
+pub const SPEC_CTRL_MSR: u32 = IBRS_IBPB | STIBP | SSBD;
 
 /// CPUID.(EAX=7,ECX=0):EDX's L1D_FLUSH: IA32_FLUSH_CMD has L1D_FLUSH.
 pub const L1D_FLUSH: u32 = 1 << 28;
@@ -43,6 +56,33 @@ pub const ARCH_CAPABILITIES: u32 = 1 << 29;
 
 /// CPUID.(EAX=7,ECX=2):EDX's BHI_CTRL: IA32_SPEC_CTRL has BHI_DIS_S.
 pub const BHI_CTRL: u32 = 1 << 4;
+
+/// CPUID.(EAX=7,ECX=2):EDX's bits that enumerate controls of IA32_SPEC_CTRL: PSFD, IPRED_CTRL,
+/// RRSBA_CTRL, DDPD_U, and BHI_CTRL.
+pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
+
+/// AMD's CPUID.80000008H:EBX IBPB: IA32_PRED_CMD has IBPB.
+pub const AMD_IBPB: u32 = 1 << 12;
+
+/// AMD's CPUID.80000008H:EBX IBRS: IA32_SPEC_CTRL has IBRS.
+pub const AMD_IBRS: u32 = 1 << 14;
+
+/// AMD's CPUID.80000008H:EBX STIBP: IA32_SPEC_CTRL has STIBP.
+pub const AMD_STIBP: u32 = 1 << 15;
+
+/// AMD's CPUID.80000008H:EBX SSBD: IA32_SPEC_CTRL has SSBD.
+pub const AMD_SSBD: u32 = 1 << 24;
+
+/// AMD's CPUID.80000008H:EBX PSFD: IA32_SPEC_CTRL has PSFD.
+pub const AMD_PSFD: u32 = 1 << 28;
+
+/// AMD's CPUID.80000008H:EBX bits of which any one enumerates IA32_SPEC_CTRL: IBRS, STIBP, and
+/// SSBD.
+pub const AMD_SPEC_CTRL_MSR: u32 = AMD_IBRS | AMD_STIBP | AMD_SSBD;
+
+/// AMD's CPUID.80000008H:EBX bits that enumerate controls of IA32_SPEC_CTRL: IBRS, STIBP, SSBD, and
+/// PSFD.
+pub const AMD_SPEC_CTRL_CONTROLS: u32 = AMD_SPEC_CTRL_MSR | AMD_PSFD;
 
 /// IA32_ARCH_CAPABILITIES's RDCL_NO: L1TF doesn't affect the CPU.
 pub const RDCL_NO: u64 = 1 << 0;
@@ -82,12 +122,15 @@ pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
 pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 
 /// What a CPU enumerates for its mitigations: CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX,
-/// and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist.
+/// and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as Intel does, and
+/// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, which
+/// reads as 0 where the leaf doesn't exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enumerated {
     pub leaf7_edx: u32,
     pub leaf7_2_edx: u32,
     pub arch_capabilities: u64,
+    pub leaf8000_0008_ebx: u32,
 }
 
 /// How hv mitigates Branch History Injection.
@@ -113,7 +156,8 @@ pub struct Mitigations {
 
 /// What hv's IA32_SPEC_CTRL can hold, given the CPUs seen so far: it's one value on every CPU, so
 /// that hv's NMI handler can restore it anywhere. It exists if every CPU has the MSR, and sets IBRS
-/// if every CPU has enhanced IBRS, and BHI_DIS_S if every CPU has BHI_CTRL.
+/// if every CPU has enhanced IBRS, and BHI_DIS_S if every CPU has BHI_CTRL. hv's value is what the
+/// CPUs that have the MSR can hold (`shared`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpecCtrl {
     pub msr: bool,
@@ -141,12 +185,54 @@ impl Enumerated {
         ||| caps & RFDS_CLEAR != 0 && caps & RFDS_NO == 0
     }
 
+    /// The controls of IA32_SPEC_CTRL that the CPU enumerates, which decide the values that the
+    /// MSR takes: CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB, STIBP, and SSBD, CPUID.(EAX=7,ECX=2):EDX's
+    /// PSFD, IPRED_CTRL, RRSBA_CTRL, DDPD_U, and BHI_CTRL, and AMD's CPUID.80000008H:EBX IBRS,
+    /// STIBP, SSBD, and PSFD.
+    pub open spec fn controls(self) -> (u32, u32, u32) {
+        (
+            self.leaf7_edx & SPEC_CTRL_MSR,
+            self.leaf7_2_edx & SPEC_CTRL_CONTROLS,
+            self.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS,
+        )
+    }
+
+    /// The CPU has IA32_SPEC_CTRL: CPUID enumerates one of the controls that come with it, Intel's
+    /// in leaf 7 (`SPEC_CTRL_MSR`) or AMD's in leaf 80000008H (`AMD_SPEC_CTRL_MSR`).
+    pub open spec fn spec_has_spec_ctrl(self) -> bool {
+        self.leaf7_edx & SPEC_CTRL_MSR != 0 || self.leaf8000_0008_ebx & AMD_SPEC_CTRL_MSR != 0
+    }
+
+    /// Whether the CPU has IA32_SPEC_CTRL, as `spec_has_spec_ctrl` says.
+    #[verifier::when_used_as_spec(spec_has_spec_ctrl)]
+    pub fn has_spec_ctrl(self) -> (r: bool)
+        ensures
+            r == self.has_spec_ctrl(),
+    {
+        self.leaf7_edx & SPEC_CTRL_MSR != 0 || self.leaf8000_0008_ebx & AMD_SPEC_CTRL_MSR != 0
+    }
+
+    /// Whether CPU `e` enumerates the same controls of IA32_SPEC_CTRL as this one, so that the MSR
+    /// takes the same values on both. A guest writes the MSR natively, and a child's VP moves
+    /// between CPUs with the value that its guest wrote, which hv's entries load. So only the CPUs
+    /// with the boot CPU's controls run children: on one that lacked a control that the value
+    /// sets, the load would fault in hv.
+    pub fn same_controls(self, e: Enumerated) -> (r: bool)
+        ensures
+            r == (self.controls() == e.controls()),
+    {
+        self.leaf7_edx & SPEC_CTRL_MSR == e.leaf7_edx & SPEC_CTRL_MSR && self.leaf7_2_edx
+            & SPEC_CTRL_CONTROLS == e.leaf7_2_edx & SPEC_CTRL_CONTROLS && self.leaf8000_0008_ebx
+            & AMD_SPEC_CTRL_CONTROLS == e.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS
+    }
+
     /// The mitigations for this CPU: IBPB and the L1D flush where the CPU has them and, for the
     /// flush, L1TF affects it; VERW where it clears something that can leak; the RSB fill always;
-    /// and BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU.
+    /// and BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU. Intel
+    /// enumerates IBPB in leaf 7 and AMD in leaf 80000008H.
     pub fn choose(self) -> (m: Mitigations)
         ensures
-            m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0),
+            m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0),
             m.l1d_flush == (self.leaf7_edx & L1D_FLUSH != 0 && self.caps() & RDCL_NO == 0
                 && self.caps() & SKIP_L1DFL_VMENTRY == 0),
             m.verw == self.verw_clears(),
@@ -176,7 +262,7 @@ impl Enumerated {
             Bhi::Clear
         };
         Mitigations {
-            ibpb: self.leaf7_edx & IBRS_IBPB != 0,
+            ibpb: self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0,
             l1d_flush: self.leaf7_edx & L1D_FLUSH != 0 && caps & RDCL_NO == 0 && caps
                 & SKIP_L1DFL_VMENTRY == 0,
             verw,
@@ -193,16 +279,24 @@ impl SpecCtrl {
     /// CPU `e` has every control that the value sets: the MSR, enhanced IBRS for IBRS, and
     /// BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
     pub open spec fn admits(self, e: Enumerated) -> bool {
-        &&& self.msr ==> e.leaf7_edx & IBRS_IBPB != 0
+        &&& self.msr ==> e.has_spec_ctrl()
         &&& self.ibrs ==> e.caps() & IBRS_ALL != 0
         &&& self.bhi_dis_s ==> e.leaf7_2_edx & BHI_CTRL != 0
+    }
+
+    /// CPU `e` can run guests with hv's value: it holds the value (`admits`), and it has the MSR
+    /// only where hv switches it. Where hv leaves the MSR alone, a guest's native writes of it
+    /// would stay in hv, and reach the next partition.
+    pub open spec fn fits(self, e: Enumerated) -> bool {
+        &&& self.admits(e)
+        &&& !self.msr ==> !e.has_spec_ctrl()
     }
 
     /// What the value can hold once CPU `e` is seen too: `e` can hold it, and so can every CPU
     /// that could hold it before.
     pub fn with(self, e: Enumerated) -> (r: SpecCtrl)
         ensures
-            r.msr == (self.msr && e.leaf7_edx & IBRS_IBPB != 0),
+            r.msr == (self.msr && e.has_spec_ctrl()),
             r.ibrs == (self.ibrs && e.caps() & IBRS_ALL != 0),
             r.bhi_dis_s == (self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0),
             r.admits(e),
@@ -214,28 +308,81 @@ impl SpecCtrl {
             0
         };
         SpecCtrl {
-            msr: self.msr && e.leaf7_edx & IBRS_IBPB != 0,
+            msr: self.msr && e.has_spec_ctrl(),
             ibrs: self.ibrs && caps & IBRS_ALL != 0,
             bhi_dis_s: self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0,
         }
     }
 
-    /// Whether CPU `e` can hold hv's value: a CPU that wasn't seen may lack one of its controls,
-    /// and then it must not run guests, since hv's entry and exit would load the value there.
+    /// hv's IA32_SPEC_CTRL for the CPUs that enumerate `cpus`: what every one of them that has the
+    /// MSR can hold, so that hv switches the MSR wherever a CPU has it. A CPU that lacks it where
+    /// another has it can't take the value (`covers`), so it runs no guest: were the value left
+    /// off on every CPU instead, a guest's native writes of the MSR would stay in hv and reach the
+    /// next partition. For the same reason, where none of `cpus` has the MSR, a CPU that comes
+    /// online later with it can't take the value either.
+    pub fn shared(cpus: &[Enumerated]) -> (s: SpecCtrl)
+        ensures
+            forall|i: int|
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl() ==> s.fits(cpus@[i]),
+            (exists|i: int| 0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl()) ==> s.msr,
+            (forall|i: int| 0 <= i < cpus.len() ==> !(#[trigger] cpus@[i]).has_spec_ctrl())
+                ==> forall|i: int| 0 <= i < cpus.len() ==> s.fits(#[trigger] cpus@[i]),
+    {
+        let mut any = false;
+        let mut i: usize = 0;
+        while i < cpus.len()
+            invariant
+                i <= cpus.len(),
+                any == exists|j: int| 0 <= j < i && (#[trigger] cpus@[j]).has_spec_ctrl(),
+            decreases cpus.len() - i,
+        {
+            if cpus[i].has_spec_ctrl() {
+                any = true;
+            }
+            i += 1;
+        }
+        let mut s = SpecCtrl::ANY;
+        let mut k: usize = 0;
+        while k < cpus.len()
+            invariant
+                k <= cpus.len(),
+                any == exists|j: int| 0 <= j < cpus.len() && (#[trigger] cpus@[j]).has_spec_ctrl(),
+                any ==> s.msr,
+                forall|j: int|
+                    0 <= j < k && (!any || (#[trigger] cpus@[j]).has_spec_ctrl()) ==> s.admits(
+                        cpus@[j],
+                    ),
+            decreases cpus.len() - k,
+        {
+            let e = cpus[k];
+            if !any || e.has_spec_ctrl() {
+                s = s.with(e);
+            }
+            k += 1;
+        }
+        s
+    }
+
+    /// Whether CPU `e` can run guests with hv's value (`fits`). A CPU that wasn't seen may lack one
+    /// of its controls, where hv's entry and exit would load the value, or have the MSR where hv
+    /// leaves it alone, which would keep its guests' writes of the MSR in hv. Either way, it must
+    /// not run guests.
     pub fn covers(self, e: Enumerated) -> (r: bool)
         ensures
-            r == self.admits(e),
+            r == self.fits(e),
     {
         let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
             e.arch_capabilities
         } else {
             0
         };
-        (!self.msr || e.leaf7_edx & IBRS_IBPB != 0) && (!self.ibrs || caps & IBRS_ALL != 0) && (
-        !self.bhi_dis_s || e.leaf7_2_edx & BHI_CTRL != 0)
+        let msr = e.has_spec_ctrl();
+        (!self.msr || msr) && (!self.ibrs || caps & IBRS_ALL != 0) && (!self.bhi_dis_s
+            || e.leaf7_2_edx & BHI_CTRL != 0) && (self.msr || !msr)
     }
 
-    /// hv's IA32_SPEC_CTRL, or `None` if some CPU lacks the MSR, so that hv leaves it alone.
+    /// hv's IA32_SPEC_CTRL, or `None` where the CPUs lack the MSR (`shared`: where none has it), so
+    /// that hv leaves it alone.
     pub fn value(self) -> (v: Option<u64>)
         ensures
             v == if self.msr {

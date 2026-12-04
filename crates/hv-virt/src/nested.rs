@@ -4,14 +4,15 @@
 //! Nested paging (VMX: EPT; SVM: NPT): what a leaf of a partition's nested page tables means in
 //! hv-spec's terms. hv-paging owns the table engine and the entry encodings (`Format`), and a
 //! nested format extends them with the meaning of its leaves' attributes. hv-virt implements the
-//! extension for hv-paging's formats (EPT: `ept`), since hv-paging depends on neither hv-spec nor
-//! hv-virt.
+//! extension for hv-paging's formats (EPT: `ept`; NPT: `npt`), since hv-paging depends on neither
+//! hv-spec nor hv-virt.
 
 use vstd::prelude::*;
 
 use hv_paging::format::Format;
 
 pub mod ept;
+pub mod npt;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 

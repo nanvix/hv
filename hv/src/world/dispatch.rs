@@ -105,6 +105,11 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     if vp >= MAX_VPS {
         return Err(Status::INVALID_VP_INDEX);
     }
+    // A child's IA32_SPEC_CTRL value moves with its VP, so only the CPUs that enumerate the boot
+    // CPU's controls of the MSR run children (hv-vp's verified `Enumerated::same_controls`).
+    if !mitigation::runs_children() {
+        return Err(Status::FEATURE_UNAVAILABLE);
+    }
     let index = cpu.index as usize;
     let slot = vps.slot(partition, vp);
     let mut host = Child {
@@ -711,7 +716,9 @@ impl Host<Block> for Child<'_> {
         // no unmap before the walks end, so no table that they reach leaves the pool meanwhile.
         let root = self.nested_root;
         let mapped = shootdown::withheld(|| {
-            let load = space::direct_load();
+            // SAFETY: the walks read only the child's EPT, from its root, and end within
+            // `withheld`, before the CPU refreshes its shootdown generation.
+            let load = unsafe { space::direct_load() };
             if ept::allows(&load, root, gpa, access) {
                 None
             } else {
