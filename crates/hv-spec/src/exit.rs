@@ -268,13 +268,20 @@ pub open spec fn page_gfn(msr: nat) -> Gfn {
 }
 
 /// Partition `part` takes `msr` into its hypercall MSR, as the TLFS and OpenVMM's emulator do: it
-/// sets no reserved bit, the MSR isn't locked, and enabling the page, or moving an enabled one,
-/// names a guest page that the partition maps, where hv writes the page's code.
+/// sets no reserved bit, the MSR isn't locked, and the page stays where the partition maps a guest
+/// page (`page_mapped`).
 pub open spec fn page_write_valid(part: Partition, msr: nat) -> bool {
     let old = part.hypercall_page.msr;
     &&& msr as u64 & hypercall_msr::RESERVED == 0
     &&& old as u64 & hypercall_msr::LOCKED == 0
-    &&& page_enabled(msr) && !(page_enabled(old) && page_gfn(old) == page_gfn(msr))
+    &&& page_mapped(part, msr)
+}
+
+/// Hypercall MSR value `msr`, if it enables partition `part`'s page or moves an enabled one, names
+/// a guest page that the partition maps, where hv writes the page's code.
+pub open spec fn page_mapped(part: Partition, msr: nat) -> bool {
+    let old = part.hypercall_page.msr;
+    page_enabled(msr) && !(page_enabled(old) && page_gfn(old) == page_gfn(msr))
         ==> part.aspace.contains_key(page_gfn(msr))
 }
 

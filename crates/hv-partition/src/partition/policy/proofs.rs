@@ -103,6 +103,7 @@ pub(super) proof fn lemma_msr_policy<A: AddressSpace, S: Shootdown, E: RootEpt, 
     crate::partition::pool_side::lemma_hidden_kept(before, after);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 } // verus!

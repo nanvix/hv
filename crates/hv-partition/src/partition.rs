@@ -286,7 +286,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !in_hv(&frames, start, end) {
             proof {
                 let g = choose|g: Frame|
-                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
                 assert(ept.reserve().contains(g));
             }
             return None;
@@ -295,7 +295,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if !in_hv(&frames, start, end) {
             proof {
                 let g = choose|g: Frame|
-                    start <= g < end && !(frames@.contains_key(g) && frames@[g] is Hv);
+                    start <= g < end && !(#[trigger] frames@.contains_key(g) && frames@[g] is Hv);
                 assert(iommu.reserve().contains(g));
             }
             return None;
@@ -346,6 +346,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 pool_side::lemma_hidden_new(table);
                 o1::table::lemma_discs_new(table);
                 o1::release::lemma_unreached_none(table);
+                o1::drops::lemma_drops_new(table);
                 proofs::lemma_new(table, s);
             }
         }
@@ -534,6 +535,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             pool_side::lemma_taken(before, *self, pre@);
             o1::table::lemma_discs_create(before, *self, id as nat);
             o1::release::lemma_unreached_none(*self);
+            self.child(id as nat).space.lemma_tables();
+            o1::drops::lemma_drops_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
