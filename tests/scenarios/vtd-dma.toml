@@ -24,5 +24,6 @@ com1 = [
     "; VT-d faults: 1",
     "hv: DMA probe: the edu read the root's frame at 0x",
     "; VT-d faults: 0",
-    "hv: BootInfo v5",
+    # The boot goes on: boot-smoke checks BootInfo's version.
+    "hv: BootInfo v",
 ]
