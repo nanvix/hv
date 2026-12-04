@@ -122,9 +122,9 @@ pub struct HypercallPage {
     pub msr: nat,
 }
 
-/// A remote TLB flush in progress (the enlightenments' fast path 1): the VPs whose flush the
-/// calling VP waits for, and the reps that the call completes, which the TLFS counts for the list
-/// forms.
+/// A remote TLB flush in progress (the enlightenments' fast path 1): the VPs that the calling VP
+/// still waits for, the targets that haven't entered since the call, and the reps that the call
+/// completes, which the TLFS counts for the list forms.
 pub struct Flush {
     pub targets: Set<VpIndex>,
     pub reps: nat,

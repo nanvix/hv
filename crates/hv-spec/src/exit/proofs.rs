@@ -148,7 +148,7 @@ pub open spec fn flush_shaped(s: State, t: State, q: PartitionId) -> bool {
         next.vps.contains_key(i) ==> next.vps[i] == (Vp { regs: next.vps[i].regs, ..part.vps[i] })
 }
 
-/// Clearing a VP's mark changes only its partition's marks.
+/// Clearing a VP's mark changes only its partition's marks and waits.
 pub proof fn lemma_fresh_shape(s: State, v: VpRef)
     requires
         s.partitions.contains_key(v.partition),
@@ -202,7 +202,7 @@ pub proof fn lemma_flush_done_shape(s: State, v: VpRef, info: ExitInfo)
     assert(w == s.with_partition(q, w.partitions[q]));
 }
 
-/// Clearing a VP's mark preserves the invariant, and changes only the mark.
+/// Clearing a VP's mark preserves the invariant, and changes only the marks and waits.
 pub proof fn lemma_fresh(s: State, v: VpRef)
     requires
         inv(s),
@@ -214,7 +214,7 @@ pub proof fn lemma_fresh(s: State, v: VpRef)
     lemma_fresh_shape(s, v);
     let part = s.partitions[v.partition];
     if part.stale.contains(v.index) {
-        lemma_part_update(s, v.partition, Partition { stale: part.stale.remove(v.index), ..part });
+        lemma_part_update(s, v.partition, fresh(s, v).partitions[v.partition]);
     }
 }
 

@@ -5,10 +5,11 @@
 //! "Enlightenment fast paths"), and the remote TLB flush among them (fast path 1): a VP asks hv to
 //! drop the guest translations that other VPs of its partition cached, and the call returns once
 //! none of them can still use one cached before it. hv marks the targets (`Partition::stale`),
-//! drops a marked VP's cached guest translations as it next enters the VP, and completes the call
-//! once no target runs with its mark still set: each has stopped running, or entered again since.
-//! The model has no guest translations, as T4 says of the VPID that children share, so the marks
-//! stand for them, and what an entry drops is world-switch's to prove against hv-hwspec.
+//! drops a marked VP's cached guest translations as it next enters the VP, which answers every
+//! flush that waits for it, and completes a call once no target that it waits for is still in the
+//! run that the call found it in. The model has no guest translations, as T4 says of the VPID that
+//! children share, so the marks stand for them, and what an entry drops is world-switch's to prove
+//! against hv-hwspec.
 use vstd::prelude::*;
 
 use hv_abi_verus::hypercall::status;
@@ -54,12 +55,22 @@ pub open spec fn reached(part: Partition, targets: Set<VpIndex>, all: bool) -> S
     }
 }
 
-/// `s` with VP `v`'s mark cleared: hv drops the VP's cached guest translations as it enters it.
-/// A state without the mark is kept as it is.
+/// `s` with VP `v`'s mark cleared: hv drops the VP's cached guest translations as it enters it,
+/// which answers every flush in progress that waits for the VP. A state without the mark is kept as
+/// it is: no flush waits for an unmarked VP, since a flush marks each VP that it waits for.
 pub open spec fn fresh(s: State, v: VpRef) -> State {
     let part = s.partitions[v.partition];
     if part.stale.contains(v.index) {
-        s.with_partition(v.partition, Partition { stale: part.stale.remove(v.index), ..part })
+        s.with_partition(
+            v.partition,
+            Partition {
+                stale: part.stale.remove(v.index),
+                flushes: part.flushes.map_values(
+                    |f: Flush| Flush { targets: f.targets.remove(v.index), ..f },
+                ),
+                ..part
+            },
+        )
     } else {
         s
     }
@@ -92,15 +103,15 @@ pub open spec fn fast_call(s: State, v: VpRef, call: ChildCall, info: ExitInfo) 
     }
 }
 
-/// VP `v`'s flush in partition `part` can complete: each of its targets has stopped running, or
-/// has no mark left, or is in a flush of its own, which drops its translations before it resumes
-/// (`flush_done`).
+/// VP `v`'s flush in partition `part` can complete: each target that it still waits for, which
+/// hasn't entered since the call (`fresh`), has stopped running, or is in a flush of its own,
+/// which drops its translations before it resumes (`flush_done`). A later flush's mark on a target
+/// that entered since doesn't hold the call back.
 pub open spec fn flushed(part: Partition, v: VpIndex) -> bool {
     forall|t: VpIndex| #[trigger]
         part.flushes[v].targets.contains(t) ==> {
             ||| !part.vps.contains_key(t)
             ||| part.vps[t].run is Idle
-            ||| !part.stale.contains(t)
             ||| part.flushes.contains_key(t)
         }
 }
