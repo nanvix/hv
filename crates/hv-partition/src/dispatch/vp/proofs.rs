@@ -189,6 +189,36 @@ pub(super) proof fn lemma_translate_flags(flags: u64)
     ;
 }
 
+/// TRANSLATE_GVA's output page, `blank` before it, holds hv-spec's encoding of the translation
+/// once the call writes the walk's result at 0 (`first`), a zero reserved field at 4 (`second`),
+/// and the guest-physical page at 8 (`third`).
+pub(super) proof fn lemma_translation_bytes(
+    result: u32,
+    page: u64,
+    blank: Seq<u8>,
+    first: Seq<u8>,
+    second: Seq<u8>,
+    third: Seq<u8>,
+)
+    requires
+        blank.len() == PAGE_SIZE,
+        first == blank.take(0) + le_bytes(result as nat, 4) + blank.skip(4),
+        second == first.take(4) + le_bytes(0, 4) + first.skip(8),
+        third == second.take(8) + page_le_bytes(page) + second.skip(16),
+    ensures
+        third.take(16) == le_bytes(result as nat, 4) + le_bytes(0, 4) + le_bytes(page as nat, 8),
+{
+    lemma_le_bytes_len(result as nat, 4);
+    lemma_le_bytes_len(0, 4);
+    lemma_le_bytes(page);
+    assert(first.take(4) =~= le_bytes(result as nat, 4));
+    assert(second.take(8) =~= le_bytes(result as nat, 4) + le_bytes(0, 4));
+    assert(third.take(16) =~= le_bytes(result as nat, 4) + le_bytes(0, 4) + le_bytes(
+        page as nat,
+        8,
+    ));
+}
+
 /// The MSRs of the first `n` ranges of `ranges`, which are the first `n` ranges of policy input
 /// page `p`, are the MSRs of the page's first `n` ranges.
 pub(super) proof fn lemma_msr_ranges(p: Seq<u8>, ranges: Seq<(u32, u32)>, n: nat)
