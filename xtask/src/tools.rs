@@ -50,3 +50,6 @@ pub fn pin(workspace: &Workspace, key: &str) -> Result<String> {
         .map(str::to_owned)
         .with_context(|| format!("{} pins no {key}", path.display()))
 }
+
+#[cfg(test)]
+mod tests;

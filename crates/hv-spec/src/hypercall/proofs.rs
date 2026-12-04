@@ -134,6 +134,28 @@ proof fn lemma_pool_moves_keep(a: State, b: State)
     }
 }
 
+/// Pool moves don't change whether a rep other than a withdraw is valid: it reads the frames only
+/// through whether they're root-owned or run pages, and the partitions, which pool moves keep.
+proof fn lemma_rep_valid_moves(a: State, b: State, r: Rep)
+    requires
+        pool_moves(a, b),
+        !(r is Withdraw),
+    ensures
+        rep::rep_valid(a, r) == rep::rep_valid(b, r),
+{
+    lemma_pool_moves_keep(a, b);
+    assert(b.partitions == a.partitions);
+    if let Rep::MapGpa { partition, gfn, frame, perms, large: true } = r {
+        assert(memory::map_large_valid(a, partition, gfn, frame, perms) == memory::map_large_valid(
+            b,
+            partition,
+            gfn,
+            frame,
+            perms,
+        ));
+    }
+}
+
 /// Pool moves don't change whether a rep other than a withdraw can succeed, or its output, and
 /// they commute with its effect, so hv may take and return pool frames while it runs a rep. (They
 /// do change which frames a withdraw rep can pick.)
@@ -148,6 +170,7 @@ pub proof fn lemma_rep_pool_moves(a: State, b: State, r: Rep, out: Output)
         rep::rep_valid(a, r) ==> pool_moves(rep::rep_effect(a, r, out), rep::rep_effect(b, r, out)),
 {
     lemma_pool_moves_keep(a, b);
+    lemma_rep_valid_moves(a, b, r);
     if rep::rep_valid(a, r) {
         let ea = rep::rep_effect(a, r, out);
         let eb = rep::rep_effect(b, r, out);

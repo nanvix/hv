@@ -491,7 +491,8 @@ pub unsafe fn write<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
 
 /// The PKRU that the XSAVE area of the VP whose record is `rec` holds, where the VP's components
 /// are `features` (`spec::pkru_of`): PKRU's state, the area's last component, if XSTATE_BV holds
-/// it, and 0, its initial configuration, if it doesn't or the VP's CPUID table doesn't enable it.
+/// it and it lies past the XSAVE header, as on every CPU, and 0, its initial configuration, if it
+/// doesn't or the VP's CPUID table doesn't enable it.
 pub fn pkru<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     rec: &Record<B>,
     features: u64,
@@ -524,7 +525,7 @@ pub fn pkru<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     }
     let size = r[0] as u64;
     let end = area_size::<B, M>(features);
-    if size < 4 || size > end {
+    if size < 4 || size + 576 > end {
         return 0;
     }
     read_u32(src, (end - size) as usize)
