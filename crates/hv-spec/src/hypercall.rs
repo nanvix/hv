@@ -153,10 +153,10 @@ pub open spec fn cpl(regs: Regs) -> nat {
 
 /// The TLFS call code of a child's VMCALL from a VP with registers `regs`: bits 15:0 of the
 /// control word, which the TLFS's 64-bit form passes in RCX and its 32-bit form in EAX. The ABI
-/// defines it (`abi::child_code`).
+/// defines it (`abi::child::call_code`).
 #[verifier::opaque]
 pub open spec fn child_code(regs: Regs) -> nat {
-    crate::abi::child_code(regs)
+    crate::abi::child::call_code(regs)
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL, which is `len` bytes long

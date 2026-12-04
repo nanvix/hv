@@ -30,6 +30,7 @@ use crate::hypercall::{Outcome, Status};
 use crate::prim::*;
 use crate::state::{CpuidKey, Platform, Vp};
 
+pub mod child;
 pub mod cpuid;
 pub mod decode;
 pub mod encode;
@@ -175,18 +176,6 @@ pub open spec fn result_value(st: Status, reps: nat) -> nat {
 pub open spec fn long_mode(regs: Regs) -> bool {
     &&& field(reg_value(regs, reg(register_name::EFER)) as nat, 10, 2) == 1
     &&& field(reg_value(regs, reg(register_name::CS)) as nat, 125, 2) == 1
-}
-
-/// The TLFS call code of a child's VMCALL from a VP with registers `regs` (docs/abi.md,
-/// "Enlightenment fast paths"): bits 15:0 of the TLFS control word, which the 64-bit form passes
-/// in RCX and the 32-bit form, outside 64-bit mode, in EDX:EAX, so in EAX's low bits.
-pub open spec fn child_code(regs: Regs) -> nat {
-    let word = if long_mode(regs) {
-        reg_value(regs, reg(register_name::RCX))
-    } else {
-        reg_value(regs, reg(register_name::RAX))
-    };
-    field(word as nat, 0, 0x10000)
 }
 
 /// `regs` once the VMCALL that they made, `len` bytes long, completes, as hv completes every
