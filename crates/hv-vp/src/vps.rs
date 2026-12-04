@@ -149,7 +149,9 @@ fn release_one(frames: &mut Frames, p: u16, f: u64)
 }
 
 /// Takes a free frame of the pool for partition `p`, whose physical address a slot word can hold,
-/// or nothing, changing nothing.
+/// or nothing, changing nothing. A frame that a slot word can't hold, which only frame 0 can be,
+/// goes back on top of the pool's free frames, so takes then fail, as from an empty pool, until
+/// the root deposits frames above it.
 #[allow(dead_code, reason = "the port's implementation, the top of this stack, calls its callers")]
 fn take_one(frames: &mut Frames, p: u16) -> (r: Option<u64>)
     requires
