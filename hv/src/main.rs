@@ -8,6 +8,8 @@ extern crate alloc;
 mod acpi;
 mod ap;
 mod apic;
+#[cfg(feature = "test-child")]
+mod child_smoke;
 mod entry;
 mod exception;
 mod frames;
@@ -23,6 +25,8 @@ mod gdt;
     feature = "test-takeover"
 ))]
 mod hooks;
+#[allow(dead_code, reason = "the hypercall hookup (#749) uses it")]
+mod hypercall;
 mod idt;
 #[cfg(not(feature = "test-root"))]
 mod linux;
@@ -33,6 +37,9 @@ mod memory;
 mod nmi;
 mod paging;
 mod percpu;
+// The hypercall hookup names the adapters in the partition table's type.
+#[allow(dead_code, reason = "the hypercall hookup (#749) uses them")]
+mod ports;
 mod root;
 mod sipi;
 mod smp;
@@ -47,6 +54,7 @@ mod vmx;
 mod vmx_smoke;
 mod vtd;
 mod watchdog;
+mod world;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
@@ -70,6 +78,10 @@ const CPUID_MCE: u32 = 1 << 7;
 /// where CPUID.01H:ECX\[26\] enumerates XSAVE.
 const CR4_OSXSAVE: u64 = 1 << 18;
 const CPUID_XSAVE: u32 = 1 << 26;
+
+/// CR0.CD and CR0.NW: hv runs with both clear, the processor's normal cache mode.
+const CR0_CD: u64 = 1 << 30;
+const CR0_NW: u64 = 1 << 29;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
@@ -108,6 +120,17 @@ extern "C" fn main(boot_info: u64) -> ! {
     // no extended state of its own, so XCR0 holds only the root's: neither bit changes hv's running
     // state. The APs take this CR4 over, and each CPU's VMCSs return to it.
     unsafe { cr::write_cr4(cr::read_cr4() | mce | xsave) };
+    // Caches on and coherent, before the APs take this CR0 over (`trampoline`) and before any VM
+    // entry, which never loads CD or NW: firmware may leave either set, and with CD, NW stops the
+    // caches' coherency (SDM Vol. 3A, table 12-5), on which the state that hv's CPUs share relies.
+    // WBINVD first writes back what the caches held apart from memory.
+    let cr0 = cr::read_cr0();
+    if cr0 & (CR0_CD | CR0_NW) != 0 {
+        cpu::wbinvd();
+        // SAFETY: only CD and NW change, to the normal cache mode, and nothing in hv relies on its
+        // caches being off.
+        unsafe { cr::write_cr0(cr0 & !(CR0_CD | CR0_NW)) };
+    }
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -119,6 +142,10 @@ extern "C" fn main(boot_info: u64) -> ! {
         "bootstrap processor: CPU {}, x2APIC ID {}",
         cpu.index, cpu.apic_id
     );
+    if cr::read_cr0() & (CR0_CD | CR0_NW) != 0 {
+        stop::fatal(|| error!("CR0.CD or CR0.NW stays set"));
+    }
+    info!("caches on: CR0.CD and CR0.NW clear");
     if !machine_checks {
         log::write(
             LogLevel::WARN,
@@ -160,7 +187,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::dma::probe(&mut vtd, &table, layout.pool);
     // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
     #[cfg(not(feature = "test-root"))]
-    let kernel = ept.and_then(|_| linux::load(&boot, &regions, &table));
+    let kernel = ept
+        .as_ref()
+        .and_then(|_| linux::load(&boot, &regions, &table));
     frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
@@ -196,6 +225,11 @@ extern "C" fn main(boot_info: u64) -> ! {
     unsafe {
         vmx_smoke::run(cpu)
     };
+    #[cfg(feature = "test-child")]
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe {
+        child_smoke::run(cpu)
+    };
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
@@ -208,6 +242,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
     unsafe {
         vmx_smoke::adopt(cpu)
+    };
+    #[cfg(feature = "test-child")]
+    // SAFETY: this is the bootstrap processor's data, and no root vCPU holds its VMX state yet.
+    unsafe {
+        child_smoke::migrate(cpu);
+        child_smoke::delivery_loop(cpu);
+        child_smoke::interrupt(cpu);
     };
     for cpu in percpu::cpus()
         .iter()
@@ -226,7 +267,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-hang")]
     hooks::watch();
     root::share(
-        ept,
+        ept.as_ref().map(hv_partition::ports::RootEpt::root),
         root::Facts {
             io,
             tsc_hz: tsc::hz(),

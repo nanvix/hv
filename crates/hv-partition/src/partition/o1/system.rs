@@ -9,7 +9,9 @@
 //!   locates its EPT (`eptps_ok`);
 //! - what each CPU caches is what hv-paging's model allows (`cpus_ok`);
 //! - physical memory holds every table that hardware walks, and each IOMMU's caches are within
-//!   bounds (`memory_ok`).
+//!   bounds (`memory_ok`);
+//! - no table has left a partition's EPT since its current generation began (`settled`), so a
+//!   CPU's current pair stands for no dropped table.
 //!
 //! Each hardware step between calls keeps it:
 //! - a CPU's fill of its cache (`lemma_system_fill`) or eviction from it (`lemma_system_evict`);
@@ -21,6 +23,7 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::EptCaps;
 use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
 use hv_hwspec::tlb::{TlbContext, TlbState, tlb_evicts, tlb_fill};
+use hv_paging::ept::cache::dropped;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
 use hv_spec::invariant::inv;
@@ -47,6 +50,15 @@ pub open spec fn with_cpu(tlbs: spec_fn(CpuId) -> TlbState, c: CpuId, tlb: TlbSt
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// No table has left partition `p`'s EPT since its current generation began: a call that
+    /// drops tables gives the partition a new generation once they're gone, and a CPU whose pair
+    /// is current may hold mappings only from the memories since then.
+    pub open(super) spec fn settled(&self, p: PartitionId) -> bool {
+        forall|k: int, t: u64|
+            self.start(p, self.generation(p)) <= k < self.ept_history(p).len() - 1
+                ==> !#[trigger] dropped(self.ept_history(p), k, self.ept_rta(p), t)
+    }
+
     /// The machine between calls:
     /// - the table refines `st`, whose invariant holds;
     /// - `s` is a state of the shootdown protocol whose fields that the table's lock holds are the
@@ -58,7 +70,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     ///   the next one. The EPT pointers `eptp` locate each partition's EPT;
     /// - what each CPU caches, `tlbs(c)`, is what hv-paging's model allows;
     /// - physical memory `pm` holds every table that hardware walks, and what each IOMMU caches,
-    ///   `caches(i)`, is within bounds.
+    ///   `caches(i)`, is within bounds;
+    /// - each partition with an EPT is `settled`.
     pub open(super) spec fn system_ok(
         &self,
         st: State,
@@ -83,6 +96,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.eptps_ok(eptp, caps)
         &&& self.cpus_ok(s, tlbs, caps, eptp)
         &&& self.memory_ok(pm, caches)
+        &&& forall|p: PartitionId| #[trigger] self.ept_partition(p) ==> self.settled(p)
     }
 
     /// CPU `c`'s fill of its cache, from `tlbs(c)` to `tlb`, while it runs its guest, keeps

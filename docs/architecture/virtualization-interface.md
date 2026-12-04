@@ -137,6 +137,9 @@ stateDiagram-v2
   guest runs, the backend abandons the entry. Nor does an entry that a machine check fails. Either way, the block
   stays as it was, its launch state included, except that the injection it planned comes back as the interrupted
   event;
+- a child's run sets no bit of its IA32_DEBUGCTL and doesn't halt a child that wasn't halted: hv intercepts both,
+  and the backend checks them in the state that the exit saved. Should a check fail, it puts back the state from
+  before the entry and reports an unsupported exit;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU.
 

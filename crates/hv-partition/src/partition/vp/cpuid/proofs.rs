@@ -147,7 +147,9 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
             State { frames: after.frames@, ..set_cpuid(pre, v, table) },
         ),
         after.refines(State { frames: after.frames@, ..set_cpuid(pre, v, table) }),
+        crate::partition::o1::call::kept(after, before),
 {
+    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let merged = set_cpuid(pre, v, table);
     let post = State { frames: after.frames@, ..merged };
