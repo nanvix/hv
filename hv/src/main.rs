@@ -229,7 +229,12 @@ extern "C" fn main(boot_info: u64) -> ! {
     if let Some(entry) = kernel {
         root::run(
             cpu,
-            Some(&|block: &mut hv_vmx::block::Block| linux::start(block, &entry)),
+            Some(&|block: &mut hv_vmx::block::Block| {
+                linux::start(block, &entry);
+                // The kernel takes the framebuffer (`screen_info`): from the root's first entry on,
+                // hv draws on it only for the panic screen (PLAN.md section 4.7).
+                log::hand_over_screen();
+            }),
         );
     }
     stop::done()

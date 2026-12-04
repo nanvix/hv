@@ -30,7 +30,7 @@ stateDiagram-v2
     RootOwned --> [*]: the reporting CPU hits another fatal error before the screen is complete, so no full screen and no delay
 ```
 
-When hv starts the root (in review), it hands the screen over right before the root's first entry: a last record,
+When hv starts the Linux root, it hands the screen over right before the root's first entry: a last record,
 that the screen is the root's now, appears on every console, and from then on hv's records go to the serial console,
 the log ring, and the persistent log region, but not to the screen. The hand-over waits for any record that is being
 drawn, so none is drawing when the root's kernel takes the framebuffer, and a second hand-over does nothing.

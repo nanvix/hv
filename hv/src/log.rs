@@ -360,10 +360,10 @@ fn release(me: u32) {
 /// on it again, once it has taken it back. The bootstrap processor calls this right before the
 /// root's first entry; a second call, or one while hv stops after a fatal error, does nothing.
 #[cfg_attr(
-    not(feature = "test-crash"),
+    all(feature = "test-root", not(feature = "test-crash")),
     allow(
         dead_code,
-        reason = "the Linux root's start calls it, on the root-linux-boot line (#742)"
+        reason = "test roots have no Linux root, which takes the screen, so they keep hv's console"
     )
 )]
 pub fn hand_over_screen() {
