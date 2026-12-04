@@ -77,6 +77,65 @@ pub fn build_image(workspace: &Workspace) -> Result<String> {
     Ok(tag)
 }
 
+/// Checks the `third_party/openvmm` submodule before a build of it. `rpms` (`strict`) needs it
+/// checked out at the commit that tools/versions.toml pins, without local changes: it keys
+/// openvmm-hv's rebuilds on that pin, and builds whatever the submodule holds. `openvmm`, which
+/// builds only the binary, takes any checkout and says when it isn't the pinned one.
+pub fn check_openvmm(workspace: &Workspace, strict: bool) -> Result<()> {
+    let pinned = tools::pin(workspace, "openvmm.commit")?;
+    let git = |args: &[&str]| {
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&workspace.root).args(args);
+        process::stdout(&mut git).map(|output| String::from_utf8_lossy(&output).into_owned())
+    };
+    let status = git(&["submodule", "status", "--", "third_party/openvmm"])?;
+    let head = submodule_head(&status).with_context(|| {
+        "third_party/openvmm isn't checked out: run git submodule update --init third_party/openvmm"
+    })?;
+    // Changes to tracked files, and untracked files, which can steer a build too, as a
+    // .cargo/config does. The fork's .gitignore covers only build outputs and local artifacts.
+    let changes = git(&[
+        "-C",
+        "third_party/openvmm",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+    ])?;
+    let (off_pin, changed) = (head != pinned, !changes.trim().is_empty());
+    if strict {
+        ensure!(
+            !off_pin,
+            "third_party/openvmm is at {head}, but tools/versions.toml pins {pinned}: run git \
+             submodule update third_party/openvmm, or bump the pin together with the submodule"
+        );
+        ensure!(
+            !changed,
+            "third_party/openvmm has local changes or untracked files, which the openvmm-hv RPM \
+             mustn't build under the pinned commit's name: commit them to the fork and bump the pin, \
+             or stash or remove them (git -C third_party/openvmm status)"
+        );
+    } else if off_pin || changed {
+        eprintln!(
+            "note: building third_party/openvmm at {head}{}, not the pinned {pinned}",
+            if changed {
+                " with local changes or untracked files"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(())
+}
+/// The commit that a submodule has checked out, from `git submodule status`'s line for it: a
+/// status character (`-` when it isn't checked out), the commit, and the path.
+fn submodule_head(status: &str) -> Option<&str> {
+    let line = status.lines().next()?;
+    let (state, rest) = line.split_at_checked(1)?;
+    let head = rest.split_ascii_whitespace().next()?;
+    (state != "-" && head.len() == 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(head)
+}
+
 /// The image's tag: a digest of the Dockerfile and the build arguments, so that a pin change makes
 /// a new image.
 fn tag(dockerfile: &[u8], args: &[String]) -> String {
@@ -108,7 +167,7 @@ pub fn run(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
 }
 
 /// [`run`], for a caller that already holds the checkout's lock.
-fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
+pub fn run_locked(workspace: &Workspace, command: &str, args: &[&str]) -> Result<()> {
     let script = workspace
         .root
         .join("docker")
@@ -183,8 +242,9 @@ pub fn images(workspace: &Workspace) -> Result<()> {
 
 /// Takes the checkout's lock, `target/docker.lock`, until the returned file is dropped (or xtask
 /// exits): a command that runs several containers, such as `images`, must not interleave with
-/// another command on the checkout's cache volume.
-fn lock(root: &Path) -> Result<File> {
+/// another command on the checkout's cache volume, nor `image usb`, which reads what `images`
+/// writes, with another build of the checkout.
+pub fn lock(root: &Path) -> Result<File> {
     let dir = root.join("target");
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
     let path = dir.join("docker.lock");

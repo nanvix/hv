@@ -3,11 +3,45 @@
 
 use vstd::prelude::*;
 
+use hv_abi_verus::hypercall::status;
+use hv_abi_verus::policy::HYPERCALL_PAGE_MSRS;
+
+use super::flush::*;
 use super::*;
+use crate::hypercall::fast_path::page_msrs;
+use crate::hypercall::fast_path::proofs::lemma_msr_policy_plain;
 use crate::invariant::*;
 use crate::state::proofs::*;
 
 verus! {
+
+/// hv doesn't keep the hypercall page of a partition whose MSR policy holds none of its MSRs.
+pub proof fn lemma_page_not_kept(part: Partition)
+    requires
+        page_msrs().disjoint(part.policy.msrs),
+    ensures
+        !keeps_page(part),
+{
+    let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
+    page.to_set_ensures();
+    assert(page_msrs().contains(page[0]));
+}
+
+/// hv keeps no child's hypercall page: a child's MSR policy holds only MSRs that hv can handle
+/// (`inv_policies`), and these exclude the page's MSRs until hv has the hypercall page.
+pub proof fn lemma_no_page_kept(s: State, p: PartitionId)
+    requires
+        inv(s),
+        s.is_child(p),
+    ensures
+        !keeps_page(s.partitions[p]),
+{
+    let part = s.partitions[p];
+    reveal(handleable);
+    lemma_msr_policy_plain(s, p, part.policy.msrs);
+    assert(page_msrs().disjoint(part.policy.msrs));
+    lemma_page_not_kept(part);
+}
 
 /// Returning to the root preserves the invariant: the child VP becomes idle, and the CPU
 /// enters the root only after it flushes the root's stale translations.
@@ -61,6 +95,209 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
     }
 }
 
+/// Changing the fields of a partition that the invariant doesn't read preserves it: its
+/// properties, its hypercall policy and page, and its remote flushes.
+pub proof fn lemma_part_update(s: State, q: PartitionId, part: Partition)
+    requires
+        inv(s),
+        s.partitions.contains_key(q),
+        part == (Partition {
+            props: part.props,
+            hypercall_policy: part.hypercall_policy,
+            hypercall_page: part.hypercall_page,
+            stale: part.stale,
+            flushes: part.flushes,
+            ..s.partitions[q]
+        }),
+    ensures
+        inv(s.with_partition(q, part)),
+{
+    let t = s.with_partition(q, part);
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
+    crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+}
+
+/// A child VP's access to the hypercall page's MSRs preserves the invariant: it changes only the
+/// partition's page and the VP's registers.
+proof fn lemma_page_access(s: State, v: VpRef, msr: nat, write: bool, info: ExitInfo)
+    requires
+        inv(s),
+        s.has_vp(v),
+    ensures
+        inv(page_access(s, v, msr, write, info)),
+{
+    let part = s.partitions[v.partition];
+    let page = part.hypercall_page;
+    let regs = s.vp(v).regs;
+    let value = wrmsr_value(regs);
+    if !write {
+        let read = if msr == MSR_GUEST_OS_ID as nat {
+            page.guest_os_id
+        } else {
+            page.msr
+        };
+        lemma_vp_update(s, v, Vp { regs: msr_read(regs, read, info), ..s.vp(v) });
+    } else if msr != MSR_GUEST_OS_ID as nat && !page_write_valid(part, value) {
+        lemma_vp_update(s, v, Vp { regs: msr_refused(regs, info), ..s.vp(v) });
+    } else {
+        let page = if msr == MSR_GUEST_OS_ID as nat {
+            HypercallPage { guest_os_id: value, ..page }
+        } else {
+            HypercallPage { msr: value, ..page }
+        };
+        let t = s.with_partition(v.partition, Partition { hypercall_page: page, ..part });
+        lemma_part_update(s, v.partition, Partition { hypercall_page: page, ..part });
+        assert(t.vp(v) == s.vp(v));
+        lemma_vp_update(t, v, Vp { regs: msr_written(regs, info), ..s.vp(v) });
+    }
+}
+
+/// `t` differs from `s` only in partition `q`'s marks, its waits, and its VPs' registers, as the
+/// remote flush's steps leave it.
+pub open spec fn flush_shaped(s: State, t: State, q: PartitionId) -> bool {
+    let (part, next) = (s.partitions[q], t.partitions[q]);
+    &&& t == s.with_partition(q, next)
+    &&& next == (Partition { vps: next.vps, stale: next.stale, flushes: next.flushes, ..part })
+    &&& next.vps.dom() == part.vps.dom()
+    &&& forall|i: VpIndex| #[trigger]
+        next.vps.contains_key(i) ==> next.vps[i] == (Vp { regs: next.vps[i].regs, ..part.vps[i] })
+}
+
+/// Clearing a VP's mark changes only its partition's marks and waits.
+pub proof fn lemma_fresh_shape(s: State, v: VpRef)
+    requires
+        s.partitions.contains_key(v.partition),
+    ensures
+        flush_shaped(s, fresh(s, v), v.partition),
+{
+    let part = s.partitions[v.partition];
+    if !part.stale.contains(v.index) {
+        assert(s.partitions.insert(v.partition, part) =~= s.partitions);
+    }
+}
+
+/// A call that hv handles itself changes only the VP's partition: its marks and waits, and the
+/// VP's registers.
+pub proof fn lemma_fast_call_shape(s: State, v: VpRef, call: ChildCall, info: ExitInfo)
+    requires
+        s.has_vp(v),
+    ensures
+        flush_shaped(s, fast_call(s, v, call, info), v.partition),
+{
+    let t = fast_call(s, v, call, info);
+    match call {
+        ChildCall::Flush { .. } => {},
+        ChildCall::Failed { .. } => {
+            assert(t.partitions[v.partition].vps.dom() =~= s.partitions[v.partition].vps.dom());
+        },
+    }
+}
+
+/// A remote flush's completion changes only the VP's partition: its waits and marks, and the VP's
+/// registers.
+pub proof fn lemma_flush_done_shape(s: State, v: VpRef, info: ExitInfo)
+    requires
+        s.has_vp(v),
+        s.partitions[v.partition].flushes.contains_key(v.index),
+    ensures
+        flush_shaped(s, flush_done(s, v, info), v.partition),
+{
+    let q = v.partition;
+    let part = s.partitions[q];
+    let reps = part.flushes[v.index].reps;
+    let t = s.with_partition(q, Partition { flushes: part.flushes.remove(v.index), ..part });
+    let vp = Vp {
+        regs: fast_return(s.vp(v).regs, status::SUCCESS.0 as nat, reps, info),
+        ..s.vp(v)
+    };
+    let u = t.with_vp(v, vp);
+    let w = flush_done(s, v, info);
+    lemma_fresh_shape(u, v);
+    assert(u.partitions[q].vps.dom() =~= part.vps.dom());
+    assert(w.partitions =~= s.partitions.insert(q, w.partitions[q]));
+    assert(w == s.with_partition(q, w.partitions[q]));
+}
+
+/// Clearing a VP's mark preserves the invariant, and changes only the marks and waits.
+pub proof fn lemma_fresh(s: State, v: VpRef)
+    requires
+        inv(s),
+        s.partitions.contains_key(v.partition),
+    ensures
+        inv(fresh(s, v)),
+        flush_shaped(s, fresh(s, v), v.partition),
+{
+    lemma_fresh_shape(s, v);
+    let part = s.partitions[v.partition];
+    if part.stale.contains(v.index) {
+        lemma_part_update(s, v.partition, fresh(s, v).partitions[v.partition]);
+    }
+}
+
+/// A child's call that hv handles itself preserves the invariant: a flush changes only its
+/// partition's marks and waits, and a refused call only the VP's registers.
+proof fn lemma_fast_call(s: State, v: VpRef, call: ChildCall, info: ExitInfo)
+    requires
+        inv(s),
+        s.has_vp(v),
+    ensures
+        inv(fast_call(s, v, call, info)),
+{
+    let part = s.partitions[v.partition];
+    match call {
+        ChildCall::Flush { targets, all, reps } => {
+            let marked = reached(part, targets, all);
+            lemma_part_update(
+                s,
+                v.partition,
+                Partition {
+                    stale: part.stale.union(marked),
+                    flushes: part.flushes.insert(
+                        v.index,
+                        Flush { targets: marked.remove(v.index), reps },
+                    ),
+                    ..part
+                },
+            );
+        },
+        ChildCall::Failed { status, reps } => {
+            lemma_vp_update(
+                s,
+                v,
+                Vp { regs: fast_return(s.vp(v).regs, status, reps, info), ..s.vp(v) },
+            );
+        },
+    }
+}
+
+/// A remote flush's completion preserves the invariant: it changes the partition's waits and
+/// marks, and the VP's registers.
+proof fn lemma_flush_done(s: State, v: VpRef, info: ExitInfo)
+    requires
+        inv(s),
+        s.has_vp(v),
+        s.partitions[v.partition].flushes.contains_key(v.index),
+    ensures
+        inv(flush_done(s, v, info)),
+{
+    let part = s.partitions[v.partition];
+    let reps = part.flushes[v.index].reps;
+    let t = s.with_partition(
+        v.partition,
+        Partition { flushes: part.flushes.remove(v.index), ..part },
+    );
+    lemma_part_update(s, v.partition, Partition { flushes: part.flushes.remove(v.index), ..part });
+    assert(t.vp(v) == s.vp(v));
+    let vp = Vp {
+        regs: fast_return(s.vp(v).regs, status::SUCCESS.0 as nat, reps, info),
+        ..s.vp(v)
+    };
+    lemma_vp_update(t, v, vp);
+    lemma_fresh(t.with_vp(v, vp), v);
+}
+
 pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: ExitInfo)
     requires
         inv(pre),
@@ -84,7 +321,7 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
                 pre,
                 v,
                 Vp {
-                    regs: init_state(pre.vp(v).regs),
+                    regs: init_state(pre.vp(v).regs, root_cpuid(cpu, 1, 0).0),
                     activity: Activity::WaitForSipi,
                     ..pre.vp(v)
                 },
@@ -120,6 +357,21 @@ pub proof fn lemma_exit(pre: State, post: State, cpu: CpuId, e: Exit, info: Exit
             } else {
                 lemma_to_root(pre, cpu, e, info);
             }
+        },
+        Exit::Msr { msr, write } => {
+            if page_exit(v, e) {
+                lemma_page_access(pre, v, msr, write, info);
+            } else {
+                let policy = pre.partitions[v.partition].policy;
+                let regs = handled_effect(e, info, pre.vp(v).regs, cpuid_view(pre, v), policy);
+                lemma_vp_update(pre, v, Vp { regs, ..pre.vp(v) });
+            }
+        },
+        Exit::FastCall { input } => {
+            lemma_fast_call(pre, v, child_call(pre.vp(v).regs, input), info);
+        },
+        Exit::FlushDone => {
+            lemma_flush_done(pre, v, info);
         },
         _ => {
             let policy = pre.partitions[v.partition].policy;

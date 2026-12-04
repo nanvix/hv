@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 
 use super::*;
+use crate::doubles::vps::{Directory, INVALID};
 use crate::partition::Phase;
-use crate::ports::vps::mock::{Directory, INVALID};
 
 const RAX: u32 = 0x0002_0000;
 const RCX: u32 = 0x0002_0001;
@@ -46,6 +46,21 @@ fn each_value_that_stays_must_be_valid() {
     assert!(!values_ok(&d, 1, 0, &[], &[], Some(INVALID)));
     let pairs = [(INTERRUPT_STATE, 2)];
     assert!(values_ok(&d, 1, 0, &pairs, &[], Some(INVALID)));
+}
+
+#[test]
+fn every_pair_must_be_valid_even_one_that_a_later_pair_replaces() {
+    let d = directory();
+    assert!(pairs_ok(&d, 1, 0, &[(RAX, 7), (RAX, 1)]));
+    assert!(!pairs_ok(&d, 1, 0, &[(RAX, INVALID), (RAX, 1)]));
+}
+
+#[test]
+fn every_taken_field_must_be_valid() {
+    let d = directory();
+    assert!(taken_ok(&d, 1, 0, &[(RAX, 1), (RDX, 3)], Some(2)));
+    assert!(!taken_ok(&d, 1, 0, &[(RAX, 1), (RDX, INVALID)], None));
+    assert!(!taken_ok(&d, 1, 0, &[(RAX, 1)], Some(INVALID)));
 }
 
 #[test]

@@ -13,12 +13,13 @@ verus! {
 /// The MSRs that hv hides never reach the hardware from the root, so the root can't point the
 /// hardware at memory that EPT doesn't confine or reconfigure what hv relies on: the VMX
 /// capabilities, SMM's monitor control, SGX's launch-enclave hashes, the debug store and PEBS,
-/// Processor Trace, FRED, the SMRRs and PRMRRs, and hardware feedback raise #GP.
+/// Processor Trace, FRED, the SMRRs and PRMRRs, hardware feedback, and TME's exclusion range raise
+/// #GP.
 pub proof fn lemma_hidden(msr: u32, write: bool)
     requires
         0x480 <= msr <= 0x493 || msr == 0x9b || 0x8c <= msr <= 0x8f || msr == 0x600 || 0x3f1 <= msr
             <= 0x3f7 || 0x560 <= msr <= 0x58f || 0x1cc <= msr <= 0x1d4 || 0x1f2 <= msr <= 0x1f5
-            || 0x17d0 <= msr <= 0x17d2,
+            || 0x17d0 <= msr <= 0x17d2 || 0x983 <= msr <= 0x984,
     ensures
         kind(msr, write) == Gp,
 {
@@ -26,7 +27,7 @@ pub proof fn lemma_hidden(msr: u32, write: bool)
     assert(avoids(TABLE@, 0x8c, 0x8f) && avoids(TABLE@, 0x600, 0x600)) by (compute);
     assert(avoids(TABLE@, 0x3f1, 0x3f7) && avoids(TABLE@, 0x560, 0x58f)) by (compute);
     assert(avoids(TABLE@, 0x1cc, 0x1d4) && avoids(TABLE@, 0x1f2, 0x1f5)) by (compute);
-    assert(avoids(TABLE@, 0x17d0, 0x17d2)) by (compute);
+    assert(avoids(TABLE@, 0x17d0, 0x17d2) && avoids(TABLE@, 0x983, 0x984)) by (compute);
     if 0x480 <= msr <= 0x493 {
         lemma_gap(TABLE@, 0x480, 0x493, msr, write);
     } else if msr == 0x9b {
@@ -43,8 +44,10 @@ pub proof fn lemma_hidden(msr: u32, write: bool)
         lemma_gap(TABLE@, 0x1cc, 0x1d4, msr, write);
     } else if 0x1f2 <= msr <= 0x1f5 {
         lemma_gap(TABLE@, 0x1f2, 0x1f5, msr, write);
-    } else {
+    } else if 0x17d0 <= msr <= 0x17d2 {
         lemma_gap(TABLE@, 0x17d0, 0x17d2, msr, write);
+    } else {
+        lemma_gap(TABLE@, 0x983, 0x984, msr, write);
     }
 }
 

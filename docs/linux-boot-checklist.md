@@ -70,7 +70,7 @@ the regions, and `linux::overlay` gives a range one type over the others.
 | Memory | e820 type | Source |
 |---|---|---|
 | RAM that the root owns, including the kernel's window, the initrd, and the boot block | RAM (1) | *glue*, from the frame table's `Root` runs (`hv_mm::table::FrameTable::runs`), through `linux::memmap::restrict` |
-| hv's memory: its image, pool, AP trampoline, and entry page tables, plus the loader's stack, the BootInfo record, and the memory-map buffer | RESERVED (2) | *glue*: `linux::memmap::restrict` reserves the RAM outside the `Root` runs |
+| hv's memory: its image, pool, AP trampoline, entry page tables, and persistent log region, plus the loader's stack, the BootInfo record, and the memory-map buffer | RESERVED (2) | *glue*: `linux::memmap::restrict` reserves the RAM outside the `Root` runs |
 | The firmware's memory: ACPI reclaim, ACPI NVS, unusable, persistent, specific-purpose (`EFI_MEMORY_SP`), and everything else (MMIO, runtime services, reserved) | ACPI (3), NVS (4), UNUSABLE (5), PMEM (7), SOFT_RESERVED (`0xefffffff`), RESERVED (2), as the EFI stub maps them | *glue*, from the memory map's regions (`hv_boot::regions`), through `linux::memmap::from_regions` |
 | The DMAR's RMRRs | RESERVED (2) | *glue*, from `hv_acpi::root_view::reserved`. The frame table already keeps them out of the `Root` runs |
 | The root's ACPI view, at the firmware block's start | ACPI (3) | *glue*, from `root_view::reserved` |
