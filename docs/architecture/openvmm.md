@@ -167,11 +167,13 @@ flowchart TB
     to its access there, so no map or unmap, from another VP or a device, comes between them. It lets go before it
     calls a device, which may change the mappings itself, and its page-table walks and instruction fetches don't
     consult the map;
-  - MSRs: the backend answers the MSRs that Linux reads at boot, as OpenVMM answers its guests elsewhere. The MTRRs
-    go to hv's MTRR registers, and the others, such as the feature-control and machine-check MSRs, read as a
-    processor without VMX or machine-check banks would. The user-mode APIC answers `IA32_APIC_BASE` and the x2APIC
-    MSRs, and with `--hv`, `hv1` answers the synthetic MSRs. Every other MSR gets #GP, raised through hv's
-    pending-event register, with RIP left on the instruction;
+  - MSRs: hv answers those that the VMM's MSR policy covers, without an exit, and forwards the rest
+    ([exit routing](exits-and-interrupts.md#exit-routing)). Of those, the backend answers the MSRs that Linux reads
+    at boot, as OpenVMM answers its guests elsewhere. The MTRRs go to hv's MTRR registers, and the others, such as
+    the feature-control and machine-check MSRs, read as a processor without VMX or machine-check banks would. The
+    user-mode APIC answers `IA32_APIC_BASE` and the x2APIC MSRs, and with `--hv`, the APIC timer's frequency, while
+    `hv1` answers the other synthetic MSRs. Every other forwarded MSR gets #GP, raised through hv's pending-event
+    register, with RIP left on the instruction;
   - with `--hv`, VMCALLs from the child's kernel go to `hv1`'s hypercall dispatcher; a VMCALL from user mode, or
     without `--hv`, gets #UD ([below](#the-hyper-v-interface));
   - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction;
@@ -233,15 +235,17 @@ SynIC, through which VMBus passes its messages and events.
   SINT past the last is dropped, with a warning. The SynIC's state isn't saved yet, so saving a child with `--hv`
   fails with an error.
 - **Hypercalls:** the two that VMBus uses, `HvPostMessage` and `HvSignalEvent`; others fail with
-  `HV_STATUS_INVALID_HYPERCALL_CODE`.
+  `HV_STATUS_INVALID_HYPERCALL_CODE`. In v0, `virt_hv` offers no monitor pages, so VMBus turns its monitored
+  notifications off, and a child signals a channel with `HvSignalEvent` instead.
 - **Reference time:** hv reports the TSC frequency and applies one TSC offset per partition, which the VMM sets as a
   partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM gives children a
   TSC-based reference page instead of a clock MSR that exits on every read, and the page, the reference counter, and
   the synthetic timers all follow the child's TSC.
 - **A floor on periodic timers:** in v0, periodic synthetic timers fire at most every 50 ms by default: under nested
   virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
-  until its stack overflows. An option of the VMM changes the floor, or removes it. One-shot timers, which Linux
-  uses, keep their deadlines. The floor is provisional (2026-12-04), until exits get cheaper.
+  until its stack overflows. OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` changes the floor, and 0 removes it.
+  One-shot timers, which Linux uses, keep their deadlines. The floor is provisional (2026-12-04), until exits get
+  cheaper.
 
 hv's own verified handling of parts of this interface comes later ([enlightenments](enlightenments.md)).
 
