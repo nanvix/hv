@@ -1019,7 +1019,8 @@ pub trait Iommu: Sized {
             self.kept_by(self),
     ;
 
-    /// A domain that `mid` keeps, and that keeps `mid` in turn, is kept (hv-iommu's
+    /// `kept_by` composes: if `mid` is this domain after hides and reveals, and `new` is `mid`
+    /// after more of them, then `new` is this domain after them all (hv-iommu's
     /// `lemma_kept_by_trans`).
     proof fn lemma_kept_by_trans(&self, mid: &Self, new: &Self)
         requires
