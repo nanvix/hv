@@ -16,8 +16,10 @@ use vstd::prelude::*;
 use hv_abi_verus::discovery::{self, privileges};
 use hv_abi_verus::hypercall::{call_result, control, status};
 use hv_abi_verus::policy::{
-    LEAF_1_FEATURES, LEAF_7_0_FEATURES, LEAF_7_N_FEATURES, LEAF_8000_0001_FEATURES,
-    LEAF_8000_0007_FEATURES, LEAF_8000_0008_FEATURES,
+    LEAF_1_FEATURES, LEAF_1_OFFERED, LEAF_7_0_FEATURES, LEAF_7_0_OFFERED, LEAF_7_1_OFFERED,
+    LEAF_7_2_OFFERED, LEAF_7_N_FEATURES, LEAF_8000_0001_FEATURES, LEAF_8000_0001_OFFERED,
+    LEAF_8000_0007_FEATURES, LEAF_8000_0007_OFFERED, LEAF_8000_0008_FEATURES,
+    LEAF_8000_0008_OFFERED,
 };
 use hv_abi_verus::register::{RegisterName, register_name};
 use hv_abi_verus::vp::dispatch_outcome;
@@ -293,36 +295,26 @@ pub open spec fn host_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
 }
 
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, in EAX,
-/// EBX, ECX, and EDX, among `feature_bits`: an allowlist, since a feature stays hidden until hv
-/// supports its state (docs/architecture/partitions-and-world-switch.md, "The v0 feature set"),
-/// so a new CPU's features never reach a child unreviewed. Leaf 1 offers the instruction-set
-/// extensions, PCID, x2APIC and the APIC, MTRRs, PAT, and machine checks, but not the debug
-/// store, MONITOR and MWAIT, VMX, SMX, the power and thermal controls, the performance
-/// capabilities, direct cache access, or the TSC deadline. Leaf 7 offers the instruction-set
-/// extensions, FSGSBASE, SMEP, SMAP, UMIP, PKU, LASS, LAM, RDPID, and the speculation
-/// controls of IA32_SPEC_CTRL, but not SGX, MPX, RDT, Processor Trace, WAITPKG, CET, Key Locker,
-/// PKS, user interrupts, ENQCMD, PCONFIG, architectural LBRs, AMX, FRED, HRESET, the immediate
-/// and list forms of RDMSR and WRMSR, the MSRs that only the VMM could answer
-/// (IA32_TSC_ADJUST, IA32_ARCH_CAPABILITIES, IA32_CORE_CAPABILITIES, IA32_FLUSH_CMD), or the
-/// hybrid flag, nor yet LA57, whose addresses DispatchVp checks for 48 bits, or IBRS and IBPB,
-/// whose IA32_PRED_CMD writes hv doesn't complete yet (hv-abi's `LEAF_7_0_OFFERED`). The
-/// extended leaves offer LAHF, LZCNT, PREFETCHW, SYSCALL, NX, 1-GByte pages, RDTSCP, long mode,
-/// the invariant TSC, and WBNOINVD.
+/// EBX, ECX, and EDX: hv-abi's `policy::child_features`, an allowlist among `feature_bits`, since
+/// a feature stays hidden until hv supports its state
+/// (docs/architecture/partitions-and-world-switch.md, "The v0 feature set"), so a new CPU's
+/// features never reach a child unreviewed. hv-abi's `LEAF_*_OFFERED` say what each leaf offers
+/// and holds back, and the model takes them as they are.
 pub open spec fn child_features(leaf: nat, subleaf: nat) -> [u32; 4] {
     if leaf == 1 {
-        [0u32, 0, 0x76fa_3203, 0x1f8b_fbff]
+        LEAF_1_OFFERED
     } else if leaf == 7 && subleaf == 0 {
-        [0u32, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c]
+        LEAF_7_0_OFFERED
     } else if leaf == 7 && subleaf == 1 {
-        [0x0480_1cf0u32, 0, 0, 0x4430]
+        LEAF_7_1_OFFERED
     } else if leaf == 7 && subleaf == 2 {
-        [0u32, 0, 0, 0x3f]
+        LEAF_7_2_OFFERED
     } else if leaf == 0x8000_0001 {
-        [0u32, 0, 0x121, 0x2c10_0800]
+        LEAF_8000_0001_OFFERED
     } else if leaf == 0x8000_0007 {
-        [0u32, 0, 0, 0x100]
+        LEAF_8000_0007_OFFERED
     } else if leaf == 0x8000_0008 {
-        [0u32, 0x200, 0, 0]
+        LEAF_8000_0008_OFFERED
     } else {
         [0u32, 0, 0, 0]
     }
@@ -449,7 +441,8 @@ pub proof fn lemma_supported_allowed(key: CpuidKey)
 }
 
 /// Every feature bit that hv offers a child (`child_features`) is one that hv-abi lists
-/// (`feature_bits`).
+/// (`feature_bits`). The literals are hv-abi's values, so a change to an allowlist there fails this
+/// proof until they follow it.
 pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
     ensures
         ({
