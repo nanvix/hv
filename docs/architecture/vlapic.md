@@ -78,7 +78,7 @@ an IPI with an illegal vector.
 | Invariant | Why it holds | Theorem |
 |---|---|---|
 | An IPI reaches only VPs of the sender's partition | The resolution looks only at the sender's partition's VPs, so a target outside it can't be named | T5 |
-| Each access, IPI, EOI, INIT, mode switch, timer expiry, and local interrupt takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
+| Each access, IPI, EOI, INIT, and mode switch, and each timer expiry and local interrupt (in review), takes the vLAPIC from one state to another that hv-hwspec's local-APIC models allow | Each operation is proven against the models | None: the vLAPIC's functional correctness |
 | Every operation does bounded work | Vector sets are four words, and an IPI scans at most a partition's 256 VPs | None: Verus proves that each operation terminates |
 
 The first is T5's stage B half: in hv-spec's model, a VP's IPI pends an event only at a VP of its own partition.
@@ -89,11 +89,11 @@ how.
 
 - **Modelled:** hv-hwspec's local-APIC models, which are trusted and need the owner's approval, like every
   hardware model ([verification](verification.md#growing-the-trusted-base)). They cover fixed interrupts and the
-  priorities, the register interface with what each read and write does, IPI destinations in either mode with
-  lowest-priority delivery, the registers across power-up, INIT, and mode switches, the TSC-deadline timer, and the
-  local interrupts of the LINT0 and LINT1 pins and of errors. The owner approved all but the last on 2026-12-03;
-  the local interrupts' model awaits approval. The models describe a processor with TSC-deadline mode, as the
-  vLAPIC is.
+  priorities, the register interface with what each read and write does, and IPI destinations in either mode with
+  lowest-priority delivery. The models of the registers across power-up, INIT, and mode switches, and of the
+  TSC-deadline timer, are approved (2026-12-03) and in review. The model of the local interrupts, of the LINT0 and
+  LINT1 pins and of errors, awaits the owner's approval. The models describe a processor with TSC-deadline mode,
+  as the vLAPIC is.
 - **Verified:** `hv-vlapic`, whose every operation is proven against those models. It adds no trusted code.
 - **Trusted code:** none beyond the models above, which the proofs rely on. Exit handling, injection, kicks, and the
   hv-ctl device come later in `vlapic-hv`, under the usual rules for the trusted base.
@@ -122,6 +122,8 @@ Where the SDM allows several behaviors, the models allow each one, and the vLAPI
 | A level-triggered, fixed LINT1 entry | Delivered edge-triggered | LINT1 doesn't support level-sensitive interrupts |
 | Errors detected after the first since the last ESR write | No further error interrupt until the next ESR write | An ESR write rearms the error interrupt |
 | The LVT's delivery-status and remote IRR flags | Read 0 | The vLAPIC delivers at once and keeps no remote IRR |
+
+The timer's choices and the local interrupts' come with their models, which are in review.
 
 ## Design rationale
 
