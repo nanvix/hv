@@ -618,6 +618,7 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
         after.history == before.history,
         after.from == before.from,
         after.root_flushed == before.root_flushed,
+        after.released == before.released,
         forall|f: Frame| #[trigger]
             after.root.iommu.stale().contains(f) ==> before.root.iommu.stale().contains(f),
         forall|f: Frame| #[trigger]
@@ -630,6 +631,7 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
     pool_side::lemma_hidden_kept(before, after);
     super::o1::table::lemma_discs_kept(before, after);
     super::o1::release::lemma_unreached_kept(before, after);
+    super::o1::drops::lemma_drops_kept(before, after);
 }
 
 /// With no invalidation pending, no frame is quarantined.
@@ -726,6 +728,10 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
             Some(p) => released(before.quarantine@, p as nat),
             None => before.quarantine@,
         },
+        after.released@ == match before.pending {
+            Some(p) => before.releasing(p as nat),
+            None => before.released@,
+        },
         after.history == before.history,
         after.from == before.from,
         after.root_flushed() == after.generation(ROOT),
@@ -755,6 +761,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
     pool_side::lemma_hidden_kept(before, after);
     super::o1::table::lemma_discs_kept(before, after);
     super::o1::release::lemma_unreached_kept(before, after);
+    super::o1::drops::lemma_drops_finished(before, after);
 }
 
 /// A frame is a VP's run page exactly when it's in the run page of one of the VP directory's VPs:
