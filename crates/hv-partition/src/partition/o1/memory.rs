@@ -38,11 +38,14 @@ verus! {
 
 /// Whether physical memory `pm2` differs from `pm` only where hardware may write:
 /// - the guests that the CPUs of `st` run, by what each CPU `c` walks in `pm` and caches,
-///   `tlbs(c)`, in the context that it runs its guest in, `ctxs(c)`;
+///   `tlbs(c)`, in the context that it runs its guest in, `ctxs(c)`, while it runs a partition
+///   in protocol state `s`: a CPU between two partitions runs hv, which writes no guest's memory
+///   as a guest would;
 /// - devices, through the IOMMUs of `iommu`, by what each IOMMU `i` walks in `pm` and caches,
 ///   `caches(i)`.
 pub open spec fn hardware_wrote<I: Iommu>(
     st: State,
+    s: ShootdownProtocol::State,
     iommu: I,
     pm: PhysMem,
     pm2: PhysMem,
@@ -54,14 +57,8 @@ pub open spec fn hardware_wrote<I: Iommu>(
     forall|a: PhysAddr| #[trigger]
         pm2(a) != pm(a) ==> {
             ||| exists|c: CpuId|
-                st.cpus.contains_key(c) && #[trigger] may_access(
-                    pm,
-                    caps,
-                    tlbs(c),
-                    ctxs(c),
-                    a,
-                    AccessKind::Write,
-                )
+                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
+                    && #[trigger] may_access(pm, caps, tlbs(c), ctxs(c), a, AccessKind::Write)
             ||| exists|i: nat, req: DmaRequest, did: u64|
                 i < iommu.units() && #[trigger] dma_may_access(
                     pm,
@@ -93,7 +90,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// Between calls, hardware's writes, guests' and devices', keep `memory_ok`. Each reaches a
     /// frame that isn't one of hv's (`lemma_guest_write`, `lemma_device_write`), so it misses every
     /// table (`lemma_unowned_writes`). Each IOMMU's invariant reads memory only through the
-    /// tables (`lemma_dma_framed`).
+    /// tables (`lemma_dma_framed`). Only the CPUs that run a partition write as guests, so a CPU
+    /// between two partitions needs only a protocol state.
     pub proof fn lemma_writes(
         &self,
         st: State,
@@ -112,16 +110,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             protocol_ok(s),
             self.agrees(s),
             forall|c: CpuId| #[trigger]
-                st.cpus.contains_key(c) ==> {
-                    &&& s.local.contains_key(c)
+                st.cpus.contains_key(c) ==> s.local.contains_key(c) && (s.local[c].phase is Inside
+                    ==> {
                     &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
                     &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
                     &&& ctxs(c).eptp == eptp(st.running(c).partition)
-                },
+                }),
             self.eptps_ok(eptp, caps),
             self.cpus_ok(s, tlbs, caps, eptp),
             self.memory_ok(pm, caches),
-            hardware_wrote(st, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
+            hardware_wrote(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
         ensures
             self.memory_ok(pm2, caches),
     {
@@ -129,23 +127,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             frame_number(a) as nat,
         ) by {
             if exists|c: CpuId|
-                st.cpus.contains_key(c) && #[trigger] may_access(
-                    pm,
-                    caps,
-                    tlbs(c),
-                    ctxs(c),
-                    a,
-                    AccessKind::Write,
-                ) {
+                st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
+                    && #[trigger] may_access(pm, caps, tlbs(c), ctxs(c), a, AccessKind::Write) {
                 let c = choose|c: CpuId|
-                    st.cpus.contains_key(c) && #[trigger] may_access(
-                        pm,
-                        caps,
-                        tlbs(c),
-                        ctxs(c),
-                        a,
-                        AccessKind::Write,
-                    );
+                    st.cpus.contains_key(c) && s.local.contains_key(c) && s.local[c].phase is Inside
+                        && #[trigger] may_access(pm, caps, tlbs(c), ctxs(c), a, AccessKind::Write);
                 self.lemma_guest_write(st, s, tlbs, pm, caps, eptp, c, ctxs(c), a);
             } else {
                 let (i, req, did) = choose|i: nat, req: DmaRequest, did: u64|
