@@ -68,8 +68,9 @@ impl CallCode {
     /// fixes it. Fails with `INVALID_PARAMETER` (reserved bits, `count` above
     /// [`HYPERCALL_POLICY_MAX`], a code of no fast path that discovery reports, part of a fast
     /// path's codes, or a fast path whose needs the partition doesn't meet),
-    /// `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE` (finalized). Not in v0:
-    /// an hv without fast paths fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
+    /// `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE` (finalized). An addition
+    /// to v0: while hv has no fast path, it takes only an empty list, and an hv from before the
+    /// call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
     pub const SET_HYPERCALL_POLICY: Self = Self(0x0404);
 }
 
