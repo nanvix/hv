@@ -451,12 +451,13 @@ impl Vps for Directory {
             let subleaf = entry.significant.then_some(entry.subleaf);
             table.insert((entry.leaf, subleaf), entry.result);
         }
-        // A change in the XSAVE components that the table enables resets XFEM (hv-spec's
-        // `cpuid_reset_regs`).
-        if features(self.cpuid.get(&(p, i))) != before
-            && let Some(regs) = self.regs.get_mut(&(p, i))
-        {
-            regs.remove(&XFEM);
+        // A change in the XSAVE components that the table enables resets XFEM and the rest of the
+        // XSAVE state, `XSAVE_REST`, but not the XMM registers (hv-spec's `cpuid_reset_regs`).
+        if features(self.cpuid.get(&(p, i))) != before {
+            if let Some(regs) = self.regs.get_mut(&(p, i)) {
+                regs.remove(&XFEM);
+            }
+            self.states.remove(&(p, i));
         }
         Ok(())
     }
