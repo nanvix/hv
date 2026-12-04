@@ -69,8 +69,8 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4), #DB, #AC, RDPMC, and
-/// CR8 accesses exit, and hv owns the child's bits of CR0 and CR4.
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), #DB, #AC, RDPMC, CR8
+/// accesses, and HLT exit, and hv owns the child's bits of CR0 and CR4.
 fn child(id: u64) -> Block {
     let mut block = Block::for_child(id, caps(true).forced.for_child());
     block.set_cr_ownership(
