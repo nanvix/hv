@@ -383,6 +383,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-svm"
+version = "0.1.0"
+dependencies = [
+ "vstd",
+]
+
+[[package]]
 name = "hv-testvmm"
 version = "0.1.0"
 dependencies = [
