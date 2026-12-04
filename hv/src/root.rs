@@ -11,7 +11,11 @@
 //! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
 //! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
 //! next entry, except while a vCPU waits for its SIPI (`watchdog`).
-//! Root APs start as INIT leaves them, parked until the root's SIPI starts them.
+//! Root APs start as INIT leaves them, parked until the root's SIPI starts them. INIT flushes the
+//! vCPU's translations, as the processor's does, and the NMIs that reach a vCPU while it waits
+//! for its SIPI are dropped (`Parked`). A delivery that the event plan holds back waits across
+//! entries until the vCPU can take it, and an NMI or external interrupt that a delivery going
+//! first displaces is owed again (`keep`, `first`).
 //!
 //! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
 //! it: an INIT or SIPI latched for the vCPU, or an NMI that the root is owed. Whoever brings the
@@ -41,6 +45,7 @@ use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{self, Injection};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
+use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{self, Recorded, Reflection};
@@ -228,6 +233,65 @@ impl signal::Local for Local {
     }
 }
 
+/// How the root vCPU of the CPU with index `index` waits for its SIPI: spinning on its latch, as
+/// `sipi::Spin` does. A vCPU that waits for a SIPI drops the NMIs that reach it, so each wait ends
+/// by dropping those that came meanwhile; an NMI that comes once the SIPI has started the vCPU
+/// stays owed.
+struct Parked {
+    index: usize,
+}
+
+impl latch::Wait for Parked {
+    fn wait(&self, signals: &latch::Latch) {
+        latch::Wait::wait(&sipi::Spin, signals);
+        NMIS[self.index].store(false, Ordering::Relaxed);
+    }
+}
+
+/// The delivery to redo after an entry that returned `returned`, the delivery that its exit cut
+/// short, or the planned injection of an entry that ran nothing. Without one, the delivery that
+/// the plan held back, `deferred`, still waits for the vCPU to take it; a returned delivery goes
+/// first, and a deferred NMI or external interrupt that it displaces is owed again, as
+/// `hv_vp::child` keeps a child's.
+fn keep(
+    returned: Option<Injection>,
+    deferred: Option<Injection>,
+    local: &mut Local,
+    held: &mut Option<u8>,
+) -> Option<Injection> {
+    match returned {
+        Some(e) => {
+            reassert(deferred, local, held);
+            Some(e)
+        }
+        None => deferred,
+    }
+}
+
+/// Raises `fault`, which hv's handling of an exit gives the vCPU, ahead of `interrupted`, the
+/// delivery to redo, which it displaces (`reassert`).
+fn first(
+    interrupted: &mut Option<Injection>,
+    fault: Injection,
+    local: &mut Local,
+    held: &mut Option<u8>,
+) {
+    reassert(*interrupted, local, held);
+    *interrupted = Some(fault);
+}
+
+/// Owes the vCPU `e` again if it's an NMI or an external interrupt, an event that a delivery that
+/// goes first displaced; hv drops an exception or a software event, since its instruction runs
+/// again. The vCPU is owed at most one external interrupt: while it can't take one, the processor
+/// delivers it no other.
+fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
+    match e {
+        Some(Injection::Nmi) => local.nmi = true,
+        Some(Injection::Interrupt { vector }) => *held = Some(vector),
+        _ => {}
+    }
+}
+
 /// Runs the root vCPU of `cpu`, a CPU with the root role, for good, once the bootstrap processor
 /// has shared what the vCPUs need (`share`). The bootstrap processor's vCPU starts in the state
 /// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at
@@ -270,8 +334,8 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     }
     vmx.load(&mut block);
     let mut interrupted: Option<Injection> = None;
-    // An external interrupt whose delivery a machine check cut short, until the vCPU takes it
-    // (`machine_check`).
+    // An external interrupt that the vCPU is owed: one whose delivery a machine check or another
+    // delivery that went first displaced, until the vCPU can take it (`reassert`).
     let mut held: Option<u8> = None;
     loop {
         GATES[index].swap(0, Ordering::SeqCst);
@@ -279,6 +343,8 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if pending.init {
             info!("root vCPU {index}: INIT");
             interrupted = None;
+            // INIT invalidates the TLBs (SDM Vol. 3A §12.1).
+            vmx.flush(Flush::Vp(VPID));
             held = None;
         }
         let waiting = block.activity() == Activity::WaitForSipi;
@@ -292,15 +358,13 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 // A vCPU that waits for its SIPI is the root's, as a processor in the
                 // wait-for-SIPI state is: the watchdog doesn't time hv meanwhile.
                 watchdog::leave();
-                if latch::park(latch, &mut block, &mut local, bsp, signature, &sipi::Spin)
+                let parked = Parked { index };
+                if latch::park(latch, &mut block, &mut local, bsp, signature, &parked)
                     == signal::Next::Reset
                 {
                     reset(index, "INIT at the bootstrap processor's vCPU");
                 }
                 watchdog::enter();
-                // A vCPU that waits for a SIPI drops the NMIs that reach it.
-                local.nmi = false;
-                NMIS[index].store(false, Ordering::Relaxed);
                 started(index, &block);
                 continue;
             }
@@ -315,6 +379,12 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 _ => {}
             }
         }
+        // The interrupted delivery that the plan holds back until the vCPU can take it.
+        let deferred = if plan.inject.is_none() {
+            interrupted
+        } else {
+            None
+        };
         block.set_plan(plan);
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
@@ -326,29 +396,44 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         // the gate left to the loop too, and this CPU checks the others.
         watchdog::enter();
         watchdog::check();
-        interrupted = info.interrupted;
+        interrupted = keep(info.interrupted, deferred, &mut local, &mut held);
         if info.exit == Exit::Gated {
             continue;
         }
         stats::exit(true, info.reason);
         if matches!(info.exit, Exit::MachineCheck { .. }) {
+            let info = ExitInfo {
+                interrupted,
+                ..info
+            };
             interrupted = Some(machine_check(index, &block, info, &mut local, &mut held));
             continue;
         }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
         match next {
-            Next::Enter { raise } => interrupted = raise.or(interrupted),
+            Next::Enter { raise } => {
+                if let Some(fault) = raise {
+                    first(&mut interrupted, fault, &mut local, &mut held);
+                }
+            }
             // No dispatcher serves the root's VMCALL yet: #UD, as on a processor without hv.
-            Next::Hypercall => interrupted = Some(exits::raise_ud(&mut block)),
+            Next::Hypercall => {
+                let fault = exits::raise_ud(&mut block);
+                first(&mut interrupted, fault, &mut local, &mut held);
+            }
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
                     Ok(()) => exits::complete(&mut block, info.insn_len),
-                    Err(_) => interrupted = Some(exits::raise_gp(&mut block)),
+                    Err(_) => {
+                        let fault = exits::raise_gp(&mut block);
+                        first(&mut interrupted, fault, &mut local, &mut held);
+                    }
                 }
             }
             Next::Mtrr { msr, value } => {
                 if !mtrr(&mut block, msr, value) {
-                    interrupted = Some(exits::raise_gp(&mut block));
+                    let fault = exits::raise_gp(&mut block);
+                    first(&mut interrupted, fault, &mut local, &mut held);
                 } else {
                     exits::complete(&mut block, info.insn_len);
                 }
@@ -449,11 +534,7 @@ fn machine_check(
     match reflect::reflection(info, before, true) {
         Reflection::Inject { now, after, .. } => {
             error!("root vCPU {index}: a machine check failed its entry: reflecting it as #MC");
-            match after {
-                Some(Injection::Nmi) => local.nmi = true,
-                Some(Injection::Interrupt { vector }) => *held = Some(vector),
-                _ => {}
-            }
+            reassert(after, local, held);
             now
         }
         Reflection::Shutdown => reset(index, "a machine check while it took a machine check"),

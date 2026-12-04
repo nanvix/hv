@@ -80,7 +80,7 @@ fn xsetbv(ecx: u32, values: &[u64], native: u64) -> impl Iterator<Item = Access>
 }
 
 /// The CPU under nested VMX of hv-partition's MSR tests (tests/root_msr.rs).
-const NESTED: Env = Env {
+pub(crate) const NESTED: Env = Env {
     feature_control: 0x5,
     arch_capabilities: 0,
     core_capabilities: None,
@@ -249,8 +249,8 @@ fn msrs() -> [(&'static str, Vec<Access>); 3] {
 }
 
 /// QEMU's q35, as hv-partition's I/O tests have it (tests/root_io.rs): hv's console on COM1,
-/// PM1a_CNT at 604H (2 bytes), no PM1b, and \_S5_ = (0, 0).
-const Q35: Ports = Ports {
+/// PM1a_CNT at 604H (2 bytes), no PM1b, \_S5_ = (0, 0), and no SMI command port.
+pub(crate) const Q35: Ports = Ports {
     com1: true,
     pm1a: Some(Pm1 {
         port: 0x604,
@@ -258,6 +258,7 @@ const Q35: Ports = Ports {
     }),
     pm1b: None,
     s5: Some((0, 0)),
+    smi: None,
 };
 
 /// An access of `size` bytes at `port` on `ports`: an IN if `write` is `None`, an OUT of `write`
@@ -278,9 +279,9 @@ fn io(ports: Ports, port: u16, size: u32, write: Option<u32>, string: bool) -> A
     }
 }
 
-/// The I/O seeds, as hv-partition's I/O tests check the policy: the filter, COM1, the sleep
-/// requests, and string I/O, also past FFFFh.
-fn ports() -> [(&'static str, Vec<Access>); 4] {
+/// The I/O seeds, as hv-partition's I/O tests check the policy: the filter, COM1, the sleep and
+/// S4BIOS requests, string I/O, and accesses that wrap past FFFFh.
+fn ports() -> [(&'static str, Vec<Access>); 6] {
     let ins = (0x3f8..=0x3ff).chain([0x0, 0x2f8, 0x3f7, 0x400, 0x600, 0x603, 0x604, 0x605]);
     let ins = ins
         .chain([0x606, 0xcf8, 0xffff])
@@ -335,17 +336,58 @@ fn ports() -> [(&'static str, Vec<Access>); 4] {
         io(Q35, 0x604, 2, None, false),
         io(Q35, 0x604, 2, Some(0x2000), true),
         io(Q35, 0x60, 1, None, true),
+        io(short, 0x603, 2, None, true),
+    ];
+    // With a PM1 control register at port 0, a plain OUT that wraps would reach its SLP_EN byte.
+    let low = Ports {
+        pm1a: Some(Pm1 { port: 0, len: 2 }),
+        ..Q35
+    };
+    let wraps = [
         io(Q35, 0xffff, 2, None, true),
         io(Q35, 0xfffd, 4, Some(0), true),
         io(Q35, 0xfffc, 4, None, true),
         io(Q35, 0xffff, 2, None, false),
-        io(short, 0x603, 2, None, true),
+        io(Q35, 0xfffc, 4, Some(0), false),
+        io(low, 0xfffe, 4, Some(0x2400_0000), false),
+        io(low, 0, 2, Some(0x2400), false),
+    ];
+    // The APM control port at B2H, where S4BIOS_REQ is F2H; ACPI_ENABLE (F0H) and every other
+    // command pass.
+    let smm = Ports {
+        smi: Some((0xb2, 0xf2)),
+        ..Q35
+    };
+    let commands = [
+        (0xb2, 1, 0xf2),
+        (0xb2, 1, 0xf0),
+        (0xb2, 2, 0x00f2),
+        (0xb2, 2, 0xf200),
+        (0xb1, 2, 0xf200),
+        (0xb0, 4, 0x00f2_0000),
+        (0xb3, 1, 0xf2),
+    ];
+    let commands = commands.map(|(port, size, value)| io(smm, port, size, Some(value), false));
+    let s4bios = Access::Io {
+        ports: smm,
+        port: Port::Smi(4),
+        size: Size::Byte,
+        write: Some(0xf2),
+        string: false,
+    };
+    let smi = [
+        io(smm, 0xb2, 1, None, false),
+        io(Q35, 0xb2, 1, None, false),
+        io(smm, 0xb2, 1, Some(0xf0), true),
+        s4bios,
     ];
     [
         ("io-filter", filter.collect()),
         ("io-com1", com1.to_vec()),
         ("io-sleep", sleep.into_iter().chain(others).collect()),
         ("io-string", string.to_vec()),
+        ("io-wraps", wraps.to_vec()),
+        ("io-s4bios", commands.into_iter().chain(smi).collect()),
     ]
 }
 
@@ -572,7 +614,7 @@ impl Access {
 }
 
 impl Ports {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         out.bool(self.com1);
         for register in [self.pm1a, self.pm1b] {
             out.option(&register, |r, out| {
@@ -584,28 +626,33 @@ impl Ports {
             out.u8(a);
             out.u8(b);
         });
+        out.option(&self.smi, |&(port, s4bios), out| {
+            out.u16(port);
+            out.u8(s4bios);
+        });
     }
 }
 
 impl Port {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         let (index, n) = match *self {
             Port::Com1(n) => (0, n),
             Port::Pm1a(n) => (1, n),
             Port::Pm1b(n) => (2, n),
+            Port::Smi(n) => (3, n),
             Port::Any(port) => {
-                out.variant(3, 4);
+                out.variant(4, 5);
                 out.u16(port);
                 return;
             }
         };
-        out.variant(index, 4);
+        out.variant(index, 5);
         out.u8(n);
     }
 }
 
 impl Env {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         out.u64(self.feature_control);
         out.u64(self.arch_capabilities);
         out.option(&self.core_capabilities, |value, out| out.u64(*value));
@@ -627,7 +674,7 @@ impl Boot {
 }
 
 impl Msr {
-    fn encode(&self, out: &mut Encoder) {
+    pub(crate) fn encode(&self, out: &mut Encoder) {
         match self {
             Msr::Listed { range, offset } => {
                 out.variant(0, 3);
