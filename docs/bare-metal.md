@@ -301,7 +301,7 @@ that file alone, on every boot, so a variant's `hv.toml` has none:
 
 ```toml
 [ladder]
-default = "native"        # the stage without a one-shot; without the key, hv, as on the USB image
+default = "native"        # the stage without a one-shot: "native" (also without the key) or "hv"
 watchdog_seconds = 600    # required, at least 1: arms the platform's watchdog right before hand-over
 max_boots = 48            # required: powers off instead of booting once HVRESULTS holds this many boots
 ```
@@ -316,8 +316,9 @@ On every boot, hvloader:
    Linux hanging before the runner starts, and the watchdog resetting it, again and again;
 3. boots the one-shot's stage, or the default. If a variant fails before hand-over, as for a missing `hv.toml` or
    `hv.elf`, hvloader logs why and boots the default instead. If the default fails too, or if hvloader can't arm
-   the watchdog, it logs why and powers the machine off. An unattended stick never returns to the firmware, which
-   could boot the machine's own OS; only the USB image, which someone watches, does.
+   the watchdog, it logs why and powers the machine off. It writes the boot's record before it arms the watchdog,
+   so such a machine still leaves its record and the reason. An unattended stick never returns to the firmware,
+   which could boot the machine's own OS; only the USB image, which someone watches, does.
 
 The one-shot is one line of ASCII, with an optional line break at its end, and hvloader logs and ignores any other
 content:
@@ -389,7 +390,7 @@ timeout_minutes = 10
 | `step.timeout_minutes` | From the step's first boot to its end. When it runs out, the runner records `timeout` and reboots into native Linux |
 | `step.on_failure` | `"continue"` with the next step (the default), or `"stop"`: pack the bundle and power off |
 | `step.retries` | How many more times a failed step runs; 0 by default |
-| `step.expect` | What passes: `"up"` (the default), the OS comes up and the step's tests pass; `"refusal"`, hv refuses to start; `"panic-then-replay"`, hv stops on the variant's first boot, and its second boot replays the first one's log |
+| `step.expect` | What passes: `"up"` (the default), the OS comes up and the step's tests pass; `"refusal"`, hv refuses to start; `"panic-then-replay"`, the variant stops on purpose on its first boot of the step, whatever earlier boots left in the persistent log region, and its second boot replays that stop's report from the region |
 
 #### The run's state: `HVRESULTS\state.json`
 
@@ -501,8 +502,9 @@ The probe runs hv's own refusal checks on the machine's records, and lists them 
 - `stops` says whether the check's refusal stops hv. Each one does, except those that only keep the root from
   booting, after which hv runs on without it.
 - `message` is the line that hv would log, after `hv: error: `.
-- `children_on_every_cpu` says whether every CPU enumerates the bootstrap processor's IA32_SPEC_CTRL controls, which
-  hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by x2APIC ID.
+- `children_on_every_cpu` says whether every CPU enumerates the same IA32_SPEC_CTRL controls as the bootstrap
+  processor, which hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by
+  x2APIC ID.
 
 The report compares the checks with hv's log in order, up to the first refusal that stopped hv, since hv runs no
 check after it. A predicted refusal that hv didn't log is a mismatch, and so is a refusal that hv logged where the
