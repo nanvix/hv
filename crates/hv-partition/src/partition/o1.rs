@@ -36,11 +36,13 @@ pub mod call;
 pub mod cpu;
 pub mod dma;
 pub mod drops;
+pub mod hold;
 pub mod memory;
 pub mod release;
 pub mod steps;
 pub mod system;
 pub mod table;
+pub mod takeover;
 pub mod units;
 pub mod writes;
 
@@ -101,9 +103,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// Whether `tlb`, what a CPU whose protocol state is `l` really caches, is what hv-paging's
     /// model allows (O1, with O2's flush index): for each of its live pairs `(p, t)`
     /// (`cpu::live_pair`), `tlb_ok` from `start(p, t)`, with `dead(p)` the tables that hv dropped
-    /// from p's EPT and hasn't released, and `eptp(p)` p's EPT pointer; and nothing tagged with
-    /// the EPTRTA of a partition that it caches nothing of. `cpu`'s lemmas keep it through each
-    /// step.
+    /// from p's EPT and hasn't released, and `eptp(p)` p's EPT pointer; nothing tagged with the
+    /// EPTRTA of a partition that it caches nothing of; and nothing tagged with a frame that isn't
+    /// the EPT root of a partition that it holds a pair of (`cpu::tags_paired`), which a new
+    /// partition needs of its root. `cpu`'s lemmas keep it through each step.
     pub open(super) spec fn cpu_ok(
         &self,
         l: Local,
@@ -125,6 +128,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             )
         &&& forall|p: PartitionId| #[trigger]
             l.clean(p) && self.ept_partition(p) ==> cpu::tlb_clean(tlb, eptp(p))
+        &&& cpu::tags_paired(l, tlb, eptp)
     }
 
     /// Whether CPU `c` may read translation `e` of the partitions' EPTs by the pairs that protocol

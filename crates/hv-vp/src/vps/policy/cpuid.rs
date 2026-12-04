@@ -8,8 +8,10 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::{
-    LEAF_1_FEATURES, LEAF_7_0_FEATURES, LEAF_7_N_FEATURES, LEAF_8000_0001_FEATURES,
-    LEAF_8000_0007_FEATURES, LEAF_8000_0008_FEATURES, XSAVE_COMPONENTS,
+    LEAF_1_FEATURES, LEAF_1_OFFERED, LEAF_7_0_FEATURES, LEAF_7_0_OFFERED, LEAF_7_1_OFFERED,
+    LEAF_7_2_OFFERED, LEAF_7_N_FEATURES, LEAF_8000_0001_FEATURES, LEAF_8000_0001_OFFERED,
+    LEAF_8000_0007_FEATURES, LEAF_8000_0007_OFFERED, LEAF_8000_0008_FEATURES,
+    LEAF_8000_0008_OFFERED, XSAVE_COMPONENTS,
 };
 use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
@@ -212,25 +214,26 @@ fn feature_bits(leaf: u32, subleaf: u32) -> (r: [u32; 4])
 }
 
 /// The feature bits of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child (hv-spec's
-/// `abi::child_features`, the allowlist).
+/// `abi::child_features`, the allowlist): hv-abi's `LEAF_*_OFFERED`, so a change to the allowlist
+/// reaches the port as it is.
 fn offered(leaf: u32, subleaf: u32) -> (r: [u32; 4])
     ensures
         r == abi::child_features(leaf as nat, subleaf as nat),
 {
     if leaf == 1 {
-        [0, 0, 0x76fa_3203, 0x1f8b_fbff]
+        LEAF_1_OFFERED
     } else if leaf == 7 && subleaf == 0 {
-        [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c]
+        LEAF_7_0_OFFERED
     } else if leaf == 7 && subleaf == 1 {
-        [0x0480_1cf0, 0, 0, 0x4430]
+        LEAF_7_1_OFFERED
     } else if leaf == 7 && subleaf == 2 {
-        [0, 0, 0, 0x3f]
+        LEAF_7_2_OFFERED
     } else if leaf == 0x8000_0001 {
-        [0, 0, 0x121, 0x2c10_0800]
+        LEAF_8000_0001_OFFERED
     } else if leaf == 0x8000_0007 {
-        [0, 0, 0, 0x100]
+        LEAF_8000_0007_OFFERED
     } else if leaf == 0x8000_0008 {
-        [0, 0x200, 0, 0]
+        LEAF_8000_0008_OFFERED
     } else {
         [0, 0, 0, 0]
     }

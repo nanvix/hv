@@ -19,7 +19,7 @@ use hv_paging::mem::DirectMem;
 use hv_smp::lock::{TicketLock, Unconstrained};
 
 use crate::log::{error, info};
-use crate::{memory, stop, validation, vtd};
+use crate::{memory, root, stop, validation, vtd};
 
 /// By default, the pool can hold a 64th of the root's RAM (`HvMemory::deposit_limit`).
 const DEFAULT_SHARE: u64 = 64;
@@ -31,7 +31,14 @@ static FRAMES: TicketLock<Option<frames::Frames>, Unconstrained> = TicketLock::n
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
 /// in `layout` and what `dmar` describes, or stops hv with the range or the record at fault.
 pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTable {
-    let address_sizes = validation::address_sizes();
+    // The table covers the frames below MAXPHYADDR (CPUID 80000008H:EAX[7:0]) that the root's EPT
+    // can reach, and no more (`root::ept_width`): the root's identity maps cover every frame that
+    // the root may reach (`hv_partition`'s `root_identity`).
+    let cpuid = validation::address_sizes();
+    let address_sizes = match root::ept_width() {
+        Some(width) => (cpuid & !0xff) | (cpuid & 0xff).min(width),
+        None => cpuid,
+    };
     match FrameTable::from_platform(regions, layout, address_sizes, &dmar.rmrrs, &dmar.windows) {
         Ok(table) => {
             info!(

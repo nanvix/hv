@@ -349,6 +349,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let l = s.local[c];
         let l2 = Local { purging: Some(r), ..l };
         assert(self.cpu_ok(l, s.gens, tlbs(c), self.dead(), caps, eptp));
+        cpu::lemma_paired_more(l, l2, tlbs(c), eptp);
         assert forall|p: PartitionId| #[trigger] l2.clean(p) implies l.clean(p) by {
             assert forall|t: nat| !#[trigger] l.tlb.contains((p, t)) by {
                 assert(!l2.tlb.contains((p, t)));
@@ -474,6 +475,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         }
         assert(t2.mem_ok(pm));
         assert(t2.eptps_ok(eptp, caps));
+        // Each EPT, its root and each generation's start stay, and so does each partition's
+        // generation, which the same protocol state holds.
+        self.cpus.lemma_view();
+        t2.cpus.lemma_view();
+        assert forall|p: PartitionId| #[trigger] t2.ept_partition(p) implies t2.settled(p) by {
+            assert(self.ept_partition(p));
+            assert(self.settled(p));
+            assert(t2.generation(p) == self.generation(p));
+            assert(t2.ept_rta(p) == self.ept_rta(p));
+        }
     }
 }
 
