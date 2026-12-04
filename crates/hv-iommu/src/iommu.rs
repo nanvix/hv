@@ -6,6 +6,7 @@
 //! frames from the domain and then drains every unit; a withdrawal reveals frames, which needs
 //! neither memory nor an invalidation.
 
+use crate::caps::{AW_4_LEVEL, Caps};
 use crate::command::Timeout;
 use crate::context::ROOT_DID;
 use crate::descriptor;
@@ -18,8 +19,6 @@ use alloc::vec::Vec;
 use hv_paging::mem::{FrameAlloc, TableMem};
 use vstd::prelude::*;
 
-#[cfg(verus_only)]
-use crate::caps::{AW_4_LEVEL, Caps};
 #[cfg(verus_only)]
 use crate::descriptor::spec::{Desc, IotlbInvalidation, decode, drain_all};
 #[cfg(verus_only)]
@@ -49,6 +48,19 @@ pub open spec fn fits(caps: Caps, limit: u64, max_leaf: u64) -> bool {
     &&& bit(caps.sagaw, AW_4_LEVEL)
     &&& max_leaf >= 2 ==> caps.page_2m
     &&& max_leaf >= 3 ==> caps.page_1g
+}
+
+/// Checks that a unit with capabilities `caps` can translate with tables and pages below `limit`,
+/// and pages of up to `max_leaf` levels.
+pub fn check_fits(caps: &Caps, limit: u64, max_leaf: u64) -> (ok: bool)
+    ensures
+        ok == fits(*caps, limit, max_leaf),
+{
+    if caps.haw < 12 || caps.haw > 52 || limit > 1u64 << caps.haw {
+        return false;
+    }
+    caps.sagaw & (1u64 << AW_4_LEVEL) != 0 && (max_leaf < 2 || caps.page_2m) && (max_leaf < 3
+        || caps.page_1g)
 }
 
 /// hv's units, its tables below `limit`, the identity domain that they reference, and the
@@ -125,6 +137,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.domain.contents()
     }
 
+    /// `new` is this VT-d after hides and reveals: the same units, tables, and bound, and a
+    /// domain that keeps every entry of this domain's tables that references a table.
+    pub closed spec fn kept_by(&self, new: &Self) -> bool {
+        &&& new.units@ == self.units@
+        &&& new.tables == self.tables
+        &&& new.limit@ == self.limit@
+        &&& self.domain.kept_by(&new.domain)
+    }
+
     /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet.
     pub fn new(tables: Tables<M>, domain: Domain<M, A>, limit: Ghost<u64>) -> (iommu: Self)
         requires
@@ -189,13 +210,16 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The units may still
     /// cache its translation until the next drain. If it runs out of tables, nothing changes.
+    /// Either way, it keeps the tables.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
             old(self).mapped().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).units().len() == old(self).units().len(),
+            old(self).kept_by(final(self)),
+            final(self).units() == old(self).units(),
+            final(self).spec_root() == old(self).spec_root(),
             final(self).tables_contents() == old(self).tables_contents(),
             r is Ok ==> {
                 &&& final(self).mapped() == old(self).mapped().remove(frame as nat)
@@ -216,14 +240,17 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     }
 
     /// Reveals frame `frame`, which the domain hid, to the root's devices again. It needs no
-    /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0).
+    /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0). It
+    /// keeps the tables.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
-            final(self).units().len() == old(self).units().len(),
+            old(self).kept_by(final(self)),
+            final(self).units() == old(self).units(),
+            final(self).spec_root() == old(self).spec_root(),
             final(self).tables_contents() == old(self).tables_contents(),
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),

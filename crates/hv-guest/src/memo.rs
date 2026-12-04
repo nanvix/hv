@@ -28,7 +28,7 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::linear;
 
 #[cfg(verus_keep_ghost)]
-mod proofs;
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -69,6 +69,7 @@ impl Memo {
     pub fn new() -> (m: Self)
         ensures
             m.wf(),
+            m.spec_len() == 0,
             forall|gpa: u64| #[trigger] m.entry(gpa) is None,
     {
         let m = Memo {
@@ -208,6 +209,8 @@ impl GpaReader for Memo {
 /// words that the memo holds or the memo is full. The outcome is the model's for the memo's
 /// memory, and where it reports a word that it couldn't read, the memo found the word unreadable,
 /// unless it was full. A walk reads at most 5 words, so a memo with room for 5 more never fills.
+/// Unless it reports a word that it couldn't read, the memo holds every word that the walk reads,
+/// readable.
 pub fn walk<R: RawReader>(
     raw: &R,
     memo: &mut Memo,
@@ -239,6 +242,10 @@ pub fn walk<R: RawReader>(
             &&& final(memo).entry(gpa) == Some(None::<u64>)
             &&& !raw.readable(gpa)
         }),
+        !(r matches Err(Fault::Unreadable(_))) ==> forall|gpa: u64| #[trigger]
+            linear_reads(final(memo).mem(), features@, regs@, la, gpa) ==> final(memo).readable(
+                gpa,
+            ),
 {
     // The words that the walks read and the memo didn't hold, which it then read.
     let ghost mut loaded = Set::<u64>::empty();
