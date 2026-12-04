@@ -1,13 +1,20 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! TranslateGva's walk over a test memory, in each paging mode, with each result code.
+//! TranslateGva's walk over a test memory, in each paging mode, with each result code, and the
+//! registers that it takes from a VP's record.
 
 use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::vec::Vec;
 
 use hv_abi_verus::event::{translate_flags as check, translate_result as code};
 use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
+use hv_virt::caps::Intercepts;
+use hv_virt::event::{Interruptibility, Plan};
+use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use vstd::prelude::Tracked;
+use vstd::raw_ptr::PointsTo;
 
 use super::*;
 
@@ -25,6 +32,15 @@ impl Memory {
     fn write(&mut self, gpa: u64, value: u64) {
         self.mapped.insert(gpa >> 12);
         self.words.insert(gpa, value);
+    }
+
+    /// Writes the 4-byte entry at `gpa`, which is 4-byte aligned, as 32-bit paging reads it: half
+    /// of the 8-byte word that holds it.
+    fn write32(&mut self, gpa: u64, value: u32) {
+        self.mapped.insert(gpa >> 12);
+        let word = self.words.entry(gpa & !7).or_insert(0);
+        let shift = (gpa & 4) * 8;
+        *word = (*word & !(0xffff_ffff << shift)) | ((value as u64) << shift);
     }
 }
 
@@ -94,6 +110,60 @@ fn a_mapped_page_translates_to_its_guest_physical_page() {
     assert_eq!(
         translate_gva(&FEATURES, &m, &long_mode(0), PAGE + 1, 0),
         (code::PAGE_NOT_PRESENT.0, 0)
+    );
+}
+
+#[test]
+fn a_mapped_page_translates_in_32_bit_paging() {
+    // CR0.PG without CR4.PAE: a page directory at CR3's 0x1000 and a page table at 0x2000, whose
+    // 4-byte entries for `PAGE` lie at 0x1700 and 0x248c.
+    let vp = VpRegs {
+        cr4: 0,
+        efer: 0,
+        ..long_mode(0)
+    };
+    let la = PAGE << 12;
+    let mut m = Memory::default();
+    m.write32(0x1000 + 4 * (la >> 22), 0x2000 | (P | RW | US) as u32);
+    m.write32(
+        0x2000 + 4 * ((la >> 12) & 0x3ff),
+        0xab_c000 | (P | RW | US) as u32,
+    );
+    assert_eq!(
+        translate_gva(&FEATURES, &m, &vp, PAGE, 0),
+        (code::SUCCESS.0, 0xabc)
+    );
+    assert_eq!(
+        translate_gva(&FEATURES, &m, &vp, PAGE + 1, 0),
+        (code::PAGE_NOT_PRESENT.0, 0)
+    );
+}
+
+#[test]
+fn a_mapped_page_translates_in_5_level_paging() {
+    // CR4.LA57: a PML5 at CR3's 0x1000, whose entry 1 maps the page, so a 4-level walk, which
+    // would read entry 0 of a PML4 there, can't translate it.
+    let vp = VpRegs {
+        cr4: (1 << 5) | (1 << 12),
+        ..long_mode(0)
+    };
+    let page = (1 << 36) | PAGE;
+    let index = |level: u64| (page >> (9 * level)) & 0x1ff;
+    assert_eq!(index(4), 1);
+    let mut m = Memory::default();
+    m.write(0x1000 + 8 * index(4), 0x2000 | P | RW | US);
+    m.write(0x2000 + 8 * index(3), 0x3000 | P | RW | US);
+    m.write(0x3000 + 8 * index(2), 0x4000 | P | RW | US);
+    m.write(0x4000 + 8 * index(1), 0x5000 | P | RW | US);
+    m.write(0x5000 + 8 * index(0), 0xa_bc000 | P | RW | US);
+    assert_eq!(
+        translate_gva(&FEATURES, &m, &vp, page, 0),
+        (code::SUCCESS.0, 0xabc)
+    );
+    let four_level = VpRegs { cr4: 1 << 5, ..vp };
+    assert_ne!(
+        translate_gva(&FEATURES, &m, &four_level, page, 0).0,
+        code::SUCCESS.0
     );
 }
 
@@ -249,10 +319,137 @@ fn pae_paging_refuses_the_pdptes_that_mov_to_cr3_refuses() {
     );
 }
 
+/// A control block that holds the registers written to it, and hv's ownership of CR0's and CR4's
+/// bits.
+struct Block {
+    regs: Vec<(Reg, u64)>,
+    owned: (Owned, Owned),
+}
+
+impl ControlBlock for Block {
+    type Filter = ();
+
+    fn reg(&self, r: Reg) -> u64 {
+        self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)
+    }
+
+    fn set_reg(&mut self, r: Reg, v: u64) {
+        self.regs.retain(|e| e.0 != r);
+        self.regs.push((r, v));
+    }
+
+    fn activity(&self) -> Activity {
+        Activity::Active
+    }
+
+    fn set_activity(&mut self, _: Activity) {}
+
+    fn interruptibility(&self) -> Interruptibility {
+        Interruptibility {
+            interrupt_flag: false,
+            shadow: false,
+            nmi_blocked: false,
+        }
+    }
+
+    fn set_blocking(&mut self, _: bool, _: bool) {}
+
+    fn set_plan(&mut self, _: Plan) {}
+
+    fn set_intercepts(&mut self, _: Intercepts) {}
+
+    fn set_filter(&mut self, _: &()) {}
+
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        self.owned
+    }
+
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
+        self.owned = (cr0, cr4);
+    }
+
+    fn set_timer(&mut self, _: Option<u64>) {}
+
+    fn nested_root(&self) -> u64 {
+        0
+    }
+
+    fn set_translation(&mut self, _: u64, _: u64) {}
+
+    fn set_tsc_offset(&mut self, _: u64) {}
+}
+
+/// Test records, whose areas the paging registers' reads don't touch.
+struct Heap;
+
+impl Records<Record<Block>> for Heap {
+    fn exec_page<T>(frame: u64) -> *mut T {
+        frame as *mut T
+    }
+
+    unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
+        Tracked::assume_new()
+    }
+}
+
 #[test]
 fn a_dirty_field_replaces_the_vp_s_own() {
     let dirty = [(name::RFLAGS.0, 0x40002), (name::SS.0, 0xf3u128 << 112)];
     assert_eq!(dirty_value(&dirty, name::SS.0), Some(0xf3 << 112));
     assert_eq!(dirty_value(&dirty, name::RFLAGS.0), Some(0x40002));
     assert_eq!(dirty_value(&dirty[..1], name::SS.0), None);
+}
+
+#[test]
+fn a_vps_paging_registers_come_from_its_record_or_the_dirty_fields() {
+    // hv owns CR0.NE and CR4.VMXE, which the VP reads from their shadows, here clear.
+    let clear = |mask| Owned { mask, shadow: 0 };
+    let mut block = Block {
+        regs: Vec::new(),
+        owned: (clear(0x20), clear(0x2000)),
+    };
+    for (r, v) in [
+        (Reg::Cr0, 0x8001_0031),
+        (Reg::Cr3, 0x1000),
+        (Reg::Cr4, 0x2020),
+        (Reg::Efer, 0xd00),
+        (Reg::Rflags, 0x2),
+        (Reg::Attributes(Segment::Ss), 0x93),
+    ] {
+        block.set_reg(r, v);
+    }
+    let rec = Record::new(
+        block,
+        [0; 2],
+        0,
+        Tracked::assume_new(),
+        0,
+        Tracked::assume_new(),
+    );
+    let own = VpRegs {
+        cr0: 0x8001_0011,
+        cr3: 0x1000,
+        cr4: 0x20,
+        efer: 0xd00,
+        ss: 0x93,
+        rflags: 0x2,
+        pkru: 0x55,
+    };
+    assert_eq!(VpRegs::of::<Block, Heap>(&rec, 0x55, &[]), own);
+    // RFLAGS and SS from the dirty fields, the last pair for a register winning, and the rest from
+    // the record.
+    let dirty = [
+        (name::RFLAGS.0, 0x202),
+        (name::SS.0, 0xf3u128 << 112),
+        (name::RFLAGS.0, 0x4_0202),
+    ];
+    let vp = VpRegs::of::<Block, Heap>(&rec, 0x55, &dirty);
+    assert_eq!(
+        vp,
+        VpRegs {
+            rflags: 0x4_0202,
+            ss: 0xf3,
+            ..own
+        }
+    );
 }

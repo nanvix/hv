@@ -28,12 +28,13 @@ pub open spec fn inv(s: State) -> bool {
     &&& inv_tlbs(s)
 }
 
-/// The platform (§4.2, docs/threat-model.md): the chipset and firmware lock bits are closed, since
-/// hv refuses to start otherwise, and unless SMT was enabled explicitly, no two CPUs are threads
-/// of the same core. The TSC's frequency fits in 64 bits, and the partition cap is between 1, for
-/// the root, and hv-mm's limit of 16,384. The root's intercepts confine it (T3). The fast paths
-/// that hv has are among hv-abi's, so discovery's fast-path leaf sets no other bit. No step
-/// changes the platform, so these hold from boot on.
+/// The platform (§4.2, docs/threat-model.md): the chipset's decode and the IOMMUs' register
+/// windows are fixed, by the lock bits and IA_UNTRUSTED, since hv refuses to start otherwise, and
+/// unless SMT was enabled explicitly, no two CPUs are threads of the same core. The TSC's frequency
+/// fits in 64 bits, and the partition cap is between 1, for the root, and hv-mm's limit of 16,384.
+/// The root's intercepts confine it (T3). The fast paths that hv has are among hv-abi's, so
+/// discovery's fast-path leaf sets no other bit. No step changes the platform, so these hold from
+/// boot on.
 pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.locked
     &&& s.platform.cores.dom() == s.cpus.dom()
