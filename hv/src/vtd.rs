@@ -328,16 +328,23 @@ fn firmware_queue(
 
 /// Whether the memory map's `regions` list all of `start..start + len` as memory that a read
 /// can't disturb: RAM, hv's memory, ACPI's, or persistent or special-purpose memory, but not a
-/// reserved range, which may be a device's registers, nor unusable memory.
+/// reserved range or the firmware's MMIO, which may be a device's registers, nor unusable memory.
 fn plain_memory(regions: &[Region], start: u64, len: u64) -> bool {
     regions.iter().any(|region| {
         let base = region.start * PAGE_SIZE;
         let end = (region.start + region.pages) * PAGE_SIZE;
         base <= start
             && start.checked_add(len).is_some_and(|last| last <= end)
-            && !matches!(
+            && matches!(
                 region.kind,
-                Kind::Firmware(FirmwareKind::Reserved | FirmwareKind::Unusable)
+                Kind::Ram
+                    | Kind::Hv
+                    | Kind::Firmware(
+                        FirmwareKind::AcpiReclaim
+                            | FirmwareKind::AcpiNvs
+                            | FirmwareKind::Persistent
+                            | FirmwareKind::SoftReserved
+                    )
             )
     })
 }
