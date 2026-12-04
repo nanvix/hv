@@ -36,9 +36,9 @@ that stays unproven; see each path's "Nothing checks".
   - the lock bits are closed (`locked`);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs the policies' description and its proof (#1104), hv-vp's proof that its
-    ICR emulation meets `ipi_confined` (#1135), and boot's refusal of sleep registers that hv doesn't police (#608).
-    Until #608's policy for the SMI command port lands with acpi-root-view's follow-up, the proof covers only
-    platforms whose FADT names no SMI command port.
+    ICR emulation meets `ipi_confined` (#1135), both on main, and boot's refusal of sleep registers that hv doesn't
+    police (#608). Until #608's policy for the SMI command port lands with acpi-root-view's follow-up, the proof
+    covers only platforms whose FADT names no SMI command port.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;

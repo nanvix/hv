@@ -60,7 +60,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 |---|---|---|---|
 | [T1, T10](#t1-and-t10-children-and-their-memory) | Frame table; children's EPTs; partition calls; map, unmap, protect; large pages; failed maps | — | T4's gaps |
 | [T2](#t2-hv-integrity) | Frame table; EPTs; root memory, deposits, withdrawals; VT-d's identity domain and hides; the IOMMU's tie-up and drain; the DMAR's unit checks, windows, and records | The root EPT's runs at boot; the boot table from the platform's description | Boot inputs are trusted |
-| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, and the root policies' proof | Root VMCS and filter; the ICR's confinement; VT-d | The SMI command port |
+| [T3](#t3-root-confinement) | Root EPT; root policies; the intercept controls and their VMX bitmaps; the MTRR retype; the root's exit dispatcher; the intercepts' share in the model, the root policies' proof, and the ICR's confinement | Root VMCS and filter; VT-d | The SMI command port |
 | [T4](#t4-unmap-and-tlb-safety) | The shootdown protocol and its refinement; what table changes and EPT calls keep for walks; quarantine; coverage; the pool side; the assembly; T4 next to T7; O1's lift, and its application to the table, CPU by CPU; O2 | Guests' writes and the root EPT's tables; devices' writes; IOTLBs | The run loop's induction; a call's dropped tables in the quarantine; VPIDs |
 | [T5](#t5-interrupt-isolation) | Injection planning; injection as a model step; AssertInterrupt; when a VP can take an event; the hook's premises; the vLAPIC's models M1 to M3, its vector sets, and its register accesses | What blocks a child's events; the rest of the vLAPIC | The slot's snapshot; vLAPIC integration |
 | [T6](#t6-cpu-state-isolation) | T6 over a child's view (owner-approved) and its proofs; hv's choices; what a child's block gives hv | hv-vp's register split and its refinement to the model; VP-call reasons; a child's CPUID in verified code | The other handled exits |
@@ -126,13 +126,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   described in those terms, with proofs that the description meets them and that the MSR and port policies answer
   as each handling says (#1104), acpi-root-view. That proof covers the platforms whose sleep registers are PM1
   control registers in I/O space (`pm1_only`, which #608's boot check gives) and whose FADT names no SMI command
-  port.
+  port. hv-vp's ICR emulation sends no physical INIT or SIPI, which it delivers as signals to root vCPUs instead, and
+  its IPIs reach only CPUs that run root vCPUs (`ipi_confined`, #1135), acpi-root-view.
 - **In review.** The intercept filter, with boot's refusal of sleep registers that hv doesn't police: a sleep
   control register, or a PM1 control register outside I/O space (#608); one root VMCS per CPU with that EPT and
-  filter (#610); and the glue that applies the root's MTRR writes (#758), root-vmx. The proof that hv-vp's ICR
-  emulation sends no physical INIT or SIPI, which it delivers as signals to root vCPUs instead, and that its IPIs
-  reach only CPUs that run root vCPUs (`ipi_confined`, #1135), the last open item of the intercepts' share,
-  acpi-root-view. The VT-d side, as in T2.
+  filter (#610); and the glue that applies the root's MTRR writes (#758), root-vmx. The VT-d side, as in T2.
 - **Open.**
   - The root EPT's runs come from trusted boot glue (#607), and the adapter from hv-partition's root port to hv-ept
     is trusted glue too (#680).
@@ -302,10 +300,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **On main.** The ABI's semantics in the model, with the VMCALL's whole length, so that hv resumes the root past a
   prefixed VMCALL (#872); the ABI's encodings, the decoding of every call, the statuses that explain failures, and
   that pool moves keep them (#245, #316, #326, #327, #334, #345), the outputs, the CPUID bits that follow a VP's
-  registers, the handleable MSRs, and the supported leaves (#351, #725, #805, #812), and the layout of Stats' exit
-  counters (#942), hv-abi-v0; the XSAVE state's encoding and decoding for GetVpState and SetVpState (#702),
-  hypercall-core; the partition and memory calls listed under T1 and T2, and CreatePartition's refusal of a full
-  table with NO_RESOURCES (#854); and the guest page-table walker behind TranslateGva (#826, #841). The dispatcher's
+  registers, the handleable MSRs, and the supported leaves (#351, #725, #805, #812), with the features that children
+  may see taken from hv-abi's constants (#1134), and the layout of Stats' exit counters (#942), hv-abi-v0; the XSAVE
+  state's encoding and decoding for GetVpState and SetVpState (#702), hypercall-core; the partition and memory calls
+  listed under T1 and T2, and CreatePartition's refusal of a full table with NO_RESOURCES (#854); and the guest
+  page-table walker behind TranslateGva (#826, #841). The dispatcher's
   core: hv-hypercall's call table, the control word and page checks, the decoding of the partition, memory, and
   diagnostics calls, the handler traits, the result, and the rep loop, which runs a rep call's reps up to its time
   bound (#375 to #382), and the specification of one execution of the root's VMCALL (#383), hypercall-core. The
@@ -378,7 +377,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     #883, and the port's implementation for shut-down VPs on #1031's token, land (world-switch, hypercall-core).
   - The fast paths' implementation, which follows the model: SetHypercallPolicy and finalization's new check in the
     dispatcher, the page's registers in the VP calls (hypercall-core), and a child's VMCALL and page MSRs in its run
-    loop (world-switch). The remote flush's model is next (spec-model).
+    loop (world-switch). The remote flush's model is next (spec-model), with the child calls' TLFS decode
+    (hv-abi-v0).
 
 ## T8: VM-entry validity
 
