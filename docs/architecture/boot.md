@@ -43,13 +43,14 @@ sequenceDiagram
     L->>FW: ExitBootServices
     L->>B: jump to hv with BootInfo
     Note over B: own stack, GDT, TSS, and IDT<br/>consoles and log ring
-    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>parse ACPI (DMAR first), reserve RMRR and ACPI regions
+    Note over B: validate BootInfo<br/>refuse to start if a lock bit is open<br/>parse ACPI (DMAR first), build the frame table with the RMRR and ACPI regions reserved
     B->>IO: root identity domain on every DRHD (or take over firmware's VT-d)
     Note over B,IO: from here on, hv's memory is DMA-protected
+    Note over B: the root's EPT<br/>the root kernel's boot setup, on the entry identity map
     Note over B: own page tables
     B->>A: INIT-SIPI-SIPI through the trampoline, to every thread
     Note over A: per-CPU setup, with machine checks enabled<br/>SMT siblings park in hv for good<br/>x2APIC mode and VMXON on the others
-    Note over B: x2APIC mode, VMXON, build the root partition
+    Note over B: x2APIC mode, VMXON, finish the root partition
     B->>A: root partition ready
     Note over A: park in hv as root vCPU i, until its SIPI
     B->>R: enter root vCPU 0 at the Linux 64-bit entry point
@@ -209,7 +210,10 @@ physical placement from its addresses. The linker layout itself is part of the [
 Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
 whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its serial
-console and the log ring, with BootInfo's console settings once its magic and version match. These tables live in
+console and the log ring, with BootInfo's console settings once its magic and version match. Before the log, it
+turns caching on: firmware may leave CR0.CD or CR0.NW set, and with CD, NW stops the caches' coherency, on which
+the state that hv's CPUs share relies, so hv clears both, after a WBINVD, and logs that they read clear. The APs
+take this CR0 over, and VM entries never load either bit, so no CPU and no guest runs with NW. These tables live in
 hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo; if the
 record is invalid, hv logs why and stops. Only then does it start the GOP console, which clears the framebuffer at
 once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
@@ -363,7 +367,8 @@ hv delivers the signals through the target CPU's mailbox ([root partition](root-
 the sender latches each signal in the target's per-CPU INIT/SIPI latch, which keeps their order, posts a mailbox
 request, and kicks the target with an NMI. The target applies the latch at its next safe point, so applying it
 equals applying the signals in the order they were sent. The sender never waits for that: the mailbox's
-acknowledgment means that the target received the request.
+acknowledgment means that the target received the request. A verified protocol shows that the target takes every
+latched signal once, in the order in which the latch got them.
 
 A kick can land while the target is between its last look at the latch and the entry into its root vCPU, which
 would then run with the signal latched and nothing to make it exit, as an AP that Linux took offline, halted with
@@ -416,6 +421,26 @@ flowchart LR
 | SMBIOS | The root finds the firmware's SMBIOS entry points as on a UEFI boot, in an EFI configuration table: hv's own EFI system table, without runtime or boot services, lists them and the root's RSDP. An EFI memory map that mirrors the e820 map comes with it, since Linux's KASLR prefers that map to e820 |
 | Entry state | The 64-bit entry point, 0x200 past the load address, in long mode on hv's identity page tables (the first 4 GiB and the kernel's window, with 2 MiB pages), with hv's flat GDT (`__BOOT_CS`, `__BOOT_DS`), interrupts disabled, the LAPIC in x2APIC mode, and RSI pointing at the boot parameters |
 | Not provided | UEFI runtime services: the root has no efivars, and `efi=noruntime` keeps Linux from calling any |
+
+### Booting the root kernel
+
+hv sets the root kernel up at boot, and only if it runs a root: after VT-d is up and hv has built the root's EPT, and
+before it moves to its own page tables, while the entry identity map still reaches the ACPI tables and the payloads
+that hvloader loaded.
+
+1. It parses the root's bzImage, and narrows the memory map to the RAM that the root owns in the frame table, so
+   hv's memory and the RMRRs become reserved.
+2. It sizes the boot and firmware blocks for the longest e820 map that the reserved ranges can make. Each of them
+   splits one entry into three at most: the RMRRs (at most one per 24 bytes of the DMAR), the ACPI view, and the EFI
+   tables. The EFI memory map caps the map at 6,548 entries.
+3. It places the kernel, the initrd, and both blocks in the root's free RAM (the Placement row above), copies the
+   kernel's protected-mode code there, and copies the initrd if the kernel can't reach hvloader's copy.
+4. It builds the root's ACPI view in the firmware block, reserves the RMRRs, the view's pages, and hv's EFI tables
+   in the root's map, then writes the EFI tables and the boot block.
+5. Once the root partition is ready, the bootstrap processor's root vCPU starts in the entry state above.
+
+The view lists every CPU that hv gives the root, because the APs start later: an AP that fails to come up gets no
+root vCPU, and Linux gives up on it after its start-up timeout. If a step fails, hv logs why and runs no root.
 
 ## Design rationale
 

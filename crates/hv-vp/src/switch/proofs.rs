@@ -6,6 +6,7 @@ use vstd::prelude::*;
 use hv_hwspec::regs::*;
 use hv_hwspec::vmx::controls::VmcsControls;
 
+use super::ChildFilter;
 use super::spec::*;
 
 verus! {
@@ -21,16 +22,28 @@ pub proof fn lemma_switched(c: VmcsControls, r: Reg)
 {
 }
 
-/// hv's software switch and the VM transitions don't overlap, so hv never loads a register that
-/// the VM entry then overwrites, nor saves one that the exit already saved.
+/// hv's switches, in software and in the backend, and the VM transitions don't overlap, so hv never
+/// loads a register that the VM entry then overwrites, nor saves one that the exit already saved.
 pub proof fn lemma_disjoint(c: VmcsControls, r: Reg)
     requires
         child_controls(c),
-        software_switched(r),
+        software_switched(r) || backend_switched(r),
     ensures
         !entry_loads(c, r),
         !exit_saves(c, r),
 {
+}
+
+/// Every MSR that the children's filter lets a child access without an exit is switched on every
+/// world switch, under hv's child controls (T6).
+pub proof fn lemma_filter_switched(c: VmcsControls, msr: u32, write: bool)
+    requires
+        child_controls(c),
+        ChildFilter::native(msr, write),
+    ensures
+        switched(c, Reg::Msr(msr)),
+{
+    lemma_switched(c, Reg::Msr(msr));
 }
 
 } // verus!

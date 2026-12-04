@@ -19,11 +19,15 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
+#[cfg(feature = "test-child")]
+use crate::child_smoke;
 use crate::percpu::{self, PerCpu, Role};
+#[cfg(feature = "test-shootdown")]
+use crate::shootdown_smoke;
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
-use crate::{apic, idt, locks, paging, root, stacks, tsc, vmx};
+use crate::{apic, idt, locks, mitigation, paging, root, stacks, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -107,7 +111,16 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         unsafe {
             vmx_smoke::run(cpu)
         };
+        mitigation::enumerate(cpu);
+        #[cfg(feature = "test-child")]
+        // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds its
+        // VMX state.
+        unsafe {
+            child_smoke::migrate(cpu)
+        };
         cpu.online.store(true, Ordering::Release);
+        #[cfg(feature = "test-shootdown")]
+        shootdown_smoke::ap(cpu);
         #[cfg(feature = "test-hang")]
         crate::hooks::hang(cpu);
         if cpu.role == Role::Root {

@@ -16,6 +16,14 @@
 //! - the instructions that the root's policies decide raise #UD, run as WBINVD, halt the VP in
 //!   the HLT activity state where the backend has it and leave it active past the HLT otherwise,
 //!   or reset the platform; WBINVD and PAUSE complete;
+//! - a MOV to CR0 that exits writes CR0 as the processor does (SDM Vol. 2B, MOV): the bits that
+//!   CR0 defines, of the register's low 32 bits outside 64-bit mode, with ET set, and
+//!   IA32_EFER.LMA becomes LME ANDed with PG. NW goes to CR0's read shadow only, with PE and PG,
+//!   where the root reads it back: the CPU never has it, since with CD it would stop the caches'
+//!   coherency (SDM Vol. 3A, table 12-5). It raises #GP where the processor does, and where it
+//!   would clear NE, which VMX operation fixes; a switch to PAE paging resets the platform, and a
+//!   write that toggles PG has hv flush the VP's translations. LMSW loads PE, MP, EM, and TS, but
+//!   never clears PE;
 //! - a CR4 write that exits raises #GP, and any other control-register access that exits resets
 //!   the platform;
 //! - a WRMSR that hv makes for the root completes if the CPU takes it, and raises #GP otherwise;
@@ -57,6 +65,24 @@ pub use seeds::seeds;
 const TF: u64 = 1 << 8;
 const RF: u64 = 1 << 16;
 const BTF: u64 = 1 << 1;
+
+/// CR0's bits (SDM Vol. 3A, 2.5): PE, MP, EM, TS, ET, NE, WP, AM, NW, CD, and PG.
+const PE: u64 = 1;
+const ET: u64 = 1 << 4;
+const NE: u64 = 1 << 5;
+const WP: u64 = 1 << 16;
+const NW: u64 = 1 << 29;
+const CD: u64 = 1 << 30;
+const PG: u64 = 1 << 31;
+const CR0_BITS: u64 = PE | 0b1110 | ET | NE | WP | (1 << 18) | NW | CD | PG;
+
+/// CR4.PAE, PCIDE, and CET, IA32_EFER.LME and LMA, and CS.L, in CS's attributes.
+const PAE: u64 = 1 << 5;
+const PCIDE: u64 = 1 << 17;
+const CET: u64 = 1 << 23;
+const LME: u64 = 1 << 8;
+const LMA: u64 = 1 << 10;
+const CS_L: u64 = 1 << 13;
 
 /// The instructions whose exits the root's policies decide, and WBINVD and PAUSE, which hv
 /// completes, by `Kind::Instruction`'s index.
@@ -348,13 +374,15 @@ impl Platform for Cpu<'_> {
     }
 }
 
-/// What the model has of the root VP: every register (`Reg`), its activity, and its blocking.
+/// What the model has of the root VP: every register (`Reg`), its activity, its blocking, and
+/// CR0's read shadow.
 #[derive(Clone, Debug, PartialEq)]
 struct Vp {
     regs: Vec<(Reg, u64)>,
     activity: Activity,
     shadow: bool,
     nmi_blocked: bool,
+    cr0_shadow: u64,
 }
 
 impl Vp {
@@ -402,6 +430,7 @@ impl Vp {
             activity: block.activity(),
             shadow: blocking.shadow,
             nmi_blocked: blocking.nmi_blocked,
+            cr0_shadow: block.cr_ownership().0.shadow,
         }
     }
 
@@ -486,6 +515,14 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
             cr: 4,
             op: CrOp::Write { .. },
         } => (vp.fault(13, true), vec![]),
+        Exit::CrAccess {
+            cr: 0,
+            op: CrOp::Write { gpr },
+        } if gpr < 16 => (mov_to_cr0(vp, len, gpr), vec![]),
+        Exit::CrAccess {
+            cr: 0,
+            op: CrOp::Lmsw { source },
+        } => (lmsw(vp, len, source), vec![]),
         Exit::Invd => decided(vp, len, decisions::Exit::Invd, p.halt_state),
         Exit::Getsec => decided(vp, len, decisions::Exit::Getsec, p.halt_state),
         Exit::VirtInstruction => decided(vp, len, decisions::Exit::Vmx, p.halt_state),
@@ -509,6 +546,61 @@ fn model(vp: &mut Vp, info: ExitInfo, p: &Policy, step: &Step) -> (Next, Vec<Cal
         | Exit::Exception { .. } => (Next::Reset, vec![]),
         _ => (Next::Other, vec![]),
     }
+}
+
+/// What hv does with the root's MOV to CR0 from general register `gpr`, as the processor does it
+/// (SDM Vol. 2B, MOV, and Vol. 3A, on IA-32e mode): #GP for a reserved bit, PG without PE, NW
+/// without CD, IA-32e mode activated without CR4.PAE, from 64-bit code, or with a 16-bit TSS, PG
+/// cleared in 64-bit mode or under CR4.PCIDE, or WP cleared under CR4.CET, and for NE cleared,
+/// since VMX operation fixes it. A switch to PAE paging resets the platform. Any other write
+/// completes, and hv flushes the VP's translations if it toggles PG.
+fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
+    let (cr0, cr4, efer) = (vp.reg(Reg::Cr0), vp.reg(Reg::Cr4), vp.reg(Reg::Efer));
+    let cs_l = vp.reg(Reg::Attributes(Segment::Cs)) & CS_L != 0;
+    // A 16-bit TSS, available (type 1) or busy (type 3).
+    let tss16 = matches!(vp.reg(Reg::Attributes(Segment::Tr)) & 0xf, 1 | 3);
+    let long = efer & LMA != 0 && cs_l;
+    let source = vp.reg(Reg::Gpr(gpr));
+    let value = if long { source } else { source & 0xffff_ffff };
+    let set = |bit: u64| value & bit != 0;
+    let paging = cr0 & PG != 0;
+    let activates = !paging && set(PG) && efer & LME != 0;
+    let gp = value >> 32 != 0
+        || (set(PG) && !set(PE))
+        || (set(NW) && !set(CD))
+        || (activates && (cr4 & PAE == 0 || cs_l || tss16))
+        || (!set(PG) && (long || cr4 & PCIDE != 0))
+        || (!set(WP) && cr4 & CET != 0)
+        || !set(NE);
+    if gp {
+        return vp.fault(13, true);
+    }
+    if !paging && set(PG) && cr4 & PAE != 0 && efer & LME == 0 {
+        return Next::Reset;
+    }
+    vp.complete(len);
+    let cr0 = (value & CR0_BITS) | ET;
+    vp.set(Reg::Cr0, cr0 & !NW);
+    vp.cr0_shadow = cr0 & (PE | NW | PG);
+    let lma = if efer & LME != 0 && set(PG) { LMA } else { 0 };
+    vp.set(Reg::Efer, (efer & !LMA) | lma);
+    if set(PG) == paging {
+        ENTER
+    } else {
+        Next::Flush
+    }
+}
+
+/// What hv does with the root's LMSW of `source`: PE, MP, EM, and TS from its low 4 bits, except
+/// that LMSW never clears PE (SDM Vol. 2A, LMSW).
+fn lmsw(vp: &mut Vp, len: u8, source: u16) -> Next {
+    let cr0 = vp.reg(Reg::Cr0);
+    vp.complete(len);
+    vp.set(
+        Reg::Cr0,
+        (cr0 & !0xf) | (u64::from(source) & 0xf) | (cr0 & PE),
+    );
+    ENTER
 }
 
 /// What hv does with exit `e`, which the root's policies decide: #UD, WBINVD for INVD, a halt in

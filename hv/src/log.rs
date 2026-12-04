@@ -361,10 +361,10 @@ fn release(me: u32) {
 /// on it again, once it has taken it back. The bootstrap processor calls this right before the
 /// root's first entry; a second call, or one while hv stops after a fatal error, does nothing.
 #[cfg_attr(
-    not(feature = "test-crash"),
+    all(feature = "test-root", not(feature = "test-crash")),
     allow(
         dead_code,
-        reason = "the Linux root's start calls it, on the root-linux-boot line (#742)"
+        reason = "test roots have no Linux root, which takes the screen, so they keep hv's console"
     )
 )]
 pub fn hand_over_screen() {
@@ -523,6 +523,29 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
     if exclusive && !fatal {
         release(me);
     }
+}
+
+/// Runs `f` on the log ring between two records: it takes its turn with the records that other
+/// CPUs write, and holds the ring as a record does, so that none writes to it meanwhile. Not for
+/// the NMI handler or a fatal error's report.
+#[allow(dead_code, reason = "the hypercall hookup (#749) uses it")]
+pub fn with_ring<R>(f: impl FnOnce(&LogRing) -> R) -> R {
+    let record = RECORD.lock();
+    let me = percpu::current().index + 1;
+    // A record that doesn't take turns may hold the ring, on another CPU: it lets go at the end of
+    // its line. After a fatal error, BUSY stays the reporting CPU's, which resets the platform.
+    while BUSY
+        .compare_exchange(FREE, me, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        hv_intrinsics::cpu::pause();
+    }
+    let ring = &raw const RING;
+    // SAFETY: this holds `BUSY`, which makes this the only reference to the ring.
+    let result = f(unsafe { &*ring });
+    release(me);
+    record.unlock();
+    result
 }
 
 fn name(level: LogLevel) -> &'static str {
