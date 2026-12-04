@@ -547,9 +547,15 @@ pub(crate) proof fn lemma_valid_splits(caps: VmxCaps, host: VmcsHost, b: Block)
 /// hv-virt (`controls_wf`), since hv's entries take what the CPU forces on and allows from the
 /// CPU itself (`adopted`), the CPU allows every exit that those capabilities do, and its host
 /// state passes (`cpu_ok`).
-pub(crate) proof fn lemma_controls_ok(caps: VmxCaps, shared: Shared, host: VmcsHost, b: Block)
+pub(crate) proof fn lemma_controls_ok(
+    caps: VmxCaps,
+    hypervisor: bool,
+    shared: Shared,
+    host: VmcsHost,
+    b: Block,
+)
     requires
-        cpu_ok(caps, shared, host),
+        cpu_ok(caps, hypervisor, shared, host),
         b.is_canonical(),
         controls_wf(&b, shared),
     ensures
@@ -565,7 +571,7 @@ pub(crate) proof fn lemma_controls_ok(caps: VmxCaps, shared: Shared, host: VmcsH
     let a = adopted(caps, c, root, tag);
     let p = plain(a);
     let x = b.guest().intercepts;
-    assert(crate::offer::spec::offer(caps).allows(x));
+    assert(crate::offer::spec::offer(caps, hypervisor).allows(x));
     let (fp, f1, f2, fx, fe) = (
         caps.pinbased,
         caps.procbased,

@@ -235,7 +235,9 @@ impl Cpu {
     {
         proof {
             use_type_invariant(self);
-            assert(crate::offer::spec::offer(self.caps@).allows(block.guest().intercepts));
+            assert(crate::offer::spec::offer(self.caps@, self.caps.spec_hypervisor()).allows(
+                block.guest().intercepts,
+            ));
         }
         block.vmcs.checked.host = copy_host(&self.host);
         block.vmcs.unchecked.host_sysenter_cs = self.host_sysenter_cs;
@@ -453,7 +455,13 @@ impl Processor for Cpu {
 
     proof fn lemma_controls_ok(&self, block: &Block) {
         if self.inv() {
-            proofs::lemma_controls_ok(self.caps@, self.shared, self.host, *block);
+            proofs::lemma_controls_ok(
+                self.caps@,
+                self.caps.spec_hypervisor(),
+                self.shared,
+                self.host,
+                *block,
+            );
         }
     }
 

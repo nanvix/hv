@@ -30,14 +30,14 @@ pub open spec fn host_ok(caps: VmxCaps, h: VmcsHost) -> bool {
 }
 
 /// What every `Cpu` keeps (`Cpu::inv`): its capabilities meet hv's requirements; the capabilities
-/// that hv-virt sees allow only intercepts that its own offer allows, with no wider physical
-/// addresses and no more VP tags (`Cpu::share`); and its host state passes the VM-entry checks
-/// (`host_ok`).
-pub open spec fn cpu_ok(caps: VmxCaps, shared: Shared, host: VmcsHost) -> bool {
+/// that hv-virt sees allow only intercepts that its own offer allows (under another hypervisor if
+/// `hypervisor`), with no wider physical addresses and no more VP tags (`Cpu::share`); and its
+/// host state passes the VM-entry checks (`host_ok`).
+pub open spec fn cpu_ok(caps: VmxCaps, hypervisor: bool, shared: Shared, host: VmcsHost) -> bool {
     &&& requirements_met(caps)
-    &&& forall|x: Intercepts| #[trigger] shared.allows(x) ==> offer(caps).allows(x)
-    &&& shared.phys_width <= offer(caps).phys_width
-    &&& shared.max_vp_tag <= offer(caps).max_vp_tag
+    &&& forall|x: Intercepts| #[trigger] shared.allows(x) ==> offer(caps, hypervisor).allows(x)
+    &&& shared.phys_width <= offer(caps, hypervisor).phys_width
+    &&& shared.max_vp_tag <= offer(caps, hypervisor).max_vp_tag
     &&& host_ok(caps, host)
 }
 
