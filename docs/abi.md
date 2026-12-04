@@ -440,12 +440,14 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: defined in hv-abi, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle
-> parts of the Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)).
-> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
-> `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
-> that hv handles), and discovery announces each fast path once hv implements it. Until then the leaf below reads as
-> zero, and `SetHypercallPolicy` fails with `INVALID_HYPERCALL_CODE`, as any unknown call does.
+> **Status: defined in hv-abi; `SetHypercallPolicy` is served, and the fast paths aren't implemented yet. ABI: v0,
+> additive.** These additions let a VMM have hv handle parts of the Hyper-V interface for a child, in M7's second step
+> ([enlightenments](architecture/enlightenments.md)). A VMM that doesn't use them sees v0 unchanged. hv-abi defines
+> them (`discovery::LEAF_FAST_PATHS` and `FastPaths`; `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and
+> `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls that hv handles), and discovery announces each fast
+> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` takes only an empty
+> list, since no fast path of hv's takes a code. An hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as
+> any unknown call, so a VMM makes it only once discovery reports a fast path.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
 partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its
