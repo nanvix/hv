@@ -10,7 +10,7 @@
 //! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
 //! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
 //! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
-//! next entry (`watchdog`).
+//! next entry, except while a vCPU waits for its SIPI (`watchdog`).
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
 //! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
 //! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
@@ -337,14 +337,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         watchdog::leave();
         let info = vmx.enter(&mut block);
         // Back in hv, even when the gate held the entry back: the watchdog times the work that
-        // the gate left to the loop too.
+        // the gate left to the loop too, and this CPU checks the others.
         watchdog::enter();
+        watchdog::check();
         interrupted = info.interrupted;
         if info.exit == Exit::Gated {
             continue;
         }
         stats::exit(true, info.reason);
-        watchdog::check();
         if info.exit == Exit::MachineCheck {
             interrupted = Some(machine_check(index, &block, info, &mut local, &mut held));
             continue;
