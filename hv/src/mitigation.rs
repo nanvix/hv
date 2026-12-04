@@ -154,7 +154,7 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
         clear_bhb: chosen.clears_bhb(spec_ctrl).then_some(BhbClear::Long),
     };
     // SAFETY: the CPU has what `m` turns on: IA32_SPEC_CTRL with the controls that the value sets
-    // (`covers`), and IA32_FLUSH_CMD where `choose` flushes L1D. hv's NMI handler restores the
+    // (`covers`), and IA32_FLUSH_CMD where `choose` flushes L1D. hv's NMI entry restores the
     // value that it finds, and nothing else in hv writes the MSR.
     unsafe { vmx.set_mitigations(m) };
     ENUMERATIONS[index]
