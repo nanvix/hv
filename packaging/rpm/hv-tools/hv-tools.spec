@@ -19,6 +19,7 @@ Source3:        child-payload.bin
 Source4:        partition.toml
 Source5:        driver.sh
 Source6:        hv-test-child-payload.service
+Source7:        hv-tools.conf
 ExclusiveArch:  x86_64
 BuildRequires:  systemd-rpm-macros
 Requires:       systemd
@@ -27,7 +28,8 @@ Requires:       systemd
 hvctl manages hv's child partitions: it installs their manifests in
 /etc/hv/partitions, and hv-partition@<name>.service supervises each one's VMM,
 OpenVMM or hv-testvmm, which runs flat test payloads. The VMMs need /dev/hv,
-which hvdrv-kmod creates under hv.
+which hvdrv-kmod creates under hv. A tmpfiles.d file lets the VMMs' memfds
+have 2 MiB pages (transparent_hugepage/shmem_enabled = advise).
 
 %package tests
 Summary:        hv's child-payload scenario, which runs a test payload through hvctl
@@ -48,11 +50,16 @@ install -D -m 644 %{SOURCE3} %{buildroot}%{_prefix}/lib/hv/tests/child-payload.b
 install -D -m 644 %{SOURCE4} %{buildroot}%{_prefix}/lib/hv/tests/child-payload.toml
 install -D -m 755 %{SOURCE5} %{buildroot}%{_libexecdir}/hv/tests/child-payload
 install -D -m 644 %{SOURCE6} %{buildroot}%{_unitdir}/hv-test-child-payload.service
+install -D -m 644 %{SOURCE7} %{buildroot}%{_tmpfilesdir}/hv-tools.conf
+
+%post
+%tmpfiles_create hv-tools.conf
 
 %files
 %{_bindir}/hvctl
 %{_bindir}/hv-testvmm
 %{_unitdir}/hv-partition@.service
+%{_tmpfilesdir}/hv-tools.conf
 %dir %{_sysconfdir}/hv
 %dir %{_sysconfdir}/hv/partitions
 

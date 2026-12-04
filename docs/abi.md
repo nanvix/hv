@@ -50,7 +50,11 @@ zero.
 ## Calling convention
 
 Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits
-to its VMM.
+to its VMM. The caller decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a
+TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share
+numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without
+confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V
+support and never issues a TLFS hypercall.
 
 | Register | Input | Output |
 |---|---|---|
@@ -151,7 +155,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
-| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, or hv's exits) → its counters |
+| `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, hv's exits, or the frame census) → its counters |
 
 Rep limits in parentheses are what one page holds, or the control word's limit.
 
@@ -276,7 +280,12 @@ a child's (VPs, mapped guest pages, pool frames that hold its metadata), a VP's 
 interrupted dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason
 below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the
 children's. A VM-entry failure counts under its basic reason. hv adds up each CPU's counts without stopping the
-CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these.
+CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these. The frame census
+counts the frames below the platform's physical-address limit by owner, each in one class, under the frame table's
+lock: hv's (its memory, and the MMIO that it keeps from the root), the root's (RAM that only the root maps), shared
+(root RAM that a child also maps, zero once no child maps any frame, so a frame that a deleted child left mapped
+shows there), free and used pool frames, and reserved (firmware memory, MMIO that the root may access, and the
+frames above the RAM).
 
 ## Registers
 
@@ -386,6 +395,17 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
 | `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
 
+A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL with the registers of the TLFS calling
+convention, its 32-bit form's included. The VMM completes it through the register page, as the TLFS returns:
+- the status and the reps completed in RAX (EDX:EAX in the 32-bit form);
+- a fast call's outputs in RDX, R8, and XMM0 to XMM5;
+- RIP past the VMCALL, by the header's instruction length.
+
+A rep call that the VMM stops early keeps RIP on the VMCALL, with its new start index in the control word, as hv's
+own calls do: in RCX, or in EDX:EAX in the 32-bit form.
+hv enforces none of the TLFS's hypercall rules: the #UD for a call from CPL above 0, or before the guest enables its
+hypercall page, is the VMM's to inject, as pending event 0.
+
 hv handles CPUID (from the VP's CPUID table), XSETBV, control-register accesses, the MSRs in the policy, external
 interrupts, its own injection windows, VMX instructions (#UD), MONITOR and MWAIT, which the VP's CPUID hides
 under nested VMX and which raise #UD there, and #AC and #DB, which hv intercepts for every child and reflects into
@@ -416,6 +436,57 @@ no kick call.
 | Injection checked at entry, interrupted events re-injected by hv, windows on request | The injection field and the window requests; the pending-interruption register |
 | Forwarding APIC MMIO, `IA32_APIC_BASE`, the x2APIC and synthetic MSRs, VMCALL, and HLT | The default MSR policy holds none of these MSRs; `UNMAPPED_GPA`, `HYPERCALL_INTERCEPT`, `X64_HALT` |
 | The TSC frequency and a per-partition TSC offset | Leaf `4000_0005h`; `TSC_OFFSET` |
+
+## Enlightenment fast paths
+
+> **Status: designed, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle parts of the
+> Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)). A VMM that
+> doesn't use them sees v0 unchanged. hv-abi gains their definitions, and discovery announces each fast path, as hv
+> implements them. Until then the leaf below reads as zero, and `SetHypercallPolicy` fails with
+> `INVALID_HYPERCALL_CODE`, as any unknown call does.
+
+A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
+partition whose VMM opts in during setup. hv-abi lists the fast paths, and the list only grows, at its end:
+
+| Bit | Fast path | TLFS hypercalls | Synthetic MSRs | Needs |
+|---|---|---|---|---|
+| 0 | Hypercall page | None | `4000_0000h` and `4000_0001h`: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL` | — |
+| 1 | Remote TLB flush | `0002h`, `0003h`, `0013h`, and `0014h`: `HvCallFlushVirtualAddressSpace` and `HvCallFlushVirtualAddressList`, each with its `Ex` form | None | Bit 0 |
+| 2 | IPI | `000Bh` and `0015h`: `HvCallSendSyntheticClusterIpi` and its `Ex` form | None | Bit 0, and hv's APIC (stage B) |
+
+- **Discovery.** Leaf `4000_0006h`'s EAX has bit n set when hv has fast path n, and such an hv reports `4000_0006h`
+  as its highest leaf.
+- **The MSR policy.** `HANDLEABLE_MSRS` grows with the synthetic MSRs of the fast paths that hv has, but a new
+  child's policy holds only the handleable MSRs outside the hypervisor range, `4000_0000h` to `4FFF_FFFFh`: the same
+  ones as in v0. `SetMsrPolicy` also fails with `INVALID_PARAMETER` for a policy that holds part of a fast path's
+  MSRs, or those of a fast path that needs stage B in a partition without it.
+- **The hypercall policy.** `SetHypercallPolicy` (`0404h`, simple) takes a child in setup and a list of TLFS call
+  codes, which replace the child's hypercall policy, empty when the partition is created. `FinalizePartition` fixes
+  it with the MSR policy. It fails with `INVALID_PARTITION_ID` if the partition isn't a child,
+  `INVALID_PARTITION_STATE` once it's finalized, and `INVALID_PARAMETER` for a reserved bit, for a code that no fast
+  path of hv's takes, for part of a fast path's codes, or for a fast path that needs stage B in a partition without
+  it. `FinalizePartition` fails with `INVALID_PARAMETER` if the hypercall policy isn't empty but the MSR policy
+  lacks the hypercall page's MSRs.
+- **The hypercall page.** hv handles the two MSRs as the TLFS defines them, for the partition as a whole: the page
+  can be enabled only while the guest OS ID isn't zero, and clearing the guest OS ID disables it. When the guest
+  enables it, hv writes the page's code, the CPU's hypercall instruction and a RET, in place into the guest page
+  that the MSR names, as the VMM's emulator does in step 1. hv then raises #UD itself for a child's VMCALL outside
+  protected mode, above CPL 0, or while the page is disabled, as the TLFS says, and the VMM sees only the other calls.
+- **Handled hypercalls.** A child's VMCALL that the TLFS allows, and whose TLFS call code is in its partition's
+  hypercall policy, doesn't exit to the VMM. hv runs the call, in either TLFS form, with the TLFS's checks of its
+  control word and inputs, and completes it as a VMM would ([exit messages](#exit-messages)): the result in RAX, or
+  in EDX:EAX in the 32-bit form, any fast outputs, and RIP past the VMCALL. Every other allowed VMCALL exits with
+  `HYPERCALL_INTERCEPT`, as in v0. A processor set names VPs by their VP index, which the VMM reports as their TLFS
+  VP index too.
+- **State.** A fast path that keeps state lets a VMM read and write it while the VP is idle, so a VMM saves and
+  restores a child whole: under the TLFS's register names with `GetVpRegisters` and `SetVpRegisters` for the values
+  that the TLFS names as registers, the partition-wide ones through any of the partition's VPs, as in the TLFS (the
+  hypercall page's are `HvRegisterGuestOsId`, 0009_0002h, and `HvRegisterHypercall`, 0009_0001h), and as new
+  `GetVpState` and `SetVpState` types for state that isn't a register. The flush and IPI fast paths keep none.
+- **Flushes.** When a flush returns, none of its target VPs can use a translation that it cached before the call.
+  hv flushes more than the call asks, as the TLFS allows: each target's translations, whole.
+- **IPIs.** Each target's APIC accepts a fixed interrupt with the call's vector, from 16 to 255, as from an x2APIC
+  ICR write in physical destination mode. The call's target VTL must be 0, the only VTL that children have.
 
 ## The boot protocol
 
