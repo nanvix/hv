@@ -146,7 +146,7 @@ The rest is the composition's:
 | A dropped table mapped nothing when it was dropped, and nothing takes it for another use until the unmap's invalidation has finished | Verified: hv-paging's `disciplined` drops only empty tables, and the partition table's quarantine (#846) keeps them in the pool, where no take reaches them until then |
 | The root's EPT tables are in frames of hv's own memory, as its root table is | Verified: hv-ept says which frames hold the root EPT's tables (#1065), and its port names them and their reserve, which `Partitions::new` checks is `Hv` (#1079); the adapter's sentence follows in #680, now based on main |
 | No device writes hv's frames, which hold every table: no device domain translates to an hv-owned frame, the pool's included (T2). The pool takes a deposited frame only once the root's caches no longer reach it (#932) | Verified: the IOMMUs' tables are in hv's own memory (#1086), devices' writes between calls miss every table (#1087), and guests' and devices' writes together keep every table and each IOMMU's caches within bounds (`memory_ok`, #1089), as do the IOMMUs' fills, evictions, drains, hides, reveals, and fault reads, through the lemmas that the port forwards (#1171), through a hold of the table's lock included (next row). #678's adapter, on main, carries the sentence. hv-iommu proves those lemmas (#1094, #1095, #1176) |
-| What each IOMMU caches through a hold of the table's lock, while it fills and evicts, memory changes, and hv hides, reveals, drains, and reads faults | Verified for a trace of the IOMMU's steps through the hold: its caches stay within the bound of the domain that it sees (`o1::hold::units`), and with a trace of each IOMMU, the hold keeps `memory_ok` if memory holds every table at its end (`lemma_memory_hold`). As the CPUs' traces take the first fact above, the traces take that memory holds the domain's tables at each fill and after each hide or reveal, which hv's stores give through `VtdMem`'s rows, and that other writes miss those tables. A drain changes the domain that an IOMMU sees at the IOMMU's own invalidation, which is sound since a drain keeps the tables, and one that times out stops hv. The run loop's glue is to give the traces |
+| What each IOMMU caches through a hold of the table's lock, while it fills and evicts, memory changes, and hv hides, reveals, drains, and reads faults | Verified for a trace of the IOMMU's steps through the hold: its caches stay within the bound of the domain that it sees (`o1::hold::units`, #1305), and with a trace of each IOMMU, the hold keeps `memory_ok` if memory holds every table at its end (`lemma_memory_hold`). As the CPUs' traces take the first fact above, the traces take that memory holds the domain's tables at each fill and after each hide or reveal, which hv's stores give through `VtdMem`'s rows, and that other writes miss those tables. A drain changes the domain that an IOMMU sees at the IOMMU's own invalidation, which is sound since a drain keeps the tables, and one that times out stops hv. The run loop's glue is to give the traces |
 | Devices' writes and the IOMMUs' fills while hv is partway through a hide or a reveal, between two of its writes to the domain's tables | Open: hv-iommu proves each IOMMU's cache invariant after every table write (#807's `lemma_write`), but the port holds no history of the domain's tables, so no `memory_ok` is stated for those states, and an IOMMU's trace through a hold takes a hide or a reveal as one step. It rests on that lemma and on the ordering at the call's linearization point |
 | The IOMMUs' caches at takeover, the induction's base: each unit's `dma_ok` before hv's first call | Open: hv-iommu gives it after boot's global context-cache and IOTLB invalidations (`cache::lemma_contexts_invalidated`, then `lemma_global`), but no proof carries it to the first `memory_ok`. It rests on those lemmas, on boot's VT-d takeover sequence (hv-iommu's `boot::start`, #451, which boot's glue calls, #544), and on a trusted assumption of `Regs::new` (TRUSTED.md): firmware hands each unit over with no command in progress |
 | A DMA write that an IOMMU admitted before a hide and that hasn't completed (hv-hwspec's `PendingDma`) | Open: the drain, an IOTLB invalidation with both drain hints that hv waits for (TRUSTED: `Regs::wait_status`), completes every such DMA write, so none is left between calls. Between a hide and its drain, such a DMA write may reach the hidden frame, which the partition table takes for no table while the drain is pending (#932); the port states nothing about `PendingDma` itself |
@@ -413,13 +413,15 @@ Nothing checks:
 dispatcher (#375 to #589, and #755), the partition and memory calls' forwarders (#609, #611), and the VP calls'
 adapters (#675 to #793: #676, #683, #700, #709, #715, #791 and #792 decode the calls, and #793 implements
 `VpCalls`), with #1028 and #1085 above them, are on main, and so are the adapters for children's EPTs and the root's
-identity domain (#678), the VP records' state, the slots' events, and the partitions' MSR policy (#1298), and hv's
-directory of the children's VPs over its pool's frames (`hv/src/world.rs`, #1299). In review:
-- the ports: #680, #691/#701, and #810 (merged into `world-switch/blocks-glue`), and the VP directory's port
-  implementation, a stack being rebuilt on `hypercall-core/vp-port-base` (#821 on);
+identity domain (#678), the VP records' state, the slots' events, and the partitions' MSR policy (#1298), hv's
+directory of the children's VPs over its pool's frames (`hv/src/world.rs`, #1299), the children's filter (#1302),
+and the glue's side of Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and
+`Table::census` (#1123, #679). In review:
+- the ports: #680 and #691/#701, and the VP directory's port implementation, a stack from #821, which now targets
+  main, up to the port's implementation (#821's first layer carries #810's control block, built and verified on two
+  trusted primitives); the blocks glue comes with the VP port;
 - DispatchVp (#774) and the MTRR arm (#758);
-- the glue for Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and the table's
-  census (#1123), in #679 (`Table::census`, which forwards to `Partitions::census`) and #749.
+- #749, which implements `Table::census` over `Partitions::census`.
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
@@ -447,7 +449,8 @@ directory of the children's VPs over its pool's frames (`hv/src/world.rs`, #1299
 | The table starts once, on the bootstrap processor, before any VMCALL, in `Partitions::new`'s required state, with the directory's CPU numbering | Review; vmx-smoke's partition-table line |
 | The DMA drain after LogRead or Stats runs under the same hold, through `next_fault` | Review; vtd-dma, vtd-takeover |
 
-All of these are in TRUSTED.md's "hv's hypercall glue" row (on main with #679). Nothing checks:
+TRUSTED.md's "hv's hypercall glue" row, on main with #679, covers the lock, the root-page copies, and the VMCALL's
+result; #749 widens it with the table's start and the DMA-fault drain after LogRead and Stats. Nothing checks:
 - that the glue's ghost `pre` is the state that the table refines with the invariant, an induction from
   `Partitions::new` through the verified calls that holds only if nothing else touches the table. It's review only,
   and no proof composes T7 over the run loop yet;

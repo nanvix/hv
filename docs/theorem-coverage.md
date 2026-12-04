@@ -263,11 +263,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     #1303), given that each CPU holds no pair of a partition that the hold created, that at each fill it runs a
     partition of the table at the hold's start or end, which the run loop's glue is to give, and that each EPT is
     `settled` at the hold's end. `kept`'s clauses for each EPT's drops (#1292), on its domain conjunct (#1286),
-    hypercall-core, over the IOMMU port's drain count (#1284), ept-manager, give that for the partitions that a hold
-    keeps. The IOMMUs' half of `memory_ok` at a hold's end: through per-IOMMU traces of fills, evictions, writes,
-    hides, reveals, fault reads, and drains, their caches stay within the bound of the domain that they see
-    (`o1::hold::units`, `lemma_units_hold`), and the hold keeps `memory_ok` given H1 and its IOMMU analog at its end
-    (`Partitions::lemma_memory_hold`, #1305), vtd-iommu.
+    hypercall-core, over the IOMMU port's drain count (#1284), ept-manager, are what gives that for the partitions
+    that a hold keeps, through `lemma_settled_kept` (open). The IOMMUs' half of `memory_ok` at a hold's end: through
+    per-IOMMU traces of fills, evictions, writes, hides, reveals, fault reads, and drains, their caches stay within
+    the bound of the domain that they see (`o1::hold::units`, `lemma_units_hold`), and the hold keeps `memory_ok`
+    given H1 and its IOMMU analog at its end (`Partitions::lemma_memory_hold`, #1305), vtd-iommu.
 - **In review.**
   - hv's root EPT adapter (#680, root-vmx), now based on main, is trusted glue whose approved TRUSTED.md row assumes
     that hv-ept's contracts give the port's, the items of #1079 included; the root identity domain's adapter is on
@@ -275,17 +275,19 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
 - **Open.**
   - The rest of the run loop's induction: `system_ok`'s assembly at a hold's end (`lemma_system_hold`, ept-manager,
     next), which takes `memory_ok` there from #1305; `kept`'s clause for the children that a hold creates, with
-    `lemma_settled_kept` (hypercall-core, next); the running clause at a hold's end, an explicit obligation on the run
-    loop's glue (world-switch), to discharge with #1206's protocol steps after #774's chain, since the per-CPU traces
-    don't model the other CPUs' protocol steps (orchestrator, 2026-12-04); the traces that the glue is to give; and
-    the start state, in which nothing is cached. It also has to cover the lock's holds outside VMCALLs: the DMA-fault
-    drain, which changes no EPT, the root's MTRR writes, and DispatchVp's parking of a shut-down VP (#1028), each of
-    which keeps `kept` (#1273). What other CPUs' fills read during a call needs no software walk of a child's EPT by
-    hv to span an acknowledgment of an unmap's wait, which the walk's shootdown hold-off gives (`shootdown::withheld`,
-    #929, world-switch). Physical memory changes only by the writes that a model allows. Three cases outside the joint
-    invariant, devices' writes and the IOMMUs' fills while a hide or reveal is midway, the IOMMUs' caches at
-    takeover, and DMA admitted before a hide's drain, rest on hv-iommu's lemmas, the order of hv's steps, and boot's
-    VT-d takeover ([composition](composition.md#tlb-fills-in-review)).
+    `lemma_settled_kept` (hypercall-core, next); and the start state, in which nothing is cached. The run loop's glue
+    owes three obligations (world-switch, orchestrator, 2026-12-04): the running clause at a hold's end, to discharge
+    with #1206's protocol steps after #774's chain, since the per-CPU traces don't model hv-spec's steps for the
+    CPUs' protocol steps during the hold; building each CPU's trace through a hold, with its two pair and fill
+    premises; and handing each IOMMU's trace to `o1::hold::units`. H1 and the two timeline premises stay hypotheses.
+    #678's TRUSTED.md row is to be widened with #1284's items (hypercall-core). The induction also has to cover the
+    lock's holds outside VMCALLs: the DMA-fault drain, which changes no EPT, the root's MTRR writes, and DispatchVp's
+    parking of a shut-down VP (#1028), each of which keeps `kept` (#1273). What other CPUs' fills read during a call
+    needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the walk's
+    shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the writes
+    that a model allows. Three cases outside the joint invariant, devices' writes and the IOMMUs' fills while a hide
+    or reveal is midway, the IOMMUs' caches at takeover, and DMA admitted before a hide's drain, rest on hv-iommu's
+    lemmas, the order of hv's steps, and boot's VT-d takeover ([composition](composition.md#tlb-fills-in-review)).
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. Reusing that VPID's tag is safe trivially, since it never changes owner. A mistake in the
     flush rule could confuse only one partition's own VPs, since the EPT root keeps partitions apart
@@ -462,14 +464,16 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     hv's directory of the children's VPs over its pool's frames (#1299), world-switch.
 - **In review.**
   - The hookup (#749), which serves every call but DispatchVp from the root over the glue that's on main (#679), and
-    discovery's limits leaf, which reports the partition cap (#779), hypercall-core. hv-vp's VP port, as a stack
-    being rebuilt on `hypercall-core/vp-port-base`, whose first pieces are on main (#1296, #1298, #1302): the blocks
-    and the policy (#821, #845, #847, #857, #858), hypercall-core; the registers, the XSAVE state, and the checks and
-    writes of a VP's CPUID table (#865 to #891, #898 to #907), and TranslateGva's walk, vp-regs; then the port's spec,
-    proofs, and implementation, hypercall-core.
+    discovery's limits leaf, which reports the partition cap (#779), hypercall-core. hv-vp's VP port, as a stack that
+    lands on main layer by layer (its base's pieces are on main: #1296, #1298, #1302): the blocks and the policy
+    (#821, #845, #857, #847, #858), hypercall-core; the registers, the XSAVE state and the checks and writes of a VP's
+    CPUID table, the child's memory reader, and TranslateGva's walk (#865, #867, #1279, #873, #875, #882, #888, #891,
+    #898, #903, #905, #907, #1290, #1294, #1297, #1300, #1301), vp-regs; then the register page, the port's state,
+    its proofs, and its implementation, at the top of the stack (drafts on #1301), hypercall-core.
   - DispatchVp's dispatch, world-switch. The VP records' state (#1298, which superseded #727) and hv's directory over
     its pool's frames (#1299, which superseded #729) are on main, and world-switch/integration now lies inside main,
-    with #626's and #632's fixes (#1175) and #682's (#1239). The dispatch hooks (#748) and the glue (#774), with the
+    with #626's and #632's fixes (#1175) and #682's (#1239). On #749's route: the shootdown port and its glue (#691,
+    #701), and the mitigations' glue (#728), which feeds #774. The dispatch hooks (#748) and the glue (#774), with the
     chain stacked on it (#881, #929, #943, #959, #976, #980, #1025, #1083), and on #1083: the GVA fill for exit
     messages (#1224); a child's HLT always exits (#1247), so a parked VP is never halted, which the third stage's
     invariant uses; and hv handles a child's IA32_DEBUGCTL writes that its MSR policy covers (#1249, which adopts the
@@ -498,11 +502,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     UNRECOVERABLE_EXCEPTION, and one that changes only PG runs natively, so the processor switches IA-32e mode
     without hv (child-linux-smp's AP faulted that way under nested VMX). #1025 emulates both: hv owns a child's PG,
     and the owner confirmed the emulation on 2026-12-03.
-  - The VP port's spec, proofs, and implementation aren't open yet: the port verifies with no trusted items on its
-    staging branch (`hypercall-core/vp-port-impl`), and they top the rebuilt stack, which lands on main layer by layer
-    once its base's content is there, as its first pieces have (#1296, #1298, #1302). The hookup (#749) carries only
-    its own glue (hypercall-core). On the staging branch, too, hv-vp's walk refines TranslateGva's result in the model
-    (vp-regs, on #1091, #1100, #1140, #1194); hv-partition's side is on main (#1111).
+  - The VP port verifies with no trusted items on its staging branch (`hypercall-core/vp-port-impl`), whose layers
+    land on main one by one. The hookup (#749) will carry only its own glue once it retargets to main
+    (hypercall-core). On the staging branch, too, hv-vp's walk refines TranslateGva's result in the model (vp-regs,
+    on #1091, #1100, #1140, #1194); hv-partition's side is on main (#1111).
   - The boundary: the calling CPU is a model CPU in root mode at CPL 0. CPL is proved; the rest comes from the
     root run loop's trusted glue (root-vmx). The hypercall glue is trusted (approved): it holds the lock from the
     table's first use to the VMCALL's end, copies root frames only after the table says the root reaches them,
