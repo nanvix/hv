@@ -12,6 +12,14 @@
 //! NMIs, and a nested NMI would reuse the same stack. hv's exception handlers stop hv instead of
 //! returning, except at the instructions of the fixup table, which the handler doesn't run, so a
 //! fault in the handler can't get that far.
+//!
+//! An NMI that interrupts the VM-entry window (`hv_intrinsics::vmx`, from `hv_entry_window_start`
+//! to `hv_entry_window_end`) returns to the window's start, so the check of the CPU's entry gate
+//! repeats after it: whatever the NMI's handling acknowledged, and gated, keeps the CPU from
+//! entering until its run loop takes it. `hv_vp::signal::window` models this and proves that,
+//! with the rewind, a CPU never enters while it holds a signal whose kick it acknowledged. The
+//! restart assumes that the NMI's handling leaves the current VMCS and `vm_enter`'s frame alone:
+//! no request that the handler serves may load, clear, or write a VMCS.
 
 use core::arch::global_asm;
 use core::sync::atomic::Ordering;
@@ -37,6 +45,12 @@ global_asm!(
     "iretq",
     handle = sym handle,
 );
+
+unsafe extern "C" {
+    /// The bounds of the VM-entry window, in `hv_intrinsics::vmx`.
+    static hv_entry_window_start: u8;
+    static hv_entry_window_end: u8;
+}
 
 /// The frame that the processor pushes for an NMI in 64-bit mode (SDM Vol. 3A §7.14.2), which
 /// `iretq` returns through.
@@ -72,5 +86,16 @@ extern "C" fn handle(frame: &mut Frame) {
     if !kicked {
         root::nmi(cpu);
     }
+    rewind(frame);
     cpu.in_nmi.store(false, Ordering::Relaxed);
+}
+
+/// Moves an NMI that interrupted the VM-entry window back to the window's start. Only the RIP
+/// changes: the window keeps RSP as it found it, and reads everything else again.
+fn rewind(frame: &mut Frame) {
+    let start = &raw const hv_entry_window_start as u64;
+    let end = &raw const hv_entry_window_end as u64;
+    if (start..end).contains(&frame.rip) {
+        frame.rip = start;
+    }
 }
