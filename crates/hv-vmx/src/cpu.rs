@@ -26,6 +26,8 @@ verus! {
 /// The architectural MSRs that hv reads or writes here (SDM Vol. 4).
 const IA32_FEATURE_CONTROL: u32 = 0x3a;
 
+const IA32_SPEC_CTRL: u32 = 0x48;
+
 const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 
 const IA32_SYSENTER_CS: u32 = 0x174;
@@ -58,6 +60,35 @@ pub enum Unusable {
     /// The processor's host state fails the VM-entry checks, so the processor left VMX operation
     /// again.
     Host,
+}
+
+/// Intel's software sequences that overwrite the branch history (Branch History Injection guidance,
+/// ID 824191): the short one is enough on processors before Alder Lake, and the long one on every
+/// processor that doesn't enumerate BHI_NO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BhbClear {
+    Short,
+    Long,
+}
+
+/// The mitigations of speculative-execution attacks around this processor's guest runs, which
+/// hv's policy chose for it (`Cpu::set_mitigations`). The ones for children apply only to child
+/// blocks (`Placement::child`): hv trusts the root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mitigations {
+    /// hv's IA32_SPEC_CTRL, which the processor holds whenever hv runs: every entry loads the
+    /// guest's value instead, unless it's the same, and every exit saves the guest's and loads
+    /// hv's again. `None` where the processor has no IA32_SPEC_CTRL.
+    pub spec_ctrl: Option<u64>,
+    /// Before a child's entry, write back and invalidate the L1 data cache (IA32_FLUSH_CMD).
+    pub flush_l1d: bool,
+    /// Last before a child's entry, overwrite the processor's buffers (VERW).
+    pub verw: bool,
+    /// After a child's exit, fill the return stack buffer with entries that lead to speculation
+    /// barriers.
+    pub fill_rsb: bool,
+    /// After a child's exit, overwrite the branch history with this sequence.
+    pub clear_bhb: Option<BhbClear>,
 }
 
 /// The selectors and bases of the processor's current GDT, IDT, and TSS, which VM exits load
@@ -243,6 +274,8 @@ pub struct Cpu {
     pub(crate) tags: Ghost<Set<u64>>,
     /// The processor's gate (`set_gate`), if it has one.
     pub(crate) gate: Option<&'static AtomicU32>,
+    /// The mitigations around the processor's guest runs (`set_mitigations`).
+    pub(crate) mitigations: Mitigations,
     /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
     pub(crate) soft: SoftSwitch,
 }
@@ -323,6 +356,65 @@ impl Cpu {
             use_type_invariant(&*self);
         }
         self.gate = Some(gate);
+    }
+
+    /// The mitigations around the processor's guest runs.
+    pub fn mitigations(&self) -> Mitigations {
+        self.mitigations
+    }
+
+    /// Makes `m` the mitigations around the processor's guest runs, and loads hv's IA32_SPEC_CTRL,
+    /// if `m` has one, which the processor then holds whenever hv runs.
+    ///
+    /// # Safety
+    ///
+    /// The processor supports what `m` turns on: IA32_SPEC_CTRL, which accepts `m.spec_ctrl` and
+    /// every value that a guest can give it, and IA32_FLUSH_CMD for `m.flush_l1d`. Nothing else in
+    /// hv changes IA32_SPEC_CTRL while `m.spec_ctrl` holds, or it restores the value it found,
+    /// such as an NMI handler that runs with hv's value. While `m.spec_ctrl` holds, an NMI that
+    /// arrives between an entry's write of the guest's IA32_SPEC_CTRL and the VM entry, or between
+    /// the VM exit and the write of hv's back, finds the guest's value. So hv's NMI handler loads
+    /// hv's before it runs anything else (smp-bringup's `nmi::protect_spec_ctrl`, #668), or no NMI
+    /// arrives while this processor runs guests.
+    pub unsafe fn set_mitigations(&mut self, m: Mitigations) {
+        proof {
+            use_type_invariant(&*self);
+        }
+        if let Some(value) = m.spec_ctrl {
+            // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
+            // runs with.
+            unsafe { msr::write(IA32_SPEC_CTRL, value) };
+        }
+        self.mitigations = m;
+    }
+
+    /// What the trampoline does around a run of a guest on this processor, beside switching its
+    /// general-purpose registers (`vmx::Switch`): `child` tells whether the guest is a child's, and
+    /// `spec_ctrl` is the guest's IA32_SPEC_CTRL. A run with it needs only that the processor
+    /// supports what `set_mitigations` turned on.
+    pub fn switch(&self, child: bool, spec_ctrl: u64) -> vmx::Switch {
+        let m = self.mitigations;
+        let (bhb_outer, bhb_inner) = match m.clear_bhb {
+            Some(BhbClear::Short) => (5, 5),
+            Some(BhbClear::Long) => (12, 7),
+            None => (0, 0),
+        };
+        let (host_spec_ctrl, switch_spec_ctrl) = match m.spec_ctrl {
+            Some(value) => (value, true),
+            None => (0, false),
+        };
+        vmx::Switch {
+            guest_spec_ctrl: spec_ctrl,
+            host_spec_ctrl,
+            bhb_outer,
+            bhb_inner,
+            verw_selector: self.host.ds,
+            spec_ctrl: switch_spec_ctrl,
+            flush_l1d: child && m.flush_l1d,
+            verw: child && m.verw,
+            fill_rsb: child && m.fill_rsb,
+            clear_bhb: child && bhb_outer != 0,
+        }
     }
 }
 
@@ -407,6 +499,13 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
             current: None,
             tags: Ghost(Set::empty()),
             gate: None,
+            mitigations: Mitigations {
+                spec_ctrl: None,
+                flush_l1d: false,
+                verw: false,
+                fill_rsb: false,
+                clear_bhb: None,
+            },
             soft: SoftSwitch::new(),
         },
     )
@@ -431,7 +530,7 @@ fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
         io_bitmap_b: 0,
         msr_bitmap: 0,
     };
-    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0);
+    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0, false);
     crate::checks::host::host_state_ok(caps, &c, h)
 }
 
