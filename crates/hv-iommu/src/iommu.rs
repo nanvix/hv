@@ -209,10 +209,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.tables.root()
     }
 
-    /// Adds `unit`, which `Unit::start` pointed at the root table.
+    /// Adds `unit`, which `Unit::start` pointed at the root table, while no frame is hidden. The
+    /// unit's takeover emptied its caches, and since then the domain has mapped what it maps now,
+    /// so the unit caches only translations of mapped frames. A unit that joined after a hide
+    /// could still cache a hidden frame's translation, which no drain before it joined reached.
     pub fn add(&mut self, unit: Unit<B, M>)
         requires
             old(self).wf(),
+            old(self).hidden() == Set::<nat>::empty(),
             unit.wf(),
             unit.hw().rta == old(self).spec_root(),
             fits(unit.spec_caps(), old(self).limit(), old(self).max_leaf()),
@@ -367,7 +371,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         Ok(())
     }
 
-    /// Takes a fault that unit `i` recorded, if any, and clears its record.
+    /// Takes a fault that unit `i` recorded, if any, and clears its record. The tables and the
+    /// domain don't change.
     pub fn take_fault(&mut self, i: usize) -> (fault: Option<Fault>)
         requires
             old(self).wf(),
@@ -378,6 +383,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).tables_contents() == old(self).tables_contents(),
+            final(self).domain_contents() == old(self).domain_contents(),
     {
         let ghost prev = self.units@;
         let mut unit = self.units.remove(i);
