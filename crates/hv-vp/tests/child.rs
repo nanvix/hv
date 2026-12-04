@@ -7,17 +7,24 @@
 #[allow(dead_code)]
 mod mock;
 
+use std::alloc::{Layout, alloc};
+
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts, Native, TimeBound};
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo, HANDLED_LIMIT};
+use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, run};
+use hv_vp::directory::slot::Observed;
+use hv_vp::directory::{Directory, Records};
+use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
+use vstd::prelude::{Ghost, Tracked};
 
 use mock::{Block, Cpu, IF, Run};
 
@@ -68,13 +75,14 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     (cpu, rec)
 }
 
-/// A child's control block: the intercepts that a child can't turn off, and hv owning the child's
-/// bits of CR0 and CR4.
+/// A child's control block: the intercepts that a child can't turn off, hv owning the child's bits
+/// of CR0 and CR4, and the children's VP tag.
 fn block() -> Block {
     use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned};
     let mut block = Block::for_child(0x1000, caps().forced.for_child());
     let owned = |mask| Owned { mask, shadow: 0 };
     block.set_cr_ownership(owned(CHILD_CR0), owned(CHILD_CR4));
+    block.set_translation(0, CHILD_VPID);
     block
 }
 
@@ -503,4 +511,153 @@ fn a_spurious_nested_fault_resumes_the_child() {
     assert_eq!(run(&mut cpu, &mut rec, &mut hv), exit(Exit::Hlt, 1));
     let (mut cpu, mut rec) = child([Run::exit(fault, 0)]);
     assert_eq!(run(&mut cpu, &mut rec, &mut Hv::default()), exit(fault, 0));
+}
+
+/// Test records: a record at the start of each frame, which hv reaches at the frame's address.
+struct Heap;
+
+impl Records<Record<Block>> for Heap {
+    fn exec_address(frame: u64) -> *mut Record<Block> {
+        frame as *mut Record<Block>
+    }
+}
+
+/// A directory of one partition, whose VP 0 is idle, with a new child's record and `vp` done to it
+/// in setup.
+fn idle(vp: impl FnOnce(&mut Record<Block>)) -> Directory<Record<Block>, Heap> {
+    let dir = Directory::new(1);
+    add(&dir, 0, vp);
+    dir
+}
+
+/// Adds VP `i` of partition 0 to `dir`, idle, with a new child's record and `vp` done to it in
+/// setup.
+fn add(dir: &Directory<Record<Block>, Heap>, i: u64, vp: impl FnOnce(&mut Record<Block>)) {
+    let layout = Layout::from_size_align(size_of::<Record<Block>>().max(4096), 4096).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let frame = unsafe { alloc(layout) } as *mut Record<Block>;
+    assert!(!frame.is_null());
+    let mut rec = Record::new(block());
+    vp(&mut rec);
+    // SAFETY: the frame is new, and large and aligned enough for a record, which the test leaks.
+    unsafe { frame.write(rec) };
+    let slot = dir.slot(0, i);
+    slot.park(
+        slot.create(frame as u64, Tracked::assume_new())
+            .ok()
+            .unwrap(),
+    );
+}
+
+/// Dispatches VP 0 of `dir` on `cpu`, in a partition with TSC offset 0x1000.
+fn go(
+    cpu: &mut Cpu,
+    binding: &mut Binding,
+    dir: &Directory<Record<Block>, Heap>,
+) -> Result<Stop, Refusal> {
+    let mut hv = Hv {
+        offset: 0x1000,
+        ..Hv::default()
+    };
+    dispatch(
+        cpu,
+        binding,
+        dir.slot(0, 0),
+        0,
+        &mut hv,
+        Ghost::assume_new(),
+    )
+}
+
+/// What `look` sees in VP 0's record of `dir`, which it holds meanwhile.
+fn held<T>(dir: &Directory<Record<Block>, Heap>, look: impl FnOnce(&mut Record<Block>) -> T) -> T {
+    let slot = dir.slot(0, 0);
+    let mut claim = slot.hold().expect("an idle VP");
+    let seen = look(claim.get_mut());
+    slot.park(claim);
+    seen
+}
+
+#[test]
+fn a_dispatch_runs_an_idle_vp_and_parks_it_clear_for_any_cpu() {
+    let dir = idle(|_| {});
+    for id in [0, 1] {
+        let mut cpu = Cpu::new(id, caps());
+        let mut binding = Binding {
+            cpu: u64::from(id),
+            last: None,
+        };
+        cpu.script([Run::exit(Exit::Hlt, 1)]);
+        assert_eq!(go(&mut cpu, &mut binding, &dir), Ok(exit(Exit::Hlt, 1)));
+        assert_eq!((cpu.current, binding.last), (None, Some(0)));
+        let parked = held(&dir, |rec| {
+            let b = &rec.block;
+            (b.cpu, b.launched, b.tsc_offset, rec.last_cpu)
+        });
+        assert_eq!(parked, (None, false, 0x1000, Some(u64::from(id))));
+    }
+}
+
+#[test]
+fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
+    let dir = idle(|_| {});
+    let slot = dir.slot(0, 0);
+    let running = slot.run(slot.hold().ok().unwrap(), 5);
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    let refused = go(&mut cpu, &mut binding, &dir);
+    assert_eq!(refused, Err(Refusal::Slot(Observed::Running { cpu: 5 })));
+    slot.park(running);
+    let shut = idle(|rec| rec.block.set_activity(Activity::Shutdown));
+    assert_eq!(go(&mut cpu, &mut binding, &shut), Err(Refusal::Shutdown));
+    let invalid = idle(|rec| rec.block.set_reg(Reg::Rip, 0x8000_0000_0000));
+    assert_eq!(go(&mut cpu, &mut binding, &invalid), Err(Refusal::Invalid));
+    assert!(held(&invalid, |rec| rec.block.cpu.is_none()), "still idle");
+    assert_eq!(binding.last, None);
+}
+
+#[test]
+fn a_dispatch_flushes_the_childrens_tag_unless_its_cpu_last_ran_the_vp_unchanged() {
+    let dir = idle(|_| {});
+    add(&dir, 1, |_| {});
+    let mut cpus = [Cpu::new(0, caps()), Cpu::new(1, caps())];
+    let mut bindings = [0, 1].map(|cpu| Binding { cpu, last: None });
+    // Dispatches VP `vp` on CPU `c`, and returns whether the dispatch flushed the children's tag.
+    let mut flushes = |c: usize, vp: u64| {
+        cpus[c].script([Run::exit(Exit::Hlt, 1)]);
+        cpus[c].flushes.clear();
+        let slot = dir.slot(0, vp);
+        let outcome = dispatch(
+            &mut cpus[c],
+            &mut bindings[c],
+            slot,
+            vp,
+            &mut Hv::default(),
+            Ghost::assume_new(),
+        );
+        assert_eq!(outcome, Ok(exit(Exit::Hlt, 1)));
+        match cpus[c].flushes.as_slice() {
+            [] => false,
+            [Flush::Vp(CHILD_VPID)] => true,
+            other => panic!("a dispatch flushes only the children's tag, once: {other:?}"),
+        }
+    };
+    assert!(flushes(0, 0), "the VP's first run");
+    assert!(
+        !flushes(0, 0),
+        "the same VP, unchanged, on the CPU that ran it last"
+    );
+    assert!(flushes(0, 1), "another VP");
+    assert!(flushes(0, 0), "a VP after another one ran on the CPU");
+    assert!(flushes(1, 0), "a CPU's first run of a child");
+    assert!(
+        flushes(0, 0),
+        "a VP back on a CPU that it left, after it ran on another one"
+    );
+    assert!(!flushes(0, 0));
+    held(&dir, |rec| rec.last_cpu = None);
+    assert!(
+        flushes(0, 0),
+        "a VP whose registers were set since its last run"
+    );
 }

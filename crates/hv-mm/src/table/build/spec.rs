@@ -70,6 +70,11 @@ pub open spec fn with_ranges(m: Map<Frame, FrameState>, ranges: Seq<Range>, v: F
     }
 }
 
+/// Frame `f` lies in one of `ranges`.
+pub open spec fn covered(ranges: Seq<Range>, f: nat) -> bool {
+    exists|i: int| 0 <= i < ranges.len() && ranges[i].start <= f < #[trigger] ranges[i].end()
+}
+
 /// The table that hv boots with: the one that the memory map `regions` describes below `limit`,
 /// with `hv`, the memory that hv keeps for itself, made hv's, the `firmware` ranges reserved, and
 /// the `kept` MMIO made hv's, in that order.
