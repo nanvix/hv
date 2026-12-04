@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Processor identification, timing, spin-waiting, halting, and cache and XSAVE control: `cpuid`,
-//! `rdtsc`, `pause`, `hlt`, `wbinvd`, `clflush`, and `xsetbv` (SDM Vol. 2).
+//! Processor identification, timing, spin-waiting, halting, cache and XSAVE control, and writing
+//! cache lines back to memory: `cpuid`, `rdtsc`, `pause`, `hlt`, `wbinvd`, `xsetbv`, and `clflush`
+//! (SDM Vol. 2).
 
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
