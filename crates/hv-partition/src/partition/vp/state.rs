@@ -532,9 +532,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(written(d, shadow, Map::<RegId, int>::empty()) =~= taken::<V>(d, vp));
             assert(lists::<V>(Seq::empty(), changed@));
             proofs::lemma_taken_names::<V>(changed@, vp);
-            assert forall|n: RegId| #[trigger] regs.contains_key(n) implies !page_registers().contains(
-                n,
-            ) by {
+            assert forall|n: RegId| #[trigger]
+                regs.contains_key(n) implies !page_registers().contains(n) by {
                 if !taken::<V>(d, vp).contains_key(n) {
                     assert(xregs.contains_key(n));
                 }
