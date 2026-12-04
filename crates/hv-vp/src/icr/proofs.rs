@@ -2,12 +2,14 @@
 // Licensed under the MIT License.
 
 //! Proofs that hv's emulation of the root's ICR writes delivers the root's IPIs to exactly the root
-//! vCPUs that they address, once each, and never sends INIT or SIPI to the physical ICR.
+//! vCPUs that they address, once each, and never sends INIT or SIPI to the physical ICR. So it
+//! meets hv-spec's `ipi_confined`, what T3 needs of the ICR's emulation (`lemma_confined`).
 
 use vstd::prelude::*;
 
 use hv_hwspec::apic::*;
 use hv_hwspec::bits::*;
+use hv_spec::intercepts::{IpiMode, PhysicalIpi, ipi_confined};
 
 use super::spec::*;
 
@@ -339,6 +341,126 @@ pub proof fn lemma_signalled(cpus: Seq<Option<u32>>, sender: nat, icr: u64, cpu:
         },
 {
     lemma_deliveries_signalled(cpus, cpus[sender as int]->0, icr, cpus.len(), cpu);
+}
+
+/// hv-spec's name for the delivery mode of ICR value `icr`. A reserved mode, which hv never sends
+/// (`of_kind`), counts as a SIPI, which `ipi_confined` rejects.
+pub open spec fn ipi_mode(icr: u64) -> IpiMode {
+    match icr_delivery_mode(icr) {
+        Some(DeliveryMode::Fixed) => IpiMode::Fixed,
+        Some(DeliveryMode::Smi) => IpiMode::Smi,
+        Some(DeliveryMode::Nmi) => IpiMode::Nmi,
+        Some(DeliveryMode::Init) => IpiMode::Init,
+        _ => IpiMode::StartUp,
+    }
+}
+
+/// The physical IPIs among `es`, the effects of an ICR write of the root vCPU with x2APIC ID
+/// `sender`, as hv-spec's `PhysicalIpi`s: each with its delivery mode, reaching the x2APIC IDs
+/// that it addresses.
+pub open spec fn sent(es: Seq<Effect>, sender: u32) -> Seq<PhysicalIpi>
+    decreases es.len(),
+{
+    if es.len() == 0 {
+        Seq::empty()
+    } else {
+        let rest = sent(es.drop_last(), sender);
+        match es.last() {
+            Effect::Send(x) => rest.push(
+                PhysicalIpi {
+                    mode: ipi_mode(x),
+                    reaches: |id: nat| id < 0x1_0000_0000 && ipi_addresses(sender, x, id as u32),
+                },
+            ),
+            _ => rest,
+        }
+    }
+}
+
+/// Whether the physical IPI of ICR value `x`, sent from x2APIC ID `sender`, meets `ipi_confined`'s
+/// conditions, where `root` holds the x2APIC IDs of the root vCPUs.
+pub open spec fn send_confined(x: u64, sender: u32, root: spec_fn(nat) -> bool) -> bool {
+    &&& !(ipi_mode(x) is Init)
+    &&& !(ipi_mode(x) is StartUp)
+    &&& forall|id: u32| #[trigger] ipi_addresses(sender, x, id) ==> root(id as nat)
+}
+
+/// The physical IPIs of effects `es` meet `ipi_confined` if each one does.
+proof fn lemma_sent_confined(es: Seq<Effect>, sender: u32, root: spec_fn(nat) -> bool)
+    requires
+        forall|j: int|
+            0 <= j < es.len() ==> (#[trigger] es[j] matches Effect::Send(x) ==> send_confined(
+                x,
+                sender,
+                root,
+            )),
+    ensures
+        ipi_confined(sent(es, sender), root),
+    decreases es.len(),
+{
+    if es.len() > 0 {
+        let rest = es.drop_last();
+        assert forall|j: int| 0 <= j < rest.len() implies (#[trigger] rest[j] matches Effect::Send(
+            x,
+        ) ==> send_confined(x, sender, root)) by {
+            assert(rest[j] == es[j]);
+        }
+        lemma_sent_confined(rest, sender, root);
+        if let Effect::Send(x) = es.last() {
+            assert(es.last() == es[es.len() - 1]);
+            let ipi = sent(es, sender).last();
+            assert forall|id: nat| #[trigger] (ipi.reaches)(id) implies root(id) by {
+                assert(ipi_addresses(sender, x, id as u32));
+            }
+        }
+    }
+}
+
+/// A physical IPI of `es` that addresses x2APIC ID `t` counts in `reached`.
+proof fn lemma_reached_at(es: Seq<Effect>, sender: u32, j: int, t: u32)
+    requires
+        0 <= j < es.len(),
+        es[j] matches Effect::Send(x) && ipi_addresses(sender, x, t),
+    ensures
+        reached(es, sender, t) >= 1,
+    decreases es.len(),
+{
+    if j < es.len() - 1 {
+        assert(es.drop_last()[j] == es[j]);
+        lemma_reached_at(es.drop_last(), sender, j, t);
+    } else {
+        assert(es.last() == es[j]);
+    }
+}
+
+/// The IPIs that hv sends for a root ICR write meet hv-spec's `ipi_confined` (T3): only fixed IPIs,
+/// SMIs, and NMIs, and only to the x2APIC IDs of root vCPUs, never to a parked SMT sibling.
+pub proof fn lemma_confined(cpus: Seq<Option<u32>>, sender: nat, icr: u64)
+    requires
+        cpus_wf(cpus),
+        sender < cpus.len(),
+        cpus[sender as int] is Some,
+    ensures
+        ipi_confined(
+            sent(effects(cpus, sender, icr), cpus[sender as int]->0),
+            |id: nat| id < 0x1_0000_0000 && root_id(cpus, id as u32),
+        ),
+{
+    let es = effects(cpus, sender, icr);
+    let s = cpus[sender as int]->0;
+    let root = |id: nat| id < 0x1_0000_0000 && root_id(cpus, id as u32);
+    lemma_kind(cpus, sender, icr);
+    assert forall|j: int| 0 <= j < es.len() implies (#[trigger] es[j] matches Effect::Send(x)
+        ==> send_confined(x, s, root)) by {
+        if let Effect::Send(x) = es[j] {
+            assert(of_kind(icr, es[j]));
+            assert forall|id: u32| #[trigger] ipi_addresses(s, x, id) implies root(id as nat) by {
+                lemma_reached_at(es, s, j, id);
+                lemma_reached(cpus, sender, icr, id);
+            }
+        }
+    }
+    lemma_sent_confined(es, s, root);
 }
 
 } // verus!
