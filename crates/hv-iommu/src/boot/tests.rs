@@ -241,3 +241,72 @@ fn refuses_units_that_it_cannot_start() {
         ))
     );
 }
+
+#[test]
+fn takes_no_unit_over_if_one_lacks_the_domains_pages() {
+    // The domain uses 1-GByte pages, which the second unit lacks.
+    let sims = [
+        Sim::default(),
+        Sim {
+            missing_cap: Cell::new(1 << 35),
+            ..Sim::default()
+        },
+    ];
+    let words = [Word::alloc(), Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    let units: Vec<_> = sims
+        .iter()
+        .zip(&words)
+        .map(|(sim, word)| Resources {
+            bus: sim,
+            mem: host_mem(),
+            frame: queues.alloc().unwrap(),
+            status: word.status(),
+        })
+        .collect();
+    // SAFETY: as in `boot`.
+    let r = unsafe {
+        start(
+            units,
+            QEMU_HAW_FIELD,
+            domain(),
+            host_mem(),
+            &mut frames,
+            &[],
+            1 << 36,
+        )
+    };
+    assert_eq!(r.err(), Some(Error::Unfit));
+    for sim in &sims {
+        assert!(sim.commands.borrow().is_empty());
+        assert_eq!(sim.fectl.get(), 0);
+    }
+}
+
+#[test]
+fn refuses_units_that_dont_reach_every_mapped_frame() {
+    // MGAW 39 (CAP_REG bits 21:16 hold 38): the unit translates DMA below 512 GiB alone.
+    let narrow = [Sim {
+        missing_cap: Cell::new(9 << 16),
+        ..Sim::default()
+    }];
+    let words = [Word::alloc()];
+    let mut queues = HostFrames::new(2);
+    let mut frames = HostFrames::new(2);
+    assert_eq!(
+        boot(
+            &narrow,
+            &words,
+            &mut queues,
+            &mut frames,
+            &[],
+            (1 << 27) + 1
+        )
+        .err(),
+        Some(Error::GuestWidth)
+    );
+    assert!(narrow[0].commands.borrow().is_empty());
+    let iommu = boot(&narrow, &words, &mut queues, &mut frames, &[], 1 << 27).unwrap();
+    assert_eq!(iommu.count(), 1);
+}

@@ -55,6 +55,10 @@ pub enum Error {
     Unit(usize, unit::Error),
     /// A unit lacks the domain's page sizes, or the domain lies beyond the host address width.
     Unfit,
+    /// A unit translates DMA addresses narrower than the frames below the bound: its maximum
+    /// guest address width (CAP_REG.MGAW), at most 48 bits through 4-level tables, doesn't cover
+    /// them, so devices couldn't reach every frame that the domain maps.
+    GuestWidth,
 }
 
 /// Whether frame `f` lies in one of the ranges `keep`.
@@ -77,7 +81,8 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 /// below `bound` that no range of `keep` holds, each to itself (`map_identity`); the domain
 /// should use the largest pages that every unit supports (`largest_pages`). It builds the root
 /// and context tables in `tables_mem`, with frames from `tables_alloc`. Then it takes every
-/// unit over, so that each translates with them.
+/// unit over, so that each translates with them. It checks every unit first (`check_units`), so
+/// that it takes none over if one doesn't fit.
 ///
 /// # Safety
 ///
@@ -136,6 +141,8 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
     if domain.max_phys() > limit {
         return Err(Error::Unfit);
     }
+    let max_leaf = domain.max_leaf();
+    check_units(units.as_slice(), haw_field, limit, max_leaf, bound)?;
     let mut domain = domain;
     map_identity(&mut domain, keep, bound)?;
     let slptp = domain.root();
@@ -150,7 +157,6 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
         Ok(tables) => tables,
         Err(_) => return Err(Error::OutOfMemory),
     };
-    let max_leaf = domain.max_leaf();
     let mut iommu = Iommu::new(tables, domain, Ghost(limit));
     let root = iommu.root();
     let mut i: usize = 0;
@@ -212,6 +218,42 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
         i += 1;
     }
     Ok(iommu)
+}
+
+/// Checks, before hv takes any unit over, each unit that `units` reach, on a platform whose DMAR
+/// reports `haw_field`: it supports the domain's tables below `limit` and its pages of up to
+/// `max_leaf` levels (`iommu::fits`), and it translates DMA to every frame below `bound`, which
+/// its maximum guest address width, at most 48 bits through 4-level tables, covers. `start`
+/// checks each unit's capabilities again once it has taken the unit over.
+fn check_units<B: Bus, M: TableMem>(
+    units: &[Resources<B, M>],
+    haw_field: u8,
+    limit: u64,
+    max_leaf: u64,
+    bound: u64,
+) -> (r: Result<(), Error>) {
+    let mut i: usize = 0;
+    while i < units.len()
+        invariant
+            i <= units.len(),
+        decreases units.len() - i,
+    {
+        let bus = &units[i].bus;
+        let caps = Caps::new(haw_field, bus.read32(VER), bus.read64(CAP), bus.read64(ECAP));
+        if !iommu::check_fits(&caps, limit, max_leaf) {
+            return Err(Error::Unfit);
+        }
+        let width = if caps.mgaw < 48 {
+            caps.mgaw
+        } else {
+            48
+        };
+        if width < 12 || bound > 1u64 << (width - 12) {
+            return Err(Error::GuestWidth);
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 /// The levels of the largest pages that every unit that `units` reach supports, for the
