@@ -9,7 +9,14 @@ use vstd::prelude::*;
 use hv_hwspec::apic::{icr_vector, logical_id};
 use hv_hwspec::bits::*;
 use hv_hwspec::lapic::access::LVT_MASK;
+use hv_hwspec::lapic::mode::{apic_wf, power_up};
 use hv_hwspec::lapic::regs::{Lvt, lvt_status_bits, lvt_writable_bits};
+
+use crate::fixed::proofs::lemma_fixed_wf;
+use crate::fixed::spec::power_up_state;
+use crate::regs::VERSION;
+
+use super::Registers;
 
 verus! {
 
@@ -59,6 +66,35 @@ pub proof fn lemma_vector(icr: u64)
 {
     assert(mask(7, 0) == 0xff) by (compute);
     assert((icr & 0xff) >> 0u64 == icr & 0xff && (icr & 0xff) as u8 == icr as u8) by (bit_vector);
+}
+
+/// The registers' view is well formed: one flag per vector, and seven LVT entries.
+pub broadcast proof fn lemma_registers_wf(r: Registers)
+    ensures
+        #[trigger] apic_wf(r@),
+{
+    lemma_fixed_wf(r.fixed);
+}
+
+/// The fixed-interrupt state that `Fixed::power_up` gives is the model's power-up one.
+pub proof fn lemma_power_up(id: u32)
+    ensures
+        power_up_state() == power_up(id, VERSION).ints,
+{
+    assert(power_up_state().irr =~= power_up(id, VERSION).ints.irr);
+    assert(power_up_state().isr =~= power_up(id, VERSION).ints.isr);
+    assert(power_up_state().tmr =~= power_up(id, VERSION).ints.tmr);
+}
+
+/// Keeping ICR bits 31:0 and clearing bits 63:32 is a change to x2APIC mode that the model allows
+/// for the ICR.
+pub proof fn lemma_x2apic_icr(icr: u64)
+    ensures
+        (icr & mask(31, 0)) | ((icr & 0xffff_ffff) & mask(63, 32)) == icr & 0xffff_ffff,
+{
+    assert(mask(31, 0) == 0xffff_ffff && mask(63, 32) == 0xffff_ffff_0000_0000) by (compute);
+    assert((icr & 0xffff_ffff) | ((icr & 0xffff_ffff) & 0xffff_ffff_0000_0000) == icr & 0xffff_ffff)
+        by (bit_vector);
 }
 
 /// The fields that a write of `value` sets, computed from `value` as the model computes them

@@ -1,0 +1,50 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# Guest pages are unmapped and mapped back while a child's VP runs and its thread moves between CPUs
+# (docs/PLAN.md section 9.4, `child-tests`). hv boots the Azure Linux root, and the root's command
+# line starts map-stress/driver.sh from hv's ESP once the root has booted. The driver runs a flat
+# test partition, hv-testvmm running map-payload under its map stress (`--map-stress`): while the
+# payload reads and writes a window of 16 pages, another thread unmaps those pages one at a time and
+# maps them back, 256 times, and the VP's thread moves to the next CPU at each exit for an unmapped
+# page. Once UnmapGpaPages returns, no CPU may use the page's translation (T4): hv-testvmm checks
+# that no write reaches the unmapped page, and the payload that no read does. The driver ends the
+# run through isa-debug-exit with 0x30, or 0x31 after a line that says what failed.
+#
+# This needs hv to boot the root (`root-linux-boot`), hv's hypercalls and DispatchVp
+# (`hypercall-core`, `world-switch`), hvdrv (`hvdrv-module`), and the root image's hv-tools with
+# hv-testvmm's map stress; map-payload's flat image comes on hv's ESP, built from this tree. Until
+# the root boots, the run ends without the driver's exit value.
+timeout-secs = 900
+debug-exit = 0x30
+vmx = true
+# Four root CPUs, for the VP's thread to move between.
+smp = 4
+memory-mib = 2048
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/map-stress/driver.sh"
+'hv-test/stress.toml' = "tests/scenarios/map-stress/stress.toml"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+
+[esp.payloads]
+'hv-test/map-payload.bin' = "map-payload"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# systemd boots to multi-user.target, and its kernel-command-line unit starts the driver as a unit
+# of its own (child-linux.toml). printk.devkmsg=on lets the driver write every line to the kernel
+# log, which /dev/kmsg's rate limit would thin out.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh map-stress'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: map-stress: the root booted",
+    "hv-test: map-stress: /dev/hv is there",
+    "hv-test: map-stress: the stress ran: ",
+    "hv-test: map-stress: passed",
+]
