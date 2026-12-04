@@ -104,7 +104,8 @@ pub fn form(code: u16) -> (f: Option<Form>)
         // Policy: get the supported CPUID, set a VP's CPUID, set the MSR policy, set the hypercall
         // policy.
         0x0401 => Some(with_output),
-        0x0402 | 0x0403 | 0x0404 => Some(simple),
+        0x0402 | 0x0403 => Some(simple),
+        0x0404 => Some(simple),
         // Diagnostics: read the log, read the counters.
         0x0501 | 0x0502 => Some(with_output),
         _ => None,
