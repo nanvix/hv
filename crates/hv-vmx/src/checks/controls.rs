@@ -17,7 +17,7 @@ const PIN_MODELED: u64 = 0x7f;
 
 const PROC1_MODELED: u64 = 0xffd9_fffe;
 
-const PROC2_MODELED: u64 = 0x4619_1cee;
+const PROC2_MODELED: u64 = 0x4619_9cee;
 
 const EXIT_MODELED: u64 = 0x0fff_efff;
 

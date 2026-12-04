@@ -5,6 +5,11 @@ between them, the invariants they maintain, and the trust boundaries. They follo
 [PLAN.md](../PLAN.md) (§1, §2, §4, §6–§8), and must stay consistent with it. Terms are defined in the
 [glossary](glossary.md).
 
+These pages and the [threat model](../threat-model.md) describe the approved design, which lands on `main` in steps:
+[theorem coverage](../theorem-coverage.md) tracks what's on `main`, and [composition](../composition.md) what's
+proved of how its pieces fit together. Where a page claims a protection that `main` doesn't enforce yet, such as a
+refusal at boot, it marks it as planned.
+
 ## Scope
 
 hv is an x86-64 type-1 hypervisor, written in Rust and verified with Verus. It boots through UEFI on bare metal
@@ -21,15 +26,22 @@ confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD
 
 ## Reading order
 
-1. This page, then the [threat model](../threat-model.md).
+For a review of the architecture and its threat model, read in this order; each step builds on the ones before it.
+
+1. This page, then the [threat model](../threat-model.md): what hv protects, from whom, and what it trusts.
 2. [Boot](boot.md) and [the root partition](root-partition.md): how hv takes over the machine and runs Linux on it.
 3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
-   [exits and interrupts](exits-and-interrupts.md), and [the virtualization interface](virtualization-interface.md):
-   how children run.
-4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md), and
-   [root-side software](root-software.md): how the root drives hv.
-5. [Consoles and logging](consoles-and-logging.md).
-6. [Verification](verification.md) and [build and test](build-and-test.md): how the design is proven and tested.
+   [exits and interrupts](exits-and-interrupts.md), [the vLAPIC](vlapic.md), and
+   [the virtualization interface](virtualization-interface.md): how children run.
+4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md),
+   [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv. Then
+   [Hyper-V enlightenments](enlightenments.md): how a child that expects Hyper-V gets its interface, from the VMM
+   first and from verified fast paths in hv later.
+5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md): what hv reports,
+   and how it fails.
+6. [Verification](verification.md), then [theorem coverage](../theorem-coverage.md) and
+   [composition](../composition.md): what's proven, how far the proofs reach hv's code, and what stays argued. Last,
+   [build and test](build-and-test.md).
 
 ## System overview
 
@@ -80,13 +92,15 @@ flowchart TB
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
-| Paging | hv's page tables; the EPT (later NPT) formats, shared with VT-d where they match | `hv-paging` |
+| Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT (later NPT) formats, shared with VT-d where they match | `hv-paging` |
+| EPT manager | The root's identity EPT and the children's EPTs, on the paging engine | `hv-ept` |
+| Shootdown | EPT generations, the lazy flush at dispatch, and the shootdowns that unmaps run (T4) | `hv-shootdown` |
 | IOMMU | VT-d: root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit (SVM later: `hv-svm`) | `hv-vmx` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
 | Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
-| vLAPIC (stage B) | hv-resident virtual LAPIC | `hv-vlapic` |
+| vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
 | Partitions | Partition lifecycle and per-partition policies | `hv-partition` |
 | Hypercalls | Dispatcher, privilege checks, input and output copies | `hv-hypercall` |
 | SMP | Locks, per-CPU mailboxes, NMI kicks | `hv-smp` |
@@ -158,18 +172,22 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [partitions-and-world-switch.md](partitions-and-world-switch.md) | Dispatch model, run loop, how a dispatch ends, run ownership, state switching, VMCS migration | §4.4 |
 | [memory.md](memory.md) | Frame ownership, child RAM, unmap and TLB shootdown, deposits, metadata pools | §4.5 |
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
+| [vlapic.md](vlapic.md) | hv's verified vLAPIC (stage B): moving from stage A, state, inputs and outputs, T5, the SDM choices | §4.6 |
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
+| [crash-diagnostics.md](crash-diagnostics.md) | The persistent log, the panic screen, the watchdog, machine checks, exit counters | §4.3, §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |
 | [hypercall-dispatch.md](hypercall-dispatch.md) | hv's side of a hypercall: the VMCALL hookup, the dispatcher, the partition table and its ports, the lock | §4.8, §5 |
 | [root-software.md](root-software.md) | `kernel-hv`, `hvdrv`, `libhv`, `hvctl`, OpenVMM, images | §4.9 |
+| [openvmm.md](openvmm.md) | OpenVMM's `virt_hv` backend: the fork, setting up a child, guest memory, VP state, the run loop, kicks, interrupt stages | §4.6, §4.9 |
+| [enlightenments.md](enlightenments.md) | Hyper-V enlightenments: forwarding them to OpenVMM's `hv1` emulator first, overlay pages, hypercall namespaces, then verified fast paths that each partition opts into | §9.4 |
 | [verification.md](verification.md) | Verification layers, theorems, verified vs. trusted, concurrency proofs | §6 |
 | [build-and-test.md](build-and-test.md) | Windows host, Docker, QEMU/WHPX nesting, scenarios, CI | §7, §8 |
 
 Related documents: [threat model](../threat-model.md), [ABI](../abi.md), [trusted base](../TRUSTED.md),
 [testing](../testing.md), [bare metal](../bare-metal.md), [verification commands](../verification.md),
-[hvdrv](../hvdrv.md) with its `/dev/hv` interface, [hvctl](../hvctl.md), and the
-[Linux boot-protocol checklist](../linux-boot-checklist.md).
+[theorem coverage](../theorem-coverage.md), [hvdrv](../hvdrv.md) with its `/dev/hv` interface, [hvctl](../hvctl.md),
+and the [Linux boot-protocol checklist](../linux-boot-checklist.md).
 
 ## Maintaining these docs
 

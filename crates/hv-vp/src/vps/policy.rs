@@ -42,15 +42,15 @@ pub use cpuid::{allowed, supported};
 verus! {
 
 /// Whether register `n` of a VP with CPUID table `cpuid` may hold `value` (hv-abi's
-/// `value_valid`): the internal activity state, the TSC deadline, and pending event 1 hold only
-/// zero, and the other registers the values that `register_value_valid` allows for the table.
+/// `value_valid`): the registers that hold only zero in v0 (`abi::zero_only`: the internal activity
+/// state, the TSC deadline, pending event 1, and the CET registers) hold only zero, and the other
+/// registers the values that `register_value_valid` allows for the table.
 pub open spec fn value_valid(
     cpuid: Map<CpuidKey, (nat, nat, nat, nat)>,
     n: nat,
     value: int,
 ) -> bool {
-    if n == abi::reg(name::INTERNAL_ACTIVITY_STATE) || n == abi::reg(name::TSC_DEADLINE) || n
-        == abi::reg(name::PENDING_EVENT1) {
+    if abi::zero_only(n) {
         value == 0
     } else {
         abi::register_value_valid(cpuid, n, value)
@@ -120,8 +120,8 @@ pub fn check(
     }
 }
 
-/// `check` for the activity state, the pending events, the interrupt state, and the general
-/// registers.
+/// `check` for the activity state, the pending events and debug exceptions, the interrupt state,
+/// and the general registers.
 fn check_events(
     n: u32,
     value: u128,
@@ -140,6 +140,8 @@ fn check_events(
         pending_interruption(value)
     } else if n == name::PENDING_EVENT0.0 {
         pending_exception(value)
+    } else if n == name::PENDING_DEBUG_EXCEPTION.0 {
+        value < 0x20
     } else if n == name::INTERRUPT_STATE.0 {
         value < 4
     } else if n == name::INTERNAL_ACTIVITY_STATE.0 || n == name::PENDING_EVENT1.0 {
