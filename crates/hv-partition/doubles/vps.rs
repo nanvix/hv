@@ -12,9 +12,14 @@ use core::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
-use super::*;
-use crate::partition::Phase;
+use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
+use hv_hypercall::page::Page;
+use hv_mm::frames::Frames;
+use hv_partition::partition::Phase;
+use hv_partition::ports::NoMemory;
+use hv_partition::ports::vps::*;
+use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
 /// XSAVE area, and its child's EPT root.
