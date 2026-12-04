@@ -17,6 +17,8 @@ use vstd::prelude::*;
 use crate::bits::*;
 
 pub mod access;
+pub mod ipi;
+pub mod mode;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 pub mod regs;

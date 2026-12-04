@@ -221,8 +221,8 @@ memory and DMA, and the intercepts keep it from reaching past them through the p
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
 policies answer as hv-spec's handlings say. That proof covers the platforms whose only sleep registers are PM1
 control registers in I/O space and whose FADT names no SMI command port; the others wait for the sleep item in
-[open points](#open-points). What T3 needs of the ICR's emulation, no physical INIT or SIPI and IPIs only to root
-vCPUs, is hv-vp's to prove.
+[open points](#open-points). hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs
+only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|
