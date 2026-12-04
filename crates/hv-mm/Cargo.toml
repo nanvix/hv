@@ -12,6 +12,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+hv-boot = { path = "../hv-boot" }
+hv-paging = { path = "../hv-paging" }
 hv-spec = { path = "../hv-spec" }
 vstd = { workspace = true, features = ["alloc"] }
 

@@ -3,17 +3,19 @@
 
 //! Encoding (docs/abi.md): the bytes that hv writes for a successful call's outputs, in the layouts
 //! of hv-abi's output types. A simple call writes its output page, and `GET_VP_STATE` the pages
-//! that its input lists too. A rep writes its 8-byte element of its call's output page. The
-//! outputs that the model leaves open (`TranslateGva`'s, `LogRead`'s, and `Stats`') are as their
-//! handlers produce them.
+//! that its input lists too. A withdrawing or querying rep writes its 8-byte element of its call's
+//! output page. Of the failed calls, only a `GET_VP_STATE` whose pages are too small writes an
+//! output: the state's size. The outputs that the model leaves open (`TranslateGva`'s, `LogRead`'s,
+//! and `Stats`') are as their handlers produce them.
 use vstd::prelude::*;
 
 use hv_abi_verus::memory::access;
 use hv_abi_verus::vp::call_code::GET_VP_STATE;
 
 use super::decode::vp::xsave_size;
-use super::decode::{Inputs, le_u32, value};
+use super::decode::{Inputs, header_vp, le_u32, value};
 use super::*;
+use crate::hypercall::vp::tsc_register;
 use crate::hypercall::{Call, Output};
 use crate::state::State;
 
@@ -34,9 +36,18 @@ pub open spec fn le_bytes(v: nat, n: nat) -> Seq<u8>
 
 /// The 16-byte value of register `id` in `regs`: its reset value if `regs` doesn't hold it, as for a
 /// register that a VP hasn't set since `CreateVp` (`reg_value`). The internal activity state reads
-/// as zero in v0, its reset value.
+/// as zero in v0, its reset value. The TSC reads modulo 2^64, zero-extended as the 64-bit counter
+/// that it is: the model lets `GetVpState` return any TSC (`hypercall::output`).
 pub open spec fn reg_bytes(regs: Regs, id: RegId) -> Seq<u8> {
-    le_bytes(reg_value(regs, id) as nat, 16)
+    let v = reg_value(regs, id);
+    le_bytes(
+        if id == tsc_register() {
+            (v % (U64_RANGE as int)) as nat
+        } else {
+            v as nat
+        },
+        16,
+    )
 }
 
 /// The values of the first `n` register names in `GET_VP_REGISTERS`'s input page `p`, in order.
@@ -67,20 +78,25 @@ pub open spec fn cpuid_results(results: Seq<(nat, nat, nat, nat)>) -> Seq<u8>
 }
 
 /// The XSAVE state, in the compacted format, that holds the components `regs` of VP `v`: what
-/// `GET_VP_STATE` writes into the pages that its input lists. world-switch defines it, as the
-/// inverse of `decode::vp::xsave_regs`.
+/// `GET_VP_STATE` writes into the pages that its input lists, the inverse of
+/// `decode::vp::xsave_regs` (`abi::xsave`).
 #[verifier::opaque]
 pub open spec fn xsave_state(v: Vp, regs: Regs) -> Seq<u8> {
-    arbitrary::<spec_fn(Vp, Regs) -> Seq<u8>>()(v, regs)
+    super::xsave::area(super::xsave::features(v.cpuid), regs)
 }
 
 /// The bytes that the successful simple call `call`, decoded from inputs `i` in state `s`, writes
 /// at the start of its output page for output `out`. Calls without an output page write none:
-/// `SET_VP_STATE`'s output, the TSC offset that it sets, stays in hv.
+/// `SET_VP_STATE`'s output, the TSC offset that it sets, stays in hv. A property's value is
+/// written modulo 2^64, as two's complement: a TSC write can leave the TSC offset negative
+/// (`hypercall::vp::set_state`).
 pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
     match (call, out) {
         (Call::CreatePartition, Output::Partition { id }) => le_bytes(id, 8),
-        (Call::GetProperty { .. }, Output::Value { value }) => le_bytes(value as nat, 8),
+        (Call::GetProperty { .. }, Output::Value { value }) => le_bytes(
+            (value % (U64_RANGE as int)) as nat,
+            8,
+        ),
         (Call::GetVpState { vp, .. }, Output::State { regs }) => if code(i.rcx) == value(
             GET_VP_STATE,
         ) {
@@ -93,12 +109,30 @@ pub open spec fn output_page(s: State, i: Inputs, call: Call, out: Output) -> Se
     }
 }
 
-/// The bytes that `GET_VP_STATE` writes into the pages that its input lists, from the start of
-/// the first, for output `out`.
-pub open spec fn state_pages(s: State, call: Call, out: Output) -> Seq<u8> {
+/// The bytes that the VMCALL with inputs `i` writes at the start of its output page when decoding
+/// it in `s` finds that it fails with ABI status `failure` (`Hypercall::Malformed`): the state's
+/// size for a `GET_VP_STATE` whose pages are too small (`INSUFFICIENT_BUFFER`), which decoding
+/// reports only for an idle VP of a child, so that a VMM can ask for the size with no pages; and
+/// nothing for every other failure.
+pub open spec fn failure_output_page(s: State, i: Inputs, failure: nat) -> Seq<u8> {
+    if code(i.rcx) == value(GET_VP_STATE) && failure == status::INSUFFICIENT_BUFFER.0 as nat {
+        le_bytes(xsave_size(s.vp(header_vp(i.page))), 8)
+    } else {
+        Seq::empty()
+    }
+}
+
+/// The bytes that `GET_VP_STATE`, decoded from inputs `i`, writes into the pages that its input
+/// lists, from the start of the first, for output `out`. `GET_VP_REGISTERS` decodes to the same
+/// call, but it lists no pages and writes none.
+pub open spec fn state_pages(s: State, i: Inputs, call: Call, out: Output) -> Seq<u8> {
     match call {
         Call::GetVpState { vp, ids: _, dirty: _ } => match out {
-            Output::State { regs } => xsave_state(s.vp(vp), regs),
+            Output::State { regs } => if code(i.rcx) == value(GET_VP_STATE) {
+                xsave_state(s.vp(vp), regs)
+            } else {
+                Seq::empty()
+            },
             _ => Seq::empty(),
         },
         _ => Seq::empty(),
@@ -122,19 +156,22 @@ pub open spec fn access_bits(perms: Perms) -> nat {
     })
 }
 
-/// The 8-byte element that a rep with output `out` writes into its call's output page, at 8 times
-/// its index: a withdrawn frame's page number, or a query's `GpaMapping`, which is zero for an
-/// unmapped page, else the frame's address and the rights.
+/// The bytes that a rep with output `out` writes into its call's output page, at 8 times its
+/// index: a withdrawn frame's page number, or a query's `GpaMapping`, which is zero for an unmapped
+/// page, else the frame's address and the rights, both in 8 bytes. The other reps (deposit, map,
+/// unmap, and protect) have no output page, and write nothing.
 pub open spec fn rep_element(out: Output) -> Seq<u8> {
-    let element = match out {
-        Output::Frame { frame } => frame,
-        Output::Mapping { mapping } => match mapping {
-            Some(m) => m.frame * 4096 + access_bits(m.perms),
-            None => 0,
-        },
-        _ => 0,
-    };
-    le_bytes(element, 8)
+    match out {
+        Output::Frame { frame } => le_bytes(frame, 8),
+        Output::Mapping { mapping } => le_bytes(
+            match mapping {
+                Some(m) => m.frame * 4096 + access_bits(m.perms),
+                None => 0,
+            },
+            8,
+        ),
+        _ => Seq::empty(),
+    }
 }
 
 } // verus!

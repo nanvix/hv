@@ -16,6 +16,9 @@ use hv_virt::caps as virt;
 use vstd::prelude::*;
 
 use crate::caps::{Caps, Controls, Missing, Raw, discover};
+use crate::offer;
+use crate::run::SoftSwitch;
+use crate::vmcs::{self, Choice};
 use crate::vmxon::{Blocked, FeatureControl, control_registers, feature_control};
 
 verus! {
@@ -24,6 +27,8 @@ verus! {
 const IA32_FEATURE_CONTROL: u32 = 0x3a;
 
 const IA32_SPEC_CTRL: u32 = 0x48;
+
+const IA32_ARCH_CAPABILITIES: u32 = 0x10a;
 
 const IA32_SYSENTER_CS: u32 = 0x174;
 
@@ -52,6 +57,9 @@ pub enum Unusable {
     Vmxon(VmFail),
     /// INVEPT failed right after VMXON, so the processor left VMX operation again.
     Invept(VmFail),
+    /// The processor's host state fails the VM-entry checks, so the processor left VMX operation
+    /// again.
+    Host,
 }
 
 /// Intel's software sequences that overwrite the branch history (Branch History Injection guidance,
@@ -118,11 +126,11 @@ pub fn read_raw() -> Raw {
     let max_leaf = cpuid(0, 0).eax;
     let max_extended = cpuid(0x8000_0000, 0).eax;
     let cpuid_1_ecx = cpuid(1, 0).ecx;
-    let (leaf7_eax, cpuid_7_ebx, leaf7_ecx) = if max_leaf >= 7 {
+    let (leaf7_eax, cpuid_7_ebx, leaf7_ecx, cpuid_7_edx) = if max_leaf >= 7 {
         let leaf = cpuid(7, 0);
-        (leaf.eax, leaf.ebx, leaf.ecx)
+        (leaf.eax, leaf.ebx, leaf.ecx, leaf.edx)
     } else {
-        (0, 0, 0)
+        (0, 0, 0, 0)
     };
     let cpuid_7_1_eax = if max_leaf >= 7 && leaf7_eax >= 1 {
         cpuid(7, 1).eax
@@ -141,10 +149,10 @@ pub fn read_raw() -> Raw {
     };
     let vmx = cpuid_1_ecx & 0x20 != 0;
     // SAFETY: capability MSRs read without side effects, and each one is read only where it's
-    // enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13]; MSRs 480H to 48AH by
-    // CPUID.01H:ECX[5] (A.1); the TRUE MSRs by IA32_VMX_BASIC[55] (A.2); IA32_VMX_PROCBASED_CTLS2
-    // by bit 63 of IA32_VMX_PROCBASED_CTLS (A.3.3); and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of
-    // that (A.10).
+    // enumerated: IA32_TME_ACTIVATE by CPUID.(EAX=07H,ECX=0):ECX[13]; IA32_ARCH_CAPABILITIES by
+    // CPUID.(EAX=07H,ECX=0):EDX[29]; MSRs 480H to 48AH by CPUID.01H:ECX[5] (A.1); the TRUE MSRs by
+    // IA32_VMX_BASIC[55] (A.2); IA32_VMX_PROCBASED_CTLS2 by bit 63 of IA32_VMX_PROCBASED_CTLS
+    // (A.3.3); and IA32_VMX_EPT_VPID_CAP by bit 33 or 37 of that (A.10).
     unsafe {
         let basic = read_msr_if(vmx, 0x480);
         let controls = Controls {
@@ -164,10 +172,12 @@ pub fn read_raw() -> Raw {
         Raw {
             cpuid_1_ecx,
             cpuid_7_ebx,
+            cpuid_7_edx,
             cpuid_7_1_eax,
             cpuid_80000001_edx,
             cpuid_80000008_eax,
             tme_activate: read_msr_if(leaf7_ecx & 0x2000 != 0, IA32_TME_ACTIVATE),
+            arch_capabilities: read_msr_if(cpuid_7_edx & 0x2000_0000 != 0, IA32_ARCH_CAPABILITIES),
             basic,
             controls,
             true_controls,
@@ -196,15 +206,16 @@ pub fn prepare() -> Result<Caps, Unusable> {
         Ok(FeatureControl::Ready) => {},
         Ok(FeatureControl::Lock(locked)) => {
             // SAFETY: the MSR is unlocked, so it takes the write, which only enables VMX outside
-            // SMX and locks the MSR.
+            // SMX and locks the MSR; it holds none of hv's running state.
             unsafe { msr::write(IA32_FEATURE_CONTROL, locked) };
         },
         Err(blocked) => return Err(Unusable::Blocked(blocked)),
     }
     match control_registers(&caps, cr::read_cr0(), cr::read_cr4()) {
         Ok((cr0, cr4)) => {
-            // SAFETY: the new values only add CR0.NE (native x87 error reporting) and CR4.VMXE,
-            // which change nothing that hv's code relies on.
+            // SAFETY: CPUID reports VMX, so the processor supports CR4.VMXE, and the new values
+            // only add CR0.NE (native x87 error reporting) and CR4.VMXE, which change none of hv's
+            // running state.
             unsafe {
                 cr::write_cr0(cr0);
                 cr::write_cr4(cr4);
@@ -234,6 +245,18 @@ pub unsafe fn enable(region: u64) -> Result<(), Unusable> {
 #[repr(C, align(4096))]
 pub struct Region(pub [u32; 1024]);
 
+/// Stops this processor for good: hv found it in a state that its contracts rule out, such as a
+/// VMX instruction that failed although its operands are sound.
+#[verifier::exec_allows_no_decreases_clause]
+pub(crate) fn stall()
+    ensures
+        false,
+{
+    loop {
+        hv_intrinsics::cpu::halt();
+    }
+}
+
 /// A processor in VMX root operation (`enter`), with the host state that its VMCSs return to. It's
 /// hv-virt's `Processor` for VMX (`processor`).
 pub struct Cpu {
@@ -253,9 +276,24 @@ pub struct Cpu {
     pub(crate) gate: Option<&'static AtomicU32>,
     /// The mitigations around the processor's guest runs (`set_mitigations`).
     pub(crate) mitigations: Mitigations,
+    /// Whose CR2, DR0 to DR3, and DR6 the processor holds (`run::run`).
+    pub(crate) soft: SoftSwitch,
 }
 
 impl Cpu {
+    /// Every `Cpu` keeps `processor::spec::cpu_ok`: hv's requirements, capabilities for hv-virt
+    /// within its own offer (`share`), and host state that passes the VM-entry checks (`enter`,
+    /// `rehost`).
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        crate::processor::spec::cpu_ok(
+            self.caps@,
+            self.caps.spec_hypervisor(),
+            self.shared,
+            self.host,
+        )
+    }
+
     /// The processor's VMX capabilities.
     pub fn caps(&self) -> &Caps {
         &self.caps
@@ -277,16 +315,36 @@ impl Cpu {
     }
 
     /// Takes the processor's host state again (`host_state`), with `tables`: hv calls this when
-    /// it changes CR3 or its descriptor tables.
+    /// it changes CR3 or its descriptor tables. A host state that fails the VM-entry checks would
+    /// have every exit return into it, so the processor stops there instead.
     pub fn rehost(&mut self, tables: &HostTables) {
-        self.host = host_state(tables);
+        proof {
+            use_type_invariant(&*self);
+        }
+        let host = host_state(tables);
+        if !host_ok(&self.caps, &host) {
+            stall();
+        }
+        self.host = host;
         self.host_sysenter_cs = host_sysenter_cs();
     }
 
     /// Narrows the capabilities that hv-virt sees to `shared`, the ones that every CPU shares
-    /// (`offer::meet`), before any guest runs here.
+    /// (`offer::meet`), before any guest runs here. They meet the processor's own offer, which
+    /// leaves the ones that every CPU shares as they are.
     pub fn share(&mut self, shared: virt::Caps) {
-        self.shared = shared;
+        proof {
+            use_type_invariant(&*self);
+            use_type_invariant(&self.caps);
+        }
+        let own = self.caps.offer();
+        let met = offer::meet(&shared, &own);
+        proof {
+            assert forall|x: virt::Intercepts| #[trigger] met.allows(x) implies own.allows(x) by {
+                offer::proofs::lemma_meet_allows(shared, own, x);
+            }
+        }
+        self.shared = met;
     }
 
     /// Makes `gate` the processor's gate: from then on, `Processor`'s entries enter a guest only
@@ -294,6 +352,9 @@ impl Cpu {
     /// next entry sets it, and the entry's restartable window checks it last, so that hv takes
     /// that work first.
     pub fn set_gate(&mut self, gate: &'static AtomicU32) {
+        proof {
+            use_type_invariant(&*self);
+        }
         self.gate = Some(gate);
     }
 
@@ -310,8 +371,15 @@ impl Cpu {
     /// The processor supports what `m` turns on: IA32_SPEC_CTRL, which accepts `m.spec_ctrl` and
     /// every value that a guest can give it, and IA32_FLUSH_CMD for `m.flush_l1d`. Nothing else in
     /// hv changes IA32_SPEC_CTRL while `m.spec_ctrl` holds, or it restores the value it found,
-    /// such as an NMI handler that runs with hv's value.
+    /// such as an NMI handler that runs with hv's value. While `m.spec_ctrl` holds, an NMI that
+    /// arrives between an entry's write of the guest's IA32_SPEC_CTRL and the VM entry, or between
+    /// the VM exit and the write of hv's back, finds the guest's value. So hv's NMI handler loads
+    /// hv's before it runs anything else (smp-bringup's `nmi::protect_spec_ctrl`, #668), or no NMI
+    /// arrives while this processor runs guests.
     pub unsafe fn set_mitigations(&mut self, m: Mitigations) {
+        proof {
+            use_type_invariant(&*self);
+        }
         if let Some(value) = m.spec_ctrl {
             // SAFETY: the caller guarantees that the MSR exists and accepts the value, which hv
             // runs with.
@@ -411,12 +479,21 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
         return Err(Unusable::Invept(failed));
     }
     let shared = caps.offer();
+    let host = host_state(tables);
+    if !host_ok(&caps, &host) {
+        // SAFETY: the processor is in VMX root operation, and no VMCS is current yet.
+        let _ = unsafe { vmx::vmxoff() };
+        return Err(Unusable::Host);
+    }
+    proof {
+        use_type_invariant(&caps);
+    }
     Ok(
         Cpu {
             caps,
             vmxon: pa,
             index,
-            host: host_state(tables),
+            host,
             host_sysenter_cs: host_sysenter_cs(),
             shared,
             current: None,
@@ -429,8 +506,32 @@ pub unsafe fn enter(region: &mut Region, pa: u64, index: u32, tables: &HostTable
                 fill_rsb: false,
                 clear_bhb: None,
             },
+            soft: SoftSwitch::new(),
         },
     )
+}
+
+/// Whether host state `h` passes the VM-entry checks on a processor with capabilities `caps`
+/// with the controls that hv's entries use there, whatever the block (`processor::spec::host_ok`):
+/// the host checks read only the exit controls, which hv's entries take from the processor and
+/// hv alone (`vmcs::adopt`).
+fn host_ok(caps: &Caps, h: &VmcsHost) -> (ok: bool)
+    ensures
+        ok == crate::processor::spec::host_ok(caps@, *h),
+{
+    let choice = Choice {
+        external_interrupts: false,
+        idle_exits: false,
+        ia32e: false,
+        user_wait: false,
+        eptp: 0,
+        vpid: 0,
+        io_bitmap_a: 0,
+        io_bitmap_b: 0,
+        msr_bitmap: 0,
+    };
+    let c = vmcs::adopt(caps, &vmcs::controls(caps, &choice), 0, 0, false);
+    crate::checks::host::host_state_ok(caps, &c, h)
 }
 
 /// This processor's host state for a VMCS: its control registers, the tables in `tables`, the MSRs

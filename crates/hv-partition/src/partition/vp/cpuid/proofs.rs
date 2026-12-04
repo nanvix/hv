@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use hv_spec::hypercall::vp::{cpuid_allowed, set_cpuid};
+use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, set_cpuid};
 use hv_spec::hypercall::{Call, valid};
+use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::{CpuidKey, State, Vp};
 use vstd::prelude::*;
@@ -92,11 +93,13 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
 )
     requires
         before.refines(pre),
+        inv(pre),
         before.live(v.partition),
         before.vps.vps(v.partition).contains_key(v.index),
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
@@ -106,9 +109,11 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         forall|q: nat| #[trigger] after.vps.msrs(q) == before.vps.msrs(q),
         ({
             let vp = before.vps.vps(v.partition)[v.index];
+            let cpuid = vp.cpuid.union_prefer_right(table);
+            let regs = vp.regs.remove_keys(cpuid_reset_regs(vp.cpuid, cpuid));
             after.vps.vps(v.partition) == before.vps.vps(v.partition).insert(
                 v.index,
-                Vp { cpuid: vp.cpuid.union_prefer_right(table), ..vp },
+                Vp { cpuid, regs, ..vp },
             )
         }),
         before.vps.metadata(v.partition) <= after.vps.metadata(v.partition),
@@ -225,6 +230,11 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
     } by {
         assert(after.frames@[f] != before.frames@[f]);
     }
+    crate::partition::coverage::lemma_covers_kept(before, after);
+    crate::partition::pool_side::lemma_taken(before, after, pre);
+    crate::partition::o1::table::lemma_discs_kept(before, after);
+    crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 } // verus!

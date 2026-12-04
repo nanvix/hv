@@ -17,6 +17,8 @@ use hv_hwspec::vmx::host::VmcsHost;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
+#[cfg(verus_only)]
+use hv_virt::caps as virt;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Interruptibility, Plan};
 #[cfg(verus_only)]
@@ -29,8 +31,10 @@ use vstd::prelude::*;
 use crate::caps::Caps;
 use crate::filter::Filter;
 use crate::view;
-use crate::vmcs::{self, Checked, Choice, Unchecked, Vmcs};
+use crate::vmcs::{self, Checked, Choice, SOFT_CR2, SOFT_DR6, Unchecked, Vmcs};
 
+#[cfg(verus_keep_ghost)]
+pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -40,12 +44,10 @@ verus! {
 
 /// A VP's control block.
 pub struct Block {
-    /// The VMCS shadow: the controls, the guest state, the general registers, and the launch
-    /// state that the processor last left the VMCS in. Its host state is the entering processor's.
+    /// The VMCS shadow: the controls, the guest state, the general registers and the soft ones
+    /// (CR2, DR0 to DR3, and DR6), and the launch state that the processor last left the VMCS in.
+    /// Its host state is the entering processor's.
     pub(crate) vmcs: Vmcs,
-    pub(crate) cr2: u64,
-    pub(crate) dr: [u64; 4],
-    pub(crate) dr6: u64,
     /// The filter whose bitmaps the controls point at.
     pub(crate) filter: Filter,
     pub(crate) timer: Option<u64>,
@@ -98,8 +100,15 @@ impl Block {
             b.guest().timer is None,
             b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
+            b.is_canonical(),
+            forall|c: virt::Caps| #[trigger]
+                b.filter_ok(c) == spec::filter_frames_ok(
+                    filter.io_pa(),
+                    filter.msr_pa(),
+                    c.phys_width,
+                ),
     {
-        let pa = filter.pa();
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
         let choice = Choice {
             external_interrupts: false,
             idle_exits: false,
@@ -107,9 +116,9 @@ impl Block {
             user_wait: !child,
             eptp: 0,
             vpid: 0,
-            io_bitmap_a: pa,
-            io_bitmap_b: pa + 0x1000,
-            msr_bitmap: pa + 0x2000,
+            io_bitmap_a: io,
+            io_bitmap_b: io + 0x1000,
+            msr_bitmap: msr,
         };
         let checked = Checked {
             controls: vmcs::controls(caps, &choice),
@@ -136,9 +145,6 @@ impl Block {
         };
         let mut b = Block {
             vmcs: Vmcs::new(region, checked, unchecked),
-            cr2: 0,
-            dr: [0;4],
-            dr6: 0,
             filter: *filter,
             timer: None,
             nested_root: 0,
@@ -148,12 +154,18 @@ impl Block {
             child,
             spec_ctrl: 0,
         };
+        proof {
+            assert(forall|x: u32| x & 0x28 == 0x28 ==> (x & 0x20 != 0) == (x & 8 != 0))
+                by (bit_vector);
+            assert(0u32 & 0x8000_0000 == 0) by (bit_vector);
+        }
         b.set_translation(0, 0);
         b.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
         b
     }
 
-    /// Guest register `r` (`spec::reg_view`).
+    /// Guest register `r` (`spec::reg_view`). A root's CR2, DR0 to DR3, and DR6 read as hv last
+    /// set them: the root's own stay in the processor (`Vmcs::soft`).
     pub fn read(&self, r: Reg) -> (v: u64)
         requires
             r.wf(),
@@ -175,12 +187,13 @@ impl Block {
             Reg::Rip => g.rip,
             Reg::Rflags => g.rflags,
             Reg::Cr0 => g.cr0,
-            Reg::Cr2 => self.cr2,
+            Reg::Cr2 => self.vmcs.soft.cr2,
             Reg::Cr3 => g.cr3,
             Reg::Cr4 => g.cr4,
-            Reg::Dr(n) => self.dr[n as usize],
-            Reg::Dr6 => self.dr6,
+            Reg::Dr(n) => self.vmcs.soft.dr[n as usize],
+            Reg::Dr6 => self.vmcs.soft.dr6,
             Reg::Dr7 => g.dr7,
+            Reg::PendingDebug => view::pending_debug(g.pending_debug),
             Reg::Efer => g.efer,
             Reg::Pat => g.pat,
             Reg::DebugCtl => g.debugctl,
@@ -199,14 +212,18 @@ impl Block {
     }
 
     /// Sets guest register `r` to `v`, which fits it (`spec::assigned`). A segment that isn't
-    /// present becomes unusable, and a change to RFLAGS.TF or IA32_DEBUGCTL.BTF updates a pending
-    /// single-step trap that blocking holds back.
+    /// present becomes unusable, the pending debug exceptions and DR7 together decide whether a
+    /// pending breakpoint is enabled, and a shadow by STI without RFLAGS.IF becomes one by MOV SS,
+    /// so the block stays canonical (`spec::keeps_canonical`). No write changes another register,
+    /// so a single-step trap that blocking holds back is SingleStep in `PendingDebug`, which hv
+    /// sets where the processor would raise it.
     pub fn write(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
             r.fits(v),
         ensures
             spec::assigned(*old(self), *final(self), r, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         match r {
             Reg::Gpr(_) | Reg::Cr2 | Reg::Dr(_) | Reg::Dr6 => self.set_beside(r, v),
@@ -219,6 +236,7 @@ impl Block {
             Reg::Cr3 => self.set_cr3(v),
             Reg::Cr4 => self.set_cr4(v),
             Reg::Dr7 => self.set_dr7(v),
+            Reg::PendingDebug => self.set_pending_debug(v),
             Reg::Efer => self.set_efer(v),
             Reg::Pat => self.set_pat(v),
             Reg::DebugCtl => self.set_debugctl(v),
@@ -261,13 +279,15 @@ impl Block {
     }
 
     /// Sets register `r`, a general register or one that the VMCS lacks: CR2, DR0 to DR3, or
-    /// DR6.
+    /// DR6. A soft register that hv sets goes into the processor at the next entry, even the
+    /// root's (`Vmcs::soft_set`).
     fn set_beside(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
             r is Gpr || r is Cr2 || r is Dr || r is Dr6,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         match r {
             Reg::Gpr(n) => if n == 4 {
@@ -275,11 +295,21 @@ impl Block {
             } else {
                 self.vmcs.gprs[n as usize] = v;
             },
-            Reg::Cr2 => self.cr2 = v,
-            Reg::Dr(n) => self.dr[n as usize] = v,
-            _ => self.dr6 = v,
+            Reg::Cr2 => {
+                self.vmcs.soft.cr2 = v;
+                self.vmcs.soft_set |= SOFT_CR2;
+            },
+            Reg::Dr(n) => {
+                self.vmcs.soft.dr[n as usize] = v;
+                self.vmcs.soft_set |= vmcs::soft_dr(n);
+            },
+            _ => {
+                self.vmcs.soft.dr6 = v;
+                self.vmcs.soft_set |= SOFT_DR6;
+            },
         }
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -292,6 +322,7 @@ impl Block {
             r is Selector || r is Base || r is Limit || r is Attributes,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         let (s, p) = match r {
             Reg::Selector(s) => (s, Part::Selector),
@@ -302,6 +333,7 @@ impl Block {
         };
         set_segment_part(&mut self.vmcs.checked.guest, s, p, v);
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -311,20 +343,38 @@ impl Block {
     fn set_rip(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Rip, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.rip = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
 
+    /// RFLAGS. A shadow by STI needs IF (§29.3.1.5), so without IF it becomes one by MOV SS, which
+    /// blocks at least as much (`view::blocking` likewise).
     fn set_rflags(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Rflags, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.rflags = v;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
+        let intr = self.vmcs.checked.guest.interruptibility;
+        if intr & 1 != 0 && v & 0x200 == 0 {
+            proof {
+                assert(intr & 3 != 0 && ((intr & !1) | 2) & 3 != 0 && ((intr & !1) | 2) & 8 == intr
+                    & 8 && ((intr & !1) | 2) & !3 == intr & !3 && ((intr & !1) | 2) & !0xb == intr
+                    & !0xb && ((intr & !1) | 2) & 1 == 0 && ((intr & !1) | 2) & 3 != 3)
+                    by (bit_vector)
+                    requires
+                        intr & 1 != 0,
+                ;
+            }
+            self.vmcs.checked.guest.interruptibility = (intr & !1) | 2;
+        }
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -332,9 +382,11 @@ impl Block {
     fn set_cr0(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Cr0, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.cr0 = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -342,9 +394,11 @@ impl Block {
     fn set_cr3(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Cr3, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.cr3 = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -352,19 +406,53 @@ impl Block {
     fn set_cr4(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Cr4, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.cr4 = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
 
+    /// DR7. A pending breakpoint's enabled-breakpoint bit follows it (`view::breakpoints_under`).
     fn set_dr7(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Dr7, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.dr7 = v;
+        let pending = self.vmcs.checked.guest.pending_debug;
+        self.vmcs.checked.guest.pending_debug = view::breakpoints_under(pending, v);
         proof {
+            let r = self.vmcs.checked.guest.pending_debug;
+            assert((r & !0x500f == 0) == (pending & !0x500f == 0)) by (bit_vector)
+                requires
+                    r & !0x1000 == pending & !0x1000,
+            ;
+            reveal(spec::canonical_guest);
+            reveal(spec::assigned);
+        }
+    }
+
+    /// The pending debug exceptions in the ABI's layout (`view::pending_field`), under the
+    /// block's DR7.
+    fn set_pending_debug(&mut self, v: u64)
+        requires
+            v < 0x20,
+        ensures
+            spec::assigned(*old(self), *final(self), Reg::PendingDebug, v),
+            spec::keeps_canonical(*old(self), *final(self)),
+    {
+        let dr7 = self.vmcs.checked.guest.dr7;
+        self.vmcs.checked.guest.pending_debug = view::pending_field(v, dr7);
+        proof {
+            let p = self.vmcs.checked.guest.pending_debug;
+            assert(p & !0x500f == 0) by (bit_vector)
+                requires
+                    p & !0x400f == 0 || p & !0x400f == 0x1000,
+            ;
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -372,9 +460,11 @@ impl Block {
     fn set_efer(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Efer, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.efer = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -382,9 +472,11 @@ impl Block {
     fn set_pat(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Pat, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.pat = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -392,10 +484,11 @@ impl Block {
     fn set_debugctl(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::DebugCtl, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.debugctl = v;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -405,9 +498,11 @@ impl Block {
             v <= 0xffff_ffff,
         ensures
             spec::assigned(*old(self), *final(self), Reg::SysenterCs, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.unchecked.guest_sysenter_cs = v as u32;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -415,9 +510,11 @@ impl Block {
     fn set_sysenter_esp(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::SysenterEsp, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.sysenter_esp = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -425,9 +522,11 @@ impl Block {
     fn set_sysenter_eip(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::SysenterEip, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.sysenter_eip = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -435,9 +534,11 @@ impl Block {
     fn set_gdtr_base(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::GdtrBase, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.gdtr_base = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -447,10 +548,12 @@ impl Block {
             v <= 0xffff,
         ensures
             spec::assigned(*old(self), *final(self), Reg::GdtrLimit, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.gdtr_limit = v as u32;
         proof {
             assert(v <= 0xffff ==> ((v as u32) & 0xffff) as u64 == v) by (bit_vector);
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -458,9 +561,11 @@ impl Block {
     fn set_idtr_base(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::IdtrBase, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.idtr_base = v;
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -470,10 +575,12 @@ impl Block {
             v <= 0xffff,
         ensures
             spec::assigned(*old(self), *final(self), Reg::IdtrLimit, v),
+            spec::keeps_canonical(*old(self), *final(self)),
     {
         self.vmcs.checked.guest.idtr_limit = v as u32;
         proof {
             assert(v <= 0xffff ==> ((v as u32) & 0xffff) as u64 == v) by (bit_vector);
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
         }
     }
@@ -521,6 +628,11 @@ fn set_part(d: &mut Descriptor, p: Part, v: u64)
     ensures
         spec::part(*final(d), p) == v,
         forall|q: Part| q != p ==> spec::part(*final(d), q) == spec::part(*old(d), q),
+        if p == Part::Attributes {
+            spec::canonical_rights(final(d).access_rights)
+        } else {
+            final(d).access_rights == old(d).access_rights
+        },
 {
     match p {
         Part::Selector => d.selector = v as u16,
@@ -531,19 +643,23 @@ fn set_part(d: &mut Descriptor, p: Part, v: u64)
 }
 
 /// Sets part `p` of segment register `s` of `g` to `v`, which fits it, and changes nothing else
-/// that hv-virt sees.
+/// that hv-virt sees. The frame names the other segment registers and the rest of `g` directly,
+/// so `assigned`'s callers needn't unfold a replacement of `s` for every register they frame.
 fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
     requires
         p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
         p == Part::Limit ==> v <= 0xffff_ffff,
     ensures
-        spec::with_descriptor(*final(g), s, spec::descriptor(*old(g), s)) == *old(g),
+        spec::without_segments(*final(g)) == spec::without_segments(*old(g)),
+        forall|t: Segment|
+            t != s ==> #[trigger] spec::descriptor(*final(g), t) == spec::descriptor(*old(g), t),
         spec::part(spec::descriptor(*final(g), s), p) == v,
         forall|q: Part|
             q != p ==> spec::part(spec::descriptor(*final(g), s), q) == spec::part(
                 spec::descriptor(*old(g), s),
                 q,
             ),
+        spec::canonical_guest(*old(g)) ==> spec::canonical_guest(*final(g)),
 {
     match s {
         Segment::Es => set_part(&mut g.es, p, v),
@@ -555,21 +671,78 @@ fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
         Segment::Ldtr => set_part(&mut g.ldtr, p, v),
         Segment::Tr => set_part(&mut g.tr, p, v),
     }
+    proof {
+        reveal(spec::canonical_guest);
+    }
 }
 
-/// The pending debug exceptions `pending`, kept consistent while blocking by STI or MOV SS, or
-/// the HLT state, holds a single-step trap back (§29.3.1.5): BS (bit 14) is set iff RFLAGS.TF
-/// is and IA32_DEBUGCTL.BTF isn't.
-fn single_step(g: &VmcsGuest) -> u64 {
-    if g.interruptibility & 3 != 0 || g.activity == 1 {
-        if g.rflags & 0x100 != 0 && g.debugctl & 2 == 0 {
-            g.pending_debug | 0x4000
-        } else {
-            g.pending_debug & !0x4000
-        }
+/// Access rights `ar` that a VM exit saved, with an unusable segment's P bit (7) clear: the
+/// processor may leave it set, and the view reads it as clear (`view::spec::attributes`).
+fn usable_form(ar: u32) -> (r: u32)
+    ensures
+        view::spec::attributes(r) == view::spec::attributes(ar),
+        r & !0x80 == ar & !0x80,
+        r & 0x1_0000 != 0 ==> r & 0x80 == 0,
+{
+    if ar & 0x1_0000 != 0 {
+        assert((ar & !0x80) & 0x1_0000 != 0 && (ar & !0x80) & 0xff7f == ar & 0xff7f && (ar & !0x80)
+            & !0x80 == ar & !0x80 && (ar & !0x80) & 0x80 == 0) by (bit_vector)
+            requires
+                ar & 0x1_0000 != 0,
+        ;
+        ar & !0x80
     } else {
-        g.pending_debug
+        ar
     }
+}
+
+/// Access rights `ar` are canonical (`spec::canonical_rights`).
+fn rights_ok(ar: u32) -> (r: bool)
+    ensures
+        r == spec::canonical_rights(ar),
+{
+    ar < 0x2_0000 && (ar & 0x1_0000 != 0) == (ar & 0x80 == 0)
+}
+
+/// Puts guest state `g`, which a VM exit saved, in the form that hv-virt's view reads: an unusable
+/// segment's P bit clear, which leaves the view as it was. Returns whether the result is canonical
+/// (`spec::canonical_guest`), which it is unless the guest reached a state that the view can't
+/// express.
+pub fn canonicalize(g: &mut VmcsGuest) -> (ok: bool)
+    ensures
+        ok == spec::canonical_guest(*final(g)),
+        spec::without_segments(*final(g)) == spec::without_segments(*old(g)),
+        forall|s: Segment|
+            #![trigger spec::descriptor(*final(g), s)]
+            {
+                let (n, o) = (spec::descriptor(*final(g), s), spec::descriptor(*old(g), s));
+                &&& n.selector == o.selector && n.base == o.base && n.limit == o.limit
+                &&& view::spec::attributes(n.access_rights) == view::spec::attributes(
+                    o.access_rights,
+                )
+            },
+{
+    g.es.access_rights = usable_form(g.es.access_rights);
+    g.cs.access_rights = usable_form(g.cs.access_rights);
+    g.ss.access_rights = usable_form(g.ss.access_rights);
+    g.ds.access_rights = usable_form(g.ds.access_rights);
+    g.fs.access_rights = usable_form(g.fs.access_rights);
+    g.gs.access_rights = usable_form(g.gs.access_rights);
+    g.ldtr.access_rights = usable_form(g.ldtr.access_rights);
+    g.tr.access_rights = usable_form(g.tr.access_rights);
+    let intr = g.interruptibility;
+    let ok = g.link_pointer == u64::MAX && g.activity <= 3 && intr & !0xb == 0 && intr & 3 != 3 && (
+    intr & 1 == 0 || g.rflags & 0x200 != 0) && g.pending_debug & !0x500f == 0 && rights_ok(
+        g.es.access_rights,
+    ) && rights_ok(g.cs.access_rights) && rights_ok(g.ss.access_rights) && rights_ok(
+        g.ds.access_rights,
+    ) && rights_ok(g.fs.access_rights) && rights_ok(g.gs.access_rights) && rights_ok(
+        g.ldtr.access_rights,
+    ) && rights_ok(g.tr.access_rights) && g.gdtr_limit <= 0xffff && g.idtr_limit <= 0xffff;
+    proof {
+        reveal(spec::canonical_guest);
+    }
+    ok
 }
 
 impl ControlBlock for Block {
@@ -591,6 +764,32 @@ impl ControlBlock for Block {
         crate::filter::spec::covered(msr)
     }
 
+    /// The bitmaps' three frames, the I/O bitmaps' two from `Filter::io_pa` and the MSR bitmap's at
+    /// `Filter::msr_pa`, are 4-KByte aligned and lie below 2^`caps.phys_width`.
+    open spec fn filter_wf(filter: &Filter, caps: virt::Caps) -> bool {
+        spec::filter_frames_ok(filter.io_pa(), filter.msr_pa(), caps.phys_width)
+    }
+
+    /// The bitmaps that the controls name do (`Block::bitmaps_ok`).
+    open spec fn filter_ok(&self, caps: virt::Caps) -> bool {
+        self.bitmaps_ok(caps.phys_width)
+    }
+
+    /// The state beyond the view follows from it (`spec::canonical_guest`,
+    /// `spec::canonical_controls`).
+    open spec fn canonical(&self) -> bool {
+        self.is_canonical()
+    }
+
+    proof fn lemma_regs_fit(&self) {
+        assert(forall|x: u32| x & 0xffff <= 0xffff) by (bit_vector);
+        assert(forall|x: u32| x & 0xff7f <= 0xffff) by (bit_vector);
+        assert(forall|p: u64| ((p & 0xf) | (p >> 14 & 1) << 4) < 0x20) by (bit_vector);
+        assert forall|r: Reg| r.wf() implies #[trigger] r.fits(self.guest().reg(r)) by {
+            spec::lemma_regs(r);
+        }
+    }
+
     fn reg(&self, r: Reg) -> (v: u64) {
         proof {
             spec::lemma_regs(r);
@@ -601,6 +800,7 @@ impl ControlBlock for Block {
     fn set_reg(&mut self, r: Reg, v: u64) {
         self.write(r, v);
         proof {
+            reveal(spec::canonical_guest);
             reveal(spec::assigned);
             spec::lemma_regs(r);
             assert(self.guest().regs =~= old(self).guest().regs.insert(r, v));
@@ -611,16 +811,31 @@ impl ControlBlock for Block {
         view::activity(self.vmcs.checked.guest.activity)
     }
 
+    /// Wait-for-SIPI also clears what INIT discards beyond the view: blocking by SMI and by enclave
+    /// interruption, and the pending debug exceptions that `PendingDebug` doesn't hold. hv clears
+    /// that register itself, with INIT's other registers.
     fn set_activity(&mut self, a: Activity) {
         self.vmcs.checked.guest.activity = view::activity_state(a);
-        self.vmcs.checked.guest.pending_debug = match a {
-            // Only INIT leads to wait-for-SIPI, and INIT discards pending debug exceptions (SDM
-            // Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H), so none reach the
-            // entry after the SIPI.
-            Activity::WaitForSipi => 0,
-            _ => single_step(&self.vmcs.checked.guest),
-        };
+        if let Activity::WaitForSipi = a {
+            // Only INIT leads to wait-for-SIPI. INIT acts outside SMM and enclave mode, so it
+            // leaves no blocking by SMI or by enclave interruption, and the interruptibility
+            // state's bits above those are reserved. It discards the pending debug exceptions
+            // (SDM Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H), and the enabled-
+            // breakpoint (12) and RTM (16) bits go with them here.
+            let intr = self.vmcs.checked.guest.interruptibility;
+            let pending = self.vmcs.checked.guest.pending_debug;
+            proof {
+                assert((intr & 0xb) & 3 == intr & 3 && (intr & 0xb) & 8 == intr & 8 && (intr & 0xb)
+                    & !0xb == 0 && (intr & 0xb) & 1 == intr & 1) by (bit_vector);
+                assert(((pending & 0x400f) & 0xf) | ((pending & 0x400f) >> 14 & 1) << 4 == (pending
+                    & 0xf) | (pending >> 14 & 1) << 4 && (pending & 0x400f) & !0x400f == 0 && (
+                pending & 0x400f) & !0x500f == 0) by (bit_vector);
+            }
+            self.vmcs.checked.guest.interruptibility = intr & 0xb;
+            self.vmcs.checked.guest.pending_debug = pending & 0x400f;
+        }
         proof {
+            reveal(spec::canonical_guest);
             assert(self.guest().regs =~= old(self).guest().regs);
         }
     }
@@ -641,8 +856,8 @@ impl ControlBlock for Block {
         let g = &self.vmcs.checked.guest;
         let intr = view::blocking(g.interruptibility, g.rflags & 0x200 != 0, shadow, nmi_blocked);
         self.vmcs.checked.guest.interruptibility = intr;
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
         proof {
+            reveal(spec::canonical_guest);
             assert(self.guest().regs =~= old(self).guest().regs);
         }
     }
@@ -676,14 +891,22 @@ impl ControlBlock for Block {
     }
 
     fn set_filter(&mut self, filter: &Filter) {
-        let pa = filter.pa();
+        let (io, msr) = (filter.io_pa(), filter.msr_pa());
         self.filter = *filter;
-        self.vmcs.checked.controls.io_bitmap_a = pa;
-        self.vmcs.checked.controls.io_bitmap_b = pa + 0x1000;
-        self.vmcs.checked.controls.msr_bitmap = pa + 0x2000;
+        self.vmcs.checked.controls.io_bitmap_a = io;
+        self.vmcs.checked.controls.io_bitmap_b = io + 0x1000;
+        self.vmcs.checked.controls.msr_bitmap = msr;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
+    }
+
+    fn cr_ownership(&self) -> (r: (Owned, Owned)) {
+        let u = &self.vmcs.unchecked;
+        (
+            Owned { mask: u.cr0_mask, shadow: u.cr0_read_shadow },
+            Owned { mask: u.cr4_mask, shadow: u.cr4_read_shadow },
+        )
     }
 
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
@@ -712,6 +935,10 @@ impl ControlBlock for Block {
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
+    }
+
+    fn nested_root(&self) -> (r: u64) {
+        self.nested_root
     }
 
     /// The EPT pointer is a write-back 4-level walk from `nested_root`, and the VPID is `vp_tag`.

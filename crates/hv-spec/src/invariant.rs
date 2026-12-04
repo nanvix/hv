@@ -4,6 +4,8 @@
 //! The global invariant: the well-formedness of every reachable state.
 use vstd::prelude::*;
 
+use crate::hypercall::partition::handleable_msrs;
+use crate::intercepts::confines;
 use crate::prim::*;
 use crate::state::*;
 
@@ -19,6 +21,7 @@ pub open spec fn inv(s: State) -> bool {
     &&& inv_root(s)
     &&& inv_frames(s)
     &&& inv_children(s)
+    &&& inv_policies(s)
     &&& inv_domains(s)
     &&& inv_vps(s)
     &&& inv_interrupts(s)
@@ -27,8 +30,10 @@ pub open spec fn inv(s: State) -> bool {
 
 /// The platform (§4.2, docs/threat-model.md): the chipset and firmware lock bits are closed, since
 /// hv refuses to start otherwise, and unless SMT was enabled explicitly, no two CPUs are threads
-/// of the same core. The TSC's frequency fits in 64 bits. No step changes the platform, so these
-/// hold from boot on.
+/// of the same core. The TSC's frequency fits in 64 bits, and the partition cap is between 1, for
+/// the root, and hv-mm's limit of 16,384. The root's intercepts confine it (T3). The fast paths
+/// that hv has are among hv-abi's, so discovery's fast-path leaf sets no other bit. No step
+/// changes the platform, so these hold from boot on.
 pub open spec fn inv_platform(s: State) -> bool {
     &&& s.platform.locked
     &&& s.platform.cores.dom() == s.cpus.dom()
@@ -37,6 +42,9 @@ pub open spec fn inv_platform(s: State) -> bool {
         s.platform.cores.contains_key(c1) && s.platform.cores.contains_key(c2)
             && s.platform.cores[c1] == s.platform.cores[c2] ==> c1 == c2
     &&& s.platform.tsc_frequency < 0x1_0000_0000_0000_0000
+    &&& 1 <= s.platform.partition_cap <= 16384
+    &&& confines(s.platform.root_intercepts)
+    &&& s.platform.fast_paths < vstd::arithmetic::power2::pow2(crate::hypercall::fast_path::count())
 }
 
 /// The root exists and is finalized. Its address space is the identity map, with all rights,
@@ -106,6 +114,23 @@ pub open spec fn large_mapped(a: Map<Gfn, Mapping>, b: Gfn) -> bool {
         }
 }
 
+/// A child's MSR policy holds only MSRs that hv can handle: a new child's default policy does,
+/// SetMsrPolicy refuses others, and no other step writes a policy. Until hv has the hypercall
+/// page, these exclude the page's MSRs, so hv keeps no child's page
+/// (`exit::proofs::lemma_no_page_kept`).
+pub open spec fn inv_policies(s: State) -> bool {
+    forall|p: PartitionId|
+        #![trigger s.partitions[p].policy.msrs]
+        s.is_child(p) ==> handleable(s.partitions[p].policy.msrs)
+}
+
+/// hv can handle every MSR in `msrs` for a child. It's opaque, so that proofs about other parts of
+/// the state carry it over unexamined.
+#[verifier::opaque]
+pub open spec fn handleable(msrs: Set<nat>) -> bool {
+    msrs.subset_of(handleable_msrs())
+}
+
 /// Device domains belong to live partitions and translate only what their owner's address
 /// space translates, with no more rights. The root's identity domain is the identity map, with
 /// DMA rights, over the frames the root may access: its devices reach what its CPUs reach,
@@ -145,7 +170,9 @@ pub open spec fn inv_vps(s: State) -> bool {
         #![trigger s.vp(v)]
         s.has_vp(v) && v.partition != ROOT && s.vp(v).run is Running ==> {
             let c = s.vp(v).run->cpu;
-            s.cpus.contains_key(c) && s.cpus[c].mode == (CpuMode::Child { vp: v })
+            &&& s.cpus.contains_key(c)
+            &&& s.cpus[c].mode is Child
+            &&& s.cpus[c].mode->vp == v
         }
 }
 

@@ -34,6 +34,8 @@ use hv_paging::table::spec::agrees;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -61,6 +63,16 @@ pub fn check_fits(caps: &Caps, limit: u64, max_leaf: u64) -> (ok: bool)
     }
     caps.sagaw & (1u64 << AW_4_LEVEL) != 0 && (max_leaf < 2 || caps.page_2m) && (max_leaf < 3
         || caps.page_1g)
+}
+
+/// What a unit reports through its fault registers (§7.1.3): a DMA fault that it recorded, or
+/// that it dropped faults because its fault-recording registers were full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaFault {
+    /// Unit `unit` recorded `fault`.
+    Recorded { unit: usize, fault: Fault },
+    /// Unit `unit` dropped faults: its fault-recording registers were full (FSTS_REG.PFO).
+    Lost { unit: usize },
 }
 
 /// hv's units, its tables below `limit`, the identity domain that they reference, and the
@@ -91,6 +103,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 &&& fits(self.units@[i].spec_caps(), self.limit@, self.domain.spec_max_leaf())
             }
         &&& self.stale@ <= self.domain.hidden()
+        &&& self.tables.frames() <= self.domain.others()
     }
 
     /// The frames that the root's devices may reach, each at itself.
@@ -137,6 +150,18 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.domain.contents()
     }
 
+    /// The memory of every table that the units walk: the root and context tables, and the
+    /// domain's, whose frames differ (`lemma_tables`).
+    pub closed spec fn memory(&self) -> Map<u64, Seq<u64>> {
+        self.tables.contents().union_prefer_right(self.domain.contents())
+    }
+
+    /// The frames that the domain's allocator handed out and that haven't come back: those of
+    /// every table that the units walk, among others.
+    pub closed spec fn used(&self) -> Set<u64> {
+        self.domain.used()
+    }
+
     /// `new` is this VT-d after hides and reveals: the same units, tables, and bound, and a
     /// domain that keeps every entry of this domain's tables that references a table.
     pub closed spec fn kept_by(&self, new: &Self) -> bool {
@@ -146,13 +171,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         &&& self.domain.kept_by(&new.domain)
     }
 
-    /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet.
+    /// hv's VT-d with `tables`, below `limit`, which reference `domain`, and no unit yet. The
+    /// tables' frames came from the domain's allocator (`Domain::context_tables`).
     pub fn new(tables: Tables<M>, domain: Domain<M, A>, limit: Ghost<u64>) -> (iommu: Self)
         requires
             tables.wf(limit@),
             domain.wf(),
             tables.spec_slptp() == domain.spec_root(),
             domain.spec_max_phys() <= limit@,
+            tables.frames() <= domain.others(),
         ensures
             iommu.wf(),
             iommu.units().len() == 0,
@@ -162,6 +189,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             iommu.spec_root() == tables.spec_root(),
             iommu.limit() == limit@,
             iommu.max_leaf() == domain.spec_max_leaf(),
+            iommu.tables_contents() == tables.contents(),
+            iommu.domain_contents() == domain.contents(),
     {
         Iommu { tables, domain, units: Vec::new(), limit, stale: Ghost(Set::empty()) }
     }
@@ -180,10 +209,14 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         self.tables.root()
     }
 
-    /// Adds `unit`, which `Unit::start` pointed at the root table.
+    /// Adds `unit`, which `Unit::start` pointed at the root table, while no frame is hidden. The
+    /// unit's takeover emptied its caches, and since then the domain has mapped what it maps now,
+    /// so the unit caches only translations of mapped frames. A unit that joined after a hide
+    /// could still cache a hidden frame's translation, which no drain before it joined reached.
     pub fn add(&mut self, unit: Unit<B, M>)
         requires
             old(self).wf(),
+            old(self).hidden() == Set::<nat>::empty(),
             unit.wf(),
             unit.hw().rta == old(self).spec_root(),
             fits(unit.spec_caps(), old(self).limit(), old(self).max_leaf()),
@@ -196,13 +229,15 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).spec_root() == old(self).spec_root(),
             final(self).limit() == old(self).limit(),
             final(self).max_leaf() == old(self).max_leaf(),
+            final(self).tables_contents() == old(self).tables_contents(),
+            final(self).domain_contents() == old(self).domain_contents(),
     {
         self.units.push(unit);
     }
 
     /// Hides frame `frame`, which the domain maps, from the root's devices. The units may still
     /// cache its translation until the next drain. If it runs out of tables, nothing changes.
-    /// Either way, it keeps the tables.
+    /// Either way, it keeps the tables, and `written` accounts for each write to them.
     pub fn hide(&mut self, frame: u64) -> (r: Result<(), OutOfMemory>)
         requires
             old(self).wf(),
@@ -212,6 +247,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             old(self).kept_by(final(self)),
             final(self).units() == old(self).units(),
             final(self).spec_root() == old(self).spec_root(),
+            final(self).tables_contents() == old(self).tables_contents(),
             r is Ok ==> {
                 &&& final(self).mapped() == old(self).mapped().remove(frame as nat)
                 &&& final(self).hidden() == old(self).hidden().insert(frame as nat)
@@ -222,6 +258,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
                 &&& final(self).hidden() == old(self).hidden()
                 &&& final(self).stale() == old(self).stale()
             },
+            old(self).written(final(self)),
     {
         let r = self.domain.hide(frame);
         if r.is_ok() {
@@ -232,7 +269,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// Reveals frame `frame`, which the domain hid, to the root's devices again. It needs no
     /// memory and no invalidation: units cache no absent translation (`CAP_REG.CM` = 0). It
-    /// keeps the tables.
+    /// keeps the tables, and `written` accounts for its write to them.
     pub fn reveal(&mut self, frame: u64)
         requires
             old(self).wf(),
@@ -242,9 +279,11 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             old(self).kept_by(final(self)),
             final(self).units() == old(self).units(),
             final(self).spec_root() == old(self).spec_root(),
+            final(self).tables_contents() == old(self).tables_contents(),
             final(self).mapped() == old(self).mapped().insert(frame as nat),
             final(self).hidden() == old(self).hidden().remove(frame as nat),
             final(self).stale() == old(self).stale().remove(frame as nat),
+            old(self).written(final(self)),
     {
         self.domain.reveal(frame);
         self.stale = Ghost(self.stale@.remove(frame as nat));
@@ -259,6 +298,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         ensures
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).tables_contents() == old(self).tables_contents(),
+            final(self).domain_contents() == old(self).domain_contents(),
             r is Ok ==> {
                 &&& final(self).wf()
                 &&& final(self).stale() == Set::<nat>::empty()
@@ -330,7 +372,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         Ok(())
     }
 
-    /// Takes a fault that unit `i` recorded, if any, and clears its record.
+    /// Takes a fault that unit `i` recorded, if any, and clears its record. The tables and the
+    /// domain don't change.
     pub fn take_fault(&mut self, i: usize) -> (fault: Option<Fault>)
         requires
             old(self).wf(),
@@ -341,6 +384,9 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             final(self).mapped() == old(self).mapped(),
             final(self).hidden() == old(self).hidden(),
             final(self).stale() == old(self).stale(),
+            final(self).spec_root() == old(self).spec_root(),
+            final(self).tables_contents() == old(self).tables_contents(),
+            final(self).domain_contents() == old(self).domain_contents(),
     {
         let ghost prev = self.units@;
         let mut unit = self.units.remove(i);
@@ -356,6 +402,91 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
             assert(self.units@ =~= prev.update(i as int, unit));
         }
         fault
+    }
+
+    /// Takes the first report that the units have, in unit order: a fault that a unit recorded,
+    /// whose record it clears, or, once the unit's records are empty, that it dropped faults,
+    /// which it clears so that the unit records faults again. One call goes through the units
+    /// once, but a device that keeps faulting refills their records: callers bound how many
+    /// reports they take at a time.
+    pub fn next_fault(&mut self) -> (r: Option<DmaFault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).wf(),
+            final(self).units().len() == old(self).units().len(),
+            forall|j: int|
+                0 <= j < old(self).units().len() ==> #[trigger] final(self).units()[j].spec_caps()
+                    == old(self).units()[j].spec_caps(),
+            final(self).mapped() == old(self).mapped(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
+            final(self).spec_root() == old(self).spec_root(),
+    {
+        proof {
+            assert forall|j: int| 0 <= j < self.units@.len() implies {
+                &&& #[trigger] self.units@[j].wf()
+                &&& self.units@[j].hw().rta == self.tables.spec_root()
+                &&& fits(self.units@[j].spec_caps(), self.limit@, self.domain.spec_max_leaf())
+            } by {
+                assert(old(self).units@[j].wf());
+            }
+        }
+        let mut i: usize = 0;
+        while i < self.units.len()
+            invariant
+                self.tables == old(self).tables,
+                self.domain == old(self).domain,
+                self.limit == old(self).limit,
+                self.stale == old(self).stale,
+                self.units@.len() == old(self).units@.len(),
+                i <= self.units@.len(),
+                old(self).wf(),
+                forall|j: int|
+                    0 <= j < self.units@.len() ==> #[trigger] self.units@[j].spec_caps() == old(
+                        self,
+                    ).units@[j].spec_caps(),
+                forall|j: int|
+                    0 <= j < self.units@.len() ==> {
+                        &&& #[trigger] self.units@[j].wf()
+                        &&& self.units@[j].hw().rta == self.tables.spec_root()
+                        &&& fits(
+                            self.units@[j].spec_caps(),
+                            self.limit@,
+                            self.domain.spec_max_leaf(),
+                        )
+                    },
+            decreases self.units@.len() - i,
+        {
+            let ghost prev = self.units@;
+            let mut unit = self.units.remove(i);
+            let ghost before = unit;
+            proof {
+                assert(before == prev[i as int]);
+                assert(prev[i as int].wf());
+            }
+            let fault = unit.take_fault();
+            let lost = if fault.is_none() {
+                unit.take_overflow()
+            } else {
+                false
+            };
+            proof {
+                assert(unit.hw() == before.hw() && unit.spec_caps() == before.spec_caps());
+            }
+            self.units.insert(i, unit);
+            proof {
+                assert(self.units@ =~= prev.update(i as int, unit));
+            }
+            if let Some(fault) = fault {
+                return Some(DmaFault::Recorded { unit: i, fault });
+            }
+            if lost {
+                return Some(DmaFault::Lost { unit: i });
+            }
+            i += 1;
+        }
+        None
     }
 
     /// The number of units.
@@ -407,6 +538,7 @@ pub open spec fn drained<B: Bus, M: TableMem>(pre: Unit<B, M>, post: Unit<B, M>)
     &&& decode(post.hw().submitted[n]) == Some(
         Desc::Iotlb(IotlbInvalidation::Domain { did: ROOT_DID }, drain_all()),
     )
+    &&& decode(post.hw().submitted[n + 1]) matches Some(Desc::Wait { .. })
 }
 
 } // verus!

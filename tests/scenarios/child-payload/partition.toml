@@ -1,0 +1,12 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-payload scenario's partition (docs/hvctl.md), as hv-tools-tests installs it:
+# hv-testvmm runs the flat test payload (tests/child-payload).
+name = "child-payload"
+vmm = "testvmm"
+memory_mib = 16
+
+[boot]
+mode = "flat"
+image = "/usr/lib/hv/tests/child-payload.bin"

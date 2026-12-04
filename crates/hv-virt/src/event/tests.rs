@@ -30,11 +30,27 @@ fn an_interrupted_delivery_goes_first_or_waits() {
         error_code: Some(2),
     });
     assert_eq!(run(fault, true, true, OPEN), (fault, true, true));
+    // The exit left NMIs unblocked: the NMI goes again, unless a shadow holds it back.
+    assert_eq!(run(NMI, false, false, OPEN), (NMI, false, false));
+    let shadow = Interruptibility {
+        shadow: true,
+        ..OPEN
+    };
+    assert_eq!(run(NMI, false, false, shadow), (None, false, true));
+}
+
+#[test]
+fn a_held_delivery_asks_only_for_its_own_window() {
     let blocked = Interruptibility {
         nmi_blocked: true,
         ..OPEN
     };
-    assert_eq!(run(NMI, false, false, blocked), (None, false, true));
+    assert_eq!(run(NMI, false, true, blocked), (None, false, true));
+    let cleared = Interruptibility {
+        interrupt_flag: false,
+        ..OPEN
+    };
+    assert_eq!(run(INTERRUPT, true, false, cleared), (None, true, false));
 }
 
 #[test]

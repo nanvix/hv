@@ -8,15 +8,35 @@
 //! Their views are hv-spec's: the components that implement them refine their part of hv-spec's
 //! state, as the partition table refines its own (docs/architecture/memory.md).
 
+#[cfg(verus_only)]
+use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
+#[cfg(verus_only)]
+use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
+#[cfg(verus_only)]
+use hv_hwspec::iotlb::{
+    IotlbInvalidation, VtdCache, dma_may_access, iotlb_invalidate, vtd_evicts, vtd_fill,
+};
+#[cfg(verus_only)]
+use hv_hwspec::vtd::{DmaRequest, VtdCaps};
 use hv_mm::frames::Frames;
 #[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
 #[cfg(verus_only)]
+use hv_paging::ept::Ept;
+#[cfg(verus_only)]
+use hv_paging::ept::cache::translated;
+#[cfg(verus_only)]
+use hv_paging::format::MAX_PHYS;
+#[cfg(verus_only)]
+use hv_paging::table::spec::{agrees, disciplined, growing, shrinking, walk_wf};
+#[cfg(verus_only)]
+use hv_shootdown::protocol::Op;
+#[cfg(verus_only)]
+use hv_shootdown::refinement::{holds, old_or_new};
+#[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
 use vstd::prelude::*;
 
-#[cfg(test)]
-pub mod mock;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 pub mod vps;
@@ -53,22 +73,45 @@ pub struct Rights {
 }
 
 /// A child's address space: the EPT that translates its guest frames to host frames, 4 KiB at a
-/// time or 2 MiB at a time in its large mappings, write-back with the child's PAT in effect.
+/// time or 2 MiB at a time in its large mappings, write-back. The child's PAT is in effect where
+/// the CPUs self-snoop; where they don't, the EPT ignores it, so that every access is write-back
+/// and the child can't make an incoherent alias of a frame that the root maps too (docs/abi.md,
+/// MapGpaPages).
 ///
 /// Its tables are pool frames that hold the child's metadata: they come from hv's pool as the
 /// address space grows, and go back to it when they empty, so an address space that maps nothing
-/// keeps only its root table. A large mapping is whole: nothing maps or unmaps part of it, so
-/// unmapping never needs memory. It never invalidates what CPUs cache: its callers do that once a
-/// change removes or narrows a translation.
+/// keeps only its root table, which stays the same for as long as the address space lives, so an
+/// EPT pointer that names it stays valid. A large mapping is whole: nothing maps or unmaps part of
+/// it, so unmapping never needs memory. It never invalidates what CPUs cache: its callers do that
+/// once a change removes or narrows a translation, or unlinks a table, which only an unmap does.
+///
+/// CPUs walk the EPT while a change writes it, so each change says what they may read meanwhile:
+/// every memory that its writes leave translates each guest frame as before the change or as
+/// after it (hv-shootdown's `refinement::old_or_new`). With the generations, that's what keeps
+/// what CPUs cache within what hv-spec allows (T4).
 pub trait AddressSpace: Sized {
     /// The translations, by guest frame, those of large mappings included.
     spec fn view(&self) -> Map<Gfn, Mapping>;
+
+    /// What each memory of the EPT, in the order of its writes, translates each guest frame to:
+    /// what a CPU that walks the EPT reads.
+    spec fn memories(&self) -> Seq<Map<Gfn, Mapping>>;
 
     /// The first guest frames of its large mappings.
     spec fn large(&self) -> Set<Gfn>;
 
     /// The pool frames that hold its tables.
     spec fn tables(&self) -> Set<Frame>;
+
+    /// The pool frame that holds its root table, one of its tables.
+    spec fn root_table(&self) -> Frame;
+
+    /// What the memory that holds the EPT's tables held after each change so far: hardware that
+    /// walks the tables while they change may read any of these memories (T4's O1).
+    spec fn history(&self) -> Seq<Map<u64, Seq<u64>>>;
+
+    /// The bound below which the EPT's tables and pages lie.
+    spec fn max_phys(&self) -> u64;
 
     spec fn wf(&self) -> bool;
 
@@ -98,10 +141,14 @@ pub trait AddressSpace: Sized {
             },
     ;
 
-    /// The physical address of the root table, which the EPT pointer names.
-    fn root(&self) -> u64
+    /// The physical address of the root table, which the EPT pointer names: the address of the
+    /// root table's frame, which is one of the address space's tables.
+    fn root(&self) -> (r: u64)
         requires
             self.wf(),
+        ensures
+            r as nat == self.root_table() * 4096,
+            self.tables().contains(self.root_table()),
     ;
 
     /// Whether the address space translates no guest frame.
@@ -123,6 +170,87 @@ pub trait AddressSpace: Sized {
             self.large().is_empty(),
     ;
 
+    /// The EPT's last memory is the current one, which translates as the view does: a CPU that
+    /// walks the EPT now reads it. Each memory is what one memory of the history translates, so a
+    /// generation that begins at the last memory begins at the history's last.
+    proof fn lemma_current(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.memories().len(),
+            self.memories().len() == self.history().len(),
+            self.memories().last() == self.view(),
+    ;
+
+    /// What hardware translates through memory `k` of the EPT is a translation that memory `k`
+    /// of `memories` holds: translation `t` of guest-physical address `gpa`, by a walk from the
+    /// root table that reads only well-formed entries, maps `gpa`'s guest frame to `t`'s frame,
+    /// with `t`'s rights (T4's O1).
+    proof fn lemma_translated(
+        &self,
+        k: int,
+        eptp: u64,
+        gpa: u64,
+        t: EptTranslation,
+        max_leaf: nat,
+        max_phys: u64,
+    )
+        requires
+            0 <= k < self.history().len(),
+            eptrta(eptp) as nat == self.root_table() * 4096,
+            translated(self.history()[k], eptp, gpa, t),
+            walk_wf::<Ept>(self.history()[k], eptrta(eptp), 4, gpa, max_leaf, max_phys),
+            max_leaf <= 3,
+            max_phys <= MAX_PHYS,
+            gpa < 0x10_0000_0000_0000,
+        ensures
+            self.memories().len() == self.history().len(),
+            holds(
+                self.memories()[k],
+                gpa as nat / 4096,
+                Mapping {
+                    frame: frame_number(ept_phys_addr(t, gpa)) as nat,
+                    perms: Perms {
+                        read: t.perms.read,
+                        write: t.perms.write,
+                        execute: t.perms.execute,
+                    },
+                },
+            ),
+    ;
+
+    /// The EPT's raw history, as hardware that walks it needs it (T4's O1): a memory for each
+    /// memory of the view's, the walks of the last one reading only well-formed entries of
+    /// tables in it, from the root table, which is one of the tables.
+    proof fn lemma_history(&self)
+        requires
+            self.wf(),
+        ensures
+            self.memories().len() == self.history().len(),
+            disciplined::<Ept>(
+                self.history(),
+                self.history().len() - 1,
+                (self.root_table() * 4096) as u64,
+                4,
+                2,
+                self.max_phys(),
+            ),
+            self.tables().contains(self.root_table()),
+    ;
+
+    /// The EPT's last memory holds exactly its tables' frames. So a table that a change gives
+    /// back is in no later memory while the changes only lose frames (`shrinking`).
+    proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.history().len(),
+            forall|a: u64| #[trigger]
+                self.history().last().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                    (a / 4096) as nat,
+                ),
+    ;
+
     /// The frame that guest frame `gfn` translates to, and its rights, if it's mapped.
     fn lookup(&self, gfn: u64) -> (r: Option<(u64, Rights)>)
         requires
@@ -138,8 +266,9 @@ pub trait AddressSpace: Sized {
     ;
 
     /// Maps guest frame `gfn` of child `p`, which isn't mapped, to frame `frame` with rights
-    /// `rights`, which are readable. The tables it adds come from the pool; when it fails, the
-    /// translations are unchanged.
+    /// `rights`, which are readable. The tables it adds come from the pool. When it fails, the
+    /// translations and the tables are unchanged: it links no table that it would have to unlink
+    /// again, which a CPU could still reach through what it caches, with no invalidation to follow.
     fn map(&mut self, frames: &mut Frames, p: u16, gfn: u64, frame: u64, rights: Rights) -> (r:
         Result<(), NoMemory>)
         requires
@@ -152,6 +281,29 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
+            old(self).tables() <= final(self).tables(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -165,7 +317,9 @@ pub trait AddressSpace: Sized {
                 gfn as nat,
                 Mapping { frame: frame as nat, perms: rights@ },
             ),
-            r is Err ==> final(self).view() == old(self).view(),
+            r is Err ==> final(self).view() == old(self).view() && final(self).tables() == old(
+                self,
+            ).tables(),
             final(self).large() == old(self).large(),
     ;
 
@@ -181,6 +335,28 @@ pub trait AddressSpace: Sized {
             !old(self).large().contains(spec::large_base(gfn as nat)),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            shrinking(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -200,6 +376,7 @@ pub trait AddressSpace: Sized {
                 },
                 None => !old(self).view().contains_key(gfn as nat),
             },
+            r is None ==> final(self).tables() == old(self).tables(),
     ;
 
     /// Gives guest frame `gfn`, which is mapped and isn't in a large mapping, the rights
@@ -212,6 +389,28 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            shrinking(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().insert(
                 gfn as nat,
@@ -247,7 +446,8 @@ pub trait AddressSpace: Sized {
     /// Maps the large page of child `p` from guest frame `gfn` on, none of whose guest frames is
     /// mapped, to the frames from `frame` on with rights `rights`, which are readable, as one
     /// whole: a 2 MiB leaf, or a table of 512 4 KiB entries (`LARGE_PAGE`). Both are multiples of
-    /// 512. The tables it adds come from the pool; when it fails, the translations are unchanged.
+    /// 512. The tables it adds come from the pool. When it fails, the translations and the tables
+    /// are unchanged, as for `map`.
     fn map_large(
         &mut self,
         frames: &mut Frames,
@@ -268,6 +468,29 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
+            old(self).tables() <= final(self).tables(),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             spec::retabled(
@@ -286,6 +509,7 @@ pub trait AddressSpace: Sized {
             r is Err ==> {
                 &&& final(self).view() == old(self).view()
                 &&& final(self).large() == old(self).large()
+                &&& final(self).tables() == old(self).tables()
             },
     ;
 
@@ -300,6 +524,28 @@ pub trait AddressSpace: Sized {
             old(self).tables() <= spec::pool_of(old(frames)@, p as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            shrinking(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(frames).wf(),
             final(frames).capacity() == old(frames).capacity(),
             final(self).tables() <= old(self).tables(),
@@ -323,6 +569,7 @@ pub trait AddressSpace: Sized {
                     &&& !old(self).large().contains(gfn as nat)
                     &&& final(self).view() == old(self).view()
                     &&& final(self).large() == old(self).large()
+                    &&& final(self).tables() == old(self).tables()
                 },
             },
     ;
@@ -336,6 +583,28 @@ pub trait AddressSpace: Sized {
             rights.read,
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).max_phys() == old(self).max_phys(),
+            shrinking(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                2,
+                final(self).max_phys(),
+            ),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).tables() == old(self).tables(),
             final(self).view() == old(self).view().union_prefer_right(
                 spec::large_pages(gfn as nat, old(self).view()[gfn as nat].frame, rights@),
@@ -380,8 +649,35 @@ pub trait RootEpt: Sized {
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
+    /// What each memory of the EPT, in the order of its writes, translates each guest frame to:
+    /// what a CPU that walks the EPT reads. Each change goes through memories that translate as the
+    /// view before or after it (hv-shootdown's `refinement::old_or_new`); splits and retypes keep
+    /// the view, so every memory that they write translates as it.
+    spec fn memories(&self) -> Seq<Map<Gfn, Mapping>>;
+
+    /// What the memory that holds the EPT's tables held after each change so far: hardware that
+    /// walks the tables while they change may read any of these memories (T4's O1).
+    spec fn history(&self) -> Seq<Map<u64, Seq<u64>>>;
+
+    /// The frame that holds the root table, which the EPT pointer names.
+    spec fn root_table(&self) -> Frame;
+
+    /// The largest page level that the EPT maps with one entry.
+    spec fn max_leaf(&self) -> nat;
+
+    /// The bound below which the EPT's tables and pages lie.
+    spec fn max_phys(&self) -> u64;
+
     /// The frames that it hid, which it can reveal without memory.
     spec fn hidden(&self) -> Set<Frame>;
+
+    /// The frames that hold the EPT's tables.
+    spec fn tables(&self) -> Set<Frame>;
+
+    /// The frames that the EPT's tables come from: the ones that hold them, and the ones that it
+    /// may take for more tables, in hv's own memory. They don't change, and `Partitions::new`
+    /// checks that the frame table marks them as hv's.
+    spec fn reserve(&self) -> Set<Frame>;
 
     /// The MTRR values that the memory types of its translations follow.
     spec fn mtrrs(&self) -> Self::Mtrrs;
@@ -392,6 +688,86 @@ pub trait RootEpt: Sized {
 
     spec fn wf(&self) -> bool;
 
+    /// The EPT's last memory is the current one, which translates as the view does. Each memory is
+    /// what one memory of the history translates.
+    proof fn lemma_current(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.memories().len(),
+            self.memories().len() == self.history().len(),
+            self.memories().last() == self.view(),
+    ;
+
+    /// What hardware translates through memory `k` of the EPT is a translation that memory `k`
+    /// of `memories` holds: translation `t` of guest-physical address `gpa`, by a walk from the
+    /// root table that reads only well-formed entries, maps `gpa`'s guest frame to `t`'s frame,
+    /// with `t`'s rights (T4's O1).
+    proof fn lemma_translated(
+        &self,
+        k: int,
+        eptp: u64,
+        gpa: u64,
+        t: EptTranslation,
+        max_leaf: nat,
+        max_phys: u64,
+    )
+        requires
+            0 <= k < self.history().len(),
+            eptrta(eptp) as nat == self.root_table() * 4096,
+            translated(self.history()[k], eptp, gpa, t),
+            walk_wf::<Ept>(self.history()[k], eptrta(eptp), 4, gpa, max_leaf, max_phys),
+            max_leaf <= 3,
+            max_phys <= MAX_PHYS,
+            gpa < 0x10_0000_0000_0000,
+        ensures
+            self.memories().len() == self.history().len(),
+            holds(
+                self.memories()[k],
+                gpa as nat / 4096,
+                Mapping {
+                    frame: frame_number(ept_phys_addr(t, gpa)) as nat,
+                    perms: Perms {
+                        read: t.perms.read,
+                        write: t.perms.write,
+                        execute: t.perms.execute,
+                    },
+                },
+            ),
+    ;
+
+    /// The EPT's raw history, as hardware that walks it needs it (T4's O1): a memory for each
+    /// memory of the view's, the walks of the last one reading only well-formed entries of
+    /// tables in it, from the root table, with pages of at most 1 GiB.
+    proof fn lemma_history(&self)
+        requires
+            self.wf(),
+        ensures
+            self.memories().len() == self.history().len(),
+            disciplined::<Ept>(
+                self.history(),
+                self.history().len() - 1,
+                (self.root_table() * 4096) as u64,
+                4,
+                self.max_leaf(),
+                self.max_phys(),
+            ),
+            self.max_leaf() <= 3,
+    ;
+
+    /// The EPT's last memory holds exactly its tables' frames, which are among its reserve's.
+    proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            0 < self.history().len(),
+            forall|a: u64| #[trigger]
+                self.history().last().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                    (a / 4096) as nat,
+                ),
+            self.tables() <= self.reserve(),
+    ;
+
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
     fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
         requires
@@ -399,6 +775,30 @@ pub trait RootEpt: Sized {
             old(self).view().contains_key(frame as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             match r {
                 Ok(()) => {
                     &&& final(self).view() == old(self).view().remove(frame as nat)
@@ -418,6 +818,30 @@ pub trait RootEpt: Sized {
             old(self).hidden().contains(frame as nat),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).view() == old(self).view().insert(
                 frame as nat,
                 Mapping { frame: frame as nat, perms: Perms::all() },
@@ -433,19 +857,63 @@ pub trait RootEpt: Sized {
             *mtrrs == self.mtrrs(),
     ;
 
+    /// The physical address of the root table, which the EPT pointer names.
+    fn root(&self) -> (r: u64)
+        requires
+            self.wf(),
+        ensures
+            r as nat == self.root_table() * 4096,
+    ;
+
+    /// The frames of the reserve: `r.0` up to `r.1`.
+    fn reserve_span(&self) -> (r: (u64, u64))
+        requires
+            self.wf(),
+        ensures
+            forall|f: Frame| #[trigger] self.reserve().contains(f) <==> r.0 <= f < r.1,
+    ;
+
     /// Splits the large pages that the memory types of MTRR values `new` cut, keeping every
     /// translation and its memory type, and returns whether it split any. The tables come from
     /// hv's own memory. When there aren't enough, it fails with the translations, their types and
-    /// the MTRR values as they were; pages that it split may stay split.
+    /// the MTRR values as they were; pages that it split may stay split. When it returns that it
+    /// split none, every page already fit the new types. CPUs may still cache large translations
+    /// that an earlier split cut, such as a hide's that failed, so that's no reason to skip the
+    /// invalidation before a retype. The memory types follow the MTRR values, which it keeps.
     fn split_mtrrs(&mut self, new: &Self::Mtrrs) -> (r: Result<bool, NoMemory>)
         requires
             old(self).wf(),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             final(self).view() == old(self).view(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).hidden() == old(self).hidden(),
             final(self).mtrrs() == old(self).mtrrs(),
             r is Ok ==> final(self).fits(*new),
+            r == Ok::<bool, NoMemory>(false) ==> old(self).fits(*new),
     ;
 
     /// Gives the root's frames, the hidden ones included, the memory types of MTRR values `new`,
@@ -458,7 +926,31 @@ pub trait RootEpt: Sized {
             old(self).fits(*new),
         ensures
             final(self).wf(),
+            final(self).root_table() == old(self).root_table(),
+            final(self).reserve() == old(self).reserve(),
+            final(self).max_leaf() == old(self).max_leaf(),
+            final(self).max_phys() == old(self).max_phys(),
+            growing(final(self).history(), old(self).history().len() - 1),
+            old(self).history().len() <= final(self).history().len(),
+            forall|k: int|
+                0 <= k < old(self).history().len() ==> #[trigger] final(self).history()[k] == old(
+                    self,
+                ).history()[k],
+            disciplined::<Ept>(
+                final(self).history(),
+                old(self).history().len() - 1,
+                (final(self).root_table() * 4096) as u64,
+                4,
+                final(self).max_leaf(),
+                final(self).max_phys(),
+            ),
             final(self).view() == old(self).view(),
+            old_or_new(
+                old(self).memories(),
+                final(self).memories(),
+                old(self).view(),
+                final(self).view(),
+            ),
             final(self).hidden() == old(self).hidden(),
             final(self).mtrrs() == *new,
     ;
@@ -467,8 +959,12 @@ pub trait RootEpt: Sized {
 /// The root's identity device domain, which every device uses: the identity map, with DMA rights,
 /// over the frames that the root may access (§4.2). As in the root's EPT, a deposit hides the
 /// frame, a withdrawal reveals it, and only hiding needs memory. The IOTLBs may keep caching a
-/// hidden frame's translation until a drain.
+/// hidden frame's translation until a drain. The IOMMUs record the DMA that the domain refuses,
+/// which hv collects as faults.
 pub trait Iommu: Sized {
+    /// A DMA that an IOMMU refused, as it recorded it.
+    type Fault;
+
     /// The translations, by guest frame.
     spec fn view(&self) -> Map<Gfn, Mapping>;
 
@@ -478,7 +974,177 @@ pub trait Iommu: Sized {
     /// The hidden frames whose translations the IOTLBs may still cache.
     spec fn stale(&self) -> Set<Frame>;
 
+    /// The frames that hold the IOMMUs' root and context tables and the domain's tables.
+    spec fn tables(&self) -> Set<Frame>;
+
+    /// What those tables hold now, by address: what the IOMMUs read when they translate DMA.
+    spec fn memory(&self) -> Map<u64, Seq<u64>>;
+
+    /// The frames that the tables come from, in hv's own memory. They don't change, and
+    /// `Partitions::new` checks that the frame table marks them as hv's.
+    spec fn reserve(&self) -> Set<Frame>;
+
+    /// The number of IOMMUs.
+    spec fn units(&self) -> nat;
+
+    /// IOMMU `i`'s capabilities.
+    spec fn unit_caps(&self, i: nat) -> VtdCaps;
+
+    /// The address of IOMMU `i`'s root table.
+    spec fn unit_root(&self, i: nat) -> PhysAddr;
+
+    /// What IOMMU `i` caches, `cache`, lets DMA reach, with physical memory `pm`, only frames that
+    /// the domain translates or that are stale: hv-iommu's invariant for the unit's caches.
+    spec fn dma_ok(&self, pm: PhysMem, i: nat, cache: VtdCache) -> bool;
+
+    /// The domain-id that tags the domain's entries in the IOMMUs' caches, which the drain's IOTLB
+    /// invalidation names.
+    spec fn did(&self) -> u64;
+
+    /// `new` is this domain after hides and reveals: the IOMMUs, their tables and the bound stay,
+    /// and the domain keeps every entry of its tables that references a table (hv-iommu's
+    /// `kept_by`).
+    spec fn kept_by(&self, new: &Self) -> bool;
+
     spec fn wf(&self) -> bool;
+
+    /// The tables' memory holds exactly their frames, which are among the reserve's (T4's O1).
+    proof fn lemma_tables(&self)
+        requires
+            self.wf(),
+        ensures
+            forall|a: u64| #[trigger]
+                self.memory().contains_key(a) <==> a % 4096 == 0 && self.tables().contains(
+                    (a / 4096) as nat,
+                ),
+            self.tables() <= self.reserve(),
+    ;
+
+    /// DMA through IOMMU `i`, while physical memory `pm` holds the tables and the unit's caches
+    /// are within bounds, reaches only a frame that the domain translates to itself, or a stale
+    /// one (hv-iommu's `lemma_access`).
+    proof fn lemma_dma_reach(
+        &self,
+        pm: PhysMem,
+        i: nat,
+        cache: VtdCache,
+        req: DmaRequest,
+        did: u64,
+        pa: PhysAddr,
+    )
+        requires
+            self.wf(),
+            i < self.units(),
+            agrees(pm, self.memory()),
+            self.dma_ok(pm, i, cache),
+            dma_may_access(pm, self.unit_caps(i), self.unit_root(i), cache, req, did, pa),
+        ensures
+            ({
+                let f = frame_number(pa) as nat;
+                ||| self.view().contains_key(f) && self.view()[f].frame == f
+                ||| self.stale().contains(f)
+            }),
+    ;
+
+    /// A write that misses the tables keeps each IOMMU's caches within bounds: the invariant reads
+    /// physical memory only through the tables.
+    proof fn lemma_dma_framed(&self, pm: PhysMem, pn: PhysMem, i: nat, cache: VtdCache)
+        requires
+            self.wf(),
+            i < self.units(),
+            agrees(pm, self.memory()),
+            agrees(pn, self.memory()),
+            self.dma_ok(pm, i, cache),
+        ensures
+            self.dma_ok(pn, i, cache),
+    ;
+
+    /// A fill keeps IOMMU `i`'s caches within bounds while physical memory `pm` holds the tables
+    /// (hv-iommu's `lemma_dma_fill`).
+    proof fn lemma_dma_fill(&self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
+        requires
+            self.wf(),
+            i < self.units(),
+            agrees(pm, self.memory()),
+            self.dma_ok(pm, i, pre),
+            vtd_fill(pm, self.unit_caps(i), self.unit_root(i), pre, post),
+        ensures
+            self.dma_ok(pm, i, post),
+    ;
+
+    /// Evictions keep IOMMU `i`'s caches within bounds (hv-iommu's `lemma_dma_evict`).
+    proof fn lemma_dma_evict(&self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
+        requires
+            i < self.units(),
+            self.dma_ok(pm, i, pre),
+            vtd_evicts(pre, post),
+        ensures
+            self.dma_ok(pm, i, post),
+    ;
+
+    /// Once IOMMU `i` completes the drain's invalidation of the domain's IOTLB entries, its caches
+    /// are within bounds for `new`, any domain with the same unit's capabilities and root table,
+    /// whatever it translates or hid (hv-iommu's `lemma_dma_drain`).
+    proof fn lemma_dma_drain(&self, new: &Self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
+        requires
+            self.wf(),
+            new.wf(),
+            i < self.units(),
+            i < new.units(),
+            self.dma_ok(pm, i, pre),
+            iotlb_invalidate(
+                self.unit_caps(i),
+                pre,
+                post,
+                IotlbInvalidation::Domain { did: self.did() },
+            ),
+            new.unit_caps(i) == self.unit_caps(i),
+            new.unit_root(i) == self.unit_root(i),
+        ensures
+            new.dma_ok(pm, i, post),
+    ;
+
+    /// Hides and reveals keep IOMMU `i`'s caches within bounds: `new` is this domain after them,
+    /// physical memory `pn` holds its tables as `pm` holds this domain's, and `new` lets DMA reach
+    /// every frame that this domain does, translated or stale (hv-iommu's `lemma_dma_kept`).
+    proof fn lemma_dma_kept(&self, new: &Self, i: nat, pm: PhysMem, pn: PhysMem, cache: VtdCache)
+        requires
+            self.wf(),
+            new.wf(),
+            self.kept_by(new),
+            i < self.units(),
+            agrees(pm, self.memory()),
+            agrees(pn, new.memory()),
+            self.dma_ok(pm, i, cache),
+            self.view().dom() + self.stale() <= new.view().dom() + new.stale(),
+        ensures
+            new.dma_ok(pn, i, cache),
+    ;
+
+    /// IOMMU `i`'s caches stay within bounds, in the same physical memory, for `new`, a domain with
+    /// the same unit's capabilities and root table that lets DMA reach every frame that this one
+    /// does (hv-iommu's `lemma_dma_same`).
+    proof fn lemma_dma_same(&self, new: &Self, pm: PhysMem, i: nat, cache: VtdCache)
+        requires
+            self.wf(),
+            new.wf(),
+            i < self.units(),
+            i < new.units(),
+            new.unit_caps(i) == self.unit_caps(i),
+            new.unit_root(i) == self.unit_root(i),
+            self.view().dom() + self.stale() <= new.view().dom() + new.stale(),
+            self.dma_ok(pm, i, cache),
+        ensures
+            new.dma_ok(pm, i, cache),
+    ;
+
+    /// The frames of the reserve: `r.0` up to `r.1`.
+    fn reserve_span(&self) -> (r: (u64, u64))
+        requires
+            self.wf(),
+        ensures
+            forall|f: Frame| #[trigger] self.reserve().contains(f) <==> r.0 <= f < r.1,
+    ;
 
     /// Removes the translation of guest frame `frame`. When it fails, nothing changes.
     fn hide(&mut self, frame: u64) -> (r: Result<(), NoMemory>)
@@ -486,7 +1152,15 @@ pub trait Iommu: Sized {
             old(self).wf(),
             old(self).view().contains_key(frame as nat),
         ensures
+            final(self).reserve() == old(self).reserve(),
             final(self).wf(),
+            old(self).kept_by(final(self)),
+            final(self).did() == old(self).did(),
+            final(self).units() == old(self).units(),
+            forall|i: nat|
+                i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                    self,
+                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
             match r {
                 Ok(()) => {
                     &&& final(self).view() == old(self).view().remove(frame as nat)
@@ -507,7 +1181,15 @@ pub trait Iommu: Sized {
             old(self).wf(),
             old(self).hidden().contains(frame as nat),
         ensures
+            final(self).reserve() == old(self).reserve(),
             final(self).wf(),
+            old(self).kept_by(final(self)),
+            final(self).did() == old(self).did(),
+            final(self).units() == old(self).units(),
+            forall|i: nat|
+                i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                    self,
+                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
             final(self).view() == old(self).view().insert(
                 frame as nat,
                 Mapping { frame: frame as nat, perms: Perms::dma() },
@@ -516,17 +1198,60 @@ pub trait Iommu: Sized {
             final(self).stale() == old(self).stale().remove(frame as nat),
     ;
 
-    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and returns once each one has.
-    /// It fails if one doesn't in time, and the IOMMU is then left unusable: DMA to the hidden
-    /// frames may not have ended, so hv must never use them, and stops.
+    /// Has every IOMMU drop what its IOTLB caches of hidden frames, and complete the DMA reads and
+    /// writes that it admitted through them, and returns once each one has: an IOTLB invalidation
+    /// with both drain hints, and a wait for it, on every unit. It fails if one doesn't in time,
+    /// and the IOMMU is then left unusable: DMA to the hidden frames may not have ended, so hv must
+    /// never use them, and stops.
     fn drain(&mut self) -> (r: Result<(), Timeout>)
         requires
             old(self).wf(),
         ensures
+            final(self).reserve() == old(self).reserve(),
             final(self).view() == old(self).view(),
             final(self).hidden() == old(self).hidden(),
-            r is Ok ==> final(self).wf() && final(self).stale().is_empty(),
+            r is Ok ==> {
+                &&& final(self).wf()
+                &&& final(self).stale().is_empty()
+                &&& final(self).did() == old(self).did()
+                &&& final(self).units() == old(self).units()
+                &&& forall|i: nat|
+                    i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                        self,
+                    ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i)
+            },
     ;
+
+    /// Takes one fault that an IOMMU recorded, if any, and clears its record. The domain doesn't
+    /// change.
+    fn next_fault(&mut self) -> (fault: Option<Self::Fault>)
+        requires
+            old(self).wf(),
+        ensures
+            final(self).reserve() == old(self).reserve(),
+            final(self).wf(),
+            final(self).view() == old(self).view(),
+            final(self).hidden() == old(self).hidden(),
+            final(self).stale() == old(self).stale(),
+            final(self).did() == old(self).did(),
+            final(self).units() == old(self).units(),
+            forall|i: nat|
+                i < old(self).units() ==> #[trigger] final(self).unit_caps(i) == old(
+                    self,
+                ).unit_caps(i) && final(self).unit_root(i) == old(self).unit_root(i),
+    ;
+}
+
+/// Domain `new` has the IOMMUs of domain `old`, with their capabilities and root tables, and tags
+/// its entries in their caches with the same domain-id: what `hide`, `reveal`, `next_fault` and a
+/// drain that succeeds ensure. Their contracts spell it out, since a trait's contracts can't name a
+/// function over the trait itself.
+pub open spec fn same_units<I: Iommu>(old: &I, new: &I) -> bool {
+    &&& new.did() == old.did()
+    &&& new.units() == old.units()
+    &&& forall|i: nat|
+        i < old.units() ==> #[trigger] new.unit_caps(i) == old.unit_caps(i) && new.unit_root(i)
+            == old.unit_root(i)
 }
 
 /// The EPT generations, and the cross-CPU invalidation that keeps what the CPUs cache of the
@@ -545,6 +1270,35 @@ pub trait Shootdown {
     /// A CPU that runs partition `p` may still use translations that `p`'s last generation
     /// removed or narrowed, until a wait.
     spec fn pending(&self, p: nat) -> bool;
+
+    /// What each partition identifier is doing in hv-shootdown's protocol, which the partition
+    /// table's lock holds: its `ops` field.
+    spec fn ops(&self) -> Map<nat, Op>;
+
+    /// The generation of each partition identifier in hv-shootdown's protocol: its `gens` field.
+    /// The lock doesn't hold it, since CPUs read the generation words without the lock, but only
+    /// the partition table's calls change it, under the lock. `last` is its `last` field, which
+    /// the lock holds.
+    spec fn gens(&self) -> Map<nat, nat>;
+
+    /// The protocol's fields that the table's calls keep, as the calls above see them: an
+    /// identifier has a generation while it's live or in an unmap, its invalidation is pending
+    /// while the unmap waits, and no retirement is in progress, since `retire` returns once it's
+    /// done.
+    proof fn lemma_view(&self)
+        ensures
+            self.ops().dom() == self.gens().dom(),
+            forall|p: nat| #[trigger]
+                self.generation(p) is Some <==> self.ops().contains_key(p) && (self.ops()[p] is Live
+                    || self.ops()[p] is Unmap),
+            forall|p: nat| #[trigger]
+                self.generation(p) is Some ==> self.generation(p)->0 == self.gens()[p],
+            forall|p: nat| #[trigger]
+                self.pending(p) <==> self.ops().contains_key(p) && self.ops()[p] is Unmap,
+            forall|p: nat| #[trigger]
+                self.ops().contains_key(p) ==> !(self.ops()[p] is Closing) && !(
+                self.ops()[p] is Purging),
+    ;
 
     /// Takes identifier `p`, which is free, for a new partition with the next generation.
     fn create(&mut self, p: u16) -> (generation: u64)

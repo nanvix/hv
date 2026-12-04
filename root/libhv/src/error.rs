@@ -30,6 +30,15 @@ impl Error {
         }
     }
 
+    /// The outcome of an ioctl: its result, and the status that hvdrv wrote to its argument.
+    pub(crate) fn check(request: &'static str, result: io::Result<()>, status: u16) -> Result<()> {
+        result.map_err(|error| Self {
+            request,
+            error,
+            status: (status != Status::SUCCESS.0).then_some(Status(status)),
+        })
+    }
+
     /// The request: hvdrv's ioctl, or hv's call that `HVCALL` made, as `hv-abi` names them.
     pub fn request(&self) -> &'static str {
         self.request
@@ -57,6 +66,13 @@ impl fmt::Display for Error {
             return write!(f, "{request} failed: {}", self.error);
         };
         let code = status.0;
+        // hv refuses a partition beyond its limit with NO_RESOURCES, which never asks for a deposit.
+        if request == "CREATE_PARTITION" && status == Status::NO_RESOURCES {
+            return write!(
+                f,
+                "{request} failed: partition limit reached (hv returned NO_RESOURCES, {code:#06x})"
+            );
+        }
         match status_name(status) {
             Some(name) => write!(f, "{request} failed: hv returned {name} ({code:#06x})"),
             None => write!(f, "{request} failed: hv returned status {code:#06x}"),

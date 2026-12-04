@@ -5,6 +5,7 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::partition::property;
+use hv_abi_verus::policy::{HANDLEABLE_MSRS, HYPERVISOR_MSRS};
 
 use crate::prim::*;
 use crate::state::*;
@@ -27,19 +28,23 @@ pub open spec fn default_props() -> Map<nat, int> {
     Map::empty().insert(property::TSC_OFFSET.0 as nat, 0)
 }
 
-/// The MSRs that hv handles for a new partition: every one that it can handle. Accesses to the
-/// others, such as IA32_APIC_BASE and the x2APIC range, exit to the VMM.
+/// The MSRs that hv handles for a new partition: every one that it can handle, but the synthetic
+/// MSRs in the hypervisor range, 4000_0000h to 4FFF_FFFFh, which a VMM opts into with the fast
+/// paths that they belong to (`fast_path`). Accesses to the others, such as IA32_APIC_BASE and the
+/// x2APIC range, exit to the VMM.
 #[verifier::opaque]
 pub open spec fn default_msrs() -> Set<nat> {
-    handleable_msrs()
+    handleable_msrs().filter(
+        |m: nat| !(HYPERVISOR_MSRS.first as nat <= m <= HYPERVISOR_MSRS.last as nat),
+    )
 }
 
-/// The MSRs that hv can handle for a child: the ones whose state it switches. world-switch
-/// defines them.
+/// The MSRs that hv can handle for a child: the ones whose state it switches, and
+/// `IA32_PRED_CMD`, a command MSR that it emulates. They're hv-abi's `policy::HANDLEABLE_MSRS`
+/// (`proofs::lemma_handleable_msrs`).
 #[verifier::opaque]
 pub open spec fn handleable_msrs() -> Set<nat> {
-    // Tag 1, apart from `default_msrs`, which has the same type (crate docs).
-    arbitrary::<spec_fn(nat) -> Set<nat>>()(1)
+    HANDLEABLE_MSRS@.map_values(|m: u32| m as nat).to_set()
 }
 
 /// The TSC offset's property: what the partition's VPs read as their TSC, less the host's TSC.
@@ -57,6 +62,13 @@ pub open spec fn unused(s: State, id: PartitionId) -> bool {
     id != ROOT && !s.partitions.contains_key(id)
 }
 
+/// hv holds fewer partitions than its cap, the root's included, so it can create a child. Once
+/// it holds that many, CreatePartition fails as invalid, with NO_RESOURCES, until a deletion
+/// frees a slot: a deposit can't help, so hv never asks for one (an owner decision).
+pub open spec fn has_room(s: State) -> bool {
+    s.partitions.len() < s.platform.partition_cap
+}
+
 /// Child `p` is being set up.
 pub open spec fn in_setup(s: State, p: PartitionId) -> bool {
     s.is_child(p) && s.partitions[p].phase is Setup
@@ -72,12 +84,16 @@ pub open spec fn deletable(s: State, p: PartitionId) -> bool {
 }
 
 /// Creating child `id`: it starts in setup, with the default properties and MSR policy, no
-/// memory or VPs, and a new generation (§4.5).
+/// hypercall policy, a cleared hypercall page, no memory or VPs, and a new generation (§4.5).
 pub open spec fn create(s: State, id: PartitionId) -> State {
     let child = Partition {
         phase: Phase::Setup,
         props: default_props(),
         policy: Policy { msrs: default_msrs() },
+        hypercall_policy: Set::empty(),
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        stale: Set::empty(),
+        flushes: Map::empty(),
         aspace: Map::empty(),
         large: Set::empty(),
         vps: Map::empty(),
@@ -125,8 +141,13 @@ pub open spec fn set_msr_policy(s: State, p: PartitionId, msrs: Set<nat>) -> Sta
     s.with_partition(p, Partition { policy: Policy { msrs }, ..s.partitions[p] })
 }
 
-/// Finalizing a child: its VPs can run, and its properties, MSR policy, VPs, and their CPUID
-/// tables are fixed from then on.
+/// Setting the hypercall policy of a child in setup.
+pub open spec fn set_hypercall_policy(s: State, p: PartitionId, codes: Set<nat>) -> State {
+    s.with_partition(p, Partition { hypercall_policy: codes, ..s.partitions[p] })
+}
+
+/// Finalizing a child: its VPs can run, and its properties, policies, VPs, and their CPUID tables
+/// are fixed from then on.
 pub open spec fn finalize(s: State, p: PartitionId) -> State {
     s.with_partition(p, Partition { phase: Phase::Finalized, ..s.partitions[p] })
 }

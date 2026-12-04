@@ -26,10 +26,48 @@ impl Caps {
         requirements_met(self.vmx)
     }
 
+    /// Whether the processor enumerates PSCHANGE_MC_NO (`pschange_mc_no`).
+    pub open(crate) spec fn spec_pschange_mc_no(&self) -> bool {
+        self.pschange_mc_no
+    }
+
+    /// Whether a child's large page may be a single 2 MiB EPT leaf on the processor: EPT supports
+    /// 2-MByte pages there (IA32_VMX_EPT_VPID_CAP[16], A.10), without which such a leaf is an EPT
+    /// misconfiguration, and the processor enumerates PSCHANGE_MC_NO (iTLB multihit).
+    pub open(crate) spec fn spec_large_leaf(&self) -> bool {
+        bit(self.vmx.ept_vpid_cap, 16) && self.pschange_mc_no
+    }
+
     /// Another hypervisor runs hv (`hypervisor`).
     pub open(crate) spec fn spec_hypervisor(&self) -> bool {
         self.hypervisor
     }
+}
+
+impl LargeLeaves {
+    /// What `Caps::large_leaf` said for each CPU that `add` added, in order.
+    pub open(crate) spec fn seen(&self) -> Seq<bool> {
+        self.seen@
+    }
+
+    /// `allowed` tells whether every CPU added allows 2 MiB leaves for children.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        self.all == every(self.seen@)
+    }
+}
+
+/// Whether every element of `s` holds.
+pub open spec fn every(s: Seq<bool>) -> bool {
+    forall|i: int| 0 <= i < s.len() ==> s[i]
+}
+
+/// Whether the processor that `raw` was read on enumerates PSCHANGE_MC_NO, bit 6 of
+/// IA32_ARCH_CAPABILITIES: changing a page's size in the paging structures can't lead to a machine
+/// check (iTLB multihit). A processor whose CPUID doesn't enumerate the MSR (bit 29 of
+/// CPUID.(EAX=07H,ECX=0):EDX) doesn't.
+pub open spec fn pschange_mc_no(raw: Raw) -> bool {
+    bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6)
 }
 
 /// Whether the processor that `raw` was read on reports that a hypervisor runs the software on
@@ -101,6 +139,15 @@ pub open spec fn widths_ok(c: VmxCaps) -> bool {
     &&& c.linear_width == 48 || c.linear_width == 57
 }
 
+/// Whether the bits that VMX operation fixes in CR0 and CR4 let a guest run in real mode, as
+/// RESET, INIT, and a new VP start one (A.7, A.8): IA32_VMX_CR0_FIXED0 fixes to 1 no bit but PE and
+/// PG, which unrestricted guest frees, and NE and ET, and IA32_VMX_CR0_FIXED1 lets NE and ET be 1;
+/// IA32_VMX_CR4_FIXED0 fixes to 1 no bit but VMXE, and IA32_VMX_CR4_FIXED1 lets VMXE be 1.
+pub open spec fn fixed_ok(c: VmxCaps) -> bool {
+    &&& c.cr0_fixed0 & !CR0_FIXABLE == 0 && c.cr0_fixed1 & CR0_REAL == CR0_REAL
+    &&& c.cr4_fixed0 & !CR4_FIXABLE == 0 && c.cr4_fixed1 & CR4_FIXABLE == CR4_FIXABLE
+}
+
 /// Whether a processor with capabilities `c` has everything hv needs from VMX.
 pub open spec fn requirements_met(c: VmxCaps) -> bool {
     &&& vmcs_ok(c.basic)
@@ -112,6 +159,7 @@ pub open spec fn requirements_met(c: VmxCaps) -> bool {
     &&& c.ept_vpid_cap & EPT_VPID_USED == EPT_VPID_USED
     &&& bit(c.misc, 5)
     &&& widths_ok(c)
+    &&& fixed_ok(c)
     &&& c.debugctl_supported == DEBUGCTL_SUPPORTED
 }
 

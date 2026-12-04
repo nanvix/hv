@@ -199,6 +199,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fault-payload"
+version = "0.1.0"
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -276,6 +280,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-guest"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "vstd",
+]
+
+[[package]]
 name = "hv-hwspec"
 version = "0.1.0"
 dependencies = [
@@ -303,6 +315,7 @@ name = "hv-iommu"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "hv-paging",
  "vstd",
 ]
@@ -311,6 +324,8 @@ dependencies = [
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
+ "hv-boot",
+ "hv-paging",
  "hv-spec",
  "vstd",
 ]
@@ -331,6 +346,8 @@ dependencies = [
  "hv-hwspec",
  "hv-hypercall",
  "hv-mm",
+ "hv-paging",
+ "hv-shootdown",
  "hv-spec",
  "vstd",
 ]
@@ -362,10 +379,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-testvmm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "libhv",
+ "libhv-fake",
+]
+
+[[package]]
 name = "hv-virt"
 version = "0.1.0"
 dependencies = [
+ "hv-hwspec",
+ "hv-paging",
  "hv-spec",
+ "vstd",
+]
+
+[[package]]
+name = "hv-vlapic"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
  "vstd",
 ]
 
@@ -375,6 +413,7 @@ version = "0.1.0"
 dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
+ "hv-spec",
  "hv-virt",
  "vstd",
 ]
@@ -384,8 +423,10 @@ name = "hv-vp"
 version = "0.1.0"
 dependencies = [
  "hv-hwspec",
+ "hv-intrinsics",
  "hv-partition",
  "hv-shootdown",
+ "hv-spec",
  "hv-virt",
  "verus_state_machines_macros",
  "vstd",
@@ -398,6 +439,8 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "libhv",
+ "libhv-fake",
  "serde",
  "toml",
 ]
@@ -483,6 +526,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "map-payload"
+version = "0.1.0"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -496,6 +543,17 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "payloads"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
+
+[[package]]
+name = "perf-payload"
+version = "0.1.0"
+
+[[package]]
+name = "probe-payload"
 version = "0.1.0"
 
 [[package]]

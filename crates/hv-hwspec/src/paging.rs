@@ -3,8 +3,8 @@
 
 //! 4-level and 5-level paging (SDM Vol. 3A §5.5–§5.8).
 //!
-//! The model is ordinary paging; HLAT paging, protection keys (CR4.PKE = CR4.PKS = 0),
-//! shadow-stack accesses, and linear-address pre-processing (§4) are not modeled.
+//! The model is ordinary paging; HLAT paging, shadow-stack accesses, and linear-address
+//! pre-processing (§4) are not modeled. `pkeys` models protection keys.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -74,6 +74,9 @@ pub struct Translation {
     pub pat_index: u64,
     /// The G flag (§5.10.2.4).
     pub global: bool,
+    /// The protection key: bits 62:59 of the entry that maps the page (§5.6.2). It matters only
+    /// with 4-level and 5-level paging, and with CR4.PKE = 1 or CR4.PKS = 1 (`pkeys`).
+    pub pkey: u64,
 }
 
 /// The outcome of translating a linear address.
@@ -157,6 +160,7 @@ pub open spec fn leaf_translation(entry: u64, level: nat, rights: Rights) -> Tra
         rights,
         pat_index: bits(entry, 4, 3) | (bits(entry, pat_bit, pat_bit) << 2),
         global: bit(entry, 8),
+        pkey: bits(entry, 62, 59),
     }
 }
 

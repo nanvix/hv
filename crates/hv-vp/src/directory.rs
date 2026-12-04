@@ -11,6 +11,9 @@
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
 //! - `IDLE`: the VP is idle in a finalized partition, and the slot keeps its record.
+//! - `SHUT`: the VP is idle after a triple fault shut it down, and the slot keeps its record: no
+//!   dispatch takes it, and only the holder of the token that parked it holds it again
+//!   (`Slot::park_shut`, `Slot::hold_shut`), to make the VP active again.
 //! - `HELD`: a partition call holds the record, or a dispatch does while it checks the VP.
 //! - `RUNNING + c`: CPU `c` runs the VP. The directory's CPUs are those below a bound that it
 //!   fixes at boot.
@@ -148,7 +151,8 @@ impl<R, M: Records<R>> Directory<R, M> {
             d.cpus() == cpus,
     {
         let slots = slot::slots(n * MAX_VPS, Ghost(cpus as nat));
-        let mut entries: Vec<Entry> = Vec::new();
+        // hv's allocator never frees, so the vector takes its final size at once rather than grow.
+        let mut entries: Vec<Entry> = Vec::with_capacity(n as usize);
         let mut p: u64 = 0;
         while p < n
             invariant

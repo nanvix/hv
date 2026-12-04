@@ -20,11 +20,18 @@ pub const LEAF_FEATURES: u32 = 0x4000_0002;
 pub const LEAF_PRIVILEGES: u32 = 0x4000_0003;
 /// EAX: the most VPs that a partition can have, above every VP index ([`MAX_VPS`]). EBX: the
 /// width of a child's guest-physical addresses, in bits ([`GUEST_WIDTH`]), which bounds the guest
-/// pages that `MAP_GPA_PAGES` maps.
+/// pages that `MAP_GPA_PAGES` maps. ECX: the most partitions that hv hosts, the root's included,
+/// which `hv.toml` sets at boot (from 1 to `boot::MAX_PARTITIONS`, 256 by default): a VMM can
+/// create at most ECX - 1 children, and `CREATE_PARTITION` fails with `NO_RESOURCES` beyond that.
 pub const LEAF_LIMITS: u32 = 0x4000_0004;
 /// EAX and EBX: the low and high halves of the TSC's frequency, in Hz, at which a child's TSC
 /// counts too (its `TSC_OFFSET` only shifts it).
 pub const LEAF_TSC_FREQUENCY: u32 = 0x4000_0005;
+/// EAX: the [`FastPaths`] that hv has, the Hyper-V enlightenment fast paths that a child's VMM
+/// may opt into (`policy::FAST_PATHS`). Not in v0: an hv without fast paths reports
+/// [`LEAF_TSC_FREQUENCY`] as its highest leaf, so this leaf reads as zeros, and an hv with one
+/// reports this leaf instead.
+pub const LEAF_FAST_PATHS: u32 = 0x4000_0006;
 /// The highest discovery leaf.
 pub const LEAF_MAX: u32 = LEAF_TSC_FREQUENCY;
 
@@ -58,6 +65,22 @@ impl Features {
     pub const APIC: Self = Self(1 << 0);
 }
 
+/// The Hyper-V enlightenment fast paths that hv has ([`LEAF_FAST_PATHS`]): bit `n` for fast path
+/// `n` of `policy::FAST_PATHS`. v0 has none.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FastPaths(pub u32);
+
+impl FastPaths {
+    /// The hypercall page: hv keeps the guest OS ID and hypercall MSRs, writes the page, and
+    /// raises #UD for the VMCALLs that the TLFS doesn't allow.
+    pub const HYPERCALL_PAGE: Self = Self(1 << 0);
+    /// The remote TLB flush hypercalls.
+    pub const REMOTE_FLUSH: Self = Self(1 << 1);
+    /// The synthetic cluster IPI hypercalls, into hv's own local APICs ([`Features::APIC`]).
+    pub const IPI: Self = Self(1 << 2);
+}
+
 /// The call classes that a partition may use: bit `n` for class `n` ([`CallCode::class`]).
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,6 +100,7 @@ impl Privileges {
 
 const _: () = {
     assert!(size_of::<Features>() == 4);
+    assert!(size_of::<FastPaths>() == 4);
     assert!(size_of::<Privileges>() == 4);
 };
 

@@ -35,6 +35,18 @@ pub proof fn lemma_boot(s: State)
 {
 }
 
+/// The other direction: what `init` asks of a state's frames is exactly `booting`, which the table
+/// that `FrameTable::from_platform` builds meets. So that table can be an initial state's frames.
+pub proof fn lemma_initial(s: State)
+    requires
+        booting(s.frames),
+    ensures
+        forall|f: Frame| #[trigger]
+            s.frames.contains_key(f) ==> s.frames[f] is Hv || s.frames[f] is Root
+                || s.frames[f] is Reserved,
+{
+}
+
 /// Sharing implements the frame change of a map rep: guest frame `g` of child `p` to frame `f`.
 /// A share fails only on a frame that isn't the root's, where the rep isn't valid either.
 pub proof fn lemma_share(
@@ -174,8 +186,9 @@ pub proof fn lemma_release(
 {
 }
 
-/// The frames of `s` once those in `done` are released from child `p`: the ones shared with `p`
-/// are the root's again, and the ones holding `p`'s metadata are free pool frames.
+/// The frames of `s` once those in `done` are released from child `p`: the ones that hold `p`'s
+/// metadata are free pool frames again. A child goes only once it maps nothing, so no frame is
+/// shared with it by then: unmapping returned those to the root first.
 pub open spec fn released_in(s: State, p: PartitionId, done: Set<Frame>) -> Map<Frame, FrameState> {
     Map::new(
         s.frames.dom(),
@@ -188,8 +201,8 @@ pub open spec fn released_in(s: State, p: PartitionId, done: Set<Frame>) -> Map<
     )
 }
 
-/// Deleting child `p` releases its frames one at a time (§4.5's teardown): unsharing or releasing
-/// frame `f` of `p` from `released_in(s, p, done)` succeeds, and releases `f` too.
+/// Deleting child `p` returns its metadata frames to the pool one at a time (§4.5's teardown):
+/// releasing frame `f` of `p` from `released_in(s, p, done)` succeeds, and releases `f` too.
 pub proof fn lemma_release_frame(
     s: State,
     p: PartitionId,

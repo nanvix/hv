@@ -31,7 +31,10 @@ pub enum Flush {
     /// The guest-linear translations of the VP with this tag (VMX: INVVPID single-context with
     /// its VPID; SVM: a flush of its ASID).
     Vp(u64),
-    /// Every translation (VMX: INVEPT all-context; SVM: a flush of every ASID).
+    /// Every guest-physical and combined translation (VMX: INVEPT all-context; SVM: a flush of
+    /// every ASID). Every guest runs with nested paging, under which a CPU caches no other kind
+    /// for a guest (VMX: no linear mappings are created or used while EPT is in use), so this
+    /// drops every translation of every guest, its VPs' guest-linear ones included.
     All,
 }
 

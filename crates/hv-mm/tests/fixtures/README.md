@@ -4,7 +4,8 @@ The UEFI memory maps of QEMU's `q35` machine with OVMF, as the UEFI shell's `mem
 one `MemoryMap` record per descriptor, with its type, first and last byte address, pages, and
 attributes (in hex), in the firmware's order, which isn't sorted. `../fixtures.rs` classifies the
 descriptors into hv-mm's regions as `RegionKind` documents, takes 16 MiB of hv memory from the largest
-RAM region, and checks the frame table, the boot steps, and the pool on every map.
+RAM region, and checks the frame table, the boot steps, and the pool on every map, the pool in each
+RAM region larger than 16 pages, RAM above 4 GiB included.
 
 | File | QEMU options | What it covers |
 |---|---|---|

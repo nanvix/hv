@@ -4,10 +4,13 @@
 //! Host tests over the UEFI memory maps of QEMU's q35 machine (`tests/fixtures/README.md`): the
 //! frame table that hv builds from each map, its boot-time changes, and the pool at run time.
 
+use std::alloc::{Layout, alloc_zeroed};
+
 use hv_mm::frames::Frames;
 use hv_mm::region::{self, Region, RegionKind};
 use hv_mm::table::build::{LOW_FRAMES, Range, Refusal};
 use hv_mm::table::{Error, FrameTable, Owner};
+use hv_paging::mem::DirectMem;
 
 /// The fixtures, and whether QEMU had an IOMMU.
 const FIXTURES: [(&str, &str, bool); 7] = [
@@ -143,6 +146,18 @@ fn sample(start: u64, end: u64) -> impl Iterator<Item = u64> {
     (start..head).chain(tail..end)
 }
 
+/// Memory through which the pool zeroes frames `first..first + 8`, the ones that the pool tests
+/// deposit: a buffer that the tests never free.
+fn memory(first: u64) -> DirectMem {
+    let layout = Layout::from_size_align(8 * 0x1000, 0x1000).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) } as u64;
+    assert_ne!(base, 0);
+    // SAFETY: the pool adopts only frames that the tests deposit, `first..first + 8`, which the
+    // buffer holds at their address plus the offset.
+    unsafe { DirectMem::new(base.wrapping_sub(first * 0x1000)) }
+}
+
 #[test]
 fn the_table_gives_every_frame_its_regions_owner() {
     for (name, map, _) in FIXTURES {
@@ -276,56 +291,64 @@ fn boot_reserves_firmware_ranges_and_keeps_the_iommu() {
 fn the_pool_takes_only_root_ram_and_conserves_frames() {
     for (name, map, _) in FIXTURES {
         let regions = regions(map);
-        let mut frames = Frames::new(FrameTable::new(&regions, LIMIT), 8);
-        let ram = regions
+        let ram: Vec<_> = regions
             .iter()
-            .find(|r| r.kind == RegionKind::Ram && r.pages > 16)
-            .unwrap();
+            .filter(|r| r.kind == RegionKind::Ram)
+            .collect();
         let reserved = regions
             .iter()
             .find(|r| r.kind == RegionKind::Reserved)
             .unwrap();
-        assert_eq!(
-            frames.deposit(reserved.start),
-            Err(Error::Invalid),
-            "{name}"
-        );
-        assert_eq!(
-            frames.share(reserved.start, 1),
-            Err(Error::Invalid),
-            "{name}"
-        );
-        for frame in ram.start..ram.start + 8 {
-            assert_eq!(frames.deposit(frame), Ok(()), "{name}");
-        }
-        assert_eq!(
-            frames.deposit(ram.start + 8),
-            Err(Error::InsufficientMemory),
-            "{name}"
-        );
-        assert_eq!(frames.share(ram.start + 8, 1), Ok(()), "{name}");
-        let taken: Vec<_> = (0..8).map(|_| frames.take(2).unwrap()).collect();
-        assert_eq!(frames.take(2), Err(Error::InsufficientMemory), "{name}");
-        for &frame in &taken {
-            assert!((ram.start..ram.start + 8).contains(&frame), "{name}");
+        // Every large RAM region, the high RAM of the 4 GiB maps included, runs the scenario
+        // on frames of its own.
+        let large: Vec<_> = ram.iter().filter(|r| r.pages > 16).collect();
+        assert!(!large.is_empty(), "{name}");
+        for region in large {
+            let mut frames = Frames::new(FrameTable::new(&regions, LIMIT), 8, memory(region.start));
             assert_eq!(
-                frames.table().owner(frame),
-                Owner::Pool { user: Some(2) },
+                frames.deposit(reserved.start),
+                Err(Error::Invalid),
                 "{name}"
             );
-            assert_eq!(frames.release(frame, 2), Ok(()), "{name}");
-        }
-        let mut withdrawn: Vec<_> = (0..8).map(|_| frames.withdraw().unwrap()).collect();
-        assert_eq!(frames.withdraw(), Err(Error::Invalid), "{name}");
-        assert_eq!(frames.unshare(ram.start + 8, 1), Ok(()), "{name}");
-        withdrawn.sort();
-        assert_eq!(
-            withdrawn,
-            (ram.start..ram.start + 8).collect::<Vec<_>>(),
-            "{name}"
-        );
-        for frame in ram.start..ram.start + ram.pages {
-            assert_eq!(frames.table().owner(frame), Owner::Root, "{name}");
+            assert_eq!(
+                frames.share(reserved.start, 1),
+                Err(Error::Invalid),
+                "{name}"
+            );
+            for frame in region.start..region.start + 8 {
+                assert_eq!(frames.deposit(frame), Ok(()), "{name}");
+            }
+            assert_eq!(
+                frames.deposit(region.start + 8),
+                Err(Error::InsufficientMemory),
+                "{name}"
+            );
+            assert_eq!(frames.share(region.start + 8, 1), Ok(()), "{name}");
+            let taken: Vec<_> = (0..8).map(|_| frames.take(2).unwrap()).collect();
+            assert_eq!(frames.take(2), Err(Error::InsufficientMemory), "{name}");
+            for &frame in &taken {
+                assert!((region.start..region.start + 8).contains(&frame), "{name}");
+                assert_eq!(
+                    frames.table().owner(frame),
+                    Owner::Pool { user: Some(2) },
+                    "{name}"
+                );
+                assert_eq!(frames.release(frame, 2), Ok(()), "{name}");
+            }
+            let mut withdrawn: Vec<_> = (0..8).map(|_| frames.withdraw().unwrap()).collect();
+            assert_eq!(frames.withdraw(), Err(Error::Invalid), "{name}");
+            assert_eq!(frames.unshare(region.start + 8, 1), Ok(()), "{name}");
+            withdrawn.sort();
+            assert_eq!(
+                withdrawn,
+                (region.start..region.start + 8).collect::<Vec<_>>(),
+                "{name}"
+            );
+            for r in &ram {
+                for frame in r.start..r.start + r.pages {
+                    assert_eq!(frames.table().owner(frame), Owner::Root, "{name}");
+                }
+            }
         }
     }
 }

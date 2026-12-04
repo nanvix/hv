@@ -1,6 +1,7 @@
 # Linux-side artifacts, built in the pinned Azure Linux 4 build image (docs/PLAN.md sections 2.1
 # and 7.3): when their inputs change, and nightly. The same image tests hv-abi with the kernel's
-# Rust. Draft pull requests skip the job until they're marked ready for review.
+# Rust, and libhv with OpenVMM's. Draft pull requests skip the job until they're marked ready for
+# review.
 name: Linux artifacts
 
 on:
@@ -11,8 +12,14 @@ on:
       - packaging/**
       - images/**
       - root/hvdrv/**
+      - root/hvctl/**
+      - root/hv-testvmm/**
+      - root/libhv/**
+      - tests/child-payload/**
+      - tests/scenarios/child-payload/**
       - crates/hv-abi/**
       - tools/versions.toml
+      - third_party/openvmm
       - .github/workflows/linux-artifacts.yml
   schedule:
     - cron: "37 4 * * *"
@@ -35,7 +42,7 @@ jobs:
     runs-on: ubuntu-26.04
     # A cold kernel-hv build takes 1 to 1.5 hours on a hosted runner's 4 CPUs: 59, 94, and 92 minutes
     # in its first three runs, plus about 5 for the rest of the job. The timeout leaves about twice
-    # the slowest.
+    # the slowest, and room for a cold openvmm-hv build in the same run.
     timeout-minutes: 180
     steps:
       # The runner image's preinstalled SDKs leave too little space for the Linux builds: the kernel's
@@ -53,6 +60,8 @@ jobs:
           persist-credentials: false
           # A pull request's merge commit and its first parent, the base branch, for the diff below.
           fetch-depth: 2
+          # openvmm-hv builds OpenVMM from the third_party/openvmm submodule. The fork is public.
+          submodules: true
       - uses: $/.github/actions/setup-rust
 
       # xtask maps tools/versions.toml to the build arguments (docker/README.md), and prints the tag.
@@ -91,20 +100,38 @@ jobs:
         env:
           TAG: ${{ steps.image.outputs.tag }}
 
-      # rpms.sh rebuilds kernel-hv only when its inputs change: its arguments (the source RPM), the
-      # image's packages, and packaging/rpm/kernel-hv. The cache key covers the same inputs, so a
-      # restored build is current and rpms.sh keeps it.
-      - name: Key the kernel-hv cache
+      # OpenVMM's virt_hv links libhv, so libhv builds with OpenVMM's toolchain too ([openvmm] in
+      # tools/versions.toml), which the image installs. The checkout is read-only in the container, so
+      # Cargo builds in /tmp.
+      - name: Test libhv with OpenVMM's Rust
+        run: |
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("tools/versions.toml", "rb"))["openvmm"]["rust-toolchain"])')
+          docker run --rm -v "$PWD:/src:ro" -w /src -e RUSTUP_TOOLCHAIN="$toolchain" \
+            -e CARGO_TARGET_DIR=/tmp/target "$TAG" \
+            bash -c 'cargo --version && cargo test --locked -p libhv -p libhv-fake'
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+
+      # rpms.sh rebuilds kernel-hv and openvmm-hv only when their inputs change: their arguments (the
+      # source RPM; OpenVMM's commit and toolchain, and mu_msvm's release), the image's packages, and
+      # their packaging/rpm directories. The cache keys cover the same inputs, so a restored build is
+      # current and rpms.sh keeps it.
+      - name: Key the RPM caches
         id: key
         run: |
-          srpm=$(python3 -c 'import tomllib; print(tomllib.load(open("tools/versions.toml", "rb"))["azurelinux"]["kernel-srpm"])')
+          pins() { python3 -c 'import sys, tomllib; t = tomllib.load(open("tools/versions.toml", "rb")); print("-".join(str(t[sys.argv[1]][key]) for key in sys.argv[2:]))' "$@"; }
+          srpm=$(pins azurelinux kernel-srpm)
+          openvmm=$(pins openvmm commit)-$(pins openvmm rust-toolchain mu-msvm mu-msvm-asset mu-msvm-sha256 rpm-release |
+            sha256sum | cut -c1-16)
           # Listed and sorted in the image, as rpms.sh does, and in the C locale, so the runner's locale
           # can't change the key.
           packages=$(docker run --rm "$TAG" bash -c 'rpm -qa | LC_ALL=C sort' | sha256sum | cut -d' ' -f1)
           echo "key=kernel-hv-$srpm-$packages-$FILES" >> "$GITHUB_OUTPUT"
+          echo "openvmm=openvmm-hv-$openvmm-$packages-$OPENVMM_FILES" >> "$GITHUB_OUTPUT"
         env:
           TAG: ${{ steps.image.outputs.tag }}
           FILES: ${{ hashFiles('packaging/rpm/kernel-hv/**') }}
+          OPENVMM_FILES: ${{ hashFiles('packaging/rpm/openvmm-hv/**') }}
 
       - name: Restore kernel-hv
         id: restore
@@ -113,19 +140,30 @@ jobs:
           path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
           key: ${{ steps.key.outputs.key }}
 
-      # An hv-abi change runs this job for the test above. If the cache has no kernel-hv, a pull request
-      # that changes no other path that this workflow watches skips the RPMs, rather than spend an hour
-      # rebuilding kernel-hv, which hv-abi doesn't change.
+      - name: Restore openvmm-hv
+        id: restore-openvmm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hv-cache/rpms/openvmm-hv
+          key: ${{ steps.key.outputs.openvmm }}
+
+      # An hv-abi change runs this job for its test above, and a change to the root's tools for their
+      # RPM, and libhv's for its test too. If the cache has no kernel-hv, a pull request that changes no
+      # other path that this workflow watches skips the RPMs, rather than spend an hour rebuilding
+      # kernel-hv, which none of them changes. rpms.sh builds hv-tools after kernel-hv, so such a run
+      # builds no hv-tools either; the next run that builds the RPMs, at the latest the nightly one, does.
       - name: Decide whether to build the RPMs
         id: scope
         run: |
           rpms=true
-          # on.pull_request.paths without crates/hv-abi/**. git diff --quiet exits with 0 only when none
-          # of them changed; when it can't diff, it fails, and the RPMs get built.
-          others=(docker packaging images root/hvdrv tools/versions.toml .github/workflows/linux-artifacts.yml)
+          # on.pull_request.paths without crates/hv-abi/** and the root's tools (root/hvctl,
+          # root/hv-testvmm, root/libhv, and the child-payload scenario's sources). git diff --quiet exits
+          # with 0 only when none of them changed; when it can't diff, it fails, and the RPMs get built.
+          others=(docker packaging images root/hvdrv tools/versions.toml third_party/openvmm
+            .github/workflows/linux-artifacts.yml)
           if [[ $EVENT == pull_request && $HIT != true ]] &&
             git diff --quiet HEAD^1 HEAD -- "${others[@]}"; then
-            echo "::notice::The cache has no kernel-hv, and the pull request changes only hv-abi here, so it skips the RPMs."
+            echo "::notice::The cache has no kernel-hv, and the pull request changes only hv-abi or the root's tools here, so it skips the RPMs, hv-tools included."
             rpms=false
           fi
           echo "rpms=$rpms" >> "$GITHUB_OUTPUT"
@@ -145,6 +183,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/hv-cache/rpms/kernel-hv
           key: ${{ steps.key.outputs.key }}
+
+      - name: Save openvmm-hv
+        if: steps.scope.outputs.rpms == 'true' && steps.restore-openvmm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hv-cache/rpms/openvmm-hv
+          key: ${{ steps.key.outputs.openvmm }}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

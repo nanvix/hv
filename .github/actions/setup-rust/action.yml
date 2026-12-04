@@ -1,7 +1,7 @@
 name: Set up Rust
 description: >-
   Installs the toolchain that rust-toolchain.toml pins, with its components and targets, and
-  restores the calling job's cargo cache.
+  restores the calling job's cargo cache, which only runs on main save.
 
 runs:
   using: composite
@@ -11,9 +11,24 @@ runs:
       run: rustup toolchain install --no-self-update
 
     # One cache per job, because jobs build different artifacts. A toolchain change starts a
-    # fresh cache; a Cargo.lock change starts from the previous one.
-    - name: Restore the cargo cache
+    # fresh cache; a Cargo.lock change starts from the previous one. Only runs on main save it:
+    # every pull request can restore main's caches, while its own entries, one per job and up to
+    # 600 MB each, would fill the repository's 10 GB and evict main's, kernel-hv's among them.
+    - name: Restore and save the cargo cache
+      if: github.ref == 'refs/heads/main'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          target/
+        key: cargo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: cargo-${{ runner.os }}-${{ github.job }}-${{ hashFiles('rust-toolchain.toml') }}-
+
+    - name: Restore the cargo cache
+      if: github.ref != 'refs/heads/main'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ~/.cargo/registry/index/

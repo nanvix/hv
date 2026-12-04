@@ -15,7 +15,8 @@ OpenVMM paths below are relative to the OpenVMM tree at the pinned upstream comm
 | Fork | [`nanvix/openvmm`](https://github.com/nanvix/openvmm) (public), branch `hv/main` |
 | Upstream base | `microsoft/openvmm` `main` at `0f1f0f08d3010e83a1e102f59b67dc032dde3088` (2026-12-01) |
 | Submodule | `third_party/openvmm` in hv, pinned to a commit on `hv/main` |
-| Pins | `[openvmm]` in `tools/versions.toml`: the submodule commit and the upstream base |
+| Pins | `[openvmm]` in `tools/versions.toml`: the submodule commit, the upstream base, OpenVMM's toolchain, and the mu_msvm firmware release |
+| Package | `openvmm-hv`, the root's OpenVMM and UEFI firmware (`packaging/rpm/openvmm-hv`) |
 
 `hv/main` starts at the upstream commit, not at `nanvix/openvmm`'s `main`. That `main` has diverged
 from upstream (319 commits ahead and 339 behind; merge base from 2026-10-16) and carries
@@ -37,14 +38,22 @@ commits", which is what a future upstreaming proposal needs.
   (owner decision, 2026-12-01).
 - Upstream's pull-request workflows run only for `main` and `release/*`, so pull requests against
   `hv/main` don't start OpenVMM's CI. hv's CI builds the submodule (the fork is public, so the
-  checkout needs no token).
+  checkout needs no token). GitHub doesn't run the fork's own workflows either, so hv's
+  `virt-hv.yml` checks `virt_hv` at a pull request's head on demand (`docs/ci.md`), and the pull
+  request links the run.
 
 **Syncing with upstream:**
 - Never rewrite `hv/main`: hv commits reference its commits through the submodule, so a rewrite
   would orphan old pins. Syncs are merges.
 - A sync is a pull request from `hv/sync-<date>` that merges an upstream commit into `hv/main`,
   fixes `virt_hv` for any `virt` trait changes, and builds OpenVMM in hv's build image. The
-  matching hv pull request bumps the submodule and both `[openvmm]` pins.
+  matching hv pull request bumps the submodule and the `[openvmm]` pins: the commit, the upstream
+  base, and, if upstream moved them, the toolchain and mu_msvm (flowey's `MU_MSVM`, with its asset's
+  SHA-256). It also increments `rpm-release`, as any change to `openvmm-hv` does, so that the RPM's
+  version increases.
+- A `virt_hv` pull request that lands on `hv/main` gets an hv pull request that bumps the
+  submodule, `[openvmm] commit`, and `rpm-release`, so that `openvmm-hv` builds it. `cargo xtask rpms`
+  builds only a clean submodule at the pinned commit; `cargo xtask openvmm` builds any checkout.
 - Sync monthly, and also when hv needs an upstream fix. Each sync also adopts upstream's Rust
   toolchain (§3).
 
@@ -111,8 +120,12 @@ a reference (owner decision, 2026-12-01): `openvmm-virt-hv` (M5) rebuilds `virt_
 | Target | `x86_64-unknown-linux-gnu` (glibc 2.42 on Azure Linux 4) |
 
 hv's build image (`docker/Dockerfile`) has `protobuf-compiler`, `protobuf-devel`, and OpenVMM's
-toolchain, with `PROTOC` and `OPENSSL_NO_VENDOR` set as above. `docker/scripts/openvmm.sh`, behind
-`cargo xtask openvmm`, builds OpenVMM there (`docker/README.md`).
+toolchain, with `PROTOC` and `OPENSSL_NO_VENDOR` set as above. `cargo xtask rpms` builds the
+`openvmm-hv` RPM there. It installs `/usr/bin/openvmm`, which `hvctl` starts, and mu_msvm's UEFI
+firmware as `/usr/share/openvmm/MSVM.fd`, the path that UEFI children's manifests name. OpenVMM
+builds with its default features and `virt_hv`: under hv, the root has no `/dev/kvm` or
+`/dev/mshv`, so the other backends' probes just fail. `cargo xtask openvmm` builds only the binary,
+the same way (`docker/README.md`). Both check first that the submodule is at the pinned commit.
 
 The spike built in a container of `mcr.microsoft.com/azurelinux/core:4-2026113001` with rustup,
 named volumes for `CARGO_HOME`, `RUSTUP_HOME`, and the target directory, and `-j 8`. A cold
@@ -343,8 +356,9 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
   mapping lies inside one earlier `MapGpaPages` range, which `unmap_range` covers wholly, so those
   4 KiB reps never reach one, and hv never splits a large mapping; a 4 KiB rep that did would fail
   with `INVALID_PARAMETER` (#471).
-- OpenVMM changes access rights by unmapping and mapping again (ROM, the synic monitor page), so
-  it needs no `ProtectGpaPages`.
+- OpenVMM changes access rights by unmapping and mapping again (RAM that the chipset makes read-only, such as the
+  i440BX's PAM ranges), so it needs no `ProtectGpaPages`. OpenVMM's ROMs are device
+  memory, which `virt_hv` refuses, so they never reach this path.
 
 **VPs:**
 
@@ -480,7 +494,7 @@ and RFLAGS. The invalid-VP-state message is the exception: it has no intercept h
 | Exit | Message type | Payload | VMM action | Completion through the register page |
 |---|---|---|---|---|
 | Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, instruction bytes, DS, ES, RCX, RSI, RDI | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`, and RIP past the instruction once it completes; for string forms, the emulator's register updates, which leave RIP on an unfinished `REP` |
-| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, the APIC, or the monitor page | the registers that the instruction changes |
+| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, or the APIC | the registers that the instruction changes |
 | MSR | `MsrIntercept` (`8001_0001h`) | MSR number, RDX, RAX | the user-mode APIC, `hv1_emulator`, or `#GP` | RAX and RDX for `RDMSR`, and RIP past the instruction, unless the access raises `#GP`, which leaves RIP on it |
 | VMCALL | `HypercallIntercept` (`8000_0050h`) | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0–XMM5 | the `hv1_hypercall` dispatcher (§9) | the dispatcher's register updates: the result and outputs, and RIP past `VMCALL` unless the call is to run again |
 | HLT | `X64Halt` (`8001_0007h`) | none | §5 | none: hv completed HLT |
@@ -526,7 +540,9 @@ In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it do
 - SynIC: VMBus posts messages through `virt::synic::Synic::post_message` into per-VP message
   queues. The VP thread writes them into the guest's SIMP slots (through `GuestMemory`) and raises
   the SINT through the user-mode APIC (`LocalApicSet::synic_interrupt`); EOM is an MSR write.
-  Monitor-page writes reach the emulator as memory intercepts on a read-only page.
+  In v0, `virt_hv` offers no monitor pages (`Synic::monitor_support` is `None`), so `vmbus_server`
+  turns monitored notifications off for every channel, and guests signal the host with
+  `HvSignalEvent`.
 - Reference time: a valid reference TSC page needs guest time that follows the guest TSC, which is
   the host TSC plus a per-partition offset. In hv-abi, that offset is the partition's `TSC_OFFSET`
   property, which the VMM may set with `SetPartitionProperty` during setup and read with
@@ -538,15 +554,18 @@ In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it do
   `hv1_emulator` publishes a TSC-backed page. Without it, guests fall back to the reference
   counter MSR, which exits on every read.
 
-In M7 (`hyperv-enlightenments`) hv adds verified fast paths: the VP index, the reference TSC page,
-the APIC MSRs, synthetic timers, the SynIC, the VP assist page, and the flush and IPI hypercalls.
-Their state then moves into `GetVpState`, as in `virt_mshv`.
+In M7 (`hyperv-enlightenments`), forwarding comes first, and the VMM doesn't recommend the flush and
+IPI hypercalls, so guests use IPIs (owner decision, 2026-12-03). Then hv adds verified fast paths,
+each one opted into per partition at setup: the VP index, the reference TSC page, the APIC MSRs,
+synthetic timers, the SynIC, the VP assist page, and the flush and IPI hypercalls. Their state then
+moves into `GetVpState`, as in `virt_mshv` ([enlightenments](architecture/enlightenments.md)).
 
 ## 10. Guest memory, GVA translation, and APIC state
 
 **Guest memory.** OpenVMM's `GuestMemory` (`vm/vmcore/guestmem`) reaches child RAM through the
-VMM's own mappings: the pages that hvdrv pins and hv maps (PLAN §4.5). Devices, the loader, and
-the emulator access guest RAM without hv. So that both views stay coherent, hv maps child RAM
+VMM's own mappings: the pages that hvdrv pins and hv maps (PLAN §4.5), except for a read-only
+range that hv maps from a snapshot copy (below). Devices, the loader, and the emulator access
+guest RAM without hv. So that both views stay coherent, hv maps child RAM
 write-back in the EPT, with the child's PAT in effect (IPAT clear), as `docs/abi.md` and
 `docs/architecture/virtualization-interface.md` specify. A child that maps RAM uncacheable or
 write-combining then aliases the VMM's write-back mapping, which stays coherent only on CPUs with
@@ -554,7 +573,11 @@ self-snoop (CPUID.01H:EDX.SS, bit 27). So `ept-manager` must check self-snoop: o
 it, hv sets IPAT, as both documents say and KVM does by default, and every access is write-back.
 RAM is mapped before the guest runs, so `virt_hv` reports no memory-fault resolution, and the
 pages stay lockable for the overlay pages of `hv1_emulator`. MMIO is any GPA that isn't mapped;
-ROM and the monitor page are mapped read-only.
+the chipset's read-only RAM is mapped read-only. `virt_hv` has hv map a
+read-only range in place, which works when hvdrv can pin it for reading alone and no other mapping
+holds its frames; if that map fails, for any reason, it maps a snapshot copy instead, while
+`GuestMemory` keeps reading the source. So that the two agree, the VMM leaves a read-only range's
+source unchanged while it's mapped. OpenVMM's ROMs are device memory, which `virt_hv` refuses.
 
 **GVA translation.** The instruction emulator translates GVAs through
 `EmulatorSupport::translate_gva` (`vmm_core/virt_support_x86emu/src/emulate.rs`).
