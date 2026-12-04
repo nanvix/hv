@@ -155,6 +155,7 @@ All calls are root-only. A call code's high byte is its class, whose bit the pri
 | `0401h` | `GetSupportedCpuid` | Simple | Up to 256 (leaf, subleaf) queries → one result per query |
 | `0402h` | `SetVpCpuid` | Simple | Child, VP, up to 127 CPUID entries |
 | `0403h` | `SetMsrPolicy` | Simple | Child, up to 510 MSR ranges |
+| `0404h` | `SetHypercallPolicy` | Simple | Child, up to 2040 TLFS call codes (additive: [fast paths](#enlightenment-fast-paths)) |
 | `0501h` | `LogRead` | Simple | A log position → the next position, the bytes lost, and up to 4072 log bytes |
 | `0502h` | `Stats` | Simple | Scope (hv, a child, a child's VP, hv's exits, or the frame census) → its counters |
 
@@ -440,12 +441,14 @@ no kick call.
 
 ## Enlightenment fast paths
 
-> **Status: defined in hv-abi, not yet implemented. ABI: v0, additive.** These additions let a VMM have hv handle
-> parts of the Hyper-V interface for a child, in M7's second step ([enlightenments](architecture/enlightenments.md)).
-> A VMM that doesn't use them sees v0 unchanged. hv-abi defines them (`discovery::LEAF_FAST_PATHS` and `FastPaths`;
-> `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls
-> that hv handles), and discovery announces each fast path once hv implements it. Until then the leaf below reads as
-> zero, and `SetHypercallPolicy` fails with `INVALID_HYPERCALL_CODE`, as any unknown call does.
+> **Status: defined in hv-abi; `SetHypercallPolicy` is served, and the fast paths aren't implemented yet. ABI: v0,
+> additive.** These additions let a VMM have hv handle parts of the Hyper-V interface for a child, in M7's second step
+> ([enlightenments](architecture/enlightenments.md)). A VMM that doesn't use them sees v0 unchanged. hv-abi defines
+> them (`discovery::LEAF_FAST_PATHS` and `FastPaths`; `policy::FAST_PATHS`, `SET_HYPERCALL_POLICY`, and
+> `HypercallPolicyHeader`; and `tlfs`, the encoding of the calls that hv handles), and discovery announces each fast
+> path once hv implements it. Until then the leaf below reads as zero, and `SetHypercallPolicy` takes only an empty
+> list, since no fast path of hv's takes a code. An hv from before the call fails it with `INVALID_HYPERCALL_CODE`, as
+> any unknown call, so a VMM makes it only once discovery reports a fast path.
 
 A fast path is a set of TLFS hypercalls and synthetic MSRs that hv takes over from the VMM, all or none, for a
 partition whose VMM opts in during setup. hv-abi lists the fast paths (`FAST_PATHS`), and the list only grows, at its

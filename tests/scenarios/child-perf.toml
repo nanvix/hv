@@ -1,0 +1,54 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The exit-latency microbenchmarks and the guest-memory benchmark (docs/perf.md; docs/PLAN.md
+# section 9.4, `perf-hardening`). hv boots the Azure Linux root, and the root's command line starts
+# child-perf/driver.sh from hv's ESP once the root has booted. The driver runs perf-payload, which
+# the scenario puts on hv's ESP, built from this tree, under `hv-testvmm --bench`, then
+# `hv-testvmm --bench-map 256`, and writes every `perf:` line to the root's console, with the
+# medians of an exit that hv completes (CPUID) and of two that it forwards to the VMM (port I/O and
+# MMIO) in nanoseconds. It ends the run through isa-debug-exit with 0x30, or 0x31 after a line that
+# says what failed. The numbers are results to record in docs/perf.md, not checks: the run fails
+# only if a benchmark does.
+#
+# This needs hv to run children, and the root image's hv-tools, whose hv-testvmm has `--bench` and
+# `--bench-map`.
+timeout-secs = 900
+debug-exit = 0x30
+vmx = true
+smp = 2
+memory-mib = 2048
+# A NIC, so that the root's boot doesn't wait for systemd-networkd-wait-online to time out.
+qemu-args = ["-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0"]
+
+[esp.files]
+'hv-test/driver.sh' = "tests/scenarios/child-perf/driver.sh"
+'hv-test/lib/hv-test.sh' = "tests/scenarios/lib/hv-test.sh"
+
+[esp.payloads]
+'hv-test/perf-payload.bin' = "perf-payload"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As lifecycle-churn.toml's.
+cmdline = "printk.devkmsg=on systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec bash /run/hv-esp/hv-test/driver.sh child-perf'\""
+
+[serial]
+com1 = ["hv: starting the root"]
+com2 = [
+    "hv-test: child-perf: the root booted",
+    "hv-test: child-perf: /dev/hv is there",
+    "hv-test: child-perf: perf: tsc n=",
+    "hv-test: child-perf: perf: cpuid n=",
+    "hv-test: child-perf: perf: pio n=",
+    "hv-test: child-perf: perf: mmio n=",
+    "hv-test: child-perf: perf: run-vp-pio n=",
+    "hv-test: child-perf: perf: run-vp-mmio n=",
+    "hv-test: child-perf: median of cpuid: ",
+    "hv-test: child-perf: median of pio: ",
+    "hv-test: child-perf: median of mmio: ",
+    "hv-test: child-perf: perf: map-large-first n=",
+    "hv-test: child-perf: perf: unmap-small n=",
+    "hv-test: child-perf: passed",
+]

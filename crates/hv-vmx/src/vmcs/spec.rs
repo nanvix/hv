@@ -17,7 +17,7 @@ use hv_hwspec::vmx::host::CR0_NW_CD;
 use vstd::prelude::*;
 
 use super::PROC_CHOSEN;
-use crate::caps::PROC2_NATIVE;
+use crate::caps::{PROC2_NATIVE, PROC2_USER_WAIT};
 
 verus! {
 
@@ -95,16 +95,36 @@ pub open spec fn real_mode(caps: VmxCaps, g: VmcsGuest) -> bool {
     &&& g.interruptibility == 0 || (g.interruptibility == 0x10 && caps.sgx)
 }
 
+/// The native-instruction controls (`PROC2_NATIVE`) that an entry takes where the processor
+/// allows them: user wait and pause only if `user_wait` (`PROC2_USER_WAIT`), as the root's blocks
+/// have it and children's don't (`Block::child`).
+pub open spec fn native(user_wait: bool) -> u64 {
+    if user_wait {
+        PROC2_NATIVE
+    } else {
+        PROC2_NATIVE & !PROC2_USER_WAIT
+    }
+}
+
 /// The controls with which a block whose controls are `c`, with nested root `root` and VP tag
 /// `tag`, enters on a processor with capabilities `caps` (`vmcs::adopt`):
 /// - what the processor forces on and what hv always sets, with the native-instruction controls
-///   that the processor allows, as `vmcs::controls` builds them;
+///   that the processor allows, as `vmcs::controls` builds them, but user wait and pause only
+///   if `user_wait`, as the root's blocks have it and children's don't (`native`). That choice is
+///   the block's, not its controls': they lack user wait and pause after an entry on a processor
+///   that doesn't allow them;
 /// - the exits and windows that the block chose: pin-based bits 0, 3, and 5, the primary
 ///   controls in `PROC_CHOSEN`, CR8-load and CR8-store exiting together, as hv-virt's CR8 exits
 ///   (`view::spec::intercepts`), and WBINVD exiting;
 /// - EPT and VPID for `root` and `tag`, as `Block::set_translation` sets them;
 /// - the block's bitmaps and injection, and no CR3-target value, TSC multiplier, or MSR list.
-pub open spec fn adopted(caps: VmxCaps, c: VmcsControls, root: u64, tag: u64) -> VmcsControls {
+pub open spec fn adopted(
+    caps: VmxCaps,
+    c: VmcsControls,
+    root: u64,
+    tag: u64,
+    user_wait: bool,
+) -> VmcsControls {
     VmcsControls {
         pin: ((caps.pinbased & 0xffff_ffff) | (c.pin as u64 & 0x29)) as u32,
         proc1: ((caps.procbased & 0xffff_ffff) | 0x9200_0008 | (c.proc1 as u64 & PROC_CHOSEN) | (
@@ -113,8 +133,8 @@ pub open spec fn adopted(caps: VmxCaps, c: VmcsControls, root: u64, tag: u64) ->
         } else {
             0
         })) as u32,
-        proc2: ((caps.procbased2 & 0xffff_ffff) | 0xa2 | (PROC2_NATIVE & (caps.procbased2 >> 32))
-            | (c.proc2 as u64 & 0x40)) as u32,
+        proc2: ((caps.procbased2 & 0xffff_ffff) | 0xa2 | (native(user_wait) & (caps.procbased2
+            >> 32)) | (c.proc2 as u64 & 0x40)) as u32,
         exit: ((caps.exit & 0xffff_ffff) | 0x3c_0204) as u32,
         entry: ((caps.entry & 0xffff_ffff) | 0xc004) as u32,
         cr3_target_count: 0,

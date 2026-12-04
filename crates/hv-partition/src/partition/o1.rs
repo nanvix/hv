@@ -37,6 +37,7 @@ pub mod dma;
 pub mod drops;
 pub mod memory;
 pub mod release;
+pub mod steps;
 pub mod system;
 pub mod table;
 pub mod units;

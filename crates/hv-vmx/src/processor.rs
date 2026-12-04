@@ -112,11 +112,18 @@ impl Cpu {
     }
 
     /// The controls with which `block` enters on this processor (`vmcs::spec::adopted`), with
-    /// the IA-32e mode control that the guest's EFER sets (`view::spec::in_mode`).
+    /// the IA-32e mode control that the guest's EFER sets (`view::spec::in_mode`), and user wait
+    /// and pause only for the root's blocks (`Block::child`).
     pub open(crate) spec fn entry_controls(&self, block: &Block) -> VmcsControls {
         let c = block.vmcs.checked;
         view::spec::in_mode(
-            vmcs::spec::adopted(self.caps@, c.controls, block.nested_root, block.vp_tag),
+            vmcs::spec::adopted(
+                self.caps@,
+                c.controls,
+                block.nested_root,
+                block.vp_tag,
+                !block.child,
+            ),
             c.guest.efer,
         )
     }
@@ -160,6 +167,7 @@ impl Cpu {
                     block.vmcs.checked.controls,
                     block.nested_root,
                     block.vp_tag,
+                    !block.child,
                 ),
             ),
             self.host,
@@ -176,6 +184,7 @@ impl Cpu {
             &block.vmcs.checked.controls,
             block.nested_root,
             block.vp_tag,
+            !block.child,
         );
         view::in_mode(&c, block.vmcs.checked.guest.efer)
     }
@@ -235,7 +244,9 @@ impl Cpu {
     {
         proof {
             use_type_invariant(self);
-            assert(crate::offer::spec::offer(self.caps@).allows(block.guest().intercepts));
+            assert(crate::offer::spec::offer(self.caps@, self.caps.spec_hypervisor()).allows(
+                block.guest().intercepts,
+            ));
         }
         block.vmcs.checked.host = copy_host(&self.host);
         block.vmcs.unchecked.host_sysenter_cs = self.host_sysenter_cs;
@@ -249,10 +260,11 @@ impl Cpu {
                 entered,
                 block.nested_root,
                 block.vp_tag,
+                !block.child,
                 block.vmcs.checked.guest.efer,
                 block.vmcs.unchecked.exception_bitmap,
             );
-            assert(block.guest().regs =~= old(block).guest().regs);
+            proofs::lemma_same_regs(*old(block), *block);
         }
     }
 
@@ -453,7 +465,13 @@ impl Processor for Cpu {
 
     proof fn lemma_controls_ok(&self, block: &Block) {
         if self.inv() {
-            proofs::lemma_controls_ok(self.caps@, self.shared, self.host, *block);
+            proofs::lemma_controls_ok(
+                self.caps@,
+                self.caps.spec_hypervisor(),
+                self.shared,
+                self.host,
+                *block,
+            );
         }
     }
 
@@ -534,7 +552,7 @@ impl Processor for Cpu {
         let saved = save(&block.vmcs);
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
-        let ran = unsafe { run::run(&self.caps, &mut block.vmcs) };
+        let ran = unsafe { run::run(&self.caps, &mut block.vmcs, &mut self.soft, block.child) };
         if matches!(ran, Err(run::NotRun::Failed(_))) {
             // A VMX instruction failed although the shadow passed the checks, which leaves the
             // VMCS's launch state unknown: the processor stops there.
@@ -555,6 +573,7 @@ impl Processor for Cpu {
                 block.vmcs.checked.controls,
                 block.nested_root,
                 block.vp_tag,
+                !block.child,
                 old(block).vmcs.checked.guest.efer,
             );
         }
