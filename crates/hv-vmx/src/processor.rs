@@ -44,6 +44,8 @@ use hv_virt::flush::Flush;
 use hv_virt::flush::spec::flushed;
 #[cfg(verus_only)]
 use hv_virt::guest::spec::{GuestState, ran};
+#[cfg(verus_only)]
+use hv_virt::guest::{Activity, Reg};
 use hv_virt::processor::Processor;
 use vstd::prelude::*;
 
@@ -59,6 +61,8 @@ use crate::vmcs::{self, Vmcs};
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -83,6 +87,19 @@ fn save(v: &Vmcs) -> (s: Saved)
         rsp: v.unchecked.rsp,
         sysenter_cs: v.unchecked.guest_sysenter_cs,
     }
+}
+
+/// Whether a child's run, from guest state `before` to `after`, kept what hv-virt's `enter`
+/// promises of it (`spec::child_kept`): IA32_DEBUGCTL gained no bit, and the processor isn't
+/// halted unless it was.
+fn child_kept(
+    before: &hv_hwspec::vmx::guest::VmcsGuest,
+    after: &hv_hwspec::vmx::guest::VmcsGuest,
+) -> (r: bool)
+    ensures
+        r == spec::child_kept(*before, *after),
+{
+    after.debugctl & !before.debugctl == 0 && (before.activity == 1 || after.activity != 1)
 }
 
 impl Cpu {
@@ -346,7 +363,8 @@ impl Cpu {
     /// prepared (`prepared`, whose guest state `saved` and soft registers `soft` hold) if the
     /// gate held the entry back or a machine check failed it, so that the guest didn't run; decodes the exit and checks
     /// the state that it saved if the guest ran; and puts back `saved` if that state fails the
-    /// checks or falls outside the form that hv-virt's view reads, or if the shadow failed them.
+    /// checks, falls outside the form that hv-virt's view reads, or breaks what a child's run keeps
+    /// (`child_kept`), or if the shadow failed them.
     fn conclude(
         &self,
         block: &mut Block,
@@ -392,6 +410,11 @@ impl Cpu {
             },
             info.exit.entered() && info.interrupted == Some(Injection::Nmi)
                 ==> !final(block).guest().nmi_blocked,
+            prepared.child ==> final(block).guest().reg(Reg::DebugCtl) & !prepared.guest().reg(
+                Reg::DebugCtl,
+            ) == 0,
+            prepared.child && prepared.guest().activity != Activity::Halted
+                ==> final(block).guest().activity != Activity::Halted,
             self.spec_valid(final(block)),
             final(block).vmcs.checked.controls == (VmcsControls {
                 event: 0,
@@ -433,6 +456,10 @@ impl Cpu {
             } else {
                 (Exit::MachineCheck { entry: true }, 0x8000_0029)
             };
+            proof {
+                let ghost d = prepared.guest().reg(Reg::DebugCtl);
+                assert(d & !d == 0) by (bit_vector);
+            }
             return ExitInfo { exit, insn_len: 0, interrupted: planned, reason };
         }
         block.vmcs.checked.controls.event = 0;
@@ -453,13 +480,21 @@ impl Cpu {
             Err(_) => None,
         };
         if let Some(info) = decoded {
-            proof {
-                proofs::lemma_kept_view(prepared, post);
+            // A child's run gives its IA32_DEBUGCTL no bit and doesn't halt it (hv-virt's
+            // `enter`): a state that breaks either goes back, as one that fails the checks does.
+            if !block.child || child_kept(&saved.guest, &block.vmcs.checked.guest) {
+                proof {
+                    proofs::lemma_kept_view(prepared, post);
+                    if prepared.child {
+                        proofs::lemma_child_kept(prepared, *block);
+                    }
+                }
+                return info;
             }
-            return info;
         }
         // The shadow failed the checks, so the guest didn't run, or the state that its exit saved
-        // fails them or falls outside the form that hv-virt's view reads.
+        // fails them, falls outside the form that hv-virt's view reads, or breaks what a child's
+        // run keeps.
 
         block.vmcs.checked.guest = saved.guest;
         block.vmcs.gprs = saved.gprs;
@@ -470,6 +505,9 @@ impl Cpu {
         }
         proof {
             proofs::lemma_kept_view(prepared, *block);
+            let ghost d = prepared.vmcs.checked.guest.debugctl;
+            assert(d & !d == 0) by (bit_vector);
+            proofs::lemma_child_kept(prepared, *block);
         }
         ExitInfo {
             exit: Exit::Unsupported { reason: u32::MAX },

@@ -34,9 +34,17 @@ pub open spec fn software_msr(index: u32) -> bool {
 }
 
 /// Whether the backend switches register `r` at every entry and exit, beside the VM transitions:
-/// IA32_SPEC_CTRL (hv-vmx: in its entry and exit stub).
+/// IA32_SPEC_CTRL, in hv-vmx's entry and exit stub, and CR2, DR0 to DR3, and DR6, which no VM
+/// transition switches, in hv-vmx's `run`: it loads a child's into the processor before each of
+/// the child's entries and saves them after the exit, and the root gets its own back at its next
+/// entry (`run::SoftSwitch`).
 pub open spec fn backend_switched(r: Reg) -> bool {
-    r == Reg::Msr(IA32_SPEC_CTRL)
+    match r {
+        Reg::Msr(index) => index == IA32_SPEC_CTRL,
+        Reg::Cr2 => true,
+        Reg::Dr(n) => n < 4 || n == 6,
+        _ => false,
+    }
 }
 
 /// Whether a child's instructions use register `r` without an exit. Accesses to CR8 exit, hv owns
@@ -54,13 +62,12 @@ pub open spec fn reachable(r: Reg) -> bool {
 }
 
 /// Whether hv switches register `r` in software, saving it at the end of a run and loading the
-/// next partition's before its entry: the general registers other than RSP, CR2, DR0 to DR3 and
-/// DR6, XCR0, a child's XSAVE components, and `SWITCHED_MSRS`.
+/// next partition's before its entry: the general registers other than RSP, XCR0, a child's XSAVE
+/// components, and `SWITCHED_MSRS`.
 pub open spec fn software_switched(r: Reg) -> bool {
     match r {
         Reg::Gpr(n) => n < 16 && n != 4,
-        Reg::Cr2 | Reg::Xcr0 => true,
-        Reg::Dr(n) => n < 4 || n == 6,
+        Reg::Xcr0 => true,
         Reg::Xstate(i) => child_xstate(i),
         Reg::Msr(index) => software_msr(index),
         _ => false,

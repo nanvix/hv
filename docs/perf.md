@@ -103,3 +103,10 @@ on bare metal:
   VMM's `MAP_GPA` and hvdrv's deposit calls give the executions per call, and `hvctl stats` the frames deposited.
 - One round's cost: `--bench-map`'s `map-large-first` against `map-large`, the same map once hv's pool holds its
   tables, divided by the rounds between the two.
+
+**A child's halts (by design, unmeasured).** hv forces HLT exiting for children on every platform, so that a child's
+VP never halts in its control block. Each HLT ends the dispatch: hv completes it, and the VMM gets `X64_HALT`. The
+VMM then parks the VP until its user-mode APIC has an interrupt that the VP can take, and dispatches it again. So
+each halt of an idle child is a round trip to the VMM, and each wake-up costs the VMM's scan and kick. Under nested
+VMX, HLT exiting was forced anyway, so only bare metal changes. To measure, on an Intel host on bare metal, with an
+idle Linux child: the `X64_HALT` messages that its VMM gets per second, and the CPU time of the VMM's VP threads.

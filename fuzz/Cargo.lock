@@ -224,6 +224,7 @@ dependencies = [
  "hv-intrinsics",
  "hv-mm",
  "hv-partition",
+ "hv-shootdown",
  "hv-spec",
  "hv-virt",
  "verus_state_machines_macros",

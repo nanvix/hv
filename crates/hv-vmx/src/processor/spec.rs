@@ -180,4 +180,12 @@ pub open spec fn accepts(caps: VmxCaps, s: GuestState) -> bool {
     guest_modeled(guest(s)) && guest_state_ok(caps, controls(s), guest(s))
 }
 
+/// What hv-virt's `Processor::enter` promises of a child's run, on its guest state before the run
+/// (`before`) and after it (`after`): IA32_DEBUGCTL gains no bit, and the processor isn't in the
+/// HLT activity state (1) unless it was.
+pub open spec fn child_kept(before: VmcsGuest, after: VmcsGuest) -> bool {
+    &&& after.debugctl & !before.debugctl == 0
+    &&& before.activity != 1 ==> after.activity != 1
+}
+
 } // verus!
