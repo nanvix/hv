@@ -33,7 +33,8 @@
 //! domain maps and those hidden since the last drain (`Iommu::lemma_dma_reach`), and writes that
 //! miss those tables keep the invariant (`Iommu::lemma_dma_framed`). So do fills, evictions,
 //! drains, hides, and reveals (`Iommu::lemma_dma_fill`, `Iommu::lemma_dma_evict`,
-//! `Iommu::lemma_dma_drain`, and `Iommu::lemma_dma_kept`).
+//! `Iommu::lemma_dma_drain`, and `Iommu::lemma_dma_kept`), and calls that keep each unit's
+//! capabilities and the root table, such as `Iommu::next_fault` (`Iommu::lemma_dma_same`).
 
 use crate::context::ROOT_DID;
 use hv_hwspec::addr::{DmaAddr, PhysAddr, PhysMem, frame_number};
