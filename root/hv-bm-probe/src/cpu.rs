@@ -54,7 +54,7 @@ impl Subleaves {
             0x4 | 0x8000_001d => Subleaves::Caches,
             0x7 | 0x14 | 0x17 | 0x18 | 0x1d | 0x20 => Subleaves::Counted,
             0xb | 0x1f | 0x8000_0026 => Subleaves::Levels,
-            0xd | 0xf | 0x10 | 0x12 | 0x1b | 0x23 | 0x24 | 0x8000_0020 => Subleaves::Sparse,
+            0xd | 0xf | 0x10 | 0x12 | 0x1b | 0x1e | 0x23 | 0x24 | 0x8000_0020 => Subleaves::Sparse,
             _ => Subleaves::None,
         }
     }
@@ -95,8 +95,9 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-/// CPU `n`'s leaves: each range's up to its last leaf, at most `RANGE` of them, and the
-/// hypervisor's only if CPUID.1 says that one runs the CPU.
+/// CPU `n`'s leaves: each range's up to its last leaf, and at most its first `RANGE` leaves, and the
+/// hypervisor's only if CPUID.1 says that one runs the CPU. A range whose last leaf comes before its
+/// first has only that first leaf.
 fn read(cpu: &dyn Cpu, n: u32) -> io::Result<Leaves> {
     let mut leaves = Leaves::new();
     for first in [BASIC, HYPERVISOR, EXTENDED] {
@@ -104,11 +105,7 @@ fn read(cpu: &dyn Cpu, n: u32) -> io::Result<Leaves> {
             continue;
         }
         let last = cpu.cpuid(n, first, 0)?[EAX];
-        let count = if (first..first + RANGE).contains(&last) {
-            last - first + 1
-        } else {
-            1
-        };
+        let count = last.checked_sub(first).map_or(1, |past| past.min(RANGE - 1) + 1);
         for leaf in first..first + count {
             read_leaf(cpu, n, leaf, &mut leaves)?;
         }

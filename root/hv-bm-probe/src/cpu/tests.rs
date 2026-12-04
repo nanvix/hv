@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{collect, read};
+use super::{RANGE, collect, read};
 use crate::Ctx;
 use crate::testing::{FakeCpu, ctx, file, scratch};
 
@@ -34,6 +34,8 @@ fn hybrid() -> FakeCpu {
             ((0xd, 1), [0xf, 0, 0x1900, 0]),
             ((0xd, 9), [8, 0xa80, 0, 0]),
             ((0x1a, 0), [core_type << 24, 0, 0, 0]),
+            // The TMUL leaf's subleaf 1, with AMX-FP8.
+            ((0x1e, 1), [0x10, 0, 0, 0]),
             ((0x8000_0000, 0), [0x8000_0008, 0, 0, 0]),
             ((0x8000_0008, 0), [0x3027, 0x1234, 0, 0]),
         ];
@@ -56,7 +58,7 @@ fn machine(dir: &Path, cpu: FakeCpu) -> Ctx {
 #[test]
 fn reads_each_leafs_subleaves_as_the_leaf_says() {
     let leaves = read(&hybrid(), 1).unwrap();
-    for read in [(4, 1), (7, 1), (7, 2), (0xb, 1), (0xd, 9), (0x1f, 0)] {
+    for read in [(4, 1), (7, 1), (7, 2), (0xb, 1), (0xd, 9), (0x1e, 1), (0x1f, 0)] {
         assert!(leaves.contains_key(&read), "{read:x?}");
     }
     for skipped in [(4, 2), (4, 3), (7, 3), (0xb, 2), (0xd, 2), (0x4000_0000, 0)] {
@@ -94,6 +96,16 @@ fn reads_only_the_first_leaf_of_a_range_whose_last_is_outside_it() {
         .filter(|(leaf, _)| leaf >> 31 == 1)
         .collect();
     assert_eq!(extended, [(0x8000_0000, 0)]);
+}
+
+#[test]
+fn reads_the_first_leaves_of_a_range_longer_than_the_probe_reads() {
+    let mut cpu = hybrid();
+    cpu.leaves.insert((0, 0x8000_0000, 0), [u32::MAX, 0, 0, 0]);
+    let leaves = read(&cpu, 0).unwrap();
+    let extended: Vec<_> = leaves.into_keys().map(|(leaf, _)| leaf).collect();
+    assert_eq!(extended.last(), Some(&(0x8000_0000 + RANGE - 1)));
+    assert!(extended.contains(&0x8000_0008));
 }
 
 #[test]
