@@ -8,13 +8,10 @@ The bring-up checklist for running hv on real hardware. It follows PLAN.md §3.3
 > supports bare metal only on the Intel families whose firmware sets MSR_BIOS_DONE's IA_UNTRUSTED: the 12th
 > generation Core and later, and no 6th to 10th generation part (owner decision, 2026-12-04).
 >
-> On `main`, hv brings VT-d up and applies its VT-d refusals, boots the root (`root-linux-boot`, #742), and has
-> crash diagnostics' runtime (`crash-diagnostics`, #866): the panic screen, its delay, and the replay of the
-> previous boot's log. One part isn't on `main` yet:
->
-> - **The platform lock table** (#1264, #1265): hv refuses to start while firmware leaves a lock bit open (#1257,
->   #1262), and it refuses a host bridge whose lock bits it doesn't know. Until its table of host bridges is on
->   `main`, it knows none, so it refuses every host bridge ([what hv refuses](#what-hv-refuses-on-bare-metal)).
+> On `main`, hv checks the platform's lock bits on the host bridges that its table knows, and refuses any other
+> host bridge (#1257, #1262, #1264, #1265; [what hv refuses](#what-hv-refuses-on-bare-metal)). It brings VT-d up
+> and applies its VT-d refusals, boots the root (`root-linux-boot`, #742), and has crash diagnostics' runtime
+> (`crash-diagnostics`, #866): the panic screen, its delay, and the replay of the previous boot's log.
 
 ## Safety rules
 
@@ -150,10 +147,6 @@ to the end.
    logged in automatically (on the display too, with `--autologin-tty1`). Root has no password: log in over SSH
    with the key that the image build generated, `ssh -i target/images/ssh/id_ed25519 root@<address>`, or with one
    that `--ssh-key` added.
-
-Until hv's lock table is on `main` ([status](#bare-metal)), a stick gets as far as hv's platform lock check, early
-in its start-up: hv refuses the host bridge, shows the refusal on its panic screen, and resets, so step 3's VT-d
-bring-up and root boot, and step 4, wait for the table.
 
 ## Debugging
 
