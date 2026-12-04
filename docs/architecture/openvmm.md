@@ -107,11 +107,12 @@ sequenceDiagram
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
   always readable, and writable or executable as asked. A range that the guest may not write is RAM that the chipset
   makes read-only, such as the PC's shadow of its firmware below 1 MiB, since OpenVMM's ROMs are device regions,
-  which `virt_hv` refuses (below). It's mapped from a writable copy, read-only for the guest, whose source must stay
-  unchanged while the copy is mapped, until `virt_hv` maps the ranges that `hvdrv` pins for reading alone directly
-  ([memory](memory.md#child-ram-pinning-and-mapping)). Device models and the emulator then reach guest memory
-  through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root devices can DMA
-  into it too, and I/O to RAM that's mapped in place, not from a copy, can be zero-copy.
+  which `virt_hv` refuses (below). `virt_hv` maps such a range in place when `hvdrv` can pin it for reading alone,
+  as it can OpenVMM's RAM ([memory](memory.md#child-ram-pinning-and-mapping)). Otherwise, as when `hvdrv` refuses
+  the memory or another mapping already holds its frames, it maps a writable snapshot copy, read-only for the
+  guest, whose source must stay unchanged while the copy is mapped. Device models and the emulator then reach guest
+  memory through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root devices can
+  DMA into it too, and I/O to RAM that's mapped in place, not from a copy, can be zero-copy.
 - **What can be guest memory:** so that `hvdrv` can pin it long-term for writing, the VMM allocates child RAM as
   anonymous, memfd, or hugetlbfs memory, shared or not, but never as a shared mapping of a regular file, which Linux
   doesn't pin that way. `hvdrv` pins a snapshot of the pages, so in v0 the VMM unmaps a range from the child before
@@ -238,8 +239,6 @@ children a TSC-based reference page instead of a clock MSR that exits on every r
 
 ## Open points
 
-- Mapping a range that the guest may not write through `hvdrv`'s pins for reading alone, instead of a copy
-  (`openvmm-virt-hv`).
 - Guest memory whose mapping changes while it's mapped, such as OpenVMM's device regions, which v0 refuses: either
   `virt_hv` unmaps a range in hv whenever OpenVMM changes it, or `hvdrv` follows the VMM's address space itself, as
   an MMU notifier would, which would change `hvdrv`'s design and is the owner's call (`openvmm-virt-hv`, later).
