@@ -61,7 +61,9 @@ pub enum Exit {
     Xsetbv,
     /// GETSEC (VMX only; SVM's SKINIT is a virtualization instruction).
     Getsec,
-    /// A virtualization instruction other than the hypercall instruction.
+    /// A virtualization instruction other than the hypercall instruction, or another instruction
+    /// that hv hides and refuses the same way (SVM: RDPRU, which reads APERF and MPERF at any CPL,
+    /// past the MSR policy): hv injects #UD.
     VirtInstruction,
     /// VMCALL (SVM: VMMCALL).
     Hypercall,
