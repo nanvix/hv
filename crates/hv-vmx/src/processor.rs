@@ -425,6 +425,11 @@ impl Processor for Cpu {
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
         let ran = unsafe { run::run(&self.caps, &mut block.vmcs) };
+        if matches!(ran, Err(run::NotRun::Failed(_))) {
+            // A VMX instruction failed although the shadow passed the checks, which leaves the
+            // VMCS's launch state unknown: the processor stops there.
+            stall();
+        }
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
@@ -452,8 +457,8 @@ impl Processor for Cpu {
         if let Some(info) = decoded {
             return info;
         }
-        // The guest didn't run, or the state that its exit saved fails the checks or falls
-        // outside the form that hv-virt's view reads.
+        // The shadow failed the checks, so the guest didn't run, or the state that its exit saved
+        // fails them or falls outside the form that hv-virt's view reads.
 
         block.vmcs.checked.guest = saved.guest;
         block.vmcs.gprs = saved.gprs;
