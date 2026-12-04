@@ -453,6 +453,7 @@ dependencies = [
  "hv-hypercall",
  "hv-intrinsics",
  "hv-mm",
+ "hv-paging",
  "hv-partition",
  "hv-shootdown",
  "hv-spec",
