@@ -20,7 +20,7 @@ line, and hv's settings. Those are the serial port, the log level, the size of h
 its deposit pool, the most partitions that it holds, the root's included, and how long hv shows its panic screen
 before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
 most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
-21 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
+50 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
 of being ignored. Two more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU, and `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
@@ -67,15 +67,19 @@ clear on any thread shuts the machine down. It then parks the sibling in hv for 
 
 ## VT-d first
 
-hv first checks the platform's lock bits (owner decision, 2026-12-01). Firmware locks the host bridge's registers
-that place memory (GGC, PAVPC, DPR, TOM, TOUUD, BDSM, BGSM, TSEGMB, TOLUD, and REMAPBASE, REMAPLIMIT, and
-MESEG_MASK where present), and MSR_LT_LOCK_MEMORY, and it closes SMRAM: SMRAMC's D_LCK where present, and SMRR
-valid over a range. hv reads them through the legacy PCI configuration ports and `rdmsr`, where an MSR that the
-processor doesn't have counts as open, by the host bridge's datasheet family, which hv-boot's table gives from its
-PCI IDs. On the families that have it, MSR_BIOS_DONE's IA_UNTRUSTED closes the memory-map registers instead. hv
-refuses to start if a lock is open, or if it doesn't know the host bridge, as on servers and AMD platforms, unless
-the development-only `unsafe_unlocked_platform` says otherwise. The families' table isn't on `main` yet ([open
-points](#open-points)), so for now hv refuses every host bridge without that setting.
+hv first checks the platform's lock bits (owner decision, 2026-12-01). It knows the host bridges of the Intel Core
+lines whose datasheets hv-boot's table follows (`locks::table`, a hardware model): the 11th generation's UP3, UP4,
+and H35 lines, the 12th generation's S and H lines, and the 13th and 14th generations' S lines. On those, firmware
+ends its work by setting MSR_BIOS_DONE's IA_UNTRUSTED on every thread, after which software outside SMM, the root
+included, can only read the host bridge's registers that place memory, MCHBAR, PCIEXBAR, DMIBAR, and the IOMMU's
+register windows. hv requires IA_UNTRUSTED on every thread; SMRR valid over a range that covers TSEG, the SMRAM that
+the host bridge places between TSEGMB and BGSM, the same on every CPU, which keeps software outside SMM out of SMRAM;
+and, as defense in depth, the lock bits of GGC, PAVPC, DPR, PAM0 (which locks every PAM register), TOM, TOUUD, BDSM,
+BGSM, TSEGMB, and TOLUD. It reads them through the legacy PCI configuration ports and `rdmsr`, where an MSR that the
+processor doesn't have counts as open; each AP compares its SMRR with the bootstrap processor's before it comes
+online, and one whose SMRR differs stays offline. hv refuses to start if a lock is open, if SMRR doesn't cover TSEG
+on every CPU, or if it doesn't know the host bridge, as on other Intel lines, servers, and AMD platforms, unless the
+development-only `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 refuses a DMAR without units, a unit outside PCI segment 0, the only one
@@ -115,8 +119,9 @@ Why this order:
 - Devices can keep doing DMA after ExitBootServices. Until VT-d is up, nothing stops them from writing to hv's
   memory, so the exposed window ends before hv builds anything it relies on.
 - An open lock bit would let the root remap memory around hv, or write SMM code, which runs above hv, so hv doesn't
-  start at all. The IOMMU's register windows, MCHBAR, and PCIEXBAR have no lock bit: keeping the root from moving
-  them is the root's policy's work (`root-vmx`).
+  start at all. On the lines that hv knows, IA_UNTRUSTED also keeps the IOMMU's register windows, MCHBAR, and
+  PCIEXBAR read-only outside SMM. Older families, where only a root policy over the host bridge's registers could
+  keep them in place, are refused.
 - Without draining, a DMA write translated before an unmap could still land after it, in the frame's next owner, so
   hv doesn't start on such VT-d hardware either.
 - Without a catch-all unit, a device that no unit lists would bypass VT-d altogether, so hv doesn't start without
@@ -160,7 +165,7 @@ ABI crate, and carries:
 - where the loader put hv, the root kernel, the initramfs, and the command line;
 - hv's reserved memory, which the loader places below 512 GiB when it can: hv's VT-d structures come from it, and a
   VT-d unit ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its
-  size is the one that the boot configuration sets, plus 21 KiB for each partition up to the partition cap, which
+  size is the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which
   BootInfo carries too;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
@@ -454,8 +459,9 @@ services.
 
 ## Open points
 
-- The lock-bit check's families' table, by datasheet family, which the owner approves as a hardware model
-  (`vtd-iommu`). Until it lands, hv refuses every host bridge unless `unsafe_unlocked_platform` is set.
+- More host bridges for the lock-bit check (`vtd-iommu`): the other lines of the 11th to 14th generations, as their
+  datasheets' register volumes are reviewed, and the older families, whose memory map has lock bits but no
+  IA_UNTRUSTED, which would also need a root policy over the host bridge's registers (the owner's call).
 - The register state that INIT and SIPI give a root vCPU (`root-vmx`).
 - Exercising firmware VT-d takeover on the bare-metal test machine if QEMU can't, and the protected memory regions'
   turn-off, which QEMU's unit, having none, can't show (`vtd-iommu`).

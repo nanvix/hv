@@ -56,12 +56,19 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         let version = version(&String::from_utf8_lossy(&output));
         Ok(version.is_some_and(|version| version >= (11, 2)))
     };
-    let (accel, cpu) = match (args.accel, scenario.vmx) {
-        (Accel::Tcg, false) => ("tcg", "max"),
-        (Accel::Tcg, true) => bail!("{name} needs VT-x, which only WHPX provides"),
-        (Accel::Whpx, _) if exposes_vmx()? => ("whpx", "host"),
-        (Accel::Whpx, false) => ("whpx", "host,-vmx"),
-        (Accel::Whpx, true) => bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on"),
+    let (accel, cpu) = match (args.accel, scenario.vmx, scenario.svm) {
+        (Accel::Tcg, false, false) => ("tcg", "max"),
+        // TCG runs SVM with nested paging, without next-RIP saving, decode assists, flush-by-ASID,
+        // or virtual NMIs, which the SVM backend does without (docs/PLAN.md section 7.6).
+        (Accel::Tcg, false, true) => ("tcg", "max,+svm,+npt"),
+        (Accel::Tcg, true, _) => bail!("{name} needs VT-x, which only WHPX provides"),
+        // On an AMD host, WHPX exposes nested SVM with `host`.
+        (Accel::Whpx, false, true) => ("whpx", "host"),
+        (Accel::Whpx, _, false) if exposes_vmx()? => ("whpx", "host"),
+        (Accel::Whpx, false, false) => ("whpx", "host,-vmx"),
+        (Accel::Whpx, true, _) => {
+            bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on")
+        }
     };
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
@@ -223,11 +230,15 @@ fn boot_kernel(
             .get(package)
             .with_context(|| format!("{package} isn't a bare-metal package"))
     };
-    match (&kernel.package, &kernel.image) {
-        (Some(package), _) => command.arg("-kernel").arg(image(package)?),
-        (None, Some(path)) => command.arg("-kernel").arg(built(workspace, path)?),
-        (None, None) => bail!("[kernel] needs package or image"),
+    let elf = match (&kernel.package, &kernel.image, &kernel.manifest) {
+        (Some(package), _, _) => image(package)?.clone(),
+        (None, Some(path), _) => built(workspace, path)?,
+        (None, None, Some(manifest)) => {
+            build::build_crate(workspace, &workspace.root.join(manifest), release)?
+        }
+        (None, None, None) => bail!("[kernel] needs package, image, or manifest"),
     };
+    command.arg("-kernel").arg(elf);
     if let Some(cmdline) = &kernel.cmdline {
         command.args(["-append", cmdline]);
     }
