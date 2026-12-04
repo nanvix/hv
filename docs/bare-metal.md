@@ -393,10 +393,12 @@ The runner's own record, which it rewrites at each milestone and before each reb
   "format": 1,
   "run": "lab-a-001",
   "started": "2026-01-01T09:00:12Z",
-  "boots": 4,
+  "boots": 3,
   "step": 1,
   "attempt": 0,
   "test": 1,
+  "step_started": "2026-01-01T09:06:30Z",
+  "step_boots": [1, 2],
   "status": "launched",
   "results": [{ "step": "probe", "result": "passed", "boots": [0], "reason": null }],
   "end": null
@@ -407,8 +409,9 @@ The runner's own record, which it rewrites at each milestone and before each reb
 |---|---|
 | `started`, `boots` | When the run's first boot started, and how many boots it has had |
 | `step`, `attempt`, `test` | The current step's index in the plan, its attempt, and the index of its next test, all from 0 |
+| `step_started`, `step_boots` | When the current attempt's first boot started, which its timeout counts from, and the attempt's boots so far, which tell the first boot of `panic-then-replay` from its second |
 | `status` | The current step's progress: `launched` (its boot started), `up` (its OS came up: native Linux, or the root under hv), `done`, `failed`, `timeout`, or `hung` |
-| `results` | One entry per finished step: its name, its result (`passed`, `failed`, `timeout`, `hung`, or `skipped`), its boots, and its first error line or null |
+| `results` | One entry per finished step: its name, its result (`passed`, `failed`, `timeout`, `hung`, or `skipped`), its last attempt's boots, and its first error line or null |
 | `end` | Null while the run goes on, and then why it ended: `plan-done`, `budget`, `max-boots`, `stopped` (a step failed with `on_failure = "stop"`), `bad-plan`, or `bad-state` |
 
 When a boot finds the current step `launched` but not `up`, the step's last boot failed before its OS came up, as
@@ -442,7 +445,7 @@ directory itself.
 {
   "format": 1,
   "run": "lab-a-001",
-  "seq": 3,
+  "seq": 2,
   "step": "hv-release",
   "attempt": 0,
   "stage": "hv",
@@ -487,11 +490,14 @@ The probe runs hv's own refusal checks on the machine's records, and lists them 
 }
 ```
 
-- `verdict` is `pass`, `refuse`, or `unknown`.
-- `message` is the line that hv would log, after `hv: error: `, so the report compares the first predicted refusal
-  with the one that hv logged.
+- `verdict` is `pass`, `refuse`, or `unknown`, which marks a check that only hvloader's record can decide, such as
+  the frame table's: the replay decides it.
+- `message` is the line that hv would log, after `hv: error: `. The report looks for the predicted refusals in hv's
+  log, in order, and flags each one that hv didn't log, and each refusal that hv logged but the probe didn't
+  predict. Not every refusal stops hv: one that keeps the root from booting lets hv run on without it.
 - `children_on_every_cpu` says whether every CPU enumerates the bootstrap processor's IA32_SPEC_CTRL controls, which
-  hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't.
+  hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by x2APIC ID, as
+  hv's log names them.
 
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.
@@ -512,10 +518,10 @@ configuration space, at 00:00.0, and 2 for an MSR), an offset or an index (`u32`
 | 2 | UEFI memory map | The descriptor size and version (`u32` each), then the descriptors, as GetMemoryMap returned them for ExitBootServices: the map that BootInfo describes |
 | 3 | DMAR | The DMAR table, as the firmware's XSDT points at it; no section without one |
 | 4 | CPUID | 24-byte records from the bootstrap processor, for each leaf that hv reads, 80000008H included: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each) |
-| 5 | MSRs | Readings of the VMX capabilities that size the root's EPT, and of IA32_TME_ACTIVATE where CPUID reports TME-MK. hvloader reads only MSRs that CPUID enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record |
+| 5 | MSRs | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
 | 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's configuration, its IDs at offset 0 included, and the bootstrap processor's MSRs. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
 | 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |
-| 8 | VT-d at hand-over | 64-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); GSTS and PMEN (`u32`); RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
+| 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
 
 A native boot writes sections 2 to 6 and 8, and a boot of hv writes them all. hv's link address and image size come
 from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless ExitBootServices failed
