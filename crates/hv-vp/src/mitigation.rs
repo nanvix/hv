@@ -121,16 +121,21 @@ pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
 /// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
 pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 
-/// What a CPU enumerates for its mitigations: CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX,
-/// and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as Intel does, and
-/// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, which
-/// reads as 0 where the leaf doesn't exist.
+/// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX, and
+/// CPUID.1:EAX, whose family AMD's vulnerabilities go by; CPUID.(EAX=7,ECX=0):EDX,
+/// CPUID.(EAX=7,ECX=2):EDX, and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as
+/// Intel does; and CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls
+/// instead, and CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enumerated {
+    pub vendor: [u32; 3],
+    pub leaf1_eax: u32,
     pub leaf7_edx: u32,
     pub leaf7_2_edx: u32,
     pub arch_capabilities: u64,
     pub leaf8000_0008_ebx: u32,
+    pub leaf8000_0021_eax: u32,
+    pub leaf8000_0021_ecx: u32,
 }
 
 /// How hv mitigates Branch History Injection.
@@ -166,6 +171,57 @@ pub struct SpecCtrl {
 }
 
 impl Enumerated {
+    /// The CPU is AMD's, or Hygon's, whose family 18h is AMD's Zen: CPUID.0's vendor is
+    /// "AuthenticAMD" or "HygonGenuine".
+    pub open spec fn spec_amd(self) -> bool {
+        ||| self.vendor[0] == 0x6874_7541 && self.vendor[1] == 0x6974_6e65 && self.vendor[2]
+            == 0x444d_4163
+        ||| self.vendor[0] == 0x6f67_7948 && self.vendor[1] == 0x6e65_476e && self.vendor[2]
+            == 0x656e_6975
+    }
+
+    /// Whether the CPU is AMD's, as `spec_amd` says.
+    #[verifier::when_used_as_spec(spec_amd)]
+    pub fn amd(self) -> (r: bool)
+        ensures
+            r == self.amd(),
+    {
+        (self.vendor[0] == 0x6874_7541 && self.vendor[1] == 0x6974_6e65 && self.vendor[2]
+            == 0x444d_4163) || (self.vendor[0] == 0x6f67_7948 && self.vendor[1] == 0x6e65_476e
+            && self.vendor[2] == 0x656e_6975)
+    }
+
+    /// The CPU's family, from CPUID.1:EAX: the base family, plus the extended family where the
+    /// base is 0Fh.
+    pub open spec fn spec_family(self) -> u32 {
+        let base = (self.leaf1_eax >> 8u32) & 0xfu32;
+        if base == 0xfu32 {
+            (base + ((self.leaf1_eax >> 20u32) & 0xffu32)) as u32
+        } else {
+            base
+        }
+    }
+
+    /// The CPU's family, as `spec_family` says.
+    #[verifier::when_used_as_spec(spec_family)]
+    pub fn family(self) -> (f: u32)
+        ensures
+            f == self.family(),
+    {
+        let eax = self.leaf1_eax;
+        let base = (eax >> 8u32) & 0xfu32;
+        if base == 0xfu32 {
+            let extended = (eax >> 20u32) & 0xffu32;
+            assert(extended <= 0xffu32) by (bit_vector)
+                requires
+                    extended == (eax >> 20u32) & 0xffu32,
+            ;
+            base + extended
+        } else {
+            base
+        }
+    }
+
     /// IA32_ARCH_CAPABILITIES as hv reads it: 0 where CPUID says it doesn't exist.
     pub open spec fn caps(self) -> u64 {
         if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
