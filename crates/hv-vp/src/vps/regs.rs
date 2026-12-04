@@ -27,8 +27,12 @@ use super::blocks::Blocks;
 use crate::directory::Records;
 use crate::record::{Record, XsaveArea};
 #[cfg(verus_only)]
+use proofs::*;
+#[cfg(verus_only)]
 use spec::*;
 
+#[cfg(verus_keep_ghost)]
+pub(super) mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
