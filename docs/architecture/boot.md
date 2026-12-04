@@ -64,12 +64,14 @@ clear on any thread shuts the machine down. It then parks the sibling in hv for 
 
 hv parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It
 checks that firmware locked the chipset registers that could remap memory or move the IOMMU's registers, and it
-refuses to start if a lock bit is open. It also refuses to start unless every unit drains and needs no write-buffer
-flushing (RWBF clear), as its hardware model assumes. A unit of version 2 or later always drains, and an older one
-must drain on request (CAP.DRD and DWD), which hv then always asks for: that is how QEMU's intel-iommu, which
-reports version 1.0, passes. hv also refuses units in caching mode (CAP.CM, as virtual IOMMUs report it), which may
-cache non-present entries, units without queued invalidation or 4-level second-stage tables, and units whose maximum
-guest address width (CAP.MGAW) is under 30 bits, narrower than the 1-GiB pages that its IOTLB model covers. It
+refuses to start if a lock bit is open. It refuses a DMAR without units, a unit outside PCI segment 0, the only one
+that v0 drives, and register bases that are 0, not 4-KByte-aligned, or shared by two units. It also refuses to
+start unless every unit drains and needs no write-buffer flushing (RWBF clear), as its hardware model assumes. A unit
+of version 2 or later always drains, and an older one must drain on request (CAP.DRD and DWD), which hv then always
+asks for: that is how QEMU's intel-iommu, which reports version 1.0, passes. hv also refuses units in caching mode
+(CAP.CM, as virtual IOMMUs report it), which may cache non-present entries, units without queued invalidation or
+4-level second-stage tables, and units whose maximum guest address width (CAP.MGAW) is under 30 bits, narrower than
+the 1-GiB pages that its IOTLB model covers. It
 also refuses to start unless one unit is the catch-all, whose DMAR entry covers every PCI device that no other unit
 lists (INCLUDE_PCI_ALL): a device that no unit covers would reach memory untranslated. QEMU's DMAR lists its devices
 explicitly instead, so a development-only `hv.toml` override, off by default and documented as unsafe, lets hv
@@ -114,7 +116,7 @@ Each unit goes through the same steps:
 Every unit uses the same tables: one root table, whose entries all reference one context table, whose entries all
 send their requester to the identity domain (domain ID 1, 4-level second-stage tables, translation type 00b, which
 blocks translated requests). On a unit that doesn't snoop its table walks (ECAP.C = 0, as on QEMU), hv writes each
-changed table line back from the CPU caches.
+changed table line back from the CPU caches, with CLFLUSH: hv doesn't start on a processor without it.
 
 ## The BootInfo hand-off
 
@@ -205,7 +207,7 @@ page's place below 1 MiB allows.
 The AP then:
 - moves onto hv's page tables, with the protections that their entries assume, before it touches anything
   outside hv's image;
-- loads its own GDT, TSS, and IDT, with CR4.MCE already set;
+- loads its own GDT, TSS, and IDT, with CR4.MCE already set where CPUID reports machine-check exceptions;
 - switches its local APIC to x2APIC mode;
 - marks itself online.
 
