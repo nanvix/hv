@@ -76,6 +76,28 @@ proof fn lemma_to_root(s: State, cpu: CpuId, exit: Exit, info: ExitInfo)
     }
 }
 
+/// Changing the fields of a partition that the invariant doesn't read preserves it: its
+/// properties, its hypercall policy and page, and its remote flushes.
+pub proof fn lemma_part_update(s: State, q: PartitionId, part: Partition)
+    requires
+        inv(s),
+        s.partitions.contains_key(q),
+        part == (Partition {
+            props: part.props,
+            hypercall_policy: part.hypercall_policy,
+            hypercall_page: part.hypercall_page,
+            ..s.partitions[q]
+        }),
+    ensures
+        inv(s.with_partition(q, part)),
+{
+    let t = s.with_partition(q, part);
+    assert(t.partitions.dom() =~= s.partitions.dom());
+    lemma_shared_kept(s, t);
+    lemma_run_pages_kept(s, t);
+    crate::hypercall::memory::proofs::lemma_children_kept(s, t);
+}
+
 /// A child VP's access to the hypercall page's MSRs preserves the invariant: it changes only the
 /// partition's page and the VP's registers.
 proof fn lemma_page_access(s: State, v: VpRef, msr: nat, write: bool, info: ExitInfo)
@@ -105,9 +127,7 @@ proof fn lemma_page_access(s: State, v: VpRef, msr: nat, write: bool, info: Exit
             HypercallPage { msr: value, ..page }
         };
         let t = s.with_partition(v.partition, Partition { hypercall_page: page, ..part });
-        assert(t.partitions.dom() =~= s.partitions.dom());
-        lemma_shared_kept(s, t);
-        lemma_run_pages_kept(s, t);
+        lemma_part_update(s, v.partition, Partition { hypercall_page: page, ..part });
         assert(t.vp(v) == s.vp(v));
         lemma_vp_update(t, v, Vp { regs: msr_written(regs, info), ..s.vp(v) });
     }
