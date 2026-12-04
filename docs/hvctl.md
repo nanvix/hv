@@ -101,10 +101,10 @@ period lets the next tick nest, until the firmware's stack overflows. Linux swit
 when it runs with the HV#1 interface.
 
 `args` can name the backend too, to give it options, as `--hypervisor hv:<key>=<value>,...`; `hvctl` then leaves
-out its own `--hypervisor hv`. From the fork's commit 504b7208 on, `stimer_floor_ms=<n>` sets the shortest period
-of the guest's periodic synthetic timers, which mu_msvm's tick uses: 50 ms by default, so that slow exits don't let
-the ticks nest; more for a host whose exits are slower still; 0 for none. The root runs no other backend, so a
-manifest that names another is invalid.
+out its own `--hypervisor hv`. The backend's `stimer_floor_ms=<n>` sets the shortest period of the guest's periodic
+synthetic timers, which mu_msvm's tick uses: 50 ms by default, so that slow exits don't let the ticks nest; more for
+a host whose exits are slower still; 0 for none. The floor is a v0 limit ([OpenVMM on hv](architecture/openvmm.md)).
+The root runs no other backend, so a manifest that names another is invalid.
 
 The partition's service ends with the guest. OpenVMM exits with status 0 when the guest powers off, so the service
 stops. It exits with status 3 when the guest resets, as Linux does on a reboot, and with 4 when it triple-faults.

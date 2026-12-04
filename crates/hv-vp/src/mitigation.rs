@@ -4,7 +4,8 @@
 //! The speculation mitigations that hv applies on every partition change, chosen from what each
 //! CPU enumerates (docs/architecture/partitions-and-world-switch.md, "Speculation mitigations").
 //! Hybrid CPUs enumerate differently by core type (RFDS affects only the Alder Lake E-cores), so
-//! each CPU chooses its own from its own CPUID and IA32_ARCH_CAPABILITIES.
+//! each CPU chooses its own from its own CPUID and IA32_ARCH_CAPABILITIES. Intel enumerates IBPB
+//! and IA32_SPEC_CTRL's controls in CPUID leaf 7, and AMD in leaf 80000008H, so hv reads both.
 //!
 //! When each applies:
 //! - IBPB, on every partition change: before hv enters a child after the root, and before it
@@ -60,6 +61,29 @@ pub const BHI_CTRL: u32 = 1 << 4;
 /// RRSBA_CTRL, DDPD_U, and BHI_CTRL.
 pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
 
+/// AMD's CPUID.80000008H:EBX IBPB: IA32_PRED_CMD has IBPB.
+pub const AMD_IBPB: u32 = 1 << 12;
+
+/// AMD's CPUID.80000008H:EBX IBRS: IA32_SPEC_CTRL has IBRS.
+pub const AMD_IBRS: u32 = 1 << 14;
+
+/// AMD's CPUID.80000008H:EBX STIBP: IA32_SPEC_CTRL has STIBP.
+pub const AMD_STIBP: u32 = 1 << 15;
+
+/// AMD's CPUID.80000008H:EBX SSBD: IA32_SPEC_CTRL has SSBD.
+pub const AMD_SSBD: u32 = 1 << 24;
+
+/// AMD's CPUID.80000008H:EBX PSFD: IA32_SPEC_CTRL has PSFD.
+pub const AMD_PSFD: u32 = 1 << 28;
+
+/// AMD's CPUID.80000008H:EBX bits of which any one enumerates IA32_SPEC_CTRL: IBRS, STIBP, and
+/// SSBD.
+pub const AMD_SPEC_CTRL_MSR: u32 = AMD_IBRS | AMD_STIBP | AMD_SSBD;
+
+/// AMD's CPUID.80000008H:EBX bits that enumerate controls of IA32_SPEC_CTRL: IBRS, STIBP, SSBD, and
+/// PSFD.
+pub const AMD_SPEC_CTRL_CONTROLS: u32 = AMD_SPEC_CTRL_MSR | AMD_PSFD;
+
 /// IA32_ARCH_CAPABILITIES's RDCL_NO: L1TF doesn't affect the CPU.
 pub const RDCL_NO: u64 = 1 << 0;
 
@@ -97,13 +121,21 @@ pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
 /// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
 pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 
-/// What a CPU enumerates for its mitigations: CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX,
-/// and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist.
+/// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX, and
+/// CPUID.1:EAX, whose family AMD's vulnerabilities go by; CPUID.(EAX=7,ECX=0):EDX,
+/// CPUID.(EAX=7,ECX=2):EDX, and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as
+/// Intel does; and CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls
+/// instead, and CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enumerated {
+    pub vendor: [u32; 3],
+    pub leaf1_eax: u32,
     pub leaf7_edx: u32,
     pub leaf7_2_edx: u32,
     pub arch_capabilities: u64,
+    pub leaf8000_0008_ebx: u32,
+    pub leaf8000_0021_eax: u32,
+    pub leaf8000_0021_ecx: u32,
 }
 
 /// How hv mitigates Branch History Injection.
@@ -139,6 +171,57 @@ pub struct SpecCtrl {
 }
 
 impl Enumerated {
+    /// The CPU is AMD's, or Hygon's, whose family 18h is AMD's Zen: CPUID.0's vendor is
+    /// "AuthenticAMD" or "HygonGenuine".
+    pub open spec fn spec_amd(self) -> bool {
+        ||| self.vendor[0] == 0x6874_7541 && self.vendor[1] == 0x6974_6e65 && self.vendor[2]
+            == 0x444d_4163
+        ||| self.vendor[0] == 0x6f67_7948 && self.vendor[1] == 0x6e65_476e && self.vendor[2]
+            == 0x656e_6975
+    }
+
+    /// Whether the CPU is AMD's, as `spec_amd` says.
+    #[verifier::when_used_as_spec(spec_amd)]
+    pub fn amd(self) -> (r: bool)
+        ensures
+            r == self.amd(),
+    {
+        (self.vendor[0] == 0x6874_7541 && self.vendor[1] == 0x6974_6e65 && self.vendor[2]
+            == 0x444d_4163) || (self.vendor[0] == 0x6f67_7948 && self.vendor[1] == 0x6e65_476e
+            && self.vendor[2] == 0x656e_6975)
+    }
+
+    /// The CPU's family, from CPUID.1:EAX: the base family, plus the extended family where the
+    /// base is 0Fh.
+    pub open spec fn spec_family(self) -> u32 {
+        let base = (self.leaf1_eax >> 8u32) & 0xfu32;
+        if base == 0xfu32 {
+            (base + ((self.leaf1_eax >> 20u32) & 0xffu32)) as u32
+        } else {
+            base
+        }
+    }
+
+    /// The CPU's family, as `spec_family` says.
+    #[verifier::when_used_as_spec(spec_family)]
+    pub fn family(self) -> (f: u32)
+        ensures
+            f == self.family(),
+    {
+        let eax = self.leaf1_eax;
+        let base = (eax >> 8u32) & 0xfu32;
+        if base == 0xfu32 {
+            let extended = (eax >> 20u32) & 0xffu32;
+            assert(extended <= 0xffu32) by (bit_vector)
+                requires
+                    extended == (eax >> 20u32) & 0xffu32,
+            ;
+            base + extended
+        } else {
+            base
+        }
+    }
+
     /// IA32_ARCH_CAPABILITIES as hv reads it: 0 where CPUID says it doesn't exist.
     pub open spec fn caps(self) -> u64 {
         if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
@@ -159,10 +242,30 @@ impl Enumerated {
     }
 
     /// The controls of IA32_SPEC_CTRL that the CPU enumerates, which decide the values that the
-    /// MSR takes: CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB, STIBP, and SSBD, and
-    /// CPUID.(EAX=7,ECX=2):EDX's PSFD, IPRED_CTRL, RRSBA_CTRL, DDPD_U, and BHI_CTRL.
-    pub open spec fn controls(self) -> (u32, u32) {
-        (self.leaf7_edx & SPEC_CTRL_MSR, self.leaf7_2_edx & SPEC_CTRL_CONTROLS)
+    /// MSR takes: CPUID.(EAX=7,ECX=0):EDX's IBRS_IBPB, STIBP, and SSBD, CPUID.(EAX=7,ECX=2):EDX's
+    /// PSFD, IPRED_CTRL, RRSBA_CTRL, DDPD_U, and BHI_CTRL, and AMD's CPUID.80000008H:EBX IBRS,
+    /// STIBP, SSBD, and PSFD.
+    pub open spec fn controls(self) -> (u32, u32, u32) {
+        (
+            self.leaf7_edx & SPEC_CTRL_MSR,
+            self.leaf7_2_edx & SPEC_CTRL_CONTROLS,
+            self.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS,
+        )
+    }
+
+    /// The CPU has IA32_SPEC_CTRL: CPUID enumerates one of the controls that come with it, Intel's
+    /// in leaf 7 (`SPEC_CTRL_MSR`) or AMD's in leaf 80000008H (`AMD_SPEC_CTRL_MSR`).
+    pub open spec fn spec_has_spec_ctrl(self) -> bool {
+        self.leaf7_edx & SPEC_CTRL_MSR != 0 || self.leaf8000_0008_ebx & AMD_SPEC_CTRL_MSR != 0
+    }
+
+    /// Whether the CPU has IA32_SPEC_CTRL, as `spec_has_spec_ctrl` says.
+    #[verifier::when_used_as_spec(spec_has_spec_ctrl)]
+    pub fn has_spec_ctrl(self) -> (r: bool)
+        ensures
+            r == self.has_spec_ctrl(),
+    {
+        self.leaf7_edx & SPEC_CTRL_MSR != 0 || self.leaf8000_0008_ebx & AMD_SPEC_CTRL_MSR != 0
     }
 
     /// Whether CPU `e` enumerates the same controls of IA32_SPEC_CTRL as this one, so that the MSR
@@ -175,15 +278,17 @@ impl Enumerated {
             r == (self.controls() == e.controls()),
     {
         self.leaf7_edx & SPEC_CTRL_MSR == e.leaf7_edx & SPEC_CTRL_MSR && self.leaf7_2_edx
-            & SPEC_CTRL_CONTROLS == e.leaf7_2_edx & SPEC_CTRL_CONTROLS
+            & SPEC_CTRL_CONTROLS == e.leaf7_2_edx & SPEC_CTRL_CONTROLS && self.leaf8000_0008_ebx
+            & AMD_SPEC_CTRL_CONTROLS == e.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS
     }
 
     /// The mitigations for this CPU: IBPB and the L1D flush where the CPU has them and, for the
     /// flush, L1TF affects it; VERW where it clears something that can leak; the RSB fill always;
-    /// and BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU.
+    /// and BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU. Intel
+    /// enumerates IBPB in leaf 7 and AMD in leaf 80000008H.
     pub fn choose(self) -> (m: Mitigations)
         ensures
-            m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0),
+            m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0),
             m.l1d_flush == (self.leaf7_edx & L1D_FLUSH != 0 && self.caps() & RDCL_NO == 0
                 && self.caps() & SKIP_L1DFL_VMENTRY == 0),
             m.verw == self.verw_clears(),
@@ -213,7 +318,7 @@ impl Enumerated {
             Bhi::Clear
         };
         Mitigations {
-            ibpb: self.leaf7_edx & IBRS_IBPB != 0,
+            ibpb: self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0,
             l1d_flush: self.leaf7_edx & L1D_FLUSH != 0 && caps & RDCL_NO == 0 && caps
                 & SKIP_L1DFL_VMENTRY == 0,
             verw,
@@ -230,7 +335,7 @@ impl SpecCtrl {
     /// CPU `e` has every control that the value sets: the MSR, enhanced IBRS for IBRS, and
     /// BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
     pub open spec fn admits(self, e: Enumerated) -> bool {
-        &&& self.msr ==> e.leaf7_edx & SPEC_CTRL_MSR != 0
+        &&& self.msr ==> e.has_spec_ctrl()
         &&& self.ibrs ==> e.caps() & IBRS_ALL != 0
         &&& self.bhi_dis_s ==> e.leaf7_2_edx & BHI_CTRL != 0
     }
@@ -240,14 +345,14 @@ impl SpecCtrl {
     /// would stay in hv, and reach the next partition.
     pub open spec fn fits(self, e: Enumerated) -> bool {
         &&& self.admits(e)
-        &&& !self.msr ==> e.leaf7_edx & SPEC_CTRL_MSR == 0
+        &&& !self.msr ==> !e.has_spec_ctrl()
     }
 
     /// What the value can hold once CPU `e` is seen too: `e` can hold it, and so can every CPU
     /// that could hold it before.
     pub fn with(self, e: Enumerated) -> (r: SpecCtrl)
         ensures
-            r.msr == (self.msr && e.leaf7_edx & SPEC_CTRL_MSR != 0),
+            r.msr == (self.msr && e.has_spec_ctrl()),
             r.ibrs == (self.ibrs && e.caps() & IBRS_ALL != 0),
             r.bhi_dis_s == (self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0),
             r.admits(e),
@@ -259,7 +364,7 @@ impl SpecCtrl {
             0
         };
         SpecCtrl {
-            msr: self.msr && e.leaf7_edx & SPEC_CTRL_MSR != 0,
+            msr: self.msr && e.has_spec_ctrl(),
             ibrs: self.ibrs && caps & IBRS_ALL != 0,
             bhi_dis_s: self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0,
         }
@@ -274,13 +379,9 @@ impl SpecCtrl {
     pub fn shared(cpus: &[Enumerated]) -> (s: SpecCtrl)
         ensures
             forall|i: int|
-                0 <= i < cpus.len() && (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR != 0
-                    ==> s.fits(cpus@[i]),
-            (exists|i: int|
-                0 <= i < cpus.len() && (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR != 0)
-                ==> s.msr,
-            (forall|i: int|
-                0 <= i < cpus.len() ==> (#[trigger] cpus@[i]).leaf7_edx & SPEC_CTRL_MSR == 0)
+                0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl() ==> s.fits(cpus@[i]),
+            (exists|i: int| 0 <= i < cpus.len() && (#[trigger] cpus@[i]).has_spec_ctrl()) ==> s.msr,
+            (forall|i: int| 0 <= i < cpus.len() ==> !(#[trigger] cpus@[i]).has_spec_ctrl())
                 ==> forall|i: int| 0 <= i < cpus.len() ==> s.fits(#[trigger] cpus@[i]),
     {
         let mut any = false;
@@ -288,11 +389,10 @@ impl SpecCtrl {
         while i < cpus.len()
             invariant
                 i <= cpus.len(),
-                any == exists|j: int|
-                    0 <= j < i && (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0,
+                any == exists|j: int| 0 <= j < i && (#[trigger] cpus@[j]).has_spec_ctrl(),
             decreases cpus.len() - i,
         {
-            if cpus[i].leaf7_edx & SPEC_CTRL_MSR != 0 {
+            if cpus[i].has_spec_ctrl() {
                 any = true;
             }
             i += 1;
@@ -302,16 +402,16 @@ impl SpecCtrl {
         while k < cpus.len()
             invariant
                 k <= cpus.len(),
-                any == exists|j: int|
-                    0 <= j < cpus.len() && (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0,
+                any == exists|j: int| 0 <= j < cpus.len() && (#[trigger] cpus@[j]).has_spec_ctrl(),
                 any ==> s.msr,
                 forall|j: int|
-                    0 <= j < k && (!any || (#[trigger] cpus@[j]).leaf7_edx & SPEC_CTRL_MSR != 0)
-                        ==> s.admits(cpus@[j]),
+                    0 <= j < k && (!any || (#[trigger] cpus@[j]).has_spec_ctrl()) ==> s.admits(
+                        cpus@[j],
+                    ),
             decreases cpus.len() - k,
         {
             let e = cpus[k];
-            if !any || e.leaf7_edx & SPEC_CTRL_MSR != 0 {
+            if !any || e.has_spec_ctrl() {
                 s = s.with(e);
             }
             k += 1;
@@ -332,9 +432,9 @@ impl SpecCtrl {
         } else {
             0
         };
-        (!self.msr || e.leaf7_edx & SPEC_CTRL_MSR != 0) && (!self.ibrs || caps & IBRS_ALL != 0) && (
-        !self.bhi_dis_s || e.leaf7_2_edx & BHI_CTRL != 0) && (self.msr || e.leaf7_edx
-            & SPEC_CTRL_MSR == 0)
+        let msr = e.has_spec_ctrl();
+        (!self.msr || msr) && (!self.ibrs || caps & IBRS_ALL != 0) && (!self.bhi_dis_s
+            || e.leaf7_2_edx & BHI_CTRL != 0) && (self.msr || !msr)
     }
 
     /// hv's IA32_SPEC_CTRL, or `None` where the CPUs lack the MSR (`shared`: where none has it), so

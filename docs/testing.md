@@ -31,13 +31,22 @@ port, and QEMU exits with `(value << 1) | 1`. Hooks that make hv itself fail on 
 fault or a page fault in hv, are cargo features that scenarios enable and normal builds leave off.
 
 CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
-OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
+OVMF too often to rely on (`docs/ci.md`). TCG also runs SVM with nested paging, so M8's SVM scenarios, starting with
+`svm-probe`, run in CI too. The scenarios that need VT-x run on the development host under WHPX,
 because there's no self-hosted runner: a PR that affects one runs it and reports the result under "How verified".
+
+**SVM on TCG.** Unlike VT-x, TCG emulates AMD's SVM with nested paging (`-cpu max,+svm,+npt`), so hosted runners run
+the SVM backend's scenarios (M8). Its probe passed on CI's QEMU ([nested-svm-probe.md](nested-svm-probe.md)). TCG
+doesn't save the next RIP and has no decode assists, flush by ASID, or vNMI; as the owner decided, the backend does
+without them everywhere, so its scenarios run there. TCG also flushes its TLB on every VMRUN, so a missing TLB
+invalidation shows only on AMD hardware: a manual run on an AMD machine checks the backend's TLB behavior.
 
 | Scenario | Introduced by | Passes when |
 |---|---|---|
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
+| `svm-probe` | `svm-backend` | The nested-SVM probe (`tests/probes/svm-probe`), booted directly with `-kernel` on a CPU with SVM and nested paging (`svm = true`), runs a guest under SVM: CPUID, HLT, I/O, nested-page-fault, and CR3-write exits; VMRUN's consistency checks; nested remaps with TLB_CONTROL and ASIDs, and INVLPGA; VMLOAD and VMSAVE; CLGI and STGI; the INTR and VINTR intercepts and V_IRQ; EXITINTINFO; and TSC_OFFSET. Each is checked, then it exits with 0x10. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
+| `svm-smoke` | `svm-backend` | hv boots on four CPUs with SVM and nested paging (`svm = true`), without VT-x: every CPU comes online and answers an NMI kick, and hv, with no root to run, exits with 0x10. The SVM backend's stages add their lines as they land. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
 | `root-azurelinux` | `linux-direct-boot`, `root-linux-boot` | Azure Linux 4 boots from its NVMe disk, on q35 with `intel-iommu`, to `multi-user.target` with no failed unit, and a script from hv's ESP finds: every CPU online; no DMAR and no ACPI table with a bad checksum; the virtio and e1000e NICs getting DHCP addresses, the virtio disk reading; hv's pool reserved, and three quarters of the free RAM writable; each CPU taken offline and brought back. From M4 on, `hvdrv` also loads |
