@@ -357,7 +357,7 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
   4 KiB reps never reach one, and hv never splits a large mapping; a 4 KiB rep that did would fail
   with `INVALID_PARAMETER` (#471).
 - OpenVMM changes access rights by unmapping and mapping again (RAM that the chipset makes read-only, such as the
-  i440BX's PAM ranges, and the synic monitor page), so it needs no `ProtectGpaPages`. OpenVMM's ROMs are device
+  i440BX's PAM ranges), so it needs no `ProtectGpaPages`. OpenVMM's ROMs are device
   memory, which `virt_hv` refuses, so they never reach this path.
 
 **VPs:**
@@ -494,7 +494,7 @@ and RFLAGS. The invalid-VP-state message is the exception: it has no intercept h
 | Exit | Message type | Payload | VMM action | Completion through the register page |
 |---|---|---|---|---|
 | Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, instruction bytes, DS, ES, RCX, RSI, RDI | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`, and RIP past the instruction once it completes; for string forms, the emulator's register updates, which leave RIP on an unfinished `REP` |
-| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, the APIC, or the monitor page | the registers that the instruction changes |
+| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, or the APIC | the registers that the instruction changes |
 | MSR | `MsrIntercept` (`8001_0001h`) | MSR number, RDX, RAX | the user-mode APIC, `hv1_emulator`, or `#GP` | RAX and RDX for `RDMSR`, and RIP past the instruction, unless the access raises `#GP`, which leaves RIP on it |
 | VMCALL | `HypercallIntercept` (`8000_0050h`) | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0–XMM5 | the `hv1_hypercall` dispatcher (§9) | the dispatcher's register updates: the result and outputs, and RIP past `VMCALL` unless the call is to run again |
 | HLT | `X64Halt` (`8001_0007h`) | none | §5 | none: hv completed HLT |
@@ -540,7 +540,9 @@ In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it do
 - SynIC: VMBus posts messages through `virt::synic::Synic::post_message` into per-VP message
   queues. The VP thread writes them into the guest's SIMP slots (through `GuestMemory`) and raises
   the SINT through the user-mode APIC (`LocalApicSet::synic_interrupt`); EOM is an MSR write.
-  Monitor-page writes reach the emulator as memory intercepts on a read-only page.
+  In v0, `virt_hv` offers no monitor pages (`Synic::monitor_support` is `None`), so `vmbus_server`
+  turns monitored notifications off for every channel, and guests signal the host with
+  `HvSignalEvent`.
 - Reference time: a valid reference TSC page needs guest time that follows the guest TSC, which is
   the host TSC plus a per-partition offset. In hv-abi, that offset is the partition's `TSC_OFFSET`
   property, which the VMM may set with `SetPartitionProperty` during setup and read with
@@ -571,7 +573,7 @@ self-snoop (CPUID.01H:EDX.SS, bit 27). So `ept-manager` must check self-snoop: o
 it, hv sets IPAT, as both documents say and KVM does by default, and every access is write-back.
 RAM is mapped before the guest runs, so `virt_hv` reports no memory-fault resolution, and the
 pages stay lockable for the overlay pages of `hv1_emulator`. MMIO is any GPA that isn't mapped;
-the chipset's read-only RAM and the monitor page are mapped read-only. `virt_hv` has hv map a
+the chipset's read-only RAM is mapped read-only. `virt_hv` has hv map a
 read-only range in place, which works when hvdrv can pin it for reading alone and no other mapping
 holds its frames; if that map fails, for any reason, it maps a snapshot copy instead, while
 `GuestMemory` keeps reading the source. So that the two agree, the VMM leaves a read-only range's
