@@ -11,11 +11,14 @@ use crate::testing::scratch;
 #[test]
 fn writes_each_file_whole_in_new_directories() {
     let dir = scratch("out-files");
-    let out = Out::new(dir.clone());
+    let out = Out::new(dir.join("out"));
     out.text("a/b/c.txt", "first").unwrap();
     out.text("a/b/c.txt", "second").unwrap();
-    assert_eq!(fs::read_to_string(dir.join("a/b/c.txt")).unwrap(), "second");
-    let names: Vec<_> = fs::read_dir(dir.join("a/b"))
+    assert_eq!(
+        fs::read_to_string(dir.join("out/a/b/c.txt")).unwrap(),
+        "second"
+    );
+    let names: Vec<_> = fs::read_dir(dir.join("out/a/b"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();

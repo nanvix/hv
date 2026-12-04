@@ -9,8 +9,8 @@
 mod tests;
 
 use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -44,12 +44,12 @@ impl Out {
         let temporary = self.dir.join(format!("{name}.tmp"));
         let write = || -> io::Result<()> {
             let dir = path.parent().unwrap_or(&self.dir);
-            fs::create_dir_all(dir)?;
+            make_dirs(dir)?;
             let mut file = File::create(&temporary)?;
             file.write_all(bytes)?;
             file.sync_all()?;
             fs::rename(&temporary, &path)?;
-            File::open(dir)?.sync_all()
+            sync_dir(dir)
         };
         write().with_context(|| format!("failed to write {}", path.display()))
     }
@@ -71,4 +71,30 @@ impl Out {
         text.push('\n');
         self.text(name, &text)
     }
+}
+
+/// Makes the directory `dir` and its missing ancestors, and syncs each new one's parent, so that a
+/// reset doesn't lose the new directories with the records in them.
+fn make_dirs(dir: &Path) -> io::Result<()> {
+    if dir.as_os_str().is_empty() || dir.is_dir() {
+        return Ok(());
+    }
+    let parent = dir.parent().unwrap_or(Path::new(""));
+    make_dirs(parent)?;
+    if let Err(error) = fs::create_dir(dir)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    sync_dir(parent)
+}
+
+/// Syncs the directory `dir`, the current one if `dir` is empty, so that its entries reach the disk.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    File::open(dir)?.sync_all()
 }
