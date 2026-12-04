@@ -6,6 +6,7 @@ use vstd::prelude::*;
 
 pub use hv_abi::discovery::*;
 
+pub mod fast_paths;
 pub mod features;
 pub mod privileges;
 #[cfg(verus_keep_ghost)]
@@ -24,6 +25,8 @@ pub const LEAF_PRIVILEGES: u32 = 0x4000_0003;
 pub const LEAF_LIMITS: u32 = 0x4000_0004;
 
 pub const LEAF_TSC_FREQUENCY: u32 = 0x4000_0005;
+
+pub const LEAF_FAST_PATHS: u32 = 0x4000_0006;
 
 pub const LEAF_MAX: u32 = 0x4000_0005;
 
@@ -44,6 +47,7 @@ const _: () = {
     assert!(LEAF_PRIVILEGES == hv_abi::discovery::LEAF_PRIVILEGES);
     assert!(LEAF_LIMITS == hv_abi::discovery::LEAF_LIMITS);
     assert!(LEAF_TSC_FREQUENCY == hv_abi::discovery::LEAF_TSC_FREQUENCY);
+    assert!(LEAF_FAST_PATHS == hv_abi::discovery::LEAF_FAST_PATHS);
     assert!(LEAF_MAX == hv_abi::discovery::LEAF_MAX);
     assert!(SIGNATURE[0] == hv_abi::discovery::SIGNATURE[0]);
     assert!(SIGNATURE[1] == hv_abi::discovery::SIGNATURE[1]);
