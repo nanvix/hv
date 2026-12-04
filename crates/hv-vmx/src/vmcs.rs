@@ -120,13 +120,15 @@ const ENTRY_ALWAYS: u64 = 0xc004;
 
 /// The controls of a VMCS that hv builds: the ones that the processor forces (the allowed
 /// 0-settings) and that hv always sets, the native-instruction controls that the processor
-/// allows (`caps::PROC2_NATIVE`), plus `choice`.
+/// allows (`caps::PROC2_NATIVE`), plus `choice`. IA-32e mode guest is on only where `choice` asks
+/// for it, since no processor of hv's forces it (`caps::ENTRY_FORCEABLE`).
 pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
     ensures
         c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
         c.pin & 0x28 == 0x28 && c.entry & 0xc004 == 0xc004 && c.event == 0,
         c.io_bitmap_a == choice.io_bitmap_a && c.io_bitmap_b == choice.io_bitmap_b,
         c.msr_bitmap == choice.msr_bitmap,
+        c.ia32e_guest() == choice.ia32e,
 {
     let vmx = caps.vmx();
     let pin = PIN_ALWAYS | if choice.external_interrupts {
@@ -163,6 +165,21 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
                 entry == (0xc004u64 | 0x200u64) || entry == (0xc004u64 | 0u64),
                 always == 0xa2u64,
         ;
+        // IA-32e mode guest is off unless `choice` asks for it: no processor of hv's forces it on.
+        use_type_invariant(caps);
+        let e = vmx.entry & 0xffff_ffff;
+        if choice.ia32e {
+            assert(((e | entry) as u32) as u64 & (1u64 << 9u64) != 0) by (bit_vector)
+                requires
+                    entry == 0xc004u64 | 0x200u64,
+            ;
+        } else {
+            assert(((e | entry) as u32) as u64 & (1u64 << 9u64) == 0) by (bit_vector)
+                requires
+                    entry == 0xc004u64 | 0u64,
+                    e & !0xd1ffu64 == 0,
+            ;
+        }
     }
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
@@ -237,6 +254,54 @@ pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsCont
         event: c.event,
         event_error_code: c.event_error_code,
         entry_instruction_length: c.entry_instruction_length,
+    }
+}
+
+/// A copy of segment register `s`.
+fn copy_segment(s: &Segment) -> (r: Segment)
+    ensures
+        r == *s,
+{
+    Segment { selector: s.selector, base: s.base, limit: s.limit, access_rights: s.access_rights }
+}
+
+/// A copy of guest state `g`.
+pub fn copy_guest(g: &VmcsGuest) -> (r: VmcsGuest)
+    ensures
+        r == *g,
+{
+    VmcsGuest {
+        cr0: g.cr0,
+        cr3: g.cr3,
+        cr4: g.cr4,
+        dr7: g.dr7,
+        rip: g.rip,
+        rflags: g.rflags,
+        es: copy_segment(&g.es),
+        cs: copy_segment(&g.cs),
+        ss: copy_segment(&g.ss),
+        ds: copy_segment(&g.ds),
+        fs: copy_segment(&g.fs),
+        gs: copy_segment(&g.gs),
+        ldtr: copy_segment(&g.ldtr),
+        tr: copy_segment(&g.tr),
+        gdtr_base: g.gdtr_base,
+        gdtr_limit: g.gdtr_limit,
+        idtr_base: g.idtr_base,
+        idtr_limit: g.idtr_limit,
+        debugctl: g.debugctl,
+        sysenter_esp: g.sysenter_esp,
+        sysenter_eip: g.sysenter_eip,
+        pat: g.pat,
+        efer: g.efer,
+        activity: g.activity,
+        interruptibility: g.interruptibility,
+        pending_debug: g.pending_debug,
+        link_pointer: g.link_pointer,
+        pdpte0: g.pdpte0,
+        pdpte1: g.pdpte1,
+        pdpte2: g.pdpte2,
+        pdpte3: g.pdpte3,
     }
 }
 
