@@ -107,6 +107,16 @@ fn enter(x: u8) {
         union if x > 1 => (),
         _ => unsafe { core::arch::asm!("vmlaunch") },
     }
+    match x {
+        #[cfg(test)]
+        union if <u8 as Default>::default() == x => (),
+        _ => unsafe { core::arch::asm!("vmwrite") },
+    }
+    match x {
+        #[cfg(test)]
+        union if { x > 1 } => (),
+        _ => unsafe { core::arch::asm!("vmresume") },
+    }
 }
 #[cfg(test)]
 union Words<T> { vmwrite: T }
@@ -119,7 +129,9 @@ union Bytes where u8: Copy { vmlaunch: u8 }
             (6, "vmwrite", false),
             (7, "vmlaunch", false),
             (11, "vmresume", true),
-            (16, "vmlaunch", true)
+            (16, "vmlaunch", true),
+            (21, "vmwrite", true),
+            (26, "vmresume", true)
         ]
     );
 }
