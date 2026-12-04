@@ -8,8 +8,11 @@
 //!
 //! Each collector writes its records under `--out`, every file whole or not at all:
 //! - `firmware.json`: the firmware's vendor, version, and date, Secure Boot, and the TPM;
+//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, and what hv's
+//!   checks read of them;
 //! - `summary.json`: each collector's outcome.
 
+mod acpi;
 mod firmware;
 mod out;
 mod sys;
@@ -51,7 +54,8 @@ pub struct Ctx {
 type Collector = fn(&Ctx) -> Result<()>;
 
 /// The collectors, by name, in the order they run.
-const COLLECTORS: &[(&str, Collector)] = &[("firmware", firmware::collect)];
+const COLLECTORS: &[(&str, Collector)] =
+    &[("firmware", firmware::collect), ("acpi", acpi::collect)];
 
 /// A collector's outcome, in summary.json.
 #[derive(Serialize)]
