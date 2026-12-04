@@ -245,7 +245,10 @@ pub proof fn lemma_observed_effect(
                 assert(s2.routes.contains(r) == s1.routes.contains(r));
             }
         },
-        Call::SetProperty { .. } | Call::SetMsrPolicy { .. } | Call::FinalizePartition { .. } => {
+        Call::SetProperty { .. }
+        | Call::SetMsrPolicy { .. }
+        | Call::SetHypercallPolicy { .. }
+        | Call::FinalizePartition { .. } => {
             lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
         },
         Call::CreateVp { vp, .. }

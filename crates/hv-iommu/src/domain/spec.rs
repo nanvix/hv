@@ -47,7 +47,10 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
 
     /// What the memory of the tables held before change `k` of `new`'s history, which follows
     /// this domain's: this domain's tables before the first one.
-    pub open spec fn before(&self, new: &Self, k: int) -> Map<u64, Seq<u64>> {
+    pub open spec fn before(&self, new: &Self, k: int) -> Map<u64, Seq<u64>>
+        recommends
+            self.history().len() <= k < new.history().len(),
+    {
         if k == self.history().len() {
             self.contents()
         } else {

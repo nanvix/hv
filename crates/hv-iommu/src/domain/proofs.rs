@@ -82,7 +82,7 @@ impl<M: TableMem, A: FrameAlloc> Domain<M, A> {
             self.written(new),
     {
         let n = self.history().len() as int;
-        let last = new.history().len() - 1;
+        let last = new.history().len() as int - 1;
         self.lemma_held(self.contents());
         assert(self.kept_by(self));
         assert forall|k: int| n <= k < new.history().len() implies #[trigger] self.written_at(
