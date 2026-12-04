@@ -36,7 +36,7 @@ use hv_spec::hypercall::supported_cpuid;
 #[cfg(verus_only)]
 use hv_spec::hypercall::translate;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs};
+use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs, page_registers};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, VpRef};
 #[cfg(verus_only)]
@@ -130,6 +130,14 @@ pub trait Vps: Sized {
 
     /// Register `name` is one of v0's (hv-abi's `known_register`).
     spec fn known(name: nat) -> bool;
+
+    /// v0's registers aren't the hypercall page's (hv-spec's `vp::page_registers`), which a VMM
+    /// names only for a child whose page hv keeps, an enlightenment fast path that the port doesn't
+    /// serve yet.
+    proof fn lemma_known_pages()
+        ensures
+            forall|n: nat| #[trigger] Self::known(n) ==> !page_registers().contains(n),
+    ;
 
     /// What register `name` reads as while a VP's state doesn't hold it: its value in the
     /// power-up state, in the TLFS format (hv-abi's `reset_value`).
@@ -330,7 +338,9 @@ pub trait Vps: Sized {
     /// A VP of a child in setup never runs; a dispatch that only checks a finalized child's VP
     /// holds it briefly, and the deletion waits for it. If the VP runs, nothing changes, and the
     /// CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP before it returns.
-    /// A VP that a triple fault shut down doesn't run.
+    /// A VP whose view is shut down doesn't run. One that a triple fault shut down while the view
+    /// still shows it otherwise may still be kept by its dispatch until hv's glue parks it
+    /// (`park_shut`), so the deletion may still find it running.
     fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -382,8 +392,10 @@ pub trait Vps: Sized {
     /// and pending events are refreshed from its record, and its pending events come from the
     /// VMM. If the VP runs, nothing changes, and the CPU that runs it isn't `me`, the caller's,
     /// since a dispatch parks its VP before it returns. A VP of a child in setup needs no hold. A
-    /// VP that a triple fault shut down doesn't run: no dispatch takes it until a call revives it
-    /// under the lock, so its hold keeps its view and can only add pending events.
+    /// VP whose view is shut down doesn't run: no dispatch takes it until a call revives it under
+    /// the lock, so its hold keeps its view and can only add pending events. One that a triple
+    /// fault shut down while the view still shows it otherwise may still be kept by its dispatch
+    /// until hv's glue parks it (`park_shut`), so the hold may still find it running.
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),

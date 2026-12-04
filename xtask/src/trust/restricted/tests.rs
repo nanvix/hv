@@ -1,0 +1,338 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use super::{Found, Reference, assembly, references, string};
+
+/// The uses that [`references`] finds in `source`, a verified crate's file: line, name, and
+/// whether it's assembly's.
+fn uses(source: &str) -> Vec<(usize, &'static str, bool)> {
+    let found = references(source, true).expect("the source tokenizes");
+    (found.uses.into_iter())
+        .map(|reference| (reference.line, reference.name, reference.assembly))
+        .collect()
+}
+
+/// Where [`references`] finds that `source`, a verified crate's file, brings in code that the scan
+/// doesn't read.
+fn unread(source: &str) -> Vec<(usize, String)> {
+    references(source, true)
+        .expect("the source tokenizes")
+        .unread
+}
+
+#[test]
+fn identifiers_and_the_words_of_assembly_are_uses() {
+    let source = r#"
+use hv_intrinsics::vmx::{vmlaunch, r#vmwrite};
+fn enter(gprs: &mut Gprs) {
+    unsafe { hv_intrinsics::vmx::vmresume(gprs) };
+}
+naked_asm!("push rbp", "VMLAUNCH");
+core::arch::asm!("nop\nvmresume", options(nostack));
+global_asm!(r"call vm_enter");
+asm!("vmwriteq {}, {}", in(reg) value, in(reg) field, options(att_syntax));
+"#;
+    assert_eq!(
+        uses(source),
+        [
+            (2, "vmlaunch", false),
+            (2, "vmwrite", false),
+            (4, "vmresume", false),
+            (6, "vmlaunch", true),
+            (7, "vmresume", true),
+            (8, "vm_enter", true),
+            (9, "vmwrite", true),
+        ]
+    );
+}
+
+#[test]
+fn comments_other_literals_and_other_names_are_not_uses() {
+    let source = r#"
+//! hv enters guests with VMLAUNCH and VMRESUME.
+/// Writes the VMCS with `vmwrite`.
+fn log() {
+    // vmlaunch
+    /* vmresume */
+    println!("vmlaunch failed");
+    let names = ["VMWRITE", "vm_enter"];
+    let instruction = Instruction::Vmlaunch;
+    let vmwrite_count = 0;
+}
+"#;
+    assert_eq!(uses(source), []);
+}
+
+#[test]
+fn tests_are_not_uses() {
+    let source = r#"
+#[cfg(test)]
+mod tests {
+    fn enter() { vmlaunch(); }
+}
+#[cfg(test)]
+pub(crate) unsafe fn helper() { vmresume(); }
+#[cfg(test)]
+use hv_intrinsics::vmx::vmwrite;
+mod inline {
+    #![cfg(test)]
+    fn enter() { vm_enter(); }
+}
+fn production() { vmwrite(); }
+"#;
+    assert_eq!(uses(source), [(14, "vmwrite", false)]);
+    assert_eq!(uses("#![cfg(test)]\nfn enter() { vmlaunch(); }\n"), []);
+}
+
+#[test]
+fn a_test_only_statement_is_code() {
+    // Where a statement ends is harder to tell than where an item does, so it counts.
+    let source = "fn enter() {\n    #[cfg(test)]\n    vmlaunch();\n}\n";
+    assert_eq!(uses(source), [(3, "vmlaunch", false)]);
+}
+
+#[test]
+fn test_attributes_in_macro_input_or_on_a_binding_hide_nothing() {
+    // A macro may drop the attribute and use what follows it, or use the attribute's own tokens,
+    // and `union` is a name in a pattern.
+    let source = r#"
+macro_rules! call {
+    (#![cfg(test)] $f:path) => { unsafe { $f(0, 0) } };
+}
+fn enter(x: u8) {
+    call!(#![cfg(test)] hv_intrinsics::vmx::vmwrite);
+    wrap!(#[cfg(test)] fn helper() {} hv_intrinsics::vmx::vmlaunch);
+    match x {
+        #[cfg(test)]
+        union => (),
+        _ => unsafe { core::arch::asm!("vmresume") },
+    }
+    match x {
+        #[cfg(test)]
+        union if x > 1 => (),
+        _ => unsafe { core::arch::asm!("vmlaunch") },
+    }
+    match x {
+        #[cfg(test)]
+        union if <u8 as Default>::default() == x => (),
+        _ => unsafe { core::arch::asm!("vmwrite") },
+    }
+    match x {
+        #[cfg(test)]
+        union if { x > 1 } => (),
+        _ => unsafe { core::arch::asm!("vmresume") },
+    }
+}
+#[cfg(test)]
+union Words<T> { vmwrite: T }
+#[cfg(test)]
+union Bytes where u8: Copy { vmlaunch: u8 }
+macro_rules! inner {
+    (#![$f:path]) => { unsafe { $f(0, 0) } };
+}
+inner!(#![hv_intrinsics::vmx::vmwrite]);
+"#;
+    assert_eq!(
+        uses(source),
+        [
+            (6, "vmwrite", false),
+            (7, "vmlaunch", false),
+            (11, "vmresume", true),
+            (16, "vmlaunch", true),
+            (21, "vmwrite", true),
+            (26, "vmresume", true),
+            (36, "vmwrite", false)
+        ]
+    );
+}
+
+#[test]
+fn every_word_of_an_assembly_file_is_a_use() {
+    let source = "entry:\n    VMLAUNCH\n    # vmresume, then vm_enter\n    vmwritel %eax, %ebx\n    \
+                  .byte 0x0f, 0x01, 0xc2\n";
+    let found: Vec<_> = (assembly(source).uses.into_iter())
+        .map(|reference| (reference.line, reference.name))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (2, "vmlaunch"),
+            (3, "vmresume"),
+            (3, "vm_enter"),
+            (4, "vmwrite")
+        ]
+    );
+    assert_eq!(
+        assembly("    .INCLUDE \"vmx.s\"\n").unread,
+        [(1, ".include".to_owned())]
+    );
+}
+
+#[test]
+fn code_from_where_the_scan_does_not_read_is_unread() {
+    let source = r#"
+include!("entry.rs");
+mod listed;
+mod inline {
+    mod nested;
+}
+verus! {
+    mod ghost;
+}
+fn enter() {
+    #[path = "entry.rs"]
+    mod entry;
+    core::include!(concat!(env!("OUT_DIR"), "/entry.rs"));
+}
+macro_rules! declare {
+    ($name:ident) => { mod $name; };
+}
+global_asm!(include_str!("entry.inc"));
+macro_rules! enter {
+    ($instruction:literal) => { asm!($instruction) };
+}
+global_asm!(".include \"entry.s\"");
+core::arch::asm!(concat!("vm", "launch"), options(nostack));
+global_asm!("jmp {to}", to = const BASE + offset_of!(Parameters, entry), options(att_syntax));
+macro_rules! read {
+    ($low:ident) => { asm!(#[cfg(all())] "rdtsc", out("eax") $low, sym $crate::tsc) };
+}
+use core::arch::{asm as run, global_asm as _};
+asm!("/* {size} */", size = const core::mem::size_of::<Result<u8, u16>>());
+"#;
+    let expected = [
+        (2, "include!"),
+        (12, "mod"),
+        (13, "include!"),
+        (16, "mod"),
+        (18, "include_str!"),
+        (20, "$instruction"),
+        (22, ".include"),
+        (23, "concat!"),
+        (28, "asm as run"),
+    ];
+    let expected: Vec<_> = (expected.into_iter())
+        .map(|(line, what)| (line, what.to_owned()))
+        .collect();
+    assert_eq!(unread(source), expected);
+    assert_eq!(uses(source), []);
+}
+
+#[test]
+fn verus_is_another_macro_outside_the_verified_crates() {
+    // Only a verified crate can't give the name to a macro of its own, which may drop the
+    // attribute or put the module elsewhere.
+    let source = r#"
+macro_rules! verus {
+    (#[cfg(test)] fn $f:ident() $b:block) => { unsafe fn $f() $b };
+}
+verus! {
+    #[cfg(test)]
+    fn enter() { core::arch::asm!("vmlaunch"); }
+}
+verus! {
+    mod entry;
+}
+"#;
+    let found = references(source, false).expect("the source tokenizes");
+    let vmlaunch = Reference {
+        line: 7,
+        name: "vmlaunch",
+        assembly: true,
+    };
+    assert_eq!(found.uses, [vmlaunch]);
+    assert_eq!(found.unread, [(10, "mod".to_owned())]);
+    let verified = references(source, true).expect("the source tokenizes");
+    assert_eq!(verified, Found::default());
+}
+
+#[test]
+fn an_attribute_macro_gets_its_item_and_its_tokens_as_input() {
+    // An attribute macro gets its item before the `cfg`s inside it, and may drop one or put a module
+    // in a file, but not before the item's own; it gets its attribute's tokens too. Only rustc's
+    // inert attributes are no macros: an import can shadow the prelude's `derive`, and under
+    // `#![no_implicit_prelude]`, a tool's path is any path. An item ends past its signature's
+    // macros, as in `-> unit!{}`.
+    let source = r#"
+#[entry]
+fn main() {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vmlaunch(); }
+}
+#[cfg_attr(all(), hide)]
+mod hidden {
+    #[cfg(test)]
+    use hv_intrinsics::vmx::vmresume;
+}
+use attrs::strip_cfg as derive;
+#[derive]
+fn shadowed() {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vmwrite(); }
+}
+extern crate attrs as clippy;
+#[clippy::strip_cfg]
+fn tool() {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vm_enter(); }
+}
+#[rewrite]
+fn signature() -> unit!{} {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vmresume(); }
+}
+#[inline]
+#[unsafe(no_mangle)]
+#[cfg_attr(test, allow(dead_code))]
+fn kept() {
+    #[cfg(test)]
+    fn helper() { hv_intrinsics::vmx::vm_enter(); }
+}
+#[entry]
+#[cfg(test)]
+fn test_only() -> unit!{} { hv_intrinsics::vmx::vm_enter(); }
+"#;
+    let scan = |source: &str, verified| {
+        let found = references(source, verified).expect("the source tokenizes");
+        let uses: Vec<_> = (found.uses.into_iter())
+            .map(|reference| (reference.line, reference.name))
+            .collect();
+        (uses, found.unread)
+    };
+    let uses = vec![
+        (5, "vmlaunch"),
+        (10, "vmresume"),
+        (16, "vmwrite"),
+        (22, "vm_enter"),
+        (27, "vmresume"),
+    ];
+    assert_eq!(scan(source, false), (uses, vec![(8, "mod".to_owned())]));
+    // In a verified crate, no attribute macro but Verus's runs.
+    assert_eq!(scan(source, true), (vec![], vec![]));
+    // Whatever its item, in any crate.
+    let source =
+        "#[emit(#[cfg(test)] fn f() { hv_intrinsics::vmx::vmwrite(); })]\nplaceholder!();\n";
+    for verified in [false, true] {
+        assert_eq!(scan(source, verified), (vec![(1, "vmwrite")], vec![]));
+    }
+}
+
+#[test]
+fn string_literals_resolve_their_escapes() {
+    assert_eq!(
+        string(r#""vmresume\nvmlaunch""#).as_deref(),
+        Some("vmresume\nvmlaunch")
+    );
+    assert_eq!(
+        string(r#""\x76mwrite \u{76}mlaunch""#).as_deref(),
+        Some("vmwrite vmlaunch")
+    );
+    assert_eq!(string(r#""\u{0_076}mresume""#).as_deref(), Some("vmresume"));
+    assert_eq!(string("\"vm\\\n    write\"").as_deref(), Some("vmwrite"));
+    assert_eq!(
+        string(r###"br#"vmwrite "x""#"###).as_deref(),
+        Some(r#"vmwrite "x""#)
+    );
+    assert_eq!(string("'v'"), None);
+    assert_eq!(string("0x0f"), None);
+}

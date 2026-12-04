@@ -41,7 +41,7 @@ use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
 use hv_spec::hypercall::supported_cpuid;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::cpuid_reset_regs;
+use hv_spec::hypercall::vp::{cpuid_reset_regs, page_registers};
 use hv_spec::prim::Frame;
 #[cfg(verus_only)]
 use hv_spec::prim::VpRef;
@@ -543,6 +543,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
     }
 
     proof fn lemma_abi() {
+    }
+
+    proof fn lemma_known_pages() {
+        assert forall|n: nat| #[trigger] Self::known(n) implies !page_registers().contains(n) by {
+            if page_registers().contains(n) {
+                assert(n == 0x0009_0001 || n == 0x0009_0002);
+                assert(!known_register(0x0009_0001) && !known_register(0x0009_0002));
+            }
+        }
     }
 
     fn open(&mut self, p: u16) {

@@ -534,7 +534,9 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 /// The record's parts that a register write keeps: where its control block stands, its
 /// intercepts and activity, hv's ownership of the child's CR0 and CR4 bits, CR8's range, its
 /// areas, and the bytes of its XSAVE area that no XMM register holds, but SSE's bit of
-/// XSTATE_BV, which only turns on, and MXCSR's, which keep the value that XSAVE_REST reads.
+/// XSTATE_BV, which only turns on, and MXCSR's, which keep the value that XSAVE_REST reads; the
+/// control block's VP tag; and the control block's registers that no register name reaches,
+/// IA32_DEBUGCTL and the ones that don't exist.
 pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     let (g, h) = (old.block.guest(), new.block.guest());
     &&& new.block.placement() == old.block.placement()
@@ -554,18 +556,25 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& area(new)[512] & 0xfd == area(old)[512] & 0xfd
     &&& forall|k: int|
         24 <= k < 28 ==> #[trigger] mxcsr_loaded(area(new), k) == mxcsr_loaded(area(old), k)
+    &&& h.vp_tag == g.vp_tag
+    &&& h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl)
+    &&& forall|r: Reg| !r.wf() ==> #[trigger] h.reg(r) == g.reg(r)
 }
 
 /// Record `new` is `old` with place `l` set to `value`, which it fits: every other place reads as
-/// before.
+/// before, and a write to another place leaves CR0 and CR4 as the control block holds them, with
+/// hv's ownership of their bits.
 pub open spec fn moved<B: ControlBlock>(
     old: Record<B>,
     new: Record<B>,
     l: Loc,
     value: int,
 ) -> bool {
+    let (g, h) = (old.block.guest(), new.block.guest());
     &&& at(new, l) == value
     &&& forall|m: Loc| #![trigger at(new, m)] placed(m) && m != l ==> at(new, m) == at(old, m)
+    &&& l != Loc::Cr0 ==> h.reg(Reg::Cr0) == g.reg(Reg::Cr0) && h.cr0_owned == g.cr0_owned
+    &&& l != Loc::Cr4 ==> h.reg(Reg::Cr4) == g.reg(Reg::Cr4) && h.cr4_owned == g.cr4_owned
     &&& kept(old, new)
 }
 

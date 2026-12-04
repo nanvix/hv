@@ -1,0 +1,13 @@
+# hvloader's configuration for vtd-catch-all: boot-smoke's, without the development-only override
+# that lets hv start when no VT-d unit has INCLUDE_PCI_ALL; the format is documented in
+# hvloader_core::config.
+[hv]
+image = '\EFI\hv\hv.elf'
+log = "info"
+serial = "com1"
+reserve_mib = 64
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+initrd = '\EFI\hv\initramfs.img'
+cmdline = "console=ttyS1,115200 vtd-catch-all"

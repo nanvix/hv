@@ -14,6 +14,7 @@ use hv_boot::info::{self, Layout};
 use hv_boot::map::Kind;
 use hv_boot::regions::{self, Region};
 use hv_intrinsics::cpu;
+use hv_mm::table::platform;
 
 use crate::log::error;
 use crate::{memory, stop};
@@ -45,7 +46,7 @@ pub fn validate(boot: &BootInfo, boot_info: u64) -> Layout {
         boot_info,
         map,
         cmdline,
-        frame_limit(),
+        platform::frame_limit(address_sizes()),
         start,
         end - start,
     ) {
@@ -75,10 +76,11 @@ pub fn regions(boot: &BootInfo) -> Vec<Region> {
     }
 }
 
-/// The frames that the processor's physical addresses reach (CPUID 80000008H:EAX\[7:0\]).
-pub fn frame_limit() -> u64 {
-    let bits = cpu::cpuid(0x8000_0008, 0).eax & 0xff;
-    1 << (bits.clamp(32, 52) - 12)
+/// CPUID 80000008H:EAX, whose bits 7:0 give the width of the processor's physical addresses:
+/// hv-mm's verified `platform::frame_limit` decodes the frames that they reach, for validation
+/// and for the frame table alike.
+pub fn address_sizes() -> u32 {
+    cpu::cpuid(0x8000_0008, 0).eax
 }
 
 /// The end of what hv reads of `boot`'s memory before validation: the entry identity map, which
