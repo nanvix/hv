@@ -38,7 +38,10 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
 
     /// What the memory of the domain's tables held before change `k` of `new`'s history, which
     /// follows this VT-d's: the domain's tables before the first one.
-    pub open(super) spec fn before(&self, new: &Self, k: int) -> Map<u64, Seq<u64>> {
+    pub open(super) spec fn before(&self, new: &Self, k: int) -> Map<u64, Seq<u64>>
+        recommends
+            self.history().len() <= k < new.history().len(),
+    {
         self.domain.before(&new.domain, k)
     }
 
