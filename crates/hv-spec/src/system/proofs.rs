@@ -24,6 +24,7 @@ pub proof fn lemma_init(s: State)
     assert(inv_frames(s));
     // There are no children.
     assert(inv_children(s));
+    assert(inv_policies(s));
     // The only domain is the root's identity domain, and every device uses it.
     assert(inv_domains(s));
     // Every CPU runs its root VP.

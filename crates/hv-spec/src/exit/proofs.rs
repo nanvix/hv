@@ -7,6 +7,7 @@ use hv_abi_verus::policy::HYPERCALL_PAGE_MSRS;
 
 use super::*;
 use crate::hypercall::fast_path::page_msrs;
+use crate::hypercall::fast_path::proofs::lemma_msr_policy_plain;
 use crate::invariant::*;
 use crate::state::proofs::*;
 
@@ -22,6 +23,22 @@ pub proof fn lemma_page_not_kept(part: Partition)
     let page = HYPERCALL_PAGE_MSRS@.map_values(|m: u32| m as nat);
     page.to_set_ensures();
     assert(page_msrs().contains(page[0]));
+}
+
+/// hv keeps no child's hypercall page: a child's MSR policy holds only MSRs that hv can handle
+/// (`inv_policies`), and these exclude the page's MSRs until hv has the hypercall page.
+pub proof fn lemma_no_page_kept(s: State, p: PartitionId)
+    requires
+        inv(s),
+        s.is_child(p),
+    ensures
+        !keeps_page(s.partitions[p]),
+{
+    let part = s.partitions[p];
+    reveal(handleable);
+    lemma_msr_policy_plain(s, p, part.policy.msrs);
+    assert(page_msrs().disjoint(part.policy.msrs));
+    lemma_page_not_kept(part);
 }
 
 /// Returning to the root preserves the invariant: the child VP becomes idle, and the CPU
