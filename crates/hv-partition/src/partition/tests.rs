@@ -2,19 +2,26 @@
 // Licensed under the MIT License.
 
 use hv_mm::region::{Region, RegionKind};
+use hv_mm::table::build::LOW_FRAMES;
 use hv_mm::table::{FrameTable, Owner};
 
 use super::*;
+use crate::doubles::ports::{Cpus, Domain, Flush, RootMap, Space, ram};
+use crate::doubles::vps::Directory;
 use crate::ports::Rights;
-use crate::ports::mock::{Cpus, Domain, Flush, RootMap, Space, ram};
-use crate::ports::vps::mock::Directory;
 
 pub(super) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// A table with `capacity` slots, over RAM at frames 0..0x100 and 0x400..0x800 and hv's memory at
 /// 0x100..0x200, whose pool holds the root's deposits of frames 0x80.. up to `pool` of them, which
-/// the root's identity maps hid.
+/// the root's identity maps hid. The root's EPT root table is hv's frame 0x100.
 pub(super) fn table(capacity: usize, pool: u64) -> Table {
+    build(capacity, pool, 0x100 << 12).unwrap()
+}
+
+/// The table that `table` builds, with the root's EPT root table at address `root`, if `new` takes
+/// it.
+fn build(capacity: usize, pool: u64, root: u64) -> Option<Table> {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
         region(0, 0x100, RegionKind::Ram),
@@ -28,6 +35,7 @@ pub(super) fn table(capacity: usize, pool: u64) -> Table {
     }
     let ept = RootMap {
         hidden: deposits.clone().collect(),
+        root,
         ..RootMap::default()
     };
     let iommu = Domain {
@@ -49,6 +57,66 @@ pub(super) fn table(capacity: usize, pool: u64) -> Table {
 
 fn create(t: &mut Table) -> Result<u64, Error> {
     t.create_partition(Ghost::assume_new()).0
+}
+
+#[test]
+fn the_table_takes_only_a_root_ept_whose_root_table_is_hvs() {
+    // CPUs tag what they cache with the EPT root, so no child's EPT may share the root's: a root
+    // table in the root's RAM, or beyond the frame table, could be deposited or isn't known.
+    assert!(build(4, 4, 0x100 << 12).is_some());
+    assert!(build(4, 4, 0x10 << 12).is_none());
+    assert!(build(4, 4, 0x80 << 12).is_none());
+    assert!(build(4, 4, (1 << 24) << 12).is_none());
+}
+
+/// A table over RAM at frames 0..0x100 and hv's memory at 0x100..0x200 and at the frame table's
+/// last 0x10 frames, whose pool holds the root's deposit of frame 0x80, whose root EPT has its
+/// root table at frame `root` and `more` frames after it in its reserve, and whose root domain's
+/// reserve holds frames `domain.0` up to `domain.1`, if `new` takes them.
+fn reserving(root: u64, more: u64, domain: (u64, u64)) -> Option<Table> {
+    let region = |start, pages, kind| Region { start, pages, kind };
+    let regions = [
+        region(0, 0x100, RegionKind::Ram),
+        region(0x100, 0x100, RegionKind::Hv),
+        region(LOW_FRAMES - 0x10, 0x10, RegionKind::Hv),
+    ];
+    let mut frames = Frames::new(FrameTable::new(&regions, LOW_FRAMES), 16, ram());
+    assert_eq!(frames.deposit(0x80), Ok(()));
+    let ept = RootMap {
+        root: root << 12,
+        reserve: more,
+        ..RootMap::default()
+    };
+    let iommu = Domain {
+        reserve: domain,
+        ..Domain::default()
+    };
+    Partitions::new(frames, 4, Cpus::default(), ept, iommu, Directory::default())
+}
+
+#[test]
+fn the_table_takes_only_a_root_ept_whose_reserve_is_hvs() {
+    // The EPT's tables come from its reserve: a guest or a device that could write one of its
+    // frames could write a table that CPUs walk. A reserve that runs past hv's memory, or past the
+    // frame table, holds such a frame or one that isn't known.
+    assert!(reserving(0x100, 0xff, (0, 0)).is_some());
+    assert!(reserving(0x1ff, 1, (0, 0)).is_none());
+    assert!(reserving(LOW_FRAMES - 0x10, 0xf, (0, 0)).is_some());
+    assert!(reserving(LOW_FRAMES - 1, 1, (0, 0)).is_none());
+}
+
+#[test]
+fn the_table_takes_only_a_root_domain_whose_reserve_is_hvs() {
+    // IOMMUs walk the domain's tables, which come from its reserve, as CPUs walk the EPT's. The
+    // EPT's reserve is hv's in each case, so only the domain's can make `new` refuse the table.
+    assert!(reserving(0x100, 0, (0x101, 0x200)).is_some());
+    assert!(reserving(0x100, 0, (LOW_FRAMES - 0x10, LOW_FRAMES)).is_some());
+    // A frame of the root's RAM, the root's deposit in the pool, a reserved frame, and a frame
+    // past the frame table.
+    assert!(reserving(0x100, 0, (0xff, 0x101)).is_none());
+    assert!(reserving(0x100, 0, (0x80, 0x81)).is_none());
+    assert!(reserving(0x100, 0, (0x1ff, 0x201)).is_none());
+    assert!(reserving(0x100, 0, (LOW_FRAMES - 1, LOW_FRAMES + 1)).is_none());
 }
 
 fn finalize(t: &mut Table, p: u64) -> Result<(), Error> {

@@ -183,8 +183,13 @@ fn reads_guest_memory_only_through_a_mapping() {
 #[test]
 fn reports_the_partition_limit() {
     let fake = FakeHv::new();
+    // hv holds the root and one child.
+    fake.set_info(uapi::Info {
+        max_partitions: 2,
+        ..Default::default()
+    });
     let hv = Hv::with_device(fake.clone());
-    fake.fail_next(io::ErrorKind::StorageFull, Status::NO_RESOURCES);
+    let _child = hv.create_partition().unwrap();
     let error = hv.create_partition().err().unwrap();
     assert_eq!(error.status(), Some(Status::NO_RESOURCES));
     assert_eq!(

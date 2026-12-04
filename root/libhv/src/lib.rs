@@ -26,7 +26,7 @@ mod vp;
 
 use std::sync::Arc;
 
-use hv_abi::discovery::Features;
+use hv_abi::discovery::{FastPaths, Features};
 
 pub use device::{Device, Ioctl, RunPage};
 pub use diag::LogChunk;
@@ -70,13 +70,23 @@ impl Hv {
         // SAFETY: GET_INFO's argument names no memory.
         let result = unsafe { self.device.ioctl(Ioctl::GetInfo(&mut info)) };
         result.map_err(|error| Error::io("GET_INFO", error))?;
+        // Version 1 of hvdrv's interface reports the rest with GET_INFO_EX; an older hvdrv's is
+        // all zeros, as an hv's that doesn't report it (docs/hvdrv.md).
+        let mut extended = uapi::InfoEx::default();
+        if info.version >= 1 {
+            // SAFETY: GET_INFO_EX's argument names no memory.
+            let result = unsafe { self.device.ioctl(Ioctl::GetInfoEx(&mut extended)) };
+            result.map_err(|error| Error::io("GET_INFO_EX", error))?;
+        }
         Ok(Info {
             version: info.version,
             abi_version: info.abi_version,
             features: Features(info.features),
             max_vps: info.max_vps,
             gpa_width: info.gpa_width,
+            max_partitions: info.max_partitions,
             tsc_frequency: info.tsc_frequency,
+            fast_paths: FastPaths(extended.fast_paths),
         })
     }
 
@@ -102,6 +112,14 @@ pub struct Info {
     pub max_vps: u32,
     /// The width of a child's guest-physical addresses, in bits.
     pub gpa_width: u32,
+    /// The most partitions that hv holds at once, the root's included, so at most one fewer
+    /// children across all VMMs; 0 from an hv that doesn't report it. `create_partition` fails
+    /// with the partition limit reached beyond it.
+    pub max_partitions: u32,
     /// The TSC's frequency, in Hz, at which a child's TSC counts too.
     pub tsc_frequency: u64,
+    /// The Hyper-V enlightenment fast paths that hv has (docs/abi.md, "Enlightenment fast
+    /// paths"), which `Partition::set_hypercall_policy` takes: none from an hv without them, as in
+    /// v0, or through an hvdrv of version 0.
+    pub fast_paths: FastPaths,
 }
