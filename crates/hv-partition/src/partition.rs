@@ -181,6 +181,9 @@ pub struct Partitions<A, S, E, I, V> {
     /// The root's generation when its invalidation was last done: every CPU that runs the root
     /// flushed it at that generation or a later one.
     root_flushed: Ghost<nat>,
+    /// For each partition, the memory of its EPT that was current when hv last released the tables
+    /// that its changes dropped: every table that they dropped since is quarantined (T4).
+    released: Ghost<spec_fn(PartitionId) -> nat>,
 }
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
@@ -266,6 +269,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ),
             vps,
             root_flushed: Ghost(generation),
+            released: Ghost(|p: PartitionId| current),
         };
         proof {
             assert forall|s: State|
@@ -448,6 +452,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 (self.child(id as nat).space.memories().len() - 1) as nat,
             ),
         );
+        // Its changes count from its EPT's current memory on, as if just released.
+        self.released = Ghost(self.releasing(id as nat));
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             self.child(id as nat).space.lemma_empty();
