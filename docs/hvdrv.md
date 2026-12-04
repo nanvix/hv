@@ -82,6 +82,7 @@ at a time.
 | ioctl | Argument | Effect | hv's calls |
 |---|---|---|---|
 | `GET_INFO` | `Info` | The interface's version, and what hv's discovery leaves report: its ABI version and features, the most VPs a partition can have, the guest-address width, the most partitions that hv holds with the root's included (`max_partitions`; 0 from an hv that doesn't report it), and the TSC's frequency | None |
+| `GET_INFO_EX` | `InfoEx` | From version 1: what the discovery leaves report beyond `Info`: the enlightenment fast paths that hv has (`fast_paths`, hv-abi's `FastPaths`; 0 from an hv whose leaves end before theirs) | None |
 | `CREATE_PARTITION` | `CreatePartition` | Creates a child, in setup; beyond hv's partition cap, fails with `ENOSPC` | `CreatePartition` |
 | `DELETE_PARTITION` | A partition ID | Tears one of the file's partitions down, as closing the file does | `UnmapGpaPages`, `DeleteVp`, `DeletePartition`, `WithdrawMemory` |
 | `FINALIZE_PARTITION` | `Partition` | Ends the partition's setup | `FinalizePartition` |
@@ -94,8 +95,11 @@ at a time.
 | `HVCALL` | `Hvcall` | Makes a hypercall from a short list, with an input that the caller encodes | One of `HVCALLS` |
 
 Every argument is a `repr(C)` struct whose size the ioctl number encodes (type `0xB9`, which Linux's registry leaves
-unused). Its reserved fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output. A later
-version of the interface adds ioctls, and `GET_INFO` reports the version.
+unused). An input's reserved fields must be zero, or the ioctl fails with `EINVAL`, and they're zero on output; an
+argument that's only output, as `GET_INFO`'s and `GET_INFO_EX`'s are, isn't read. A later version of the interface
+adds ioctls, and `GET_INFO` reports the version. Version 1 is additive: it adds `GET_INFO_EX`, since a field added to
+`Info` would change `GET_INFO`'s number, and `GET_INFO` and every other ioctl of version 0 stay as they are. A caller
+that finds version 0 treats `InfoEx` as zeros.
 
 **Deposits are hvdrv's.** When a call needs metadata and hv's pool is short (`INSUFFICIENT_MEMORY`), hvdrv deposits
 pages from its own allocator, which it never maps for DMA, and calls again from the first rep that didn't complete.
@@ -109,9 +113,17 @@ partition. A teardown withdraws up to that many, and stops early when hv has no 
 teardowns withdraw along with their own, and it withdraws everything left when it unloads. It zeroes each page that
 it withdraws before it frees it, since the page may hold a child's state.
 
-**Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM` and for writing, whatever the guest's rights, so
-the memory must be anonymous, memfd, or hugetlbfs memory that the caller may write: Linux refuses to pin a shared
-mapping of a regular file for writing for the long term. hvdrv maps it with batched `MapGpaPages` calls, as a large
+**Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM`: for writing if the guest's rights include
+writing, and for reading alone otherwise. Memory for a writable mapping must be anonymous, memfd, or hugetlbfs memory
+that the caller may write: Linux refuses to pin a shared mapping of a regular file for writing for the long term. A
+mapping without write rights, such as a ROM's, takes only memory that the caller could make writable itself, so a
+child reads only memory that its VMM could write (owner decision, 2026-12-03): private anonymous memory, or shmem
+that the caller maps shared, memfds included, through a mapping that may still become writable. So a memfd's
+read-only mapping made after a write seal (`F_SEAL_WRITE`, `F_SEAL_FUTURE_WRITE`) fails (`EFAULT`), since it can't
+become writable, and so does memory sealed with `mseal`, or a mapping of a regular file or of hugetlbfs. hvdrv checks
+a batch's mappings and pins its pages under one hold of the caller's mmap lock, so no remapping comes between the
+check and the pin. Linux unshares copy-on-write memory before it pins it for reading for the long term, so the guest
+still sees what the caller writes there later. hvdrv maps the memory with batched `MapGpaPages` calls, as a large
 page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
 memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
 and 4 KiB pages elsewhere. Between batches, hvdrv lets other work run on its CPU, as a kernel that only preempts
@@ -150,7 +162,8 @@ size. hvdrv checks the buffer to the byte, though hv checks only the pages that 
 state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
-hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
+hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
+counters).
 hvdrv copies the caller's input into its own input page, zeroes the rest of the page, checks that the partition that
 the input names first is one of the file's (the reads of properties and counters may also name the root), makes the
 call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
@@ -176,7 +189,7 @@ argument is partly in read-only memory, and a call that took effect doesn't fail
 | `EEXIST` | A mapping that overlaps another, or `OBJECT_IN_USE` |
 | `EBUSY` | `INVALID_PARTITION_STATE` or `INVALID_VP_STATE`: the partition's phase, or a VP that's running or shut down |
 | `ENOMEM` | No kernel memory, a deposit that hv refused, or a call that deposits don't help (`INSUFFICIENT_MEMORY`) |
-| `EFAULT` | A bad user pointer, or memory that Linux can't pin |
+| `EFAULT` | A bad user pointer, memory that Linux can't pin, or memory that a mapping without write rights can't take |
 | `EACCES` | `ACCESS_DENIED` |
 | `EINTR` | `RUN_VP` stopped by `immediate_exit` or a signal; a long `MAP_GPA` stopped by a fatal signal |
 | `ENOSPC` | A state buffer that's too small (`INSUFFICIENT_BUFFER`), or a partition beyond hv's partition cap (`NO_RESOURCES`) |

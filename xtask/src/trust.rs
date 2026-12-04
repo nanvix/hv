@@ -2,11 +2,13 @@
 //! checked against docs/TRUSTED.md (docs/PLAN.md section 6.4).
 
 mod outside;
+mod restricted;
 mod scan;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
+use std::iter;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -14,6 +16,7 @@ use std::ptr;
 use anyhow::{Context, Result, bail, ensure};
 
 use self::outside::{Module, Outside, blind_spots, outside};
+use self::restricted::{Found, assembly, references, theorem};
 use self::scan::{Finding, scan};
 use crate::workspace::{self, Origin, Package, Workspace};
 
@@ -31,19 +34,24 @@ const VERUS_CRATES: [&str; 4] = [
     "verus_state_machines_macros",
 ];
 
+/// The packages of the binaries that run on the processor in VMX root operation or before it:
+/// with the workspace packages that they build on, the code that may use a restricted name.
+const BINARIES: [&str; 2] = ["hv", "hvloader"];
+
 pub fn run(workspace: &Workspace) -> Result<()> {
     let foundations = foundations(&workspace.packages);
     let findings = inventory(workspace, &foundations.members)?;
     let trusted = workspace.root.join("docs").join("TRUSTED.md");
     // Until the file exists, nothing is listed. A file that exists but can't be read is an error:
     // the stale-entry check depends on it.
-    let entries = match fs::read_to_string(&trusted) {
-        Ok(text) => entries(&text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+    let text = match fs::read_to_string(&trusted) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => {
             return Err(error).with_context(|| format!("failed to read {}", trusted.display()));
         }
     };
+    let entries = entries(&text);
     let (mut calls, mut unverified, mut unlisted) = (0, 0, 0);
     for (location, Finding { kind, item, line }) in &findings {
         let status = if *kind == UNVERIFIED {
@@ -119,6 +127,79 @@ pub fn run(workspace: &Workspace) -> Result<()> {
          and {extra} duplicate TRUSTED.md rows; {unverified} unverified items; {foreign} foreign \
          dependencies"
     );
+    // The uses of restricted names, each in a file that lists it or not, the listed sites that no
+    // use matches, and where code that the scan doesn't read comes in.
+    let scanned = restricted_references(workspace)?;
+    let references: Vec<_> = (scanned.iter())
+        .flat_map(|(location, found)| {
+            found
+                .uses
+                .iter()
+                .map(move |reference| (location, reference))
+        })
+        .collect();
+    let sites = sites(&text);
+    let mut misplaced = 0;
+    for &(location, reference) in &references {
+        let name = reference.name;
+        let listed = (sites.iter()).any(|(site, file)| site == name && file == location);
+        let status = if listed {
+            "listed"
+        } else {
+            misplaced += 1;
+            "UNLISTED"
+        };
+        let kind = if reference.assembly {
+            format!("{} restricted in assembly", theorem(name))
+        } else {
+            format!("{} restricted name", theorem(name))
+        };
+        println!(
+            "{status:<10} {kind:<28} {name}  {location}:{}",
+            reference.line
+        );
+    }
+    let unused: Vec<_> = (sites.iter())
+        .filter(|(name, location)| {
+            !(references.iter())
+                .any(|&(file, reference)| reference.name == name && file == location)
+        })
+        .collect();
+    for (name, location) in &unused {
+        println!(
+            "{:<10} {:<28} {name}  {location}",
+            "STALE", "restricted-name site"
+        );
+    }
+    let repeated_sites = repeated(sites.iter().map(|(name, location)| (name, location)));
+    for ((name, location), count) in &repeated_sites {
+        println!(
+            "{:<10} {:<28} {name}  {location}: listed {count} times",
+            "DUPLICATE", "restricted-name site"
+        );
+    }
+    let unread: Vec<_> = (scanned.iter())
+        .flat_map(|(location, found)| {
+            (found.unread.iter()).map(move |(line, what)| (location, line, what))
+        })
+        .collect();
+    for (location, line, what) in &unread {
+        println!(
+            "{:<10} {:<28} {what}  {location}:{line}",
+            "UNREAD", "code the scan can't read"
+        );
+    }
+    let files = (scanned.values())
+        .filter(|found| !found.uses.is_empty())
+        .count();
+    let extra_sites: usize = repeated_sites.iter().map(|(_, count)| count - 1).sum();
+    println!(
+        "{} uses of restricted names in {files} files, {misplaced} unlisted; {} stale and \
+         {extra_sites} duplicate sites; {} unread sources",
+        references.len(),
+        unused.len(),
+        unread.len()
+    );
     ensure!(
         calls == 0,
         "assume and admit aren't allowed on main: {calls} found"
@@ -146,6 +227,18 @@ pub fn run(workspace: &Workspace) -> Result<()> {
         shared.is_empty(),
         "trusted items that SHARE a path in one file can't each have their own entry: rename \
          them, or move them apart"
+    );
+    ensure!(
+        misplaced == 0 && unused.is_empty() && repeated_sites.is_empty() && unread.is_empty(),
+        "only the files that docs/TRUSTED.md's \"Restricted names\" table lists may use a \
+         restricted name. T8 rests on its review fact that only hv-vmx's checked path executes \
+         VMWRITE, VMLAUNCH, and VMRESUME: write the VMCS and enter guests through hv_vmx::run \
+         instead of each UNLISTED use, or list its file in the table, a trusted-base change that \
+         needs the orchestrator's approval; fix or remove each STALE site, and each DUPLICATE \
+         one; and keep hv's binaries' code where the report reads it: replace each UNREAD \
+         include! with a module, declare each UNREAD module among a module's items, use each \
+         UNREAD assembly macro under its own name, and write out as string literals the assembly \
+         that each other UNREAD template or directive brings in"
     );
     Ok(())
 }
@@ -337,6 +430,45 @@ fn unverified(workspace: &Workspace, package: &Package) -> Result<Vec<(String, F
     Ok(findings)
 }
 
+/// What the scans for restricted names ([`references`], [`assembly`]) find in the code of
+/// [`BINARIES`], by repository-relative file: in the files that those packages, and the workspace
+/// packages that they build on with all their features, compile outside tests ([`walk`]), and in
+/// the assembly files (`.s` and `.S`) in those packages' directories.
+fn restricted_references(workspace: &Workspace) -> Result<BTreeMap<String, Found>> {
+    let mut packages: Vec<&Package> = Vec::new();
+    for name in BINARIES {
+        let binary = (workspace.packages.iter())
+            .find(|package| package.name == name)
+            .with_context(|| {
+                format!("there's no package {name}, whose code may not use restricted names")
+            })?;
+        for package in iter::once(binary).chain(reachable_members(&workspace.packages, binary)) {
+            if !packages.iter().any(|known| ptr::eq(*known, package)) {
+                packages.push(package);
+            }
+        }
+    }
+    // A file that the walk reaches twice, as a mod-rs file and as another one, counts once.
+    let mut found = BTreeMap::new();
+    for package in packages {
+        for (location, _) in walk(&workspace.root, package)? {
+            let file = workspace.root.join(&location);
+            let source = fs::read_to_string(&file)
+                .with_context(|| format!("failed to read {}", file.display()))?;
+            let scan = references(&source, package.verified)
+                .with_context(|| format!("failed to tokenize {location}"))?;
+            found.insert(location, scan);
+        }
+        for file in workspace::files(&package.dir, &["s", "S"])? {
+            let source = fs::read_to_string(&file)
+                .with_context(|| format!("failed to read {}", file.display()))?;
+            let location = file.strip_prefix(&workspace.root)?.to_string_lossy();
+            found.insert(location.replace('\\', "/"), assembly(&source));
+        }
+    }
+    Ok(found)
+}
+
 /// The files that `package` compiles outside tests, each with its location relative to `root`, the
 /// workspace's, and what [`outside`] finds in it: its crate roots ([`Package::roots`]), and the
 /// file of each module that one of those files declares outside `#[cfg(test)]`, and so on. Each
@@ -483,8 +615,30 @@ fn module_at(workspace: &Workspace, location: &str) -> Option<String> {
 /// The (item, location) pairs in the rows of the Markdown tables that have Item and Location
 /// columns, outside code blocks and HTML comments.
 fn entries(markdown: &str) -> Vec<(String, String)> {
-    let mut entries = Vec::new();
-    // Inside a table: the Item and Location columns, if it has them.
+    (rows(markdown, ["item", "location"]).into_iter())
+        .map(|[item, location]| (item, location))
+        .collect()
+}
+
+/// The (name, location) pairs in the rows of the Markdown tables that have Names and Location
+/// columns, outside code blocks and HTML comments, the sites where restricted names may be used:
+/// one for each of the comma-separated names in a row's Names cell.
+fn sites(markdown: &str) -> Vec<(String, String)> {
+    let mut sites = Vec::new();
+    for [names, location] in rows(markdown, ["names", "location"]) {
+        let names = names.split(',').map(str::trim);
+        for name in names.filter(|name| !name.is_empty()) {
+            sites.push((name.to_owned(), location.clone()));
+        }
+    }
+    sites
+}
+
+/// The cells of the rows of the Markdown tables that have both `columns` (in any case), outside
+/// code blocks and HTML comments: each row's cells in those columns.
+fn rows(markdown: &str, columns: [&str; 2]) -> Vec<[String; 2]> {
+    let mut rows = Vec::new();
+    // Inside a table: the positions of `columns`, if it has them.
     let mut table = None;
     for line in live_lines(markdown) {
         let Some(cells) = cells(&line) else {
@@ -500,18 +654,18 @@ fn entries(markdown: &str) -> Vec<(String, String)> {
         let delimiter =
             |cell: &str| !cell.is_empty() && cell.chars().all(|c| matches!(c, '-' | ':'));
         match table {
-            None => table = Some(column("item").zip(column("location"))),
-            Some(Some((item, location))) => {
-                if let (Some(item), Some(location)) = (cells.get(item), cells.get(location))
-                    && !delimiter(item)
+            None => table = Some(column(columns[0]).zip(column(columns[1]))),
+            Some(Some((first, second))) => {
+                if let (Some(first), Some(second)) = (cells.get(first), cells.get(second))
+                    && !delimiter(first)
                 {
-                    entries.push((item.clone(), location.clone()));
+                    rows.push([first.clone(), second.clone()]);
                 }
             }
             Some(None) => {}
         }
     }
-    entries
+    rows
 }
 
 /// The lines of `markdown` that a reader sees: a line of a fenced code block becomes empty, and so
