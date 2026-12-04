@@ -3,7 +3,7 @@
 
 extern crate std;
 
-use core::mem::{align_of, size_of};
+use core::mem::{align_of, offset_of, size_of};
 use std::boxed::Box;
 use std::vec::Vec;
 
@@ -103,4 +103,79 @@ fn a_map_decides_every_msr_access_as_its_policy_does() {
 fn the_reserved_msr_range_is_set() {
     // The fourth range, bytes 1800h to 1FFFh, maps no MSR.
     assert!(filled_msr(0).words[0x300..].iter().all(|&w| w == u64::MAX));
+}
+
+/// Maps filled with `Policy`, and their filter at physical address 10_0000h.
+fn filter() -> (Filter, &'static Maps) {
+    let maps = Box::leak(Box::new(Maps {
+        io: [0; 1536],
+        msr: [0; 1024],
+    }));
+    maps.fill(&Policy);
+    let maps: &'static Maps = maps;
+    // SAFETY: the test never hands the filter to a processor.
+    (unsafe { Filter::new(maps, 0x10_0000) }, maps)
+}
+
+#[test]
+fn a_filter_intercepts_what_its_policy_does() {
+    let (filter, _) = filter();
+    assert!(filter.msr_exits(0x10, true) && !filter.msr_exits(0x10, false));
+    for msr in [0xc000_0080, 0xc001_0114, 0x1fff, 0xc000_1fff, 0xc001_1fff] {
+        assert!(filter.msr_exits(msr, false) && filter.msr_exits(msr, true));
+    }
+    assert!(!filter.msr_exits(0xc000_0081, false) && !filter.msr_exits(0xc001_0115, true));
+    assert!(!filter.msr_exits(0, false) && !filter.msr_exits(0x1b, true));
+    assert!((0x3f8..=0x3ff).all(|port| filter.port_exits(port)));
+    assert!(!filter.port_exits(0x3f7) && !filter.port_exits(0x400) && !filter.port_exits(0xffff));
+}
+
+#[test]
+fn every_access_to_an_uncovered_msr_exits() {
+    let (filter, _) = filter();
+    // The MSRs on both sides of each gap between the ranges.
+    for msr in [0x2000, 0xbfff_ffff, 0xc000_2000, 0xc000_ffff, 0xc001_2000] {
+        assert!(filter.msr_exits(msr, false) && filter.msr_exits(msr, true));
+    }
+    assert!(filter.msr_exits(0x4000_0000, false) && filter.msr_exits(u32::MAX, true));
+}
+
+/// Intercepts every port, and no access to a covered MSR.
+struct AllPorts;
+
+impl FilterPolicy for AllPorts {
+    fn msr_exits(&self, _msr: u32, _write: bool) -> bool {
+        false
+    }
+
+    fn port_exits(&self, _port: u16) -> bool {
+        true
+    }
+}
+
+#[test]
+fn maps_apart_filter_like_maps_together() {
+    assert_eq!(
+        (size_of::<Maps>(), align_of::<Maps>(), offset_of!(Maps, msr)),
+        (0x5000, 0x1000, 0x3000)
+    );
+    // A shared IOPM where every port exits, and an MSRPM of the partition's own.
+    let io = Box::leak(Box::new(Iopm { words: [0; 1536] }));
+    io.fill(&AllPorts);
+    let msr = Box::leak(Box::new(Msrpm {
+        words: [u64::MAX; 1024],
+    }));
+    msr.fill(&Policy);
+    let (whole, maps) = filter();
+    assert!(io.words.iter().all(|&w| w == u64::MAX) && msr.words == maps.msr);
+    // SAFETY: the test never hands the filter to a processor.
+    let split = unsafe { Filter::split(io, 0x20_0000, msr, 0x30_6000) };
+    assert_eq!((split.io_pa(), split.msr_pa()), (0x20_0000, 0x30_6000));
+    assert_eq!((whole.io_pa(), whole.msr_pa()), (0x10_0000, 0x10_3000));
+    for msr in [0x10, 0x1b, 0xc000_0080, 0xc001_0114, 0x4000_0000] {
+        for write in [false, true] {
+            assert_eq!(split.msr_exits(msr, write), whole.msr_exits(msr, write));
+        }
+    }
+    assert!(split.port_exits(0x60) && !whole.port_exits(0x60));
 }

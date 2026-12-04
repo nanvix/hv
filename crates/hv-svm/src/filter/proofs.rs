@@ -1,7 +1,8 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Filling a map decides each of its bits as the policy does, and so each access.
+//! Filling the maps decides each bit, and so each access, as the policy does: they hold the
+//! policy's filter.
 
 use hv_hwspec::bits::bit;
 use hv_virt::filter::spec as virt;
@@ -101,6 +102,40 @@ pub(super) proof fn lemma_msr_decides(msr: Seq<u64>, policy: virt::Filter)
         lemma_msr_bit(m, write);
         assert(bit_set(msr, msr_bit(m, write)) == filled_msr_bit(policy, msr_bit(m, write)));
     }
+}
+
+/// A filled IOPM makes every access that wraps past port FFFFh exit.
+pub(super) proof fn lemma_wraps(io: Seq<u64>, policy: virt::Filter)
+    requires
+        io_filled(io, policy),
+    ensures
+        wraps(io),
+{
+    assert forall|i: int| 0x1_0000 <= i < 0x1_0003 implies #[trigger] bit_set(io, i) by {
+        assert(bit_set(io, i) == filled_io_bit(policy, i));
+    }
+}
+
+/// An IOPM and an MSRPM that decide each port and each access to a covered MSR as `policy` does
+/// hold `policy`'s filter.
+pub(super) proof fn lemma_filled(io: Seq<u64>, msr: Seq<u64>, policy: virt::Filter)
+    requires
+        io_filled(io, policy),
+        msr_decides(msr, policy),
+    ensures
+        view_of(io, msr) == built(policy),
+{
+    let (v, p) = (view_of(io, msr), built(policy));
+    assert forall|port: u16| #[trigger] (v.port)(port) == (p.port)(port) by {
+        assert(bit_set(io, port as int) == filled_io_bit(policy, port as int));
+    }
+    assert forall|m: u32, write: bool| #[trigger] (v.msr)(m, write) == (p.msr)(m, write) by {
+        if covered(m) {
+            assert(bit_set(msr, msr_bit(m, write)) == (policy.msr)(m, write));
+        }
+    }
+    assert(v.port =~= p.port);
+    assert(v.msr =~= p.msr);
 }
 
 } // verus!

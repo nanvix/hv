@@ -1,12 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Intercept filters (hv-virt's `filter`). For now, the I/O permissions map (IOPM, §15.10.1),
-//! which decides which port I/O exits, and the MSR permissions map (MSRPM, §15.11), which decides
-//! which accesses to MSRs 0 to 1FFFh, C000_0000h to C000_1FFFh, and C001_0000h to C001_1FFFh
-//! exit. Every access to another MSR exits. hv fills the maps from a partition's policy once, and
-//! control blocks with the same ports, such as children's, all of whose port I/O exits, can share
-//! an IOPM.
+//! Intercept filters (hv-virt's `filter`): the I/O permissions map (IOPM, §15.10.1), which decides
+//! which port I/O exits, and the MSR permissions map (MSRPM, §15.11), which decides which accesses
+//! to MSRs 0 to 1FFFh, C000_0000h to C000_1FFFh, and C001_0000h to C001_1FFFh exit. Every access
+//! to another MSR exits. hv fills the maps from a partition's policy once, and the partition's
+//! control blocks share them. The two maps can lie apart (`Filter::split`), so that partitions
+//! with the same ports, such as children, all of whose port I/O exits, can share one IOPM.
 
 use hv_virt::filter::FilterPolicy;
 use vstd::prelude::*;
@@ -19,6 +19,14 @@ pub mod spec;
 mod tests;
 
 verus! {
+
+/// A filter's maps in one place, five consecutive 4-KByte frames: the IOPM's three, laid out as
+/// `Iopm`, and then the MSRPM's two, laid out as `Msrpm`.
+#[repr(C, align(4096))]
+pub struct Maps {
+    pub io: [u64; 1536],
+    pub msr: [u64; 1024],
+}
 
 /// An IOPM, three consecutive 4-KByte frames: port `p` is bit `p % 64` of word `p / 64`, and a
 /// set bit makes port I/O that touches its port exit. An access that wraps past port FFFFh reads
@@ -36,11 +44,37 @@ pub struct Msrpm {
     pub words: [u64; 1024],
 }
 
+/// A filter: maps that nothing changes any more, and their physical addresses.
+#[derive(Clone, Copy)]
+pub struct Filter {
+    pub(crate) io: &'static [u64; 1536],
+    pub(crate) io_pa: u64,
+    pub(crate) msr: &'static [u64; 1024],
+    pub(crate) msr_pa: u64,
+}
+
+impl Maps {
+    /// Fills the maps with `policy`'s filter (`spec::built`), which makes every access that wraps
+    /// past port FFFFh exit too.
+    pub fn fill<P: FilterPolicy>(&mut self, policy: &P)
+        ensures
+            spec::view(*final(self)) == spec::built(policy.view()),
+            spec::wraps(final(self).io@),
+    {
+        fill_io(&mut self.io, policy);
+        fill_msr(&mut self.msr, policy);
+        proof {
+            proofs::lemma_filled(self.io@, self.msr@, policy.view());
+        }
+    }
+}
+
 impl Iopm {
     /// Fills the map with `policy`'s ports, and sets every bit after them.
     pub fn fill<P: FilterPolicy>(&mut self, policy: &P)
         ensures
             spec::io_filled(final(self).words@, policy.view()),
+            spec::wraps(final(self).words@),
     {
         fill_io(&mut self.words, policy);
     }
@@ -62,6 +96,7 @@ impl Msrpm {
 fn fill_io<P: FilterPolicy>(words: &mut [u64; 1536], policy: &P)
     ensures
         spec::io_filled(final(words)@, policy.view()),
+        spec::wraps(final(words)@),
 {
     let mut w: usize = 0;
     while w < 1536
@@ -94,6 +129,9 @@ fn fill_io<P: FilterPolicy>(words: &mut [u64; 1536], policy: &P)
             }
         }
         w += 1;
+    }
+    proof {
+        proofs::lemma_wraps(words@, policy.view());
     }
 }
 
@@ -223,6 +261,144 @@ fn msr_word<P: FilterPolicy>(policy: &P, w: u64) -> (word: u64)
         k += 1;
     }
     word
+}
+
+impl Filter {
+    /// The filter of `maps`, whose physical address is `pa`: the IOPM at `pa`, and the MSRPM at
+    /// `pa + 3000h`.
+    ///
+    /// # Safety
+    ///
+    /// `pa` is the physical address of `maps`, and its five frames are physically contiguous: the
+    /// processor reads the IOPM's three frames from `pa` on and the MSRPM's two from `pa + 0x3000`
+    /// on, so frames that are only virtually contiguous would let it read unrelated memory as maps.
+    pub unsafe fn new(maps: &'static Maps, pa: u64) -> (f: Filter)
+        requires
+            pa % 0x1000 == 0,
+            pa + 0x3000 < 0x10_0000_0000_0000,
+            spec::wraps(maps.io@),
+        ensures
+            f@ == spec::view(*maps),
+            f.io_pa() == pa,
+            f.msr_pa() == pa + 0x3000,
+    {
+        Filter { io: &maps.io, io_pa: pa, msr: &maps.msr, msr_pa: pa + 0x3000 }
+    }
+
+    /// The filter of IOPM `io` and MSRPM `msr`, at physical addresses `io_pa` and `msr_pa`, which
+    /// needn't be next to each other: filters can share `io`.
+    ///
+    /// # Safety
+    ///
+    /// `io_pa` is the physical address of `io`, whose three frames are physically contiguous, and
+    /// `msr_pa` that of `msr`, whose two frames are: the processor reads each map's frames from its
+    /// address on, so frames that are only virtually contiguous would let it read unrelated memory
+    /// as a map.
+    pub unsafe fn split(io: &'static Iopm, io_pa: u64, msr: &'static Msrpm, msr_pa: u64) -> (f:
+        Filter)
+        requires
+            io_pa % 0x1000 == 0,
+            io_pa < 0x10_0000_0000_0000,
+            msr_pa % 0x1000 == 0,
+            msr_pa < 0x10_0000_0000_0000,
+            spec::wraps(io.words@),
+        ensures
+            f@ == spec::view_of(io.words@, msr.words@),
+            f.io_pa() == io_pa,
+            f.msr_pa() == msr_pa,
+    {
+        Filter { io: &io.words, io_pa, msr: &msr.words, msr_pa }
+    }
+
+    /// A filter's maps start on pages that the processor can address, and its IOPM makes every
+    /// access that wraps past port FFFFh exit (`spec::wraps`), as hv-virt's
+    /// `Filter::port_io_exits` states.
+    #[verifier::type_invariant]
+    pub open(crate) spec fn inv(&self) -> bool {
+        &&& self.io_pa % 0x1000 == 0 && self.io_pa < 0x10_0000_0000_0000
+        &&& self.msr_pa % 0x1000 == 0 && self.msr_pa < 0x10_0000_0000_0000
+        &&& spec::wraps(self.io@)
+    }
+
+    pub closed spec fn spec_io_pa(&self) -> u64 {
+        self.io_pa
+    }
+
+    pub closed spec fn spec_msr_pa(&self) -> u64 {
+        self.msr_pa
+    }
+
+    /// The physical address of the IOPM's first frame; its other two follow it.
+    #[verifier::when_used_as_spec(spec_io_pa)]
+    pub fn io_pa(&self) -> (pa: u64)
+        ensures
+            pa == self.io_pa(),
+            pa % 0x1000 == 0,
+            pa < 0x10_0000_0000_0000,
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.io_pa
+    }
+
+    /// The physical address of the MSRPM's first frame; its other follows it.
+    #[verifier::when_used_as_spec(spec_msr_pa)]
+    pub fn msr_pa(&self) -> (pa: u64)
+        ensures
+            pa == self.msr_pa(),
+            pa % 0x1000 == 0,
+            pa < 0x10_0000_0000_0000,
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        self.msr_pa
+    }
+
+    /// An access to `msr`, a write if `write`, exits.
+    pub fn msr_exits(&self, msr: u32, write: bool) -> (r: bool)
+        ensures
+            r == (self@.msr)(msr, write),
+    {
+        // The range that would hold `msr` (`spec::range_of`), and its first MSR.
+        let (range, base): (usize, u32) = if msr >= 0xc001_0000 {
+            (2, 0xc001_0000)
+        } else if msr >= 0xc000_0000 {
+            (1, 0xc000_0000)
+        } else {
+            (0, 0)
+        };
+        if msr - base >= 0x2000 {
+            return true;
+        }
+        let i = 0x4000 * range + 2 * (msr - base) as usize + if write {
+            1
+        } else {
+            0
+        };
+        assert(i == spec::msr_bit(msr, write));
+        bit(self.msr[i / 64], (i % 64) as u64)
+    }
+
+    /// Port I/O to byte port `port` exits.
+    pub fn port_exits(&self, port: u16) -> (r: bool)
+        ensures
+            r == (self@.port)(port),
+    {
+        let i = port as usize;
+        bit(self.io[i / 64], (i % 64) as u64)
+    }
+}
+
+/// Whether bit `i` of `v` is set.
+fn bit(v: u64, i: u64) -> (r: bool)
+    requires
+        i < 64,
+    ensures
+        r == hv_hwspec::bits::bit(v, i),
+{
+    v & (1u64 << i) != 0
 }
 
 } // verus!
