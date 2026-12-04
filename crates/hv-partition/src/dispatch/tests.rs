@@ -3,7 +3,7 @@
 
 use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
-use hv_abi_verus::policy::MSR_POLICY_MAX;
+use hv_abi_verus::policy::{HYPERCALL_POLICY_MAX, MSR_POLICY_MAX};
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_mm::region::{Region, RegionKind};
@@ -110,6 +110,19 @@ fn msr_policy(p: u64, count: u32, reserved: u32, ranges: &[(u32, u32)]) -> Page 
     page
 }
 
+/// SET_HYPERCALL_POLICY's input for child `p`: the count `count`, the reserved field `reserved`,
+/// and `codes`.
+fn hypercall_policy(p: u64, count: u32, reserved: u32, codes: &[u16]) -> Page {
+    let mut page = [0; PAGE_SIZE];
+    put(&mut page, 0, p, 8);
+    put(&mut page, 8, count.into(), 4);
+    put(&mut page, 12, reserved.into(), 4);
+    for (k, &code) in codes.iter().enumerate() {
+        put(&mut page, 16 + 2 * k, code.into(), 2);
+    }
+    page
+}
+
 #[test]
 fn create_vp_decodes_its_input_and_fails_with_the_status_of_its_reason() {
     let mut t = table(2);
@@ -199,6 +212,45 @@ fn set_msr_policy_reads_as_many_ranges_as_its_count_says() {
     );
     assert_eq!(
         t.msr_policy_call(pre(), &msr_policy(1, 0, 0, &[])).0,
+        code::INVALID_PARTITION_STATE
+    );
+}
+
+#[test]
+fn set_hypercall_policy_reads_as_many_codes_as_its_count_says() {
+    let mut t = table(2);
+    assert_eq!(PartitionCalls::create_partition(&mut t, pre()).0, Ok(1));
+    let cases = [
+        (hypercall_policy(1, 0, 1, &[]), code::INVALID_PARAMETER),
+        (
+            hypercall_policy(1, HYPERCALL_POLICY_MAX + 1, 0, &[]),
+            code::INVALID_PARAMETER,
+        ),
+        // hv has no fast path yet, so it takes no code.
+        (
+            hypercall_policy(1, 1, 0, &[0x0002]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            hypercall_policy(1, HYPERCALL_POLICY_MAX, 0, &[]),
+            code::INVALID_PARAMETER,
+        ),
+        (
+            hypercall_policy(2, 1, 0, &[0x0002]),
+            code::INVALID_PARTITION_ID,
+        ),
+        (hypercall_policy(1, 0, 0, &[0x0002]), code::SUCCESS),
+    ];
+    for (page, status) in cases {
+        assert_eq!(t.hypercall_policy_call(pre(), &page).0, status);
+    }
+    assert_eq!(
+        PartitionCalls::finalize_partition(&mut t, pre(), 1).0,
+        Ok(())
+    );
+    let page = hypercall_policy(1, 0, 0, &[]);
+    assert_eq!(
+        t.hypercall_policy_call(pre(), &page).0,
         code::INVALID_PARTITION_STATE
     );
 }

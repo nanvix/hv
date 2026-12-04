@@ -47,6 +47,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
         t.caches_safe(),
         s.platform.partition_cap == t.children@.len(),
+        s.platform.fast_paths == 0,
         t.vps.wf(),
         t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
