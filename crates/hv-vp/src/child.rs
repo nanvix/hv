@@ -202,14 +202,15 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
 }
 
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
-/// returns the CPU to the root, and says why, and how many exits hv handled itself meanwhile. It
-/// enters the VP at most `HANDLED_LIMIT` times, each time after the block passes the entry checks
-/// (T8).
+/// returns the CPU to the root, and says why, how many exits hv handled itself meanwhile, and
+/// whether an entry ran the VP at all, which a closing partition, a block that fails the entry
+/// checks, a VP that can't be entered, or a gated first entry prevents. It enters the VP at most
+/// `HANDLED_LIMIT` times, each time after the block passes the entry checks (T8).
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
     host: &mut H,
-) -> (r: (Stop, u32))
+) -> (r: (Stop, u32, bool))
     requires
         old(rec).wf(),
         old(cpu).current() == Some(old(rec).block.placement().id),
@@ -227,6 +228,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
     let mut handled: u32 = 0;
+    let mut entered = false;
     loop
         invariant
             handled < HANDLED_LIMIT,
@@ -246,10 +248,10 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         decreases HANDLED_LIMIT - handled,
     {
         if !host.refresh() {
-            return (Stop::Interrupted, handled);
+            return (Stop::Interrupted, handled, entered);
         }
         if !rec.block.activity().enterable(cpu.capabilities()) {
-            return (Stop::Idle, handled);
+            return (Stop::Idle, handled, entered);
         }
         let events = host.events();
         let windows = host.windows();
@@ -279,15 +281,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 Some(e) => Some(e),
                 None => held,
             };
-            return (Stop::Invalid, handled);
+            return (Stop::Invalid, handled, entered);
         }
         host.entering();
         let info = cpu.enter(&mut rec.block);
         if let Exit::Gated = info.exit {
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
-            return (Stop::Interrupted, handled);
+            return (Stop::Interrupted, handled, entered);
         }
         host.exited(info.reason);
+        entered = true;
         let vmm_window = match info.exit {
             Exit::InterruptWindow => interrupt_window && !mine.interrupt_window,
             Exit::NmiWindow => nmi_window && !mine.nmi_window,
@@ -306,15 +309,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                         rec.redo = Some(now);
                         reassert::<P::Block, H>(host, after);
                         reassert::<P::Block, H>(host, held);
+                        // The run ends at one of hv's bounds, after hv handled this exit itself.
                         if to_root {
-                            return (Stop::Interrupted, handled);
+                            return (Stop::Interrupted, handled + 1, true);
                         }
                     },
                     Reflection::Shutdown => {
                         reassert::<P::Block, H>(host, held);
                         rec.redo = None;
                         rec.block.set_activity(Activity::Shutdown);
-                        return (Stop::Shutdown, handled);
+                        return (Stop::Shutdown, handled, true);
                     },
                 }
             } else {
@@ -333,7 +337,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     },
                     Handled::Vmm => {
                         rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
-                        return (Stop::Exit(info), handled);
+                        return (Stop::Exit(info), handled, true);
                     },
                 }
             }
@@ -342,44 +346,44 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             match disposition {
                 Disposition::ToRoot => match info.exit {
                     Exit::ExternalInterrupt => {
-                        return (Stop::Interrupted, handled);
+                        return (Stop::Interrupted, handled, true);
                     },
                     Exit::Nmi => {
                         host.nmi();
-                        return (Stop::Interrupted, handled);
+                        return (Stop::Interrupted, handled, true);
                     },
                     Exit::NestedFault { gpa, access, .. } => {
                         if !host.spurious(gpa, access) {
-                            return (Stop::Exit(info), handled);
+                            return (Stop::Exit(info), handled, true);
                         }
                     },
                     Exit::Hlt => {
                         complete(&mut rec.block, info.insn_len);
-                        return (Stop::Exit(info), handled);
+                        return (Stop::Exit(info), handled, true);
                     },
                     Exit::TripleFault | Exit::Unsupported { .. } => {
                         rec.block.set_activity(Activity::Shutdown);
-                        return (Stop::Shutdown, handled);
+                        return (Stop::Shutdown, handled, true);
                     },
                     _ => {
-                        return (Stop::Exit(info), handled);
+                        return (Stop::Exit(info), handled, true);
                     },
                 },
                 Disposition::Reset => {
                     if let Exit::MachineCheck { .. } = info.exit {
-                        return (Stop::MachineCheck, handled);
+                        return (Stop::MachineCheck, handled, true);
                     }
-                    return (Stop::Reset, handled);
+                    return (Stop::Reset, handled, true);
                 },
                 Disposition::Deliver | Disposition::Drop => {},
                 _ => {
-                    return (Stop::Exit(info), handled);
+                    return (Stop::Exit(info), handled, true);
                 },
             }
         }
         handled += 1;
         if handled == HANDLED_LIMIT {
-            return (Stop::Interrupted, handled);
+            return (Stop::Interrupted, handled, true);
         }
     }
 }
