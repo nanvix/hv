@@ -55,6 +55,19 @@ fn keeps_special_purpose_memory_out_of_ram() {
 }
 
 #[test]
+fn keeps_the_mmio_that_the_firmware_lists_apart() {
+    // EFI_MEMORY_RUNTIME | EFI_MEMORY_UC, as firmware marks the MMIO that its runtime uses.
+    let runtime_uc = (1 << 63) | 1;
+    let mmio = Kind::Firmware(FirmwareKind::Mmio);
+    assert_eq!(kind(11, runtime_uc), mmio);
+    assert_eq!(kind(12, runtime_uc), mmio);
+    let reserved = Kind::Firmware(FirmwareKind::Reserved);
+    assert_eq!(kind(0, 0), reserved);
+    assert_eq!(kind(5, (1 << 63) | 0xf), reserved);
+    assert_eq!(kind(13, 0xf), reserved);
+}
+
+#[test]
 fn rejects_unaligned_empty_and_oversized_descriptors() {
     let unaligned = map(&[(7, 0, 1), (7, 0x1800, 1)]);
     assert_eq!(check(&unaligned, SIZE, 1, LIMIT), Err(Error::Descriptor(1)));
