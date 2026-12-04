@@ -11,7 +11,7 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use serde::Serialize;
 
 use crate::Ctx;
@@ -39,21 +39,32 @@ struct Firmware {
     tpm: Option<String>,
 }
 
-/// Writes firmware.json. What the machine doesn't have is left out, or null.
+/// Writes firmware.json. What the machine doesn't have is left out, or null; a file that's there but
+/// can't be read fails the collector.
 pub fn collect(ctx: &Ctx) -> Result<()> {
     let root = &ctx.root;
-    let field = |field| sys::text(root, &format!("/sys/class/dmi/id/bios_{field}")).ok();
-    let bios = (BIOS.into_iter())
-        .filter_map(|name| Some((name, field(name)?)))
-        .collect();
-    let secure_boot =
-        (sys::read(root, SECURE_BOOT).ok()).and_then(|variable| variable.get(4).map(|&on| on == 1));
-    let version = || sys::text(root, &format!("{TPM}/tpm_version_major"));
-    let tpm =
-        (sys::path(root, TPM).exists()).then(|| version().unwrap_or_else(|_| "unknown".to_owned()));
+    let mut bios = BTreeMap::new();
+    for field in BIOS {
+        if let Some(value) = sys::text(root, &format!("/sys/class/dmi/id/bios_{field}"))? {
+            bios.insert(field, value);
+        }
+    }
+    let secure_boot = match sys::read(root, SECURE_BOOT)? {
+        Some(variable) => match variable.get(4) {
+            Some(&on) => Some(on == 1),
+            None => bail!("{SECURE_BOOT} holds {} bytes, not 5", variable.len()),
+        },
+        None => None,
+    };
+    let tpm = if sys::exists(root, TPM)? {
+        let version = sys::text(root, &format!("{TPM}/tpm_version_major"))?;
+        Some(version.unwrap_or_else(|| "unknown".to_owned()))
+    } else {
+        None
+    };
     let firmware = Firmware {
         bios,
-        uefi: sys::path(root, "/sys/firmware/efi").is_dir(),
+        uefi: sys::exists(root, "/sys/firmware/efi")?,
         secure_boot,
         tpm,
     };
