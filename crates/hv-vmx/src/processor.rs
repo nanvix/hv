@@ -473,6 +473,8 @@ impl Processor for Cpu {
             Ok(exit) => exit.reason == 0x8000_0029,
             Err(_) => false,
         };
+        // Nor does a gated entry run the guest, or deliver anything.
+        let gated = matches!(ran, Err(run::NotRun::Gated));
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
@@ -487,18 +489,7 @@ impl Processor for Cpu {
                 old(block).vmcs.checked.guest.efer,
             );
         }
-        if matches!(ran, Err(run::NotRun::Gated)) {
-            // A gated entry ran nothing and delivered nothing: the injection that it planned is
-            // still pending, and goes first at the next entry.
-            if !self.passes(block) {
-                stall();
-            }
-            proof {
-                proofs::lemma_put_back(prepared, *block);
-            }
-            return ExitInfo { exit: Exit::Gated, insn_len: 0, interrupted: planned, reason: 0 };
-        }
-        if !checked_out {
+        if !gated && !checked_out {
             block.launched = true;
         }
         // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
@@ -518,30 +509,34 @@ impl Processor for Cpu {
         if let Some(info) = decoded {
             return info;
         }
-        // The shadow failed the checks, so the guest didn't run, or the state that its exit saved
-        // fails them or falls outside the form that hv-virt's view reads, or a machine check
-        // failed the entry.
+        // The shadow failed the checks, the gate held the entry back, or a machine check failed
+        // it, so the guest didn't run, or the state that its exit saved fails the checks or falls
+        // outside the form that hv-virt's view reads.
 
         block.vmcs.checked.guest = saved.guest;
         block.vmcs.gprs = saved.gprs;
         block.vmcs.unchecked.rsp = saved.rsp;
         block.vmcs.unchecked.guest_sysenter_cs = saved.sysenter_cs;
+        let held = gated || checked_out;
+        if held {
+            // The guest didn't run, so its soft registers are the ones it entered with.
+            block.vmcs.soft = soft;
+        }
         if !self.passes(block) {
             stall();
         }
-        if checked_out {
-            // The guest didn't run, so its soft registers are the ones it entered with, and the
-            // injection that the entry planned is still pending.
-            block.vmcs.soft = soft;
+        if held {
+            // The injection that the entry planned is still pending, and goes first at the next
+            // entry.
             proof {
                 proofs::lemma_put_back(prepared, *block);
             }
-            return ExitInfo {
-                exit: Exit::MachineCheck { entry: true },
-                insn_len: 0,
-                interrupted: planned,
-                reason,
+            let exit = if gated {
+                Exit::Gated
+            } else {
+                Exit::MachineCheck { entry: true }
             };
+            return ExitInfo { exit, insn_len: 0, interrupted: planned, reason };
         }
         ExitInfo {
             exit: Exit::Unsupported { reason: u32::MAX },
