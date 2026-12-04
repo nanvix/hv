@@ -16,7 +16,11 @@ The backend lands in steps, and the sections below describe the design. On the f
   VMM until its APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through
   MMIO and MSRs. Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state,
   which is in review on hv's side.
-- **In review:** the Hyper-V interface.
+- **In review:** the rest of the Hyper-V interface, which OpenVMM gives a child with its `--hv` option. Its CPUID
+  leaves and synthetic MSRs are built: the hypercall page, the VP index, the reference counter, the TSC's and the
+  APIC timer's frequencies, and the invariant-TSC control. In review, in this order: the SynIC, the hypercalls that
+  VMBus uses (`HvPostMessage` and `HvSignalEvent`), the reference TSC page, and a 50 ms floor on the period of
+  synthetic timers, a v0 limit.
 
 Until a handler lands, its exit ends the run with an error that names it.
 
@@ -219,10 +223,13 @@ VP state that hv keeps. `virt_hv` will pick the stage for each partition when it
 
 ## The Hyper-V interface
 
-Once the backend hooks it up, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
-messages and events. For reference time, hv reports the TSC frequency and applies one TSC offset per partition, which
-the VMM sets as a partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM can give
-children a TSC-based reference page instead of a clock MSR that exits on every read.
+With OpenVMM's `--hv` option, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
+messages and events once the SynIC and its hypercalls land. For reference time, hv reports the TSC frequency and
+applies one TSC offset per partition, which the VMM sets as a partition property or by writing any of its VPs' TSC
+registers, as in Hyper-V. So the VMM can give children a TSC-based reference page instead of a clock MSR that exits
+on every read. In v0, periodic synthetic timers fire at most every 50 ms by default (in review): under nested
+virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
+until its stack overflows. An option of the VMM changes the floor, or removes it.
 
 ## Design rationale
 
