@@ -8,9 +8,12 @@
 //! --manifest-path fuzz/Cargo.toml --no-default-features --example seeds` writes the corpus, and
 //! the tests check that it decodes into these inputs and is up to date.
 
-use super::{EVENTS, INSTRUCTIONS, Input, Kind, Op, Policies, Start, Step};
+use super::{EVENTS, INSTRUCTIONS, Input, Kind, Op, Policies, Start, Step, Width};
 use crate::encode::Encoder;
 use crate::root::Config;
+use crate::root::io::Port;
+use crate::root::msrs::Msr;
+use crate::root::seeds::{NESTED, Q35};
 
 /// The root VP of hv-vp's tests: in 64-bit mode, in an STI shadow.
 const ROOT: Start = Start {
@@ -27,7 +30,8 @@ const ROOT: Start = Start {
     nmi_blocked: false,
 };
 
-/// The policies of hv-vp's tests, on a CPU that supports all the XCR0 states that the root may
+/// The policies of hv-vp's tests: the root's MSRs under nested VMX and q35's ports, as
+/// hv-partition's tests have them, on a CPU that supports all the XCR0 states that the root may
 /// see.
 fn policies() -> Policies {
     let mut discovery = [[0; 4]; 6];
@@ -41,6 +45,8 @@ fn policies() -> Policies {
             user_wait: true,
             topology: [0; 6],
         },
+        msr: NESTED,
+        io: Q35,
         xcr0: 0x2e7,
         supported: 0x6_02e7,
         discovery,
@@ -49,18 +55,37 @@ fn policies() -> Policies {
 }
 
 /// An exit of `kind`, `len` bytes long, after the root sets RAX, RCX, and RDX to `operands`, on a
-/// CPU that answers CPUID with all ones.
+/// CPU that answers CPUID with all ones, takes WRMSRs, and reads 1234_5678H.
 fn step(operands: Option<[u64; 3]>, kind: Kind, len: u8) -> Step {
     Step {
         operands,
         kind,
         len,
         native: [u32::MAX; 4],
+        taken: true,
+        input: 0x1234_5678,
     }
 }
 
 fn rax(value: u64) -> Option<[u64; 3]> {
     Some([value, 0, 0])
+}
+
+fn msr(msr: u32, write: bool) -> Kind {
+    let msr = Msr::Any(msr);
+    Kind::Msr { msr, write }
+}
+
+fn io(port: u16, size: Width, write: bool, string: bool) -> Kind {
+    let port = Port::Any(port);
+    let rep = false;
+    Kind::Io {
+        port,
+        size,
+        write,
+        string,
+        rep,
+    }
 }
 
 /// The seeds, by name.
@@ -131,7 +156,40 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
     let faults = vec![
         step(rax(0x1f), Kind::Xsetbv, 3),
         step(None, Kind::Instruction(2), 3),
+        step(None, msr(0x480, false), 2),
+        step(None, io(0x3f8, Width::Byte, true, true), 1),
     ];
+    let refused = Step {
+        taken: false,
+        ..step(rax(0x800), msr(0xda0, true), 2)
+    };
+    let msrs = vec![
+        step(Some([0, 0x3a, 0]), msr(0x3a, false), 2),
+        step(rax(3), msr(0x1d9, true), 2),
+        step(rax(4), msr(0x1d9, true), 2),
+        refused,
+        step(rax(0x800), msr(0xda0, true), 2),
+        step(Some([0x4500, 0, 1]), msr(0x830, true), 2),
+        step(None, msr(0x2ff, false), 2),
+        step(None, msr(0x10, false), 2),
+        step(None, msr(0x480, false), 2),
+    ];
+    let ports = vec![
+        step(
+            rax(0xaaaa_aaaa_aaaa_aa00),
+            io(0x3f8, Width::Byte, false, false),
+            1,
+        ),
+        step(rax(0x3400), io(0x604, Width::Word, true, false), 1),
+        step(rax(0x1400), io(0x604, Width::Word, true, false), 1),
+        step(rax(!0), io(0x604, Width::Dword, false, false), 1),
+        step(None, io(0x3f8, Width::Byte, true, true), 1),
+        step(None, io(0x60, Width::Byte, false, true), 1),
+        step(None, io(0x60, Width::Odd(3), false, false), 1),
+        step(None, io(0xffff, Width::Word, false, false), 1),
+    ];
+    // The caller completes an ICR write the same way, single step included.
+    let icr = [once(), vec![step(rax(0x4500), msr(0x830, true), 2)]].concat();
     vec![
         ("cpuid", run(ROOT, cpuid)),
         ("rip-wraps", run(wrapped, once())),
@@ -140,7 +198,9 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         ("events", run(ROOT, events.collect())),
         ("instructions", run(ROOT, instructions.collect())),
         ("control-registers", run(ROOT, crs)),
-        ("single-step", run(traced, once())),
+        ("msrs", run(ROOT, msrs)),
+        ("port-io", run(ROOT, ports)),
+        ("single-step", run(traced, icr)),
         ("single-step-btf", run(branches, once())),
         ("rf", run(rf, once())),
         ("hlt-active", active),
@@ -176,6 +236,8 @@ impl Start {
 impl Policies {
     fn encode(&self, out: &mut Encoder) {
         self.cpuid.encode(out);
+        self.msr.encode(out);
+        self.io.encode(out);
         out.u64(self.xcr0);
         out.u64(self.supported);
         for value in self.discovery.as_flattened() {
@@ -193,18 +255,18 @@ impl Step {
             }
         });
         match self.kind {
-            Kind::Cpuid => out.variant(0, 5),
-            Kind::Xsetbv => out.variant(1, 5),
+            Kind::Cpuid => out.variant(0, KINDS),
+            Kind::Xsetbv => out.variant(1, KINDS),
             Kind::Event(n) => {
-                out.variant(2, 5);
+                out.variant(2, KINDS);
                 out.u8(n);
             }
             Kind::Instruction(n) => {
-                out.variant(3, 5);
+                out.variant(3, KINDS);
                 out.u8(n);
             }
             Kind::Cr { cr, op } => {
-                out.variant(4, 5);
+                out.variant(4, KINDS);
                 out.u8(cr);
                 match op {
                     Op::Write(gpr) => {
@@ -222,10 +284,42 @@ impl Step {
                     }
                 }
             }
+            Kind::Msr { msr, write } => {
+                out.variant(5, KINDS);
+                msr.encode(out);
+                out.bool(write);
+            }
+            Kind::Io {
+                port,
+                size,
+                write,
+                string,
+                rep,
+            } => {
+                out.variant(6, KINDS);
+                port.encode(out);
+                match size {
+                    Width::Byte => out.variant(0, 4),
+                    Width::Word => out.variant(1, 4),
+                    Width::Dword => out.variant(2, 4),
+                    Width::Odd(n) => {
+                        out.variant(3, 4);
+                        out.u8(n);
+                    }
+                }
+                for flag in [write, string, rep] {
+                    out.bool(flag);
+                }
+            }
         }
         out.u8(self.len);
         for value in self.native {
             out.u32(value);
         }
+        out.bool(self.taken);
+        out.u32(self.input);
     }
 }
+
+/// The number of `Kind`'s variants.
+const KINDS: u64 = 7;

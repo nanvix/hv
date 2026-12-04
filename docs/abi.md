@@ -261,12 +261,27 @@ subleaf, or for subleaf 0 if the entry answers every subleaf, and otherwise `Set
 
 Every other bit is the VMM's: the vendor, the signature, the topology and APIC IDs, the caches, and the brand.
 The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
-hv, and forwards the others to the VMM. hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`):
-the SYSENTER MSRs, IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR,
-CSTAR, FMASK), the FS and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command
-MSR with no state: a child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and
-every read, raise #GP, as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and
-`SetMsrPolicy` replaces it with a subset.
+hv, and forwards the others to the VMM, except the accesses that a child makes natively in v0, whatever its policy
+(below). hv can handle the MSRs whose state it switches (hv-abi's `HANDLEABLE_MSRS`): the SYSENTER MSRs,
+IA32_DEBUGCTL, IA32_PAT, IA32_SPEC_CTRL, IA32_XSS, IA32_EFER, the SYSCALL MSRs (STAR, LSTAR, CSTAR, FMASK), the FS
+and GS bases, the kernel GS base, and IA32_TSC_AUX. It also handles IA32_PRED_CMD, a command MSR with no state: a
+child's write of 1 runs IBPB on the CPU, and a write of 0 does nothing. Any other value, and every read, raise #GP,
+as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and `SetMsrPolicy` replaces
+it with a subset.
+
+In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
+child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
+- the SYSENTER MSRs;
+- IA32_PAT, IA32_SPEC_CTRL and IA32_EFER;
+- the SYSCALL MSRs;
+- the FS and GS bases, and the kernel GS base;
+- IA32_TSC_AUX;
+- IA32_DEBUGCTL's reads.
+
+The policy decides for the accesses that exit: IA32_XSS's and IA32_PRED_CMD's, and, once hv has them, those to the
+synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy
+holds the MSR, and forwards them to the VMM otherwise. IA32_DEBUGCTL's writes exit too, but go to the VMM until hv
+handles them. A later ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
@@ -526,8 +541,10 @@ number, a version, and a size; hv's console settings, among them how long hv sho
 the platform (from 0 seconds, which resets at once, to 65,535; 30 unless `hv.toml` sets `panic_seconds`); the
 firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); the GOP framebuffer; the memory that
 hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
-16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; and
-the root's payloads (kernel, initramfs, command line). hv rejects a record whose magic or version it doesn't know.
+16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; the
+root's payloads (kernel, initramfs, command line); and development-only settings that weaken hv's protections, all
+clear by default (`unsafe_vtd_without_catch_all` in `hv.toml`). hv rejects a record whose magic or version it doesn't
+know.
 
 The persistent log region is 17 pages of RAM that keep hv's log across a warm reset
 ([crash diagnostics](architecture/crash-diagnostics.md)), or an empty range (size 0) when hvloader couldn't claim

@@ -15,9 +15,10 @@ com1 = [
     "hvloader: persistent log region at 0x",
     "hvloader: starting hv",
     "hv: persistent log: boot 0, with no log from a previous boot",
+    "hv: warning: hv.toml's unsafe_vtd_without_catch_all is set",
     "hv: VT-d: identity domain on every unit",
     "hv: deposit pool: up to ",
-    "hv: BootInfo v4",
+    "hv: BootInfo v5",
     "hv: partitions: at most 256",
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
 ]

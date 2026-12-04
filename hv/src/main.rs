@@ -19,7 +19,8 @@ mod gdt;
     feature = "test-crash",
     feature = "test-hang",
     feature = "test-mce",
-    feature = "test-dma"
+    feature = "test-dma",
+    feature = "test-takeover"
 ))]
 mod hooks;
 mod idt;
@@ -135,13 +136,16 @@ extern "C" fn main(boot_info: u64) -> ! {
         };
         survey(&tables, boot.entry.identity_end);
         let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
-        (vtd::parse(tables.dmar, boot.entry.identity_end), io)
+        let dmar = vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings);
+        (dmar, io)
     };
     let table = frames::table(&regions, &layout, &dmar);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
-    let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
+    #[cfg(feature = "test-takeover")]
+    hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
     let ept = root::build(&table, &regions);
     #[cfg(feature = "test-dma")]
     hooks::dma::probe(&mut vtd, &table, layout.pool);

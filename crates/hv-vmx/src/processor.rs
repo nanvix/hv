@@ -366,7 +366,11 @@ impl Cpu {
                 == prepared.vmcs.checked.guest.cr0 & prepared.vmcs.unchecked.cr0_mask,
             outcome is Ok ==> old(block).vmcs.checked.guest.cr4 & prepared.vmcs.unchecked.cr4_mask
                 == prepared.vmcs.checked.guest.cr4 & prepared.vmcs.unchecked.cr4_mask,
-            *old(block) == (Block { vmcs: old(block).vmcs, ..prepared }),
+            *old(block) == (Block {
+                vmcs: old(block).vmcs,
+                spec_ctrl: old(block).spec_ctrl,
+                ..prepared
+            }),
             saved.guest == prepared.vmcs.checked.guest,
             saved.gprs == prepared.vmcs.gprs,
             saved.rsp == prepared.vmcs.unchecked.rsp,
@@ -660,11 +664,21 @@ impl Processor for Cpu {
             controls.event_error_code,
             controls.entry_instruction_length,
         );
-        // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
-        // controls confine the guest to what hv gave it.
+        let mut switch = self.switch(block.child, block.spec_ctrl);
+        // SAFETY: the block's VMCS is current here, its host state is this processor's, its
+        // controls confine the guest to what hv gave it, and the processor supports the
+        // mitigations that `set_mitigations` turned on.
         let ran = unsafe {
-            run::run(&self.caps, &mut block.vmcs, self.gate, &mut self.soft, block.child)
+            run::run(
+                &self.caps,
+                &mut block.vmcs,
+                self.gate,
+                &mut switch,
+                &mut self.soft,
+                block.child,
+            )
         };
+        block.spec_ctrl = switch.guest_spec_ctrl;
         if matches!(ran, Err(run::NotRun::Failed(_))) {
             // A VMX instruction failed although the shadow passed the checks, which leaves the
             // VMCS's launch state unknown: the processor stops there.
