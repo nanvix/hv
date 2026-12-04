@@ -26,10 +26,10 @@ use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps as Shared;
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
-use super::spec::{accepts, controls, controls_pass, cpu_ok, guest, plain};
+use super::spec::{accepts, child_kept, controls, controls_pass, cpu_ok, guest, plain};
 use crate::block::Block;
 use crate::block::spec::{canonical_controls, canonical_guest, canonical_rights, lemma_regs};
 use crate::caps::spec::requirements_met;
@@ -758,6 +758,19 @@ pub(crate) proof fn lemma_same_regs(pre: Block, post: Block)
         post.guest().regs == pre.guest().regs,
 {
     assert(post.guest().regs =~= pre.guest().regs);
+}
+
+/// A child's run whose guest state kept what `spec::child_kept` says, from block `pre` to block
+/// `post`, kept what hv-virt's `Processor::enter` promises of the view: IA32_DEBUGCTL gained no
+/// bit, and the guest isn't halted unless it was.
+pub(crate) proof fn lemma_child_kept(pre: Block, post: Block)
+    requires
+        child_kept(pre.vmcs.checked.guest, post.vmcs.checked.guest),
+    ensures
+        post.guest().reg(Reg::DebugCtl) & !pre.guest().reg(Reg::DebugCtl) == 0,
+        pre.guest().activity != Activity::Halted ==> post.guest().activity != Activity::Halted,
+{
+    lemma_regs(Reg::DebugCtl);
 }
 
 } // verus!
