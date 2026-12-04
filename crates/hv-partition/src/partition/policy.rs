@@ -9,6 +9,8 @@ use super::*;
 #[cfg(verus_only)]
 use crate::ports::spec::msr_set;
 #[cfg(verus_only)]
+use hv_spec::hypercall::fast_path::proofs::lemma_msr_policy_plain;
+#[cfg(verus_only)]
 use hv_spec::hypercall::partition::{handleable_msrs, set_msr_policy};
 
 #[cfg(verus_keep_ghost)]
@@ -101,6 +103,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.vps.set_msr_policy(i as u16, ranges);
         proof {
             proofs::lemma_msr_policy(before, *self, pre@, p as nat, msr_set(ranges@));
+            lemma_msr_policy_plain(pre@, p as nat, msr_set(ranges@));
         }
         (Ok(()), Ghost(set_msr_policy(pre@, p as nat, msr_set(ranges@))))
     }
