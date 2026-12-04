@@ -54,7 +54,21 @@ pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
     ensures
         inv(dispatch(s, cpu, v, len)),
 {
-    let t = dispatch(s, cpu, v, len);
+    crate::exit::proofs::lemma_fresh(s, v);
+    lemma_enter(crate::exit::flush::fresh(s, v), cpu, v, len);
+}
+
+pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
+        s.partitions[v.partition].phase is Finalized,
+    ensures
+        inv(enter(s, cpu, v, len)),
+{
+    let t = enter(s, cpu, v, len);
     let p = v.partition;
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.partitions[p].vps.dom() =~= s.partitions[p].vps.dom());
@@ -120,20 +134,28 @@ pub proof fn lemma_set_state(s: State, v: VpRef, regs: Regs, activity: Activity,
         inv(set_state(s, v, regs, activity, offset)),
 {
     let vp = Vp {
-        regs: s.vp(v).regs.union_prefer_right(regs.remove(tsc_register())),
+        regs: s.vp(v).regs.union_prefer_right(own_regs(regs).remove(tsc_register())),
         activity,
         ..s.vp(v)
     };
     lemma_vp_update(s, v, vp);
     let t = s.with_vp(v, vp);
-    if regs.contains_key(tsc_register()) {
-        lemma_props_update(
-            t,
+    let u = if regs.contains_key(tsc_register()) {
+        let props = t.partitions[v.partition].props.insert(
+            crate::hypercall::partition::tsc_offset_property(),
+            offset,
+        );
+        lemma_props_update(t, v.partition, props);
+        t.with_partition(v.partition, Partition { props, ..t.partitions[v.partition] })
+    } else {
+        t
+    };
+    if !regs.dom().disjoint(page_registers()) {
+        let part = u.partitions[v.partition];
+        crate::exit::proofs::lemma_part_update(
+            u,
             v.partition,
-            t.partitions[v.partition].props.insert(
-                crate::hypercall::partition::tsc_offset_property(),
-                offset,
-            ),
+            Partition { hypercall_page: set_page(part.hypercall_page, regs), ..part },
         );
     }
 }
