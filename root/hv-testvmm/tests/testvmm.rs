@@ -85,14 +85,17 @@ fn sets_up_the_payloads_machine() {
     assert_eq!(register(RegisterName::CR3), 0x1000);
     assert_eq!(register(RegisterName::EFER), 0x500);
     let cpuid = fake.cpuid(id, 0).into_iter();
-    let leaves: Vec<_> = cpuid.map(|entry| (entry.leaf, entry.result.edx)).collect();
-    let supported = [
-        (0, 0),
-        (1, 1 << 6),
-        (0x8000_0000, 0),
-        (0x8000_0001, 1 << 29),
+    let leaves: Vec<_> = cpuid
+        .map(|entry| (entry.leaf, entry.result.eax, entry.result.edx))
+        .collect();
+    // hv's PAE and long mode, and the highest leaves, which hv-testvmm sets.
+    let expected = [
+        (0, 1, 0),
+        (1, 0, 1 << 6),
+        (0x8000_0000, 0x8000_0001, 0),
+        (0x8000_0001, 0, 1 << 29),
     ];
-    assert_eq!(leaves, supported);
+    assert_eq!(leaves, expected);
     assert!(fake.is_finalized(id));
 }
 

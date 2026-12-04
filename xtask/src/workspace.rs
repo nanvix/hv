@@ -110,7 +110,18 @@ impl Workspace {
 
     /// Whether the commands work on `package`: always, unless [`Workspace::limit`] excluded it.
     pub fn in_scope(&self, package: &Package) -> bool {
-        (self.scope.as_ref()).is_none_or(|scope| scope.contains(&package.name))
+        self.in_scope_name(&package.name)
+    }
+
+    /// Whether the commands work on what `name` names: a package, or fuzz/ (`fuzz::PACKAGE`).
+    pub fn in_scope_name(&self, name: &str) -> bool {
+        (self.scope.as_ref()).is_none_or(|scope| scope.contains(name))
+    }
+
+    /// Whether the commands work on everything: no [`Workspace::limit`], or a shared input, such
+    /// as `.github/`, changed.
+    pub fn checks_everything(&self) -> bool {
+        self.scope.is_none()
     }
 
     /// A `cargo` command that runs in the workspace root.

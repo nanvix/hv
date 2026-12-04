@@ -13,7 +13,9 @@ publish.workspace = true
 
 [dependencies]
 hv-hwspec = { path = "../hv-hwspec" }
-vstd = { workspace = true }
+hv-intrinsics = { path = "../hv-intrinsics" }
+hv-paging = { path = "../hv-paging" }
+vstd = { workspace = true, features = ["alloc"] }
 
 [package.metadata.verus]
 verify = true
