@@ -309,8 +309,11 @@ fn run(vp: &mut Vp, window: &Window, console: &mut impl Write) -> Result<(u8, u6
                 skip(vp, &io);
             }
             Err(io) => {
+                // Whether the rounds were done when the port write came, before the console's
+                // flush at the payload's exit, which may take long enough for them to end.
+                let done = window.state().done;
                 if let Some(status) = complete(vp, &io, console)? {
-                    return Ok((status, exits, window.state().done));
+                    return Ok((status, exits, done));
                 }
             }
             Ok(gpa) => {
