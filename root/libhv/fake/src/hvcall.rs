@@ -10,11 +10,13 @@ use std::ptr;
 use std::slice;
 
 use libhv::hv_abi::diag::{LOG_READ_MAX, LogReadHeader, StatsScope};
+use libhv::hv_abi::discovery::FastPaths;
 use libhv::hv_abi::event::{InterruptType, TranslateFlags};
 use libhv::hv_abi::hypercall::{CallCode, PAGE_SIZE, Status};
 use libhv::hv_abi::partition::Property;
 use libhv::hv_abi::policy::{
-    CpuidEntry, HANDLEABLE_MSRS, MsrRange, XSAVE_COMPONENTS, child_features, feature_bits,
+    CpuidEntry, FAST_PATHS, FastPath, HANDLEABLE_MSRS, HYPERCALL_POLICY_MAX, MsrRange,
+    TlfsCallCode, XSAVE_COMPONENTS, child_features, feature_bits,
 };
 use libhv::hv_abi::register::RegisterName;
 use libhv::uapi;
@@ -31,6 +33,10 @@ impl Input<'_> {
         let (field, rest) = (self.0.split_first_chunk()).ok_or(io::ErrorKind::InvalidInput)?;
         self.0 = rest;
         Ok(*field)
+    }
+
+    fn u16(&mut self) -> io::Result<u16> {
+        self.take().map(u16::from_le_bytes)
     }
 
     fn u32(&mut self) -> io::Result<u32> {
@@ -121,6 +127,20 @@ fn cpuid_refusal(
         }
     };
     (!valid).then_some(refusal)
+}
+
+/// hv's fast paths among hv-abi's: those in `paths`.
+fn fast_paths(paths: FastPaths) -> impl Iterator<Item = &'static FastPath> + Clone {
+    let all: &'static [FastPath] = &FAST_PATHS;
+    all.iter().filter(move |path| paths.0 & path.bit.0 != 0)
+}
+
+/// Whether a policy, which holds the `items` of fast path `path` that `held` says, takes the fast
+/// path whole or not at all, and not at all if it needs hv's own local APICs, which no child of the
+/// fake has (docs/abi.md, "Enlightenment fast paths").
+fn whole<T>(items: &[T], held: impl Fn(&T) -> bool, path: &FastPath) -> bool {
+    let count = items.iter().filter(|&item| held(item)).count();
+    count == 0 || (count == items.len() && !path.needs_apic)
 }
 
 pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()> {
@@ -326,15 +346,22 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 let (first, last) = (input.u32()?, input.u32()?);
                 ranges.push(MsrRange { first, last });
             }
+            let paths = state.fast_paths;
             let partition = state.partition(partition)?;
+            // hv can handle v0's MSRs, and the synthetic MSRs of its fast paths.
+            let synthetic = fast_paths(paths).flat_map(|path| path.msrs.iter().copied());
+            let handleable: Vec<_> = HANDLEABLE_MSRS.into_iter().chain(synthetic).collect();
             // A range must be in order, and hold only MSRs that hv can handle.
             let valid = |range: &MsrRange| {
                 let msrs = range.first..=range.last;
-                let handleable = HANDLEABLE_MSRS.iter().filter(|&&msr| msrs.contains(&msr));
+                let handleable = handleable.iter().filter(|&&msr| msrs.contains(&msr));
                 !msrs.is_empty()
                     && handleable.count() as u64 == u64::from(range.last - range.first) + 1
             };
-            if reserved != 0 || !ranges.iter().all(valid) {
+            let held =
+                |msr: &u32| (ranges.iter()).any(|range| (range.first..=range.last).contains(msr));
+            let whole = FAST_PATHS.iter().all(|path| whole(path.msrs, held, path));
+            if reserved != 0 || !ranges.iter().all(valid) || !whole {
                 return fail(
                     status,
                     io::ErrorKind::InvalidInput,
@@ -346,6 +373,39 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 return fail(status, busy, Status::INVALID_PARTITION_STATE);
             }
             partition.msr_policy = ranges;
+        }
+        CallCode::SET_HYPERCALL_POLICY => {
+            let paths = state.fast_paths;
+            if paths == FastPaths::default() {
+                let unknown = io::ErrorKind::Unsupported;
+                return fail(status, unknown, Status::INVALID_HYPERCALL_CODE);
+            }
+            let (partition, count, reserved) = (input.u64()?, input.u32()?, input.u32()?);
+            let mut codes = Vec::new();
+            for _ in 0..count {
+                codes.push(TlfsCallCode(input.u16()?));
+            }
+            let partition = state.partition(partition)?;
+            // Each code must be a fast path's of hv's, and the fast paths whole.
+            let taken =
+                |code: &TlfsCallCode| fast_paths(paths).any(|p| p.hypercalls.contains(code));
+            let held = |code: &TlfsCallCode| codes.contains(code);
+            let whole = FAST_PATHS
+                .iter()
+                .all(|path| whole(path.hypercalls, held, path));
+            let valid = codes.iter().all(taken) && whole;
+            if reserved != 0 || count > HYPERCALL_POLICY_MAX || !valid {
+                return fail(
+                    status,
+                    io::ErrorKind::InvalidInput,
+                    Status::INVALID_PARAMETER,
+                );
+            }
+            if partition.finalized {
+                let busy = io::ErrorKind::ResourceBusy;
+                return fail(status, busy, Status::INVALID_PARTITION_STATE);
+            }
+            partition.hypercall_policy = codes;
         }
         CallCode::ASSERT_INTERRUPT => {
             // hvdrv doesn't claim the VP: an interrupt may be asserted while it runs.

@@ -213,6 +213,23 @@ impl Caps {
         &self.vmx
     }
 
+    /// Whether `other`'s capabilities that VM-entry checks depend on are this processor's. hv-virt
+    /// requires every CPU that runs guests to have the bootstrap processor's
+    /// (`Processor::EntryCaps`), so that a VP that passes the checks on one passes them on any.
+    pub fn same_entry_caps(&self, other: &Caps) -> (r: bool)
+        ensures
+            r == (self@ == other@),
+    {
+        let (a, b) = (&self.vmx, &other.vmx);
+        a.basic == b.basic && a.pinbased == b.pinbased && a.procbased == b.procbased && a.procbased2
+            == b.procbased2 && a.exit == b.exit && a.entry == b.entry && a.misc == b.misc
+            && a.cr0_fixed0 == b.cr0_fixed0 && a.cr0_fixed1 == b.cr0_fixed1 && a.cr4_fixed0
+            == b.cr4_fixed0 && a.cr4_fixed1 == b.cr4_fixed1 && a.ept_vpid_cap == b.ept_vpid_cap
+            && a.maxphyaddr == b.maxphyaddr && a.tme_keyid_bits == b.tme_keyid_bits
+            && a.linear_width == b.linear_width && a.nx == b.nx && a.lam == b.lam && a.sgx == b.sgx
+            && a.rtm == b.rtm && a.debugctl_supported == b.debugctl_supported
+    }
+
     /// Whether the processor enumerates PSCHANGE_MC_NO (`spec::pschange_mc_no`): a guest can't
     /// cause a machine check by executing from a page whose size the paging structures change, so
     /// 2 MiB EPT leaves are safe for children (iTLB multihit, CVE-2018-12207).

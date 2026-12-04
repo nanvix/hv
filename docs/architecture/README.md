@@ -5,6 +5,11 @@ between them, the invariants they maintain, and the trust boundaries. They follo
 [PLAN.md](../PLAN.md) (§1, §2, §4, §6–§8), and must stay consistent with it. Terms are defined in the
 [glossary](glossary.md).
 
+These pages and the [threat model](../threat-model.md) describe the approved design, which lands on `main` in steps:
+[theorem coverage](../theorem-coverage.md) tracks what's on `main`, and [composition](../composition.md) what's
+proved of how its pieces fit together. Where a page claims a protection that `main` doesn't enforce yet, such as a
+refusal at boot, it marks it as planned.
+
 ## Scope
 
 hv is an x86-64 type-1 hypervisor, written in Rust and verified with Verus. It boots through UEFI on bare metal
@@ -29,7 +34,9 @@ For a review of the architecture and its threat model, read in this order; each 
    [exits and interrupts](exits-and-interrupts.md), [the vLAPIC](vlapic.md), and
    [the virtualization interface](virtualization-interface.md): how children run.
 4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md),
-   [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv.
+   [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv. Then
+   [Hyper-V enlightenments](enlightenments.md): how a child that expects Hyper-V gets its interface, from the VMM
+   first and from verified fast paths in hv later.
 5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md): what hv reports,
    and how it fails.
 6. [Verification](verification.md), then [theorem coverage](../theorem-coverage.md) and

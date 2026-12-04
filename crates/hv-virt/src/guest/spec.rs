@@ -118,7 +118,8 @@ impl Guest {
     /// A run of the guest can end in exit `e`: the exits that hv turns on or off happen only
     /// while on, the windows and the guest timer only when requested, MSR accesses and port I/O
     /// only where the filter intercepts them, and control-register accesses only to CR8 while its
-    /// exits are on, or to CR0 or CR4 while hv owns some of its bits.
+    /// exits are on, or to CR0 or CR4 while hv owns some of its bits. A machine check exits during
+    /// a run only where the exception bitmap has #MC, but can fail any entry.
     pub open spec fn allows_exit(self, e: Exit) -> bool {
         match e {
             Exit::ExternalInterrupt => self.intercepts.external_interrupt,
@@ -131,6 +132,8 @@ impl Guest {
             Exit::Rdpmc => self.intercepts.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && self.intercepts.exceptions & (1u32
                 << vector) != 0,
+            Exit::MachineCheck { entry } => entry || self.intercepts.exceptions & (1u32 << 18u8)
+                != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer is Some,

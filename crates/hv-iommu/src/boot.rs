@@ -10,7 +10,6 @@ use crate::caps::Caps;
 use crate::domain::Domain;
 use crate::iommu::{self, Iommu};
 use crate::regs::{Bus, CAP, ECAP, Status, VER};
-use crate::tables::Tables;
 use crate::unit::{self, Unit};
 use alloc::vec::Vec;
 use hv_paging::mem::{FrameAlloc, TableMem};
@@ -51,10 +50,14 @@ pub enum Error {
     Resources,
     /// The allocators ran out of frames for tables.
     OutOfMemory,
-    /// hv couldn't take a unit over.
-    Unit(unit::Error),
+    /// hv couldn't take over the unit at this index of `units`.
+    Unit(usize, unit::Error),
     /// A unit lacks the domain's page sizes, or the domain lies beyond the host address width.
     Unfit,
+    /// A unit translates DMA addresses narrower than the frames below the bound: its maximum
+    /// guest address width (CAP_REG.MGAW), at most 48 bits through 4-level tables, doesn't cover
+    /// them, so devices couldn't reach every frame that the domain maps.
+    GuestWidth,
 }
 
 /// Whether frame `f` lies in one of the ranges `keep`.
@@ -76,8 +79,9 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 /// `haw_field`, the host address width minus one. hv maps, in the empty `domain`, every frame
 /// below `bound` that no range of `keep` holds, each to itself (`map_identity`); the domain
 /// should use the largest pages that every unit supports (`largest_pages`). It builds the root
-/// and context tables in `tables_mem`, with frames from `tables_alloc`. Then it takes every
-/// unit over, so that each translates with them.
+/// and context tables in `tables_mem`, with frames from the domain's allocator. Then it takes
+/// every unit over, so that each translates with them. It checks every unit first
+/// (`check_units`), so that it takes none over if one doesn't fit.
 ///
 /// # Safety
 ///
@@ -87,14 +91,13 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 /// their writes from the CPU caches, as `VtdMem` does with `flush`. Dropping a unit's `mem`
 /// frees no frame that the unit may still fetch: `VtdMem` frees none. The tables that the units
 /// walk, in `tables_mem` and in the domain's memory, keep their frames for as long as a unit may
-/// walk them, even if VT-d doesn't come up or the `Iommu` is dropped: neither allocator hands
-/// such a frame out again.
-pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
+/// walk them, even if VT-d doesn't come up or the `Iommu` is dropped: the domain's allocator
+/// doesn't hand such a frame out again.
+pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     units: Vec<Resources<B, M>>,
     haw_field: u8,
     domain: Domain<M, A>,
     tables_mem: M,
-    tables_alloc: &mut T,
     keep: &[Frames],
     bound: u64,
 ) -> (r: Result<Iommu<B, M, A>, Error>)
@@ -104,7 +107,6 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
         domain.hidden() == Set::<nat>::empty(),
         tables_mem.inv(),
         tables_mem.contents().dom() == Set::<u64>::empty(),
-        old(tables_alloc).inv(),
         forall|i: int|
             #![trigger units@[i]]
             0 <= i < units@.len() ==> {
@@ -136,21 +138,14 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
     if domain.max_phys() > limit {
         return Err(Error::Unfit);
     }
+    let max_leaf = domain.max_leaf();
+    check_units(units.as_slice(), haw_field, limit, max_leaf, bound)?;
     let mut domain = domain;
     map_identity(&mut domain, keep, bound)?;
-    let slptp = domain.root();
-    proof {
-        domain.lemma_root();
-        assert(slptp & 0xfff == 0) by (bit_vector)
-            requires
-                slptp % 0x1000 == 0,
-        ;
-    }
-    let tables = match Tables::new(tables_mem, tables_alloc, slptp, limit) {
+    let tables = match domain.context_tables(tables_mem, limit) {
         Ok(tables) => tables,
         Err(_) => return Err(Error::OutOfMemory),
     };
-    let max_leaf = domain.max_leaf();
     let mut iommu = Iommu::new(tables, domain, Ghost(limit));
     let root = iommu.root();
     let mut i: usize = 0;
@@ -202,7 +197,8 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
         // whose frames the caller vouches stay theirs for as long as the unit may walk them.
         let unit = match unsafe { Unit::start(bus, haw_field, mem, frame, status, root) } {
             Ok(unit) => unit,
-            Err(e) => return Err(Error::Unit(e)),
+            // The loop takes the units from the end of `units`.
+            Err(e) => return Err(Error::Unit(n - 1 - i, e)),
         };
         if !iommu::check_fits(&unit.caps(), limit, max_leaf) {
             return Err(Error::Unfit);
@@ -211,6 +207,42 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc, T: FrameAlloc>(
         i += 1;
     }
     Ok(iommu)
+}
+
+/// Checks, before hv takes any unit over, each unit that `units` reach, on a platform whose DMAR
+/// reports `haw_field`: it supports the domain's tables below `limit` and its pages of up to
+/// `max_leaf` levels (`iommu::fits`), and it translates DMA to every frame below `bound`, which
+/// its maximum guest address width, at most 48 bits through 4-level tables, covers. `start`
+/// checks each unit's capabilities again once it has taken the unit over.
+fn check_units<B: Bus, M: TableMem>(
+    units: &[Resources<B, M>],
+    haw_field: u8,
+    limit: u64,
+    max_leaf: u64,
+    bound: u64,
+) -> (r: Result<(), Error>) {
+    let mut i: usize = 0;
+    while i < units.len()
+        invariant
+            i <= units.len(),
+        decreases units.len() - i,
+    {
+        let bus = &units[i].bus;
+        let caps = Caps::new(haw_field, bus.read32(VER), bus.read64(CAP), bus.read64(ECAP));
+        if !iommu::check_fits(&caps, limit, max_leaf) {
+            return Err(Error::Unfit);
+        }
+        let width = if caps.mgaw < 48 {
+            caps.mgaw
+        } else {
+            48
+        };
+        if width < 12 || bound > 1u64 << (width - 12) {
+            return Err(Error::GuestWidth);
+        }
+        i += 1;
+    }
+    Ok(())
 }
 
 /// The levels of the largest pages that every unit that `units` reach supports, for the
