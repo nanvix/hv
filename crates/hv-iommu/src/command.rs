@@ -21,12 +21,13 @@ pub const POLLS: u32 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeout;
 
-/// Points the unit at the root table at `rta`: hv writes RTADDR_REG, issues "set root table
-/// pointer", and waits until the unit has latched it. Translation stays as it was, so a unit
-/// that firmware left translating switches from firmware's tables to hv's.
+/// Points the unit at the root table at `rta`, below 2^HAW: hv writes RTADDR_REG, issues "set
+/// root table pointer", and waits until the unit has latched it. Translation stays as it was, so
+/// a unit that firmware left translating switches from firmware's tables to hv's.
 pub fn set_root_table<B: Bus>(regs: &mut Regs<B>, rta: u64) -> (r: Result<(), Timeout>)
     requires
         rta & 0xfff == 0,
+        rta >> old(regs).hw().haw == 0,
         idle(old(regs).hw()),
     ensures
         final(regs).hw().te == old(regs).hw().te,
