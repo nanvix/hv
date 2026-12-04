@@ -413,13 +413,14 @@ their owners' agreement:
 - **The root's machine checks, root-vmx:** under SVM every block intercepts machine checks, so `hv-vp`'s root
   dispatcher gains the machine-check exit, which goes back to the root as a #MC; the root handles its own, as on
   VMX.
-- **The hypercall instruction, hv-abi-v0 and hvdrv:** AMD runs VMMCALL; VMCALL raises #UD. `hvdrv` and `libhv` use
-  VMMCALL on AMD, and the ABI says so, a clarification within v0.
+- **The hypercall instruction, hv-abi-v0 and hvdrv:** AMD runs VMMCALL; VMCALL raises #UD. `hvdrv`, the root
+  kernel's one caller of hv, uses VMMCALL on AMD, and the ABI says so, a clarification within v0. A child's
+  hypercall page holds VMMCALL on AMD too, whether hv writes it (M7's fast path 0) or the child's VMM does.
 - **The interface's nested types, virt-arch-abstraction:** `hv-virt`'s rights and memory types, which `hv-vp` and
   `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
   nested-paging trait built on the format trait, waits for the chain.
-- **The speculation mitigations, a gate, world-switch:** no guest but hv's own test guests runs under SVM until
-  they land, neither the root nor a child. They cover:
+- **The speculation mitigations, a gate, world-switch, with smp-bringup for the trampoline's parts:** no guest but
+  hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
   - the return-stack fill after #VMEXIT (or the VMCB's CLEAR_RAP on CPUs with ERAPS), and IBPB around VMRUN on
