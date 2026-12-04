@@ -205,7 +205,10 @@ physical placement from its addresses. The linker layout itself is part of the [
 Before it validates BootInfo, hv stops depending on the loader's stack and the firmware's descriptor tables, so
 that every later step can report a failure. It moves to a stack in its own image; loads its own GDT, TSS, and IDT,
 whose gates give #DF, NMI, and #MC stacks of their own (they can arrive on a broken stack); and starts its serial
-console and the log ring, with BootInfo's console settings once its magic and version match. These tables live in
+console and the log ring, with BootInfo's console settings once its magic and version match. Before the log, it
+turns caching on: firmware may leave CR0.CD or CR0.NW set, and with CD, NW stops the caches' coherency, on which
+the state that hv's CPUs share relies, so hv clears both, after a WBINVD, and logs that they read clear. The APs
+take this CR0 over, and VM entries never load either bit, so no CPU and no guest runs with NW. These tables live in
 hv's image, so until VT-d is up, they're exactly as exposed to DMA as hv's code. Then hv validates BootInfo; if the
 record is invalid, hv logs why and stops. Only then does it start the GOP console, which clears the framebuffer at
 once: validation has checked that the framebuffer holds no memory that may become RAM, so a bad record can't make
