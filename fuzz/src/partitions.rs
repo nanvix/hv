@@ -293,6 +293,7 @@ fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
             hidden: handles.ept_hidden.clone(),
             full: handles.ept_full.clone(),
         },
+        root: HV.start << 12,
         mtrrs: 0,
         splits: handles.splits.clone(),
     };
