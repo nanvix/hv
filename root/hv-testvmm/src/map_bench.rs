@@ -109,7 +109,8 @@ fn fault_order(pages: usize) -> impl Iterator<Item = usize> {
 /// Fails if hvdrv could map any 2 MiB of `bytes`, which are 2 MiB-aligned and mapped at guest
 /// address 0, as a large page: [`fault_order`] makes it unlikely, but doesn't rule it out.
 fn check_small(bytes: &[u8]) -> Result<()> {
-    for (index, chunk) in bytes.chunks_exact(LARGE_PAGE).enumerate() {
+    let (chunks, _) = bytes.as_chunks::<LARGE_PAGE>();
+    for (index, chunk) in chunks.iter().enumerate() {
         ensure!(
             !large(&frames(chunk)?),
             "the 4 KiB pages at guest address {:#x} have contiguous frames from a 2 MiB-aligned \
