@@ -8,6 +8,7 @@ pub use hv_abi::policy::*;
 
 pub mod call_code;
 pub mod cpuid_entry;
+pub mod hypercall_msr;
 #[cfg(verus_keep_ghost)]
 mod spec;
 
@@ -19,7 +20,9 @@ pub const SET_CPUID_MAX: u32 = 127;
 
 pub const MSR_POLICY_MAX: u32 = 510;
 
-pub const HANDLEABLE_MSRS: [u32; 16] = [
+pub const HYPERCALL_POLICY_MAX: u32 = 2040;
+
+pub const HANDLEABLE_MSRS: [u32; 17] = [
     0x174,
     0x175,
     0x176,
@@ -36,6 +39,7 @@ pub const HANDLEABLE_MSRS: [u32; 16] = [
     0xc000_0101,
     0xc000_0102,
     0xc000_0103,
+    0x49,
 ];
 
 pub const LEAF_1_FEATURES: [u32; 4] = [0, 0, 0x77ff_ffff, 0xffff_ffff];
@@ -51,6 +55,41 @@ pub const LEAF_8000_0007_FEATURES: [u32; 4] = [0, 0, 0, 0xffff_ffff];
 pub const LEAF_8000_0008_FEATURES: [u32; 4] = [0, 0xffff_ffff, 0, 0];
 
 pub const XSAVE_COMPONENTS: u64 = 0x2e7;
+
+pub const LEAF_1_OFFERED: [u32; 4] = [0, 0, 0x76fa_3203, 0x1f8b_fbff];
+
+pub const LEAF_7_0_OFFERED: [u32; 4] = [0, 0xfdbf_2ff9, 0x1a40_5f4f, 0x8881_4d1c];
+
+pub const LEAF_7_1_OFFERED: [u32; 4] = [0x0480_1cf0, 0, 0, 0x4430];
+
+pub const LEAF_7_2_OFFERED: [u32; 4] = [0, 0, 0, 0x3f];
+
+pub const LEAF_8000_0001_OFFERED: [u32; 4] = [0, 0, 0x121, 0x2c10_0800];
+
+pub const LEAF_8000_0007_OFFERED: [u32; 4] = [0, 0, 0, 0x100];
+
+pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x200, 0, 0];
+
+pub const HYPERVISOR_MSRS: MsrRange = MsrRange { first: 0x4000_0000, last: 0x4fff_ffff };
+
+pub const MSR_GUEST_OS_ID: u32 = 0x4000_0000;
+
+pub const MSR_HYPERCALL: u32 = 0x4000_0001;
+
+/// `FAST_PATHS[0].msrs`, the hypercall page's. It has no hypercalls.
+pub const HYPERCALL_PAGE_MSRS: [u32; 2] = [0x4000_0000, 0x4000_0001];
+
+/// `FAST_PATHS[1].hypercalls`, the remote TLB flush's TLFS codes. It has no MSRs.
+pub const REMOTE_FLUSH_HYPERCALLS: [u16; 4] = [0x0002, 0x0003, 0x0013, 0x0014];
+
+/// `FAST_PATHS[2].hypercalls`, the IPI's TLFS codes. It has no MSRs.
+pub const IPI_HYPERCALLS: [u16; 2] = [0x000b, 0x0015];
+
+/// Each fast path's `needs`, as its bits.
+pub const FAST_PATH_NEEDS: [u32; 3] = [0, 1, 1];
+
+/// Each fast path's `needs_apic`.
+pub const FAST_PATH_NEEDS_APIC: [bool; 3] = [false, false, true];
 
 } // verus!
 
@@ -81,6 +120,22 @@ const _: () = {
             LEAF_8000_0008_FEATURES,
             hv_abi::policy::LEAF_8000_0008_FEATURES,
         ),
+        (LEAF_1_OFFERED, hv_abi::policy::LEAF_1_OFFERED),
+        (LEAF_7_0_OFFERED, hv_abi::policy::LEAF_7_0_OFFERED),
+        (LEAF_7_1_OFFERED, hv_abi::policy::LEAF_7_1_OFFERED),
+        (LEAF_7_2_OFFERED, hv_abi::policy::LEAF_7_2_OFFERED),
+        (
+            LEAF_8000_0001_OFFERED,
+            hv_abi::policy::LEAF_8000_0001_OFFERED,
+        ),
+        (
+            LEAF_8000_0007_OFFERED,
+            hv_abi::policy::LEAF_8000_0007_OFFERED,
+        ),
+        (
+            LEAF_8000_0008_OFFERED,
+            hv_abi::policy::LEAF_8000_0008_OFFERED,
+        ),
     ];
     let mut leaf = 0;
     while leaf < features.len() {
@@ -92,4 +147,35 @@ const _: () = {
         leaf += 1;
     }
     assert!(XSAVE_COMPONENTS == hv_abi::policy::XSAVE_COMPONENTS);
+    assert!(HYPERCALL_POLICY_MAX == hv_abi::policy::HYPERCALL_POLICY_MAX);
+    assert!(HYPERVISOR_MSRS.first == hv_abi::policy::HYPERVISOR_MSRS.first);
+    assert!(HYPERVISOR_MSRS.last == hv_abi::policy::HYPERVISOR_MSRS.last);
+    assert!(MSR_GUEST_OS_ID == hv_abi::policy::MSR_GUEST_OS_ID);
+    assert!(MSR_HYPERCALL == hv_abi::policy::MSR_HYPERCALL);
+    let paths = hv_abi::policy::FAST_PATHS;
+    assert!(paths.len() == FAST_PATH_NEEDS.len() && paths.len() == FAST_PATH_NEEDS_APIC.len());
+    let mut n = 0;
+    while n < paths.len() {
+        assert!(paths[n].needs.0 == FAST_PATH_NEEDS[n]);
+        assert!(paths[n].needs_apic == FAST_PATH_NEEDS_APIC[n]);
+        n += 1;
+    }
+    assert!(paths[0].hypercalls.is_empty() && paths[0].msrs.len() == HYPERCALL_PAGE_MSRS.len());
+    let mut i = 0;
+    while i < HYPERCALL_PAGE_MSRS.len() {
+        assert!(paths[0].msrs[i] == HYPERCALL_PAGE_MSRS[i]);
+        i += 1;
+    }
+    assert!(paths[1].msrs.is_empty() && paths[1].hypercalls.len() == REMOTE_FLUSH_HYPERCALLS.len());
+    let mut i = 0;
+    while i < REMOTE_FLUSH_HYPERCALLS.len() {
+        assert!(paths[1].hypercalls[i].0 == REMOTE_FLUSH_HYPERCALLS[i]);
+        i += 1;
+    }
+    assert!(paths[2].msrs.is_empty() && paths[2].hypercalls.len() == IPI_HYPERCALLS.len());
+    let mut i = 0;
+    while i < IPI_HYPERCALLS.len() {
+        assert!(paths[2].hypercalls[i].0 == IPI_HYPERCALLS[i]);
+        i += 1;
+    }
 };
