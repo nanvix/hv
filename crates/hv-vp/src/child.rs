@@ -10,6 +10,7 @@
 //! physical interrupt or an NMI, when its entry gate held the entry back, after it reflects an
 //! exception whose exit interrupted another delivery, and after `HANDLED_LIMIT` exits in a row
 //! that it handled itself. So a run ends within `HANDLED_LIMIT` entries, whatever the child does.
+//! A machine check stops hv instead (`Stop::MachineCheck`).
 //! Every event that hv was about to deliver stays pending across the return: a delivery to redo in
 //! the record, or an asserted event in the host's set.
 
@@ -43,6 +44,10 @@ pub enum Stop {
     /// The child's nested tables are malformed, which hv's proofs rule out: hv resets the
     /// platform.
     Reset,
+    /// A machine check, at an exit or during an entry (`Exit::MachineCheck`), which every child
+    /// intercepts: hv stops, through its fatal path (docs/architecture/crash-diagnostics.md,
+    /// "Machine checks").
+    MachineCheck,
 }
 
 /// The events asserted for a VP that wait for it: an NMI, and the highest pending external
@@ -301,6 +306,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     },
                 },
                 Disposition::Reset => {
+                    if let Exit::MachineCheck { .. } = info.exit {
+                        return Stop::MachineCheck;
+                    }
                     return Stop::Reset;
                 },
                 Disposition::Deliver | Disposition::Drop => {},
