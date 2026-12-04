@@ -56,6 +56,39 @@ pub proof fn lemma_view_to_root(
     assert(t2 == State { cpus: w2.cpus.insert(cpu, t2.cpus[cpu]), ..w2 });
 }
 
+/// A VP of `p` that accesses the hypercall page's MSRs keeps states that `p` can't tell apart so:
+/// the access reads and writes only `p`'s page, its address space, and the VP's registers.
+pub proof fn lemma_view_page_access(
+    s1: State,
+    s2: State,
+    p: PartitionId,
+    v: VpRef,
+    msr: nat,
+    write: bool,
+    info: crate::exit::ExitInfo,
+)
+    requires
+        keeps_view(s1, s2, p),
+        v.partition == p,
+        s1.has_vp(v),
+    ensures
+        keeps_view(
+            crate::exit::page_access(s1, v, msr, write, info),
+            crate::exit::page_access(s2, v, msr, write, info),
+            p,
+        ),
+{
+    let (t1, t2) = (
+        crate::exit::page_access(s1, v, msr, write, info),
+        crate::exit::page_access(s2, v, msr, write, info),
+    );
+    let (a, b) = (s1.partitions[p], s2.partitions[p]);
+    assert(b == Partition { ept_gen: b.ept_gen, ..a });
+    assert(t1.partitions =~= s1.partitions.insert(p, t1.partitions[p]));
+    assert(t2.partitions =~= s2.partitions.insert(p, t2.partitions[p]));
+    lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
+}
+
 /// An exit or an injection at a VP of `p` acts alike on states that `p` can't tell apart: the
 /// VP's new state comes from its own, from what the step says, and from its partition's MSR
 /// policy and address space.
@@ -91,6 +124,33 @@ pub proof fn lemma_observed_exit(
                 || exit is TripleFault || exit is PortIo || exit is Vmcall || exit is Hlt
                 || exit is Deliverable || exit is Yield {
                 lemma_view_to_root(s1, s2, p, cpu, exit, info);
+            } else if exit is FastCall || exit is FlushDone {
+                // A call that hv handles itself reads and writes only `p`'s partition.
+                match exit {
+                    crate::exit::Exit::FastCall { input } => {
+                        let c = crate::exit::flush::child_call(s1.vp(v).regs, input);
+                        crate::exit::proofs::lemma_fast_call_shape(s1, v, c, info);
+                        crate::exit::proofs::lemma_fast_call_shape(s2, v, c, info);
+                    },
+                    _ => {
+                        crate::exit::proofs::lemma_flush_done_shape(s1, v, info);
+                        crate::exit::proofs::lemma_flush_done_shape(s2, v, info);
+                    },
+                }
+                // The pre-states' partitions differ only in their generations, which the call
+                // neither reads nor writes, so the post-states' differ only there too.
+                let (a, b) = (s1.partitions[p], s2.partitions[p]);
+                assert(b == Partition { ept_gen: b.ept_gen, ..a });
+                let (a2, b2) = (t1.partitions[p], t2.partitions[p]);
+                assert(b2 == Partition { ept_gen: b2.ept_gen, ..a2 });
+                lemma_view_with_partition(s1, s2, p, a2, b2);
+            } else if crate::exit::page_exit(v, exit) {
+                match exit {
+                    crate::exit::Exit::Msr { msr, write } => {
+                        lemma_view_page_access(s1, s2, p, v, msr, write, info);
+                    },
+                    _ => {},
+                }
             } else {
                 let (f1, f2) = (crate::exit::cpuid_view(s1, v), crate::exit::cpuid_view(s2, v));
                 assert forall|l: nat, sl: nat| #[trigger] f1(l, sl) == f2(l, sl) by {}

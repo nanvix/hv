@@ -5,7 +5,9 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::policy::call_code::*;
-use hv_abi_verus::policy::{MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry};
+use hv_abi_verus::policy::{
+    HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry,
+};
 
 use super::*;
 
@@ -15,7 +17,9 @@ verus! {
 pub open spec fn form(code: nat) -> Option<Form> {
     if code == value(GET_SUPPORTED_CPUID) {
         Some(Form::Simple { output: true })
-    } else if code == value(SET_VP_CPUID) || code == value(SET_MSR_POLICY) {
+    } else if code == value(SET_VP_CPUID) || code == value(SET_MSR_POLICY) || code == value(
+        SET_HYPERCALL_POLICY,
+    ) {
         Some(Form::Simple { output: false })
     } else {
         None
@@ -81,6 +85,17 @@ pub open spec fn msr_ranges(p: Seq<u8>, n: nat) -> Set<nat>
     }
 }
 
+/// The first `n` TLFS call codes after a 16-byte header, two bytes each.
+pub open spec fn tlfs_codes(p: Seq<u8>, n: nat) -> Set<nat>
+    decreases n,
+{
+    if n == 0 {
+        Set::empty()
+    } else {
+        tlfs_codes(p, (n - 1) as nat).insert(le_u16(p, 16 + 2 * (n - 1)) as nat)
+    }
+}
+
 /// The policy call that the well-formed VMCALL with inputs `i` makes. Two CPUID entries with the
 /// same key make the call invalid.
 pub open spec fn decode(i: Inputs) -> Hypercall {
@@ -112,7 +127,7 @@ pub open spec fn decode(i: Inputs) -> Hypercall {
         } else {
             simple(Call::SetVpCpuid { vp: header_vp(p), entries: cpuid_entries(p, count) })
         }
-    } else {
+    } else if code == value(SET_MSR_POLICY) {
         let count = le_u32(p, 8) as nat;
         if le_u32(p, 12) != 0 || count > MSR_POLICY_MAX || exists|k: int|
             0 <= k < count && #[trigger] le_u32(p, 16 + 8 * k + 4) < le_u32(p, 16 + 8 * k) {
@@ -120,6 +135,18 @@ pub open spec fn decode(i: Inputs) -> Hypercall {
         } else {
             simple(
                 Call::SetMsrPolicy { partition: le_u64(p, 0) as nat, msrs: msr_ranges(p, count) },
+            )
+        }
+    } else {
+        let count = le_u32(p, 8) as nat;
+        if le_u32(p, 12) != 0 || count > HYPERCALL_POLICY_MAX {
+            invalid(i)
+        } else {
+            simple(
+                Call::SetHypercallPolicy {
+                    partition: le_u64(p, 0) as nat,
+                    codes: tlfs_codes(p, count),
+                },
             )
         }
     }
@@ -130,7 +157,8 @@ pub open spec fn decode(i: Inputs) -> Hypercall {
 const _: () = {
     use core::mem::offset_of;
     use hv_abi_verus::policy::{
-        CpuidEntry, CpuidQuery, MsrPolicyHeader, MsrRange, SupportedCpuidHeader, VpCpuidHeader,
+        CpuidEntry, CpuidQuery, HypercallPolicyHeader, MsrPolicyHeader, MsrRange,
+        SupportedCpuidHeader, TlfsCallCode, VpCpuidHeader,
     };
 
     assert!(offset_of!(SupportedCpuidHeader, reserved) == 4);
@@ -144,4 +172,7 @@ const _: () = {
     assert!(offset_of!(MsrPolicyHeader, count) == 8 && offset_of!(MsrPolicyHeader, reserved) == 12);
     assert!(size_of::<MsrPolicyHeader>() == 16);
     assert!(size_of::<MsrRange>() == 8 && offset_of!(MsrRange, last) == 4);
+    assert!(offset_of!(HypercallPolicyHeader, count) == 8);
+    assert!(offset_of!(HypercallPolicyHeader, reserved) == 12);
+    assert!(size_of::<HypercallPolicyHeader>() == 16 && size_of::<TlfsCallCode>() == 2);
 };
