@@ -224,6 +224,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
+            partition_cap: boot.hv.partition_cap(),
         },
     );
     // The root kernel's loader gives the bootstrap processor's root vCPU its start state
