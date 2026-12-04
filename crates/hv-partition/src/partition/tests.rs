@@ -71,8 +71,9 @@ fn the_table_takes_only_a_root_ept_whose_root_table_is_hvs() {
 
 /// A table over RAM at frames 0..0x100 and hv's memory at 0x100..0x200 and at the frame table's
 /// last 0x10 frames, whose root EPT has its root table at frame `root` and `more` frames after it
-/// in its reserve, if `new` takes them.
-fn reserving(root: u64, more: u64) -> Option<Table> {
+/// in its reserve, and whose root domain's reserve holds frames `domain.0` up to `domain.1`, if
+/// `new` takes them.
+fn reserving(root: u64, more: u64, domain: (u64, u64)) -> Option<Table> {
     let region = |start, pages, kind| Region { start, pages, kind };
     let regions = [
         region(0, 0x100, RegionKind::Ram),
@@ -85,14 +86,11 @@ fn reserving(root: u64, more: u64) -> Option<Table> {
         reserve: more,
         ..RootMap::default()
     };
-    Partitions::new(
-        frames,
-        4,
-        Cpus::default(),
-        ept,
-        Domain::default(),
-        Directory::default(),
-    )
+    let iommu = Domain {
+        reserve: domain,
+        ..Domain::default()
+    };
+    Partitions::new(frames, 4, Cpus::default(), ept, iommu, Directory::default())
 }
 
 #[test]
@@ -100,10 +98,20 @@ fn the_table_takes_only_a_root_ept_whose_reserve_is_hvs() {
     // The EPT's tables come from its reserve: a guest or a device that could write one of its
     // frames could write a table that CPUs walk. A reserve that runs past hv's memory, or past the
     // frame table, holds such a frame or one that isn't known.
-    assert!(reserving(0x100, 0xff).is_some());
-    assert!(reserving(0x1ff, 1).is_none());
-    assert!(reserving(LOW_FRAMES - 0x10, 0xf).is_some());
-    assert!(reserving(LOW_FRAMES - 1, 1).is_none());
+    assert!(reserving(0x100, 0xff, (0, 0)).is_some());
+    assert!(reserving(0x1ff, 1, (0, 0)).is_none());
+    assert!(reserving(LOW_FRAMES - 0x10, 0xf, (0, 0)).is_some());
+    assert!(reserving(LOW_FRAMES - 1, 1, (0, 0)).is_none());
+}
+
+#[test]
+fn the_table_takes_only_a_root_domain_whose_reserve_is_hvs() {
+    // IOMMUs walk the domain's tables, which come from its reserve, as CPUs walk the EPT's.
+    assert!(reserving(0x100, 0, (0x101, 0x200)).is_some());
+    assert!(reserving(0x100, 0, (0xff, 0x101)).is_none());
+    assert!(reserving(0x100, 0, (0x1ff, 0x201)).is_none());
+    assert!(reserving(0x100, 0, (LOW_FRAMES - 0x10, LOW_FRAMES)).is_some());
+    assert!(reserving(0x100, 0, (LOW_FRAMES - 1, LOW_FRAMES + 1)).is_none());
 }
 
 fn finalize(t: &mut Table, p: u64) -> Result<(), Error> {

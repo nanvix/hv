@@ -265,11 +265,13 @@ impl RootEpt for RootMap {
     }
 }
 
-/// The root's identity domain, which counts its drains and records no faults. While `stuck` is
-/// on, drains time out.
+/// The root's identity domain, which counts its drains and records no faults, with the frames of
+/// its reserve from `reserve.0` up to `reserve.1`, none by default. While `stuck` is on, drains
+/// time out.
 #[derive(Default)]
 pub struct Domain {
     pub map: RootMap,
+    pub reserve: (u64, u64),
     pub drains: usize,
     pub stuck: Switch,
 }
@@ -277,9 +279,9 @@ pub struct Domain {
 impl Iommu for Domain {
     type Fault = u64;
 
-    /// None: the double's domain holds no tables in memory.
+    /// The double's domain takes no table from its reserve, but `Partitions::new` checks it all.
     fn reserve_span(&self) -> (u64, u64) {
-        (0, 0)
+        self.reserve
     }
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
