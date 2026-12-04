@@ -11,11 +11,14 @@
 //! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
 //! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
 //! next entry, except while a vCPU waits for its SIPI (`watchdog`).
-//! Root APs start as INIT leaves them, parked until the root's SIPI starts them. INIT flushes the
-//! vCPU's translations, as the processor's does, and the NMIs that reach a vCPU while it waits
-//! for its SIPI are dropped (`Parked`). A delivery that the event plan holds back waits across
-//! entries until the vCPU can take it, and an NMI or external interrupt that a delivery going
-//! first displaces is owed again (`keep`, `first`).
+//! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
+//! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
+//! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
+//! INIT does, as the processor would. hv owns CR0.NW too, which the root's CPU never has: the
+//! root reads its own NW from the read shadow. The NMIs that reach a vCPU while it waits for its
+//! SIPI are dropped (`Parked`). A delivery that the event plan holds back waits across entries
+//! until the vCPU can take it, and an NMI or external interrupt that a delivery going first
+//! displaces is owed again (`keep`, `first`).
 //!
 //! Each CPU has a gate, which keeps its entries from running the root vCPU while hv has work for
 //! it: an INIT or SIPI latched for the vCPU, or an NMI that the root is owed. Whoever brings the
@@ -33,10 +36,9 @@ use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use hv_boot::regions::Region as MapRegion;
-use hv_ept::root::RootEpt;
+use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
-use hv_paging::mem::DirectMem;
-use hv_partition::root::cr::{CR4_OWNED, CR4_SHADOW};
+use hv_partition::root::cr::{CR0_NW, CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
 use hv_partition::root::mtrr::{Mtrrs, Write};
 use hv_partition::root::{io, msr};
 use hv_smp::lock::{TicketLock, Unconstrained};
@@ -56,11 +58,12 @@ use hv_vp::icr;
 use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
 
+pub use ept::{RootSpace, ept_width};
 pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, sipi, stats, stop, vmx, watchdog};
+use crate::{apic, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -69,9 +72,7 @@ const VPID: u64 = 1;
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
 const HYPERVISOR: u32 = 1 << 31;
 
-/// The root's identity EPT and its MTRRs, from boot on (`build`). Deposits and the root's MTRR
-/// writes change the EPT once the partition manager holds it.
-static EPT: TicketLock<Option<RootEpt<DirectMem>>, Unconstrained> = TicketLock::new(None);
+/// The root's MTRRs, from boot on (`build`), which the root's MTRR accesses read and write.
 static MTRRS: TicketLock<Option<Mtrrs>, Unconstrained> = TicketLock::new(None);
 
 /// The CPUs' gates, and the NMIs that the root is owed on them, by CPU index.
@@ -131,18 +132,15 @@ impl FilterPolicy for Intercepted {
 }
 
 /// Builds the root's identity EPT and its MTRRs from hv's frame `table` and the memory map's
-/// `regions`, at boot, before the table moves into run time's frames. Returns the EPT's root, or
-/// `None` if the processor lacks what hv needs from VMX, which leaves hv no root to run.
-pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<u64> {
-    let (built, mtrrs) = ept::build(table, regions)?;
-    let root = built.root();
-    let mut guard = EPT.lock();
-    *guard.get_mut() = Some(built);
-    guard.unlock();
+/// `regions`, at boot, before the table moves into run time's frames. Returns the EPT, for the
+/// partition table to hold, or `None` if the processor lacks what hv needs from VMX, which leaves
+/// hv no root to run.
+pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
+    let (space, mtrrs) = ept::build(table, regions)?;
     let mut guard = MTRRS.lock();
     *guard.get_mut() = Some(mtrrs);
     guard.unlock();
-    Some(root)
+    Some(space)
 }
 
 /// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT
@@ -307,7 +305,8 @@ fn reassert(e: Option<Injection>, local: &mut Local, held: &mut Option<u8>) {
 /// that `start` gives it, and an AP's waits for the root's SIPI, as INIT leaves it. Returns at
 /// once if hv runs no root, or if the CPU doesn't run guests (`vmx::runs_guests`): it isn't in VMX
 /// operation, or the bootstrap processor left it out of the shared capabilities, so it runs no
-/// root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`).
+/// root vCPU, and no SIPI of the root reaches it (`sipi::root_cpus`). It also returns if the CPU
+/// takes no part in the EPT invalidation protocol (`shootdown::admits`).
 pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let Some(record) = shared() else {
         return;
@@ -315,6 +314,10 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let index = cpu.index as usize;
     if !vmx::runs_guests(cpu.index) {
         error!("root vCPU {index}: none, the CPU doesn't run guests");
+        return;
+    }
+    if !shootdown::admits(cpu) {
+        error!("root vCPU {index}: none, the CPU takes no part in the EPT invalidation protocol");
         return;
     }
     // SAFETY: this is the CPU's own data, the bootstrap processor published the capabilities
@@ -326,6 +329,12 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     };
     let caps = record.caps;
     vmx.share(caps);
+    // SAFETY: this is the CPU's own VMX state, before the CPU first enters a guest, and the
+    // bootstrap processor shared the mitigations before it published the record.
+    if !unsafe { mitigation::apply(cpu, vmx) } {
+        error!("root vCPU {index}: none, the CPU can't take hv's speculation controls");
+        return;
+    }
     vmx.set_gate(&GATES[index]);
     let policy = policy::new(cpu, &record.facts, &caps);
     let mut native = platform::Native {
@@ -334,7 +343,9 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
     let mut block = block(index, vmx, &record);
     let mut ids = [None; MAX_CPUS];
     let root = sipi::root_cpus(&mut ids);
-    let latch = sipi::latch(cpu);
+    let mut taker = sipi::latch(cpu)
+        .taker()
+        .expect("only the CPU's own run loop takes its latch's signals");
     let signature = hv_intrinsics::cpu::cpuid(1, 0).eax;
     let bsp = start.is_some();
     let mut local = Local { index, nmi: false };
@@ -361,8 +372,8 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             // waits before the park first takes its latch, even if a SIPI is latched already.
             watchdog::leave();
             let parked = Parked { index };
-            latch::Wait::wait(&parked, latch);
-            if latch::park(latch, &mut block, &mut local, bsp, signature, &parked)
+            latch::Wait::wait(&parked, sipi::latch(cpu));
+            if latch::park(&mut taker, &mut block, &mut local, bsp, signature, &parked)
                 == signal::Next::Reset
             {
                 reset(index, "INIT at the bootstrap processor's vCPU");
@@ -371,7 +382,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             started(index, &block);
             continue;
         }
-        let pending = latch.take();
+        let pending = taker.take();
         if pending.init {
             info!("root vCPU {index}: INIT");
             interrupted = None;
@@ -405,6 +416,18 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             None
         };
         block.set_plan(plan);
+        // The read shadow of PE and PG follows the vCPU's own, which INIT, the boot loader, and
+        // hv's emulated writes change; its NW is the root's own, which only the dispatcher sets.
+        let (cr0, _) = block.cr_ownership();
+        let owned = cr0_shadow(block.reg(Reg::Cr0), cr0.shadow);
+        if owned != cr0.shadow {
+            block.set_cr_ownership(cr0_owned(owned), cr4_owned());
+        }
+        // The CPU publishes the root before it checks the root's EPT generation, which an unmap
+        // bumps before it reads the CPUs' words (`shootdown`).
+        if !shootdown::enter(hv_vp::shootdown::ROOT) {
+            reset(index, "the root's partition identifier is closed");
+        }
         if !vmx.check(&block) {
             reset(index, "its state fails the VM-entry checks");
         }
@@ -429,12 +452,16 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             continue;
         }
         let (next, _) = exits::handle(&mut block, info, &policy, &mut native);
+        if matches!(info.exit, Exit::CrAccess { cr: 0, .. }) && next != Next::Reset {
+            cache_disable(&block);
+        }
         match next {
             Next::Enter { raise } => {
                 if let Some(fault) = raise {
                     first(&mut interrupted, fault, &mut local, &mut held);
                 }
             }
+            Next::Flush => vmx.flush(Flush::Vp(VPID)),
             // No dispatcher serves the root's VMCALL yet: #UD, as on a processor without hv.
             Next::Hypercall => {
                 let fault = exits::raise_ud(&mut block);
@@ -457,9 +484,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                     exits::complete(&mut block, info.insn_len);
                 }
             }
-            Next::Reset => {
-                stop::fatal(|| error!("root vCPU {index}: exit {:?}: resetting", info.exit))
-            }
+            // Of the root's CR0 accesses that exit, the dispatcher resets only on a switch to PAE
+            // paging, which hv doesn't run the root in.
+            Next::Reset => match info.exit {
+                Exit::CrAccess { cr: 0, .. } => {
+                    reset(index, "its CR0 write would switch to PAE paging")
+                }
+                exit => stop::fatal(|| error!("root vCPU {index}: exit {exit:?}: resetting")),
+            },
             Next::Other => {
                 if info.exit == Exit::Nmi {
                     // SAFETY: the exit was the NMI's, and nothing since unblocked NMIs.
@@ -472,7 +504,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
 
 /// The root vCPU's control block on the CPU with index `index`, `vmx`: in the CPU's VMCS region,
 /// with the root's filter, the exits that the root needs (NMIs, which are hv's kicks; PAUSE under
-/// another hypervisor; and those that the CPU forces), hv's CR4 bits, and the root's EPT.
+/// another hypervisor; and those that the CPU forces), hv's CR0 and CR4 bits, and the root's EPT.
 fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
     let regions = &raw mut VMCSS;
     // SAFETY: only this CPU uses its VMCS region.
@@ -491,14 +523,45 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
         pause: caps.forced.pause || (record.nested && caps.available.pause),
         ..caps.forced
     });
-    let cr0 = Owned { mask: 0, shadow: 0 };
-    let cr4 = Owned {
-        mask: CR4_OWNED,
-        shadow: CR4_SHADOW,
-    };
-    block.set_cr_ownership(cr0, cr4);
+    block.set_cr_ownership(cr0_owned(0), cr4_owned());
     block.set_translation(record.ept, VPID);
     block
+}
+
+/// CR0's cache-disable bit (CD).
+const CR0_CD: u64 = 1 << 30;
+
+/// Gives this CPU's CR0 the cache-disable bit (CD) of the root vCPU's, after a CR0 write that
+/// exited, which the dispatcher applied to the vCPU's state only: VM entry and VM exit leave
+/// CR0.CD and CR0.NW as they are (SDM Vol. 3C, 27.3.2.1 and 28.5.1), so the CPU's are the ones
+/// that the root runs with, as after its own MOV to CR0. NW stays clear, as hv keeps it
+/// (`hv_partition::root::cr`): with CD, it stops the caches' coherency (SDM Vol. 3A, table 12-5),
+/// on which hv's state that other CPUs share relies.
+fn cache_disable(block: &Block) {
+    let cr0 = cr::read_cr0();
+    let wanted = (cr0 & !(CR0_CD | CR0_NW)) | (block.reg(Reg::Cr0) & CR0_CD);
+    if wanted != cr0 {
+        // SAFETY: only CD and NW change, and caching stays coherent with NW clear: hv relies on
+        // coherent memory, not on its caches being on, and CD with NW clear is a valid CR0.
+        unsafe { cr::write_cr0(wanted) };
+    }
+}
+
+/// hv's CR0 bits in the root, PE, NW, and PG, with read shadow `shadow`: the vCPU's own, so that
+/// only its writes that change one exit (`hv_partition::root::cr`).
+fn cr0_owned(shadow: u64) -> Owned {
+    Owned {
+        mask: CR0_OWNED,
+        shadow,
+    }
+}
+
+/// hv's CR4 bits in the root, which the root reads as clear.
+fn cr4_owned() -> Owned {
+    Owned {
+        mask: CR4_OWNED,
+        shadow: CR4_SHADOW,
+    }
 }
 
 /// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, against the root's MTRR

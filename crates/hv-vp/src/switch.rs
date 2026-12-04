@@ -7,22 +7,29 @@
 //!
 //! A child reaches some registers without an exit. Every VM entry and exit switches part of them,
 //! and with hv's child controls, also DR7, IA32_DEBUGCTL, IA32_PAT, and IA32_EFER. The backend
-//! switches IA32_SPEC_CTRL at every entry and exit. hv saves the rest when a run ends and loads
-//! the next partition's before it enters it: the general registers other than RSP, CR2, DR0 to
-//! DR3 and DR6, XCR0 and the XSAVE components that a child may use, and the MSRs below, which the
-//! child's MSR filter lets it access natively, or which its instructions use. The child's other
-//! registers stay out of its reach: accesses to CR8 and to the MSRs that its filter covers exit,
-//! hv owns CR0.CD and CR0.NW, so the child reads them from its shadow, and CET, PT, LBR, the PMU,
-//! PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay hidden.
-//! `spec::switched` states the obligation, and `proofs::lemma_switched` proves that every register
-//! that a child reaches meets it.
+//! switches IA32_SPEC_CTRL at every entry and exit, and CR2, DR0 to DR3, and DR6, which no VM
+//! transition switches, between the root and a child and between children (hv-vmx's `run`). hv
+//! saves the rest when a run ends and loads the next partition's before it enters it: the general
+//! registers other than RSP, XCR0 and the XSAVE components that a child may use, and the MSRs
+//! below, which the child's MSR filter lets it access natively, or which its instructions use. The
+//! child's other registers stay out of its reach: accesses to CR8 and to the MSRs that its filter
+//! covers exit, hv owns CR0.CD and CR0.NW, so the child reads them from its shadow, and CET, PT,
+//! LBR, the PMU, PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay
+//! hidden. `spec::switched` states the obligation, and `proofs::lemma_switched` proves that every
+//! register that a child reaches meets it.
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 use vstd::prelude::*;
+
+use hv_virt::filter::FilterPolicy;
+#[cfg(verus_only)]
+use hv_virt::filter::spec::Filter;
 
 verus! {
 
@@ -69,5 +76,40 @@ pub const SWITCHED_MSRS: [u32; 7] = [
 /// ZMM_Hi256 and Hi16_ZMM, and PKRU. Its CPUID hides the others (MPX, PT, CET, AMX, and so on),
 /// and hv switches these with XSAVE and XRSTOR, intersected with what the CPU supports.
 pub const CHILD_XSTATE: u64 = 0x2e7;
+
+/// The children's intercept filter, which every child's control block shares: a child reads and
+/// writes natively only the MSRs that VM transitions, the backend, or hv's software switch save
+/// and load (`spec::reachable_msr`), other than IA32_XSS, and reads IA32_DEBUGCTL natively. Every
+/// other MSR access, and every port access, exits.
+pub struct ChildFilter;
+
+impl ChildFilter {
+    /// A child accesses MSR `msr`, a write if `write`, without an exit.
+    pub open spec fn native(msr: u32, write: bool) -> bool {
+        ||| hv_hwspec::regs::always_loaded_msr(msr)
+        ||| msr == hv_hwspec::regs::IA32_PAT || msr == hv_hwspec::regs::IA32_EFER
+        ||| msr == IA32_SPEC_CTRL
+        ||| spec::software_msr(msr) && msr != IA32_XSS
+        ||| msr == hv_hwspec::regs::IA32_DEBUGCTL && !write
+    }
+}
+
+impl FilterPolicy for ChildFilter {
+    open spec fn view(&self) -> Filter {
+        Filter { msr: |msr: u32, write: bool| !Self::native(msr, write), port: |port: u16| true }
+    }
+
+    fn msr_exits(&self, msr: u32, write: bool) -> (r: bool) {
+        let transitions = msr == 0x174 || msr == 0x175 || msr == 0x176 || msr == 0xc000_0100 || msr
+            == 0xc000_0101 || msr == 0x277 || msr == 0xc000_0080;
+        let switched = msr == IA32_STAR || msr == IA32_LSTAR || msr == IA32_CSTAR || msr
+            == IA32_FMASK || msr == IA32_KERNEL_GS_BASE || msr == IA32_TSC_AUX;
+        !(transitions || switched || msr == IA32_SPEC_CTRL || (msr == 0x1d9 && !write))
+    }
+
+    fn port_exits(&self, _port: u16) -> (r: bool) {
+        true
+    }
+}
 
 } // verus!

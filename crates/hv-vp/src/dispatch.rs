@@ -81,9 +81,9 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// claimed as running on `cpu`: the caller parks it shut (`Slot::park_shut`) and keeps its token,
 /// and until then a partition call finds it running rather than waiting for it. A slot whose VP is
 /// parked shut refuses the dispatch with nothing to return. It counts the runs that entered the VP
-/// in the slot. The directory keeps every parked record idle for CPUs with capabilities `caps`.
-/// Since the slot's key names its VP in the directory, `binding`, the CPU's only one, keeps telling
-/// apart the VPs that ran on the CPU.
+/// in the slot. The directory keeps every parked record idle for CPUs with capabilities `caps`,
+/// with the areas that it reaches. Since the slot's key names its VP in the directory, `binding`,
+/// the CPU's only one, keeps telling apart the VPs that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -97,7 +97,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         old(binding).cpu < slot.cpus(),
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
-        forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.idle(caps),
+        forall|r: Record<P::Block>| #[trigger] M::parked(r) == (r.idle(caps) && r.areas::<M>()),
     ensures
         final(cpu).cpu() == old(cpu).cpu(),
         final(cpu).caps() == old(cpu).caps(),
