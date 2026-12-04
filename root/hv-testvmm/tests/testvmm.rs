@@ -1,12 +1,18 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-testvmm on libhv's fake device: the payload's machine, and the run loop's port I/O.
+//! hv-testvmm on libhv's fake device: the payload's machine, the run loop's port I/O, and the map
+//! stress.
 
-use hv_testvmm::{PAYLOAD, TestVm};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::thread;
+
+use hv_testvmm::{PAYLOAD, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES};
 use libhv::Hv;
 use libhv::hv_abi::message::{
-    AccessType, ExecutionState, InterceptHeader, IoPortIntercept, Message, MessageType,
+    AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MemoryIntercept, Message,
+    MessageType,
 };
 use libhv::hv_abi::register::{RegisterName, SegmentRegister};
 use libhv::hv_abi::vp::VpIndex;
@@ -151,4 +157,139 @@ fn refuses_an_hv_without_long_mode() {
         .to_string();
     assert!(error.contains("long mode"), "{error}");
     assert!(fake.partitions().is_empty());
+}
+
+/// A read of `gpa`, which the partition doesn't map, at `rip`.
+fn unmapped(gpa: u64, rip: u64) -> Message {
+    let memory = MemoryIntercept {
+        header: header(rip),
+        cache_type: 0,
+        instruction_byte_count: 0,
+        access_info: 0,
+        tpr_priority: 0,
+        reserved: 0,
+        gva: gpa,
+        gpa,
+        instruction_bytes: [0; 16],
+    };
+    message(MessageType::UNMAPPED_GPA, memory)
+}
+
+/// A VM of 16 MiB with the map stress's window, and its partition's ID.
+fn stress_vm(fake: &FakeHv) -> (TestVm, u64) {
+    let vm = TestVm::with_window(&Hv::with_device(fake.clone()), 16, &[0xf4; 100]).unwrap();
+    (vm, fake.partitions()[0])
+}
+
+#[test]
+fn maps_the_window_page_by_page() {
+    let fake = fake();
+    let (_vm, id) = stress_vm(&fake);
+    let mappings = fake.mappings(id);
+    assert_eq!(mappings.len(), 1 + WINDOW_PAGES);
+    for (page, mapping) in (0..).zip(&mappings[1..]) {
+        let expected = (WINDOW + page * 0x1000, 0x1000, 0b011);
+        assert_eq!((mapping.gpa, mapping.size, mapping.access), expected);
+    }
+    let error = TestVm::with_window(&Hv::with_device(fake.clone()), 64, &[0xf4; 100])
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("at most 32 MiB"), "{error}");
+}
+
+/// The VM's stop word, which the map stress sets with a release store, read with an acquire load
+/// through the VMM's own mapping of the VM's memory, the partition's first.
+fn stopped(fake: &FakeHv, partition: u64) -> bool {
+    let memory = fake.mappings(partition)[0].user_address;
+    // SAFETY: The stop word is in the VM's memory, which the VM keeps alive and aligned, and which
+    // the map stress accesses only atomically.
+    let word = unsafe { AtomicU64::from_ptr((memory + STOP) as *mut u64) };
+    word.load(Ordering::Acquire) != 0
+}
+
+#[test]
+fn runs_the_map_stress_until_the_payload_stops() {
+    let fake = fake();
+    let (mut vm, id) = stress_vm(&fake);
+    // The first run says that the payload has touched every page, which starts the rounds.
+    fake.on_run(id, 0, |run| *run.message = out(READY_PORT, 0, PAYLOAD));
+    // The second reads a page of the window that the stress has unmapped, unless the rounds end
+    // before it sees one; the third waits for the stop word, and exits with status 0.
+    let saw = Arc::new(AtomicBool::new(false));
+    let (watch, seen) = (fake.clone(), saw.clone());
+    fake.on_run(id, 0, move |run| {
+        *run.message = loop {
+            let mapped: Vec<_> = watch.mappings(id).iter().map(|m| m.gpa).collect();
+            let mut window = (0..WINDOW_PAGES as u64).map(|page| WINDOW + page * 0x1000);
+            if let Some(gpa) = window.find(|gpa| !mapped.contains(gpa)) {
+                seen.store(true, Ordering::Relaxed);
+                break unmapped(gpa + 8, PAYLOAD + 1);
+            }
+            if stopped(&watch, id) {
+                break out(0xf4, 0, PAYLOAD + 1);
+            }
+            thread::yield_now();
+        };
+    });
+    let watch = fake.clone();
+    fake.on_run(id, 0, move |run| {
+        while !stopped(&watch, id) {
+            thread::yield_now();
+        }
+        *run.message = out(0xf4, 0, PAYLOAD + 1);
+    });
+    let mut console = Vec::new();
+    assert_eq!(vm.run_map_stress(64, &mut console).unwrap(), 0);
+    let console = String::from_utf8(console).unwrap();
+    let exits = u8::from(saw.load(Ordering::Relaxed));
+    let summary = format!("hv-testvmm: map stress: 64 rounds; exits for an unmapped page: {exits}");
+    assert!(console.contains(&summary), "{console}");
+    // The stress mapped every page back.
+    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+}
+
+#[test]
+fn ends_the_map_stress_when_the_payload_exits() {
+    let fake = fake();
+    let (mut vm, id) = stress_vm(&fake);
+    // A payload that read a sentinel exits with status 2 at once: the stress stops early.
+    fake.on_run(id, 0, |run| *run.message = out(0xf4, 2, PAYLOAD));
+    let mut console = Vec::new();
+    assert_eq!(vm.run_map_stress(u32::MAX, &mut console).unwrap(), 2);
+    assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+}
+
+#[test]
+fn fails_the_map_stress_when_the_payload_stops_before_its_rounds() {
+    let early = "the payload exited with status 0 before the stress's rounds were done";
+    // Before it says that it's ready.
+    {
+        let fake = fake();
+        let (mut vm, id) = stress_vm(&fake);
+        fake.on_run(id, 0, |run| *run.message = out(0xf4, 0, PAYLOAD));
+        let error = vm.run_map_stress(64, &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains(early), "{error}");
+    }
+    // While the stress has a page unmapped: rounds that never end leave one unmapped, in turn.
+    {
+        let fake = fake();
+        let (mut vm, id) = stress_vm(&fake);
+        fake.on_run(id, 0, |run| *run.message = out(READY_PORT, 0, PAYLOAD));
+        let watch = fake.clone();
+        fake.on_run(id, 0, move |run| {
+            let window = (0..WINDOW_PAGES as u64).map(|page| WINDOW + page * 0x1000);
+            let window: Vec<_> = window.collect();
+            while window
+                .iter()
+                .all(|gpa| watch.mappings(id).iter().any(|m| m.gpa == *gpa))
+            {
+                thread::yield_now();
+            }
+            *run.message = out(0xf4, 0, PAYLOAD + 1);
+        });
+        let error = vm.run_map_stress(u32::MAX, &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains(early), "{error}");
+        assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+    }
 }
