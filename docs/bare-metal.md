@@ -21,10 +21,10 @@ These apply to every step on the bare-metal test machine.
 1. **Ask the owner first.** Every firmware change and boot-order change needs the owner's approval, each time.
    Booting hv needs one standing approval per iteration, which the owner gives on that iteration's packet:
    - its plan, with its number of boots and its time budget;
-   - the image's SHA-256.
+   - the image's SHA-256, and, for a stick that updates itself, that of the signed manifest that it applies.
 
-   The approval covers every boot of that plan on that image, and nothing else: a new image or a new plan needs a
-   new approval.
+   The approval covers every boot of that plan on that image, and nothing else: a new image, a new manifest, or a
+   new plan needs a new approval.
 2. **Have the disk-encryption recovery key at hand** (for example, BitLocker's) before any firmware or boot change.
    Booting anything else changes TPM measurements, which can trigger recovery.
 3. **Never mount the machine's internal NVMe (or any internal disk) read-write** from the hv root. hv boots only
@@ -33,17 +33,20 @@ These apply to every step on the bare-metal test machine.
 5. **Keep a way back:** write down the firmware settings before changing them, and check that the machine still
    boots its own OS without the USB stick.
 6. **Bring no internal disk up in an unattended run.** Run unattended only an image that:
-   - keeps Linux's internal-storage drivers from loading, in its boots with hv and without (`nvme`, `ahci`, `vmd`,
-     `mmc_block`, and `ufshcd_pci`), so that neither the root nor a probe ever sees an internal disk;
+   - keeps Linux's drivers for internal storage from loading, in its boots with hv and without (at least `nvme`,
+     `ahci`, `vmd`, `mmc_block`, and `ufshcd_pci`, and any other that the machine's storage controllers need), so
+     that neither the root nor a probe ever sees an internal disk;
    - mounts only partitions of the stick it booted from, found by their GUIDs.
 7. **Suspend any TPM-bound disk encryption for the session.** If the machine's own OS uses BitLocker or another
-   TPM-bound disk encryption, suspend it from that OS before the session's first firmware change, until it's
-   resumed, with the recovery key at hand anyway (rule 2), and resume it once the settings are restored (rule 8).
+   TPM-bound disk encryption, suspend it from that OS, with no automatic resume, before the session's first
+   firmware change, and keep the recovery key at hand anyway (rule 2). Suspending it usually leaves the disk's key
+   on the disk in the clear, so anyone who can boot the machine can read that disk: keep the machine under physical
+   control until it's resumed, once the settings are restored (rule 8).
    For BitLocker on the OS volume, `manage-bde -protectors -disable C: -RebootCount 0` suspends it, and
    `manage-bde -protectors -enable C:` resumes it.
 8. **Restore everything at the session's end:**
    - the boot order;
-   - Secure Boot, back on;
+   - Secure Boot, as it was before the session;
    - every other setting written down under rule 5.
 
    Then check that the machine boots its own OS without the stick, and resume the disk encryption that rule 7
@@ -66,7 +69,7 @@ serial numbers, asset tags, and anything else that identifies the machine.
 
 ## Prerequisites
 
-- [ ] The owner has approved this bring-up session, and, for an unattended run, the iteration's packet (rule 1).
+- [ ] The owner has approved this bring-up session and, for its boots of hv, the iteration's packet (rule 1).
 - [ ] The machine's device policy allows booting unsigned code and a custom hypervisor, and turning Secure Boot
       off (PLAN.md §3.3). A managed machine may forbid either, or report it.
 - [ ] The disk-encryption recovery key of every internal disk is at hand, and the firmware settings are written
