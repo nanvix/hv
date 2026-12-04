@@ -45,10 +45,11 @@ that stays unproven; see each path's "Nothing checks".
     bootstrap processor's (#1265);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs hv-partition's description of the policies and its proof, hv-vp's proof
-    that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268): hv refuses to
-    start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD isn't an I/O
-    port, and the port policy polices the FADT's SMI command port, if it names one, against the FADT's S4BIOS
-    request. A hardware-reduced FADT names none, since ACPI has OSPM ignore its SMI_CMD, so the platform's
+    that its ICR emulation meets `ipi_confined` (#1104, #1135), and boot's sleep facts (#608, #1268), which hv-acpi's
+    verified `sleep::controls::find` decides, with a contract that states what `lemma_confines` takes of them: hv
+    refuses to start where a sleep register isn't a PM1 control register in I/O space, or where the FADT's SMI_CMD
+    isn't an I/O port, and the port policy polices the FADT's SMI command port, if it names one, against the FADT's
+    S4BIOS request. A hardware-reduced FADT names none, since ACPI has OSPM ignore its SMI_CMD, so the platform's
     `root_intercepts` record no SMI command port there. CR0.NW stays clear while the root runs (`cr0_clear`, #1287):
     hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD and NW as they are (SDM Vol. 3C
     §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own, which boot clears. The
@@ -241,8 +242,9 @@ On `main`, after the kick round trips, the bootstrap processor has:
 - published, once the APs are online, the capabilities that the CPUs that run guests share (`hv_vmx::offer::meet`):
   those online then whose entry capabilities are the bootstrap processor's (`Caps::same_entry_caps`); any other CPU,
   such as a late AP, gets none and runs no guests (#508);
-- built the frame table and started VT-d (#544, #1235), and the run-time frames, with the deposit pool that hv.toml
-  sizes (#549);
+- built the frame table and started VT-d (#544, #1235), with the identity domain's bound from hv-mm's verified
+  `FrameTable::domain_bound`, and the run-time frames, with the deposit pool that hv.toml sizes (#549), through
+  hv-mm's verified `frames::pool_size` (#1367);
 - built the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it (#607), and
   published the root's policies and intercept filter (#608), in the record that the root's vCPUs share
   (`root::share`);
@@ -438,22 +440,23 @@ the VP records' state, the slots' events, and the partitions' MSR policy (#1298)
 over its pool's frames (`hv/src/world.rs`, #1299), the children's filter (#1302), the VP port's first layers, with
 #810's control block, built and verified on two trusted primitives (#821), the policy (#845, #847, #857, #858), the
 register layers (#865 to #907), TranslateGva's walk over the child's memory, with its tests (#1290, #1294, #1297,
-#1300, #1301), and the port's register page, state, and frame helpers (#1310, #1311, #1312), and the glue's side of
-Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123,
-#679). In review:
-- the ports: the rest of the VP directory's port implementation, its entry readers with the rest of its proofs, and
-  its implementation (#1313, #1314); the blocks glue comes with the VP port;
+#1300, #1301), the rest of the VP port: its register page, state, frame helpers, entry readers, proofs, and
+implementation (#1310 to #1314), and the blocks glue, hv's side of its `Blocks`, which builds a child VP's control
+block on hv-vmx's verified `Block::new` (`world::Frames`, #1358), and the glue's side of Stats' exits and frames
+scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679). In review:
 - DispatchVp (#774) and the MTRR arm (#758);
 - #749, which implements `Table::census` over `Partitions::census`.
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
-     `vtd::bound` reads the root's identity-domain bound from the frame table, then `frames::start` takes the table
-     and returns the run-time frames.
+     `vtd::bound` takes the root's identity-domain bound from the frame table through hv-mm's verified
+     `FrameTable::domain_bound`, then `frames::start` sizes the deposit pool with hv-mm's verified `frames::pool_size`
+     (#1367), takes the table and returns the run-time frames.
   2. After the APs are online and `vmx::share`, before `root::share`: `vtd::log_faults`, then `hypercall::start`.
-     That checks that the boot pool covers the partition cap, starts the shootdown generations, the children's
-     world switch and the VP directory, and builds `Partitions` under the PARTITIONS ticket lock, stopping hv
-     (`stop::fatal`) if `Partitions::new` refuses the root's EPT or identity domain.
+     That checks that the boot pool covers the partition cap (whose per-partition budget counts the VP port's entries,
+     #1374), starts the shootdown generations, the children's world switch and the VP directory, and
+     builds `Partitions` under the PARTITIONS ticket lock, stopping hv (`stop::fatal`) if `Partitions::new` refuses
+     the root's EPT or identity domain.
 - **At run time, on any CPU.** The root loop's VMCALL arm calls `hypercall::vmcall`. That calls
   `hv_hypercall::vmcall::handle` with the CPU's own input and output pages, drains the DMA fault log after a
   LogRead or Stats that completed, even with an error, releases the lock, and applies the result. DispatchVp goes
