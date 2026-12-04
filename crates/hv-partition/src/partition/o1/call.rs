@@ -1,0 +1,146 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! What one hold of the partition table's lock keeps of the table that it found, besides
+//! refinement (T4's O1): what the run loop's invariant takes of each of hv's calls, and what
+//! hv-hypercall's `Model::kept` is to be for the table.
+//!
+//! Each partition that the hold leaves in the table keeps its EPT's root table and bounds, and its
+//! EPT's history grows only by steps that keep what hardware that walks it relies on
+//! (`table::extends`). Its generations only grow, each keeping the memory at which it began, and
+//! its release index only grows, or moves to a memory that the hold reached. A deleted child's
+//! identifier is reused, so the table counts the children that held each one (`incarnation`): a
+//! child that the hold created is a later one, of which the table that it found knew nothing.
+
+use hv_spec::prim::*;
+use vstd::prelude::*;
+
+use super::table::{extends, lemma_extends};
+use super::*;
+
+verus! {
+
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+    /// Partition `p` of `old` is still in this table: the root, or a child that has held its
+    /// identifier since.
+    pub(in crate::partition) open spec fn same_partition(&self, old: Self, p: PartitionId) -> bool {
+        p == ROOT || (old.live(p) && self.live(p) && self.incarnation(p) == old.incarnation(p))
+    }
+
+    /// Partition `p`'s EPT keeps what `old` had of it: its root table and bounds, and a history
+    /// that extends old's. p's generations grew, keeping the memories at which old's began, and
+    /// its release index grew, or reached old's last memory.
+    pub(in crate::partition) open spec fn ept_kept(&self, old: Self, p: PartitionId) -> bool {
+        &&& self.ept_rta(p) == old.ept_rta(p)
+        &&& self.ept_max_leaf(p) == old.ept_max_leaf(p)
+        &&& self.ept_max_phys(p) == old.ept_max_phys(p)
+        &&& (self.ept_history(p) == old.ept_history(p) || extends(
+            old.ept_history(p),
+            self.ept_history(p),
+            old.ept_rta(p),
+            old.ept_max_leaf(p),
+            old.ept_max_phys(p),
+        ))
+        &&& old.generation(p) <= self.generation(p)
+        &&& forall|t: nat| t <= old.generation(p) ==> #[trigger] self.start(p, t) == old.start(p, t)
+        &&& (old.released_at(p) <= self.released_at(p) || old.ept_history(p).len() - 1
+            <= self.released_at(p))
+    }
+}
+
+/// Table `t2`, which a hold of the lock left, keeps what the run loop's invariant needs of table
+/// `t`, which it found: every partition of `t` that's still in `t2` keeps its EPT, and every
+/// other child of `t2` is a later incarnation of its identifier.
+pub open(in crate::partition) spec fn kept<
+    A: AddressSpace,
+    S: Shootdown,
+    E: RootEpt,
+    I: Iommu,
+    V: Vps,
+>(t2: Partitions<A, S, E, I, V>, t: Partitions<A, S, E, I, V>) -> bool {
+    &&& forall|p: PartitionId| #[trigger] t2.incarnation(p) >= t.incarnation(p)
+    &&& forall|p: PartitionId| #[trigger] t2.same_partition(t, p) ==> t2.ept_kept(t, p)
+    &&& forall|p: PartitionId|
+        t2.live(p) && !#[trigger] t2.same_partition(t, p) ==> t2.incarnation(p) > t.incarnation(p)
+}
+
+/// A table keeps itself.
+pub proof fn lemma_kept_refl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t: Partitions<A, S, E, I, V>,
+)
+    ensures
+        kept(t, t),
+{
+}
+
+/// Holds after holds keep the table that the first found.
+pub proof fn lemma_kept_trans<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t3: Partitions<A, S, E, I, V>,
+    t2: Partitions<A, S, E, I, V>,
+    t1: Partitions<A, S, E, I, V>,
+)
+    requires
+        kept(t3, t2),
+        kept(t2, t1),
+    ensures
+        kept(t3, t1),
+{
+    assert forall|p: PartitionId| #[trigger] t3.incarnation(p) >= t1.incarnation(p) by {
+        assert(t3.incarnation(p) >= t2.incarnation(p));
+        assert(t2.incarnation(p) >= t1.incarnation(p));
+    }
+    assert forall|p: PartitionId| #[trigger] t3.same_partition(t1, p) implies t3.ept_kept(
+        t1,
+        p,
+    ) by {
+        assert(t3.incarnation(p) >= t2.incarnation(p));
+        assert(t2.incarnation(p) >= t1.incarnation(p));
+        if p != ROOT && !t2.live(p) {
+            // A child that went away and came back is a later incarnation, not t1's.
+            assert(!t3.same_partition(t2, p));
+        }
+        assert(t2.same_partition(t1, p));
+        assert(t3.same_partition(t2, p));
+        lemma_ept_kept_trans(t3, t2, t1, p);
+    }
+    assert forall|p: PartitionId|
+        t3.live(p) && !#[trigger] t3.same_partition(t1, p) implies t3.incarnation(p)
+        > t1.incarnation(p) by {
+        assert(t3.incarnation(p) >= t2.incarnation(p));
+        assert(t2.incarnation(p) >= t1.incarnation(p));
+        if t3.same_partition(t2, p) {
+            assert(t2.live(p) && !t2.same_partition(t1, p));
+        } else {
+            assert(t3.incarnation(p) > t2.incarnation(p));
+        }
+    }
+}
+
+/// Partition `p`'s EPT keeps through two holds what it keeps through each.
+proof fn lemma_ept_kept_trans<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
+    t3: Partitions<A, S, E, I, V>,
+    t2: Partitions<A, S, E, I, V>,
+    t1: Partitions<A, S, E, I, V>,
+    p: PartitionId,
+)
+    requires
+        t2.ept_kept(t1, p),
+        t3.ept_kept(t2, p),
+    ensures
+        t3.ept_kept(t1, p),
+{
+    let (h1, h2, h3) = (t1.ept_history(p), t2.ept_history(p), t3.ept_history(p));
+    let (rta, max_leaf, max_phys) = (t1.ept_rta(p), t1.ept_max_leaf(p), t1.ept_max_phys(p));
+    if h2 != h1 && h3 != h2 {
+        lemma_extends(h1, h2, h3, rta, max_leaf, max_phys);
+    }
+    assert(h1.len() <= h2.len() <= h3.len());
+    assert forall|t: nat| t <= t1.generation(p) implies #[trigger] t3.start(p, t) == t1.start(
+        p,
+        t,
+    ) by {
+        assert(t3.start(p, t) == t2.start(p, t));
+    }
+}
+
+} // verus!

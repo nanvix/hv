@@ -47,8 +47,8 @@ use hv_spec::state::root_identity;
 use hv_spec::system::init;
 #[cfg(verus_only)]
 use spec::{
-    abi_properties, map_refused, pended, pends, pool_moves, released, retyped, root_ram, started,
-    unlink,
+    abi_properties, incarnated, map_refused, pended, pends, pool_moves, released, retyped,
+    root_ram, started, unlink,
 };
 
 #[cfg(verus_keep_ghost)]
@@ -186,6 +186,9 @@ pub struct Partitions<A, S, E, I, V> {
     /// For each partition, the memory of its EPT that was current when hv last released the tables
     /// that its changes dropped: every table that they dropped since is quarantined (T4).
     released: Ghost<spec_fn(PartitionId) -> nat>,
+    /// How many children have held each identifier: a child that takes one after a deletion is
+    /// another child, whose EPT is new (`o1::call`).
+    incarnations: Ghost<spec_fn(PartitionId) -> nat>,
 }
 
 /// Whether the frame table marks every frame from `start` up to `end` as hv's.
@@ -347,6 +350,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             vps,
             root_flushed: Ghost(generation),
             released: Ghost(|p: PartitionId| current),
+            incarnations: Ghost(|p: PartitionId| 0nat),
         };
         proof {
             assert forall|s: State|
@@ -535,6 +539,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         );
         // Its changes count from its EPT's current memory on, as if just released.
         self.released = Ghost(self.releasing(id as nat));
+        // It's another child than any that held its identifier before.
+        self.incarnations = Ghost(incarnated(self.incarnations@, id as nat));
         let ghost post = State { frames: self.frames@, ..create(pre@, id as nat) };
         proof {
             self.child(id as nat).space.lemma_empty();
