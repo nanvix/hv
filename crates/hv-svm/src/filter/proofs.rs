@@ -67,14 +67,16 @@ pub(super) proof fn lemma_store_word(words: Seq<u64>, w: int, word: u64)
 {
 }
 
-/// The bit of an access to a covered MSR numbers that access.
+/// The bit of an access to a mapped MSR numbers that access, in the first two ranges iff the MSR
+/// is covered.
 pub(super) proof fn lemma_msr_bit(msr: u32, write: bool)
     requires
-        covered(msr),
+        mapped(msr),
     ensures
         0 <= msr_bit(msr, write) < 0xc000,
         msr_at(msr_bit(msr, write)) == msr,
         (msr_bit(msr, write) % 2 == 1) == write,
+        (msr_bit(msr, write) < 0x8000) == covered(msr),
 {
     let w: int = if write {
         1
@@ -88,16 +90,27 @@ pub(super) proof fn lemma_msr_bit(msr: u32, write: bool)
     assert(i / 0x4000 == r && i % 0x4000 == 2 * low + w && (2 * low + w) / 2 == low);
 }
 
-/// An MSRPM that decides every bit as `policy` does decides every access to a covered MSR as
-/// `policy` does.
+/// An MSRPM that decides every bit as `policy` does decides every access to a covered MSR but
+/// IA32_EFER as `policy` does, and intercepts the others' and IA32_EFER's.
 pub(super) proof fn lemma_msr_decides(msr: Seq<u64>, policy: virt::Filter)
     requires
         msr_filled(msr, policy),
     ensures
         msr_decides(msr, policy),
+        guarded(msr),
 {
-    assert forall|m: u32, write: bool| covered(m) implies #[trigger] bit_set(msr, msr_bit(m, write))
-        == (policy.msr)(m, write) by {
+    assert forall|m: u32, write: bool| covered(m) && m != super::EFER implies #[trigger] bit_set(
+        msr,
+        msr_bit(m, write),
+    ) == (policy.msr)(m, write) by {
+        lemma_msr_bit(m, write);
+        assert(bit_set(msr, msr_bit(m, write)) == filled_msr_bit(policy, msr_bit(m, write)));
+    }
+    assert forall|m: u32, write: bool|
+        m == super::EFER || (mapped(m) && !covered(m)) implies #[trigger] bit_set(
+        msr,
+        msr_bit(m, write),
+    ) by {
         lemma_msr_bit(m, write);
         assert(bit_set(msr, msr_bit(m, write)) == filled_msr_bit(policy, msr_bit(m, write)));
     }
