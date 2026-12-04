@@ -10,8 +10,8 @@ use std::process::Command;
 
 use anyhow::Result;
 
-use crate::process;
 use crate::workspace::{Package, Workspace};
+use crate::{fuzz, process};
 
 /// The inputs that every package shares: the workspace's manifest and lock, the toolchain, the
 /// pinned tools, cargo's and the formatters' configuration, xtask, and CI. A change to one of them
@@ -95,6 +95,11 @@ fn packages(root: &Path, workspace: &[Package], files: &[String]) -> Option<BTre
             .map(|package| package.name.clone())
     };
     let mut affected: BTreeSet<_> = files.iter().filter_map(owner).collect();
+    // fuzz/ is a workspace of its own, which lint and test check while a change in it affects it,
+    // as `fuzz::PACKAGE`, or while one of the packages that it depends on is affected.
+    if files.iter().any(|file| file.starts_with("fuzz/")) {
+        affected.insert(fuzz::PACKAGE.to_owned());
+    }
     loop {
         let dependents: Vec<_> = (workspace.iter())
             .filter(|package| !affected.contains(&package.name))

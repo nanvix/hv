@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Processor identification, timing, spin-waiting, and halting: `cpuid`, `rdtsc`, `pause`, and
-//! `hlt` (SDM Vol. 2).
+//! Processor identification, timing, spin-waiting, halting, cache and XSAVE control, and writing
+//! cache lines back to memory: `cpuid`, `rdtsc`, `pause`, `hlt`, `wbinvd`, `xsetbv`, and `clflush`
+//! (SDM Vol. 2).
 
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
@@ -36,7 +37,8 @@ pub fn read_tsc() -> u64
     no_unwind
 {
     let (low, high): (u32, u32);
-    // SAFETY: `rdtsc` only reads the time-stamp counter, which CR4.TSD = 0 allows at CPL 0.
+    // SAFETY: `rdtsc` only reads the time-stamp counter. CR4.TSD restricts it only at CPL > 0, so
+    // hv, at CPL 0, may run it whatever CR4.TSD says.
     unsafe {
         asm!("rdtsc", out("eax") low, out("edx") high, options(nomem, nostack, preserves_flags));
     }
@@ -54,7 +56,8 @@ pub fn read_tsc_ordered() -> u64
 {
     let (low, high): (u32, u32);
     // SAFETY: `lfence` only orders the processor's instructions, and `rdtsc` only reads the
-    // time-stamp counter, which CR4.TSD = 0 allows at CPL 0.
+    // time-stamp counter. CR4.TSD restricts `rdtsc` only at CPL > 0, so hv, at CPL 0, may run it
+    // whatever CR4.TSD says.
     unsafe {
         asm!(
             "lfence",
@@ -90,6 +93,62 @@ pub fn halt()
 {
     // SAFETY: `hlt` only waits; execution continues after the event that ends the halt.
     unsafe { asm!("hlt", options(nostack, preserves_flags)) };
+}
+
+/// Writes back every modified line of the processor's caches to memory, then invalidates them
+/// (`wbinvd`). It isn't `nomem`, so the compiler doesn't move memory accesses across it.
+#[verifier::external_body]
+pub fn wbinvd()
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: `wbinvd` writes modified lines back before it drops them, so memory keeps every
+    // value that software stored; it only takes time.
+    unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
+}
+
+/// Sets XCR0 to `value` (`xsetbv` with ECX = 0).
+///
+/// # Safety
+///
+/// The processor must support every state component that `value` enables, in a combination that
+/// `xsetbv` accepts (SDM Vol. 2C, XSETBV), and the code that runs afterwards must be sound with
+/// the XSAVE states that `value` enables: they change what `xsave` and its variants write.
+#[verifier::external_body]
+pub unsafe fn xsetbv(value: u64)
+    opens_invariants none
+    no_unwind
+{
+    let (low, high) = (value as u32, (value >> 32) as u32);
+    // SAFETY: the caller guarantees that the processor takes the value, and that it's sound.
+    unsafe {
+        asm!(
+            "xsetbv",
+            in("ecx") 0u32,
+            in("eax") low,
+            in("edx") high,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// Writes the cache line that holds the linear address `address` back to memory, if it holds
+/// changes, and invalidates it in every cache of the coherence domain (SDM Vol. 2A, CLFLUSH).
+/// `clflush` is ordered with respect to writes, so the memory gets every earlier write to the
+/// line. It isn't `nomem`, so the compiler doesn't move memory accesses across it either.
+///
+/// # Safety
+///
+/// `address` must be mapped, so that the access doesn't fault, and CPUID must report `clflush`
+/// (CPUID.01H:EDX\[19\]), without which the instruction raises #UD.
+#[verifier::external_body]
+pub unsafe fn clflush(address: u64)
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that `address` is mapped and that the processor has
+    // `clflush`. `clflush` changes no data, only where it's cached.
+    unsafe { asm!("clflush [{}]", in(reg) address, options(nostack, preserves_flags)) };
 }
 
 } // verus!
