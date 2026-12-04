@@ -259,10 +259,13 @@ instructions as on VMX.
     intercept, though, stays on while hv tracks a blocked NMI, so for a block that didn't ask, the backend takes the
     IRET's exit and the step itself, and enters the guest again after another gate check, without returning an exit.
   - **A step** sets TF for one instruction, with #DB and the guest's other exceptions intercepted, then puts the
-    guest's own TF back. Its #DB keeps only the single-step trap that the backend's TF caused: the guest's own debug
-    conditions, its breakpoints and its own single-step trap if its TF was set, go on as the interface's #DB
-    exception, as VMX would report them. An instruction that exits by itself, or faults, ends the step with that
-    exit, and the backend checks again at the next entry.
+    guest's own TF back. The single-step trap that the backend's TF caused is the backend's alone. Whatever else
+    the step catches goes where it would have gone without the step: an exception that the block itself
+    intercepts is reported as the interface's exception exit, a #DB with the guest's own debug conditions, as VMX
+    would report them; one that only the step intercepts, the guest's own breakpoint or single-step trap among
+    them, the backend delivers to the guest, as the processor would have, with its CR2 or DR6, so no exit reaches
+    the interface that the block didn't ask for. An instruction that exits by itself ends the step with that exit.
+    Either way, the backend checks again at the next entry.
   - An exit that cut an NMI's delivery short leaves NMIs unblocked (the interface's rule from #785), which holds
     here by construction.
 - **Software interrupts and exceptions:** without next-RIP, VMRUN can't inject INTn, INT3, or INTO with the right
@@ -449,14 +452,14 @@ their owners' agreement:
   `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
   nested-paging trait built on the format trait, waits for the chain.
 - **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
-  follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX through. On AMD, the root's
-  view and a child's also hide SVM (8000_0001h ECX bit 2, and leaf 8000_000Ah), MONITORX (ECX bit 29), RDPRU
-  (8000_0008h EBX bit 4), and memory encryption (leaf 8000_001Fh), which v0 doesn't give guests. Every access to the
-  MSR map's third range reaches hv's MSR policy, whose default denial raises #GP, so the root's policy gains a
-  reviewed decision for each AMD MSR that Linux uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up
-  SMM and memory stay refused to writes. A child's accesses there go to its VMM, as for any MSR that its policy
-  doesn't cover.
-- **The speculation mitigations, a gate, world-switch, with smp-bringup for the trampoline's parts:** no guest but
+  follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
+  AMD, the root's view and a child's also hide SVM (8000_0001h ECX bit 2, and leaf 8000_000Ah), MONITORX (ECX bit
+  29), INVLPGB and TLBSYNC (8000_0008h EBX bit 3), which every VMCB leaves disabled, RDPRU (EBX bit 4), and memory
+  encryption (leaf 8000_001Fh), which v0 doesn't give guests. Every access to the MSR map's third range reaches
+  hv's MSR policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for each AMD MSR
+  that Linux uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to
+  writes. A child's accesses there go to its VMM, as for any MSR that its policy doesn't cover.
+- **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
   hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
   - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
     IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;

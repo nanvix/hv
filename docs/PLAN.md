@@ -2080,7 +2080,7 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     with NPT (#1059, #1060, part 0; §7.6). The scenarios come in stages: `svm-probe`, `svm-smoke`, `svm-guest`, and
     `svm-root-smoke`, then the child scenarios.
   - **A gate:** no guest but hv's own test guests runs under SVM until hv's speculation mitigations for AMD land
-    (the orchestrator, 2026-12-04; the world-switch line owns them).
+    (the orchestrator, 2026-12-04).
   - Items in other todos' crates, after the DispatchVp chain: before the root runs under SVM, the partitions' ports
     and T4's cache model over the nested format, the root's CR policy proofs over the interface, the root's machine
     checks, VMMCALL in `hvdrv` and the ABI, and AMD's leaves and MSRs in the root's policies; before children do, T6's
