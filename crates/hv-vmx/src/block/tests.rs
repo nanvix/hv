@@ -310,40 +310,34 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
 }
 
 #[test]
-fn the_guests_efer_decides_its_ia32e_mode() {
-    // A 64-bit state as linux-direct-boot loads it into the root's block: paging with PAE, EFER.LME
-    // and LMA, a busy 64-bit TSS, and a 64-bit code segment.
-    let (caps, mut block) = translated();
-    let long = [
-        (Reg::Cr0, 0x8000_0031),
-        (Reg::Cr3, 0x10_0000),
-        (Reg::Cr4, 0x2020),
-        (Reg::Efer, 0x500),
-        (Reg::Attributes(Segment::Cs), 0x209b),
-        (Reg::Attributes(Segment::Tr), 0x8b),
+fn an_exits_state_takes_the_form_that_the_view_reads() {
+    let (_, mut block) = translated();
+    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
+    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
+    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
+    assert!(canonicalize(&mut block.vmcs.checked.guest));
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
+}
+
+#[test]
+fn a_state_that_the_view_cant_express_isnt_canonical() {
+    let cases: [fn(&mut VmcsGuest); 6] = [
+        |g| g.link_pointer = 0,
+        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
+        |g| g.interruptibility = 3,
+        |g| g.interruptibility = 1,
+        |g| g.interruptibility = 4,
+        // A pending debug exception in a transaction (RTM).
+        |g| g.pending_debug = 0x1_0000,
+        |g| g.gdtr_limit = 0x1_0000,
     ];
-    for (r, v) in long {
-        block.write(r, v);
+    for (i, change) in cases.into_iter().enumerate() {
+        let (_, mut block) = translated();
+        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+        change(&mut block.vmcs.checked.guest);
+        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
     }
-    // The shadow's "IA-32e mode guest" control is still 0, which VM entry rejects with LMA set, so
-    // an entry takes it from EFER.LMA.
-    assert!(!block.vmcs.check(&caps));
-    let c = &block.vmcs.checked;
-    block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
-    assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0x200);
-    assert!(block.vmcs.check(&caps));
-    // Leaving long mode clears it again.
-    for (r, v) in [
-        (Reg::Cr0, 0x31),
-        (Reg::Efer, 0),
-        (Reg::Attributes(Segment::Cs), 0x9b),
-    ] {
-        block.write(r, v);
-    }
-    let c = &block.vmcs.checked;
-    block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
-    assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0);
-    assert!(block.vmcs.check(&caps));
 }
 
 #[test]
