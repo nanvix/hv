@@ -33,6 +33,7 @@ use super::cpu::{lemma_paired_more, paired, tags_paired};
 
 pub mod call;
 pub mod pair;
+pub mod system;
 pub mod units;
 
 verus! {

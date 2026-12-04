@@ -122,12 +122,14 @@ the hold's timeline:
   CPUs and of hv in one sequence, which the per-CPU trace leaves out (option (B'), 2026-12-04).
 
 From those, `o1::hold::call` gives what the CPU caches at the hold's end: `cpu_ok` for the table that the hold left
-(`lemma_hold_cpu`, in review). Besides the run loop's facts at the hold's start and end, it takes three premises:
+(`lemma_hold_cpu`, #1293). `o1::hold::system` gives it for every CPU (`cpus_ok`, `lemma_hold_cpus`, in review).
+Besides the run loop's facts at the hold's start and end, they take three premises for each CPU:
 - the CPU holds no pair of a partition that the hold created, which has no VPs yet;
 - at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue is to give
   this premise and the previous one;
 - each EPT is `settled` at the hold's end: no table has left it since its current generation began. This is to
-  follow from `settled` at the hold's start and the calls' `kept` (#1292).
+  follow from `settled` at the hold's start and the calls' `kept`: #1292 for the partitions that the hold keeps,
+  and a clause to follow for the ones that it creates.
 
 Guests' writes between calls keep both: writes to frames that hold no table keep what fills read (#1032), and
 guests' writes miss the tables (#1047). A guest's write reaches only a frame that its
