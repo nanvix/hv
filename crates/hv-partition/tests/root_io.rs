@@ -69,14 +69,25 @@ fn sleep_requests_other_than_s5_are_dropped() {
 }
 
 #[test]
-fn string_io_that_wraps_past_ffffh_raises_gp() {
-    // Every filter intercepts an access that wraps around to port 0, and hv emulates no INS or
-    // OUTS, so the root gets #GP instead of an exit that hv would leave unhandled.
+fn an_access_that_wraps_past_ffffh_raises_gp() {
+    // Every filter intercepts an access that wraps around to port 0. hv emulates no INS or OUTS,
+    // and the ports that a plain IN or OUT reaches from 0 again could be ones that it polices, so
+    // the root gets #GP for any of them.
     assert_eq!(handle(0xffff, 2, None, true, &Q35), Outcome::Gp);
     assert_eq!(handle(0xfffd, 4, Some(0), true, &Q35), Outcome::Gp);
     assert_eq!(handle(0xfffc, 4, None, true, &Q35), Outcome::Forward);
-    // Plain IN and OUT that wrap are hv's to perform: the CPU wraps them as the root would.
-    assert_eq!(handle(0xffff, 2, None, false, &Q35), Outcome::Forward);
+    assert_eq!(handle(0xffff, 2, None, false, &Q35), Outcome::Gp);
+    assert_eq!(handle(0xfffc, 4, Some(0), false, &Q35), Outcome::Forward);
+    // With a PM1 control register at port 0, a wrapping OUT would reach its SLP_EN byte.
+    let low = Config {
+        pm1a: Some(Pm1 { port: 0, len: 2 }),
+        ..Q35
+    };
+    assert_eq!(
+        handle(0xfffe, 4, Some(0x2400_0000), false, &low),
+        Outcome::Gp
+    );
+    assert_eq!(handle(0, 2, Some(0x2400), false, &low), Outcome::Dropped);
 }
 
 #[test]
