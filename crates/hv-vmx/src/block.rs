@@ -790,6 +790,14 @@ impl ControlBlock for Block {
         }
     }
 
+    proof fn lemma_absent(&self) {
+        assert forall|r: Reg| !r.wf() implies #[trigger] self.guest().reg(r) == 0 by {
+            if spec::regs().contains(r) {
+                spec::lemma_regs_wf(r);
+            }
+        }
+    }
+
     fn reg(&self, r: Reg) -> (v: u64) {
         proof {
             spec::lemma_regs(r);

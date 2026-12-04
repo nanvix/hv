@@ -85,6 +85,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 0 <= a < b < entries@.len() ==> entries@[a]@.0 != entries@[b]@.0,
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let table = cpuid_of(entries@);
