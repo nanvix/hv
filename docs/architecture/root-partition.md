@@ -227,10 +227,10 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
-policies answer as hv-spec's handlings say. That proof covers the platforms whose FADT names no SMI command port: hv
-refuses to start where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS
-request at the SMI command port, which the proof doesn't cover yet. hv-vp proves what T3 needs of the ICR's emulation:
-no physical INIT or SIPI, and IPIs only to root vCPUs.
+policies answer as hv-spec's handlings say. That proof covers every platform that hv starts on: hv refuses to start
+where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS request at the SMI
+command port, which ACPI doesn't define on hardware-reduced platforms. hv-vp proves what T3 needs of the ICR's
+emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|
@@ -252,7 +252,7 @@ no physical INIT or SIPI, and IPIs only to root vCPUs.
 | ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), a PM1 control block outside I/O space or past its first port's bit 0, or a PM1 control block or SMI command port past port FFFFh ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively: hv executes WBINVD instead, which writes the dirty lines back first |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
-| COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
+| The ports of hv's serial console: COM1 by default and in QEMU, or the COM port that `hv.toml`'s `serial` picks | hv owns its console's UART ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
 | Port I/O that wraps past FFFFh | The processor exits on it whatever the I/O bitmaps say, and past FFFFh it reaches ports from 0 again, which hv may police | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
