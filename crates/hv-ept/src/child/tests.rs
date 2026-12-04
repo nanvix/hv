@@ -4,6 +4,7 @@
 use super::*;
 
 extern crate std;
+use crate::tests::{Observe, on_both_formats};
 use hv_paging::mem::{DirectLoad, DirectMem};
 use std::alloc::{self, Layout};
 use std::vec::Vec;
@@ -56,24 +57,24 @@ impl Pool {
         Layout::from_size_align((frames.max(1) * 0x1000) as usize, 0x1000).unwrap()
     }
 
-    fn child(&mut self, guest_pat: bool) -> Result<ChildEpt<DirectMem>, NoMemory> {
+    fn child<F: Nested>(&mut self, guest_pat: bool) -> Result<Child<F, DirectMem>, NoMemory> {
         self.child_with(guest_pat, true)
     }
 
     /// A child whose large pages are tables of 4 KiB leaves, as on processors without
     /// PSCHANGE_MC_NO.
-    fn child_without_large_leaves(&mut self) -> Result<ChildEpt<DirectMem>, NoMemory> {
+    fn child_without_large_leaves<F: Nested>(&mut self) -> Result<Child<F, DirectMem>, NoMemory> {
         self.child_with(true, false)
     }
 
-    fn child_with(
+    fn child_with<F: Nested>(
         &mut self,
         guest_pat: bool,
         large_leaves: bool,
-    ) -> Result<ChildEpt<DirectMem>, NoMemory> {
+    ) -> Result<Child<F, DirectMem>, NoMemory> {
         // SAFETY: the pool hands out only the buffer's frames, which the tables alone use.
         let mem = unsafe { DirectMem::new((self.buffer as u64).wrapping_sub(BASE)) };
-        ChildEpt::new(mem, self, MAXPHYADDR, guest_pat, large_leaves)
+        Child::new(mem, self, MAXPHYADDR, guest_pat, large_leaves)
     }
 
     /// Loads through the mapping of the children's tables.
@@ -106,10 +107,31 @@ impl Drop for Pool {
     }
 }
 
-#[test]
-fn a_new_address_space_maps_nothing() {
+on_both_formats!(
+    a_new_address_space_maps_nothing,
+    an_address_space_needs_a_root_table,
+    map_translates_guest_frames_with_their_rights,
+    the_childs_pat_applies_only_if_the_processor_self_snoops,
+    unmap_gives_back_the_tables_that_empty,
+    map_without_memory_changes_nothing,
+    protect_changes_only_the_rights,
+    a_large_page_maps_512_frames_with_one_leaf,
+    without_large_leaves_a_large_page_is_a_table_of_4k_leaves,
+    without_large_leaves_unmap_large_gives_back_the_table,
+    without_large_leaves_protect_large_changes_every_leaf,
+    without_large_leaves_map_large_needs_one_more_table,
+    contiguous_4k_pages_are_not_a_large_page,
+    unmap_large_removes_the_whole_page_and_its_tables,
+    protect_large_changes_only_the_rights,
+    map_large_without_memory_changes_nothing,
+    maps_any_says_whether_a_large_pages_frames_are_mapped,
+    allows_says_whether_the_tables_grant_an_access,
+    allows_walks_both_forms_of_a_large_page,
+);
+
+fn a_new_address_space_maps_nothing<F: Observe>() {
     let mut pool = Pool::new(1);
-    let ept = pool.child(true).unwrap();
+    let ept = pool.child::<F>(true).unwrap();
     assert_eq!((ept.root(), pool.used()), (BASE, 1));
     assert!(ept.is_empty());
     for gfn in [0, 1, MAX_GFN - 1, MAX_GFN, u64::MAX] {
@@ -119,16 +141,14 @@ fn a_new_address_space_maps_nothing() {
     assert_eq!(pool.used(), 0);
 }
 
-#[test]
-fn an_address_space_needs_a_root_table() {
+fn an_address_space_needs_a_root_table<F: Observe>() {
     let mut pool = Pool::new(0);
-    assert_eq!(pool.child(false).err(), Some(NoMemory));
+    assert_eq!(pool.child::<F>(true).err(), Some(NoMemory));
 }
 
-#[test]
-fn map_translates_guest_frames_with_their_rights() {
+fn map_translates_guest_frames_with_their_rights<F: Observe>() {
     let mut pool = Pool::new(7);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     ept.map(&mut pool, 0, 0x1234, RW).unwrap();
     ept.map(&mut pool, 1, 0x5678, R).unwrap();
     ept.map(&mut pool, MAX_GFN - 1, 9, RWX).unwrap();
@@ -140,22 +160,26 @@ fn map_translates_guest_frames_with_their_rights() {
     assert!(!ept.is_empty());
 }
 
-#[test]
-fn the_childs_pat_applies_only_if_the_processor_self_snoops() {
-    for guest_pat in [true, false] {
+fn the_childs_pat_applies_only_if_the_processor_self_snoops<F: Observe>() {
+    // A format that can't override the child's PAT always applies it.
+    let pats: &[bool] = if F::OVERRIDES_PAT {
+        &[true, false]
+    } else {
+        &[true]
+    };
+    for &guest_pat in pats {
         let mut pool = Pool::new(4);
-        let mut ept = pool.child(guest_pat).unwrap();
+        let mut ept = pool.child::<F>(guest_pat).unwrap();
         ept.map(&mut pool, 3, 0x42, RW).unwrap();
         let leaf = ept.table.lookup(0x3fff).unwrap();
         assert_eq!((leaf.addr, leaf.level), (0x42_000, 1));
-        assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, !guest_pat));
+        assert_eq!(F::memtype(leaf.attrs), (6, guest_pat));
     }
 }
 
-#[test]
-fn unmap_gives_back_the_tables_that_empty() {
+fn unmap_gives_back_the_tables_that_empty<F: Observe>() {
     let mut pool = Pool::new(7);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     ept.map(&mut pool, 0, 0x1234, RW).unwrap();
     ept.map(&mut pool, 1, 0x5678, R).unwrap();
     ept.map(&mut pool, FAR, 9, RWX).unwrap();
@@ -173,10 +197,9 @@ fn unmap_gives_back_the_tables_that_empty() {
     assert_eq!(pool.used(), 0);
 }
 
-#[test]
-fn map_without_memory_changes_nothing() {
+fn map_without_memory_changes_nothing<F: Observe>() {
     let mut pool = Pool::new(6);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     ept.map(&mut pool, 0, 0x1234, RW).unwrap();
     assert_eq!(ept.map(&mut pool, FAR, 9, RW), Err(NoMemory));
     assert_eq!((ept.lookup(FAR), pool.used()), (None, 4));
@@ -191,23 +214,23 @@ fn map_without_memory_changes_nothing() {
     assert_eq!(ept.lookup(FAR), Some((9, RW)));
 }
 
-#[test]
-fn protect_changes_only_the_rights() {
+fn protect_changes_only_the_rights<F: Observe>() {
     let mut pool = Pool::new(4);
-    let mut ept = pool.child(false).unwrap();
+    // Where the format can, the child's PAT is left out, which protect must keep.
+    let guest_pat = !F::OVERRIDES_PAT;
+    let mut ept = pool.child::<F>(guest_pat).unwrap();
     ept.map(&mut pool, 5, 7, RWX).unwrap();
     ept.map(&mut pool, 6, 8, RWX).unwrap();
     ept.protect(5, R);
     assert_eq!(ept.lookup(5), Some((7, R)));
     assert_eq!(ept.lookup(6), Some((8, RWX)));
     let leaf = ept.table.lookup(0x5000).unwrap();
-    assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, true));
+    assert_eq!(F::memtype(leaf.attrs), (6, guest_pat));
 }
 
-#[test]
-fn a_large_page_maps_512_frames_with_one_leaf() {
+fn a_large_page_maps_512_frames_with_one_leaf<F: Observe>() {
     let mut pool = Pool::new(3);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     ept.map_large(&mut pool, 512, 0x400, RW).unwrap();
     assert_eq!(pool.used(), 3);
     assert_eq!(ept.lookup(512), Some((0x400, RW)));
@@ -220,14 +243,13 @@ fn a_large_page_maps_512_frames_with_one_leaf() {
     );
     let leaf = ept.table.lookup(0x23_4567).unwrap();
     assert_eq!((leaf.addr, leaf.level), (0x40_0000, 2));
-    assert_eq!((leaf.attrs.memtype, leaf.attrs.ipat), (6, false));
-    assert!(leaf.attrs.mark);
+    assert_eq!(F::memtype(leaf.attrs), (6, true));
+    assert!(F::marked(leaf.attrs));
 }
 
-#[test]
-fn without_large_leaves_a_large_page_is_a_table_of_4k_leaves() {
+fn without_large_leaves_a_large_page_is_a_table_of_4k_leaves<F: Observe>() {
     let mut pool = Pool::new(4);
-    let mut ept = pool.child_without_large_leaves().unwrap();
+    let mut ept = pool.child_without_large_leaves::<F>().unwrap();
     ept.map_large(&mut pool, 512, 0x400, RW).unwrap();
     assert_eq!(pool.used(), 4);
     assert_eq!(ept.lookup(512), Some((0x400, RW)));
@@ -241,14 +263,13 @@ fn without_large_leaves_a_large_page_is_a_table_of_4k_leaves() {
     for gfn in [512, 700, 1023] {
         let leaf = ept.table.lookup(gfn * 0x1000).unwrap();
         assert_eq!((leaf.addr, leaf.level), ((0x400 + gfn - 512) * 0x1000, 1));
-        assert!(leaf.attrs.mark && !leaf.attrs.execute);
+        assert!(F::marked(leaf.attrs) && !F::rights_of(leaf.attrs).execute);
     }
 }
 
-#[test]
-fn without_large_leaves_unmap_large_gives_back_the_table() {
+fn without_large_leaves_unmap_large_gives_back_the_table<F: Observe>() {
     let mut pool = Pool::new(5);
-    let mut ept = pool.child_without_large_leaves().unwrap();
+    let mut ept = pool.child_without_large_leaves::<F>().unwrap();
     ept.map(&mut pool, 0, 0x1234, RW).unwrap();
     ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
     assert_eq!(pool.used(), 5);
@@ -266,10 +287,9 @@ fn without_large_leaves_unmap_large_gives_back_the_table() {
     assert_eq!(pool.used(), 0);
 }
 
-#[test]
-fn without_large_leaves_protect_large_changes_every_leaf() {
+fn without_large_leaves_protect_large_changes_every_leaf<F: Observe>() {
     let mut pool = Pool::new(4);
-    let mut ept = pool.child_without_large_leaves().unwrap();
+    let mut ept = pool.child_without_large_leaves::<F>().unwrap();
     ept.map_large(&mut pool, 0, 0x200, RWX).unwrap();
     ept.protect_large(0, R);
     for gfn in [0, 3, 511] {
@@ -278,10 +298,9 @@ fn without_large_leaves_protect_large_changes_every_leaf() {
     assert_eq!((ept.large_base(3), pool.used()), (Some(0), 4));
 }
 
-#[test]
-fn without_large_leaves_map_large_needs_one_more_table() {
+fn without_large_leaves_map_large_needs_one_more_table<F: Observe>() {
     let mut pool = Pool::new(3);
-    let mut ept = pool.child_without_large_leaves().unwrap();
+    let mut ept = pool.child_without_large_leaves::<F>().unwrap();
     assert_eq!(ept.map_large(&mut pool, 0, 0x200, RW), Err(NoMemory));
     assert_eq!(
         (ept.lookup(0), ept.large_base(0), pool.used()),
@@ -289,25 +308,23 @@ fn without_large_leaves_map_large_needs_one_more_table() {
     );
 }
 
-#[test]
-fn contiguous_4k_pages_are_not_a_large_page() {
+fn contiguous_4k_pages_are_not_a_large_page<F: Observe>() {
     for large_leaves in [true, false] {
         let mut pool = Pool::new(4);
-        let mut ept = pool.child_with(true, large_leaves).unwrap();
+        let mut ept = pool.child_with::<F>(true, large_leaves).unwrap();
         for k in 0..512 {
             ept.map(&mut pool, 512 + k, 0x400 + k, RW).unwrap();
         }
         assert_eq!(ept.large_base(512), None);
         assert_eq!(ept.unmap_large(&mut pool, 512), None);
         assert_eq!(ept.lookup(1023), Some((0x5ff, RW)));
-        assert!(!ept.table.lookup(0x20_0000).unwrap().attrs.mark);
+        assert!(!F::marked(ept.table.lookup(0x20_0000).unwrap().attrs));
     }
 }
 
-#[test]
-fn unmap_large_removes_the_whole_page_and_its_tables() {
+fn unmap_large_removes_the_whole_page_and_its_tables<F: Observe>() {
     let mut pool = Pool::new(4);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     ept.map(&mut pool, 0, 0x1234, RW).unwrap();
     ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
     assert_eq!(pool.used(), 4);
@@ -331,20 +348,18 @@ fn unmap_large_removes_the_whole_page_and_its_tables() {
     assert_eq!(pool.used(), 0);
 }
 
-#[test]
-fn protect_large_changes_only_the_rights() {
+fn protect_large_changes_only_the_rights<F: Observe>() {
     let mut pool = Pool::new(3);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     ept.map_large(&mut pool, 0, 0x200, RWX).unwrap();
     ept.protect_large(0, R);
     assert_eq!(ept.lookup(3), Some((0x203, R)));
     assert_eq!((ept.large_base(3), pool.used()), (Some(0), 3));
 }
 
-#[test]
-fn map_large_without_memory_changes_nothing() {
+fn map_large_without_memory_changes_nothing<F: Observe>() {
     let mut pool = Pool::new(2);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     assert_eq!(ept.map_large(&mut pool, 0, 0x200, RW), Err(NoMemory));
     assert_eq!(
         (ept.lookup(0), ept.large_base(0), pool.used()),
@@ -352,7 +367,7 @@ fn map_large_without_memory_changes_nothing() {
     );
     let last = (1 << (MAXPHYADDR - 12)) - 512;
     let mut pool = Pool::new(3);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     assert_eq!(ept.map_large(&mut pool, 0, last + 512, RW), Err(NoMemory));
     assert_eq!(
         (ept.lookup(0), ept.large_base(0), pool.used()),
@@ -362,10 +377,9 @@ fn map_large_without_memory_changes_nothing() {
     assert_eq!(ept.lookup(511), Some((last + 511, RW)));
 }
 
-#[test]
-fn maps_any_says_whether_a_large_pages_frames_are_mapped() {
+fn maps_any_says_whether_a_large_pages_frames_are_mapped<F: Observe>() {
     let mut pool = Pool::new(4);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     assert!(!ept.maps_any(0));
     ept.map(&mut pool, 700, 0x1234, RW).unwrap();
     ept.map_large(&mut pool, 1024, 0x400, R).unwrap();
@@ -382,10 +396,10 @@ const FETCH: Rights = Rights {
     execute: true,
 };
 
-#[test]
-fn allows_says_whether_the_ept_grants_an_access() {
+fn allows_says_whether_the_tables_grant_an_access<F: Observe>() {
+    let allows = allows_in::<F, DirectLoad>;
     let mut pool = Pool::new(4);
-    let mut ept = pool.child(true).unwrap();
+    let mut ept = pool.child::<F>(true).unwrap();
     let (loads, root) = (pool.loads(), ept.root());
     assert!(!allows(&loads, root, 0x5000, R));
     ept.map(&mut pool, 5, 0x1234, RW).unwrap();
@@ -397,11 +411,11 @@ fn allows_says_whether_the_ept_grants_an_access() {
     assert!(!allows(&loads, root, 0x5000, R) && !allows(&loads, root, 1 << 48, R));
 }
 
-#[test]
-fn allows_walks_both_forms_of_a_large_page() {
+fn allows_walks_both_forms_of_a_large_page<F: Observe>() {
+    let allows = allows_in::<F, DirectLoad>;
     for large_leaves in [true, false] {
         let mut pool = Pool::new(4);
-        let mut ept = pool.child_with(true, large_leaves).unwrap();
+        let mut ept = pool.child_with::<F>(true, large_leaves).unwrap();
         let (loads, root) = (pool.loads(), ept.root());
         ept.map_large(&mut pool, 512, 0x400, RWX).unwrap();
         assert!(allows(&loads, root, 0x2b_c123, FETCH) && allows(&loads, root, 0x3f_ffff, RW));
