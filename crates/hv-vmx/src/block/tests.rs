@@ -237,28 +237,6 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
 }
 
 #[test]
-<<<<<<< HEAD
-fn the_hlt_state_needs_the_single_step_trap_that_tf_raises() {
-    // A HLT that hv completed with RFLAGS.TF set (`hv_vp::root::complete`).
-    let (caps, mut block) = translated();
-    block.set_reg(Reg::Rflags, 0x302);
-    block.set_activity(Activity::Halted);
-    assert!(!block.vmcs.check(&caps));
-    block.set_reg(Reg::PendingDebug, 0x10);
-    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
-    assert!(block.vmcs.check(&caps));
-    // IA32_DEBUGCTL.BTF keeps single steps for branches, so none may be pending.
-    block.set_reg(Reg::DebugCtl, 0x2);
-    assert!(!block.vmcs.check(&caps));
-    block.set_reg(Reg::PendingDebug, 0);
-    assert!(block.vmcs.check(&caps));
-}
-
-#[test]
-||||||| merged common ancestors
-    assert_eq!((g.interruptibility, g.pending_debug), (1, 0x4000));
-=======
->>>>>>> origin/main
 fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x202);
@@ -366,6 +344,22 @@ fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
 }
 
 #[test]
+fn children_neither_wait_natively_nor_reach_supervisor_state() {
+    let (caps, child) = block_of(true);
+    let (_, root) = block();
+    let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
+    assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
+    let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
+    assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
+    // An entry keeps the child's user wait off, on whichever processor it runs (`vmcs::adopt`).
+    let adopted = |b: &Block| {
+        let c = vmcs::adopt(&caps, &b.vmcs.checked.controls, 0x20_0000, 1);
+        u64::from(c.proc2) & PROC2_USER_WAIT
+    };
+    assert_eq!((adopted(&child), adopted(&root)), (0, PROC2_USER_WAIT));
+}
+
+#[test]
 fn the_guests_efer_decides_its_ia32e_mode() {
     // A 64-bit state as linux-direct-boot loads it into the root's block: paging with PAE, EFER.LME
     // and LMA, a busy 64-bit TSS, and a 64-bit code segment.
@@ -381,8 +375,8 @@ fn the_guests_efer_decides_its_ia32e_mode() {
     for (r, v) in long {
         block.write(r, v);
     }
-    // The shadow's "IA-32e mode guest" control is still 0, which VM entry rejects with LMA set,
-    // but `enter` takes it from EFER.LMA, as `Processor::valid` checks it.
+    // The shadow's "IA-32e mode guest" control is still 0, which VM entry rejects with LMA set, so
+    // an entry takes it from EFER.LMA.
     assert!(!block.vmcs.check(&caps));
     let c = &block.vmcs.checked;
     block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
@@ -403,11 +397,32 @@ fn the_guests_efer_decides_its_ia32e_mode() {
 }
 
 #[test]
-fn children_neither_wait_natively_nor_reach_supervisor_state() {
-    let (_, child) = block_of(true);
-    let (_, root) = block();
-    let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
-    assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
-    let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
-    assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
+fn an_exits_state_takes_the_form_that_the_view_reads() {
+    let (_, mut block) = translated();
+    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
+    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
+    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
+    assert!(canonicalize(&mut block.vmcs.checked.guest));
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
+}
+
+#[test]
+fn a_state_that_the_view_cant_express_isnt_canonical() {
+    let cases: [fn(&mut VmcsGuest); 6] = [
+        |g| g.link_pointer = 0,
+        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
+        |g| g.interruptibility = 3,
+        |g| g.interruptibility = 1,
+        |g| g.interruptibility = 4,
+        // A pending debug exception in a transaction (RTM).
+        |g| g.pending_debug = 0x1_0000,
+        |g| g.gdtr_limit = 0x1_0000,
+    ];
+    for (i, change) in cases.into_iter().enumerate() {
+        let (_, mut block) = translated();
+        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+        change(&mut block.vmcs.checked.guest);
+        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+    }
 }

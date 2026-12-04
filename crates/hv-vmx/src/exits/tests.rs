@@ -101,7 +101,6 @@ fn exceptions_exit_by_the_exception_bitmap() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn a_machine_check_is_its_own_exit() {
     let mut block = block();
     // A #MC, a hardware exception with vector 18, exits only where the bitmap has it, as every
@@ -116,9 +115,6 @@ fn a_machine_check_is_its_own_exit() {
 }
 
 #[test]
-||||||| merged common ancestors
-=======
->>>>>>> origin/main
 fn a_debug_exception_carries_its_conditions_and_int3_none() {
     let mut block = block();
     block.vmcs.unchecked.exception_bitmap = (1 << 1) | (1 << 3) | (1 << 14);
@@ -255,23 +251,6 @@ fn a_nested_fault_carries_its_linear_address_where_the_qualification_says_so() {
 }
 
 #[test]
-<<<<<<< HEAD
-fn a_valid_delivery_that_cannot_be_decoded_is_unsupported() {
-    // Interruption types 1 and 7 are unused in IDT-vectoring information (§30.2.4).
-    for kind in [1, 7] {
-        let mut cpuid = raw(10, 0);
-        cpuid.idt_vectoring_info = 0x8000_0000 | kind << 8 | 0x20;
-        let info = decode(&cpuid, &block());
-        assert_eq!(info.exit, Exit::Unsupported { reason: 10 });
-        assert_eq!(info.interrupted, None);
-    }
-    // Without the valid bit, the same type is no delivery.
-    let mut cpuid = raw(10, 0);
-    cpuid.idt_vectoring_info = 0x720;
-    let info = decode(&cpuid, &block());
-    assert_eq!((info.exit, info.interrupted), (Exit::Cpuid, None));
-||||||| merged common ancestors
-=======
 fn an_instruction_length_beyond_15_bytes_counts_as_none() {
     // No x86 instruction is longer than 15 bytes, so the decoder doesn't pass on a longer one
     // (`ExitInfo::wf`).
@@ -289,5 +268,21 @@ fn an_instruction_length_beyond_15_bytes_counts_as_none() {
         exception: true,
     };
     assert_eq!((info.insn_len, info.interrupted), (0, Some(int3)));
->>>>>>> origin/main
+}
+
+#[test]
+fn a_valid_delivery_that_cannot_be_decoded_is_unsupported() {
+    // Interruption types 1 and 7 are unused in IDT-vectoring information (§30.2.4).
+    for kind in [1, 7] {
+        let mut cpuid = raw(10, 0);
+        cpuid.idt_vectoring_info = 0x8000_0000 | kind << 8 | 0x20;
+        let info = decode(&cpuid, &block());
+        assert_eq!(info.exit, Exit::Unsupported { reason: 10 });
+        assert_eq!(info.interrupted, None);
+    }
+    // Without the valid bit, the same type is no delivery.
+    let mut cpuid = raw(10, 0);
+    cpuid.idt_vectoring_info = 0x720;
+    let info = decode(&cpuid, &block());
+    assert_eq!((info.exit, info.interrupted), (Exit::Cpuid, None));
 }

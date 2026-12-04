@@ -61,17 +61,9 @@ pub open spec fn available(c: VmxCaps) -> Intercepts {
 ///   80000021h), MISC[6] notwithstanding, so hv doesn't trust the bit under a hypervisor;
 /// - RDTSCP, INVPCID, XSAVES and XRSTORS, and the user-wait instructions where their secondary
 ///   controls (bits 3, 12, 20, and 26) can be 1, since hv's VMCSs then set them;
-<<<<<<< HEAD
-/// - none of the optional features.
-pub open spec fn offer(c: VmxCaps, hypervisor: bool) -> Caps {
-||||||| merged common ancestors
-/// - none of the optional features.
-pub open spec fn offer(c: VmxCaps) -> Caps {
-=======
 /// - none of the optional features;
 /// - MAXPHYADDR less TME's key-ID bits as the physical-address width, and 16-bit VPIDs.
-pub open spec fn offer(c: VmxCaps) -> Caps {
->>>>>>> origin/main
+pub open spec fn offer(c: VmxCaps, hypervisor: bool) -> Caps {
     Caps {
         forced: forced(c),
         available: available(c),

@@ -11,13 +11,6 @@
 //! block valid for an entry, which the processor checks before it enters a changed block (T8).
 //! Each of hv-virt's setters encodes its change in the shadow (`view`) likewise. An activity that
 //! hv never enters, such as wait-for-SIPI, changes only the shadow, never a VMCS.
-//!
-//! A reset state also needs guest state that the view leaves out (`spec::hidden_clear`): no
-//! shadow VMCS linked, no pending debug exception beyond the view's `PendingDebug`, no blocking by
-//! SMI or by enclave interruption, and no access-rights or descriptor-table limit bit beyond the
-//! view's. It also needs unrestricted guest (`spec::Block::unrestricted`). A new block has both.
-//! Each setter keeps them, unless the block that it leaves has a breakpoint pending that DR7
-//! enables (`spec::keeps_hidden`), and wait-for-SIPI clears what INIT discards beyond the view.
 
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
@@ -105,14 +98,9 @@ impl Block {
             b.guest().timer is None,
             b.guest().tsc_offset == 0,
             b.guest().nested_root == 0 && b.guest().vp_tag == 0,
-<<<<<<< HEAD
-            b.hidden_clear() && b.unrestricted(),
-||||||| merged common ancestors
-=======
             b.is_canonical(),
             forall|c: virt::Caps| #[trigger]
                 b.filter_ok(c) == spec::filter_frames_ok(filter.pa(), c.phys_width),
->>>>>>> origin/main
     {
         let pa = filter.pa();
         let choice = Choice {
@@ -218,33 +206,18 @@ impl Block {
     }
 
     /// Sets guest register `r` to `v`, which fits it (`spec::assigned`). A segment that isn't
-<<<<<<< HEAD
-    /// present becomes unusable, RFLAGS without IF turns a shadow by STI into one by MOV SS, and
-    /// the pending debug exceptions and DR7 together decide whether a pending breakpoint is
-    /// enabled. No write changes another register, so a single-step trap that blocking holds
-    /// back is SingleStep in `PendingDebug`, which hv sets where the processor would raise it.
-||||||| merged common ancestors
-    /// present becomes unusable, and a change to RFLAGS.TF or IA32_DEBUGCTL.BTF updates a pending
-    /// single-step trap that blocking holds back.
-=======
     /// present becomes unusable, the pending debug exceptions and DR7 together decide whether a
     /// pending breakpoint is enabled, and a shadow by STI without RFLAGS.IF becomes one by MOV SS,
     /// so the block stays canonical (`spec::keeps_canonical`). No write changes another register,
     /// so a single-step trap that blocking holds back is SingleStep in `PendingDebug`, which hv
     /// sets where the processor would raise it.
->>>>>>> origin/main
     pub fn write(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
             r.fits(v),
         ensures
             spec::assigned(*old(self), *final(self), r, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         match r {
             Reg::Gpr(_) | Reg::Cr2 | Reg::Dr(_) | Reg::Dr6 => self.set_beside(r, v),
@@ -308,12 +281,7 @@ impl Block {
             r is Gpr || r is Cr2 || r is Dr || r is Dr6,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         match r {
             Reg::Gpr(n) => if n == 4 {
@@ -348,12 +316,7 @@ impl Block {
             r is Selector || r is Base || r is Limit || r is Attributes,
         ensures
             spec::assigned(*old(self), *final(self), r, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         let (s, p) = match r {
             Reg::Selector(s) => (s, Part::Selector),
@@ -374,21 +337,11 @@ impl Block {
     fn set_rip(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Rip, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.rip = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -398,12 +351,7 @@ impl Block {
     fn set_rflags(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Rflags, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.rflags = v;
         let intr = self.vmcs.checked.guest.interruptibility;
@@ -411,14 +359,8 @@ impl Block {
             proof {
                 assert(intr & 3 != 0 && ((intr & !1) | 2) & 3 != 0 && ((intr & !1) | 2) & 8 == intr
                     & 8 && ((intr & !1) | 2) & !3 == intr & !3 && ((intr & !1) | 2) & !0xb == intr
-<<<<<<< HEAD
-                    & !0xb && ((intr & !1) | 2) & 1 == 0) by (bit_vector)
-||||||| merged common ancestors
-        self.vmcs.checked.guest.pending_debug = single_step(&self.vmcs.checked.guest);
-=======
                     & !0xb && ((intr & !1) | 2) & 1 == 0 && ((intr & !1) | 2) & 3 != 3)
                     by (bit_vector)
->>>>>>> origin/main
                     requires
                         intr & 1 != 0,
                 ;
@@ -426,12 +368,7 @@ impl Block {
             self.vmcs.checked.guest.interruptibility = (intr & !1) | 2;
         }
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -439,21 +376,11 @@ impl Block {
     fn set_cr0(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Cr0, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.cr0 = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -461,21 +388,11 @@ impl Block {
     fn set_cr3(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Cr3, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.cr3 = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -483,21 +400,11 @@ impl Block {
     fn set_cr4(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Cr4, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.cr4 = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -506,38 +413,12 @@ impl Block {
     fn set_dr7(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Dr7, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.dr7 = v;
         let pending = self.vmcs.checked.guest.pending_debug;
         self.vmcs.checked.guest.pending_debug = view::breakpoints_under(pending, v);
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-            reveal(spec::assigned);
-        }
-    }
-
-    /// The pending debug exceptions in the ABI's layout (`view::pending_field`), under the
-    /// block's DR7.
-    fn set_pending_debug(&mut self, v: u64)
-        requires
-            v < 0x20,
-        ensures
-            spec::assigned(*old(self), *final(self), Reg::PendingDebug, v),
-            spec::keeps_hidden(*old(self), *final(self)),
-    {
-        let dr7 = self.vmcs.checked.guest.dr7;
-        self.vmcs.checked.guest.pending_debug = view::pending_field(v, dr7);
-        proof {
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             let r = self.vmcs.checked.guest.pending_debug;
             assert((r & !0x500f == 0) == (pending & !0x500f == 0)) by (bit_vector)
                 requires
@@ -566,7 +447,6 @@ impl Block {
                     p & !0x400f == 0 || p & !0x400f == 0x1000,
             ;
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -574,21 +454,11 @@ impl Block {
     fn set_efer(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Efer, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.efer = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -596,21 +466,11 @@ impl Block {
     fn set_pat(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::Pat, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.pat = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -618,21 +478,11 @@ impl Block {
     fn set_debugctl(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::DebugCtl, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.debugctl = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -642,12 +492,7 @@ impl Block {
             v <= 0xffff_ffff,
         ensures
             spec::assigned(*old(self), *final(self), Reg::SysenterCs, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.unchecked.guest_sysenter_cs = v as u32;
         proof {
@@ -659,21 +504,11 @@ impl Block {
     fn set_sysenter_esp(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::SysenterEsp, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.sysenter_esp = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -681,21 +516,11 @@ impl Block {
     fn set_sysenter_eip(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::SysenterEip, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.sysenter_eip = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -703,21 +528,11 @@ impl Block {
     fn set_gdtr_base(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::GdtrBase, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.gdtr_base = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -727,25 +542,12 @@ impl Block {
             v <= 0xffff,
         ensures
             spec::assigned(*old(self), *final(self), Reg::GdtrLimit, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.gdtr_limit = v as u32;
         proof {
-<<<<<<< HEAD
-            assert(v <= 0xffff ==> ((v as u32) & 0xffff) as u64 == v && (v as u32) <= 0xffff)
-                by (bit_vector);
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-            assert(v <= 0xffff ==> ((v as u32) & 0xffff) as u64 == v) by (bit_vector);
-=======
             assert(v <= 0xffff ==> ((v as u32) & 0xffff) as u64 == v) by (bit_vector);
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -753,21 +555,11 @@ impl Block {
     fn set_idtr_base(&mut self, v: u64)
         ensures
             spec::assigned(*old(self), *final(self), Reg::IdtrBase, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.idtr_base = v;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -777,25 +569,12 @@ impl Block {
             v <= 0xffff,
         ensures
             spec::assigned(*old(self), *final(self), Reg::IdtrLimit, v),
-<<<<<<< HEAD
-            spec::keeps_hidden(*old(self), *final(self)),
-||||||| merged common ancestors
-=======
             spec::keeps_canonical(*old(self), *final(self)),
->>>>>>> origin/main
     {
         self.vmcs.checked.guest.idtr_limit = v as u32;
         proof {
-<<<<<<< HEAD
-            assert(v <= 0xffff ==> ((v as u32) & 0xffff) as u64 == v && (v as u32) <= 0xffff)
-                by (bit_vector);
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-            assert(v <= 0xffff ==> ((v as u32) & 0xffff) as u64 == v) by (bit_vector);
-=======
             assert(v <= 0xffff ==> ((v as u32) & 0xffff) as u64 == v) by (bit_vector);
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             reveal(spec::assigned);
         }
     }
@@ -835,8 +614,7 @@ fn segment_part(g: &VmcsGuest, s: Segment, p: Part) -> (v: u64)
     }
 }
 
-/// Sets part `p` of segment register `d` to `v`, which fits it. The access rights that it sets
-/// have no bit above the unusable bit.
+/// Sets part `p` of segment register `d` to `v`, which fits it.
 fn set_part(d: &mut Descriptor, p: Part, v: u64)
     requires
         p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
@@ -845,12 +623,7 @@ fn set_part(d: &mut Descriptor, p: Part, v: u64)
         spec::part(*final(d), p) == v,
         forall|q: Part| q != p ==> spec::part(*final(d), q) == spec::part(*old(d), q),
         if p == Part::Attributes {
-<<<<<<< HEAD
-            final(d).access_rights < 0x2_0000
-||||||| merged common ancestors
-=======
             spec::canonical_rights(final(d).access_rights)
->>>>>>> origin/main
         } else {
             final(d).access_rights == old(d).access_rights
         },
@@ -864,14 +637,8 @@ fn set_part(d: &mut Descriptor, p: Part, v: u64)
 }
 
 /// Sets part `p` of segment register `s` of `g` to `v`, which fits it, and changes nothing else
-<<<<<<< HEAD
-/// that hv-virt sees. Hidden state that was clear stays clear.
-||||||| merged common ancestors
-/// that hv-virt sees.
-=======
 /// that hv-virt sees. The frame names the other segment registers and the rest of `g` directly,
 /// so `assigned`'s callers needn't unfold a replacement of `s` for every register they frame.
->>>>>>> origin/main
 fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
     requires
         p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
@@ -886,12 +653,7 @@ fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
                 spec::descriptor(*old(g), s),
                 q,
             ),
-<<<<<<< HEAD
-        spec::hidden_clear(*old(g)) ==> spec::hidden_clear(*final(g)),
-||||||| merged common ancestors
-=======
         spec::canonical_guest(*old(g)) ==> spec::canonical_guest(*final(g)),
->>>>>>> origin/main
 {
     match s {
         Segment::Es => set_part(&mut g.es, p, v),
@@ -904,27 +666,77 @@ fn set_segment_part(g: &mut VmcsGuest, s: Segment, p: Part, v: u64)
         Segment::Tr => set_part(&mut g.tr, p, v),
     }
     proof {
-<<<<<<< HEAD
-        reveal(spec::hidden_clear);
-||||||| merged common ancestors
+        reveal(spec::canonical_guest);
+    }
 }
 
-/// The pending debug exceptions `pending`, kept consistent while blocking by STI or MOV SS, or
-/// the HLT state, holds a single-step trap back (§29.3.1.5): BS (bit 14) is set iff RFLAGS.TF
-/// is and IA32_DEBUGCTL.BTF isn't.
-fn single_step(g: &VmcsGuest) -> u64 {
-    if g.interruptibility & 3 != 0 || g.activity == 1 {
-        if g.rflags & 0x100 != 0 && g.debugctl & 2 == 0 {
-            g.pending_debug | 0x4000
-        } else {
-            g.pending_debug & !0x4000
-        }
+/// Access rights `ar` that a VM exit saved, with an unusable segment's P bit (7) clear: the
+/// processor may leave it set, and the view reads it as clear (`view::spec::attributes`).
+fn usable_form(ar: u32) -> (r: u32)
+    ensures
+        view::spec::attributes(r) == view::spec::attributes(ar),
+        r & !0x80 == ar & !0x80,
+        r & 0x1_0000 != 0 ==> r & 0x80 == 0,
+{
+    if ar & 0x1_0000 != 0 {
+        assert((ar & !0x80) & 0x1_0000 != 0 && (ar & !0x80) & 0xff7f == ar & 0xff7f && (ar & !0x80)
+            & !0x80 == ar & !0x80 && (ar & !0x80) & 0x80 == 0) by (bit_vector)
+            requires
+                ar & 0x1_0000 != 0,
+        ;
+        ar & !0x80
     } else {
-        g.pending_debug
-=======
-        reveal(spec::canonical_guest);
->>>>>>> origin/main
+        ar
     }
+}
+
+/// Access rights `ar` are canonical (`spec::canonical_rights`).
+fn rights_ok(ar: u32) -> (r: bool)
+    ensures
+        r == spec::canonical_rights(ar),
+{
+    ar < 0x2_0000 && (ar & 0x1_0000 != 0) == (ar & 0x80 == 0)
+}
+
+/// Puts guest state `g`, which a VM exit saved, in the form that hv-virt's view reads: an unusable
+/// segment's P bit clear, which leaves the view as it was. Returns whether the result is canonical
+/// (`spec::canonical_guest`), which it is unless the guest reached a state that the view can't
+/// express.
+pub fn canonicalize(g: &mut VmcsGuest) -> (ok: bool)
+    ensures
+        ok == spec::canonical_guest(*final(g)),
+        spec::without_segments(*final(g)) == spec::without_segments(*old(g)),
+        forall|s: Segment|
+            #![trigger spec::descriptor(*final(g), s)]
+            {
+                let (n, o) = (spec::descriptor(*final(g), s), spec::descriptor(*old(g), s));
+                &&& n.selector == o.selector && n.base == o.base && n.limit == o.limit
+                &&& view::spec::attributes(n.access_rights) == view::spec::attributes(
+                    o.access_rights,
+                )
+            },
+{
+    g.es.access_rights = usable_form(g.es.access_rights);
+    g.cs.access_rights = usable_form(g.cs.access_rights);
+    g.ss.access_rights = usable_form(g.ss.access_rights);
+    g.ds.access_rights = usable_form(g.ds.access_rights);
+    g.fs.access_rights = usable_form(g.fs.access_rights);
+    g.gs.access_rights = usable_form(g.gs.access_rights);
+    g.ldtr.access_rights = usable_form(g.ldtr.access_rights);
+    g.tr.access_rights = usable_form(g.tr.access_rights);
+    let intr = g.interruptibility;
+    let ok = g.link_pointer == u64::MAX && g.activity <= 3 && intr & !0xb == 0 && intr & 3 != 3 && (
+    intr & 1 == 0 || g.rflags & 0x200 != 0) && g.pending_debug & !0x500f == 0 && rights_ok(
+        g.es.access_rights,
+    ) && rights_ok(g.cs.access_rights) && rights_ok(g.ss.access_rights) && rights_ok(
+        g.ds.access_rights,
+    ) && rights_ok(g.fs.access_rights) && rights_ok(g.gs.access_rights) && rights_ok(
+        g.ldtr.access_rights,
+    ) && rights_ok(g.tr.access_rights) && g.gdtr_limit <= 0xffff && g.idtr_limit <= 0xffff;
+    proof {
+        reveal(spec::canonical_guest);
+    }
+    ok
 }
 
 impl ControlBlock for Block {
@@ -979,10 +791,7 @@ impl ControlBlock for Block {
         self.read(r)
     }
 
-    fn set_reg(&mut self, r: Reg, v: u64)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-    {
+    fn set_reg(&mut self, r: Reg, v: u64) {
         self.write(r, v);
         proof {
             reveal(spec::canonical_guest);
@@ -999,17 +808,7 @@ impl ControlBlock for Block {
     /// Wait-for-SIPI also clears what INIT discards beyond the view: blocking by SMI and by enclave
     /// interruption, and the pending debug exceptions that `PendingDebug` doesn't hold. hv clears
     /// that register itself, with INIT's other registers.
-<<<<<<< HEAD
-    fn set_activity(&mut self, a: Activity)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-            a is WaitForSipi ==> final(self).events_clear(),
-    {
-||||||| merged common ancestors
     fn set_activity(&mut self, a: Activity) {
-=======
-    fn set_activity(&mut self, a: Activity) {
->>>>>>> origin/main
         self.vmcs.checked.guest.activity = view::activity_state(a);
         if let Activity::WaitForSipi = a {
             // Only INIT leads to wait-for-SIPI. INIT acts outside SMM and enclave mode, so it
@@ -1021,36 +820,16 @@ impl ControlBlock for Block {
             let pending = self.vmcs.checked.guest.pending_debug;
             proof {
                 assert((intr & 0xb) & 3 == intr & 3 && (intr & 0xb) & 8 == intr & 8 && (intr & 0xb)
-<<<<<<< HEAD
-                    & !0xb == 0) by (bit_vector);
-                assert(((pending & 0x400f) & 0xf) | ((pending & 0x400f) >> 14 & 1) << 4 == (pending
-                    & 0xf) | (pending >> 14 & 1) << 4 && (pending & 0x400f) & !0x400f == 0)
-                    by (bit_vector);
-||||||| merged common ancestors
-        self.vmcs.checked.guest.pending_debug = match a {
-            // Only INIT leads to wait-for-SIPI, and INIT discards pending debug exceptions (SDM
-            // Vol. 3A, the processor state after INIT: DR6 = FFFF0FF0H), so none reach the
-            // entry after the SIPI.
-            Activity::WaitForSipi => 0,
-            _ => single_step(&self.vmcs.checked.guest),
-        };
-=======
                     & !0xb == 0 && (intr & 0xb) & 1 == intr & 1) by (bit_vector);
                 assert(((pending & 0x400f) & 0xf) | ((pending & 0x400f) >> 14 & 1) << 4 == (pending
                     & 0xf) | (pending >> 14 & 1) << 4 && (pending & 0x400f) & !0x400f == 0 && (
                 pending & 0x400f) & !0x500f == 0) by (bit_vector);
->>>>>>> origin/main
             }
             self.vmcs.checked.guest.interruptibility = intr & 0xb;
             self.vmcs.checked.guest.pending_debug = pending & 0x400f;
         }
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             assert(self.guest().regs =~= old(self).guest().regs);
         }
     }
@@ -1067,29 +846,17 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-    {
+    fn set_blocking(&mut self, shadow: bool, nmi_blocked: bool) {
         let g = &self.vmcs.checked.guest;
         let intr = view::blocking(g.interruptibility, g.rflags & 0x200 != 0, shadow, nmi_blocked);
         self.vmcs.checked.guest.interruptibility = intr;
         proof {
-<<<<<<< HEAD
-            reveal(spec::hidden_clear);
-||||||| merged common ancestors
-=======
             reveal(spec::canonical_guest);
->>>>>>> origin/main
             assert(self.guest().regs =~= old(self).guest().regs);
         }
     }
 
-    fn set_plan(&mut self, p: Plan)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-            spec::guest_kept(*old(self), *final(self)),
-    {
+    fn set_plan(&mut self, p: Plan) {
         let (event, error_code, length) = view::injection_fields(p.inject);
         let proc1 = view::window_controls(
             self.vmcs.checked.controls.proc1,
@@ -1105,11 +872,7 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_intercepts(&mut self, x: Intercepts)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-            spec::guest_kept(*old(self), *final(self)),
-    {
+    fn set_intercepts(&mut self, x: Intercepts) {
         let c = &self.vmcs.checked.controls;
         let (pin, proc1, proc2) = view::intercept_controls(c.pin, c.proc1, c.proc2, x);
         self.vmcs.checked.controls.pin = pin;
@@ -1121,11 +884,7 @@ impl ControlBlock for Block {
         }
     }
 
-    fn set_filter(&mut self, filter: &Filter)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-            spec::guest_kept(*old(self), *final(self)),
-    {
+    fn set_filter(&mut self, filter: &Filter) {
         let pa = filter.pa();
         self.filter = *filter;
         self.vmcs.checked.controls.io_bitmap_a = pa;
@@ -1144,11 +903,7 @@ impl ControlBlock for Block {
         )
     }
 
-    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-            spec::guest_kept(*old(self), *final(self)),
-    {
+    fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
         self.vmcs.unchecked.cr0_mask = cr0.mask;
         self.vmcs.unchecked.cr0_read_shadow = cr0.shadow;
         self.vmcs.unchecked.cr4_mask = cr4.mask;
@@ -1160,25 +915,16 @@ impl ControlBlock for Block {
 
     /// The deadline stays in the view only: the backend offers no guest timer, so no entry arms
     /// one.
-    fn set_timer(&mut self, deadline: Option<u64>)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-            spec::guest_kept(*old(self), *final(self)),
-    {
+    fn set_timer(&mut self, deadline: Option<u64>) {
         self.timer = deadline;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
     }
 
-<<<<<<< HEAD
     /// The TSC-offset field (`Unchecked::tsc_offset`), which every entry writes: "use TSC
     /// offsetting" is always on.
-    fn set_tsc_offset(&mut self, offset: u64)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-            spec::guest_kept(*old(self), *final(self)),
-    {
+    fn set_tsc_offset(&mut self, offset: u64) {
         self.vmcs.unchecked.tsc_offset = offset;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
@@ -1187,25 +933,12 @@ impl ControlBlock for Block {
 
     fn nested_root(&self) -> (r: u64) {
         self.nested_root
-||||||| merged common ancestors
-=======
-    /// The offset goes in the VMCS's TSC-offset field, which `run` writes at each entry.
-    fn set_tsc_offset(&mut self, offset: u64) {
-        self.vmcs.unchecked.tsc_offset = offset;
-        proof {
-            assert(self.guest().regs =~= old(self).guest().regs);
-        }
->>>>>>> origin/main
     }
 
     /// The EPT pointer is a write-back 4-level walk from `nested_root`, and the VPID is `vp_tag`.
     /// A root that isn't page-aligned, or a tag beyond 16 bits, gives 0 instead, which fails the
     /// entry checks rather than tagging the VP's translations as another's.
-    fn set_translation(&mut self, nested_root: u64, vp_tag: u64)
-        ensures
-            spec::keeps_hidden(*old(self), *final(self)),
-            spec::guest_kept(*old(self), *final(self)),
-    {
+    fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
         self.nested_root = nested_root;
         self.vp_tag = vp_tag;
         self.vmcs.checked.controls.eptp = if nested_root & 0xfff == 0 {
