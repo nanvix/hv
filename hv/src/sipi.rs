@@ -108,7 +108,7 @@ impl Wait for Spin {
 
 /// A root vCPU's guest state in memory, for a CPU that has no VMCS for it yet. Nothing runs the
 /// vCPU, so no event is delivered into it, and it has no intercepts, filter, CR ownership, timer,
-/// or translation.
+/// translation, or TSC offset.
 struct Staged {
     regs: [u64; SLOTS],
     activity: Activity,
