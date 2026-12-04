@@ -401,10 +401,11 @@ unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
         let w = write_segment(w, 5, &g.gs)?;
         let w = write_segment(w, 6, &g.ldtr)?;
         let w = write_segment(w, 7, &g.tr)?;
-        // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS run natively for an empty
-        // XSS-exiting bitmap (§27.6.20). The field exists only where that control can be 1.
+        // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS exit only for the components that both
+        // IA32_XSS and the XSS-exiting bitmap enable (§27.6.20). The field exists only where that
+        // control can be 1.
         if c.proc2 & 0x10_0000 != 0 {
-            put(w, field::XSS_EXIT_BITMAP, 0)
+            put(w, field::XSS_EXIT_BITMAP, u.xss_exiting)
         } else {
             Ok(w)
         }

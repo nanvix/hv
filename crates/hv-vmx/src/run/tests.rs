@@ -26,6 +26,7 @@ fn an_exit_leaves_the_cr_bits_that_hv_owns() {
         cr4_mask: 0x2000,
         cr4_read_shadow: 0,
         tsc_offset: 0,
+        xss_exiting: 0,
     };
     let mut vmcs = Vmcs::new(0x0040_0000, checked, unchecked);
     // VM entry doesn't load CR0.CD and NW from the field (§28.3.2.1), so an exit can save a CR0

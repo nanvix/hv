@@ -17,7 +17,7 @@ pub use hv_hwspec::vmx::entry::Vmcs as Checked;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use vstd::prelude::*;
 
-use crate::caps::{Caps, PROC2_NATIVE};
+use crate::caps::{Caps, PROC2_NATIVE, PROC2_USER_WAIT};
 use crate::checks::vm_entry_checks_pass;
 
 pub mod field;
@@ -49,6 +49,12 @@ pub struct Unchecked {
     /// What the guest's reads of the time-stamp counter add to it: "use TSC offsetting" is always
     /// on (§27.6.5).
     pub tsc_offset: u64,
+    /// The XSS-exiting bitmap: the supervisor state components whose XSAVES and XRSTORS exit while
+    /// IA32_XSS enables them (§27.6.20). None in the root's VMCSs, and all in children's: hv's
+    /// world switch keeps a child's IA32_XSS at 0, so these never exit, unless the switch ever
+    /// left the root's IA32_XSS in place, when they exit rather than reach the root's supervisor
+    /// state.
+    pub xss_exiting: u64,
 }
 
 /// The guest's registers that no VM transition loads or saves, so that hv switches them in
@@ -147,6 +153,9 @@ pub struct Choice {
     pub idle_exits: bool,
     /// "IA-32e mode guest": the guest enters in IA-32e mode.
     pub ia32e: bool,
+    /// TPAUSE, UMONITOR, and UMWAIT run natively where the processor allows them: the root's VPs
+    /// do, and children's don't (`caps::PROC2_USER_WAIT`).
+    pub user_wait: bool,
     pub eptp: u64,
     pub vpid: u16,
     pub io_bitmap_a: u64,
@@ -178,9 +187,29 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
         c.pin & 0x28 == 0x28 && c.entry & 0xc004 == 0xc004 && c.event == 0,
         c.io_bitmap_a == choice.io_bitmap_a && c.io_bitmap_b == choice.io_bitmap_b,
         c.msr_bitmap == choice.msr_bitmap,
+        !choice.user_wait ==> c.proc2 & 0x0400_0000 == 0,
         c.ia32e_guest() == choice.ia32e,
 {
     let vmx = caps.vmx();
+    let native = if choice.user_wait {
+        PROC2_NATIVE
+    } else {
+        PROC2_NATIVE & !PROC2_USER_WAIT
+    };
+    proof {
+        // The processor forces no secondary control that hv doesn't set (`caps::PROC2_USED`).
+        use_type_invariant(caps);
+        let f = vmx.procbased2 & 0xffff_ffff;
+        let a = vmx.procbased2 >> 32;
+        if !choice.user_wait {
+            assert(native & 0x0400_0000 == 0) by (bit_vector)
+                requires
+                    native == 0x0410_1008u64 & !0x0400_0000u64,
+            ;
+            assert((f & !0xa2u64 == 0 && native & 0x0400_0000 == 0) ==> (((f | 0xa2u64 | (native
+                & a)) as u32) & 0x0400_0000u32 == 0)) by (bit_vector);
+        }
+    }
     let pin = PIN_ALWAYS | if choice.external_interrupts {
         1
     } else {
@@ -203,7 +232,7 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
             vmx.procbased2,
             vmx.entry,
         );
-        let (always, native) = (PROC2_ALWAYS, PROC2_NATIVE);
+        let always = PROC2_ALWAYS;
         assert(always == 0xa2);
         assert(((forced_pin & 0xffff_ffff) | pin) as u32 & 0x28 == 0x28 && ((forced1 & 0xffff_ffff)
             | proc1) as u32 & 0x8000_0000 != 0 && ((forced2 & 0xffff_ffff) | always | (native & (
@@ -234,7 +263,7 @@ pub fn controls(caps: &Caps, choice: &Choice) -> (c: VmcsControls)
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | pin) as u32,
         proc1: ((vmx.procbased & 0xffff_ffff) | proc1) as u32,
-        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (PROC2_NATIVE & (vmx.procbased2
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (native & (vmx.procbased2
             >> 32))) as u32,
         exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
         entry: ((vmx.entry & 0xffff_ffff) | entry) as u32,
@@ -264,10 +293,11 @@ pub const PROC_CHOSEN: u64 = 0x6040_0c84;
 /// `tag`, enters on a processor with capabilities `caps` (`spec::adopted`). A block moves between
 /// processors, so an entry takes what the processor forces on and allows from its own
 /// capabilities, and from the block only the exits, windows, addresses, and injection that hv-virt
-/// chose.
-pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsControls)
+/// chose, and whether user wait and pause run natively (`user_wait`, `spec::native`).
+pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64, user_wait: bool) -> (r:
+    VmcsControls)
     ensures
-        r == spec::adopted(caps@, *c, root, tag),
+        r == spec::adopted(caps@, *c, root, tag, user_wait),
 {
     let vmx = caps.vmx();
     let cr8: u64 = if c.proc1 & 0x18_0000 == 0x18_0000 {
@@ -275,12 +305,20 @@ pub fn adopt(caps: &Caps, c: &VmcsControls, root: u64, tag: u64) -> (r: VmcsCont
     } else {
         0
     };
+    // A child's block keeps user wait and pause off (`Block::new`), wherever it runs. The choice
+    // comes from the block rather than from `c`, which lacks them after an entry on a processor
+    // that doesn't allow them, so that the root's blocks get them back where it does.
+    let native = if user_wait {
+        PROC2_NATIVE
+    } else {
+        PROC2_NATIVE & !PROC2_USER_WAIT
+    };
     VmcsControls {
         pin: ((vmx.pinbased & 0xffff_ffff) | (c.pin as u64 & 0x29)) as u32,
         proc1: ((vmx.procbased & 0xffff_ffff) | PROC_ALWAYS | (c.proc1 as u64 & PROC_CHOSEN)
             | cr8) as u32,
-        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (PROC2_NATIVE & (vmx.procbased2
-            >> 32)) | (c.proc2 as u64 & 0x40)) as u32,
+        proc2: ((vmx.procbased2 & 0xffff_ffff) | PROC2_ALWAYS | (native & (vmx.procbased2 >> 32))
+            | (c.proc2 as u64 & 0x40)) as u32,
         exit: ((vmx.exit & 0xffff_ffff) | EXIT_ALWAYS) as u32,
         entry: ((vmx.entry & 0xffff_ffff) | ENTRY_ALWAYS) as u32,
         cr3_target_count: 0,
