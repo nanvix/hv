@@ -1,0 +1,246 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! How the OS requests a sleep state, as the FADT says: the PM1 control registers, the SMI
+//! command port with the firmware's S4BIOS request, and the soft-off state's sleep types from the
+//! DSDT. The root's port policy polices each of them (docs/architecture/root-partition.md): the
+//! root may enter no sleep state but S5, since the platform would resume without hv. So `find`
+//! refuses a FADT that names a sleep register that the policy can't police: a sleep control
+//! register (hardware-reduced ACPI), whose layout it doesn't know; a PM1 control register outside
+//! I/O space, past its first port's bit 0, or shorter than ACPI allows; or a PM1 control register
+//! or SMI command port past port FFFFh, which names no I/O port.
+#[cfg(test)]
+mod tests;
+
+use core::fmt;
+
+use super::{S5, s5};
+use crate::fadt::{Fadt, HW_REDUCED_ACPI};
+use crate::gas::{GenericAddress, SYSTEM_IO};
+use crate::root_view::AcpiMemory;
+use crate::root_view::fadt::DSDT_SIGNATURE;
+use crate::sdt::{self, HEADER_LEN};
+use vstd::prelude::*;
+
+verus! {
+
+/// A PM1 control register in I/O space, at ports `port..port + len`: the FADT's X_PM1x_CNT_BLK
+/// or PM1x_CNT_BLK, and its PM1_CNT_LEN.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pm1 {
+    pub port: u16,
+    pub len: u8,
+}
+
+/// The SMI command port, `port` (the FADT's SMI_CMD), and the value `s4bios` that, written to it,
+/// asks the firmware to enter S4BIOS (the FADT's S4BIOS_REQ).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Smi {
+    pub port: u16,
+    pub s4bios: u8,
+}
+
+/// How the OS requests a sleep state on a platform whose FADT `find` accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controls {
+    /// The PM1a and PM1b control registers, where the FADT names them.
+    pub pm1a: Option<Pm1>,
+    pub pm1b: Option<Pm1>,
+    /// The SMI command port, where the FADT names one.
+    pub smi: Option<Smi>,
+    /// \_S5_'s sleep types for PM1a and PM1b (`soft_off`).
+    pub s5: Option<(u8, u8)>,
+}
+
+/// One of the FADT's PM1 control blocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block {
+    Pm1a,
+    Pm1b,
+}
+
+/// Why hv refuses to start: the FADT names a sleep register that the root's port policy can't
+/// police.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// SLEEP_CONTROL_REG names a register, at `address` in address space `space`.
+    SleepControl { address: u64, space: u8 },
+    /// The block's X_PM1x_CNT_BLK names a register outside I/O space.
+    Space { block: Block, address: u64, space: u8 },
+    /// The block's X_PM1x_CNT_BLK names a register that starts at bit `bit` of port `port`, whose
+    /// byte that holds SLP_EN the policy couldn't tell.
+    Offset { block: Block, port: u64, bit: u8 },
+    /// The block's port, from X_PM1x_CNT_BLK if `extended` and from PM1x_CNT_BLK otherwise, is
+    /// past FFFFh.
+    Port { block: Block, extended: bool, port: u64 },
+    /// PM1_CNT_LEN is below 2, too short for the byte that holds SLP_EN.
+    Length(u8),
+    /// SMI_CMD is past FFFFh.
+    SmiCmd(u32),
+}
+
+/// The register of a field that the FADT is too short to hold: none, as for a field whose address
+/// is 0.
+const ABSENT: GenericAddress = GenericAddress {
+    space_id: 0,
+    bit_width: 0,
+    bit_offset: 0,
+    access_size: 0,
+    address: 0,
+};
+
+/// The sleep controls that `fadt` names, with \_S5_'s sleep types from its DSDT in `mem`. A
+/// hardware-reduced FADT names none, since ACPI has OSPM ignore its PM1 control blocks and SMI_CMD
+/// there (ACPI 6.5 §5.2.9), but it must name no sleep control register either. Refuses the first
+/// register that the root's port policy can't police, in this order: the sleep control register,
+/// PM1a's, PM1b's, PM1_CNT_LEN, and SMI_CMD. What it accepts is what hv-partition's proof that the
+/// root's intercepts confine it (T3) takes of the platform.
+pub fn find<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> (r: Result<Controls, Refusal>)
+    ensures
+        r matches Ok(c) ==> {
+            &&& fadt.sleep_control_reg matches Some(g) ==> g.address == 0
+            &&& c.pm1a matches Some(b) ==> b.len >= 2
+            &&& c.pm1b matches Some(b) ==> b.len >= 2
+            &&& fadt.flags & HW_REDUCED_ACPI == 0 ==> fadt.smi_cmd <= 0xffff
+            &&& fadt.flags & HW_REDUCED_ACPI == 0 ==> (c.smi is Some <==> fadt.smi_cmd != 0)
+            &&& c.smi matches Some(s) ==> s.port as u32 == fadt.smi_cmd && s.s4bios
+                == fadt.s4bios_req
+        },
+{
+    let control = fadt.sleep_control_reg.unwrap_or(ABSENT);
+    if control.address != 0 {
+        return Err(Refusal::SleepControl { address: control.address, space: control.space_id });
+    }
+    if fadt.flags & HW_REDUCED_ACPI != 0 {
+        return Ok(Controls { pm1a: None, pm1b: None, smi: None, s5: None });
+    }
+    let pm1a = pm1(Block::Pm1a, fadt.pm1a_cnt_blk, fadt.x_pm1a_cnt_blk, fadt.pm1_cnt_len)?;
+    let pm1b = pm1(Block::Pm1b, fadt.pm1b_cnt_blk, fadt.x_pm1b_cnt_blk, fadt.pm1_cnt_len)?;
+    if (pm1a.is_some() || pm1b.is_some()) && fadt.pm1_cnt_len < 2 {
+        return Err(Refusal::Length(fadt.pm1_cnt_len));
+    }
+    if fadt.smi_cmd > 0xffff {
+        return Err(Refusal::SmiCmd(fadt.smi_cmd));
+    }
+    let smi = if fadt.smi_cmd != 0 {
+        Some(Smi { port: fadt.smi_cmd as u16, s4bios: fadt.s4bios_req })
+    } else {
+        None
+    };
+    Ok(Controls { pm1a, pm1b, smi, s5: soft_off(mem, fadt) })
+}
+
+/// The block's PM1 control register of `len` bytes, at the I/O port that the extended field
+/// `extended` gives if it names one, and otherwise the legacy field `legacy`: none if neither
+/// does.
+fn pm1(block: Block, legacy: u32, extended: Option<GenericAddress>, len: u8) -> (r: Result<
+    Option<Pm1>,
+    Refusal,
+>)
+    ensures
+        r matches Ok(Some(b)) ==> b.len == len,
+{
+    let reg = extended.unwrap_or(ABSENT);
+    let (port, wide) = if reg.address != 0 {
+        if reg.space_id != SYSTEM_IO {
+            return Err(Refusal::Space { block, address: reg.address, space: reg.space_id });
+        }
+        if reg.bit_offset != 0 {
+            return Err(Refusal::Offset { block, port: reg.address, bit: reg.bit_offset });
+        }
+        (reg.address, true)
+    } else {
+        (legacy as u64, false)
+    };
+    if port == 0 {
+        Ok(None)
+    } else if port > 0xffff {
+        Err(Refusal::Port { block, extended: wide, port })
+    } else {
+        Ok(Some(Pm1 { port: port as u16, len }))
+    }
+}
+
+/// \_S5_'s sleep types for PM1a and PM1b, from the DSDT that `fadt` points at in `mem`: at
+/// X_DSDT if it's nonzero, as OSPM prefers it, and at DSDT otherwise. `None` if no valid DSDT lies
+/// there, or its \_S5_ isn't one that `s5` decodes: then the root's port policy drops every sleep
+/// request.
+pub fn soft_off<M: AcpiMemory>(mem: &M, fadt: &Fadt) -> Option<(u8, u8)> {
+    let x_dsdt = fadt.x_dsdt.unwrap_or(0);
+    let address = if x_dsdt != 0 {
+        x_dsdt
+    } else {
+        fadt.dsdt as u64
+    };
+    if address == 0 {
+        return None;
+    }
+    let bytes = mem.bytes_at(address)?;
+    let table = match sdt::validate(bytes, DSDT_SIGNATURE, HEADER_LEN) {
+        Ok(table) => table,
+        Err(_) => return None,
+    };
+    match s5(&table[HEADER_LEN..table.len()]) {
+        S5::Types { a, b } => Some((a, b)),
+        _ => None,
+    }
+}
+
+/// The line that hv logs when it refuses to start, for hv's log and for the bare-metal probe's
+/// predictions, which must match it. Verus has no model of `core::fmt`, so it skips this
+/// (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = |block: &Block|
+            match block {
+                Block::Pm1a => "PM1a_CNT_BLK",
+                Block::Pm1b => "PM1b_CNT_BLK",
+            };
+        f.write_str("hv refuses to start: ")?;
+        match self {
+            Refusal::SleepControl {
+                address,
+                space,
+            } => write!(
+                f,
+                "the FADT's SLEEP_CONTROL_REG, at {address:#x} in address space {space}, is a sleep \
+                 register that hv doesn't police"
+            ),
+            Refusal::Space {
+                block,
+                address,
+                space,
+            } => write!(
+                f,
+                "the FADT's X_{}, at {address:#x} in address space {space}, is a sleep register \
+                 that hv doesn't police",
+                name(block)
+            ),
+            Refusal::Offset {
+                block,
+                port,
+                bit,
+            } => write!(
+                f,
+                "the FADT's X_{}, at port {port:#x}, starts at bit {bit}, a sleep register that hv \
+                 doesn't police",
+                name(block)
+            ),
+            Refusal::Port {
+                block,
+                extended,
+                port,
+            } => write!(
+                f,
+                "the FADT's {}{}, {port:#x}, isn't an I/O port",
+                if *extended { "X_" } else { "" },
+                name(block)
+            ),
+            Refusal::Length(len) => write!(f, "PM1_CNT_LEN is {len}"),
+            Refusal::SmiCmd(port) => write!(f, "the FADT's SMI_CMD, {port:#x}, isn't an I/O port"),
+        }
+    }
+}
+
+} // verus!
