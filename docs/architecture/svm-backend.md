@@ -175,7 +175,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | CR0, CR4, and CR8 reads and writes, with CLTS, LMSW, and SMSW for CR0 | CR access | The operand and length from the decoder; accesses that VMX would run natively are completed by the backend |
 | VMMCALL | Hypercall | The decoder confirms VMMCALL |
 | INTR, NMI, VINTR | External interrupt, NMI, interrupt window | — |
-| IRET | NMI window | Only while hv tracks a blocked NMI |
+| IRET | NMI window | Only while hv tracks a blocked NMI; the window's other cases are under [events](#events-without-virtual-nmis) |
 | Exceptions 0–31 | Exception; #MC is a machine check | #PF's address in EXITINFO2, #DB's conditions from DR6 |
 | ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, on wherever #DB is intercepted; the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
@@ -233,9 +233,23 @@ instructions as on VMX.
     an NMI window; it's taken before the IRET executes (Table 15-7), and the backend then steps the guest over the
     IRET, with the guest's exceptions intercepted for the step. If the IRET faults, the blocking and the IRET
     intercept stay, so the handler's IRET is caught too; a nested fault during the step leaves the IRET to run again.
-  - The step's end is the NMI window. The backend reports it only to a block that asked for an NMI window, as the
-    interface allows; otherwise it takes the IRET's exit and the step itself, and enters the guest again after
-    another gate check, without returning an exit.
+  - **The NMI window** opens once the guest can take an NMI: hv tracks no blocked NMI, no interrupt shadow holds,
+    and no event is being delivered. VMX exits there before the guest's next instruction. The backend finds that
+    point from the state that it enters the guest with, and checks again after each step:
+    - a blocked NMI: the IRET intercept and the step above, whose end is the window unless the IRET faulted;
+    - an interrupt shadow (STI or MOV SS): a step over the one instruction that it covers, as over the IRET;
+    - a planned injection: an NMI's delivery sets the blocking, so the IRET path follows. For any other event, the
+      backend kicks its own CPU under GIF=0 before VMRUN, as a request, so hv's NMI handler owes no guest that NMI.
+      VMRUN delivers an injected event before a pending interrupt makes the guest exit, as KVM relies on, so the
+      guest exits right after the delivery, where the backend checks again. If the exit comes first anyway, the
+      event comes back in EXITINTINFO, and its next entry goes without the kick, so the window then waits for that
+      run's exit;
+    - otherwise the window is open at entry, and the backend reports it without running the guest, as VMX's exit
+      comes before the guest's first instruction.
+
+    The backend looks for the window only for a block that asked for one, as the interface allows. The IRET
+    intercept, though, stays on while hv tracks a blocked NMI, so for a block that didn't ask, the backend takes the
+    IRET's exit and the step itself, and enters the guest again after another gate check, without returning an exit.
   - An exit that cut an NMI's delivery short leaves NMIs unblocked (the interface's rule from #785), which holds
     here by construction.
 - **Software interrupts and exceptions:** without next-RIP, VMRUN can't inject INTn, INT3, or INTO with the right
@@ -374,9 +388,10 @@ appear on COM1.
   its layer, and each runs as a step of CI's checks:
   1. `svm-smoke`: SVM detected and enabled on every CPU, four of them, without a guest (#1345);
   2. `svm-guest`: a flat test guest run through the VMCB layer, without the root (a test feature, like VMX's):
-     CPUID, HLT, and I/O exits, lengths from the decoder, and an injected event; then the same guest under NPT, with
-     a nested fault on an unmapped page and a remap with the deferred flush. Like the probe's guests, it runs only
-     code that hv's test build supplies, so it doesn't wait for the mitigations ([cross-line items](#cross-line-items));
+     CPUID, HLT, and I/O exits, lengths from the decoder, an injected event, and the NMI window from each state that
+     it opens in; then the same guest under NPT, with a nested fault on an unmapped page and a remap with the deferred
+     flush. Like the probe's guests, it runs only code that hv's test build supplies, so it doesn't wait for the
+     mitigations ([cross-line items](#cross-line-items));
   3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, once the
      mitigations have landed;
   4. children: the child scenarios gain SVM variants once the DispatchVp chain is on `main`.
