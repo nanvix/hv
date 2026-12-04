@@ -154,6 +154,40 @@ fn stops_when_protected_memory_stays_on() {
 }
 
 #[test]
+fn refuses_what_lies_beyond_the_host_address_width() {
+    let sim = Sim::default();
+    let word = Word::alloc();
+    let start_with = |haw_field, rta| {
+        let (pages, frame) = Pages::one();
+        // SAFETY: the test builds no waits of its own, and every call is refused before the unit
+        // gets a queue or a root table, so no wait ever names `word`, and no table needs to exist.
+        unsafe { Unit::start(&sim, haw_field, pages, frame, word.status(), rta) }.err()
+    };
+    assert_eq!(
+        start_with(QEMU_HAW_FIELD, 1 << 48),
+        Some(Error::AddressWidth)
+    );
+    assert_eq!(start_with(52, 0x7000), Some(Error::AddressWidth));
+    // The queue and the status word, in host memory, lie above 2^12.
+    assert_eq!(start_with(11, 0), Some(Error::AddressWidth));
+    // Only the queue frame, then only the status word, at 2^48: host memory lies below it.
+    let (pages, frame) = Pages::one();
+    assert!(frame >> 48 == 0 && word.addr() >> 48 == 0);
+    // SAFETY: as for `start_with`.
+    let queue = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, pages, 1 << 48, word.status(), 0x7000) };
+    assert_eq!(queue.err(), Some(Error::AddressWidth));
+    let (pages, frame) = Pages::one();
+    // SAFETY: as for `start_with`. The word is host memory, which `Status::new` zeroes through its
+    // host address; the unit would get 2^48 as its physical address.
+    let status = unsafe { Status::new(word.addr() as usize, 1 << 48) };
+    // SAFETY: as for `start_with`.
+    let far = unsafe { Unit::start(&sim, QEMU_HAW_FIELD, pages, frame, status, 0x7000) };
+    assert_eq!(far.err(), Some(Error::AddressWidth));
+    assert!(sim.commands.borrow().is_empty());
+    assert_eq!(sim.fectl.get(), 0);
+}
+
+#[test]
 fn refuses_requests_after_a_timeout() {
     let sim = Sim::default();
     let word = Word::alloc();
