@@ -200,9 +200,9 @@ impl Hv {
     /// The root writes `words` to the start of frame `frame`, if that's its RAM.
     fn write(&mut self, frame: u64, words: &[u64]) {
         if self.table.root_ram(frame) {
-            let page = self.page(frame);
-            for (slot, word) in page.chunks_exact_mut(8).zip(words) {
-                slot.copy_from_slice(&word.to_le_bytes());
+            let (slots, _) = self.page(frame).as_chunks_mut::<8>();
+            for (slot, word) in slots.iter_mut().zip(words) {
+                *slot = word.to_le_bytes();
             }
         }
     }
