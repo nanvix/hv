@@ -3,11 +3,13 @@
 
 //! Model-specific registers: `rdmsr` and `wrmsr` (SDM Vol. 4).
 //!
-//! `rdmsr` is `nomem`: it touches no memory, so the compiler may move memory accesses across a
-//! read, and a read's callers mustn't rely on its order relative to them. `wrmsr` isn't `nomem`,
-//! so the compiler doesn't move memory accesses across it: a write can change how memory behaves
-//! (PAT, the MTRRs, the FS and GS bases) or reach a device, such as an IPI that the x2APIC's ICR
-//! sends to a CPU that reads memory that hv wrote before the write.
+//! [`read`]'s `rdmsr` is `nomem`: it touches no memory, so the compiler may move memory accesses
+//! across a read, and a read's callers mustn't rely on its order relative to them. `wrmsr` isn't
+//! `nomem`, so the compiler doesn't move memory accesses across it: a write can change how memory
+//! behaves (PAT, the MTRRs, the FS and GS bases) or reach a device, such as an IPI that the
+//! x2APIC's ICR sends to a CPU that reads memory that hv wrote before the write. [`try_read`]'s
+//! `rdmsr` and [`try_write`]'s `wrmsr` are neither `nomem` nor `nostack`: the #GP that they may
+//! raise pushes a frame onto the stack, and hv's handler reads the fixup table.
 
 use core::arch::asm;
 use vstd::prelude::*;
@@ -114,10 +116,49 @@ pub unsafe fn try_write(msr: u32, value: u64) -> bool
             in("ecx") msr,
             in("eax") low,
             in("edx") high,
-            options(nostack),
         );
     }
     ok != 0
+}
+
+/// Reads the MSR `msr` if the processor has it: `None` if the `rdmsr` faults with #GP, as it does
+/// for an MSR that the processor doesn't have. hv's #GP handler resumes after the `rdmsr`, through
+/// the entry that this adds to the `.hv_fixup` table, as for [`try_write`].
+///
+/// # Safety
+///
+/// If the processor has the MSR, reading it must have no side effect that can break memory safety,
+/// as for [`read`]. The processor must run on hv's IDT, whose #GP handler resumes at the fixups.
+#[verifier::external_body]
+pub unsafe fn try_read(msr: u32) -> Option<u64>
+    opens_invariants none
+    no_unwind
+{
+    let (low, high, ok): (u32, u32, u32);
+    // SAFETY: the caller guarantees that reading the MSR is harmless, and that a #GP at the
+    // `rdmsr` resumes at the label after it, with `ok` still 0.
+    unsafe {
+        asm!(
+            "xor {ok:e}, {ok:e}",
+            "2:",
+            "rdmsr",
+            "mov {ok:e}, 1",
+            "3:",
+            ".pushsection .hv_fixup, \"a\"",
+            ".balign 8",
+            ".quad 2b, 3b",
+            ".popsection",
+            ok = out(reg) ok,
+            in("ecx") msr,
+            out("eax") low,
+            out("edx") high,
+        );
+    }
+    if ok != 0 {
+        Some((u64::from(high) << 32) | u64::from(low))
+    } else {
+        None
+    }
 }
 
 } // verus!
