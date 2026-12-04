@@ -1001,9 +1001,10 @@ pub trait Iommu: Sized {
     /// invalidation names.
     spec fn did(&self) -> u64;
 
-    /// `new` is this domain after hides and reveals: the IOMMUs, their tables and the bound stay,
-    /// and the domain keeps every entry of its tables that references a table (hv-iommu's
-    /// `kept_by`).
+    /// `new` keeps what this domain had: the same IOMMUs, with their capabilities and root
+    /// tables, the same tables and bound, and every entry of its tables that references a table
+    /// (hv-iommu's `kept_by`). Hides, reveals, drains, even timed-out ones, and fault reads each
+    /// keep it.
     spec fn kept_by(&self, new: &Self) -> bool;
 
     /// How many drains have succeeded: hv-iommu's ghost count, which only `drain` changes.
@@ -1019,9 +1020,9 @@ pub trait Iommu: Sized {
             self.kept_by(self),
     ;
 
-    /// `kept_by` composes: if `mid` is this domain after hides and reveals, and `new` is `mid`
-    /// after more of them, then `new` is this domain after them all (hv-iommu's
-    /// `lemma_kept_by_trans`).
+    /// `kept_by` composes: if `mid` keeps what this domain had, and `new` keeps what `mid` had,
+    /// then `new` keeps what this domain had, whichever steps took it there: hides, reveals,
+    /// drains or fault reads (hv-iommu's `lemma_kept_by_trans`).
     proof fn lemma_kept_by_trans(&self, mid: &Self, new: &Self)
         requires
             self.kept_by(mid),
