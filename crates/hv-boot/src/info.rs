@@ -8,7 +8,8 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::boot::{
-    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Framebuffer, PAGE_SIZE, PhysRange, pixel_format,
+    BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Framebuffer, PAGE_SIZE, PERSISTENT_LOG_PAGES,
+    PhysRange, pixel_format,
 };
 
 #[cfg(verus_only)]
@@ -23,7 +24,7 @@ mod tests;
 verus! {
 
 /// `size_of::<BootInfo>()`.
-pub const BOOT_INFO_SIZE: u32 = 280;
+pub const BOOT_INFO_SIZE: u32 = 296;
 
 /// Where low memory ends: an AP starts in real mode, so its trampoline lies below 1 MiB.
 pub const LOW_MEMORY_END: u64 = 0x10_0000;
@@ -54,6 +55,7 @@ pub enum Range {
     Image,
     Pool,
     Trampoline,
+    PersistentLog,
     PageTables,
     Stack,
     BootInfo,
@@ -73,6 +75,8 @@ pub struct Layout {
     pub pool: Frames,
     /// The AP startup trampoline.
     pub trampoline: Frames,
+    /// The persistent log region; empty if hvloader couldn't claim it.
+    pub persistent_log: Frames,
     /// The entry page tables, which hv uses until it runs on its own.
     pub page_tables: Frames,
     /// The stack that hvloader enters hv on.
@@ -97,7 +101,8 @@ pub enum Error {
     /// The memory map isn't valid.
     Map(map::Error),
     /// A range doesn't start on a page, is empty although it's required, isn't whole pages
-    /// although it's hv's, or ends above the physical-address limit.
+    /// although it's hv's, isn't the persistent log region's size, or ends above the
+    /// physical-address limit.
     Range(Range),
     /// The AP trampoline doesn't lie below 1 MiB.
     Trampoline,
@@ -158,6 +163,7 @@ pub fn validate(
     let image = hv_frames(boot.hv.image, limit, Range::Image)?;
     let pool = hv_frames(boot.hv.pool, limit, Range::Pool)?;
     let trampoline = hv_frames(boot.hv.ap_trampoline, limit, Range::Trampoline)?;
+    let persistent_log = log_frames(boot.hv.persistent_log, limit)?;
     let page_tables = hv_frames(boot.entry.page_tables, limit, Range::PageTables)?;
     let stack = hv_frames(boot.entry.stack, limit, Range::Stack)?;
     let record = covering(boot_info, BOOT_INFO_SIZE as u64, limit, Range::BootInfo)?;
@@ -193,6 +199,7 @@ pub fn validate(
         image,
         pool,
         trampoline,
+        persistent_log,
         page_tables,
         stack,
         boot_info: record,
@@ -205,6 +212,7 @@ pub fn validate(
         image,
         pool,
         trampoline,
+        persistent_log,
         page_tables,
         stack,
         record,
@@ -217,6 +225,7 @@ pub fn validate(
         Range::Image,
         Range::Pool,
         Range::Trampoline,
+        Range::PersistentLog,
         Range::PageTables,
         Range::Stack,
         Range::BootInfo,
@@ -229,33 +238,33 @@ pub fn validate(
         assert(ranges@ =~= spec::layout(*boot, boot_info).ranges());
     }
     let mut i: usize = 0;
-    while i < 10
+    while i < 11
         invariant
             ranges@ == spec::layout(*boot, boot_info).ranges(),
-            i <= 10,
+            i <= 11,
             shaped(map@, size as nat),
             descriptors == count(map@, size as nat),
             forall|p: int, q: int|
                 #![trigger ranges@[p], ranges@[q]]
-                0 <= p < q < 10 && p < i ==> ranges@[p].disjoint(ranges@[q]),
+                0 <= p < q < 11 && p < i ==> ranges@[p].disjoint(ranges@[q]),
             forall|p: int|
                 0 <= p < i && !(#[trigger] ranges@[p]).is_empty() ==> spec::in_ram(
                     map@,
                     size as nat,
                     ranges@[p],
                 ),
-        decreases 10 - i,
+        decreases 11 - i,
     {
         let mut j = i + 1;
-        while j < 10
+        while j < 11
             invariant
                 ranges@ == spec::layout(*boot, boot_info).ranges(),
-                i < j <= 10,
+                i < j <= 11,
                 forall|p: int, q: int|
                     #![trigger ranges@[p], ranges@[q]]
-                    0 <= p < q < 10 && p < i ==> ranges@[p].disjoint(ranges@[q]),
+                    0 <= p < q < 11 && p < i ==> ranges@[p].disjoint(ranges@[q]),
                 forall|q: int| i < q < j ==> ranges@[i as int].disjoint(#[trigger] ranges@[q]),
-            decreases 10 - j,
+            decreases 11 - j,
         {
             if !disjoint(ranges[i], ranges[j]) {
                 return Err(Error::Overlap(names[i], names[j]));
@@ -263,7 +272,7 @@ pub fn validate(
             j += 1;
         }
         proof {
-            assert forall|p: int, q: int| 0 <= p < q < 10 && p < i + 1 implies ranges@[p].disjoint(
+            assert forall|p: int, q: int| 0 <= p < q < 11 && p < i + 1 implies ranges@[p].disjoint(
                 ranges@[q],
             ) by {
                 if p == i {
@@ -300,6 +309,25 @@ fn hv_frames(range: PhysRange, limit: u64, which: Range) -> (result: Result<Fram
         return Err(Error::Range(which));
     }
     placed(range.base, range.size, limit, which)
+}
+
+/// The frames of the persistent log region `range`: none if it's empty, else it must be
+/// exactly [`PERSISTENT_LOG_PAGES`] pages, placed below the frame `limit`.
+fn log_frames(range: PhysRange, limit: u64) -> (result: Result<Frames, Error>)
+    requires
+        limit <= MAX_FRAMES,
+    ensures
+        result matches Ok(frames) ==> spec::log_range(range, limit as nat) && frames
+            == spec::frames(range.base, range.size as nat),
+{
+    if range.size == 0 {
+        let start = range.base / PAGE_SIZE;
+        return Ok(Frames { start, end: start });
+    }
+    if range.size != PERSISTENT_LOG_PAGES * PAGE_SIZE {
+        return Err(Error::Range(Range::PersistentLog));
+    }
+    hv_frames(range, limit, Range::PersistentLog)
 }
 
 /// The frames that hold the `len` bytes at `base`, which must start on a page and end at or

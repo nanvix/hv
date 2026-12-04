@@ -1,0 +1,67 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+extern crate std;
+
+use std::boxed::Box;
+
+use super::*;
+
+/// Intercepts writes to IA32_TIME_STAMP_COUNTER (10h), every access to IA32_EFER (C000_0080h)
+/// and to the last MSR of each covered range, and COM1's ports 3F8h to 3FFh.
+struct Policy;
+
+impl FilterPolicy for Policy {
+    fn msr_exits(&self, msr: u32, write: bool) -> bool {
+        matches!(
+            (msr, write),
+            (0x10, true) | (0xc000_0080 | 0x1fff | 0xc000_1fff, _)
+        )
+    }
+
+    fn port_exits(&self, port: u16) -> bool {
+        (0x3f8..=0x3ff).contains(&port)
+    }
+}
+
+fn filled() -> (Filter, &'static Bitmaps) {
+    let bitmaps = Box::leak(Box::new(Bitmaps {
+        io: [u64::MAX; 1024],
+        msr: [u64::MAX; 512],
+    }));
+    bitmaps.fill(&Policy);
+    let bitmaps: &'static Bitmaps = bitmaps;
+    // SAFETY: the test never hands the filter to a processor.
+    (unsafe { Filter::new(bitmaps, 0x10_0000) }, bitmaps)
+}
+
+#[test]
+fn a_filter_intercepts_what_its_policy_does() {
+    let (filter, _) = filled();
+    assert!(filter.msr_exits(0x10, true) && !filter.msr_exits(0x10, false));
+    assert!(filter.msr_exits(0xc000_0080, false) && filter.msr_exits(0xc000_0080, true));
+    assert!(!filter.msr_exits(0xc000_0081, false) && !filter.msr_exits(0x1b, true));
+    assert!(filter.msr_exits(0x1fff, false) && filter.msr_exits(0xc000_1fff, true));
+    assert!((0x3f8..=0x3ff).all(|port| filter.port_exits(port)));
+    assert!(!filter.port_exits(0x3f7) && !filter.port_exits(0x400) && !filter.port_exits(0xffff));
+}
+
+#[test]
+fn every_access_to_an_uncovered_msr_exits() {
+    let (filter, _) = filled();
+    for msr in [0x2000, 0x4000_0000, 0xbfff_ffff, 0xc000_2000, 0xc001_0000] {
+        assert!(filter.msr_exits(msr, false) && filter.msr_exits(msr, true));
+    }
+}
+
+#[test]
+fn the_bits_sit_where_the_processor_reads_them() {
+    let (_, bitmaps) = filled();
+    // The write bitmap for low MSRs starts at byte 800h; MSR 10h is bit 0 of its byte 2.
+    assert_eq!(bitmaps.msr[0x4010 / 64], 1 << (0x4010 % 64));
+    // IA32_EFER is bit 0 of byte 10h of the read bitmap for high MSRs, at byte 400h.
+    assert_eq!(bitmaps.msr[0x2080 / 64], 1 << (0x2080 % 64));
+    // COM1 is byte 7Fh of I/O bitmap A.
+    assert_eq!(bitmaps.io[0x3f8 / 64], 0xff << (0x3f8 % 64));
+    assert_eq!(bitmaps.io[0x3f8 / 64 + 1], 0);
+}

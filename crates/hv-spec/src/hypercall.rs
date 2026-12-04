@@ -17,6 +17,8 @@ use crate::prim::*;
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
+pub mod fast_path;
+#[cfg(verus_keep_ghost)]
 pub mod memory;
 #[cfg(verus_keep_ghost)]
 pub mod partition;
@@ -38,6 +40,9 @@ pub enum Call {
     GetProperty { partition: PartitionId, prop: nat },
     SetProperty { partition: PartitionId, prop: nat, value: int },
     SetMsrPolicy { partition: PartitionId, msrs: Set<nat> },
+    /// Sets the TLFS hypercalls, by call code, that hv handles for the child's VPs
+    /// (`fast_path`).
+    SetHypercallPolicy { partition: PartitionId, codes: Set<nat> },
     FinalizePartition { partition: PartitionId },
     /// Creates VP `vp`, with the root frames `run_page` as its run page.
     CreateVp { vp: VpRef, run_page: Set<Frame> },
@@ -52,7 +57,8 @@ pub enum Call {
     /// Sets registers `regs` and the activity of VP `vp`. A TSC in `regs` sets its partition's
     /// TSC offset instead (`vp::set_state`).
     SetVpState { vp: VpRef, regs: Regs, activity: Activity },
-    /// Merges `entries` into VP `vp`'s CPUID table.
+    /// Merges `entries` into VP `vp`'s CPUID table, and resets the registers whose layout that
+    /// changes (`vp::set_cpuid`).
     SetVpCpuid { vp: VpRef, entries: Map<CpuidKey, (nat, nat, nat, nat)> },
     /// Reads what hv can virtualize for each CPUID leaf and subleaf in `queries`.
     GetSupportedCpuid { queries: Seq<(nat, nat)> },
@@ -69,6 +75,10 @@ pub enum StatsScope {
     Hv,
     Partition { partition: PartitionId },
     Vp { vp: VpRef },
+    /// hv's VM exits, by reason.
+    Exits,
+    /// The census of the frames that hv's frame table covers.
+    Frames,
 }
 
 /// One rep of a rep call: an element of the call's list, with the inputs that its header gives
@@ -135,60 +145,77 @@ pub struct Outcome {
 }
 
 /// The current privilege level of a VP with registers `regs`: its SS.DPL, as hv-hwspec's register
-/// model reads it. Only CPL 0 may call hv; hv-abi-v0 defines it.
+/// model reads it. Only CPL 0 may call hv. The ABI defines it (`abi::cpl`).
 #[verifier::opaque]
 pub open spec fn cpl(regs: Regs) -> nat {
-    arbitrary::<spec_fn(Regs) -> nat>()(regs)
+    crate::abi::cpl(regs)
 }
 
-/// The root VP's registers once hv returns `outcome` from its VMCALL; hv-abi-v0 defines them.
-/// When the call completes: the status and the reps completed in RAX, a fast call's outputs in
-/// their registers, and RIP past the VMCALL. When it continues: the new rep start index in RCX,
-/// and nothing else, so the root re-executes the same call from there. Other outputs go to the
-/// output page, root memory, which the model leaves out.
+/// The TLFS call code of a child's VMCALL from a VP with registers `regs`: bits 15:0 of the
+/// control word, which the TLFS's 64-bit form passes in RCX and its 32-bit form in EAX. The ABI
+/// defines it (`abi::child::call_code`).
 #[verifier::opaque]
-pub open spec fn vmcall_return(regs: Regs, outcome: Outcome) -> Regs {
-    arbitrary::<spec_fn(Regs, Outcome) -> Regs>()(regs, outcome)
+pub open spec fn child_code(regs: Regs) -> nat {
+    crate::abi::child::call_code(regs)
 }
 
-/// `s` once the root VP on `cpu` resumes from its VMCALL with `outcome`.
-pub open spec fn returned(s: State, cpu: CpuId, outcome: Outcome) -> State {
+/// The root VP's registers once hv returns `outcome` from its VMCALL, which is `len` bytes long
+/// (the VM exit reports the instruction's length, prefixes included); the ABI defines them
+/// (`abi::vmcall_return`). When the call completes: the status and the reps completed in RAX, a
+/// fast call's outputs in their registers, and RIP past the VMCALL. When it continues: the new rep
+/// start index in RCX, and nothing else, so the root re-executes the same call from there. Other
+/// outputs go to the output page, root memory, which the model leaves out.
+#[verifier::opaque]
+pub open spec fn vmcall_return(regs: Regs, outcome: Outcome, len: nat) -> Regs {
+    crate::abi::vmcall_return(regs, outcome, len)
+}
+
+/// `s` once the root VP on `cpu` resumes from its VMCALL, `len` bytes long, with `outcome`.
+pub open spec fn returned(s: State, cpu: CpuId, outcome: Outcome, len: nat) -> State {
     let r = VpRef { partition: ROOT, index: cpu };
-    s.with_vp(r, Vp { regs: vmcall_return(s.vp(r).regs, outcome), ..s.vp(r) })
+    s.with_vp(r, Vp { regs: vmcall_return(s.vp(r).regs, outcome, len), ..s.vp(r) })
 }
 
-/// The root VP on `cpu`, at CPL 0, executes VMCALL with `call`, and hv returns `outcome`. Only the
-/// root's kernel calls hv: a VMCALL from the root's user mode, and every child's, is an exit
-/// instead (`exit::Exit::Vmcall`).
+/// The root VP on `cpu`, at CPL 0, executes VMCALL with `call`, and hv returns `outcome`. The
+/// VMCALL is `len` bytes long, since prefixes may precede it. Only the root's kernel calls hv: a
+/// VMCALL from the root's user mode, and every child's, is an exit instead (`exit::Exit::Vmcall`).
 pub open spec fn hypercall(
     pre: State,
     post: State,
     cpu: CpuId,
     call: Hypercall,
     outcome: Outcome,
+    len: nat,
 ) -> bool {
     &&& pre.cpus.contains_key(cpu)
     &&& pre.cpus[cpu].mode is Root
     &&& cpl(pre.vp(VpRef { partition: ROOT, index: cpu }).regs) == 0
     &&& match call {
-        Hypercall::Simple { call } => simple(pre, post, cpu, call, outcome),
-        Hypercall::Rep { reps, start } => rep::rep_call(pre, post, cpu, reps, start, outcome),
+        Hypercall::Simple { call } => simple(pre, post, cpu, call, outcome, len),
+        Hypercall::Rep { reps, start } => rep::rep_call(pre, post, cpu, reps, start, outcome, len),
         Hypercall::Malformed { start, code } => {
             &&& outcome.status == Some(Status::Invalid { code })
             &&& outcome.reps == start
             &&& outcome.out.len() == 0
-            &&& post == returned(pre, cpu, outcome)
+            &&& post == returned(pre, cpu, outcome, len)
         },
     }
 }
 
 /// A simple call completes. A valid call succeeds, with its effect and output, except that one
 /// that needs hv metadata may fail with `InsufficientMemory`; an invalid one fails with
-/// `Invalid`, and a status code that says why. A failed call has no effect. DispatchVp's root VP resumes only when the VP exits
-/// (`exit::to_root`), with the exit message.
-pub open spec fn simple(pre: State, post: State, cpu: CpuId, call: Call, outcome: Outcome) -> bool {
+/// `Invalid`, and a status code that says why. A failed call has no effect. DispatchVp's root VP
+/// resumes only when the VP exits (`exit::to_root`), with the exit message.
+pub open spec fn simple(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    call: Call,
+    outcome: Outcome,
+    len: nat,
+) -> bool {
     let out = outcome.out;
-    let failed = out.len() == 0 && post == returned(pre, cpu, outcome);
+    let failed = out.len() == 0 && post == returned(pre, cpu, outcome, len);
     &&& outcome.reps == 0
     &&& match outcome.status {
         Some(Status::Success) => {
@@ -196,9 +223,9 @@ pub open spec fn simple(pre: State, post: State, cpu: CpuId, call: Call, outcome
             &&& out.len() == 1
             &&& output(pre, call, out[0])
             &&& post == if call is DispatchVp {
-                effect(pre, cpu, call, out[0])
+                effect(pre, cpu, call, out[0], len)
             } else {
-                returned(effect(pre, cpu, call, out[0]), cpu, outcome)
+                returned(effect(pre, cpu, call, out[0], len), cpu, outcome, len)
             }
         },
         Some(Status::Invalid { code }) => !valid(pre, call) && explains(pre, call, code) && failed,
@@ -212,30 +239,36 @@ pub open spec fn needs_memory(call: Call) -> bool {
     call is CreatePartition || call is CreateVp || call is SetVpCpuid
 }
 
-/// Whether ABI status `code` says why simple call `call` isn't valid in `s`. hv-abi-v0 defines
-/// it.
+/// Whether ABI status `code` says why simple call `call` isn't valid in `s`: the status of one
+/// of the call's preconditions that fails (`abi::explain::call_explains`).
 #[verifier::opaque]
 pub open spec fn explains(s: State, call: Call, code: nat) -> bool {
-    arbitrary::<spec_fn(State, Call, nat) -> bool>()(s, call, code)
+    crate::abi::explain::call_explains(s, call, code)
 }
 
-/// Whether ABI status `code` says why rep `r` isn't valid in `s`. hv-abi-v0 defines it.
+/// Whether ABI status `code` says why rep `r` isn't valid in `s`: the status of one of the rep's
+/// preconditions that fails (`abi::explain::rep_call_explains`).
 #[verifier::opaque]
 pub open spec fn rep_explains(s: State, r: Rep, code: nat) -> bool {
-    arbitrary::<spec_fn(State, Rep, nat) -> bool>()(s, r, code)
+    crate::abi::explain::rep_call_explains(s, r, code)
 }
 
 /// What hv can virtualize for CPUID leaf and subleaf `query`, from which the VMM builds its VPs'
-/// CPUID tables. hv-abi-v0 defines it.
+/// CPUID tables: nothing in the hypervisor range, which is the VMM's, and elsewhere what the CPU
+/// supports and hv can isolate (`abi::cpu_support`).
 #[verifier::opaque]
 pub open spec fn supported_cpuid(query: (nat, nat)) -> (nat, nat, nat, nat) {
-    arbitrary::<spec_fn((nat, nat)) -> (nat, nat, nat, nat)>()(query)
+    if crate::exit::hypervisor_leaf(query.0) {
+        (0, 0, 0, 0)
+    } else {
+        crate::abi::cpu_support(query)
+    }
 }
 
 /// When simple call `call` is valid in `s`.
 pub open spec fn valid(s: State, call: Call) -> bool {
     match call {
-        Call::CreatePartition => true,
+        Call::CreatePartition => partition::has_room(s),
         Call::DeletePartition { partition } => partition::deletable(s, partition),
         Call::GetProperty { partition, prop } => {
             s.partitions.contains_key(partition) && s.partitions[partition].props.contains_key(prop)
@@ -244,9 +277,20 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             partition::in_setup(s, partition) && partition::property_valid(prop, value)
         },
         Call::SetMsrPolicy { partition, msrs } => {
-            partition::in_setup(s, partition) && msrs.subset_of(partition::handleable_msrs())
+            &&& partition::in_setup(s, partition)
+            &&& msrs.subset_of(partition::handleable_msrs())
+            &&& fast_path::msr_policy_valid(s, partition, msrs)
         },
-        Call::FinalizePartition { partition } => partition::in_setup(s, partition),
+        Call::SetHypercallPolicy { partition, codes } => {
+            partition::in_setup(s, partition) && fast_path::hypercall_policy_valid(
+                s,
+                partition,
+                codes,
+            )
+        },
+        Call::FinalizePartition { partition } => {
+            partition::in_setup(s, partition) && fast_path::needs_met(s.partitions[partition])
+        },
         Call::CreateVp { vp, run_page } => {
             &&& partition::in_setup(s, vp.partition)
             &&& vp.index < vp::max_vps()
@@ -263,11 +307,17 @@ pub open spec fn valid(s: State, call: Call) -> bool {
                 Some(vector) => vector == 2 || 16 <= vector <= 255,
                 None => true,
             }
-            &&& vp::state_valid(s.vp(vp).regs.union_prefer_right(dirty), s.vp(vp).activity)
+            &&& vp::state_valid(
+                s.platform,
+                s.vp(vp).regs.union_prefer_right(dirty),
+                s.vp(vp).activity,
+            )
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {
-            vp::idle_child_vp(s, vp) && vp::values_valid(s.vp(vp), regs)
+            &&& vp::idle_child_vp(s, vp)
+            &&& vp::values_valid(s.vp(vp), regs)
+            &&& vp::page_regs_valid(s.partitions[vp.partition], regs)
         },
         Call::SetVpCpuid { vp, entries } => {
             &&& partition::in_setup(s, vp.partition)
@@ -287,13 +337,15 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             StatsScope::Hv => true,
             StatsScope::Partition { partition } => s.is_child(partition),
             StatsScope::Vp { vp } => s.is_child(vp.partition) && s.has_vp(vp),
+            StatsScope::Exits => true,
+            StatsScope::Frames => true,
         },
     }
 }
 
 /// The effect of valid simple call `call` on `s`, by the root VP on `cpu`, with output `out`.
-/// DispatchVp hands the CPU to the VP.
-pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output) -> State {
+/// DispatchVp hands the CPU to the VP, and the CPU keeps the length of the VMCALL, `len`.
+pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat) -> State {
     match call {
         Call::CreatePartition => partition::create(s, out->id),
         Call::DeletePartition { partition } => partition::delete(s, partition),
@@ -304,6 +356,11 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output) -> State 
             value,
         ),
         Call::SetMsrPolicy { partition, msrs } => partition::set_msr_policy(s, partition, msrs),
+        Call::SetHypercallPolicy { partition, codes } => partition::set_hypercall_policy(
+            s,
+            partition,
+            codes,
+        ),
         Call::FinalizePartition { partition } => partition::finalize(s, partition),
         Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::delete(s, vp),
@@ -311,6 +368,7 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output) -> State 
             vp::take_inputs(s, vp, dirty, event),
             cpu,
             vp,
+            len,
         ),
         Call::SetVpState { vp, regs, activity } => vp::set_state(s, vp, regs, activity, out->value),
         Call::SetVpCpuid { vp, entries } => vp::set_cpuid(s, vp, entries),
@@ -323,7 +381,8 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output) -> State 
 /// on guest memory, and LogRead's and Stats' on hv's log and counters, which the model leaves
 /// out; guest-pt-walker specifies TranslateGva against hv-hwspec. A VP's TSC is the host's TSC
 /// plus its partition's offset, so GetVpState may read any TSC, and SetVpState reports the
-/// offset it sets.
+/// offset it sets. GetVpState reads the hypercall page's registers from the VP's partition
+/// (`vp::read_regs`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
         Call::CreatePartition => out is Partition && partition::unused(s, out->id),
@@ -333,9 +392,7 @@ pub open spec fn output(s: State, call: Call, out: Output) -> bool {
         Call::GetVpState { vp, ids, dirty } => {
             let tsc = vp::tsc_register();
             &&& out is State
-            &&& out->regs.remove(tsc) == s.vp(vp).regs.union_prefer_right(dirty).restrict(
-                ids,
-            ).remove(tsc)
+            &&& out->regs.remove(tsc) == vp::read_regs(s, vp, ids, dirty).remove(tsc)
             &&& out->regs.contains_key(tsc) == ids.contains(tsc)
         },
         Call::SetVpState { vp: _, regs, activity: _ } => if regs.contains_key(vp::tsc_register()) {
