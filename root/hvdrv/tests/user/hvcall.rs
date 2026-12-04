@@ -170,7 +170,7 @@ pub(crate) fn properties(file: &File) -> Outcome {
         ENOENT,
         "another file's",
     )?;
-    // The fake hv lacks SET_HYPERCALL_POLICY, as an hv without fast paths does, so the call is
+    // The fake hv lacks SET_HYPERCALL_POLICY, as an hv from before the call does, so the call is
     // made once hvdrv has checked the partition.
     let (result, status) = set_hypercall_policy(file, id);
     fails(result, EOPNOTSUPP, "SET_HYPERCALL_POLICY")?;
