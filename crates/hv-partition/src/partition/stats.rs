@@ -1,13 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What GetStats reports of the partitions and the pool (hv-abi's `HvStats` and
-//! `PartitionStats`). hv-abi fixes none of the values, and a call on anything but a child fails.
+//! What GetStats reports of the partitions, the pool, and the VPs (hv-abi's `HvStats`,
+//! `PartitionStats`, and `VpStats`), and of the frame table (hv-abi's `FrameStats`). hv-abi fixes
+//! none of the values, and a call on anything but a child, or on a VP that it doesn't have, fails.
 //! A child's counts are its address space's (`spec::counted_child`), which its memory calls keep:
 //! the guest frames that it maps, which its view holds, and the pool frames that hold its tables.
-//! So what Stats says of a child depends only on its view and on the pool (T6).
+//! So what Stats says of a child's memory depends only on its view and on the pool (T6). Its VPs,
+//! and their counters, are the VP directory's, whose dispatches keep the counters.
 
 use super::*;
+use hv_abi_verus::diag::VpStats;
+use hv_mm::frames::Census;
+#[cfg(verus_only)]
+use hv_spec::prim::VpRef;
 
 #[cfg(verus_keep_ghost)]
 pub(super) mod proofs;
@@ -26,9 +32,8 @@ pub struct Counts {
 }
 
 /// What GetStats reports of a child: its VPs, the guest pages that its memory maps (a large
-/// mapping maps 512), and the pool frames that hold its address space's tables. Its VPs' records
-/// are pool frames that hold its metadata too; they join `pool_frames` once the VP port counts
-/// them.
+/// mapping maps 512), and the pool frames that hold its metadata, its address space's tables and
+/// its VPs' records (hv-abi's `PartitionStats`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionCounts {
     pub vps: u32,
@@ -88,9 +93,20 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         Counts { partitions, pool_frames: adjust(free, used, 0), pool_free: free }
     }
 
-    /// Child `p`'s counts, or `None` if `p` isn't a child: the guest frames that its address space
-    /// maps, which `p`'s view holds, and the pool frames that hold its tables. Its VPs are other
-    /// components'.
+    /// The frame table's census: how many of its frames each owner holds, in constant time.
+    pub fn census(&self) -> (census: Census)
+        requires
+            self.wf(),
+        ensures
+            census.frames == census.hv + census.root + census.shared + census.pool_free
+                + census.pool_used + census.reserved,
+    {
+        self.frames.census()
+    }
+
+    /// Child `p`'s counts, or `None` if `p` isn't a child: its VPs, the guest frames that its
+    /// address space maps, which `p`'s view holds, and the pool frames that hold its metadata: its
+    /// tables and its VPs' records, which the table keeps disjoint.
     pub fn partition_counts(&self, p: u64) -> (counts: Option<PartitionCounts>)
         requires
             self.wf(),
@@ -101,15 +117,52 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& counts is Some <==> s.is_child(p as nat)
                     &&& counts matches Some(c) ==> c.mapped_pages == s.aspace(p as nat).len()
                 },
-            counts matches Some(c) ==> c.pool_frames == self.table_frames(p as nat).len(),
+            counts matches Some(c) ==> (self.metadata(p as nat).len() <= u64::MAX ==> c.pool_frames
+                == self.metadata(p as nat).len()),
     {
         let i = self.slot(p)?;
         let child = self.child_at(i);
         proof {
             proofs::lemma_counted_slot(*self, p as nat);
             proofs::lemma_counts(self.child(p as nat));
+            vstd::set_lib::lemma_set_disjoint_lens(
+                self.child(p as nat).space.tables(),
+                self.vps.metadata(p as nat),
+            );
         }
-        Some(PartitionCounts { vps: 0, mapped_pages: child.mapped, pool_frames: child.tables })
+        let (vps, frames) = (self.vps.vp_count(i as u16), self.vps.vp_frames(i as u16));
+        let pool_frames = adjust(child.tables, frames, 0);
+        Some(PartitionCounts { vps, mapped_pages: child.mapped, pool_frames })
+    }
+
+    /// The counters of VP `vp` of child `p`, or why there are none: `p` isn't a child, or has no
+    /// such VP. A dispatch may change them meanwhile, so the call holds no VP.
+    pub fn vp_counts(&self, p: u64, vp: u32, _pre: Ghost<State>) -> (r: Result<VpStats, Error>)
+        requires
+            self.refines(_pre@),
+        ensures
+            ({
+                let v = VpRef { partition: p as nat, index: vp as nat };
+                match r {
+                    Ok(_) => _pre@.is_child(p as nat) && _pre@.has_vp(v),
+                    Err(Error::Invalid(Reason::Partition)) => !_pre@.is_child(p as nat),
+                    Err(Error::Invalid(Reason::VpIndex)) => _pre@.is_child(p as nat)
+                        && !_pre@.has_vp(v),
+                    _ => false,
+                }
+            }),
+    {
+        let i = match self.slot(p) {
+            Some(i) => i,
+            None => return Err(Error::Invalid(Reason::Partition)),
+        };
+        proof {
+            assert(_pre@.partitions[p as nat] == self.child_view(p as nat));
+        }
+        if !self.vps.exists(i as u16, vp) {
+            return Err(Error::Invalid(Reason::VpIndex));
+        }
+        Ok(self.vps.stats(i as u16, vp))
     }
 }
 
