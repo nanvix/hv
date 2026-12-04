@@ -17,8 +17,8 @@ use hv_abi_verus::policy::XSAVE_COMPONENTS;
 use hv_hypercall::page::Page;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
-use hv_partition::ports::NoMemory;
 use hv_partition::ports::vps::*;
+use hv_partition::ports::{AddressSpace, NoMemory};
 use vstd::prelude::{Ghost, Seq};
 
 /// What CreateVp records of a VP: the pool frames that hold its control block, registers, and
@@ -332,7 +332,15 @@ impl Vps for Directory {
         self.tsc
     }
 
-    fn translate(&self, p: u16, i: u32, gva_page: u64, flags: u64) -> (u32, u64) {
+    fn translate<A: AddressSpace>(
+        &self,
+        _space: &A,
+        p: u16,
+        i: u32,
+        _dirty: &[(u32, u128)],
+        gva_page: u64,
+        flags: u64,
+    ) -> (u32, u64) {
         assert!(self.exists(p, i) && flags < 16);
         assert!(self.phases.get(&p) == Some(&Phase::Setup) || self.held == Some((p, i)));
         // The double maps the first 4096 guest-virtual pages 0x100 pages up.

@@ -196,7 +196,7 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             lemma_idle(s, v);
             idle_code(s, v)
         },
-        Call::TranslateGva { vp: v, gva: _ } => {
+        Call::TranslateGva { vp: v, .. } => {
             lemma_idle(s, v);
             idle_code(s, v)
         },
