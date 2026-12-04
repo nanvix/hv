@@ -300,7 +300,8 @@ fn plans_and_intercepts_set_their_controls() {
 #[test]
 fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     // CVE-2015-5307 and CVE-2015-8104: without these exits, a guest can keep its processor
-    // delivering #DB or #AC forever, so hv-virt enters a child's block only with them.
+    // delivering #DB or #AC forever, so hv-virt enters a child's block only with them. A child's
+    // #MC exits too, since hv takes the machine check itself (#1018).
     let (caps, mut block) = block_of(true);
     block.set_translation(0x20_0000, 1);
     assert!(block.child() && !translated().1.child());
@@ -319,7 +320,10 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     let x = asked.for_child();
     assert!(x.child_safe() && caps.offer().allows(x));
     block.set_intercepts(x);
-    assert_eq!(block.vmcs.unchecked.exception_bitmap, (1 << 1) | (1 << 17));
+    assert_eq!(
+        block.vmcs.unchecked.exception_bitmap,
+        (1 << 1) | (1 << 17) | (1 << 18)
+    );
     assert!(block.vmcs.check(&caps));
 }
 
@@ -358,6 +362,37 @@ fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
 }
 
 #[test]
+fn an_exits_state_takes_the_form_that_the_view_reads() {
+    let (_, mut block) = translated();
+    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
+    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
+    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
+    assert!(canonicalize(&mut block.vmcs.checked.guest));
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
+}
+
+#[test]
+fn a_state_that_the_view_cant_express_isnt_canonical() {
+    let cases: [fn(&mut VmcsGuest); 6] = [
+        |g| g.link_pointer = 0,
+        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
+        |g| g.interruptibility = 3,
+        |g| g.interruptibility = 1,
+        |g| g.interruptibility = 4,
+        // A pending debug exception in a transaction (RTM).
+        |g| g.pending_debug = 0x1_0000,
+        |g| g.gdtr_limit = 0x1_0000,
+    ];
+    for (i, change) in cases.into_iter().enumerate() {
+        let (_, mut block) = translated();
+        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+        change(&mut block.vmcs.checked.guest);
+        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+    }
+}
+
+#[test]
 fn the_guests_efer_decides_its_ia32e_mode() {
     // A 64-bit state as linux-direct-boot loads it into the root's block: paging with PAE, EFER.LME
     // and LMA, a busy 64-bit TSS, and a 64-bit code segment.
@@ -392,35 +427,4 @@ fn the_guests_efer_decides_its_ia32e_mode() {
     block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
     assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0);
     assert!(block.vmcs.check(&caps));
-}
-
-#[test]
-fn an_exits_state_takes_the_form_that_the_view_reads() {
-    let (_, mut block) = translated();
-    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
-    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
-    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
-    assert!(canonicalize(&mut block.vmcs.checked.guest));
-    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
-    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
-}
-
-#[test]
-fn a_state_that_the_view_cant_express_isnt_canonical() {
-    let cases: [fn(&mut VmcsGuest); 6] = [
-        |g| g.link_pointer = 0,
-        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
-        |g| g.interruptibility = 3,
-        |g| g.interruptibility = 1,
-        |g| g.interruptibility = 4,
-        // A pending debug exception in a transaction (RTM).
-        |g| g.pending_debug = 0x1_0000,
-        |g| g.gdtr_limit = 0x1_0000,
-    ];
-    for (i, change) in cases.into_iter().enumerate() {
-        let (_, mut block) = translated();
-        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
-        change(&mut block.vmcs.checked.guest);
-        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
-    }
 }

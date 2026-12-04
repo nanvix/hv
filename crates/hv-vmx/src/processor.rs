@@ -198,6 +198,101 @@ impl Cpu {
             g,
         )
     }
+
+    /// Writes this processor's host state, and the controls that `block` enters with here
+    /// (`entry_controls`), into the block, which leaves its view as it was: `enter`'s first step.
+    fn ready(&self, block: &mut Block)
+        requires
+            self.shared.allows(old(block).guest().intercepts),
+        ensures
+            final(block).vmcs.checked.host == self.host,
+            final(block).vmcs.checked.controls == self.entry_controls(old(block)),
+            final(block).vmcs.checked.guest == old(block).vmcs.checked.guest,
+            final(block).vmcs.unchecked == (vmcs::Unchecked {
+                host_sysenter_cs: self.host_sysenter_cs,
+                ..old(block).vmcs.unchecked
+            }),
+            *final(block) == (Block {
+                vmcs: Vmcs {
+                    checked: final(block).vmcs.checked,
+                    unchecked: final(block).vmcs.unchecked,
+                    ..old(block).vmcs
+                },
+                ..*old(block)
+            }),
+            final(block).guest() == old(block).guest(),
+            final(block).vmcs.checked.controls.io_bitmap_a == old(
+                block,
+            ).vmcs.checked.controls.io_bitmap_a,
+            final(block).vmcs.checked.controls.io_bitmap_b == old(
+                block,
+            ).vmcs.checked.controls.io_bitmap_b,
+            final(block).vmcs.checked.controls.msr_bitmap == old(
+                block,
+            ).vmcs.checked.controls.msr_bitmap,
+    {
+        proof {
+            use_type_invariant(self);
+            assert(crate::offer::spec::offer(self.caps@).allows(block.guest().intercepts));
+        }
+        block.vmcs.checked.host = copy_host(&self.host);
+        block.vmcs.unchecked.host_sysenter_cs = self.host_sysenter_cs;
+        // The entry takes what this processor forces on and allows, and the IA-32e mode control
+        // from the guest's EFER, as `valid` checks them.
+        let ghost entered = block.vmcs.checked.controls;
+        block.vmcs.checked.controls = self.controls_for(block);
+        proof {
+            crate::vmcs::proofs::lemma_adopted_view(
+                self.caps@,
+                entered,
+                block.nested_root,
+                block.vp_tag,
+                block.vmcs.checked.guest.efer,
+                block.vmcs.unchecked.exception_bitmap,
+            );
+            assert(block.guest().regs =~= old(block).guest().regs);
+        }
+    }
+
+    /// Decodes the exit that `raw` describes (`exits::decode`), and puts the guest state that it
+    /// saved in the form that hv-virt's view reads (`block::canonicalize`), which leaves the view as
+    /// it was: `None` if that state isn't canonical, or fails the entry checks here.
+    fn take(&self, raw: &run::Exit, block: &mut Block) -> (r: Option<ExitInfo>)
+        ensures
+            final(block).vmcs.checked.controls == old(block).vmcs.checked.controls,
+            final(block).vmcs.checked.host == old(block).vmcs.checked.host,
+            *final(block) == (Block {
+                vmcs: Vmcs { checked: final(block).vmcs.checked, ..old(block).vmcs },
+                ..*old(block)
+            }),
+            r matches Some(info) ==> {
+                &&& final(block).guest() == old(block).guest()
+                &&& self.spec_valid(final(block))
+                &&& crate::block::spec::canonical_guest(final(block).vmcs.checked.guest)
+                &&& info.wf()
+                &&& old(block).guest().allows_exit(info.exit)
+                &&& info.exit.entered()
+                &&& info.reason == raw.reason
+            },
+    {
+        // `valid` comes from `passes`, without the checks' own definitions.
+        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
+        hide(spec::accepts);
+        hide(spec::host_ok);
+        hide(vmcs::spec::adopted);
+        hide(view::spec::in_mode);
+        hide(crate::caps::spec::requirements_met);
+        let info = exits::decode(raw, block);
+        let ghost decoded = *block;
+        if crate::block::canonicalize(&mut block.vmcs.checked.guest) && self.passes(block) {
+            proof {
+                assert(block.guest().regs =~= decoded.guest().regs);
+            }
+            Some(info)
+        } else {
+            None
+        }
+    }
 }
 
 impl Processor for Cpu {
@@ -307,33 +402,34 @@ impl Processor for Cpu {
         }
     }
 
+    #[verifier::spinoff_prover]
     fn enter(&mut self, block: &mut Block) -> (info: ExitInfo) {
+        // Each path takes `valid` and `controls_ok` from `passes` and `lemma_adopted_again`, and
+        // the adopted controls' view from `ready`, without their definitions.
+        hide(hv_hwspec::vmx::entry::vm_entry_checks_pass);
+        hide(spec::accepts);
+        hide(spec::controls_pass);
+        hide(spec::host_ok);
+        hide(spec::plain);
+        hide(run::spec::ran);
+        hide(vmcs::spec::adopted);
+        hide(view::spec::in_mode);
+        hide(crate::caps::spec::requirements_met);
         proof {
             use_type_invariant(&*self);
-            assert(crate::offer::spec::offer(self.caps@).allows(block.guest().intercepts));
         }
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
-        block.vmcs.checked.host = copy_host(&self.host);
-        block.vmcs.unchecked.host_sysenter_cs = self.host_sysenter_cs;
-        // The entry takes what this processor forces on and allows, and the IA-32e mode control
-        // from the guest's EFER, as `valid` checks them.
         let ghost entered = block.vmcs.checked.controls;
-        block.vmcs.checked.controls = self.controls_for(block);
-        proof {
-            crate::vmcs::proofs::lemma_adopted_view(
-                self.caps@,
-                entered,
-                block.nested_root,
-                block.vp_tag,
-                block.vmcs.checked.guest.efer,
-                block.vmcs.unchecked.exception_bitmap,
-            );
-            assert(block.guest().regs =~= old(block).guest().regs);
-        }
+        self.ready(block);
         let saved = save(&block.vmcs);
         // SAFETY: the block's VMCS is current here, its host state is this processor's, and its
         // controls confine the guest to what hv gave it.
         let ran = unsafe { run::run(&self.caps, &mut block.vmcs) };
+        if matches!(ran, Err(run::NotRun::Failed(_))) {
+            // A VMX instruction failed although the shadow passed the checks, which leaves the
+            // VMCS's launch state unknown: the processor stops there.
+            stall();
+        }
         block.vmcs.checked.controls.event = 0;
         block.vmcs.checked.controls.event_error_code = 0;
         block.vmcs.checked.controls.entry_instruction_length = 0;
@@ -349,26 +445,20 @@ impl Processor for Cpu {
                 old(block).vmcs.checked.guest.efer,
             );
         }
+        // The exit reason, which hv's exit statistics count: 0 if no exit reached the processor.
+        let mut reason: u32 = 0;
         let decoded = match ran {
             Ok(exit) => {
-                let info = exits::decode(&exit, block);
-                let ghost decoded = *block;
-                if crate::block::canonicalize(&mut block.vmcs.checked.guest) && self.passes(block) {
-                    proof {
-                        assert(block.guest().regs =~= decoded.guest().regs);
-                    }
-                    Some(info)
-                } else {
-                    None
-                }
+                reason = exit.reason;
+                self.take(&exit, block)
             },
             Err(_) => None,
         };
         if let Some(info) = decoded {
             return info;
         }
-        // The guest didn't run, or the state that its exit saved fails the checks or falls
-        // outside the form that hv-virt's view reads.
+        // The shadow failed the checks, so the guest didn't run, or the state that its exit saved
+        // fails them or falls outside the form that hv-virt's view reads.
 
         block.vmcs.checked.guest = saved.guest;
         block.vmcs.gprs = saved.gprs;
@@ -377,7 +467,12 @@ impl Processor for Cpu {
         if !self.passes(block) {
             stall();
         }
-        ExitInfo { exit: Exit::Unsupported { reason: u32::MAX }, insn_len: 0, interrupted: None }
+        ExitInfo {
+            exit: Exit::Unsupported { reason: u32::MAX },
+            insn_len: 0,
+            interrupted: None,
+            reason,
+        }
     }
 
     /// INVEPT and INVVPID single-context, falling back to all-context for a tag that they can't
