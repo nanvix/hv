@@ -8,7 +8,8 @@ use vstd::prelude::*;
 
 use super::spec::*;
 use super::*;
-use crate::table::build::spec::{booted, initial, with_ranges};
+use crate::table::build::proofs::{lemma_with_ranges, lemma_with_ranges_dom};
+use crate::table::build::spec::{booted, covered, initial, with_ranges};
 
 verus! {
 
@@ -65,54 +66,6 @@ pub(super) proof fn lemma_unit_range(units: Seq<Unit>, k: int)
     assert(units[k].valid());
     lemma_register_bytes(units[k].size);
     lemma_touched(units[k].base as nat, units[k].last());
-}
-
-/// Frame `f` lies in one of `ranges`.
-pub open spec fn covered(ranges: Seq<Range>, f: nat) -> bool {
-    exists|i: int| 0 <= i < ranges.len() && ranges[i].start <= f < #[trigger] ranges[i].end()
-}
-
-/// Giving the frames of `ranges` owner `v` gives `f` that owner if a range holds it, and leaves
-/// it as it was otherwise.
-proof fn lemma_with_ranges(m: Map<Frame, FrameState>, ranges: Seq<Range>, v: FrameState, f: Frame)
-    requires
-        m.contains_key(f),
-    ensures
-        with_ranges(m, ranges, v).contains_key(f),
-        with_ranges(m, ranges, v)[f] == if covered(ranges, f) {
-            v
-        } else {
-            m[f]
-        },
-    decreases ranges.len(),
-{
-    if ranges.len() > 0 {
-        let rest = ranges.drop_last();
-        lemma_with_ranges(m, rest, v, f);
-        if covered(ranges, f) && !covered(rest, f) {
-            let i = choose|i: int|
-                0 <= i < ranges.len() && ranges[i].start <= f < #[trigger] ranges[i].end();
-            if i < rest.len() {
-                assert(rest[i] == ranges[i]);
-            }
-        }
-        if covered(rest, f) {
-            let i = choose|i: int|
-                0 <= i < rest.len() && rest[i].start <= f < #[trigger] rest[i].end();
-            assert(ranges[i] == rest[i]);
-        }
-    }
-}
-
-/// Giving the frames of `ranges` an owner keeps the frames.
-proof fn lemma_with_ranges_dom(m: Map<Frame, FrameState>, ranges: Seq<Range>, v: FrameState)
-    ensures
-        with_ranges(m, ranges, v).dom() == m.dom(),
-    decreases ranges.len(),
-{
-    if ranges.len() > 0 {
-        lemma_with_ranges_dom(m, ranges.drop_last(), v);
-    }
 }
 
 /// The table that hv boots with from the DMAR reserves every frame that an RMRR touches, when the

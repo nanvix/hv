@@ -86,7 +86,7 @@ pub(crate) proof fn lemma_adopted_again(
     let (ap, a1, a2, ae) = (now.pin, now.proc1, now.proc2, now.entry);
     assert({
         &&& ((fp & 0xffff_ffff) | (ap as u64 & 0x29)) as u32 == ap
-        &&& ((f1 & 0xffff_ffff) | 0x9200_0000 | (a1 as u64 & 0x6040_0c84) | (if a1 & 0x18_0000
+        &&& ((f1 & 0xffff_ffff) | 0x9200_0008 | (a1 as u64 & 0x6040_0c84) | (if a1 & 0x18_0000
             == 0x18_0000 {
             0x18_0000u64
         } else {
@@ -100,7 +100,7 @@ pub(crate) proof fn lemma_adopted_again(
     }) by (bit_vector)
         requires
             ap == ((fp & 0xffff_ffff) | (pin as u64 & 0x29)) as u32,
-            a1 == ((f1 & 0xffff_ffff) | 0x9200_0000 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+            a1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (proc1 as u64 & 0x6040_0c84) | (if proc1
                 & 0x18_0000 == 0x18_0000 {
                 0x18_0000u64
             } else {
@@ -197,7 +197,7 @@ proof fn lemma_controls_split(
     }) by (bit_vector)
         requires
             ep == ((fp & 0xffff_ffff) | (pin as u64 & 0x29)) as u32,
-            e1 == ((f1 & 0xffff_ffff) | 0x9200_0000 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+            e1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (proc1 as u64 & 0x6040_0c84) | (if proc1
                 & 0x18_0000 == 0x18_0000 {
                 0x18_0000u64
             } else {
@@ -209,7 +209,7 @@ proof fn lemma_controls_split(
             pe == ((fe & 0xffff_ffff) | 0xc004) as u32 & !0x200,
             f1 & 0xffff_ffff & !0xf600_65f2u64 == 0,
             fe & 0xffff_ffff & !0xd1ffu64 == 0,
-            0xb240_0484u64 & !(f1 >> 32) == 0,
+            0xb258_0c8cu64 & !(f1 >> 32) == 0,
             0xc204u64 & !(fe >> 32) == 0,
             proc1 & 0x40_0000 != 0 ==> pin & 8 != 0,
             (pin & 0x20 != 0) == (pin & 8 != 0),
@@ -527,7 +527,7 @@ pub(crate) proof fn lemma_valid_splits(caps: VmxCaps, host: VmcsHost, b: Block)
         &&& 0xc204u64 & (1u64 << 15u64) != 0 && 0xc204u64 & (1u64 << 9u64) != 0
     }) by (bit_vector)
         requires
-            e1 == ((f1 & 0xffff_ffff) | 0x9200_0000 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+            e1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (proc1 as u64 & 0x6040_0c84) | (if proc1
                 & 0x18_0000 == 0x18_0000 {
                 0x18_0000u64
             } else {
@@ -578,7 +578,7 @@ pub(crate) proof fn lemma_controls_ok(caps: VmxCaps, shared: Shared, host: VmcsH
     // The controls that the CPU forces on, plus the ones that hv and the block chose, which the
     // CPU allows: hv's because hv requires them, and the block's exits because the capabilities
     // that they were checked against are within the CPU's offer.
-    let chosen1 = 0x9200_0000u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000
+    let chosen1 = 0x9200_0008u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000
         == 0x18_0000 {
         0x18_0000u64
     } else {
@@ -603,7 +603,7 @@ pub(crate) proof fn lemma_controls_ok(caps: VmxCaps, shared: Shared, host: VmcsH
     }) by (bit_vector)
         requires
             pp == ((fp & 0xffff_ffff) | (pin as u64 & 0x29)) as u32,
-            p1 == ((f1 & 0xffff_ffff) | 0x9200_0000 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+            p1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (proc1 as u64 & 0x6040_0c84) | (if proc1
                 & 0x18_0000 == 0x18_0000 {
                 0x18_0000u64
             } else {
@@ -613,7 +613,7 @@ pub(crate) proof fn lemma_controls_ok(caps: VmxCaps, shared: Shared, host: VmcsH
                 & 0x40)) as u32,
             px == ((fx & 0xffff_ffff) | 0x3c_0204) as u32,
             pe == ((fe & 0xffff_ffff) | 0xc004) as u32 & !0x200,
-            chosen1 == 0x9200_0000u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000
+            chosen1 == 0x9200_0008u64 | (proc1 as u64 & 0x6000_0c80) | (if proc1 & 0x18_0000
                 == 0x18_0000 {
                 0x18_0000u64
             } else {
@@ -621,7 +621,7 @@ pub(crate) proof fn lemma_controls_ok(caps: VmxCaps, shared: Shared, host: VmcsH
             }),
             chosen2 == 0xa2u64 | (0x0410_1008u64 & (f2 >> 32)) | (proc2 as u64 & 0x40),
             0x29u64 & !(fp >> 32) == 0 && fp & 0xffff_ffff & !0x3fu64 == 0,
-            0xb240_0484u64 & !(f1 >> 32) == 0 && f1 & 0xffff_ffff & !0xf600_65f2u64 == 0,
+            0xb258_0c8cu64 & !(f1 >> 32) == 0 && f1 & 0xffff_ffff & !0xf600_65f2u64 == 0,
             0xa2u64 & !(f2 >> 32) == 0 && f2 & 0xffff_ffff & !0xa2u64 == 0,
             0x3c_0204u64 & !(fx >> 32) == 0 && fx & 0xffff_ffff & !0x3f_6fffu64 == 0,
             0xc204u64 & !(fe >> 32) == 0 && fe & 0xffff_ffff & !0xd1ffu64 == 0,
