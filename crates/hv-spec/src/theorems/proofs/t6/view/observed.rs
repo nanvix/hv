@@ -137,9 +137,13 @@ pub proof fn lemma_observed_exit(
                         crate::exit::proofs::lemma_flush_done_shape(s2, v, info);
                     },
                 }
+                // The pre-states' partitions differ only in their generations, which the call
+                // neither reads nor writes, so the post-states' differ only there too.
                 let (a, b) = (s1.partitions[p], s2.partitions[p]);
                 assert(b == Partition { ept_gen: b.ept_gen, ..a });
-                lemma_view_with_partition(s1, s2, p, t1.partitions[p], t2.partitions[p]);
+                let (a2, b2) = (t1.partitions[p], t2.partitions[p]);
+                assert(b2 == Partition { ept_gen: b2.ept_gen, ..a2 });
+                lemma_view_with_partition(s1, s2, p, a2, b2);
             } else if crate::exit::page_exit(v, exit) {
                 match exit {
                     crate::exit::Exit::Msr { msr, write } => {

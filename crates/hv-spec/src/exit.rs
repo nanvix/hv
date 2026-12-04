@@ -110,8 +110,8 @@ pub enum Exit {
     /// VMCALL other than a hypercall: a child's, which is a Hyper-V hypercall that hv forwards to
     /// its VMM (OpenVMM's hv1 emulator), or one from the root outside CPL 0, such as from its user
     /// mode, which gets #UD. Only the root's kernel calls hv (`hypercall::hypercall`). For a child
-    /// whose hypercall page hv keeps, the calls that the TLFS refuses are `VmcallRefused`, and
-    /// those in the child's hypercall policy `FastCall`, so neither reaches the VMM.
+    /// whose hypercall page hv keeps, the calls that the TLFS refuses exit as `VmcallRefused`, and
+    /// the calls in the child's hypercall policy exit as `FastCall`, so neither reaches the VMM.
     Vmcall,
     /// A child's VMCALL that the TLFS refuses, while hv keeps the child's hypercall page
     /// (`keeps_page`): outside protected mode, above CPL 0, or with the page disabled
@@ -119,7 +119,8 @@ pub enum Exit {
     VmcallRefused,
     /// A child's VMCALL of a call in its hypercall policy, while hv keeps the child's hypercall
     /// page and the TLFS doesn't refuse it: hv handles the call itself (`flush::fast_call`), with
-    /// the input that it read from the child's input page (`flush::child_call`).
+    /// the input that it read from the child's input page (`flush::child_call`). A VP whose
+    /// remote flush is still in progress makes no call: it stays in hv until `FlushDone`.
     FastCall { input: Option<Seq<u8>> },
     /// hv completes a child's remote flush once none of its targets can still use a guest
     /// translation cached before it (`flush::flushed`), and resumes the VP past its VMCALL.
@@ -552,6 +553,7 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
             &&& keeps_page(part)
             &&& !refused(regs, part.hypercall_page)
             &&& part.hypercall_policy.contains(crate::hypercall::child_code(regs))
+            &&& !part.flushes.contains_key(v.index)
             &&& post == flush::fast_call(pre, v, flush::child_call(regs, input), info)
         },
         Exit::FlushDone => {
