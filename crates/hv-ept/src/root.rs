@@ -1,14 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The root's identity EPT (docs/architecture/memory.md): each frame that the root may reach, at
-//! its own address, readable, writable, and executable, with the memory type that the host's
-//! physical-type map gives it, and IPAT clear, so that the root's PAT applies (PLAN §4.3).
+//! The root's identity tables (docs/architecture/memory.md), EPT on VMX and NPT on SVM: each frame
+//! that the root may reach, at its own address, readable, writable, and executable, with the
+//! memory type that the host's physical-type map gives it, and the root's PAT combining with it
+//! (EPT: IPAT clear; PLAN §4.3).
 
 use vstd::prelude::*;
 
-use hv_paging::ept::{Attrs, Ept};
+use hv_paging::ept::Ept;
 use hv_paging::mem::{FrameAlloc, TableMem};
+use hv_paging::nested::{MemType, Nested, Rights};
 use hv_paging::table::PageTable;
 
 #[cfg(verus_only)]
@@ -23,11 +25,11 @@ mod tests;
 
 verus! {
 
-/// The end of the guest-physical addresses that 4-level EPT translates: 256 TiB.
+/// The end of the guest-physical addresses that 4-level nested paging translates: 256 TiB.
 pub const GPA_END: u64 = 0x1_0000_0000_0000;
 
-/// Frames that the root reaches at their own addresses, with the EPT memory type of their
-/// mappings: UC (0), WC (1), WT (4), WP (5), or WB (6).
+/// Frames that the root reaches at their own addresses, with the memory type of their mappings,
+/// by its code (`MemType::code`): UC (0), WC (1), WT (4), WP (5), or WB (6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Run {
     /// The address of the first frame, 4 KiB aligned.
@@ -37,19 +39,20 @@ pub struct Run {
     pub memtype: u8,
 }
 
-/// What the processor supports: the large pages of IA32_VMX_EPT_VPID_CAP, and MAXPHYADDR.
+/// What the processor supports: the large pages of its nested paging (VMX: IA32_VMX_EPT_VPID_CAP),
+/// and MAXPHYADDR.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Caps {
-    /// Bit 16: an EPT PDE may map a 2 MiB page.
+    /// A level-2 entry may map a 2 MiB page (VMX: bit 16).
     pub page_2m: bool,
-    /// Bit 17: an EPT PDPTE may map a 1 GiB page.
+    /// A level-3 entry may map a 1 GiB page (VMX: bit 17).
     pub page_1g: bool,
     /// MAXPHYADDR (CPUID.80000008H:EAX\[7:0\]).
     pub maxphyaddr: u64,
 }
 
-/// The end of the frames that the root's EPT maps, and that hold its tables: 2^MAXPHYADDR, but
-/// no more than [`GPA_END`].
+/// The end of the frames that the root's tables map, and that hold them: 2^MAXPHYADDR, but no
+/// more than [`GPA_END`].
 fn max_phys(caps: Caps) -> (max: u64)
     requires
         spec::caps_ok(caps),
@@ -71,7 +74,7 @@ fn max_phys(caps: Caps) -> (max: u64)
     }
 }
 
-/// Whether the root's EPT can map `r`, below `max`.
+/// Whether the root's tables can map `r`, below `max`.
 fn run_ok(r: &Run, max: u64) -> (ok: bool)
     requires
         max <= GPA_END,
@@ -90,7 +93,7 @@ fn run_ok(r: &Run, max: u64) -> (ok: bool)
     memtype && r.start < max && size <= max - r.start
 }
 
-/// Whether the root's EPT can map `runs` on a processor with `caps`: [`spec::valid`].
+/// Whether the root's tables can map `runs` on a processor with `caps`: [`spec::valid`].
 pub fn check(runs: &[Run], caps: Caps) -> (ok: bool)
     ensures
         ok == spec::valid(runs@, caps),
@@ -134,35 +137,51 @@ pub enum Error {
     OutOfMemory,
 }
 
-/// The root's identity EPT, as deposits and withdrawals change it: the frames of the runs that
-/// it was built from, with their memory types, but those that it hid, which the root can't
-/// reach. A hidden frame keeps the slot that it left in the tables, so it comes back without
-/// memory.
-pub struct RootEpt<M: TableMem> {
-    table: PageTable<Ept, M>,
+/// The root's identity tables, of format `F`, as deposits and withdrawals change them: the frames
+/// of the runs that they were built from, with their memory types, but those that they hid, which
+/// the root can't reach. A hidden frame keeps the slot that it left in the tables, so it comes
+/// back without memory.
+pub struct Root<F: Nested, M: TableMem> {
+    table: PageTable<F, M>,
     #[allow(dead_code)]
     types: Ghost<IMap<u64, u8>>,
     #[allow(dead_code)]
     hidden: Ghost<Set<u64>>,
 }
 
+/// The root's identity tables on VMX: an EPT.
+pub type RootEpt<M> = Root<Ept, M>;
+
 /// The attributes of the root's mappings with memory type `memtype`.
-fn attrs(memtype: u8) -> (a: Attrs)
+fn attrs<F: Nested>(memtype: u8) -> (a: F::Attrs)
     ensures
-        a == spec::attrs(memtype),
+        a == spec::attrs::<F>(memtype),
+        F::attrs_wf(a),
 {
-    Attrs { read: true, write: true, execute: true, memtype, ipat: false, mark: false }
+    let rights = Rights { read: true, write: true, execute: true };
+    let m = match MemType::from_code(memtype) {
+        Some(m) => m,
+        None => MemType::Uncacheable,
+    };
+    proof {
+        F::lemma_page(rights, m, true, false);
+    }
+    F::make_page(rights, m, true, false)
 }
 
-/// Builds the root's identity EPT for `runs` in `mem`, which holds no table, with frames from
-/// `alloc`: 4-level tables that map each frame of the runs at its own address, readable,
-/// writable, and executable, with the run's memory type and IPAT clear, and nothing else
-/// ([`spec::identity`]). They use 1 GiB and 2 MiB pages wherever `caps` and the runs allow. Their
-/// frames come from `alloc`, which held none of them before. If `alloc` runs out of frames, the
-/// tables built so far stay allocated: hv builds the root's EPT once, at boot, where that failure
-/// stops hv.
-pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r:
-    Result<PageTable<Ept, M>, Error>)
+/// Builds the root's identity tables, of format `F`, for `runs` in `mem`, which holds no table,
+/// with frames from `alloc`: 4-level tables that map each frame of the runs at its own address,
+/// readable, writable, and executable, with the run's memory type and the root's PAT combining
+/// with it, and nothing else ([`spec::identity`]). They use 1 GiB and 2 MiB pages wherever `caps`
+/// and the runs allow. Their frames come from `alloc`, which held none of them before. If `alloc`
+/// runs out of frames, the tables built so far stay allocated: hv builds the root's tables once,
+/// at boot, where that failure stops hv.
+pub fn build<F: Nested, M: TableMem, A: FrameAlloc>(
+    runs: &[Run],
+    caps: Caps,
+    mem: M,
+    alloc: &mut A,
+) -> (r: Result<PageTable<F, M>, Error>)
     requires
         mem.inv(),
         mem.contents().dom() =~= Set::<u64>::empty(),
@@ -177,7 +196,7 @@ pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc
                 &&& t.spec_levels() == 4
                 &&& t.spec_max_leaf() == spec::max_leaf(caps)
                 &&& t.spec_max_phys() == spec::max_phys(caps)
-                &&& spec::identity(t@, runs@)
+                &&& spec::identity::<F>(t@, runs@)
                 &&& t.frames() <= final(alloc).used()
                 &&& final(alloc).used().difference(t.frames()) == old(alloc).used()
             },
@@ -218,32 +237,32 @@ pub fn build<M: TableMem, A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc
             t.frames() <= alloc.used(),
             alloc.used().difference(t.frames()) == old(alloc).used(),
             k <= runs@.len(),
-            spec::mapped(t@, runs@, k as int),
+            spec::mapped::<F>(t@, runs@, k as int),
         decreases runs@.len() - k,
     {
         let r = &runs[k];
         let ghost pre = t;
         proof {
             proofs::lemma_run(*r, caps);
-            proofs::lemma_run_unmapped(t@, runs@, caps, k as int);
+            proofs::lemma_run_unmapped::<F>(t@, runs@, caps, k as int);
         }
-        match t.map_range(alloc, r.start, r.start, r.pages, attrs(r.memtype)) {
+        match t.map_range(alloc, r.start, r.start, r.pages, attrs::<F>(r.memtype)) {
             Ok(()) => {},
             Err(_) => return Err(Error::OutOfMemory),
         }
         proof {
-            proofs::lemma_map_run(pre@, t@, runs@, caps, k as int);
+            proofs::lemma_map_run::<F>(pre@, t@, runs@, caps, k as int);
         }
         k += 1;
     }
     proof {
-        proofs::lemma_identity(t@, runs@, caps);
+        proofs::lemma_identity::<F>(t@, runs@, caps);
     }
     Ok(t)
 }
 
-impl<M: TableMem> RootEpt<M> {
-    /// Builds the root's identity EPT for `runs`, as [`build`] does, with no frame hidden.
+impl<F: Nested, M: TableMem> Root<F, M> {
+    /// Builds the root's identity tables for `runs`, as [`build`] does, with no frame hidden.
     pub fn new<A: FrameAlloc>(runs: &[Run], caps: Caps, mem: M, alloc: &mut A) -> (r: Result<
         Self,
         Error,
@@ -268,19 +287,15 @@ impl<M: TableMem> RootEpt<M> {
                 Err(Error::OutOfMemory) => spec::valid(runs@, caps),
             },
     {
-        let table = build(runs, caps, mem, alloc)?;
-        let ept = RootEpt {
-            table,
-            types: Ghost(spec::run_types(runs@)),
-            hidden: Ghost(Set::empty()),
-        };
+        let table = build::<F, M, A>(runs, caps, mem, alloc)?;
+        let ept = Root { table, types: Ghost(spec::run_types(runs@)), hidden: Ghost(Set::empty()) };
         proof {
             proofs::lemma_new(ept, runs@, caps);
         }
         Ok(ept)
     }
 
-    /// The address of the root table, which the EPT pointer names.
+    /// The address of the root table, which the EPT pointer (VMX) or the nested CR3 (SVM) names.
     pub fn root(&self) -> (root: u64)
         ensures
             root == self.table().spec_root(),
@@ -353,7 +368,7 @@ impl<M: TableMem> RootEpt<M> {
                     ).history()[k],
                 forall|k: int|
                     old(self).history().len() <= k < self.history().len()
-                        ==> crate::child::spec::translations::<Ept>(
+                        ==> crate::child::spec::translations::<F>(
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),
@@ -423,7 +438,7 @@ impl<M: TableMem> RootEpt<M> {
             proofs::lemma_hidden(*self, frame);
             self.table.lemma_disciplined_start();
         }
-        self.table.remap(frame, 1, frame, attrs(memtype));
+        self.table.remap(frame, 1, frame, attrs::<F>(memtype));
         self.types = Ghost(self.types@.insert(frame, memtype));
         self.hidden = Ghost(self.hidden@.remove(frame));
         proof {
@@ -508,7 +523,7 @@ impl<M: TableMem> RootEpt<M> {
                     ).history()[k],
                 forall|k: int|
                     old(self).history().len() <= k < self.history().len()
-                        ==> crate::child::spec::translations::<Ept>(
+                        ==> crate::child::spec::translations::<F>(
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),
@@ -517,7 +532,7 @@ impl<M: TableMem> RootEpt<M> {
         {
             proof {
                 self.table.lemma_leaf(b);
-                assert(spec::reaches(self.table()@(b), self.types(), self.hidden(), b));
+                assert(spec::reaches::<F>(self.table()@(b), self.types(), self.hidden(), b));
                 proofs::lemma_old_or_new_pages(*old(self), *self);
             }
             let leaf = match self.table.lookup(b) {
@@ -573,12 +588,12 @@ impl<M: TableMem> RootEpt<M> {
         }
     }
 
-    /// Gives the frames of `run`, which the root's EPT maps or hid, the run's memory type: the
+    /// Gives the frames of `run`, which the root's tables map or hid, the run's memory type: the
     /// root's MTRR writes change the host physical-type map. It first splits the large pages
     /// that cross the run's ends, with tables from `alloc`, so that the other pages keep their
     /// size; if `alloc` runs out, the memory types are unchanged. A hidden frame keeps its slot,
     /// and takes the new type when it comes back. While processors run the root, call
-    /// [`RootEpt::split_at`] and [`RootEpt::retype_within`] instead, and have them flush in
+    /// [`Root::split_at`] and [`Root::retype_within`] instead, and have them flush in
     /// between: a processor must never hold the translation of a split page together with
     /// translations of its parts of another memory type (the SDM's TLB rules for page-size
     /// changes; CVE-2018-12207).
@@ -666,8 +681,8 @@ impl<M: TableMem> RootEpt<M> {
         Ok(())
     }
 
-    /// Gives the frames of `run`, which the root's EPT maps or hid, the run's memory type, when no
-    /// page crosses the run's ends ([`RootEpt::split_at`]). It splits no page, so it needs no
+    /// Gives the frames of `run`, which the root's tables map or hid, the run's memory type, when
+    /// no page crosses the run's ends ([`Root::split_at`]). It splits no page, so it needs no
     /// memory and keeps every boundary that no page crossed. A hidden frame keeps its slot, and
     /// takes the new type when it comes back.
     pub fn retype_within(&mut self, run: Run)
@@ -742,7 +757,7 @@ impl<M: TableMem> RootEpt<M> {
                     ).history()[k],
                 forall|k: int|
                     old(self).history().len() <= k < self.history().len()
-                        ==> crate::child::spec::translations::<Ept>(
+                        ==> crate::child::spec::translations::<F>(
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),
@@ -754,7 +769,7 @@ impl<M: TableMem> RootEpt<M> {
             proof {
                 self.table.lemma_leaf(gpa);
                 assert(types.contains_key(gpa));
-                assert(spec::reaches(self.table()@(gpa), self.types(), self.hidden(), gpa));
+                assert(spec::reaches::<F>(self.table()@(gpa), self.types(), self.hidden(), gpa));
             }
             match self.table.lookup(gpa) {
                 Some(leaf) => {
@@ -772,14 +787,14 @@ impl<M: TableMem> RootEpt<M> {
                         assert(leaf.addr == gpa);
                         assert(!(leaf.addr < end < leaf.addr + s));
                     }
-                    self.table.protect(gpa, leaf.level, attrs(run.memtype));
+                    self.table.protect(gpa, leaf.level, attrs::<F>(run.memtype));
                     self.types = Ghost(spec::retyped(types, run, (gpa + size) as u64));
                     proof {
                         proofs::lemma_retype_page(pre, *self, gpa, run, types);
                         proofs::lemma_retyped_pages(pre, *self);
                         proofs::lemma_write_history(pre, *self, *old(self));
                         proofs::lemma_page_end(pre, gpa);
-                        let a = spec::attrs(run.memtype);
+                        let a = spec::attrs::<F>(run.memtype);
                         proofs::lemma_protect_clean(pre, *self, gpa, a, (gpa + size) as u64);
                         proofs::lemma_protect_clean(pre, *self, gpa, a, end);
                         assert forall|c: u64|
