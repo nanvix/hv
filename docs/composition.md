@@ -125,11 +125,16 @@ From those, `o1::hold::call` gives what the CPU caches at the hold's end: `cpu_o
 (`lemma_hold_cpu`, #1293). `o1::hold::system` gives it for every CPU (`cpus_ok`, `lemma_hold_cpus`, #1303).
 Besides the run loop's facts at the hold's start and end, they take three premises for each CPU:
 - the CPU holds no pair of a partition that the hold created, which has no VPs yet;
-- at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue is to give
-  this premise and the previous one;
-- each EPT is `settled` at the hold's end: no table has left it since its current generation began. This is to
-  follow from `settled` at the hold's start and the calls' `kept`: #1292 for the partitions that the hold keeps,
-  and a clause to follow for the ones that it creates.
+- at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue (world-switch)
+  is to give this premise and the previous one, with the traces themselves;
+- each EPT is `settled` at the hold's end: no table has left it since its current generation began. It follows
+  from `settled` at the hold's start and the calls' `kept`: its clauses on each EPT's new generations and drops for
+  the partitions that the hold keeps (#1292, `lemma_settled_kept`), and one for those that it creates (#1307).
+
+With those, `lemma_system_hold` gives `system_ok` at the hold's end (in review), deriving each EPT's `settled` there.
+It takes `memory_ok` there, which `o1::hold::units` gives from each IOMMU's trace through the hold
+(`lemma_memory_hold`, #1305), and the running clause there. The traces and the running clause are obligations on
+the run loop's glue ([T4's table](#t4-for-the-caches-that-the-cpus-really-hold-in-review)).
 
 Guests' writes between calls keep both: writes to frames that hold no table keep what fills read (#1032), and
 guests' writes miss the tables (#1047). A guest's write reaches only a frame that its
@@ -480,3 +485,5 @@ models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it w
 | Distinct partitions' EPT roots differ, so a CPU's fill for one partition caches nothing tagged as another's (`lemma_cpu_fill`'s premise) | Verified: a child's root table is one of its own tables, and `Partitions::new` checks that the root's is one of hv's frames, which no call takes (`lemma_roots`, `lemma_fill_tags`) |
 | The tables that a call drops from an EPT join the quarantine, `dead` (`lemma_cpu_call`'s premise) | Verified: every table that a partition's changes dropped since hv last released its quarantined tables is quarantined with it (`drops`, in the table's invariant). An unmap drops only tables that it unlinks, which the quarantine takes; changes of rights, maps and the root's changes drop none |
 | When hv releases a dropped table, no memory of its EPT since the wait's generation began reaches it (`lemma_cpu_release`'s premise) | Verified: the quarantined tables are in no memory of their EPT from the start of the partition's generation on (`unreached`, in the table's invariant), so walks from there visit none of them (`lemma_release_ok`) |
+| Each CPU's trace through a hold of the table's lock, which `lemma_system_hold` takes (`hold_trace`): the CPU's cache and protocol steps, from its state at the hold's start to its state at the end, with the CPU holding no pair of a partition that the hold created, which has no VPs yet, and running, at each fill, a partition of the table at the hold's start or end; and each IOMMU's trace through the hold, handed to `o1::hold::units` (`traced`) | Open, an obligation on the run loop's glue (world-switch), with #774's chain. The traces take H1 and the two timeline premises of "TLB fills", which stay hypotheses there |
+| At the end of a hold of the table's lock, each CPU that runs a partition runs the one that hv-spec says, in the context of its next or last VM entry, with that partition's EPT pointer, and hv-spec's CPU is the protocol's (`abs_cpu`): `system_ok`'s running clause, which `lemma_system_hold` takes | Open, an obligation on the run loop's glue (world-switch), to discharge with the run loop's protocol steps (#1206), after #774's chain. The per-CPU traces through a hold can't give it: `abs_cpu` reads each CPU's protocol state, which the CPUs' own protocol steps change during the hold, and the traces don't model hv-spec's steps for the other CPUs' protocol steps |
