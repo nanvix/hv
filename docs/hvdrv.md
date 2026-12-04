@@ -116,20 +116,21 @@ it withdraws before it frees it, since the page may hold a child's state.
 **Memory.** `MAP_GPA` pins the caller's memory with `FOLL_LONGTERM`: for writing if the guest's rights include
 writing, and for reading alone otherwise. Memory for a writable mapping must be anonymous, memfd, or hugetlbfs memory
 that the caller may write: Linux refuses to pin a shared mapping of a regular file for writing for the long term. A
-mapping without write rights, such as a ROM's, takes only memory that the caller could make writable itself, so a
-child reads only memory that its VMM could write (owner decision, 2026-12-03): private anonymous memory, or shmem
-that the caller maps shared, memfds included, through a mapping that may still become writable. So a memfd's
-read-only mapping made after a write seal (`F_SEAL_WRITE`, `F_SEAL_FUTURE_WRITE`) fails (`EFAULT`), since it can't
-become writable, and so does memory sealed with `mseal`, or a mapping of a regular file or of hugetlbfs. hvdrv checks
-a batch's mappings and pins its pages under one hold of the caller's mmap lock, so no remapping comes between the
-check and the pin. Linux unshares copy-on-write memory before it pins it for reading for the long term, so the guest
-still sees what the caller writes there later. hvdrv maps the memory with batched `MapGpaPages` calls, as a large
-page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has physically contiguous and 2 MiB-aligned
-memory behind it (aligning the memory and the guest range to 2 MiB, and backing them with huge pages, makes that so),
-and 4 KiB pages elsewhere. Between batches, hvdrv lets other work run on its CPU, as a kernel that only preempts
-voluntarily needs, and a fatal signal stops a long `MAP_GPA` (`EINTR`). A batch of large pages is a single one, which
-covers about as many guest pages as a batch of 4 KiB pages: hv's work in a call grows with the guest pages it
-covers, and the CPU can't reschedule until the call returns. A mapping can't overlap another (`EEXIST`).
+mapping without write rights, such as one of RAM that a child's chipset makes read-only, takes only memory that the
+caller could make writable itself, so a child reads only memory that its VMM could write (owner decision, 2026-12-03):
+private anonymous memory, or shmem that the caller maps shared, memfds included, through a mapping that may still
+become writable. So a memfd's read-only mapping made after a write seal (`F_SEAL_WRITE`, `F_SEAL_FUTURE_WRITE`) fails
+(`EFAULT`), since it can't become writable, and so does memory sealed with `mseal`, or a mapping of a regular file or
+of hugetlbfs. hvdrv checks a batch's mappings and pins its pages under one hold of the caller's mmap lock, so no
+remapping comes between the check and the pin. Linux unshares copy-on-write memory before it pins it for reading for
+the long term, so the guest still sees what the caller writes there later. hvdrv maps the memory with batched
+`MapGpaPages` calls, as a large page wherever 2 MiB of the guest range, at a 2 MiB-aligned guest address, has
+physically contiguous and 2 MiB-aligned memory behind it (aligning the memory and the guest range to 2 MiB, and
+backing them with huge pages, makes that so), and 4 KiB pages elsewhere. Between batches, hvdrv lets other work run on
+its CPU, as a kernel that only preempts voluntarily needs, and a fatal signal stops a long `MAP_GPA` (`EINTR`). A
+batch of large pages is a single one, which covers about as many guest pages as a batch of 4 KiB pages: hv's work in a
+call grows with the guest pages it covers, and the CPU can't reschedule until the call returns. A mapping can't
+overlap another (`EEXIST`).
 A `MAP_GPA` that fails leaves nothing of its
 range mapped or pinned: hvdrv unmaps what its earlier batches mapped, which can't fail, and unpins the memory. So the
 caller can retry the same call. `UNMAP_GPA` takes a range that covers whole mappings, and holes, as OpenVMM unmaps:
