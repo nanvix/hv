@@ -18,10 +18,11 @@ use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
 use vstd::prelude::*;
 
-use super::known::{HostKey, Known};
+use super::known::{HostKey, Known, Stable};
 use super::spec::{
-    Entry, control_writes, entered, entry, guest_writes, host_key, host_known, host_of,
-    host_writes, made, passes, ran, segment_writes, writes,
+    Entry, control_writes, entered, entry, entry_writes, guest_writes, host_key, host_known,
+    host_of, host_writes, made, passes, ran, segment_writes, stable_key, stable_known, stable_of,
+    writes,
 };
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Vmcs, field};
@@ -318,6 +319,42 @@ pub proof fn lemma_host_insert(m: Map<u32, u64>, e: u32, x: u64)
     ensures
         forall|k: HostKey| #[trigger]
             host_known(m, k) && !host_key(e) ==> host_known(m.insert(e, x), k),
+{
+}
+
+/// A VMCS that holds shadow `v`'s stable control fields gets `v`'s control writes from
+/// `entry_writes` alone: the others change nothing. `write_controls` skips them on this.
+pub proof fn lemma_controls_known(w: Map<u32, u64>, v: Vmcs)
+    requires
+        stable_known(w, stable_of(v)),
+    ensures
+        control_writes(w, v) == entry_writes(w, v),
+{
+    reveal(control_writes);
+    assert(control_writes(w, v) =~= entry_writes(w, v));
+}
+
+/// After `v`'s control writes, the VMCS holds `v`'s stable control fields.
+pub proof fn lemma_controls_written(w: Map<u32, u64>, v: Vmcs)
+    ensures
+        stable_known(control_writes(w, v), stable_of(v)),
+{
+    reveal(control_writes);
+}
+
+/// Every stable control field survives an entry (`vmx::survives`), so the copy of them holds
+/// across one.
+pub proof fn lemma_stable_kept(m: Map<u32, u64>)
+    ensures
+        forall|s: Stable| #[trigger] stable_known(m, s) ==> stable_known(vmx::kept(m), s),
+{
+}
+
+/// A write to a field other than a stable control one keeps the copy of them.
+pub proof fn lemma_stable_insert(m: Map<u32, u64>, e: u32, x: u64)
+    ensures
+        forall|s: Stable| #[trigger]
+            stable_known(m, s) && !stable_key(e) ==> stable_known(m.insert(e, x), s),
 {
 }
 
