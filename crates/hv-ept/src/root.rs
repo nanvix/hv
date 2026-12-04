@@ -353,7 +353,7 @@ impl<M: TableMem> RootEpt<M> {
                     ).history()[k],
                 forall|k: int|
                     old(self).history().len() <= k < self.history().len()
-                        ==> crate::child::spec::translations(
+                        ==> crate::child::spec::translations::<Ept>(
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),
@@ -508,7 +508,7 @@ impl<M: TableMem> RootEpt<M> {
                     ).history()[k],
                 forall|k: int|
                     old(self).history().len() <= k < self.history().len()
-                        ==> crate::child::spec::translations(
+                        ==> crate::child::spec::translations::<Ept>(
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),
@@ -742,7 +742,7 @@ impl<M: TableMem> RootEpt<M> {
                     ).history()[k],
                 forall|k: int|
                     old(self).history().len() <= k < self.history().len()
-                        ==> crate::child::spec::translations(
+                        ==> crate::child::spec::translations::<Ept>(
                         #[trigger] self.history()[k],
                         old(self).table().spec_root(),
                     ) == old(self).pages(),

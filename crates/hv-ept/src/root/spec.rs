@@ -211,7 +211,9 @@ impl<M: TableMem> RootEpt<M> {
 
     /// What each memory in the history translates each guest frame to.
     pub open spec fn memories(&self) -> Seq<Map<nat, Page>> {
-        self.history().map_values(|m: Map<u64, Seq<u64>>| translations(m, self.table().spec_root()))
+        self.history().map_values(
+            |m: Map<u64, Seq<u64>>| translations::<Ept>(m, self.table().spec_root()),
+        )
     }
 
     /// Whether the history extends `old`'s, and the memories that the tables went through since
