@@ -78,7 +78,7 @@ flowchart LR
   call does bounded work: a partition is deleted only once the root has unmapped its memory and deleted its VPs.
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
-the boot preconditions: no chipset or firmware lock bit is open, which hv is to check at boot (not implemented yet),
+the boot preconditions: no chipset or firmware lock bit is open, which hv is to check at boot (in review),
 and SMT is off unless enabled explicitly.
 
 T6 is stated over what a child observes, its view (owner decision, 2026-12-03): its VPs' architectural state,
@@ -135,11 +135,12 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
 models describe. It is to refuse to start while a chipset or firmware lock bit is open, because the root could then
-remap memory or move the IOMMU's registers underneath the models; that check isn't implemented yet. It also refuses
-to start unless VT-d supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and
-it refuses units in caching mode (CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). If
-QEMU's q35 machine leaves the lock bits open, an explicit, documented dev-only override will let hv start there,
-without that guarantee.
+remap memory underneath the models; that check is in review. The registers that have no lock bit, such as the
+IOMMU's register windows, are to be kept in place by a root policy, which is planned. hv also refuses to start
+unless VT-d supports draining and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and it
+refuses units in caching mode (CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35
+machine has no lock bits, so an explicit, documented dev-only override will let hv start there, without that
+guarantee.
 
 **Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so hv doesn't assume that it passes
 the entry checks again: the backend checks the saved state against an executable refinement of the entry checks, and
@@ -282,8 +283,9 @@ memory meanwhile holds the old tables unchanged, and then one write links it.
   its calls on another's. They carry only the root's decisions, never register state, and T6 leaves them out, as it
   does timing.
 - Hardware behavior beyond the models, errata, firmware, and SMM.
-- Whether the lock bits that hv is to check cover every register that could remap memory or move the IOMMU: the
-  [threat model](../threat-model.md) assumes they do.
+- Whether the lock bits that hv is to check, and the root policy planned for the registers that have none, cover
+  every register that could remap memory or move the IOMMU: the [threat model](../threat-model.md) assumes they
+  will.
 - The root-side software, and the root's behavior toward its children, including its devices' DMA into their RAM.
 - Liveness and timing: for example, how long a shootdown takes.
 - That hv meets the end-to-end obligation ([above](#the-abstract-model)). Each verified crate refines its own
