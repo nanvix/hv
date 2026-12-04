@@ -311,6 +311,11 @@ impl UnsafeSettings {
     /// later, does DMA without translation and can reach any memory, hv's included. QEMU's
     /// intel-iommu lists its devices explicitly.
     pub const VTD_WITHOUT_CATCH_ALL: u32 = 1 << 0;
+    /// `unsafe_unlocked_platform` in `hv.toml`: hv starts even if it can't tell that firmware
+    /// closed the platform's lock bits, on a host bridge whose locks it doesn't know or with a lock
+    /// left open. Then the root may remap memory around hv, or write SMM code, which runs above
+    /// hv. QEMU's q35 has none of these locks.
+    pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
 }
 
 const _: () = {
