@@ -102,14 +102,24 @@ fn enter(x: u8) {
         union => (),
         _ => unsafe { core::arch::asm!("vmresume") },
     }
+    match x {
+        #[cfg(test)]
+        union if x > 1 => (),
+        _ => unsafe { core::arch::asm!("vmlaunch") },
+    }
 }
+#[cfg(test)]
+union Words<T> { vmwrite: T }
+#[cfg(test)]
+union Bytes where u8: Copy { vmlaunch: u8 }
 "#;
     assert_eq!(
         uses(source),
         [
             (6, "vmwrite", false),
             (7, "vmlaunch", false),
-            (11, "vmresume", true)
+            (11, "vmresume", true),
+            (16, "vmlaunch", true)
         ]
     );
 }

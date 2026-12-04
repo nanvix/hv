@@ -248,9 +248,15 @@ fn test_item(tokens: &[TokenTree], i: usize) -> Option<usize> {
     }
     let keyword = text(k);
     // `union` and `macro_rules` are keywords only in a declaration, so elsewhere, as in a match
-    // arm's binding, they're names.
+    // arm's binding, they're names: a union's name comes before its fields, its generics, or its
+    // `where`, and a guard's `if` is no name.
     let name = match keyword.as_str() {
-        "union" => !matches!(tokens.get(k + 1), Some(TokenTree::Ident(_))),
+        "union" => {
+            !(matches!(tokens.get(k + 1), Some(TokenTree::Ident(_)))
+                && (is_group(tokens, k + 2, Delimiter::Brace)
+                    || is_punct(tokens, k + 2, '<')
+                    || text(k + 2) == "where"))
+        }
         "macro_rules" => !is_punct(tokens, k + 1, '!'),
         _ => false,
     };
