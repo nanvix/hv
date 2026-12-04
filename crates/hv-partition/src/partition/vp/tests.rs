@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 use hv_mm::table::Owner;
 
 use super::*;
+use crate::doubles::vps::{INVALID, RFLAGS, Record};
 use crate::partition::tests::{Table, table};
 use crate::ports::Rights;
-use crate::ports::vps::mock::{INVALID, RFLAGS, Record};
 
 /// The CPU that the tests' calls come from. The VPs that the tests run, run on CPU 3.
 const ME: u32 = 0;
