@@ -434,6 +434,7 @@ impl Processor for Cpu {
         self.tags = Ghost(self.tags@.insert(block.guest().nested_root));
         let ghost entered = block.vmcs.checked.controls;
         self.ready(block);
+        let ghost prepared = *block;
         let saved = save(&block.vmcs);
         let soft = block.vmcs.soft;
         let controls = &block.vmcs.checked.controls;
@@ -507,7 +508,7 @@ impl Processor for Cpu {
             // injection that the entry planned is still pending.
             block.vmcs.soft = soft;
             proof {
-                assert(block.guest().regs =~= old(block).guest().regs);
+                proofs::lemma_put_back(prepared, *block);
             }
             return ExitInfo {
                 exit: Exit::MachineCheck { entry: true },
