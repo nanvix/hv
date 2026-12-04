@@ -543,7 +543,8 @@ firmware's memory map at ExitBootServices; the firmware tables (ACPI, SMBIOS); t
 hvloader reserved for hv, hv's deposit-pool limit, the most partitions that hv hosts, the root's included (from 1 to
 16,384; 256 unless `hv.toml` sets it), and the persistent log region; the address space and stack at hv's entry; the
 root's payloads (kernel, initramfs, command line); and development-only settings that weaken hv's protections, all
-clear by default (`unsafe_vtd_without_catch_all` in `hv.toml`). hv rejects a record whose magic or version it doesn't
+clear by default (`unsafe_vtd_without_catch_all` and `unsafe_unlocked_platform` in `hv.toml`). hv rejects a record
+whose magic or version it doesn't
 know.
 
 The persistent log region is 17 pages of RAM that keep hv's log across a warm reset

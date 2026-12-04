@@ -24,6 +24,7 @@ mod gdt;
 ))]
 mod hooks;
 mod idt;
+mod locks;
 mod log;
 mod mce;
 mod memory;
@@ -112,6 +113,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let _boot = log::start_persistent(layout.persistent_log);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
+    // Firmware must have locked the registers that place memory and closed SMRAM, or the root
+    // could remap memory around hv or write SMM code (docs/architecture/boot.md, "VT-d first").
+    locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
     let dmar = {
