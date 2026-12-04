@@ -16,7 +16,8 @@
 //!   and hv's copy of the registers as it was;
 //! - the VP's read of a guest page that its partition doesn't map exits to the VMM with the
 //!   page's address, once hv's walk of the partition's EPT finds that the access is denied, and a
-//!   write to a page that it maps read-only exits as a GPA intercept instead;
+//!   write to a page that it maps read-only exits as a GPA intercept instead; both messages give
+//!   the access's guest-linear address, which translates to the GPA;
 //! - a VP that single-steps through its own #DB handler, an exit for every instruction, doesn't
 //!   keep the CPU from the root: hv returns it after 64 exits that it handled itself;
 //! - a VP's MOV to CR0 that turns paging on and clears CD and NW at once, and one that turns it off
@@ -749,19 +750,24 @@ fn unmapped(h: &mut Harness, child: u64) {
     };
     let what = "a VP's read of an unmapped guest page exits to the VMM with the page's address";
     let gpa = memory.header.cs.base + UNMAPPED_OFFSET;
+    // Paging is off in real mode, so the read's linear address is its guest-physical one, which
+    // the message gives as a GVA that translates to the GPA (access_info bits 0 and 1).
     if outcome == Ok(DispatchOutcome::EXIT)
         && message.header.kind == MessageType::UNMAPPED_GPA
         && memory.header.access_type == AccessType::READ
         && memory.header.rip == UNMAPPED_IP
         && memory.gpa == gpa
+        && memory.gva == gpa
+        && memory.access_info == 0b11
     {
         h.check(what, true);
     } else {
         let kind = message.header.kind.0;
         h.check(
             format_args!(
-                "{what} (got {outcome:?}, message {kind:#x}, GPA {:#x}, RIP {:#x})",
-                memory.gpa, memory.header.rip
+                "{what} (got {outcome:?}, message {kind:#x}, GPA {:#x}, GVA {:#x}, access info \
+                 {:#x}, RIP {:#x})",
+                memory.gpa, memory.gva, memory.access_info, memory.header.rip
             ),
             false,
         );
@@ -784,19 +790,23 @@ fn read_only(h: &mut Harness, child: u64) {
             .read_unaligned()
     };
     let what = "a VP's write to a read-only page exits to the VMM with GPA_INTERCEPT";
+    // As for the unmapped read, real mode's linear address is the GPA.
     if outcome == Ok(DispatchOutcome::EXIT)
         && message.header.kind == MessageType::GPA_INTERCEPT
         && memory.header.access_type == AccessType::WRITE
         && memory.header.rip == READ_ONLY_STORE_IP
         && memory.gpa == READ_ONLY_PAGE << 12
+        && memory.gva == READ_ONLY_PAGE << 12
+        && memory.access_info == 0b11
     {
         h.check(what, true);
     } else {
         let kind = message.header.kind.0;
         h.check(
             format_args!(
-                "{what} (got {outcome:?}, message {kind:#x}, GPA {:#x}, RIP {:#x})",
-                memory.gpa, memory.header.rip
+                "{what} (got {outcome:?}, message {kind:#x}, GPA {:#x}, GVA {:#x}, access info \
+                 {:#x}, RIP {:#x})",
+                memory.gpa, memory.gva, memory.access_info, memory.header.rip
             ),
             false,
         );
