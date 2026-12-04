@@ -7,6 +7,7 @@
 use hv_hwspec::addr::{Perms, PhysMem};
 use hv_hwspec::bits::proofs::lemma_address_masks;
 use hv_hwspec::bits::*;
+use hv_hwspec::iotlb::{SsCached, ss_walk_reaches};
 use hv_hwspec::table::{entry_addr, table_index};
 use hv_hwspec::vtd::{
     VtdCaps, ss_entry_perms, ss_is_leaf, ss_present, ss_reserved_bit_set, ss_walk_from,
@@ -15,7 +16,7 @@ use hv_paging::format::{Entry, MAX_PHYS, page_size};
 use hv_paging::mem::TableMem;
 use hv_paging::table::PageTable;
 use hv_paging::table::proofs::lemma_index;
-use hv_paging::table::spec::{agrees, walk, walk_wf};
+use hv_paging::table::spec::{agrees, keeps_tables, walk, walk_wf};
 use vstd::prelude::*;
 
 use super::spec::*;
@@ -374,6 +375,122 @@ pub proof fn lemma_walk<M: TableMem>(
         4,
         root,
         Perms::all(),
+    ));
+}
+
+/// Hardware's walk of `addr` from a table of hv's at `level`, after entries that granted
+/// `perms`, reaches in memory `pn` every paging-structure entry `c` that it reaches in memory
+/// `pm`. Here `pm` holds the tables `old`, `pn` holds the tables `new`, and `new` keeps the
+/// entries of `old` that reference tables on the walk, so the walk reads the same entries in
+/// both memories down to `c`.
+pub proof fn lemma_reaches_kept(
+    pm: PhysMem,
+    pn: PhysMem,
+    caps: VtdCaps,
+    old: Map<u64, Seq<u64>>,
+    new: Map<u64, Seq<u64>>,
+    table: u64,
+    level: nat,
+    addr: u64,
+    perms: Perms,
+    c: SsCached,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk_wf::<SecondStage>(old, table, level, addr, max_leaf, max_phys),
+        keeps_tables::<SecondStage>(old, new, table, level, addr),
+        agrees(pm, old),
+        agrees(pn, new),
+        level <= 4,
+        max_phys <= MAX_PHYS,
+        ss_walk_reaches(pm, caps, addr, level, table, perms, c),
+    ensures
+        ss_walk_reaches(pn, caps, addr, level, table, perms, c),
+    decreases level,
+{
+    let i = table_index(addr, level);
+    let e = old[table][i as int];
+    lemma_index(addr, level);
+    lemma_entry_addr(table, addr, level);
+    assert(pm(entry_addr(table, addr, level)) == e);
+    assert(pn(entry_addr(table, addr, level)) == e);
+    if level != c.level {
+        lemma_reaches_kept(
+            pm,
+            pn,
+            caps,
+            old,
+            new,
+            e & mask(51, 12),
+            (level - 1) as nat,
+            addr,
+            perms.and(ss_entry_perms(e)),
+            c,
+            max_leaf,
+            max_phys,
+        );
+    }
+}
+
+/// A unit's walk of `addr` through hv's 4-level tables `t`, from the pointer that a context
+/// entry holds, reaches in memory `pn` every paging-structure entry `c` that it reaches in
+/// memory `pm`, which holds `t`'s tables. `pn` holds the tables `new`, which keep the entries of
+/// `t` that reference tables on the walk.
+pub proof fn lemma_reaches<M: TableMem>(
+    t: &PageTable<SecondStage, M>,
+    new: Map<u64, Seq<u64>>,
+    pm: PhysMem,
+    pn: PhysMem,
+    caps: VtdCaps,
+    addr: u64,
+    c: SsCached,
+)
+    requires
+        t.wf(),
+        t.spec_levels() == 4,
+        t.spec_max_phys() <= MAX_PHYS,
+        keeps_tables::<SecondStage>(t.contents(), new, t.spec_root(), 4, addr),
+        agrees(pm, t.contents()),
+        agrees(pn, new),
+        ss_walk_reaches(pm, caps, addr, 4, t.spec_root() | 1, Perms::all(), c),
+    ensures
+        ss_walk_reaches(pn, caps, addr, 4, t.spec_root() | 1, Perms::all(), c),
+{
+    t.lemma_walk_wf(addr);
+    let root = t.spec_root();
+    lemma_entry_addr(root, addr, 4);
+    assert(ss_walk_reaches(pm, caps, addr, 4, root | 1, Perms::all(), c) == ss_walk_reaches(
+        pm,
+        caps,
+        addr,
+        4,
+        root,
+        Perms::all(),
+        c,
+    ));
+    lemma_reaches_kept(
+        pm,
+        pn,
+        caps,
+        t.contents(),
+        new,
+        root,
+        4,
+        addr,
+        Perms::all(),
+        c,
+        t.spec_max_leaf() as nat,
+        t.spec_max_phys(),
+    );
+    assert(ss_walk_reaches(pn, caps, addr, 4, root | 1, Perms::all(), c) == ss_walk_reaches(
+        pn,
+        caps,
+        addr,
+        4,
+        root,
+        Perms::all(),
+        c,
     ));
 }
 
