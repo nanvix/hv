@@ -134,3 +134,42 @@ fn only_a_childs_vps_have_counters() {
         );
     }
 }
+
+/// The census of the frame table, counted frame by frame from each frame's owner.
+fn owners(t: &Table) -> Census {
+    let table = t.frames.table();
+    let mut census = Census {
+        frames: table.frames(),
+        hv: 0,
+        root: 0,
+        shared: 0,
+        pool_free: 0,
+        pool_used: 0,
+        reserved: 0,
+    };
+    for f in 0..table.frames() {
+        match table.owner(f) {
+            Owner::Hv => census.hv += 1,
+            Owner::Root => census.root += 1,
+            Owner::Shared { .. } => census.shared += 1,
+            Owner::Pool { user: None } => census.pool_free += 1,
+            Owner::Pool { user: Some(_) } => census.pool_used += 1,
+            Owner::Reserved => census.reserved += 1,
+        }
+    }
+    census
+}
+
+#[test]
+fn the_census_counts_each_frames_owner() {
+    let mut t = table(4, 8);
+    assert_eq!(t.census(), owners(&t));
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    let map = t.map_gpa(1, 0x10, 0x20, RW, false, Ghost::assume_new()).0;
+    assert_eq!(map, Ok(()));
+    let census = t.census();
+    assert_eq!(census, owners(&t));
+    assert_eq!(census.shared, 1);
+    assert!(census.pool_used >= 1);
+    assert_eq!(t.end_reps(), Ok(()));
+}

@@ -13,6 +13,8 @@ use hv_partition::ports::vps::CpuidEntry;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Injection;
 
+use crate::vps::policy::{Limits, RESET_LIMITS};
+
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
@@ -65,6 +67,9 @@ pub struct Record<B> {
     pub cpuid: u64,
     pub cpuid_len: u32,
     pub cpuid_perm: Tracked<PointsTo<CpuidTable>>,
+    /// What the VP's CPUID table lets its registers hold, which DispatchVp checks the register
+    /// page's dirty fields against, as SetVpRegisters does (`vps::policy::check`).
+    pub limits: Limits,
 }
 
 impl<B> Record<B> {
@@ -72,7 +77,7 @@ impl<B> Record<B> {
     /// area and the CPUID table at physical addresses `xsave` and `cpuid`, which `xsave_perm` and
     /// `cpuid_perm` reach. The VP has no delivery to redo and no pending event, a task priority of
     /// 0, no CPU that ran it, the reset values of XCR0, the switched MSRs, and the MTRRs, and an
-    /// empty CPUID table.
+    /// empty CPUID table, with its limits.
     pub fn new(
         block: B,
         run_page: [u64; 2],
@@ -96,6 +101,7 @@ impl<B> Record<B> {
             r.cpuid == cpuid,
             r.cpuid_len == 0,
             r.cpuid_perm == cpuid_perm,
+            r.limits == RESET_LIMITS,
     {
         proof {
             broadcast use vstd::array::axiom_spec_array_fill_for_copy_type;
@@ -116,7 +122,16 @@ impl<B> Record<B> {
             cpuid,
             cpuid_len: 0,
             cpuid_perm,
+            limits: RESET_LIMITS,
         }
+    }
+
+    /// Sets the VP's limits to `limits`, as a new CPUID table gives them.
+    pub fn set_limits(&mut self, limits: Limits)
+        ensures
+            *final(self) == (Record { limits, ..*old(self) }),
+    {
+        self.limits = limits;
     }
 }
 

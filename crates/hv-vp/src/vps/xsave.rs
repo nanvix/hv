@@ -2,8 +2,7 @@
 // Licensed under the MIT License.
 
 //! A child VP's XSAVE state: the area in its record, in the compacted format of the components
-//! that its CPUID table enables, and the table's entries. So far, a new VP's area in its reset
-//! state, and the components that a table enables (`spec::features_ok`).
+//! that its CPUID table enables, and the table's entries.
 
 use vstd::prelude::*;
 

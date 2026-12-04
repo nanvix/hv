@@ -31,7 +31,11 @@ pub enum Effect {
     /// hv writes back and invalidates the caches (WBINVD), and the root continues after the
     /// instruction.
     Wbinvd,
-    /// The root continues after HLT, in the HLT activity state.
+    /// The root continues after HLT, halted: its vCPU waits for an interrupt, as the processor
+    /// would. The backend decides how it enters the vCPU: in the HLT activity state where the CPUs
+    /// offer that state (hv-virt's `Caps::halt_state`), and otherwise as active, past the HLT, so
+    /// that the root's idle loop halts again. Nested VMX under WHPX rejects entries in the HLT
+    /// state (docs/architecture/virtualization-interface.md).
     Halt,
     /// hv resets the platform.
     Reset,
@@ -58,7 +62,8 @@ pub enum Exit {
 /// - GETSEC and the VMX instructions raise #UD, as on a processor without SMX and VMX, which is
 ///   what the root's CPUID reports;
 /// - INVD runs as WBINVD, since INVD would also discard hv's dirty cache lines;
-/// - HLT halts the root's vCPU, which waits for an interrupt as it would without the exit;
+/// - HLT halts the root's vCPU, which waits for an interrupt as it would without the exit, in
+///   whichever way the backend can enter a halted vCPU (`Effect::Halt`);
 /// - MONITOR and MWAIT raise #UD, since the root's CPUID hides them where their exits are forced;
 /// - a triple fault resets the platform, as the root's shutdown would on bare metal.
 pub fn decide(exit: Exit) -> (e: Effect)
