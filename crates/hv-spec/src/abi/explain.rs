@@ -159,10 +159,10 @@ pub open spec fn vp_explains(s: State, call: Call, code: nat) -> bool {
         },
         Call::SetVpState { vp: v, regs, activity: _ } => {
             ||| not_idle_child_vp(s, v, code)
-            ||| is(code, status::INVALID_REGISTER_VALUE) && child_vp(s, v) && !values_valid(
+            ||| is(code, status::INVALID_REGISTER_VALUE) && child_vp(s, v) && !(values_valid(
                 s.vp(v),
                 regs,
-            )
+            ) && crate::hypercall::vp::page_regs_valid(s.partitions[v.partition], regs))
         },
         Call::SetVpCpuid { vp: v, entries } => {
             ||| not_in_setup(s, v.partition, code)
