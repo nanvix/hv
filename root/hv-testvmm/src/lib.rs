@@ -6,21 +6,26 @@
 //! mode with interrupts off, identity-mapped memory, and the stack at the top of memory. It
 //! prints by writing bytes to port 0xE9, and ends by writing its exit status to port 0xF4. Under
 //! the map stress ([`TestVm::run_map_stress`]), another thread unmaps and maps back guest pages
-//! while it runs.
+//! while it runs; under the GPA probes ([`TestVm::run_probes`]), the VMM answers its accesses to
+//! addresses above its memory, where hv must map nothing.
 
+mod bench;
 mod cpus;
+mod probe;
 mod setup;
 mod stress;
 
 use std::alloc::{self, Layout};
 use std::io::Write;
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 
 use anyhow::{Context, Result, bail, ensure};
 use libhv::hv_abi::message::{AccessType, IoPortIntercept};
 use libhv::hv_abi::run_page::RegisterPage;
 use libhv::{DispatchOutcome, Exit, Hv, MapFlags, Partition, Vp};
 
+pub use bench::{BENCH_MMIO, BENCH_PORT, RoundTrips, report};
+pub use probe::{ANSWER, PROBES, probes};
 pub use setup::PAYLOAD;
 pub use stress::{READY_PORT, STOP, WINDOW, WINDOW_PAGES};
 
@@ -131,11 +136,8 @@ fn unexpected(exit: Exit<'_>) -> String {
 /// Completes VP `vp`'s port write, and returns the exit status if the payload wrote it, once the
 /// console has the payload's output.
 fn complete(vp: &mut Vp, io: &IoPortIntercept, console: &mut impl Write) -> Result<Option<u8>> {
-    let (size, string) = (io.access_info & 0b111, io.access_info & 0b1000 != 0);
+    let size = check_out(io)?;
     let port = io.port;
-    if io.header.access_type != AccessType::WRITE || string {
-        bail!("the payload accessed port {port:#x} other than with OUT");
-    }
     match port {
         CONSOLE_PORT => {
             let bytes = &io.rax.to_le_bytes()[..size.into()];
@@ -158,6 +160,18 @@ fn skip(vp: &mut Vp, io: &IoPortIntercept) {
     let registers = &mut vp.run_page().registers;
     registers.rip = io.header.rip + u64::from(io.header.instruction_length_and_cr8 & 0xf);
     registers.dirty |= RegisterPage::DIRTY_INSTRUCTION_POINTER;
+}
+
+/// Checks that `io` is an `OUT` of a register, and returns its size in bytes.
+fn check_out(io: &IoPortIntercept) -> Result<u8> {
+    let (size, string) = (io.access_info & 0b111, io.access_info & 0b1000 != 0);
+    if io.header.access_type != AccessType::WRITE || string {
+        bail!(
+            "the payload accessed port {:#x} other than with OUT",
+            io.port
+        );
+    }
+    Ok(size)
 }
 
 /// A VM's memory: zeroed and anonymous.
@@ -187,6 +201,29 @@ impl Memory {
         // SAFETY: The memory is allocated and initialized, and `&mut self` makes this its only
         // reference.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.layout.size()) }
+    }
+
+    fn size(&self) -> u64 {
+        self.layout.size() as u64
+    }
+
+    /// Copies the bytes at guest address `gpa` to `bytes`, if the memory holds them all. The guest
+    /// may write the memory, so this copies them out rather than lending them.
+    fn read(&mut self, gpa: u64, bytes: &mut [u8]) -> bool {
+        let start = usize::try_from(gpa).ok();
+        let end = start.and_then(|start| start.checked_add(bytes.len()));
+        let (Some(start), Some(end)) = (start, end) else {
+            return false;
+        };
+        if end > self.layout.size() {
+            return false;
+        }
+        // SAFETY: The range is inside the memory, which `bytes`, the caller's, doesn't overlap.
+        unsafe {
+            let from = self.ptr.as_ptr().add(start);
+            ptr::copy_nonoverlapping(from, bytes.as_mut_ptr(), bytes.len());
+        }
+        true
     }
 }
 

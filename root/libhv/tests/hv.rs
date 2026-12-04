@@ -6,7 +6,7 @@
 use std::io;
 use std::path::Path;
 
-use libhv::hv_abi::discovery::Features;
+use libhv::hv_abi::discovery::{FastPaths, Features};
 use libhv::hv_abi::hypercall::Status;
 use libhv::{Hv, Info, uapi};
 use libhv_fake::FakeHv;
@@ -14,7 +14,7 @@ use libhv_fake::FakeHv;
 #[test]
 fn reads_the_information_of_the_device() {
     let fake = FakeHv::new();
-    fake.set_info(uapi::Info {
+    let info = uapi::Info {
         version: 1,
         abi_version: 2,
         features: Features::APIC.0,
@@ -22,8 +22,10 @@ fn reads_the_information_of_the_device() {
         gpa_width: 46,
         max_partitions: 16,
         tsc_frequency: 2_500_000_000,
-    });
-    let hv = Hv::with_device(fake);
+    };
+    fake.set_info(info);
+    fake.set_fast_paths(FastPaths::HYPERCALL_PAGE);
+    let hv = Hv::with_device(fake.clone());
     let expected = Info {
         version: 1,
         abi_version: 2,
@@ -32,6 +34,15 @@ fn reads_the_information_of_the_device() {
         gpa_width: 46,
         max_partitions: 16,
         tsc_frequency: 2_500_000_000,
+        fast_paths: FastPaths::HYPERCALL_PAGE,
+    };
+    assert_eq!(hv.info().unwrap(), expected);
+    // An hvdrv of version 0 has no GET_INFO_EX: hv's fast paths read as none through it.
+    fake.set_info(uapi::Info { version: 0, ..info });
+    let expected = Info {
+        version: 0,
+        fast_paths: FastPaths::default(),
+        ..expected
     };
     assert_eq!(hv.info().unwrap(), expected);
 }
