@@ -33,7 +33,10 @@ verus! {
 pub const CHILD_VPID: u64 = 2;
 
 /// What CPU `cpu` remembers of the children that it ran: the key of the VP that it ran last,
-/// whose translations it may hold under `CHILD_VPID`.
+/// whose translations it may hold under `CHILD_VPID`. A CPU has one binding, which every dispatch
+/// on it takes, so `last` names the last VP that ran on the CPU: the flush decision relies on
+/// that, and a second binding for the same CPU would miss the VPs that ran through the other one
+/// (DispatchVp's glue keeps one binding per CPU, which only that CPU uses).
 pub struct Binding {
     pub cpu: u64,
     pub last: Option<u64>,
@@ -71,7 +74,8 @@ impl Binding {
 /// passes the entry checks. It runs the VP only if the checks pass, and either way parks it again
 /// with its control block clear, so that any CPU may load it next. It counts the runs in the slot.
 /// The directory keeps every parked record idle for CPUs with capabilities `caps`. Since the slot's
-/// key names its VP in the directory, `binding` keeps telling apart the VPs that ran on the CPU.
+/// key names its VP in the directory, `binding`, the CPU's only one, keeps telling apart the VPs
+/// that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
