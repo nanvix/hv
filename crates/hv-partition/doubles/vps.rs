@@ -11,6 +11,7 @@ extern crate std;
 use std::collections::{BTreeMap, BTreeSet};
 use std::vec::Vec;
 
+use hv_abi_verus::diag::VpStats;
 use hv_abi_verus::policy::XSAVE_COMPONENTS;
 use hv_mm::frames::Frames;
 use hv_partition::partition::Phase;
@@ -134,6 +135,23 @@ impl Vps for Directory {
         self.run_pages.contains_key(&(p, i))
     }
 
+    fn vp_count(&self, p: u16) -> u32 {
+        self.run_pages.keys().filter(|&&(q, _)| q == p).count() as u32
+    }
+
+    fn vp_frames(&self, p: u16) -> u64 {
+        let records = self.records.iter().filter(|&(&(q, _), _)| q == p);
+        records.map(|(_, record)| record.frames.len() as u64).sum()
+    }
+
+    fn stats(&self, p: u16, i: u32) -> VpStats {
+        assert!(self.exists(p, i));
+        VpStats {
+            dispatches: i.into(),
+            ..VpStats::default()
+        }
+    }
+
     fn in_run_page(&self, frame: u64) -> bool {
         self.run_pages.values().any(|pages| pages.contains(&frame))
     }
@@ -165,9 +183,10 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32) -> Result<(), Running> {
+    fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> Result<(), Running> {
         if let Some(&cpu) = self.running.get(&(p, i)) {
             assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
+            assert_ne!(cpu, me);
             return Err(Running { cpu });
         }
         assert!(self.run_pages.remove(&(p, i)).is_some());
@@ -183,10 +202,11 @@ impl Vps for Directory {
         Ok(())
     }
 
-    fn hold(&mut self, p: u16, i: u32) -> Result<(), Running> {
+    fn hold(&mut self, p: u16, i: u32, me: u32) -> Result<(), Running> {
         assert_eq!(self.phases.get(&p), Some(&Phase::Finalized));
         assert!(self.exists(p, i) && self.held.is_none());
         if let Some(&cpu) = self.running.get(&(p, i)) {
+            assert_ne!(cpu, me);
             return Err(Running { cpu });
         }
         self.held = Some((p, i));

@@ -29,7 +29,9 @@ For a review of the architecture and its threat model, read in this order; each 
    [exits and interrupts](exits-and-interrupts.md), [the vLAPIC](vlapic.md), and
    [the virtualization interface](virtualization-interface.md): how children run.
 4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md),
-   [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv.
+   [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv. Then
+   [Hyper-V enlightenments](enlightenments.md): how a child that expects Hyper-V gets its interface, from the VMM
+   first and from verified fast paths in hv later.
 5. [Consoles and logging](consoles-and-logging.md), and [crash diagnostics](crash-diagnostics.md): what hv reports,
    and how it fails.
 6. [Verification](verification.md), then [theorem coverage](../theorem-coverage.md) and

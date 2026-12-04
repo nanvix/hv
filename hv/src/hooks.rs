@@ -3,12 +3,16 @@
 
 //! Test hooks, which scenarios build hv with as cargo features: each one raises an exception,
 //! panics, or hangs on purpose, so that a scenario checks hv's exception path or its crash
-//! diagnostics end to end.
+//! diagnostics end to end, or aims a device's DMA at hv's memory, so that a scenario checks that
+//! VT-d stops it.
 
 #[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
 use core::arch::asm;
 #[cfg(feature = "test-crash")]
 use core::sync::atomic::Ordering;
+
+#[cfg(feature = "test-dma")]
+pub mod dma;
 
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
@@ -73,6 +77,8 @@ pub fn raise_page_fault(address: u64) {
 pub fn crash_on_first_boot(boot: Option<u64>) {
     if boot == Some(0) {
         crate::stop::reset_in_tests();
+        // As hv does right before it starts the root: the panic screen must take the screen back.
+        crate::log::hand_over_screen();
         panic!("test-crash: the first boot of the run panics on purpose");
     }
 }

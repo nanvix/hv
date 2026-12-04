@@ -6,7 +6,8 @@
 //! A VMCS's contents are a map from each field's encoding to its value. `write_fields` records its
 //! writes as such a map, from `Map::empty()`, and VM entry finds the same writes over whatever the
 //! VMCS held before, which hv doesn't track (`writes`). `decode` gives the fields that VM-entry
-//! checks read (`hv_hwspec::vmx::entry::Vmcs`) from a VMCS's contents.
+//! checks read (`hv_hwspec::vmx::entry::Vmcs`) from a VMCS's contents. Also what a run keeps of
+//! its shadow (`kept`).
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::VmcsControls;
@@ -142,7 +143,7 @@ pub open spec fn writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     let w = segment_writes(w, 6, g.ldtr);
     let w = segment_writes(w, 7, g.tr);
     if v.checked.controls.proc2 & 0x10_0000 != 0 {
-        w.insert(field::XSS_EXIT_BITMAP, 0)
+        w.insert(field::XSS_EXIT_BITMAP, v.unchecked.xss_exiting)
     } else {
         w
     }
@@ -289,6 +290,25 @@ pub open spec fn made(e: Entry) -> bool {
             &&& !(r matches Err(NotRun::Invalid))
             &&& e == entry(caps, v, prior)
         }
+}
+
+/// VMCS shadow `new` keeps what an entry and an exit don't change of `old`: its region, its
+/// controls, its host state, and the fields beside them but the guest's RSP and
+/// IA32_SYSENTER_CS, which the exit saves.
+pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
+    &&& new.region == old.region
+    &&& new.checked.controls == old.checked.controls
+    &&& new.checked.host == old.checked.host
+    &&& new.unchecked.host_sysenter_cs == old.unchecked.host_sysenter_cs
+    &&& new.unchecked.exception_bitmap == old.unchecked.exception_bitmap
+    &&& new.unchecked.pf_error_code_mask == old.unchecked.pf_error_code_mask
+    &&& new.unchecked.pf_error_code_match == old.unchecked.pf_error_code_match
+    &&& new.unchecked.cr0_mask == old.unchecked.cr0_mask
+    &&& new.unchecked.cr0_read_shadow == old.unchecked.cr0_read_shadow
+    &&& new.unchecked.cr4_mask == old.unchecked.cr4_mask
+    &&& new.unchecked.cr4_read_shadow == old.unchecked.cr4_read_shadow
+    &&& new.unchecked.tsc_offset == old.unchecked.tsc_offset
+    &&& new.unchecked.xss_exiting == old.unchecked.xss_exiting
 }
 
 } // verus!

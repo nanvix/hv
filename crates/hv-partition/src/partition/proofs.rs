@@ -27,6 +27,12 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.frames.wf(),
         t.frames@ == s.frames,
         t.root.ept.wf(),
+        t.frames@.contains_key(t.root.ept.root_table()),
+        t.frames@[t.root.ept.root_table()] is Hv,
+        forall|f: Frame| #[trigger]
+            t.root.ept.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
+        forall|f: Frame| #[trigger]
+            t.root.iommu.reserve().contains(f) ==> t.frames@.contains_key(f) && t.frames@[f] is Hv,
         t.root.iommu.wf(),
         t.root.ept.view() == root_identity(t.frames@, Perms::all()),
         t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
@@ -34,6 +40,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         !t.root.drain,
         s.last_gen == t.cpus.last(),
         s.partitions[ROOT].ept_gen == t.cpus.generation(ROOT)->0,
+        s.cpus.dom() == Set::<nat>::range(0, t.vps.cpus()),
         forall|p: nat| #[trigger] t.cpus.generation(p) is Some <==> p == ROOT,
         forall|p: nat| !#[trigger] t.cpus.pending(p),
         t.pending is None,
@@ -41,6 +48,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|i: int| 0 <= i < t.children@.len() ==> t.children@[i] is None,
         t.caches_safe(),
         s.platform.partition_cap == t.children@.len(),
+        s.platform.fast_paths == 0,
         t.vps.wf(),
         t.vps.held() is None,
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
@@ -58,7 +66,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     assert forall|p: PartitionId| #[trigger] t.vps.phase(p) == t.phase(p) by {}
     assert forall|p: PartitionId, i: nat|
         #![trigger t.vps.vps(p)[i]]
-        t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle by {
+        t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle && i
+        < crate::ports::vps::MAX_VPS by {
         assert(t.vps.vps(p).dom().is_empty());
     }
     assert forall|p: PartitionId| p != ROOT implies (#[trigger] s.partitions.contains_key(p)
@@ -206,6 +215,7 @@ pub(super) proof fn lemma_faults_taken<A: AddressSpace, S: Shootdown, E: RootEpt
     requires
         before.wf(),
         after.root.iommu.wf(),
+        after.root.iommu.reserve() == before.root.iommu.reserve(),
         after.root.iommu.view() == before.root.iommu.view(),
         after.root.iommu.hidden() == before.root.iommu.hidden(),
         after.root.iommu.stale() == before.root.iommu.stale(),
@@ -356,6 +366,9 @@ pub(super) proof fn lemma_finalize<A: AddressSpace, S: Shootdown, E: RootEpt, I:
         after.refines(finalize(pre, p)),
 {
     let post = finalize(pre, p);
+    // hv-partition keeps no hypercall policy yet, so the child meets every fast path's needs.
+    assert(pre.partitions[p] == before.child_view(p));
+    hv_spec::hypercall::fast_path::proofs::lemma_needs_met_plain(pre.partitions[p]);
     assert forall|q: PartitionId| #[trigger] after.live(q) == before.live(q) by {}
     assert forall|q: PartitionId| #[trigger] after.vps.phase(q) == after.phase(q) by {
         if q != p {
@@ -406,6 +419,7 @@ pub(super) proof fn lemma_set_property<A: AddressSpace, S: Shootdown, E: RootEpt
         after.child(p).space == before.child(p).space,
         after.child(p).tsc_offset == Some(value as u64),
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| #[trigger] after.vps.vps(q) == before.vps.vps(q),
         forall|q: nat| #[trigger] after.vps.metadata(q) == before.vps.metadata(q),
@@ -607,6 +621,7 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
         after.history == before.history,
         after.from == before.from,
         after.root_flushed == before.root_flushed,
+        after.released == before.released,
         forall|f: Frame| #[trigger]
             after.root.iommu.stale().contains(f) ==> before.root.iommu.stale().contains(f),
         forall|f: Frame| #[trigger]
@@ -617,6 +632,9 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
     lemma_quarantine_kept(before, after);
     coverage::lemma_covers_kept(before, after);
     pool_side::lemma_hidden_kept(before, after);
+    super::o1::table::lemma_discs_kept(before, after);
+    super::o1::release::lemma_unreached_kept(before, after);
+    super::o1::drops::lemma_drops_kept(before, after);
 }
 
 /// With no invalidation pending, no frame is quarantined.
@@ -713,6 +731,10 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
             Some(p) => released(before.quarantine@, p as nat),
             None => before.quarantine@,
         },
+        after.released@ == match before.pending {
+            Some(p) => before.releasing(p as nat),
+            None => before.released@,
+        },
         after.history == before.history,
         after.from == before.from,
         after.root_flushed() == after.generation(ROOT),
@@ -740,6 +762,9 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
     }
     coverage::lemma_covers_kept(before, after);
     pool_side::lemma_hidden_kept(before, after);
+    super::o1::table::lemma_discs_kept(before, after);
+    super::o1::release::lemma_unreached_kept(before, after);
+    super::o1::drops::lemma_drops_finished(before, after);
 }
 
 /// A frame is a VP's run page exactly when it's in the run page of one of the VP directory's VPs:
