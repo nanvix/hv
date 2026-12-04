@@ -113,11 +113,11 @@ The rest is the composition's:
 
 What stays unchecked is the run loop's part: carrying `memory_ok`, what the CPUs cache (`cpus_ok`), and each IOMMU's
 caches from one call to the next, from the start state, in which nothing is cached. What guests and devices reach
-depends on the caches that T4 bounds, so the facts hold together, step by step. `system_ok` (`partition::o1::system`,
-in review) gathers them with the table's refinement and the shootdown protocol's state, and every hardware step
-between calls keeps it: a CPU's fill or eviction, guests' and devices' writes, and an IOMMU's fill or eviction (the
-IOMMUs' steps reach the port in #1171). hv's own steps, its calls and the run loop's protocol steps, and the start
-state are still open.
+depends on the caches that T4 bounds, so the facts hold together, step by step. `system_ok` (`partition::o1::system`)
+gathers them with the table's refinement and the shootdown protocol's state, and every hardware step between calls
+keeps it: a CPU's fill or eviction, guests' and devices' writes, and an IOMMU's fill or eviction (the port's step
+lemmas, `partition::o1::units`). hv's own steps, its calls and the run loop's protocol steps, and the start state are
+still open.
 
 ## Boot
 
