@@ -350,6 +350,7 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
     /// Evictions keep unit `i`'s caches holding only what hv allows.
     pub proof fn lemma_dma_evict(&self, pm: PhysMem, i: int, pre: VtdCache, post: VtdCache)
         requires
+            0 <= i < self.units().len(),
             self.dma_ok(pm, i, pre),
             vtd_evicts(pre, post),
         ensures
@@ -378,6 +379,8 @@ impl<B: Bus, M: TableMem, A: FrameAlloc> Iommu<B, M, A> {
         post: VtdCache,
     )
         requires
+            0 <= i < self.units().len(),
+            0 <= i < new.units().len(),
             self.dma_ok(pm, i, pre),
             iotlb_invalidate(
                 self.units()[i].spec_caps()@,
