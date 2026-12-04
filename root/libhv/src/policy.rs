@@ -1,14 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The CPUID and MSR policy: what hv can virtualize for a child, and what a child's VPs see.
+//! The CPUID, MSR, and hypercall policies: what hv can virtualize for a child, what a child's VPs
+//! see, and what hv handles for a child rather than its VMM.
 
 use std::io;
 
 use hv_abi::hypercall::CallCode;
 use hv_abi::policy::{
-    CpuidEntry, CpuidQuery, CpuidResult, MSR_POLICY_MAX, MsrPolicyHeader, MsrRange, SET_CPUID_MAX,
-    SUPPORTED_CPUID_MAX, SupportedCpuidHeader, VpCpuidHeader,
+    CpuidEntry, CpuidQuery, CpuidResult, HYPERCALL_POLICY_MAX, HypercallPolicyHeader,
+    MSR_POLICY_MAX, MsrPolicyHeader, MsrRange, SET_CPUID_MAX, SUPPORTED_CPUID_MAX,
+    SupportedCpuidHeader, TlfsCallCode, VpCpuidHeader,
 };
 
 use crate::hvcall::{Plain, bytes, bytes_mut, hvcall};
@@ -134,6 +136,42 @@ impl Partition {
         let input = &bytes(&input)[..size_of::<MsrPolicyHeader>() + size_of_val(ranges)];
         let code = CallCode::SET_MSR_POLICY;
         // SAFETY: The MSR policy isn't in a run page.
+        unsafe { hvcall(&*self.device, NAME, code, input, &mut []) }
+    }
+
+    /// Replaces the partition's hypercall policy during setup: hv handles the child's TLFS
+    /// hypercalls in `codes`, up to [`HYPERCALL_POLICY_MAX`] of them, and forwards the others to
+    /// the VMM (docs/abi.md, "Enlightenment fast paths"). The codes must make up whole fast paths
+    /// that hv has ([`FAST_PATHS`](hv_abi::policy::FAST_PATHS)), and a partition with any of them
+    /// finalizes only with the hypercall page's MSRs in its MSR policy. An hv without fast paths
+    /// doesn't know the call.
+    pub fn set_hypercall_policy(&self, codes: &[TlfsCallCode]) -> Result<()> {
+        const NAME: &str = "SET_HYPERCALL_POLICY";
+        const MAX: usize = HYPERCALL_POLICY_MAX as usize;
+        #[repr(C)]
+        struct Input {
+            header: HypercallPolicyHeader,
+            codes: [TlfsCallCode; MAX],
+        }
+        // SAFETY: A header and codes of integers, which hv-abi lays out without padding.
+        unsafe impl Plain for Input {}
+
+        if codes.len() > MAX {
+            return Err(Error::io(NAME, io::ErrorKind::InvalidInput.into()));
+        }
+        let header = HypercallPolicyHeader {
+            partition: self.id,
+            count: codes.len() as u32,
+            reserved: 0,
+        };
+        let mut input = Input {
+            header,
+            codes: [TlfsCallCode(0); MAX],
+        };
+        input.codes[..codes.len()].copy_from_slice(codes);
+        let input = &bytes(&input)[..size_of::<HypercallPolicyHeader>() + size_of_val(codes)];
+        let code = CallCode::SET_HYPERCALL_POLICY;
+        // SAFETY: The hypercall policy isn't in a run page.
         unsafe { hvcall(&*self.device, NAME, code, input, &mut []) }
     }
 }
