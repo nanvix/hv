@@ -82,8 +82,9 @@ cargo xtask image usb   # target/images/usb.raw; --release for the optimized hv 
 | `\EFI\hv\hv.toml` | hvloader's configuration: hv's defaults, and the root's command line with `root=PARTUUID=…` |
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
-`unsafe_vtd_without_catch_all`, so once hv applies its VT-d checks ([status](#bare-metal)), it refuses a DMAR without
-a catch-all VT-d unit, as it must on real hardware ([what hv refuses](#what-hv-refuses-on-bare-metal)).
+`unsafe_vtd_without_catch_all` or `unsafe_unlocked_platform`, so once hv applies its VT-d checks
+([status](#bare-metal)), it refuses a DMAR without a catch-all VT-d unit, and it refuses a platform whose lock bits
+it can't check, as it must on real hardware ([what hv refuses](#what-hv-refuses-on-bare-metal)).
 `cargo xtask qemu usb-boot` boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, which is the
 check to run before writing a stick.
 
@@ -193,14 +194,19 @@ The refusals that real firmware may trip, the VT-d ones once hv's VT-d bring-up 
 - **No catch-all VT-d unit.** One DRHD must have INCLUDE_PCI_ALL set, since a device that no unit lists would do
   DMA without translation. QEMU's DMAR lists its devices instead, which is why only QEMU scenarios set the
   development-only override; never set it on a test machine.
+- **Platform lock bits.** Firmware must lock the host bridge's registers that place memory and close SMRAM before
+  it hands over; hv checks them by the host bridge's datasheet family ([boot](architecture/boot.md#vt-d-first)).
+  The symptom is `hv refuses to start: firmware left NAME open on host bridge VVVV:DDDD: …`, or `hv refuses to
+  start: hv doesn't know the lock bits of host bridge VVVV:DDDD` for a host bridge outside hv's table. Until the
+  families' table is on `main`, that's every host bridge. The development-only `unsafe_unlocked_platform` is for
+  QEMU, whose q35 has no such locks; never set it on a test machine.
 - **Other VT-d limits:** a DMAR without units, a unit outside PCI segment 0 (v0 drives
   segment 0 alone, which rules out multi-segment servers), or register bases that are 0, not 4-KByte-aligned, or
   shared by two units; a unit that can't drain reads and writes or that needs write-buffer flushing (RWBF); a unit
   in caching mode, or without queued invalidation or 4-level second-stage tables, or narrower than 30 bits of guest
   address (MGAW); a processor without CLFLUSH; and units whose largest pages make the identity domain's tables
   outgrow the boot pool: with 4-KiB pages only, they take about 2 MiB per GiB of the memory that the platform
-  describes ([boot](architecture/boot.md#vt-d-first)). An open chipset or firmware lock bit is to be a refusal too,
-  but hv doesn't check the lock bits yet ([threat model](threat-model.md#residual-risks-and-known-limitations)).
+  describes ([boot](architecture/boot.md#vt-d-first)).
 - **Firmware's invalidation queue stays on.** When firmware leaves VT-d's queued invalidation running, hv waits until
   each unit has fetched its descriptors and turns the queue off. QEMU's unit keeps the queue on unless the last
   descriptor it fetched was an invalidation wait, and real units may too. hv then refuses to start rather than add a
