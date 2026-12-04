@@ -207,8 +207,9 @@ which reads the exit and the guest state back.
   - its EPT and bitmaps give the guest only what it may use;
   - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked.
 - Checked by:
-  - review: only `run` executes VMWRITE, VMLAUNCH and VMRESUME, and the field encodings are SDM Vol. 3D
-    Appendix B's;
+  - the trust report: only `run`'s file and hv-intrinsics' wrappers name VMWRITE, VMLAUNCH and VMRESUME (#1102),
+    and review checks that those files open no other way to them;
+  - a test and review: the field encodings are SDM Vol. 3D Appendix B's (#1110);
   - TRUSTED: the VM entry and exit trampolines and the VMX instruction wrappers;
   - vmx-smoke: CPUID and VMCALL exits on every CPU.
 
@@ -371,9 +372,8 @@ models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it w
   - the CPU's fills, evictions and INVEPT;
   - its protocol steps;
   - hv's EPT changes, new generations, and releases.
-  The table's invariant gives those lemmas part of what they take of each EPT: each EPT's history is disciplined
-  from every generation's start (`discs`). Their other premises are open until the table gives them too; the table
-  below lists them.
+  The table's invariant gives those lemmas what they take of each EPT: each EPT's history is disciplined from
+  every generation's start (`discs`), and the table below lists the rest.
 - `lemma_o1_reads`: then each translation that a CPU may use for the partition that it runs is one that
   `o1_read` allows, and `lemma_t4_o1` puts it within `st.cpus[c].tlb`. `Model::caches` for the table is these
   hypotheses (#956).
@@ -383,5 +383,5 @@ models from each EPT's memories since a flush (`tlb_ok`). hv-partition puts it w
 | Each CPU runs each partition with an EPT pointer that locates its EPT's root: 4 levels, with the capabilities that hv's tables need (`eptps_ok`) | Review; vmx-smoke, root-smoke |
 | Physical memory holds each partition's current EPT memory, and reads the tables that hv dropped and hasn't released as not present (`mem_ok`) | The two physical-memory facts of "TLB fills" (#1002) |
 | Distinct partitions' EPT roots differ, so a CPU's fill for one partition caches nothing tagged as another's (`lemma_cpu_fill`'s premise) | Verified: a child's root table is one of its own tables, and `Partitions::new` checks that the root's is one of hv's frames, which no call takes (`lemma_roots`, `lemma_fill_tags`) |
-| The tables that a call drops from an EPT join the quarantine, `dead` (`lemma_cpu_call`'s premise) | Open |
+| The tables that a call drops from an EPT join the quarantine, `dead` (`lemma_cpu_call`'s premise) | Verified: every table that a partition's changes dropped since hv last released its quarantined tables is quarantined with it (`drops`, in the table's invariant). An unmap drops only tables that it unlinks, which the quarantine takes; changes of rights, maps and the root's changes drop none |
 | When hv releases a dropped table, no memory of its EPT since the wait's generation began reaches it (`lemma_cpu_release`'s premise) | Verified: the quarantined tables are in no memory of their EPT from the start of the partition's generation on (`unreached`, in the table's invariant), so walks from there visit none of them (`lemma_release_ok`) |
