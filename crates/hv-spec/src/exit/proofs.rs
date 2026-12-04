@@ -183,6 +183,7 @@ pub proof fn lemma_fast_call_shape(s: State, v: VpRef, call: ChildCall, info: Ex
 pub proof fn lemma_flush_done_shape(s: State, v: VpRef, info: ExitInfo)
     requires
         s.has_vp(v),
+        s.partitions[v.partition].flushes.contains_key(v.index),
     ensures
         flush_shaped(s, flush_done(s, v, info), v.partition),
 {
@@ -260,6 +261,7 @@ proof fn lemma_flush_done(s: State, v: VpRef, info: ExitInfo)
     requires
         inv(s),
         s.has_vp(v),
+        s.partitions[v.partition].flushes.contains_key(v.index),
     ensures
         inv(flush_done(s, v, info)),
 {
