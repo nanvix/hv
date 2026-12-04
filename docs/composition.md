@@ -210,8 +210,9 @@ which reads the exit and the guest state back.
   - its EPT and bitmaps give the guest only what it may use;
   - every block has NMI exiting on, and an NMI exit reaches hv's NMI handler with NMIs still blocked.
 - Checked by:
-  - review: only `run` executes VMWRITE, VMLAUNCH and VMRESUME, and the field encodings are SDM Vol. 3D
-    Appendix B's;
+  - the trust report: only `run`'s file and hv-intrinsics' wrappers name VMWRITE, VMLAUNCH and VMRESUME (#1102),
+    and review checks that those files open no other way to them;
+  - a test and review: the field encodings are SDM Vol. 3D Appendix B's (#1110);
   - TRUSTED: the VM entry and exit trampolines and the VMX instruction wrappers;
   - vmx-smoke: CPUID and VMCALL exits on every CPU.
 
