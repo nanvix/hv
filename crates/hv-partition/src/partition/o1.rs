@@ -35,6 +35,7 @@ pub mod caches;
 pub mod cpu;
 pub mod release;
 pub mod table;
+pub mod writes;
 
 verus! {
 
