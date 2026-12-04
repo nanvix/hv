@@ -356,8 +356,9 @@ map, each rep's root frame) must be 2 MiB-aligned: a misaligned large page fails
   mapping lies inside one earlier `MapGpaPages` range, which `unmap_range` covers wholly, so those
   4 KiB reps never reach one, and hv never splits a large mapping; a 4 KiB rep that did would fail
   with `INVALID_PARAMETER` (#471).
-- OpenVMM changes access rights by unmapping and mapping again (ROM, the synic monitor page), so
-  it needs no `ProtectGpaPages`.
+- OpenVMM changes access rights by unmapping and mapping again (RAM that the chipset makes read-only, such as the
+  i440BX's PAM ranges, and the synic monitor page), so it needs no `ProtectGpaPages`. OpenVMM's ROMs are device
+  memory, which `virt_hv` refuses, so they never reach this path.
 
 **VPs:**
 
@@ -569,7 +570,8 @@ self-snoop (CPUID.01H:EDX.SS, bit 27). So `ept-manager` must check self-snoop: o
 it, hv sets IPAT, as both documents say and KVM does by default, and every access is write-back.
 RAM is mapped before the guest runs, so `virt_hv` reports no memory-fault resolution, and the
 pages stay lockable for the overlay pages of `hv1_emulator`. MMIO is any GPA that isn't mapped;
-ROM and the monitor page are mapped read-only.
+the chipset's read-only RAM and the monitor page are mapped read-only. OpenVMM's ROMs are device
+memory, which `virt_hv` refuses.
 
 **GVA translation.** The instruction emulator translates GVAs through
 `EmulatorSupport::translate_gva` (`vmm_core/virt_support_x86emu/src/emulate.rs`).
