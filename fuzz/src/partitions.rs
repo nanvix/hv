@@ -26,19 +26,25 @@ use hv_partition::partition::{Partitions, TSC_OFFSET};
 use hv_partition::ports::{LARGE_PAGE, MAX_GFN, Rights};
 use vstd::prelude::Ghost;
 
-use crate::ports::{Cpus, Directory, Domain, Ept, Hidden, Ram, RootMap, Space, Switch};
+use crate::ports::{Cpus, Directory, Domain, Hidden, Ram, RootMap, Space, Switch};
 
-type Table = Partitions<Space, Cpus, Ept, Domain, Directory>;
+mod seeds;
+#[cfg(test)]
+mod tests;
+
+pub use seeds::seeds;
+
+pub(crate) type Table = Partitions<Space, Cpus, RootMap, Domain, Directory>;
 
 /// What a run turns on and off, and reads, of the doubles that the partition table owns: the
 /// failures of the hides and splits in the root's EPT, of the hides in its IOMMU domain, and of the
 /// IOTLB drain; whether new MTRR values cut a large page; and the frames that each of those identity
 /// maps hid.
 #[derive(Default)]
-struct Handles {
-    ept_full: Switch,
-    iommu_full: Switch,
-    stuck: Switch,
+pub(crate) struct Handles {
+    pub(crate) ept_full: Switch,
+    pub(crate) iommu_full: Switch,
+    pub(crate) stuck: Switch,
     splits: Switch,
     ept_hidden: Hidden,
     iommu_hidden: Hidden,
@@ -47,7 +53,7 @@ struct Handles {
 /// The root's RAM, as in hv-partition's tests: frames 0..0x100, and 0x400..0x800, which holds two
 /// large pages.
 const LOW_RAM: Range<u64> = 0..0x100;
-const HIGH_RAM: Range<u64> = 0x400..0x800;
+pub(crate) const HIGH_RAM: Range<u64> = 0x400..0x800;
 
 /// hv's frames, right above the root's low RAM.
 const HV: Range<u64> = 0x100..0x200;
@@ -209,7 +215,7 @@ impl Gfn {
 
 /// A host frame.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-enum Frame {
+pub(crate) enum Frame {
     /// One of the root's RAM frames: the low ones, then the high ones.
     Ram(u16),
     /// One of hv's frames.
@@ -221,7 +227,7 @@ enum Frame {
 }
 
 impl Frame {
-    fn value(self) -> u64 {
+    pub(crate) fn value(self) -> u64 {
         match self {
             Frame::Ram(frame) => {
                 let low = LOW_RAM.end - LOW_RAM.start;
@@ -257,10 +263,12 @@ fn pages(large: bool) -> Range<u64> {
     if large { 0..LARGE_PAGE } else { 0..1 }
 }
 
-/// The partition table at boot over `ram`, as hv builds it: the root's RAM and hv's frames, and a
-/// pool that holds `boot_pool` of the root's RAM frames, which the root's identity maps hide; and
-/// the handles on its doubles.
-fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
+/// The partition table at boot over `ram`, as hv builds it: the root's RAM and hv's frames, the
+/// root's EPT with its root table in hv's first frame, and a pool that holds `boot_pool` of the
+/// root's RAM frames, which the root's identity maps hide; and the handles on its doubles. The
+/// table has `slots % 16 + 1` slots, the root's included, and the pool a capacity of
+/// `capacity % 64 + 1` frames.
+pub(crate) fn boot(ram: &Ram, slots: u8, capacity: u8, boot_pool: u8) -> (Table, Handles) {
     let region = |range: Range<u64>, kind| Region {
         start: range.start,
         pages: range.end - range.start,
@@ -271,12 +279,12 @@ fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
         region(HV, RegionKind::Hv),
         region(HIGH_RAM, RegionKind::Ram),
     ];
-    let capacity = usize::from(input.capacity % 64) + 1;
+    let capacity = usize::from(capacity % 64) + 1;
     // SAFETY: the pool adopts only the RAM frames that the root deposits, which `ram` holds, and
     // the table is dropped before `ram`.
     let memory = unsafe { ram.memory() };
     let mut frames = Frames::new(FrameTable::new(&regions, FRAME_LIMIT), capacity, memory);
-    let kept = u64::from(input.boot_pool)
+    let kept = u64::from(boot_pool)
         .min(capacity as u64)
         .min(LOW_RAM.end - POOL_BASE);
     let pool = POOL_BASE..POOL_BASE + kept;
@@ -284,35 +292,38 @@ fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
         assert_eq!(frames.deposit(frame), Ok(()));
     }
     let handles = Handles {
-        ept_hidden: Hidden::new(pool.clone()),
-        iommu_hidden: Hidden::new(pool),
+        ept_hidden: pool.clone().collect(),
+        iommu_hidden: pool.collect(),
         ..Handles::default()
     };
-    let ept = Ept {
-        map: RootMap {
-            hidden: handles.ept_hidden.clone(),
-            full: handles.ept_full.clone(),
-        },
+    let ept = RootMap {
+        hidden: handles.ept_hidden.clone(),
+        root: HV.start << 12,
+        reserve: 0,
         mtrrs: 0,
+        full: handles.ept_full.clone(),
         splits: handles.splits.clone(),
     };
     let iommu = Domain {
         map: RootMap {
             hidden: handles.iommu_hidden.clone(),
             full: handles.iommu_full.clone(),
+            ..RootMap::default()
         },
         stuck: handles.stuck.clone(),
+        ..Domain::default()
     };
-    let slots = usize::from(input.slots % 16) + 1;
+    let slots = usize::from(slots % 16) + 1;
     let vps = Directory::default();
-    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps);
+    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps)
+        .expect("the root EPT's root table is one of hv's frames");
     (table, handles)
 }
 
 /// Runs `input`'s calls on a partition table at boot.
 pub fn run(input: Input) {
     let ram = Ram::new(HIGH_RAM.end);
-    let (mut table, handles) = boot(&ram, &input);
+    let (mut table, handles) = boot(&ram, input.slots, input.capacity, input.boot_pool);
     for call in input.calls {
         if !execute(&mut table, &handles, call) {
             break;
@@ -372,8 +383,8 @@ fn execute(table: &mut Table, handles: &Handles, call: Call) -> bool {
             }
             // The root's identity maps hide exactly the RAM that it doesn't reach: the pool's.
             let hidden = ram(frame) && !reached;
-            assert_eq!(handles.ept_hidden.contains(frame), hidden);
-            assert_eq!(handles.iommu_hidden.contains(frame), hidden);
+            assert_eq!(handles.ept_hidden.contains(&frame), hidden);
+            assert_eq!(handles.iommu_hidden.contains(&frame), hidden);
         }
         Call::RetypeRoot { mtrrs, splits } => {
             let (old, new) = (*table.root_mtrrs(), u64::from(mtrrs));

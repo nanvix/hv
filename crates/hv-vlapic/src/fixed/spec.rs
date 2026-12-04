@@ -27,4 +27,17 @@ impl View for Fixed {
     }
 }
 
+/// The state after power-up or reset: no interrupt requested or in service, the TPR 0, and the
+/// SVR FFH, which leaves the APIC software-disabled (SDM Vol. 3A §13.4.7.1).
+pub open spec fn power_up_state() -> Lapic {
+    Lapic {
+        irr: Seq::new(256, |_v: int| false),
+        isr: Seq::new(256, |_v: int| false),
+        tmr: Seq::new(256, |_v: int| false),
+        tpr: 0,
+        svr: 0xff,
+        errors: 0,
+    }
+}
+
 } // verus!
