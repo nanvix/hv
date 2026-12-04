@@ -1281,9 +1281,10 @@ pub trait Iommu: Sized {
 }
 
 /// Domain `new` has the IOMMUs of domain `old`, with their capabilities and root tables, and tags
-/// its entries in their caches with the same domain-id: what `hide`, `reveal`, `next_fault` and a
-/// drain that succeeds ensure. Their contracts spell it out, since a trait's contracts can't name a
-/// function over the trait itself.
+/// its entries in their caches with the same domain-id: what `hide`, `reveal`, `next_fault` and
+/// `drain` ensure, a drain that times out included, though only one that succeeds keeps `wf`.
+/// Their contracts spell it out, since a trait's contracts can't name a function over the trait
+/// itself.
 pub open spec fn same_units<I: Iommu>(old: &I, new: &I) -> bool {
     &&& new.did() == old.did()
     &&& new.units() == old.units()
