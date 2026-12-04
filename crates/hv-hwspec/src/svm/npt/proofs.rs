@@ -2,13 +2,17 @@
 // Licensed under the MIT License.
 
 //! Lemmas about nested walks: a walk depends only on the entries that it reads, and it writes
-//! nothing to tables whose entries already set the accessed and dirty bits that it would set; and
-//! the bits of EXITINFO1 that the model describes.
+//! nothing to tables whose entries already set the accessed and dirty bits that it would set; the
+//! bits of EXITINFO1 that the model describes; and a nested walk is x64 paging's walk
+//! (`crate::paging`) for a user access, wherever the top two levels leave bit 8 clear.
 
 use vstd::prelude::*;
 
 use super::*;
 use crate::bits::*;
+use crate::paging::{
+    PagingMode, Rights, WalkResult, entry_rights, levels, reserved_bit_set, walk_from,
+};
 use crate::table::*;
 
 verus! {
@@ -135,6 +139,134 @@ pub proof fn lemma_npt_preset_unwritten(
                 by (bit_vector);
         }
     }
+}
+
+/// The x64 paging mode whose walk a nested walk follows: the host's, with its 5-level paging,
+/// EFER.NXE, physical address width, and 1-GByte pages. The controls of supervisor accesses don't
+/// matter, since every nested access is a user access.
+pub open spec fn npt_paging_mode(caps: NptCaps) -> PagingMode {
+    PagingMode {
+        la57: caps.la57,
+        nxe: caps.nxe,
+        wp: false,
+        smep: false,
+        smap: false,
+        maxphyaddr: caps.phys_width,
+        page_1g: caps.page_1g,
+    }
+}
+
+/// The accesses that x64 paging's rights `r` permit a user access (SDM Vol. 3A §5.6.1): any with
+/// U/S, a write also with R/W, and, with EFER.NXE, an instruction fetch also without XD.
+pub open spec fn user_perms(nxe: bool, r: Rights) -> Perms {
+    Perms {
+        read: r.user,
+        write: r.user && r.writable,
+        execute: r.user && !(nxe && r.execute_disable),
+    }
+}
+
+/// Whether nested walk outcome `n` is x64 paging's walk outcome `w` for a user access: both fault
+/// alike, or both translate to the same page, size, and PAT index, `n` with the permissions that
+/// `w`'s rights give a user access.
+pub open spec fn npt_follows(nxe: bool, n: NptResult, w: WalkResult) -> bool {
+    match (n, w) {
+        (NptResult::NotPresent, WalkResult::NotPresent) => true,
+        (NptResult::Reserved, WalkResult::ReservedBit) => true,
+        (NptResult::Translated(t), WalkResult::Translated(u)) => {
+            &&& t.page == u.page
+            &&& t.size == u.size
+            &&& t.pat_index == u.pat_index
+            &&& t.perms == user_perms(nxe, u.rights)
+        },
+        _ => false,
+    }
+}
+
+/// A nested walk from the table at `t`, at `lvl`, follows x64 paging's walk from there with the
+/// host's mode, for a user access, if no PML5E or PML4E that it reads sets bit 8: AMD's long mode
+/// reserves that bit there (APM Vol. 2 Figures 5-19 and 5-20), and the SDM's ignores it.
+pub proof fn lemma_npt_walk_from_paging(
+    mem: PhysMem,
+    caps: NptCaps,
+    gpa: GuestPhysAddr,
+    lvl: nat,
+    t: PhysAddr,
+    p: Perms,
+    r: Rights,
+)
+    requires
+        p == user_perms(caps.nxe, r),
+        forall|a: PhysAddr, at: nat| #[trigger]
+            npt_walk_reads(mem, caps, gpa, lvl, t, a, at) && at >= 4 ==> !bit(mem(a), 8),
+    ensures
+        npt_follows(
+            caps.nxe,
+            npt_walk_from(mem, caps, gpa, lvl, t, p),
+            walk_from(mem, npt_paging_mode(caps), gpa, lvl, t, r),
+        ),
+    decreases lvl,
+{
+    let a = entry_addr(t, gpa, lvl);
+    let e = mem(a);
+    let p2 = p.and(npt_entry_perms(caps, e));
+    let r2 = r.and(entry_rights(e));
+    assert(p2 == user_perms(caps.nxe, r2));
+    if lvl > 0 {
+        assert(npt_walk_reads(mem, caps, gpa, lvl, t, a, lvl));
+        assert(mask(8, 7) == (u64::MAX >> 55u64) & (u64::MAX << 7u64));
+        assert(e & (1u64 << 8u64) == 0 ==> (e & ((u64::MAX >> 55u64) & (u64::MAX << 7u64)) != 0)
+            == (e & (1u64 << 7u64) != 0)) by (bit_vector);
+        assert(npt_reserved(caps, e, lvl) == reserved_bit_set(npt_paging_mode(caps), e, lvl));
+        if npt_present(e) && !npt_reserved(caps, e, lvl) && !npt_is_leaf(e, lvl) {
+            let (below, next) = ((lvl - 1) as nat, e & mask(51, 12));
+            assert forall|b: PhysAddr, at: nat| #[trigger]
+                npt_walk_reads(mem, caps, gpa, below, next, b, at) && at >= 4 implies !bit(
+                mem(b),
+                8,
+            ) by {
+                assert(npt_walk_reads(mem, caps, gpa, lvl, t, b, at));
+            }
+            lemma_npt_walk_from_paging(mem, caps, gpa, below, next, p2, r2);
+        }
+    }
+}
+
+/// The nested walk of `gpa` through the tables that N_CR3 `ncr3` locates follows x64 paging's walk
+/// from CR3 = `ncr3` with the host's mode, for a user access, if no PML5E or PML4E that it reads
+/// sets bit 8. x64 paging's `walk` also checks that a linear address is canonical, which a
+/// guest-physical address needn't be, so this follows its `walk_from`.
+pub proof fn lemma_npt_walk_paging(mem: PhysMem, caps: NptCaps, ncr3: u64, gpa: GuestPhysAddr)
+    requires
+        forall|a: PhysAddr, at: nat| #[trigger]
+            npt_walk_reads(mem, caps, gpa, npt_levels(caps), ncr3, a, at) && at >= 4 ==> !bit(
+                mem(a),
+                8,
+            ),
+    ensures
+        npt_follows(
+            caps.nxe,
+            npt_walk(mem, caps, ncr3, gpa),
+            walk_from(
+                mem,
+                npt_paging_mode(caps),
+                gpa,
+                levels(npt_paging_mode(caps)),
+                ncr3,
+                Rights::unrestricted(),
+            ),
+        ),
+{
+    assert(Perms::all() == user_perms(caps.nxe, Rights::unrestricted()));
+    lemma_npt_walk_from_paging(
+        mem,
+        caps,
+        gpa,
+        npt_levels(caps),
+        ncr3,
+        Perms::all(),
+        Rights::unrestricted(),
+    );
 }
 
 } // verus!
