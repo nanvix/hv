@@ -4,10 +4,11 @@
 //! The flat test payload that hv-testvmm's map stress runs (`hv-testvmm --map-stress`;
 //! docs/PLAN.md section 9.4, `child-tests`). It reads and then writes the first word of each page
 //! of the window, round after round, while the VMM unmaps those pages one at a time and maps them
-//! back. While a page is unmapped, the VMM fills it with a sentinel, and puts the page's own
-//! contents back before it maps it again, so reading a sentinel means that a read used the page's
-//! translation after its unmap returned: the payload then says so and exits with status 2. Once
-//! the VMM sets the stop word, the payload exits with status 0.
+//! back, from when the payload writes the ready port, after its first round, so that the pages'
+//! translations are in use by then. While a page is unmapped, the VMM fills it with a sentinel, and
+//! puts the page's own contents back before it maps it again, so reading a sentinel means that a
+//! read used the page's translation after its unmap returned: the payload then says so and exits
+//! with status 2. Once the VMM sets the stop word, the payload exits with status 0.
 //!
 //! hv-testvmm runs it as it runs child-payload (tests/child-payload): from its first byte, at
 //! 1 MiB, in 64-bit mode with interrupts off, with every GiB that memory reaches identity-mapped,
@@ -25,6 +26,8 @@ use core::panic::PanicInfo;
 const CONSOLE: u16 = 0xe9;
 /// hv-testvmm's exit port.
 const EXIT: u16 = 0xf4;
+/// The port that says that the payload has touched every page (hv-testvmm's `READY_PORT`).
+const READY: u16 = 0xf5;
 /// The window: its first page's address, its pages, and their size (hv-testvmm's `stress`).
 const WINDOW: u64 = 0x200_0000;
 const PAGES: u64 = 16;
@@ -51,8 +54,7 @@ extern "C" fn main() -> ! {
         "map-payload: reading and writing {PAGES} pages that the VMM unmaps and maps again"
     );
     let mut count: u64 = 0;
-    // SAFETY: the stop word is in the payload's memory, which hv-testvmm identity-maps.
-    while unsafe { (STOP as *const u64).read_volatile() } == 0 {
+    loop {
         for page in 0..PAGES {
             let word = (WINDOW + page * PAGE_SIZE) as *mut u64;
             // SAFETY: the window is identity-mapped, and no Rust reference covers it; while the
@@ -69,6 +71,13 @@ extern "C" fn main() -> ! {
             // SAFETY: as for the read.
             unsafe { word.write_volatile(count) };
             count += 1;
+        }
+        if count == PAGES {
+            out(READY, 0);
+        }
+        // SAFETY: the stop word is in the payload's memory, which hv-testvmm identity-maps.
+        if unsafe { (STOP as *const u64).read_volatile() } != 0 {
+            break;
         }
     }
     let _ = writeln!(Console, "map-payload: stopped after {count} writes");
