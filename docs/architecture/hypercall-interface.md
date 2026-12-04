@@ -80,9 +80,9 @@ sequenceDiagram
 |---|---|
 | Partitions | Create, delete, get and set properties, finalize |
 | Memory | Deposit and withdraw; map, unmap, protect, and query GPA ranges (rep calls) |
-| VPs | Create and delete VPs; `DispatchVp`; get and set registers and state (XSAVE, APIC) |
-| Translation and events | `TranslateGva`; assert an interrupt or inject an event |
-| Policy | Set each VP's CPUID policy, and the partition's MSR policy |
+| VPs | Create and delete VPs; `DispatchVp`; get and set registers and state (XSAVE; the APIC's in stage B) |
+| Translation and events | `TranslateGva`; `AssertInterrupt`, a fixed interrupt or an NMI for a VP |
+| Policy | Query the CPUID that hv can virtualize for a child; set each VP's CPUID policy, and the partition's MSR policy |
 | Diagnostics | `LogRead`, `Stats` |
 
 All of them are root-only. `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag, with which

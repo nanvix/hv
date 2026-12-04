@@ -28,7 +28,7 @@ use hv_partition::root::mtrr::{
 };
 
 use crate::log::{error, info};
-use crate::{stop, vtd};
+use crate::{memory, stop, vtd};
 
 /// CPUID.01H:EDX\[12\]: the processor has MTRRs.
 const CPUID_MTRR: u32 = 1 << 12;
@@ -75,13 +75,6 @@ pub struct RootSpace {
     maxphyaddr: u64,
 }
 
-impl RootSpace {
-    /// The address of the EPT's root table, which the root's EPT pointer names.
-    pub fn root(&self) -> u64 {
-        self.ept.root()
-    }
-}
-
 impl ports::RootEpt for RootSpace {
     type Mtrrs = Mtrrs;
 
@@ -104,6 +97,15 @@ impl ports::RootEpt for RootSpace {
 
     fn current_mtrrs(&self) -> &Mtrrs {
         &self.mtrrs
+    }
+
+    fn root(&self) -> u64 {
+        self.ept.root()
+    }
+
+    /// The boot pool's frames, where every table of the EPT comes from (`vtd::PoolFrames`).
+    fn reserve_span(&self) -> (u64, u64) {
+        memory::pool_span()
     }
 
     /// Splits the pages that cross an end of a run of the memory types that `new` gives. If the
