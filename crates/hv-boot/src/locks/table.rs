@@ -14,13 +14,14 @@
 //! once firmware is done, software outside SMM, the root included, only reads them. The PAM
 //! registers stay writable ("OS RW") unless PAM0's lock is set.
 //!
-//! hv requires IA_UNTRUSTED on every thread, SMRR valid over a range, which keeps software outside
-//! SMM out of SMRAM and which only SMM can change (SDM Vol. 4, Table 2-2), and, as defense in depth,
-//! every lock bit that the datasheets give the host bridge's registers.
+//! hv requires IA_UNTRUSTED on every thread; SMRR valid over a range that covers TSEG, the SMRAM
+//! that the host bridge places, on every CPU, which keeps software outside SMM out of SMRAM and
+//! which only SMM can change (SDM Vol. 4, Table 2-2); and, as defense in depth, every lock bit that
+//! the datasheets give the host bridge's registers.
 
 use vstd::prelude::*;
 
-use super::{Lock, Name, Register};
+use super::{IA32_SMRR_PHYSMASK, Lock, Name, Register, SMRR_MASK, SMRR_VALID};
 
 verus! {
 
@@ -71,14 +72,17 @@ pub const IA_UNTRUSTED: u64 = 1 << 0;
 /// MSR_BIOS_DONE's package BIOS done indication: every thread of the package has IA_UNTRUSTED.
 pub const PACKAGE_BIOS_DONE: u64 = 1 << 1;
 
-/// IA32_SMRR_PHYSMASK.
-pub const IA32_SMRR_PHYSMASK: u32 = 0x1f3;
+/// BGSM's offset in the host bridge's configuration space: the base of GTT stolen memory, where
+/// TSEG ends.
+pub const BGSM: u8 = 0xb4;
 
-/// IA32_SMRR_PHYSMASK's valid bit.
-pub const SMRR_VALID: u64 = 1 << 11;
+/// TSEGMB's offset: the base of TSEG, SMRAM below the graphics stolen memory.
+pub const TSEGMB: u8 = 0xb8;
 
-/// IA32_SMRR_PHYSMASK's mask, bits 31:12.
-pub const SMRR_MASK: u64 = 0xffff_f000;
+/// BGSM's and TSEGMB's bits 31:20, which hold their base: TSEG spans the addresses from TSEGMB's to
+/// BGSM's, and the processor relies on SMRR to keep software outside SMM out of it (the datasheets'
+/// volume 2, "TSEG").
+pub const BASE_BITS: u64 = 0xfff0_0000;
 
 /// The locks that firmware must have closed on [`HOST_BRIDGES`]: IA_UNTRUSTED on every thread,
 /// SMRR valid over a range, and the lock bit of each host-bridge register that the datasheets
@@ -105,8 +109,8 @@ pub const LOCKS: [Lock; 12] = [
     Lock { name: Name::Tom, register: Register::Config(0xa0), all: 1, any: 0 },
     Lock { name: Name::Touud, register: Register::Config(0xa8), all: 1, any: 0 },
     Lock { name: Name::Bdsm, register: Register::Config(0xb0), all: 1, any: 0 },
-    Lock { name: Name::Bgsm, register: Register::Config(0xb4), all: 1, any: 0 },
-    Lock { name: Name::Tsegmb, register: Register::Config(0xb8), all: 1, any: 0 },
+    Lock { name: Name::Bgsm, register: Register::Config(BGSM), all: 1, any: 0 },
+    Lock { name: Name::Tsegmb, register: Register::Config(TSEGMB), all: 1, any: 0 },
     Lock { name: Name::Tolud, register: Register::Config(0xbc), all: 1, any: 0 },
 ];
 

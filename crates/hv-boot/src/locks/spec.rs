@@ -1,12 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What the platform's locks mean: the configuration address of a host-bridge register, and when
-//! a register's value closes its lock.
+//! What the platform's locks mean: the configuration address of a host-bridge register, when a
+//! register's value closes its lock, and the range that SMRR protects.
 
 use vstd::prelude::*;
 
-use super::Lock;
+use super::{Lock, SMRR_MASK, SMRR_VALID};
 
 verus! {
 
@@ -29,6 +29,33 @@ pub open spec fn closed(lock: Lock, value: Option<u64>) -> bool {
 pub open spec fn all_closed(locks: Seq<Lock>, values: Seq<Option<u64>>) -> bool {
     &&& locks.len() == values.len()
     &&& forall|i: int| #![trigger locks[i]] 0 <= i < locks.len() ==> closed(locks[i], values[i])
+}
+
+/// The size of the range that SMRR's mask, from IA32_SMRR_PHYSMASK `mask`, selects, if its bits
+/// are contiguous: one more than the address bits below 4 GiB that it leaves out.
+pub open spec fn smrr_size(mask: u64) -> u64 {
+    ((!(mask as u32 & SMRR_MASK as u32)) as u64 + 1) as u64
+}
+
+/// SMRR's range, from IA32_SMRR_PHYSBASE `base` and IA32_SMRR_PHYSMASK `mask`: its first byte and
+/// its size, if `mask` is valid and selects a power-of-two size, to which the base is aligned.
+pub open spec fn smrr_range(base: u64, mask: u64) -> Option<(u64, u64)> {
+    let size = smrr_size(mask);
+    let first = (base as u32 & SMRR_MASK as u32) as u64;
+    if mask & SMRR_VALID != 0 && size & (size - 1) as u64 == 0 && first & (size - 1) as u64 == 0 {
+        Some((first, size))
+    } else {
+        None
+    }
+}
+
+/// Whether SMRR's range, from `base` and `mask`, covers the addresses from `start` to `end`, of
+/// which there is at least one.
+pub open spec fn smrr_covers(base: u64, mask: u64, start: u64, end: u64) -> bool {
+    match smrr_range(base, mask) {
+        Some((first, size)) => start < end && first <= start && end <= first + size,
+        None => false,
+    }
 }
 
 } // verus!

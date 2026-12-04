@@ -176,6 +176,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::recover_general_protection();
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
+    locks::check_cpus(boot.unsafe_settings);
     // SAFETY: the APs are online, and parked: none holds its VMX state yet.
     unsafe { vmx::share(percpu::cpus()) };
     #[cfg(feature = "test-vmx")]

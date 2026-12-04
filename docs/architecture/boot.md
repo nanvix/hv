@@ -71,11 +71,13 @@ lines whose datasheets hv-boot's table follows (`locks::table`, a hardware model
 and H35 lines, the 12th generation's S and H lines, and the 13th and 14th generations' S lines. On those, firmware
 ends its work by setting MSR_BIOS_DONE's IA_UNTRUSTED on every thread, after which software outside SMM, the root
 included, can only read the host bridge's registers that place memory, MCHBAR, PCIEXBAR, DMIBAR, and the IOMMU's
-register windows. hv requires IA_UNTRUSTED on every thread; SMRR valid over a range, which keeps software outside SMM
-out of SMRAM; and, as defense in depth, the lock bits of GGC, PAVPC, DPR, PAM0 (which locks every PAM register),
-TOM, TOUUD, BDSM, BGSM, TSEGMB, and TOLUD. It reads them through the legacy PCI configuration ports and `rdmsr`,
-where an MSR that the processor doesn't have counts as open. hv refuses to start if a lock is open, or if it doesn't
-know the host bridge, as on other Intel lines, servers, and AMD platforms, unless the development-only
+register windows. hv requires IA_UNTRUSTED on every thread; SMRR valid over a range that covers TSEG, the SMRAM that
+the host bridge places between TSEGMB and BGSM, the same on every CPU, which keeps software outside SMM out of SMRAM;
+and, as defense in depth, the lock bits of GGC, PAVPC, DPR, PAM0 (which locks every PAM register), TOM, TOUUD, BDSM,
+BGSM, TSEGMB, and TOLUD. It reads them through the legacy PCI configuration ports and `rdmsr`, where an MSR that the
+processor doesn't have counts as open; each AP compares its SMRR with the bootstrap processor's before it comes
+online. hv refuses to start if a lock is open, if SMRR doesn't cover TSEG on every CPU, or if it doesn't know the
+host bridge, as on other Intel lines, servers, and AMD platforms, unless the development-only
 `unsafe_unlocked_platform` says otherwise.
 
 hv then parses ACPI with DMAR first and marks every RMRR and ACPI region `Reserved` before it allocates anything. It

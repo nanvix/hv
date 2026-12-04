@@ -2,7 +2,13 @@
 // Licensed under the MIT License.
 
 use super::table::{INTEL, LOCKS, known};
-use super::{Name, closed, config_address, first_open};
+use super::{Name, closed, config_address, first_open, smrr_covers, smrr_range};
+
+/// TSEG at 0x7b00_0000, 8 MiB below BGSM: what firmware's SMRR must cover.
+const TSEG: (u64, u64) = (0x7b00_0000, 0x7b80_0000);
+
+/// An SMRR that covers [`TSEG`] exactly: write-back, valid, and 8 MiB.
+const SMRR: (u64, u64) = (0x7b00_0006, 0xff80_0800);
 
 /// What a platform whose firmware closed every lock reads, in [`LOCKS`]'s order: MSR_BIOS_DONE
 /// with IA_UNTRUSTED on every thread, SMRR valid over 8 MiB, then each lock bit set.
@@ -101,4 +107,27 @@ fn knows_the_host_bridges_of_the_datasheets_families() {
     assert!(!known(INTEL, 0x29c0));
     assert!(!known(INTEL, 0x4601));
     assert!(!known(0x1022, 0x4610));
+}
+
+#[test]
+fn decodes_smrrs_range_only_from_a_valid_contiguous_mask_and_an_aligned_base() {
+    assert_eq!(smrr_range(SMRR.0, SMRR.1), Some((0x7b00_0000, 0x80_0000)));
+    // The valid bit clear; a mask with a hole; a base that isn't aligned to the size.
+    assert_eq!(smrr_range(SMRR.0, 0xff80_0000), None);
+    assert_eq!(smrr_range(SMRR.0, 0xff7f_f800), None);
+    assert_eq!(smrr_range(0x7b10_0006, SMRR.1), None);
+    // A mask of 0 selects all of the 4 GiB below 4 GiB.
+    assert_eq!(smrr_range(0, 0x800), Some((0, 0x1_0000_0000)));
+}
+
+#[test]
+fn smrr_must_cover_all_of_tseg() {
+    assert!(smrr_covers(SMRR.0, SMRR.1, TSEG.0, TSEG.1));
+    // A 16 MiB SMRR from TSEG's base covers it too.
+    assert!(smrr_covers(0x7b00_0006, 0xff00_0800, TSEG.0, TSEG.1));
+    // A valid 4 KiB SMRR, one elsewhere, an SMRR that isn't valid, and an empty TSEG don't.
+    assert!(!smrr_covers(SMRR.0, 0xffff_f800, TSEG.0, TSEG.1));
+    assert!(!smrr_covers(0x7c00_0006, SMRR.1, TSEG.0, TSEG.1));
+    assert!(!smrr_covers(SMRR.0, 0xff80_0000, TSEG.0, TSEG.1));
+    assert!(!smrr_covers(SMRR.0, SMRR.1, TSEG.1, TSEG.1));
 }
