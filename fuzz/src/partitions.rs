@@ -263,9 +263,9 @@ fn pages(large: bool) -> Range<u64> {
     if large { 0..LARGE_PAGE } else { 0..1 }
 }
 
-/// The partition table at boot over `ram`, as hv builds it: the root's RAM and hv's frames, and a
-/// pool that holds `boot_pool` of the root's RAM frames, which the root's identity maps hide; and
-/// the handles on its doubles.
+/// The partition table at boot over `ram`, as hv builds it: the root's RAM and hv's frames, the
+/// root's EPT with its root table in hv's first frame, and a pool that holds `boot_pool` of the
+/// root's RAM frames, which the root's identity maps hide; and the handles on its doubles.
 fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
     let region = |range: Range<u64>, kind| Region {
         start: range.start,
@@ -296,6 +296,7 @@ fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
     };
     let ept = RootMap {
         hidden: handles.ept_hidden.clone(),
+        root: HV.start << 12,
         mtrrs: 0,
         full: handles.ept_full.clone(),
         splits: handles.splits.clone(),
@@ -311,7 +312,8 @@ fn boot(ram: &Ram, input: &Input) -> (Table, Handles) {
     };
     let slots = usize::from(input.slots % 16) + 1;
     let vps = Directory::default();
-    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps);
+    let table = Partitions::new(frames, slots, Cpus::default(), ept, iommu, vps)
+        .expect("the root EPT's root table is one of hv's frames");
     (table, handles)
 }
 
