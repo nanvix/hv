@@ -115,6 +115,8 @@ dependencies = [
  "hv-paging",
  "hv-partition",
  "hv-spec",
+ "hv-virt",
+ "hv-vp",
  "libfuzzer-sys",
  "vstd",
 ]
@@ -140,6 +142,13 @@ version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
  "hv-spec",
+ "vstd",
+]
+
+[[package]]
+name = "hv-intrinsics"
+version = "0.1.0"
+dependencies = [
  "vstd",
 ]
 
@@ -189,6 +198,29 @@ name = "hv-spec"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "vstd",
+]
+
+[[package]]
+name = "hv-virt"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-paging",
+ "hv-spec",
+ "vstd",
+]
+
+[[package]]
+name = "hv-vp"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-intrinsics",
+ "hv-partition",
+ "hv-spec",
+ "hv-virt",
+ "verus_state_machines_macros",
  "vstd",
 ]
 
