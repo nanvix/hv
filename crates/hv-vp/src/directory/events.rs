@@ -23,6 +23,9 @@ use vstd::invariant::{create_open_invariant_credit, open_atomic_invariant_in_pro
 use vstd::prelude::*;
 use vstd::tokens::InstanceId;
 
+#[cfg(verus_only)]
+use hv_virt::event::spec::highest;
+
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod protocol;
@@ -40,7 +43,7 @@ use protocol::EventProtocol;
 #[cfg(verus_only)]
 use protocol::within;
 #[cfg(verus_only)]
-use spec::{ALL, after, collected, count, highest, quiet, vectors};
+use spec::{ALL, after, collected, count, quiet, vectors};
 
 verus! {
 

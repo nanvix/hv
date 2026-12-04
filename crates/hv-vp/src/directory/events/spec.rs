@@ -6,20 +6,12 @@
 
 use vstd::prelude::*;
 
+use hv_virt::event::spec::highest;
+
 use super::protocol::{grown, within};
 use super::{Entry, NMI, WORDS};
 
 verus! {
-
-/// `interrupt` is the highest of `vectors`, or `None` if there's none: hv-virt's
-/// `event::spec::highest` (#1078), which this branch's hv-virt doesn't have yet.
-pub open spec fn highest(vectors: Set<nat>, interrupt: Option<u8>) -> bool {
-    match interrupt {
-        Some(v) => vectors.contains(v as nat) && forall|w: nat| #[trigger]
-            vectors.contains(w) ==> w <= v,
-        None => vectors == Set::<nat>::empty(),
-    }
-}
 
 /// The words `words` assert external interrupt `v`: it's bit `v % 64` of word `1 + v / 64`.
 pub open spec fn asserted(words: Seq<u64>, v: nat) -> bool {

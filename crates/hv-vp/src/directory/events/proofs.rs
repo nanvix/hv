@@ -8,8 +8,10 @@ use vstd::prelude::*;
 
 use vstd::std_specs::bits::{axiom_u64_leading_zeros, u64_leading_zeros};
 
+use hv_virt::event::spec::highest;
+
 use super::protocol::{grown, within};
-use super::spec::{ALL, after, asserted, collected, count, highest, low, ones, quiet, vectors};
+use super::spec::{ALL, after, asserted, collected, count, low, ones, quiet, vectors};
 use super::{Entry, WORDS};
 
 verus! {

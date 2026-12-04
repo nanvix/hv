@@ -17,6 +17,7 @@ mod gdt;
     feature = "test-ud",
     feature = "test-pf",
     feature = "test-crash",
+    feature = "test-hang",
     feature = "test-mce"
 ))]
 mod hooks;
@@ -48,13 +49,14 @@ mod vmx;
 #[cfg(feature = "test-vmx")]
 mod vmx_smoke;
 mod vtd;
+mod watchdog;
 mod world;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
 use core::{slice, str};
 
-use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
+use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_intrinsics::{cpu, cr};
@@ -67,6 +69,8 @@ use crate::trampoline::Trampoline;
 
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
 const CR4_MCE: u64 = 1 << 6;
+/// CPUID.01H:EDX\[7\]: the processor has machine-check exceptions, which CR4.MCE enables.
+const CPUID_MCE: u32 = 1 << 7;
 
 /// CR4.OSXSAVE, which XSETBV needs: hv runs the root's XSETBV for it (`root::platform`). It goes on
 /// where CPUID.01H:ECX\[26\] enumerates XSAVE.
@@ -84,7 +88,8 @@ const CPUID_XSAVE: u32 = 1 << 26;
 /// what the root's vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's entry
 /// point, or stops if hv runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
-    // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory.
+    // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
+    // a page, so the read is aligned.
     let boot = unsafe { memory::virt(boot_info).cast::<BootInfo>().read() };
     // SAFETY: only the bootstrap processor runs, and this comes first.
     unsafe { percpu::install_bsp() };
@@ -94,16 +99,21 @@ extern "C" fn main(boot_info: u64) -> ! {
         idt::build();
         idt::load();
     }
-    // SAFETY: hv's IDT handles #MC, and hv uses no extended state of its own, so XCR0 holds only
-    // the root's. The APs take this CR4 over, and each CPU's VMCSs return to it.
-    unsafe {
-        let xsave = if cpu::cpuid(1, 0).ecx & CPUID_XSAVE != 0 {
-            CR4_OSXSAVE
-        } else {
-            0
-        };
-        cr::write_cr4(cr::read_cr4() | CR4_MCE | xsave)
+    // CR4.MCE exists only where CPUID reports machine-check exceptions. Without them, hv leaves it
+    // clear, and says so once the log has started. CR4.OSXSAVE goes on where CPUID enumerates
+    // XSAVE.
+    let features = cpu::cpuid(1, 0);
+    let machine_checks = features.edx & CPUID_MCE != 0;
+    let mce = if machine_checks { CR4_MCE } else { 0 };
+    let xsave = if features.ecx & CPUID_XSAVE != 0 {
+        CR4_OSXSAVE
+    } else {
+        0
     };
+    // SAFETY: hv's IDT handles #MC, which CR4.MCE enables only where CPUID reports it, and hv uses
+    // no extended state of its own, so XCR0 holds only the root's: neither bit changes hv's running
+    // state. The APs take this CR4 over, and each CPU's VMCSs return to it.
+    unsafe { cr::write_cr4(cr::read_cr4() | mce | xsave) };
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -115,11 +125,15 @@ extern "C" fn main(boot_info: u64) -> ! {
         "bootstrap processor: CPU {}, x2APIC ID {}",
         cpu.index, cpu.apic_id
     );
+    if !machine_checks {
+        log::write(
+            LogLevel::WARN,
+            format_args!("the processor has no machine-check exceptions: CR4.MCE stays clear"),
+        );
+    }
     let layout = validation::validate(&boot, boot_info);
     log::start_gop(&boot);
     let _boot = log::start_persistent(layout.persistent_log);
-    #[cfg(feature = "test-crash")]
-    hooks::crash_on_first_boot(_boot);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
@@ -210,7 +224,12 @@ extern "C" fn main(boot_info: u64) -> ! {
         );
     }
     vtd::log_faults(&mut vtd);
-    let root_ept = ept.as_ref().map(root::RootSpace::root);
+    // With the APs online, the panic must stop them too.
+    #[cfg(feature = "test-crash")]
+    hooks::crash_on_first_boot(_boot);
+    #[cfg(feature = "test-hang")]
+    hooks::watch();
+    let root_ept = ept.as_ref().map(hv_partition::ports::RootEpt::root);
     partitions(
         frames,
         ept,
@@ -309,8 +328,9 @@ fn start_aps(boot: &BootInfo) {
     let Some(tables) = memory::alloc_frames(trampoline::TABLE_FRAMES) else {
         stop::fatal(|| error!("the boot pool can't spare the AP trampoline's page tables"));
     };
-    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back,
-    // and this processor runs on hv's page tables, whose root CR3 holds.
+    // SAFETY: only this code uses the trampoline's pages and the frames, which hv never gives back
+    // and which `memory::virt` reaches through hv's direct map, and this processor runs on hv's
+    // page tables, whose root CR3 holds.
     let trampoline =
         match unsafe { Trampoline::install(boot.hv.ap_trampoline, tables, cr::read_cr3()) } {
             Ok(trampoline) => trampoline,
@@ -373,7 +393,8 @@ fn summarize(boot: &BootInfo, layout: &Layout) {
     let bytes: &[u8] = if cmdline.size == 0 {
         &[]
     } else {
-        // SAFETY: the command line is identity-mapped, and hvloader wrote `size` bytes there.
+        // SAFETY: hvloader wrote `size` bytes there, in RAM, which hv's direct map covers, so `virt`
+        // reaches them on hv's page tables; nothing changes them while the slice lives.
         unsafe { slice::from_raw_parts(memory::virt(cmdline.base), cmdline.size as usize) }
     };
     info!(
