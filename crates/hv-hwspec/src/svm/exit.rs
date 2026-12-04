@@ -121,6 +121,10 @@ pub const VMEXIT_XSETBV: u64 = 0x8d;
 
 pub const VMEXIT_RDPRU: u64 = 0x8e;
 
+/// INVLPGB, through intercept vector 5's bit 0, which takes priority over every exception but #GP
+/// at CPL > 0 (Table 15-7).
+pub const VMEXIT_INVLPGB: u64 = 0xa0;
+
 /// A nested page fault (§15.25.7): EXITINFO1 as `svm::npt::npf_exit_info1` describes it, and
 /// EXITINFO2 the guest-physical address that faulted.
 pub const VMEXIT_NPF: u64 = 0x400;
@@ -187,11 +191,12 @@ pub open spec fn exception_reports_error_code(vector: u64) -> bool {
 /// which hasn't executed (§15.7, Table 15-7, §15.10.2, §15.11): the CR and DR accesses (0h to
 /// 3Fh); 65h to 7Ch, which are the selective CR0 write, the descriptor-table accesses, RDTSC,
 /// RDPMC, PUSHF, POPF, CPUID, RSM, IRET, INTn, INVD, PAUSE, HLT, INVLPG, INVLPGA, IN and OUT, and
-/// RDMSR and WRMSR; and VMRUN to RDPRU (80h to 8Eh).
+/// RDMSR and WRMSR; VMRUN to RDPRU (80h to 8Eh); and INVLPGB (A0h).
 pub open spec fn instruction_exit(code: u64) -> bool {
     ||| code < 0x40
     ||| VMEXIT_CR0_SEL_WRITE <= code <= VMEXIT_MSR
     ||| VMEXIT_VMRUN <= code <= VMEXIT_RDPRU
+    ||| code == VMEXIT_INVLPGB
 }
 
 /// Whether the guest state that #VMEXIT saved with code `code` is defined: not after a shutdown,
