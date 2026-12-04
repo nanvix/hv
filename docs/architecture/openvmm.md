@@ -15,8 +15,8 @@ The backend lands in steps, and the sections below describe the design. On the f
   and MMIO, and answers MSR exits.
 - **OpenVMM's APIC:** the backend injects the APIC's events through the run page, halts a VP in the VMM until its
   APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through MMIO and MSRs.
-  Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state, which is in
-  review on hv's side.
+  Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state, and to take
+  the VP's pending debug exceptions in its register calls, which INIT clears: both are in review on hv's side.
 - **The Hyper-V interface,** which OpenVMM gives a child with its `--hv` option: its CPUID leaves and synthetic
   MSRs, the SynIC, the hypercalls that VMBus uses, and the reference TSC page ([below](#the-hyper-v-interface)).
 
