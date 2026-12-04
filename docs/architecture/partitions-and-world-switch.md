@@ -5,7 +5,8 @@ Plan: §4.4, with details from the `world-switch`, `hvdrv-module`, and `perf-har
 A child partition is an address space (its EPT), a set of VPs, its policies (a CPUID policy for each VP and an MSR
 policy for the partition), and one TSC offset, which all its VPs share. The root sets it as a partition property,
 or by writing any VP's TSC register: hv then moves the offset so that this VP's TSC reads as the value written, and
-every other VP's TSC moves with it, as in Hyper-V.
+every other VP's TSC moves with it, as in Hyper-V. A VP that runs meanwhile reads the new offset from its next entry,
+since hv loads the partition's offset before each one.
 One VMM process in the root drives it. Its VPs run only when the root dispatches them.
 
 ## The dispatch model
@@ -174,6 +175,15 @@ generated from the same CPUID/MSR allowlist that defines what a child may see:
 - general registers, FS and GS bases, `KERNEL_GS_BASE`, the syscall MSRs, PAT, `DEBUGCTL`, the debug registers,
   CR2, `TSC_AUX`, and `SPEC_CTRL`;
 - XSAVE and XSAVES state, including `IA32_XSS` and PKRU.
+
+VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3, CR4, the segment and
+descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
+them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
+so hv always runs with its own. hv switches the rest that a child can reach in software: the other general
+registers, CR2, DR0 to DR3 and DR6, XCR0, the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512,
+and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
+Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
+below. The proof checks the split against the hardware model of VM transitions (T6).
 
 **The v0 feature set.** A feature stays hidden from children until every register, VMCS field, reset value, and
 migration rule for it is implemented and tested. In v0, children don't see AMX and its XFD, PKS, CET (shadow stacks
