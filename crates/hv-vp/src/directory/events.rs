@@ -25,8 +25,16 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 mod proofs;
 pub mod protocol;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
 
+#[cfg(verus_only)]
+use proofs::{lemma_highest, lemma_none};
 use protocol::EventProtocol;
+#[cfg(verus_only)]
+use spec::{highest, vectors};
 
 verus! {
 
@@ -182,6 +190,37 @@ impl EventWord {
             }
         );
     }
+}
+
+/// The highest external interrupt that the words `words` assert, if any.
+pub fn interrupt(words: &[u64; WORDS]) -> (r: Option<u8>)
+    ensures
+        highest(vectors(words@), r),
+{
+    let mut i: usize = WORDS;
+    while i > 1
+        invariant
+            1 <= i <= WORDS,
+            forall|j: int| i <= j < WORDS ==> words@[j] == 0,
+        decreases i,
+    {
+        i -= 1;
+        let bits = words[i];
+        if bits != 0 {
+            proof {
+                vstd::std_specs::bits::axiom_u64_leading_zeros(bits);
+            }
+            let v = ((i - 1) * 64 + 63 - bits.leading_zeros() as usize) as u8;
+            proof {
+                lemma_highest(words@, i as int, v);
+            }
+            return Some(v);
+        }
+    }
+    proof {
+        lemma_none(words@);
+    }
+    None
 }
 
 /// A slot's event words, and its clock.
