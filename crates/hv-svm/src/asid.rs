@@ -16,9 +16,11 @@
 //! which bounds what it records of them.
 //!
 //! Deferring each flush to the CPU's next VMRUN is sound only because nothing runs in a guest ASID
-//! between the flush and that VMRUN. The processor flushes only while the CPU is in hv, and it
-//! assigns the ASID, runs VMRUN, and reports the entry (`Pool::entered`) with GIF clear, so that
-//! no flush comes in between. Each CPU has one pool.
+//! between the flush and that VMRUN. So the processor flushes only while the CPU is in hv, never
+//! between an `assign` and the VMRUN that uses what it gave, which run with GIF clear. It reports
+//! each VMRUN (`Pool::entered`) back in hv, which acknowledges a flush of every ASID only for the
+//! generation that the assignment came from, so that a flush of everything since stays owed. Each
+//! CPU has one pool.
 
 use hv_virt::flush::Flush;
 use vstd::prelude::*;
@@ -43,11 +45,13 @@ pub struct Slot {
 }
 
 /// What a block's VMRUN takes (§15.16): its guest ASID, and its TLB_CONTROL, which is 1 to flush
-/// every ASID's translations first, or 0 to keep them.
+/// every ASID's translations first, or 0 to keep them; and the CPU's generation that they're from,
+/// which tells `Pool::entered` whose flush of every ASID the VMRUN made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Assigned {
     pub asid: u32,
     pub tlb_control: u8,
+    pub generation: u64,
 }
 
 /// A block's ASID on the CPU that last ran the block: that CPU, its generation then, and the
@@ -126,11 +130,16 @@ impl Pool {
             1 <= r.asid <= final(self).spec_last(),
             final(self).slot(r.asid) == (Slot { root, vp, retired: false }),
             r.tlb_control == final(self).spec_tlb_control(),
+            r.generation == final(self).spec_generation(),
             final(tag).spec_asid() == r.asid,
             !final(self).exhausted() ==> final(self).usable(*final(tag), root, vp),
     {
         if self.holds(tag, root, vp) {
-            return Assigned { asid: tag.asid, tlb_control: self.tlb_control() };
+            return Assigned {
+                asid: tag.asid,
+                tlb_control: self.tlb_control(),
+                generation: self.generation,
+            };
         }
         if self.next > self.last {
             self.start_generation();
@@ -139,11 +148,12 @@ impl Pool {
         set_slot(&mut self.slots, asid as usize, Slot { root, vp, retired: false });
         self.next = asid + 1;
         *tag = Tag { cpu: self.cpu, generation: self.generation, asid };
-        Assigned { asid, tlb_control: self.tlb_control() }
+        Assigned { asid, tlb_control: self.tlb_control(), generation: self.generation }
     }
 
     /// The CPU ran VMRUN with `r`, which `assign` gave. With TLB_CONTROL 1, the VMRUN flushed every
-    /// ASID first, so the CPU owes no flush any more, unless it has run out of generations.
+    /// ASID first, so the CPU owes no flush any more, unless a flush of everything has started a
+    /// new generation since `assign`, or the CPU has run out of generations (`acknowledges`).
     pub fn entered(&mut self, r: Assigned)
         requires
             old(self).wf(),
@@ -153,10 +163,9 @@ impl Pool {
             final(self).spec_last() == old(self).spec_last(),
             final(self).kept(*old(self)),
             final(self).spec_generation() == old(self).spec_generation(),
-            r.tlb_control == 1 && !old(self).exhausted() ==> !final(self).owed(),
-            r.tlb_control != 1 || old(self).exhausted() ==> final(self).owed() == old(self).owed(),
+            final(self).owed() == (old(self).owed() && !old(self).acknowledges(r)),
     {
-        if r.tlb_control == 1 && self.generation < u64::MAX {
+        if r.tlb_control == 1 && r.generation == self.generation && self.generation < u64::MAX {
             self.owed = false;
         }
     }
@@ -209,18 +218,19 @@ impl Pool {
         s.root == root && s.vp == vp && !s.retired
     }
 
-    /// Retires the ASIDs that stand for what `f` names (`spec::names`).
+    /// Retires the ASIDs that stand for what `f`, a partition's or a VP's flush, names
+    /// (`spec::names`).
     fn retire(&mut self, f: Flush)
         requires
             old(self).wf(),
+            !(f is All),
         ensures
             final(self).wf(),
             final(self).spec_cpu() == old(self).spec_cpu(),
             final(self).spec_last() == old(self).spec_last(),
-            final(self).spec_generation() == old(self).spec_generation(),
             final(self).owed() == old(self).owed(),
             final(self).kept(*old(self)),
-            final(self).retired(f),
+            final(self).flushed(f),
     {
         let mut a: u32 = 1;
         while a < self.next
@@ -246,11 +256,7 @@ impl Pool {
         {
             let s = self.slots[a as usize];
             if named(f, s) {
-                set_slot(
-                    &mut self.slots,
-                    a as usize,
-                    Slot { root: s.root, vp: s.vp, retired: true },
-                );
+                set_slot(&mut self.slots, a as usize, Slot { retired: true, ..s });
             }
             a += 1;
         }
@@ -277,8 +283,7 @@ impl Pool {
     }
 }
 
-/// Whether flush `f` names the nested root or the VP tag that slot `s` stands for
-/// (`spec::names`).
+/// Whether flush `f` names the nested root or the VP tag that slot `s` stands for (`spec::names`).
 fn named(f: Flush, s: Slot) -> (r: bool)
     ensures
         r == spec::names(f, s),

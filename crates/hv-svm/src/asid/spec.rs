@@ -8,10 +8,6 @@ use super::*;
 verus! {
 
 impl Tag {
-    pub open(super) spec fn spec_cpu(&self) -> u32 {
-        self.cpu
-    }
-
     pub open(super) spec fn spec_generation(&self) -> u64 {
         self.generation
     }
@@ -58,6 +54,14 @@ impl Pool {
     /// The CPU has run out of generations, so every VMRUN flushes every ASID.
     pub open(super) spec fn exhausted(&self) -> bool {
         self.generation == u64::MAX
+    }
+
+    /// A VMRUN with `r` flushed every ASID that the CPU owes a flush of: it took TLB_CONTROL 1 in
+    /// the current generation, which isn't the last one.
+    pub open(super) spec fn acknowledges(&self, r: Assigned) -> bool {
+        &&& r.tlb_control == 1
+        &&& r.generation == self.generation
+        &&& !self.exhausted()
     }
 
     /// What ASID `asid` stands for, if the CPU handed it out in its current generation.
@@ -107,20 +111,15 @@ impl Pool {
         }
     }
 
-    /// Every ASID that the CPU handed out in its current generation for what `f` names is retired.
-    pub open(super) spec fn retired(&self, f: Flush) -> bool {
-        forall|a: int|
-            #![trigger self.slots@[a]]
-            1 <= a < self.next && names(f, self.slots@[a]) ==> self.slots@[a].retired
-    }
-
     /// After flush `f`, the CPU's next VMRUN uses no ASID that stands for what `f` names without
     /// flushing every ASID first: a partition's flush (`Flush::Partition`, by its nested root) and
-    /// a VP's (`Flush::Vp`, by its tag) retired every such ASID, and a flush of everything
-    /// (`Flush::All`) is owed.
+    /// a VP's (`Flush::Vp`, by its tag) retired every such ASID that the CPU handed out in its
+    /// current generation, and a flush of everything (`Flush::All`) is owed.
     pub open(super) spec fn flushed(&self, f: Flush) -> bool {
         &&& f is All ==> self.owed
-        &&& self.retired(f)
+        &&& forall|a: int|
+            #![trigger self.slots@[a]]
+            1 <= a < self.next && names(f, self.slots@[a]) ==> self.slots@[a].retired
     }
 }
 
