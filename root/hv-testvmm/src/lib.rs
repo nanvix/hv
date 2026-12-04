@@ -8,6 +8,7 @@
 //! the map stress ([`TestVm::run_map_stress`]), another thread unmaps and maps back guest pages
 //! while it runs.
 
+mod cpus;
 mod setup;
 mod stress;
 
