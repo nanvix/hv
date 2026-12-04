@@ -25,7 +25,7 @@ pub fn check_name(what: &str, name: &str) -> anyhow::Result<()> {
     let device = matches!(name, "con" | "prn" | "aux" | "nul")
         || (name.len() == 4
             && (name.starts_with("com") || name.starts_with("lpt"))
-            && name.as_bytes()[3].is_ascii_digit());
+            && matches!(name.as_bytes()[3], b'1'..=b'9'));
     anyhow::ensure!(
         !device,
         "invalid {what} name {name:?}: it's a device name on Windows"
