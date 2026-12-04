@@ -441,6 +441,7 @@ dependencies = [
  "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
+ "hv-mm",
  "hv-partition",
  "hv-shootdown",
  "hv-spec",

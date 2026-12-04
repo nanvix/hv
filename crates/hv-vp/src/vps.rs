@@ -20,19 +20,28 @@
 use alloc::vec::Vec;
 use vstd::prelude::*;
 
+use hv_mm::frames::Frames;
+#[cfg(verus_only)]
+use hv_mm::table::PARTITIONS;
 use hv_spec::prim::Frame;
+#[cfg(verus_only)]
+use hv_spec::state::FrameState;
 use hv_spec::state::Vp;
 use hv_virt::block::ControlBlock;
 
-#[cfg(verus_only)]
-use crate::directory::MAX_VPS;
 use crate::directory::slot::{Claim, ShutRecord, Slot};
-use crate::directory::{self, Directory, Records};
+#[cfg(verus_only)]
+use crate::directory::spec::key as slot_key;
+use crate::directory::{self, Directory, MAX_VPS, Records};
 use crate::record::Record;
+#[cfg(verus_only)]
+use spec::{distinct, with_frames};
 
 pub mod blocks;
 pub mod page;
 pub mod policy;
+#[cfg(verus_keep_ghost)]
+mod proofs;
 pub mod regs;
 #[cfg(verus_keep_ghost)]
 mod spec;
@@ -93,6 +102,184 @@ pub struct Children<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B>
     owners: Ghost<Map<nat, Map<Frame, nat>>>,
     #[allow(dead_code)]
     msrs: Ghost<Map<nat, Option<Set<nat>>>>,
+}
+
+/// Stops hv on this CPU for good: the directory contradicts the port.
+#[verifier::exec_allows_no_decreases_clause]
+#[allow(clippy::empty_loop, reason = "verified code has no spin-loop hint, and the CPU stops here")]
+#[allow(dead_code, reason = "the port's implementation, the top of this stack, calls it")]
+fn stop()
+    ensures
+        false,
+{
+    loop {
+    }
+}
+
+/// The slot key of VP `i` of partition `p`.
+#[allow(dead_code, reason = "the port's implementation, the top of this stack, calls it")]
+fn key(p: u16, i: u32) -> (k: usize)
+    requires
+        i < MAX_VPS,
+    ensures
+        k == slot_key(p as nat, i as nat),
+{
+    p as usize * MAX_VPS as usize + i as usize
+}
+
+/// Gives frame `f`, which partition `p`'s pool holds, back to the free pool.
+#[allow(dead_code, reason = "the port's implementation, the top of this stack, calls its callers")]
+fn release_one(frames: &mut Frames, p: u16, f: u64)
+    requires
+        old(frames).wf(),
+        p < PARTITIONS,
+        old(frames)@.contains_key(f as nat),
+        old(frames)@[f as nat] == (FrameState::HvPool { user: Some(p as nat) }),
+    ensures
+        final(frames).wf(),
+        final(frames).capacity() == old(frames).capacity(),
+        final(frames)@ == old(frames)@.insert(f as nat, FrameState::HvPool { user: None }),
+{
+    let _ = frames.release(f, p);
+}
+
+/// Takes a free frame of the pool for partition `p`, whose physical address a slot word can hold,
+/// or nothing, changing nothing. A frame that a slot word can't hold, which only frame 0 can be,
+/// goes back on top of the pool's free frames, so takes then fail, as from an empty pool, until
+/// the root deposits frames above it.
+#[allow(dead_code, reason = "the port's implementation, the top of this stack, calls its callers")]
+fn take_one(frames: &mut Frames, p: u16) -> (r: Option<u64>)
+    requires
+        old(frames).wf(),
+        p < PARTITIONS,
+    ensures
+        final(frames).wf(),
+        final(frames).capacity() == old(frames).capacity(),
+        match r {
+            Some(f) => {
+                &&& 0 < f < 0x100_0000_0000
+                &&& old(frames)@.contains_key(f as nat)
+                &&& old(frames)@[f as nat] == (FrameState::HvPool { user: None })
+                &&& final(frames)@ == old(frames)@.insert(
+                    f as nat,
+                    FrameState::HvPool { user: Some(p as nat) },
+                )
+            },
+            None => final(frames)@ == old(frames)@,
+        },
+{
+    match frames.take(p) {
+        Ok(f) => {
+            if f == 0 || f >= 0x100_0000_0000 {
+                release_one(frames, p, f);
+                proof {
+                    assert(frames@ =~= old(frames)@);
+                }
+                None
+            } else {
+                Some(f)
+            }
+        },
+        Err(_) => None,
+    }
+}
+
+/// Takes `VP_FRAMES` distinct free frames of the pool for partition `p`, whose physical addresses
+/// a slot word can hold, or nothing, changing nothing.
+#[allow(dead_code, reason = "the port's implementation, the top of this stack, calls it")]
+fn take_frames(frames: &mut Frames, p: u16) -> (r: Option<[u64; 4]>)
+    requires
+        old(frames).wf(),
+        p < PARTITIONS,
+    ensures
+        final(frames).wf(),
+        final(frames).capacity() == old(frames).capacity(),
+        match r {
+            Some(t) => {
+                &&& distinct(t)
+                &&& forall|j: int|
+                    0 <= j < 4 ==> 0 < #[trigger] t[j] < 0x100_0000_0000 && old(
+                        frames,
+                    )@.contains_key(t[j] as nat) && old(frames)@[t[j] as nat] == (
+                    FrameState::HvPool { user: None })
+                &&& final(frames)@ == with_frames(
+                    old(frames)@,
+                    t,
+                    FrameState::HvPool { user: Some(p as nat) },
+                )
+            },
+            None => final(frames)@ == old(frames)@,
+        },
+{
+    let ghost orig = frames@;
+    let f0 = take_one(frames, p)?;
+    let f1 = match take_one(frames, p) {
+        Some(f) => f,
+        None => {
+            release_one(frames, p, f0);
+            proof {
+                assert(frames@ =~= orig);
+            }
+            return None;
+        },
+    };
+    let f2 = match take_one(frames, p) {
+        Some(f) => f,
+        None => {
+            release_one(frames, p, f1);
+            release_one(frames, p, f0);
+            proof {
+                assert(frames@ =~= orig);
+            }
+            return None;
+        },
+    };
+    let f3 = match take_one(frames, p) {
+        Some(f) => f,
+        None => {
+            release_one(frames, p, f2);
+            release_one(frames, p, f1);
+            release_one(frames, p, f0);
+            proof {
+                assert(frames@ =~= orig);
+            }
+            return None;
+        },
+    };
+    let mut t = [0u64;4];
+    t[0] = f0;
+    t[1] = f1;
+    t[2] = f2;
+    t[3] = f3;
+    Some(t)
+}
+
+/// Gives frames `fs`, distinct, which partition `p`'s pool holds, back to the free pool.
+#[allow(dead_code, reason = "the port's implementation, the top of this stack, calls it")]
+fn release_frames(frames: &mut Frames, p: u16, fs: [u64; 4])
+    requires
+        old(frames).wf(),
+        p < PARTITIONS,
+        distinct(fs),
+        forall|j: int|
+            0 <= j < 4 ==> old(frames)@.contains_key(#[trigger] fs[j] as nat) && old(
+                frames,
+            )@[fs[j] as nat] == (FrameState::HvPool { user: Some(p as nat) }),
+    ensures
+        final(frames).wf(),
+        final(frames).capacity() == old(frames).capacity(),
+        final(frames)@ == with_frames(old(frames)@, fs, FrameState::HvPool { user: None }),
+{
+    proof {
+        assert(old(frames)@.contains_key(fs[0] as nat));
+        assert(old(frames)@.contains_key(fs[1] as nat));
+        assert(old(frames)@.contains_key(fs[2] as nat));
+        assert(old(frames)@.contains_key(fs[3] as nat));
+    }
+    release_one(frames, p, fs[0]);
+    release_one(frames, p, fs[1]);
+    release_one(frames, p, fs[2]);
+    release_one(frames, p, fs[3]);
 }
 
 } // verus!
