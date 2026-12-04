@@ -116,11 +116,12 @@ impl RootMap {
     }
 }
 
-/// The root's EPT: its identity map, and the MTRR values that its memory types follow, one value
-/// for all of them. While the map's `full` is on, splits fail too; while `splits` is on, new MTRR
-/// values cut a large page.
+/// The root's EPT: its identity map, the address of its root table, and the MTRR values that its
+/// memory types follow, one value for all of them. While the map's `full` is on, splits fail too;
+/// while `splits` is on, new MTRR values cut a large page.
 pub struct Ept {
     pub map: RootMap,
+    pub root: u64,
     pub mtrrs: u64,
     pub splits: Switch,
 }
@@ -138,6 +139,15 @@ impl RootEpt for Ept {
 
     fn current_mtrrs(&self) -> &u64 {
         &self.mtrrs
+    }
+
+    fn root(&self) -> u64 {
+        self.root
+    }
+
+    /// The root table's frame: the double's tables come from nowhere else.
+    fn reserve_span(&self) -> (u64, u64) {
+        (self.root / 4096, self.root / 4096 + 1)
     }
 
     fn split_mtrrs(&mut self, new: &u64) -> Result<bool, NoMemory> {
@@ -162,6 +172,11 @@ pub struct Domain {
 
 impl Iommu for Domain {
     type Fault = u64;
+
+    /// None: the double's domain holds no tables in memory.
+    fn reserve_span(&self) -> (u64, u64) {
+        (0, 0)
+    }
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.map.hide_frame(frame)
