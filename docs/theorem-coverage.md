@@ -533,9 +533,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     that the table serves runs on hv-vp's records (#1314), hypercall-core. The port parks a shut-down VP's claim with
     `park_shut`, keeping #1196's token, and redeems it with `hold_shut` when a call holds or deletes the VP (#1314).
     hv's blocks glue, which the port builds a child VP's control block on, and through which it reads and writes root
-    pages, answers CPUID, and reads the TSC and host RAM (`world::Frames`, #1358), hypercall-core. A child's HLT
-    always exits, so a parked VP is never halted, which DispatchVp's third stage uses (#1322, which superseded #1247),
-    world-switch.
+    pages, answers CPUID, and reads the TSC and host RAM, unused until the hookup (`world::Frames`, #1358),
+    hypercall-core. A child's HLT always exits, so a parked VP is never halted, which DispatchVp's third stage uses
+    (#1322, which superseded #1247), world-switch.
 - **In review.**
   - The hookup (#749), which serves every call but DispatchVp from the root over the glue that's on main (#679),
     hypercall-core. It will carry only its own glue once it retargets to main.
@@ -767,11 +767,12 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (under SVM, the VMCB's save area, without the state that VMLOAD and VMSAVE move), and AMD's speculation
     mitigations, of which AMD's enumeration is the first (#1341, T6). Until those mitigations land, no guest but hv's
     own test guests runs under SVM (orchestrator, 2026-12-04). Their design is in review (#1375): Automatic IBRS where
-    the CPU has it, and IBRS in hv's own IA32_SPEC_CTRL value wherever every CPU has IBRS; IBPB after each of a
-    child's exits where Branch Type Confusion or SRSO affects the CPU (for SRSO, BP_CFG's BpSpecReduce instead where
-    the CPU has it); VERW before each of a child's entries where TSA does; and, as on VMX, IBPB at every partition
-    change and the RSB fill after a child's exits. So are hv-vp's records of the vendor, the family, and CPUID
-    80000021H, which the choices read (#1377), vp-regs, with smp-bringup's trampoline parts.
+    the CPU has it, and IBRS in hv's own IA32_SPEC_CTRL value, written after every guest's exit, wherever every CPU
+    has IBRS; IBPB after each of a child's exits where Branch Type Confusion or SRSO affects the CPU (for SRSO,
+    BP_CFG's BpSpecReduce instead where the CPU has it); VERW before each of a child's entries where TSA does; and, as
+    on VMX, IBPB at every partition change and the RSB fill after a child's exits. So are hv-vp's records of the
+    vendor, the family, and CPUID 80000021H, which the choices read (#1377), vp-regs, with smp-bringup's trampoline
+    parts.
   - T7: VMCALL raises #UD on AMD, so hvdrv is to call hv with VMMCALL, which hv-svm reports as the interface's
     hypercall exit, and the ABI is to say so within v0, before the root runs under SVM.
   - T8: hv-hwspec's SVM models (T8, "Open"), and hv-svm's VMRUN path proved against them. hv-svm's VMCB layout,
