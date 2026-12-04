@@ -259,7 +259,10 @@ impl Filter {
     ///
     /// # Safety
     ///
-    /// `io_pa` is the physical address of `io`, and `msr_pa` that of `msr`.
+    /// `io_pa` is the physical address of `io`, whose two frames are physically contiguous: the
+    /// processor reads I/O bitmap B at `io_pa + 0x1000`, so frames that are only virtually
+    /// contiguous would let it read unrelated memory as a bitmap. `msr_pa` is the physical address
+    /// of `msr`.
     pub unsafe fn split(
         io: &'static IoBitmaps,
         io_pa: u64,
