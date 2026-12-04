@@ -108,25 +108,25 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   description: the memory map's kinds, hv's ranges from the validated layout, the physical-address limit from CPUID,
   and the DMAR's records (#1142), with hv's ranges and the units' registers proved hv's, the RMRRs reserved, and the
   root's frames RAM in the map (#1143), and hv's boot glue builds its frame table with it (#1235), frame-ownership.
-  The root EPT's runs taken from the frame table at boot (#607), and the root's EPT handed to the partition table as
-  its `RootEpt` port, over a frame table whose physical-address limit boot caps at the root EPT's width (#680),
-  root-vmx.
+  The root EPT's runs taken from the frame table at boot (#607), and the root's EPT wrapped as the partition table's
+  `RootEpt` port (`RootSpace`), which the hookup (#749) is to hand to `Partitions::new`, over a frame table whose
+  physical-address limit boot caps at the root EPT's width (#680), root-vmx.
 - **Open.** hv-iommu's mapped frames are tied to the model's frame states by hv's root-domain adapter, which is
   trusted wiring, on main since #678 (hypercall-core). The boot inputs come from trusted wiring (hv-early, vtd-iommu),
   which now only reads the raw fields: the memory map's descriptors in BootInfo, each RMRR's base and limit and each
   DRHD's base and size field in the DMAR, and CPUID 80000008H:EAX, capped at the root EPT's width by the glue (#680),
-  plus the glue's call. hv checks the chipset's lock
-  bits at boot, which keep the root from changing how memory decodes, and refuses every real host bridge until the
-  table of the families that it accepts lands (in review, T3).
+  plus the glue's call. hv checks the chipset's lock bits at boot, which keep the root from changing how memory
+  decodes, and refuses every real host bridge until the table of the families that it accepts lands (in review, T3).
 
 ## T3: root confinement
 
 - **On main.** The root EPT, as in T2, whose view hv-partition's root ports make the model's root address space
   (#492, #493). hv-partition's root policies: the CPUID view, the default-deny MSR table, I/O, control registers,
-  MTRR virtualization, and the exit decisions, with the verified retype that the root's MTRR writes go through
-  (#558). hv-virt's controls for those policies, which a run keeps: intercept filters, CR0 and CR4 ownership, and the
-  instructions that guests execute natively (#233); hv-vmx's encoding of the filters as VMX bitmaps (#342); and
-  hv-vp's root exit dispatcher (#506). hv-acpi's root ACPI view, proved against its own byte-level specification.
+  MTRR virtualization, and the exit decisions, with the verified retype that the root's MTRR writes are to go through
+  (#558; on main they change only hv's shadow, until #758). hv-virt's controls for those policies, which a run keeps:
+  intercept filters, CR0 and CR4 ownership, and the instructions that guests execute natively (#233); hv-vmx's
+  encoding of the filters as VMX bitmaps (#342); and hv-vp's root exit dispatcher (#506). hv-acpi's root ACPI view,
+  proved against its own byte-level specification.
   The intercepts' share of T3 in the model (#1074, acpi-root-view): hv-spec's platform records the root's
   intercepts, and the invariant and T3 require that they confine the root: default-deny MSRs; no write that reaches
   the APIC base, VMX and SMX, microcode loads, the MSRs that point the processor at memory outside the EPT (debug
@@ -271,7 +271,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     evictions, writes, hides, reveals, fault reads, and drains, their caches stay within the bound of the domain that
     they see (`o1::hold::units`, `lemma_units_hold`), and the hold keeps `memory_ok` given H1 and its IOMMU analog at
     its end (`Partitions::lemma_memory_hold`, #1305), vtd-iommu. `system_ok` at a hold's end, from each EPT's
-    `settled`, #1305's `memory_ok`, and the running clause as a premise (`lemma_system_hold`, #1315), ept-manager. The
+    `settled`, every CPU's `cpus_ok` (#1303), #1305's `memory_ok`, and the running clause as a premise
+    (`lemma_system_hold`, #1315), ept-manager. The
     adapters to hv-ept's root EPT (#680, root-vmx) and to the root's identity domain (#678, hypercall-core), trusted
     glue whose approved TRUSTED.md rows assume that hv-ept's and hv-iommu's contracts give the ports', the items of
     #1079, #1086, #1171, and #1284 included (#1308). The root partition's half of T4 rests on them.
@@ -283,16 +284,18 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     2026-12-04): the running clause at a hold's end, to discharge with #1206's protocol steps after #774's chain,
     since the per-CPU traces don't model hv-spec's steps for the CPUs' protocol steps during the hold; building each
     CPU's trace through a hold, with its two pair and fill premises; and handing each IOMMU's trace to
-    `o1::hold::units`. Boot is to give the base's premises: the protocol's state (`protocol_ok`, `agrees`), the EPT
-    pointers, and `memory_ok` at the start, which is H1 at the start and the IOMMUs' caches at takeover (owner to be
-    named). H1 and the two timeline premises stay hypotheses. The induction also has to cover the lock's holds outside
-    VMCALLs: the DMA-fault drain, which changes no EPT, the root's MTRR writes, and DispatchVp's parking of a
-    shut-down VP (#1028), each of which keeps `kept` (#1273). What other CPUs' fills read during a call needs no
-    software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which the walk's shootdown
-    hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only by the writes that a
-    model allows. Three cases outside the joint invariant, devices' writes and the IOMMUs' fills while a hide or
-    reveal is midway, the IOMMUs' caches at takeover, and DMA admitted before a hide's drain, rest on hv-iommu's
-    lemmas, the order of hv's steps, and boot's VT-d takeover ([composition](composition.md#tlb-fills-in-review)).
+    `o1::hold::units`. Boot is to give the base's premises (world-switch, with vtd-iommu for the IOMMUs' caches at
+    takeover; orchestrator, 2026-12-04): the protocol's state (`protocol_ok`, `agrees`), with no CPU in a partition or
+    holding a pair, no CPU caching anything, the EPT pointers, and `memory_ok` at the start, which is H1 at the start
+    and the IOMMUs' caches at takeover. H1 and the two timeline premises stay hypotheses. The induction also has to
+    cover the lock's holds outside VMCALLs: the DMA-fault drain, which changes no EPT, the root's MTRR writes, and
+    DispatchVp's parking of a shut-down VP (#1028), each of which keeps `kept` (#1273). What other CPUs' fills read
+    during a call needs no software walk of a child's EPT by hv to span an acknowledgment of an unmap's wait, which
+    the walk's shootdown hold-off gives (`shootdown::withheld`, #929, world-switch). Physical memory changes only by
+    the writes that a model allows. Three cases outside the joint invariant, devices' writes and the IOMMUs' fills
+    while a hide or reveal is midway, the IOMMUs' caches at takeover, and DMA admitted before a hide's drain, rest on
+    hv-iommu's lemmas, the order of hv's steps, and boot's VT-d takeover
+    ([composition](composition.md#tlb-fills-in-review)).
   - VPIDs: the model has no guest-linear translations, so the rule for flushing within the VPID that children
     share is unverified. Reusing that VPID's tag is safe trivially, since it never changes owner. A mistake in the
     flush rule could confuse only one partition's own VPs, since the EPT root keeps partitions apart
