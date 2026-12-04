@@ -13,7 +13,9 @@ use alloc::vec::Vec;
 use hv_boot::info::Layout;
 use hv_boot::map::Kind;
 
-use super::build::{LOW_FRAMES, Range, Refusal};
+#[cfg(verus_only)]
+use super::build::LOW_FRAMES;
+use super::build::{Range, Refusal};
 use super::dmar::{Rmrr, Unit};
 use super::*;
 use crate::region::{Region, RegionKind};
@@ -37,14 +39,7 @@ pub fn frame_limit(address_sizes: u32) -> (limit: u64)
     proof {
         proofs::lemma_frame_limit(address_sizes);
     }
-    let bits = (address_sizes & 0xff) as u64;
-    let bits = if bits < 32 {
-        32
-    } else if bits > 52 {
-        52
-    } else {
-        bits
-    };
+    let bits = ((address_sizes & 0xff) as u64).clamp(32, 52);
     1u64 << (bits - 12)
 }
 
