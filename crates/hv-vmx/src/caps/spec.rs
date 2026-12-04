@@ -37,6 +37,11 @@ impl Caps {
     pub open(crate) spec fn spec_large_leaf(&self) -> bool {
         bit(self.vmx.ept_vpid_cap, 16) && self.pschange_mc_no
     }
+
+    /// Another hypervisor runs hv (`hypervisor`).
+    pub open(crate) spec fn spec_hypervisor(&self) -> bool {
+        self.hypervisor
+    }
 }
 
 impl LargeLeaves {
@@ -63,6 +68,12 @@ pub open spec fn every(s: Seq<bool>) -> bool {
 /// CPUID.(EAX=07H,ECX=0):EDX) doesn't.
 pub open spec fn pschange_mc_no(raw: Raw) -> bool {
     bit(raw.cpuid_7_edx as u64, 29) && bit(raw.arch_capabilities, 6)
+}
+
+/// Whether the processor that `raw` was read on reports that a hypervisor runs the software on
+/// it (CPUID.01H:ECX[31]), so that its VMX is another hypervisor's nested VMX.
+pub open spec fn hypervisor(raw: Raw) -> bool {
+    bit(raw.cpuid_1_ecx as u64, 31)
 }
 
 /// The `VmxCaps` that discovery fills from `raw`: the TRUE control-capability MSRs where
@@ -128,6 +139,15 @@ pub open spec fn widths_ok(c: VmxCaps) -> bool {
     &&& c.linear_width == 48 || c.linear_width == 57
 }
 
+/// Whether the bits that VMX operation fixes in CR0 and CR4 let a guest run in real mode, as
+/// RESET, INIT, and a new VP start one (A.7, A.8): IA32_VMX_CR0_FIXED0 fixes to 1 no bit but PE and
+/// PG, which unrestricted guest frees, and NE and ET, and IA32_VMX_CR0_FIXED1 lets NE and ET be 1;
+/// IA32_VMX_CR4_FIXED0 fixes to 1 no bit but VMXE, and IA32_VMX_CR4_FIXED1 lets VMXE be 1.
+pub open spec fn fixed_ok(c: VmxCaps) -> bool {
+    &&& c.cr0_fixed0 & !CR0_FIXABLE == 0 && c.cr0_fixed1 & CR0_REAL == CR0_REAL
+    &&& c.cr4_fixed0 & !CR4_FIXABLE == 0 && c.cr4_fixed1 & CR4_FIXABLE == CR4_FIXABLE
+}
+
 /// Whether a processor with capabilities `c` has everything hv needs from VMX.
 pub open spec fn requirements_met(c: VmxCaps) -> bool {
     &&& vmcs_ok(c.basic)
@@ -139,6 +159,7 @@ pub open spec fn requirements_met(c: VmxCaps) -> bool {
     &&& c.ept_vpid_cap & EPT_VPID_USED == EPT_VPID_USED
     &&& bit(c.misc, 5)
     &&& widths_ok(c)
+    &&& fixed_ok(c)
     &&& c.debugctl_supported == DEBUGCTL_SUPPORTED
 }
 

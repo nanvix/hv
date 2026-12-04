@@ -1,0 +1,287 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The decisions behind the exits of a child's VP that hv completes in place and that reach state
+//! beyond the VP's general registers (docs/architecture/partitions-and-world-switch.md, "Ending a
+//! dispatch"; docs/abi.md, "Exit messages"): XSETBV, which loads the XCR0 that hv's software
+//! switch saves and restores (`switch`), and the writes to the control registers whose bits hv
+//! owns, CR0 and CR4, and to CR8, which the VP's record holds. Each follows hv-hwspec's model of
+//! its instruction and keeps what isolation needs: a child's XCR0 enables only XSAVE components
+//! that its area holds (`switch::CHILD_XSTATE`), and the CR0 that it runs with never sets CD or
+//! NW, which could leave the caches incoherent for the CPU's next partition. hv's glue reads the
+//! operands from the VP, applies the results, and completes the instruction or raises #GP. Before
+//! a dispatch loads a VP's software-switched state, which the VMM may have set, `loadable` and
+//! `area_loadable` check that the CPU takes it and that it keeps the same bounds.
+
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::bits::bit;
+use hv_hwspec::cr::CrState;
+#[cfg(verus_keep_ghost)]
+use hv_hwspec::cr::{cr0_after_mov, mov_to_cr0_faults, xsetbv_faults};
+use hv_partition::root::cr::{CR0_NE, CR4_SMXE, CR4_VMXE};
+use hv_partition::root::exits::{self, Effect};
+use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
+
+use crate::switch::CHILD_XSTATE;
+
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// The CR0 bits that hv owns for children (the guest/host mask): the children's own, CD and NW
+/// (`CHILD_CR0`), and NE, which VMX operation fixes to 1. A child reads them from its shadow.
+pub const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE;
+
+/// The CR4 bits that hv owns for children: the children's own (`CHILD_CR4`), and VMXE and SMXE.
+/// Their shadow is always 0, and the children's CPUID hides each one's feature.
+pub const OWNED_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
+
+/// What hv does with a child's MOV to CR0 that exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cr0Write {
+    /// The instruction raises #GP, and nothing changes.
+    Gp,
+    /// The child runs with CR0 `actual`, and reads its owned bits from `shadow`.
+    Set { shadow: u64, actual: u64 },
+    /// The write changes PG, which hv doesn't emulate yet (IA32_EFER.LMA, the PDPTEs, and the
+    /// TLB): the exit goes to the VMM.
+    Unsupported,
+}
+
+/// Whether MOV to CR0 with source `value` faults in state `s` (hv-hwspec's `mov_to_cr0_faults`).
+fn cr0_faults(s: &CrState, value: u64) -> (f: bool)
+    ensures
+        f == mov_to_cr0_faults(*s, value),
+{
+    proof {
+        assert(1u64 << 0u64 == 1 && 1u64 << 5u64 == 0x20 && 1u64 << 8u64 == 0x100) by (bit_vector);
+        assert(1u64 << 10u64 == 0x400 && 1u64 << 16u64 == 0x1_0000) by (bit_vector);
+        assert(1u64 << 17u64 == 0x2_0000 && 1u64 << 23u64 == 0x80_0000) by (bit_vector);
+        assert(1u64 << 29u64 == 0x2000_0000 && 1u64 << 30u64 == 0x4000_0000) by (bit_vector);
+        assert(1u64 << 31u64 == 0x8000_0000) by (bit_vector);
+    }
+    let pg = value & 0x8000_0000 != 0;
+    let activates = s.efer & 0x100 != 0 && s.cr0 & 0x8000_0000 == 0 && pg;
+    let mode64 = s.efer & 0x400 != 0 && s.cs_l;
+    value >> 32 != 0 || (pg && value & 1 == 0) || (value & 0x2000_0000 != 0 && value & 0x4000_0000
+        == 0) || (activates && (s.cr4 & 0x20 == 0 || s.cs_l || s.tr_16bit)) || (!pg && (mode64
+        || s.cr4 & 0x2_0000 != 0)) || (value & 0x1_0000 == 0 && s.cr4 & 0x80_0000 != 0)
+}
+
+/// What hv does with a child's MOV to CR0 of `value` from state `s`, which exited because it
+/// changes a bit that hv owns: #GP where hv-hwspec's model says that the processor faults; else,
+/// unless it changes PG, the new CR0 (`cr0_after_mov`), with its owned bits in the shadow, and with
+/// CD and NW clear and NE set in the CR0 that the child runs with. Only PG of `s.cr0` matters,
+/// which hv doesn't own, so `s.cr0` may be the CR0 that the child runs with.
+pub fn mov_to_cr0(s: &CrState, value: u64) -> (r: Cr0Write)
+    ensures
+        mov_to_cr0_faults(*s, value) ==> r is Gp,
+        !mov_to_cr0_faults(*s, value) && bit(value, 31) == bit(s.cr0, 31) ==> r == (Cr0Write::Set {
+            shadow: cr0_after_mov(value) & OWNED_CR0,
+            actual: (cr0_after_mov(value) & !CHILD_CR0) | CR0_NE,
+        }),
+        !mov_to_cr0_faults(*s, value) && bit(value, 31) != bit(s.cr0, 31) ==> r is Unsupported,
+        r matches Cr0Write::Set { actual, .. } ==> actual & CHILD_CR0 == 0 && actual & CR0_NE != 0,
+{
+    if cr0_faults(s, value) {
+        return Cr0Write::Gp;
+    }
+    let cr0 = s.cr0;
+    proof {
+        assert(1u64 << 31u64 == 0x8000_0000) by (bit_vector);
+    }
+    if (value ^ cr0) & 0x8000_0000 != 0 {
+        proof {
+            assert((value ^ cr0) & 0x8000_0000 != 0 <==> ((value & 0x8000_0000 != 0) != (cr0
+                & 0x8000_0000 != 0))) by (bit_vector);
+        }
+        return Cr0Write::Unsupported;
+    }
+    proof {
+        assert((value ^ cr0) & 0x8000_0000 == 0 <==> ((value & 0x8000_0000 != 0) == (cr0
+            & 0x8000_0000 != 0))) by (bit_vector);
+    }
+    let after = (value & 0xe005_003f) | 0x10;
+    let actual = (after & !CHILD_CR0) | CR0_NE;
+    proof {
+        assert(((after & !((1u64 << 29u64) | (1u64 << 30u64))) | (1u64 << 5u64)) & ((1u64 << 29u64)
+            | (1u64 << 30u64)) == 0) by (bit_vector);
+        assert(((after & !((1u64 << 29u64) | (1u64 << 30u64))) | (1u64 << 5u64)) & (1u64 << 5u64)
+            != 0) by (bit_vector);
+    }
+    Cr0Write::Set { shadow: after & OWNED_CR0, actual }
+}
+
+/// What hv does with a child's MOV to CR4 of `value` that exits: whether it raises #GP. It exits
+/// only if it sets a bit that hv owns (`OWNED_CR4`), whose shadow is 0 and whose feature the
+/// child's CPUID hides, so it faults as on a processor without the feature. A write that sets none
+/// of them doesn't exit; were one to, hv leaves it to the VMM.
+pub fn mov_to_cr4(value: u64) -> (gp: bool)
+    ensures
+        gp == (value & OWNED_CR4 != 0),
+{
+    value & OWNED_CR4 != 0
+}
+
+/// What hv does with a child's MOV to CR8 of `value`: the task priority that the VP's record holds
+/// next, or `None` where the instruction raises #GP, for a value beyond bits 3:0 (SDM Vol. 3A
+/// §11.8.6.1).
+pub fn mov_to_cr8(value: u64) -> (r: Option<u8>)
+    ensures
+        r == (if value >> 4 == 0 {
+            Some(value as u8)
+        } else {
+            None::<u8>
+        }),
+        r matches Some(v) ==> v < 16,
+{
+    if value >> 4 == 0 {
+        proof {
+            assert(value >> 4 == 0 ==> value < 16) by (bit_vector);
+        }
+        Some(value as u8)
+    } else {
+        None
+    }
+}
+
+/// What hv does with a child's XSETBV with ECX = `ecx` and EDX:EAX = `value`, for a VP whose
+/// CPUID table enables the XSAVE components `enabled` on a processor that supports `host`
+/// (CPUID.(EAX=0DH,ECX=0):EDX:EAX): the XCR0 to load, or `None` where the instruction raises #GP,
+/// as hv-hwspec's model says for the components that the VP may enable. So a child's XCR0
+/// enables only components that its CPUID enables, that the processor supports, and that its
+/// XSAVE area holds (`CHILD_XSTATE`).
+pub fn xsetbv(ecx: u32, value: u64, enabled: u64, host: u64) -> (r: Option<u64>)
+    ensures
+        r == (if xsetbv_faults(ecx, value, enabled & host & CHILD_XSTATE) {
+            None::<u64>
+        } else {
+            Some(value)
+        }),
+        r matches Some(v) ==> v & !(enabled & host & CHILD_XSTATE) == 0,
+{
+    match exits::xsetbv(ecx, value, enabled & host & CHILD_XSTATE) {
+        Effect::SetXcr0(v) => Some(v),
+        _ => None,
+    }
+}
+
+/// Whether `v` is canonical for the CPU's linear addresses, as WRMSR checks the MSRs that hold
+/// them: for 57 bits if the CPU has 5-level paging (`la57`, whatever CR4.LA57 says), else for 48
+/// bits. Its bits 63 down to the width less one are all equal.
+fn canonical(v: u64, la57: bool) -> (c: bool)
+    ensures
+        c == if la57 {
+            v >> 56 == 0 || v >> 56 == 0xff
+        } else {
+            v >> 47 == 0 || v >> 47 == 0x1_ffff
+        },
+{
+    if la57 {
+        let top = v >> 56;
+        top == 0 || top == 0xff
+    } else {
+        let top = v >> 47;
+        top == 0 || top == 0x1_ffff
+    }
+}
+
+/// Whether hv may load into the CPU the registers of a child's VP, from its record, that hv
+/// switches in software or that VM entry would check too late: an XCR0 that the VP's own XSETBV
+/// could load (`xsetbv`); values of `switch::SWITCHED_MSRS` that WRMSR takes, with bits 31:0 of
+/// IA32_STAR clear, which Intel 64 processors reserve (WRMSR raises #GP on them, as under WHPX),
+/// addresses in IA32_LSTAR, IA32_CSTAR, and IA32_KERNEL_GS_BASE canonical for the CPU (`la57`:
+/// whether it has 5-level paging), bits 63:32 of IA32_FMASK and IA32_TSC_AUX clear, and no
+/// supervisor state in IA32_XSS, which the children's CPUID hides; and a CR0 and CR4 that the
+/// child runs with that set none of the bits that hv keeps clear for it (`CHILD_CR0`,
+/// `CHILD_CR4`, and SMXE). The VMM sets these registers; hv's own updates keep them so.
+pub fn loadable(
+    xcr0: u64,
+    msrs: &[u64; 7],
+    cr0: u64,
+    cr4: u64,
+    enabled: u64,
+    host: u64,
+    la57: bool,
+) -> (ok: bool)
+    ensures
+        ok ==> !xsetbv_faults(0, xcr0, enabled & host & CHILD_XSTATE),
+        ok ==> xcr0 & !(enabled & host & CHILD_XSTATE) == 0,
+        ok ==> msrs[0] & 0xffff_ffff == 0,
+        ok ==> msrs[6] == 0,
+        ok ==> cr0 & CHILD_CR0 == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0,
+{
+    let star = msrs[0] & 0xffff_ffff == 0;
+    let canon = canonical(msrs[1], la57) && canonical(msrs[2], la57) && canonical(msrs[4], la57);
+    let low = msrs[3] >> 32 == 0 && msrs[5] >> 32 == 0;
+    let crs = cr0 & CHILD_CR0 == 0 && cr4 & (CHILD_CR4 | CR4_SMXE) == 0;
+    xsetbv(0, xcr0, enabled, host).is_some() && star && canon && low && msrs[6] == 0 && crs
+}
+
+/// Whether XRSTOR takes a child's XSAVE area in the compacted format, with header fields
+/// `xstate_bv` and `xcomp_bv`, the rest of the header zero if `rest_zero`, and MXCSR `mxcsr`,
+/// while XCR0 enables `host` (SDM Vol. 1 §13.8.1): the area is compacted for components that the
+/// processor supports and a child may enable, it holds only components of its format, and MXCSR
+/// sets no reserved bit. The components of its format are then those that the VP's CPUID enables.
+pub fn area_loadable(xstate_bv: u64, xcomp_bv: u64, rest_zero: bool, mxcsr: u32, host: u64) -> (ok:
+    bool)
+    ensures
+        ok ==> xcomp_bv & !0x8000_0000_0000_0000u64 & !(host & CHILD_XSTATE) == 0,
+        ok ==> xstate_bv & !xcomp_bv == 0,
+{
+    let format = xcomp_bv & !0x8000_0000_0000_0000u64;
+    proof {
+        assert(xstate_bv & !(xcomp_bv & !0x8000_0000_0000_0000u64) == 0 ==> xstate_bv & !xcomp_bv
+            == 0) by (bit_vector);
+    }
+    xcomp_bv & 0x8000_0000_0000_0000 != 0 && format & !(host & CHILD_XSTATE) == 0 && xstate_bv
+        & !format == 0 && rest_zero && mxcsr >> 16 == 0
+}
+
+/// What hv does with a child's WRMSR of `value` to IA32_XSS, which its MSR policy covers: whether
+/// the write succeeds, rather than raising #GP. The children's CPUID hides every supervisor state
+/// component, so only 0 is valid.
+pub fn write_xss(value: u64) -> (ok: bool)
+    ensures
+        ok == (value == 0),
+{
+    value == 0
+}
+
+/// IA32_PRED_CMD: a write of its bit 0 is IBPB, which drops the branch predictions trained so far
+/// (SDM Vol. 4, Table 2-2). It holds no state, so hv issues the command for a child rather than
+/// switching the MSR.
+pub const IA32_PRED_CMD: u32 = 0x49;
+
+/// What hv does for a child's access to IA32_PRED_CMD, which its MSR policy covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PredCmd {
+    /// Issue IBPB, and complete the WRMSR.
+    Ibpb,
+    /// Complete the WRMSR, which commands nothing.
+    Nothing,
+    /// Raise #GP.
+    Gp,
+}
+
+/// What hv does with a child's access to IA32_PRED_CMD, a WRMSR of `value` if `write`, else a
+/// RDMSR, on a CPU that has IBPB if `has_ibpb`. As on the CPU: the MSR is write-only, its only
+/// command is IBPB (bit 0), a write of 0 commands nothing, and a CPU without IBPB has no such MSR.
+pub fn pred_cmd(write: bool, value: u64, has_ibpb: bool) -> (c: PredCmd)
+    ensures
+        c is Ibpb <==> write && has_ibpb && value == 1,
+        c is Nothing <==> write && has_ibpb && value == 0,
+{
+    if !write || !has_ibpb || value > 1 {
+        PredCmd::Gp
+    } else if value == 1 {
+        PredCmd::Ibpb
+    } else {
+        PredCmd::Nothing
+    }
+}
+
+} // verus!

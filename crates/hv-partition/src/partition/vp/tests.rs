@@ -1,0 +1,866 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use alloc::vec::Vec;
+use hv_hypercall::page::Page;
+use hv_mm::table::Owner;
+
+use super::*;
+use crate::doubles::vps::{INVALID, RFLAGS, Record, STATE_SIZE, reset_state};
+use crate::partition::tests::{Table, table};
+use crate::ports::Rights;
+
+/// The CPU that the tests' calls come from. The VPs that the tests run, run on CPU 3.
+const ME: u32 = 0;
+
+fn create_vp(t: &mut Table, p: u64, index: u32, run_page: [u64; 2]) -> Result<(), Error> {
+    t.create_vp(p, index, run_page, Ghost::assume_new()).0
+}
+
+/// A table with child 1 in setup, whose pool has `pool` frames left.
+fn child(pool: u64) -> Table {
+    let mut t = table(4, pool + 1);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(1));
+    t
+}
+
+#[test]
+fn a_vp_starts_with_its_run_page_its_childs_ept_root_and_three_pool_frames() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(t.vps.run_pages[&(1, 0)], [0x30, 0x31]);
+    let Record { frames, ept } = t.vps.records[&(1, 0)].clone();
+    assert_eq!(ept, t.ept(1).unwrap());
+    assert_eq!(frames.len(), 3);
+    for frame in frames {
+        assert_eq!(t.frames.table().owner(frame), Owner::Pool { user: Some(1) });
+    }
+    for frame in [0x30, 0x31] {
+        assert_eq!(t.frames.table().owner(frame), Owner::Root);
+    }
+}
+
+#[test]
+fn a_vp_that_finds_no_pool_frames_changes_nothing() {
+    let mut t = child(2);
+    let root = t.child_at(1).space.root;
+    assert_eq!(
+        create_vp(&mut t, 1, 0, [0x30, 0x31]),
+        Err(Error::InsufficientMemory)
+    );
+    assert!(!t.vps.exists(1, 0));
+    assert!(t.vps.records.is_empty());
+    for frame in [0x80, 0x81, 0x82] {
+        let owner = if frame == root {
+            Owner::Pool { user: Some(1) }
+        } else {
+            Owner::Pool { user: None }
+        };
+        assert_eq!(t.frames.table().owner(frame), owner);
+    }
+}
+
+#[test]
+fn creation_refuses_missing_or_finalized_children_and_indices_out_of_range() {
+    let mut t = child(6);
+    assert_eq!(t.create_partition(Ghost::assume_new()).0, Ok(2));
+    assert_eq!(t.finalize_partition(2, Ghost::assume_new()).0, Ok(()));
+    for p in [0, 3, u64::MAX] {
+        assert_eq!(
+            create_vp(&mut t, p, 0, [0x30, 0x31]),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    assert_eq!(
+        create_vp(&mut t, 2, 0, [0x30, 0x31]),
+        Err(Error::Invalid(Reason::State))
+    );
+    for index in [MAX_VPS, u32::MAX] {
+        assert_eq!(
+            create_vp(&mut t, 1, index, [0x30, 0x31]),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+    assert_eq!(create_vp(&mut t, 1, MAX_VPS - 1, [0x30, 0x31]), Ok(()));
+}
+
+#[test]
+fn creation_refuses_an_existing_vp_and_run_pages_in_use_or_outside_the_roots_ram() {
+    let mut t = child(4);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(
+        create_vp(&mut t, 1, 0, [0x40, 0x41]),
+        Err(Error::Invalid(Reason::InUse))
+    );
+    // Frame 0x20 is shared with the child once a guest page maps it.
+    let rights = Rights {
+        read: true,
+        write: true,
+        execute: false,
+    };
+    assert_eq!(
+        t.map_gpa(1, 0, 0x20, rights, false, Ghost::assume_new()).0,
+        Ok(())
+    );
+    assert_eq!(t.end_reps(), Ok(()));
+    for run_page in [[0x20, 0x41], [0x40, 0x31], [0x30, 0x41]] {
+        assert_eq!(
+            create_vp(&mut t, 1, 1, run_page),
+            Err(Error::Invalid(Reason::InUse))
+        );
+    }
+    // Pool frames, hv's memory, and frames past the table aren't the root's RAM.
+    for run_page in [
+        [0x81, 0x41],
+        [0x40, 0x100],
+        [0x40, 1 << 24],
+        [u64::MAX, 0x41],
+    ] {
+        assert_eq!(
+            create_vp(&mut t, 1, 1, run_page),
+            Err(Error::Invalid(Reason::Access))
+        );
+    }
+    assert!(!t.vps.exists(1, 1));
+}
+
+#[test]
+fn delete_partition_refuses_a_child_with_a_vp() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(
+        t.delete_partition(1, Ghost::assume_new()).0,
+        Err(Error::Invalid(Reason::InUse))
+    );
+}
+
+fn delete_vp(t: &mut Table, p: u64, index: u32) -> Result<(), Error> {
+    t.delete_vp(p, index.into(), ME, Ghost::assume_new()).0
+}
+
+#[test]
+fn deleting_a_vp_returns_its_records_and_frees_its_run_page() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    let records = t.vps.records[&(1, 0)].frames.clone();
+    t.vps.halted.insert((1, 0));
+    assert_eq!(delete_vp(&mut t, 1, 0), Ok(()));
+    assert!(!t.vps.exists(1, 0));
+    for frame in records {
+        assert_eq!(t.frames.table().owner(frame), Owner::Pool { user: None });
+    }
+    // The run page and the pool frames can serve a new VP, which starts active, and the child can
+    // go.
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert!(!t.vps.halted.contains(&(1, 0)));
+    assert_eq!(delete_vp(&mut t, 1, 0), Ok(()));
+    assert_eq!(t.delete_partition(1, Ghost::assume_new()).0, Ok(()));
+}
+
+#[test]
+fn deletion_refuses_missing_children_and_vps_and_a_vp_that_runs() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            delete_vp(&mut t, p, 0),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            delete_vp(&mut t, 1, index),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // A dispatch runs the VP on CPU 3.
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        delete_vp(&mut t, 1, 0),
+        Err(Error::Invalid(Reason::VpState))
+    );
+    assert!(t.vps.exists(1, 0));
+    t.vps.running.clear();
+    assert_eq!(delete_vp(&mut t, 1, 0), Ok(()));
+}
+
+const RAX: u32 = 0x0002_0000;
+const RCX: u32 = 0x0002_0001;
+const RBX: u32 = 0x0002_0003;
+
+const XMM0: u32 = 0x0003_0000;
+const ES: u32 = 0x0006_0000;
+
+/// A register page whose dirty fields are `dirty`, a later one for a field replacing an earlier
+/// one: each field's group is dirty, and the group's other fields are zero.
+fn page_of(dirty: &[(u32, u128)]) -> Page {
+    let mut page = [0; 4096];
+    let mut bits = 0u32;
+    for &(name, value) in dirty {
+        let (bit, off, width) = match name {
+            RAX..=0x0002_000f => (1, 8 + 8 * (name - RAX) as usize, 8),
+            RIP => (2, 136, 8),
+            RFLAGS => (0x10, 144, 8),
+            XMM0..=0x0003_0005 => (4, 160 + 16 * (name - XMM0) as usize, 16),
+            0x0006_0000..=0x0006_0005 => (8, 256 + 16 * (name - 0x0006_0000) as usize, 16),
+            _ => panic!("register {name:#x} isn't on the register page"),
+        };
+        bits |= bit;
+        page[off..off + width].copy_from_slice(&value.to_le_bytes()[..width]);
+    }
+    page[4..8].copy_from_slice(&bits.to_le_bytes());
+    page
+}
+
+/// Puts `dirty`'s page in place as VP `index` of child `p`'s register page.
+fn dirty_page(t: &mut Table, p: u64, index: u32, dirty: &[(u32, u128)]) {
+    t.vps
+        .register_pages
+        .get_mut()
+        .insert((p as u16, index), page_of(dirty));
+}
+
+/// The values of registers `names` of VP `index` of child `p`, with the register page's dirty
+/// fields `dirty`; the call holds no VP once it returns.
+fn get_vp_registers(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    names: &[u32],
+    dirty: &[(u32, u128)],
+) -> Result<Vec<u128>, Error> {
+    dirty_page(t, p, index, dirty);
+    let mut values = Vec::new();
+    values.resize(names.len() + 1, u128::MAX);
+    let mut page = [0xa5; 4096];
+    let pre = Ghost::assume_new();
+    let r = t.get_vp_registers(p, index, names, &mut page, &mut values, ME, pre);
+    assert!(t.vps.held.is_none());
+    assert_eq!(values[names.len()], u128::MAX);
+    r.0.map(|()| values[..names.len()].to_vec())
+}
+
+#[test]
+fn registers_read_as_the_register_page_shows_them() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    t.vps.regs.insert((1, 0), [(RAX, 1), (RBX, 2)].into());
+    // The dirty fields replace the VP's own, a dirty group's other fields among them, and the
+    // registers that the VP's state doesn't hold read as their reset values.
+    let dirty = [(RAX, 3), (RIP, 4), (RAX, 5)];
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, RBX, RIP, RFLAGS, RAX], &dirty),
+        Ok([5, 0, 4, 2, 5].to_vec())
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, RIP], &[]),
+        Ok([1, 0xfff0].to_vec())
+    );
+    assert_eq!(get_vp_registers(&mut t, 1, 0, &[], &dirty), Ok(Vec::new()));
+}
+
+#[test]
+fn the_tsc_reads_as_the_hosts_plus_the_childs_offset() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    t.vps.tsc = 1000;
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[TSC], &[]),
+        Ok([1000].to_vec())
+    );
+    let set = t.set_property(1, TSC_OFFSET, u64::MAX, Ghost::assume_new());
+    assert_eq!(set.0, Ok(()));
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[TSC, RIP], &[]),
+        Ok([999, 0xfff0].to_vec())
+    );
+}
+
+#[test]
+fn reads_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // The double's reads require the hold.
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RIP], &[]),
+        Ok([0xfff0].to_vec())
+    );
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RIP], &[]),
+        Err(Error::Invalid(Reason::VpState))
+    );
+}
+
+#[test]
+fn reads_refuse_missing_children_and_vps() {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            get_vp_registers(&mut t, p, 0, &[RIP], &[]),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            get_vp_registers(&mut t, 1, index, &[RIP], &[]),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+}
+
+/// Sets registers `pairs` of VP `index` of child `p`, over the register page's dirty fields
+/// `dirty`; the call holds no VP once it returns.
+fn set_vp_registers(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    pairs: &[(u32, u128)],
+    dirty: &[(u32, u128)],
+) -> Result<(), Error> {
+    dirty_page(t, p, index, dirty);
+    let mut page = [0xa5; 4096];
+    let r = t.set_vp_registers(p, index, pairs, &mut page, ME, Ghost::assume_new());
+    assert!(t.vps.held.is_none());
+    r.0
+}
+
+/// A table with child 1 in setup and its VP 0.
+fn vp() -> Table {
+    let mut t = child(3);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    t
+}
+
+#[test]
+fn writes_are_all_or_none() {
+    let mut t = vp();
+    let invalid = Err(Error::Invalid(Reason::RegisterValue));
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 1), (RBX, INVALID)], &[]),
+        invalid
+    );
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 1)], &[(XMM0, INVALID)]),
+        invalid
+    );
+    assert!(!t.vps.regs.contains_key(&(1, 0)));
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 1), (RBX, 2)], &[(RCX, 3)]),
+        Ok(())
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, RBX, RCX], &[]),
+        Ok([1, 2, 3].to_vec())
+    );
+}
+
+#[test]
+fn the_input_replaces_the_register_page_and_later_pairs_earlier_ones() {
+    let mut t = vp();
+    // Every pair must be valid, and so must every register page field that the call takes, even
+    // one that a pair sets.
+    let pairs = [(RAX, 7), (RAX, 1), (XMM0, 4)];
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &pairs, &[(XMM0, 9), (RCX, 3)]),
+        Ok(())
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, RCX, XMM0], &[]),
+        Ok([1, 3, 4].to_vec())
+    );
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, INVALID), (RAX, 2)], &[]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(XMM0, 5)], &[(XMM0, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX, XMM0], &[]),
+        Ok([1, 4].to_vec())
+    );
+}
+
+#[test]
+fn a_dirty_rip_drops_the_interrupt_shadow_unless_the_input_sets_the_state() {
+    let mut t = vp();
+    let state = |t: &mut Table| get_vp_registers(t, 1, 0, &[INTERRUPT_STATE], &[]);
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(INTERRUPT_STATE, 3)], &[(RAX, 1)]),
+        Ok(())
+    );
+    assert_eq!(state(&mut t), Ok([3].to_vec()));
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[], &[(RIP, 0x1000)]),
+        Ok(())
+    );
+    assert_eq!(state(&mut t), Ok([2].to_vec()));
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(INTERRUPT_STATE, 1)], &[(RIP, 0x2000)]),
+        Ok(())
+    );
+    assert_eq!(state(&mut t), Ok([1].to_vec()));
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RIP, RAX], &[]),
+        Ok([0x2000, 1].to_vec())
+    );
+}
+
+#[test]
+fn writing_a_tsc_sets_the_offset_that_the_childs_vps_share() {
+    let mut t = child(6);
+    assert_eq!(create_vp(&mut t, 1, 0, [0x30, 0x31]), Ok(()));
+    assert_eq!(create_vp(&mut t, 1, 1, [0x32, 0x33]), Ok(()));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    t.vps.tsc = 1000;
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &[(TSC, 1500)], &[]), Ok(()));
+    assert_eq!(t.get_property(1, TSC_OFFSET), Ok(500));
+    assert_eq!(t.vps.tsc_offsets[&1], 500);
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 1, &[TSC], &[]),
+        Ok([1500].to_vec())
+    );
+    assert!(!t.vps.regs.contains_key(&(1, 0)));
+    // The offset wraps.
+    assert_eq!(set_vp_registers(&mut t, 1, 1, &[(TSC, 999)], &[]), Ok(()));
+    assert_eq!(t.get_property(1, TSC_OFFSET), Ok(u64::MAX));
+    assert_eq!(t.vps.tsc_offsets[&1], u64::MAX);
+}
+
+#[test]
+fn writing_the_internal_activity_state_makes_the_vp_active() {
+    let mut t = vp();
+    t.vps.halted.insert((1, 0));
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &[(RAX, 1)], &[]), Ok(()));
+    assert!(t.vps.halted.contains(&(1, 0)));
+    let pairs = [(INTERNAL_ACTIVITY_STATE, 0)];
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &pairs, &[]), Ok(()));
+    assert!(!t.vps.halted.contains(&(1, 0)));
+}
+
+#[test]
+fn writes_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // The double's writes require the hold.
+    assert_eq!(set_vp_registers(&mut t, 1, 0, &[(RAX, 1)], &[]), Ok(()));
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, 2)], &[]),
+        Err(Error::Invalid(Reason::VpState))
+    );
+    t.vps.running.clear();
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RAX], &[]),
+        Ok([1].to_vec())
+    );
+}
+
+#[test]
+fn writes_refuse_missing_children_and_vps() {
+    let mut t = vp();
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            set_vp_registers(&mut t, p, 0, &[(RAX, 1)], &[]),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            set_vp_registers(&mut t, 1, index, &[(RAX, 1)], &[]),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+}
+
+#[test]
+fn a_register_page_with_a_reserved_dirty_bit_fails_the_calls() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    let mut reserved = page_of(&[(RAX, 1)]);
+    reserved[4] |= 1 << 5;
+    let parameter = Err(Error::Invalid(Reason::Parameter));
+    t.vps.register_pages.get_mut().insert((1, 0), reserved);
+    let mut values = [0; 1];
+    let (mut page, pre) = ([0; 4096], Ghost::assume_new());
+    let r = t.get_vp_registers(1, 0, &[RAX], &mut page, &mut values, ME, pre);
+    assert_eq!((r.0, page), (parameter, reserved));
+    let r = t.set_vp_registers(1, 0, &[(RBX, 2)], &mut page, ME, Ghost::assume_new());
+    assert_eq!((r.0, page), (parameter, reserved));
+    let r = t.translate_gva(1, 0, 0x10, 0b1011, &mut page, ME, Ghost::assume_new());
+    assert_eq!(
+        (r.0, page),
+        (Err(Error::Invalid(Reason::Parameter)), reserved)
+    );
+    assert!(t.vps.held.is_none() && !t.vps.regs.contains_key(&(1, 0)));
+}
+
+const CS: u32 = ES + 1;
+const DS: u32 = ES + 3;
+
+/// A segment register's value: its base, limit, selector, and attributes.
+fn segment(base: u128, limit: u128, selector: u128, attributes: u128) -> u128 {
+    base | limit << 64 | selector << 96 | attributes << 112
+}
+
+/// VP `index` of child `p`'s register page, as hv or the VMM last wrote it.
+fn register_page(t: &Table, p: u16, index: u32) -> Page {
+    t.vps.register_pages.borrow()[&(p, index)]
+}
+
+/// The little-endian `u64` at byte `off` of register page `page`.
+fn word_at(page: &Page, off: usize) -> u64 {
+    u64::from_le_bytes(page[off..off + 8].try_into().unwrap())
+}
+
+/// The little-endian `u128` at byte `off` of register page `page`.
+fn field_at(page: &Page, off: usize) -> u128 {
+    u128::from_le_bytes(page[off..off + 16].try_into().unwrap())
+}
+
+#[test]
+fn a_new_vps_register_page_shows_its_reset_state() {
+    let t = vp();
+    let page = register_page(&t, 1, 0);
+    // Version 1, valid, VTL 0, and no field dirty.
+    assert_eq!(page[..8], [1, 0, 1, 0, 0, 0, 0, 0]);
+    assert_eq!((word_at(&page, 136), word_at(&page, 144)), (0xfff0, 2));
+    let cs = segment(0xffff_0000, 0xffff, 0xf000, 0x9b);
+    assert_eq!(field_at(&page, 272), cs);
+    assert_eq!(word_at(&page, 352), 0x6000_0010);
+}
+
+#[test]
+fn a_write_rewrites_the_register_page_so_that_a_dirty_group_keeps_what_the_write_set() {
+    // A VMM starts an AP: INIT's state through SetVpRegisters, then the SIPI's CS and RIP through
+    // the register page.
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    let ds = segment(0, 0xffff, 0, 0x93);
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(DS, ds), (RAX, 5)], &[(RCX, 3)]),
+        Ok(())
+    );
+    let mut page = register_page(&t, 1, 0);
+    assert_eq!(page[..8], [1, 0, 1, 0, 0, 0, 0, 0]);
+    assert_eq!((word_at(&page, 8), word_at(&page, 16)), (5, 3));
+    assert_eq!(field_at(&page, 304), ds);
+    let cs = segment(0x9_8000, 0xffff, 0x9800, 0x9b);
+    page[272..288].copy_from_slice(&cs.to_le_bytes());
+    page[136..144].copy_from_slice(&0u64.to_le_bytes());
+    // The segments and RIP.
+    page[4] = 0b1010;
+    t.vps.register_pages.get_mut().insert((1, 0), page);
+    // A read sees the dirty fields and leaves them dirty.
+    let mut values = [0; 3];
+    let mut copy = [0; 4096];
+    let r = t.get_vp_registers(
+        1,
+        0,
+        &[DS, CS, RIP],
+        &mut copy,
+        &mut values,
+        ME,
+        Ghost::assume_new(),
+    );
+    assert_eq!((r.0, values), (Ok(()), [ds, cs, 0]));
+    assert_eq!(register_page(&t, 1, 0), page);
+    // A write takes them, and the page then shows the VP's state, with no field dirty.
+    let r = t.set_vp_registers(1, 0, &[], &mut copy, ME, Ghost::assume_new());
+    assert_eq!(r.0, Ok(()));
+    let after = register_page(&t, 1, 0);
+    assert_eq!(after[..8], [1, 0, 1, 0, 0, 0, 0, 0]);
+    assert_eq!((field_at(&after, 272), field_at(&after, 304)), (cs, ds));
+    assert_eq!((word_at(&after, 8), word_at(&after, 136)), (5, 0));
+}
+
+#[test]
+fn a_failed_write_leaves_the_register_page_as_the_vmm_wrote_it() {
+    let mut t = vp();
+    assert_eq!(
+        set_vp_registers(&mut t, 1, 0, &[(RAX, INVALID)], &[(RCX, 3)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(register_page(&t, 1, 0), page_of(&[(RCX, 3)]));
+}
+
+fn assert_interrupt(t: &mut Table, p: u64, index: u32, vector: u32) -> Result<(), Error> {
+    t.assert_interrupt(p, index, vector, Ghost::assume_new()).0
+}
+
+#[test]
+fn interrupts_and_nmis_become_pending_whatever_the_vp_does() {
+    let mut t = vp();
+    assert_eq!(assert_interrupt(&mut t, 1, 0, 0x20), Ok(()));
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // No hold: a VP that a dispatch runs takes the event at its next entry.
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(assert_interrupt(&mut t, 1, 0, 2), Ok(()));
+    assert_eq!(assert_interrupt(&mut t, 1, 0, 255), Ok(()));
+    assert!(t.vps.held.is_none());
+    let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
+    assert_eq!(pending, [2, 0x20, 255]);
+}
+
+#[test]
+fn interrupts_refuse_missing_children_and_vps() {
+    let mut t = vp();
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            assert_interrupt(&mut t, p, 0, 0x20),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            assert_interrupt(&mut t, 1, index, 0x20),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+    assert!(!t.vps.events.contains_key(&(1, 0)));
+}
+
+fn translate_gva(t: &mut Table, p: u64, index: u32, gva_page: u64) -> Result<(u32, u64), Error> {
+    let mut page = [0; 4096];
+    let r = t.translate_gva(
+        p,
+        index,
+        gva_page,
+        0b1011,
+        &mut page,
+        ME,
+        Ghost::assume_new(),
+    );
+    assert!(t.vps.held.is_none());
+    r.0
+}
+
+#[test]
+fn a_walk_that_fails_is_a_successful_call() {
+    let mut t = vp();
+    assert_eq!(translate_gva(&mut t, 1, 0, 0x10), Ok((0, 0x110)));
+    // TLFS's HV_TRANSLATE_GVA_PAGE_NOT_PRESENT.
+    assert_eq!(translate_gva(&mut t, 1, 0, 0x1000), Ok((1, 0)));
+}
+
+#[test]
+fn walks_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // The double's walks require the hold.
+    assert_eq!(translate_gva(&mut t, 1, 0, 0x10), Ok((0, 0x110)));
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        translate_gva(&mut t, 1, 0, 0x10),
+        Err(Error::Invalid(Reason::VpState))
+    );
+}
+
+#[test]
+fn walks_refuse_missing_children_and_vps() {
+    let mut t = vp();
+    for p in [0, 2, u64::MAX] {
+        assert_eq!(
+            translate_gva(&mut t, p, 0, 0x10),
+            Err(Error::Invalid(Reason::Partition))
+        );
+    }
+    for index in [1, MAX_VPS, u32::MAX] {
+        assert_eq!(
+            translate_gva(&mut t, 1, index, 0x10),
+            Err(Error::Invalid(Reason::VpIndex))
+        );
+    }
+}
+
+/// GetVpState of VP `index` of child `p` into `count` root pages from root page 0x40, with the
+/// register page's dirty fields `dirty`: its result, the size that it reports, and the first page
+/// as the root then finds it. The call holds no VP once it returns.
+fn get_vp_state(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    count: u32,
+    dirty: &[(u32, u128)],
+) -> (Result<(), Error>, u64, Page) {
+    dirty_page(t, p, index, dirty);
+    let mut page = [0xa5; 4096];
+    let r = t.get_vp_state(p, index, count, 0x40, &mut page, ME, Ghost::assume_new());
+    assert!(t.vps.held.is_none());
+    let first = t.vps.root.borrow().get(&0x40).copied().unwrap_or([0; 4096]);
+    (r.0, r.1, first)
+}
+
+#[test]
+fn state_reads_report_the_size_and_need_pages_that_hold_the_state() {
+    let mut t = vp();
+    let size = STATE_SIZE as u64;
+    // A VMM asks for the size with no pages.
+    let (r, n, first) = get_vp_state(&mut t, 1, 0, 0, &[]);
+    assert_eq!((r, n), (Err(Error::Invalid(Reason::Buffer)), size));
+    assert_eq!(first, [0; 4096]);
+    // The XMM registers that the register page marks dirty, XMM0 to XMM5, replace the VP's own.
+    t.vps
+        .regs
+        .insert((1, 0), [(XMM0 + 1, 7), (XMM0 + 6, 8)].into());
+    // The bytes of the first page past the state stay as the root left them.
+    t.vps.root.borrow_mut().insert(0x40, [0x5a; 4096]);
+    let (r, n, first) = get_vp_state(&mut t, 1, 0, 1, &[(XMM0, 9), (RAX, 1)]);
+    assert_eq!((r, n), (Ok(()), size));
+    let mut state = reset_state();
+    state[160..176].copy_from_slice(&9u128.to_le_bytes());
+    state[256..272].copy_from_slice(&8u128.to_le_bytes());
+    assert_eq!(first[..STATE_SIZE], state[..]);
+    assert_eq!(first[STATE_SIZE..], [0x5a; 4096 - STATE_SIZE]);
+}
+
+/// SetVpState of VP `index` of child `p` from `count` root pages, the first of which, root page
+/// 0x40, holds `state`, with the register page's dirty fields `dirty`; the call holds no VP once it
+/// returns.
+fn set_vp_state(
+    t: &mut Table,
+    p: u64,
+    index: u32,
+    count: u32,
+    state: &[u8],
+    dirty: &[(u32, u128)],
+) -> Result<(), Error> {
+    dirty_page(t, p, index, dirty);
+    let mut first = [0; 4096];
+    first[..state.len()].copy_from_slice(state);
+    t.vps.root.borrow_mut().insert(0x40, first);
+    let (mut page, mut copy) = ([0xa5; 4096], [0xa5; 4096]);
+    let r = t.set_vp_state(
+        p,
+        index,
+        count,
+        0x40,
+        &mut page,
+        &mut copy,
+        ME,
+        Ghost::assume_new(),
+    );
+    assert!(t.vps.held.is_none());
+    r.0
+}
+
+#[test]
+fn state_writes_take_only_areas_that_the_vp_can_take_with_valid_values() {
+    let mut t = vp();
+    let mut state = reset_state();
+    state[160..176].copy_from_slice(&4u128.to_le_bytes());
+    state[192..208].copy_from_slice(&5u128.to_le_bytes());
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 0, &state, &[]),
+        Err(Error::Invalid(Reason::Buffer))
+    );
+    let mut format = state.clone();
+    format[520] = 3;
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &format, &[]),
+        Err(Error::Invalid(Reason::Parameter))
+    );
+    // XRSTORS doesn't take an area with a reserved MXCSR bit, a component that the VP can't enable,
+    // or a reserved header byte set, whatever the values.
+    for (at, byte) in [(27, 1), (512, 0x0a), (528, 1)] {
+        let mut format = state.clone();
+        format[at] = byte;
+        assert_eq!(
+            set_vp_state(&mut t, 1, 0, 1, &format, &[]),
+            Err(Error::Invalid(Reason::Parameter))
+        );
+    }
+    let mut xmm = state.clone();
+    xmm[176..192].copy_from_slice(&INVALID.to_le_bytes());
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &xmm, &[]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    // The register page's fields that the call takes must be valid, even those that the state
+    // replaces.
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &state, &[(ES, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert_eq!(
+        set_vp_state(&mut t, 1, 0, 1, &state, &[(XMM0, INVALID)]),
+        Err(Error::Invalid(Reason::RegisterValue))
+    );
+    assert!(!t.vps.regs.contains_key(&(1, 0)) && !t.vps.states.contains_key(&(1, 0)));
+    // The state's XMM registers replace the register page's, whose other fields the call takes.
+    let dirty = [(XMM0, 9), (XMM0 + 1, 6), (RAX, 1)];
+    assert_eq!(set_vp_state(&mut t, 1, 0, 1, &state, &dirty), Ok(()));
+    let regs = &t.vps.regs[&(1, 0)];
+    assert_eq!(
+        (regs[&XMM0], regs[&(XMM0 + 1)], regs[&(XMM0 + 2)]),
+        (4, 0, 5)
+    );
+    assert_eq!(regs[&RAX], 1);
+    assert_eq!(t.vps.states[&(1, 0)], state);
+    // The page then shows the VP's state, with no field dirty.
+    let page = register_page(&t, 1, 0);
+    assert_eq!(page[4..8], [0; 4]);
+    assert_eq!(word_at(&page, 8), 1);
+    assert_eq!((field_at(&page, 160), field_at(&page, 176)), (4, 0));
+    // An area without SSE's state gives zero XMM registers and MXCSR's initial value, whatever its
+    // bytes for them hold, so GetVpState then reads the reset area.
+    let mut absent = state.clone();
+    absent[512] = 0;
+    absent[24..28].copy_from_slice(&0u32.to_le_bytes());
+    assert_eq!(set_vp_state(&mut t, 1, 0, 1, &absent, &[]), Ok(()));
+    let (r, _, first) = get_vp_state(&mut t, 1, 0, 1, &[]);
+    assert_eq!(r, Ok(()));
+    assert_eq!(first[..STATE_SIZE], reset_state()[..]);
+}
+
+#[test]
+fn state_calls_hold_a_finalized_childs_vp_and_refuse_one_that_runs() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    let state = reset_state();
+    assert_eq!(set_vp_state(&mut t, 1, 0, 1, &state, &[]), Ok(()));
+    assert_eq!(get_vp_state(&mut t, 1, 0, 1, &[]).0, Ok(()));
+    // A VP that runs fails as the call's validity says, whatever the pages.
+    t.vps.running.insert((1, 0), 3);
+    let state_error = Err(Error::Invalid(Reason::VpState));
+    assert_eq!(get_vp_state(&mut t, 1, 0, 0, &[]).0, state_error);
+    assert_eq!(set_vp_state(&mut t, 1, 0, 0, &state, &[]), state_error);
+    for (p, index, error) in [(2, 0, Reason::Partition), (1, 1, Reason::VpIndex)] {
+        assert_eq!(
+            get_vp_state(&mut t, p, index, 0, &[]).0,
+            Err(Error::Invalid(error))
+        );
+        let r = set_vp_state(&mut t, p, index, 0, &state, &[]);
+        assert_eq!(r, Err(Error::Invalid(error)));
+    }
+}
+
+#[test]
+fn a_shut_vp_that_the_glue_parks_no_longer_runs() {
+    let mut t = vp();
+    assert_eq!(t.finalize_partition(1, Ghost::assume_new()).0, Ok(()));
+    // A dispatch on CPU 3 ran VP 0 until a triple fault shut it down, and kept it, inactive, with
+    // its RIP and a pending interrupt. The double has no Shutdown activity of its own: `halted`
+    // marks any inactive VP.
+    t.vps.regs.insert((1, 0), [(RIP, 0x1234)].into());
+    t.vps.halted.insert((1, 0));
+    t.vps.events.insert((1, 0), [0x30].into());
+    t.vps.running.insert((1, 0), 3);
+    assert_eq!(
+        get_vp_registers(&mut t, 1, 0, &[RIP], &[]),
+        Err(Error::Invalid(Reason::VpState))
+    );
+    // Parked, the VP no longer runs, and it stays inactive and keeps its registers and pending
+    // events.
+    t.park_shut(1, 0, (), Ghost::assume_new());
+    let rip: Vec<u128> = [0x1234].into();
+    assert_eq!(get_vp_registers(&mut t, 1, 0, &[RIP], &[]), Ok(rip));
+    assert!(t.vps.halted.contains(&(1, 0)));
+    let pending: Vec<u32> = t.vps.events[&(1, 0)].iter().copied().collect();
+    assert_eq!(pending, [0x30]);
+}
