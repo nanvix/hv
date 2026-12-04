@@ -37,8 +37,9 @@ hv takes the interface on in two steps (owner decision, 2026-12-03):
 Its hypervisor leaves don't recommend the hypercalls for remote TLB flushes or for IPIs (owner decision, 2026-12-03).
 A guest then shoots down its TLBs with IPIs, and sends IPIs through its APIC's ICR, as on hardware, so the only
 hypercalls that the VMM serves in this step are VMBus's. Without `--hv`, children run unenlightened: they get no
-hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses and #UD for their VMCALLs. With `--hv`,
-the hypercalls come with their layer, and the hypercall page's state isn't saved or restored yet.
+hypervisor leaves, and the VMM raises #GP for their synthetic MSR accesses. Until the hypercalls' layer lands, the
+backend stops the VP on a hypercall exit, with `--hv` or without it; then it serves VMBus's hypercalls with `--hv`,
+and raises #UD for a VMCALL without it. The hypercall page's state isn't saved or restored yet.
 
 **OpenVMM's emulator** provides the whole interface wherever the host lacks it: in OpenVMM's emulated mode on
 Windows, in its macOS backend, and in OpenHCL's paravisor for confidential VMs. It covers:
