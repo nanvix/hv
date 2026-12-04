@@ -260,6 +260,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-bm-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hv-boot"
 version = "0.1.0"
 dependencies = [

@@ -7,10 +7,11 @@
 //! filter, and the platform's part of the root's policies (`policy`). Then every CPU with the root
 //! role runs its root vCPU for good (`run`): a VMCS of its own with the root's policies, entered
 //! until it exits, and each exit handled by hv-vp's verified dispatcher with the CPU's own
-//! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
-//! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
-//! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
-//! next entry, except while a vCPU waits for its SIPI (`watchdog`).
+//! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), by hv's NMI policy, or, for
+//! a VMCALL, by the hypercall dispatcher (`hypercall`). A machine check that fails an entry goes to
+//! the root's own handler as #MC (`machine_check`), hv counts each exit (`stats`), and the watchdog
+//! times each stay in hv between an exit and the next entry, except while a vCPU waits for its SIPI
+//! (`watchdog`).
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
 //! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
 //! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
@@ -63,7 +64,7 @@ pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
+use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -462,10 +463,12 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             Next::Flush => vmx.flush(Flush::Vp(VPID)),
-            // No dispatcher serves the root's VMCALL yet: #UD, as on a processor without hv.
             Next::Hypercall => {
-                let fault = exits::raise_ud(&mut block);
-                first(&mut interrupted, fault, &mut local, &mut held);
+                if let Some(fault) =
+                    hypercall::vmcall(&hypercall::PARTITIONS, cpu, vmx, &mut block, info.insn_len)
+                {
+                    first(&mut interrupted, fault, &mut local, &mut held);
+                }
             }
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
