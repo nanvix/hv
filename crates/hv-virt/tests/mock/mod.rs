@@ -291,6 +291,7 @@ impl Run {
                 exit,
                 insn_len,
                 interrupted: None,
+                reason: 0,
             },
         }
     }

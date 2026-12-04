@@ -26,12 +26,13 @@ mod tests;
 verus! {
 
 /// What `raw` reports about the exit of `block`'s guest, decoded with the guest state that the
-/// exit saved in `block`: the exit, the length of the instruction that caused it, and the event
-/// whose delivery it interrupted (§30.2.4).
+/// exit saved in `block`: the exit, the length of the instruction that caused it, the event
+/// whose delivery it interrupted (§30.2.4), and the exit reason, as hv's exit statistics count it.
 pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
     ensures
         info.wf(),
         block.guest().allows_exit(info.exit),
+        info.reason == raw.reason,
 {
     let length = raw.instruction_length;
     ExitInfo {
@@ -42,6 +43,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
             0
         },
         interrupted: event(raw.idt_vectoring_info, raw.idt_vectoring_error_code, length),
+        reason: raw.reason,
     }
 }
 
