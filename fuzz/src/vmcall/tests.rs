@@ -5,6 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use arbitrary::{Arbitrary, Unstructured};
+use hv_abi_verus::register::register_name::RIP;
+use hv_partition::partition::TSC_OFFSET;
 
 use super::*;
 
@@ -127,5 +129,40 @@ fn a_drain_that_times_out_stops_hv() {
             ..call(CallCode::DEPOSIT_MEMORY, Some((1, 0)), vec![0, 0x20])
         };
         assert!(!vmcall(hv, handles, &deposit));
+    });
+}
+
+#[test]
+fn vp_calls_run_on_the_table() {
+    with_hv(|hv, handles| {
+        let vps = |hv: &Hv| hv.table.partition_counts(1).map(|counts| counts.vps);
+        assert!(vmcall(
+            hv,
+            handles,
+            &call(CallCode::CREATE_PARTITION, None, Vec::new())
+        ));
+        // VP 0 of child 1, with its run page in root frames 0x30 and 0x31.
+        let create = call(CallCode::CREATE_VP, None, vec![1, 0, 0x30, 0x31]);
+        assert!(vmcall(hv, handles, &create));
+        assert_eq!(vps(hv), Some(1));
+        // One register, RIP, set to 1000h and read back as 16 bytes: the second word is VP 0, then
+        // a count of 1.
+        let (count, rip) = (1 << 32, u64::from(RIP.0));
+        let set = call(
+            CallCode::SET_VP_REGISTERS,
+            None,
+            vec![1, count, rip, 0, 0x1000, 0],
+        );
+        assert!(vmcall(hv, handles, &set));
+        let get = call(CallCode::GET_VP_REGISTERS, None, vec![1, count, rip]);
+        assert!(vmcall(hv, handles, &get));
+        assert_eq!(u128::from_le_bytes(hv.read(0x11, 0)), 0x1000);
+        let delete = Vmcall {
+            rdx: Register::Small(1),
+            r8: Register::Small(0),
+            ..call(CallCode::DELETE_VP, None, Vec::new())
+        };
+        assert!(vmcall(hv, handles, &delete));
+        assert_eq!(vps(hv), Some(0));
     });
 }
