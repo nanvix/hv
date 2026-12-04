@@ -287,7 +287,7 @@ pub proof fn lemma_adopted_view(
     }) by (bit_vector)
         requires
             ap == ((fp & 0xffff_ffff) | (pin as u64 & 0x29)) as u32,
-            a1 == ((f1 & 0xffff_ffff) | 0x9200_0000 | (proc1 as u64 & 0x6040_0c84) | (if proc1
+            a1 == ((f1 & 0xffff_ffff) | 0x9200_0008 | (proc1 as u64 & 0x6040_0c84) | (if proc1
                 & 0x18_0000 == 0x18_0000 {
                 0x18_0000u64
             } else {
