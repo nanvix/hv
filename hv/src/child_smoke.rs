@@ -162,6 +162,16 @@ impl Host<Block> for Smoke {
         true
     }
 
+    fn tsc_offset(&self) -> u64 {
+        0
+    }
+
+    // The smoke's runs are short, and its CPUs aren't the root's yet, so neither the watchdog nor
+    // the exit statistics follow them.
+    fn entering(&mut self) {}
+
+    fn exited(&mut self, _: u32) {}
+
     fn nmi(&mut self) {
         // SAFETY: the loop calls this right after the NMI's exit, before anything unblocks NMIs.
         unsafe { crate::root::reflect_nmi() };
@@ -217,7 +227,7 @@ fn build(vmx: &Cpu) {
     unsafe { (*bitmaps).fill(&Ports) };
     // SAFETY: the bitmaps don't change from now on, and they're in hv's image, at this address.
     let filter = unsafe { Filter::new(&*bitmaps, physical(bitmaps as u64)) };
-    let directory = Directory::new(1);
+    let directory = Directory::new(1, crate::percpu::cpus().len() as u64);
     let first = child_block(vmx, &filter, &raw mut VMCS, code);
     park(&directory, 0, &raw mut RECORD, first);
     let mut looping = child_block(vmx, &filter, &raw mut LOOP_VMCS, code);
@@ -287,7 +297,12 @@ fn directory() -> &'static Directory<Record<Block>, Image> {
 /// that it ran in `binding`, and returns why hv stopped.
 fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Stop {
     let slot = directory().slot(0, vp);
-    match dispatch(vmx, binding, slot, vp, 0, &mut Smoke, Ghost::assume_new()) {
+    let (outcome, shut) = dispatch(vmx, binding, slot, vp, &mut Smoke, Ghost::assume_new());
+    if let Some(claim) = shut {
+        let _token = slot.park_shut(claim);
+        stop::fatal(|| error!("child: CPU {index}: the VP shut down"));
+    }
+    match outcome {
         Ok(stop) => stop,
         Err(refused) => stop::fatal(|| error!("child: CPU {index}: refused: {refused:?}")),
     }
@@ -313,10 +328,10 @@ fn expect(index: u32, vmx: &mut Cpu, binding: &mut Binding, expected: Stop) -> S
     stop::fatal(|| error!("child: CPU {index}: interrupted again and again"))
 }
 
-/// The VMM's part of an exit for it: it completes the instruction that exited.
-fn complete_for_vmm(info: ExitInfo) {
+/// The VMM's part of an exit for it: it completes the instruction that exited, from CPU `me`.
+fn complete_for_vmm(me: u32, info: ExitInfo) {
     let slot = directory().slot(0, 0);
-    let Ok(mut vp) = slot.hold() else {
+    let Ok(mut vp) = slot.hold(u64::from(me)) else {
         stop::fatal(|| error!("child: the VP isn't idle"));
     };
     complete(&mut vp.get_mut().block, info.insn_len);
@@ -342,7 +357,7 @@ pub unsafe fn run(cpu: &PerCpu) {
     };
     let io = expect(index, vmx, &mut binding, Stop::Exit(port_exit()));
     if let Stop::Exit(info) = io {
-        complete_for_vmm(info);
+        complete_for_vmm(index, info);
     }
     info!("child: CPU {index}: exit for the VMM: port E9h");
     let hlt = ExitInfo {
@@ -473,7 +488,7 @@ pub unsafe fn delivery_loop(cpu: &PerCpu) {
         }
     }
     let slot = directory().slot(0, 1);
-    let Ok(mut vp) = slot.hold() else {
+    let Ok(mut vp) = slot.hold(u64::from(index)) else {
         stop::fatal(|| error!("child: the looping VP isn't idle"));
     };
     let (dr6, rsp) = (
