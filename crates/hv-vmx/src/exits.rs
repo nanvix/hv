@@ -34,6 +34,7 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
         block.guest().allows_exit(info.exit),
         info.exit.entered(),
         info.reason == raw.reason,
+        info.interrupted == Some(Injection::Nmi) ==> run::nmi_cut_short(raw.idt_vectoring_info),
 {
     let length = raw.instruction_length;
     ExitInfo {
@@ -50,7 +51,10 @@ pub fn decode(raw: &run::Exit, block: &Block) -> (info: ExitInfo)
 
 /// The event that interruption information `info` describes (§30.2.2, §30.2.4), with error code
 /// `error_code` and, for a software interrupt or exception, instruction length `length`.
-fn event(info: u32, error_code: u32, length: u32) -> Option<Injection> {
+fn event(info: u32, error_code: u32, length: u32) -> (r: Option<Injection>)
+    ensures
+        r == Some(Injection::Nmi) ==> run::nmi_cut_short(info),
+{
     if info & 0x8000_0000 == 0 {
         return None;
     }
