@@ -11,7 +11,7 @@
 
 use hv_partition::root::cr::{CR4_FRED, CR4_SMXE, CR4_UINTR};
 
-use super::{Access, Config, Input, Instruction, Leaf};
+use super::{Access, Config, Input, Instruction, Leaf, Subleaf};
 use crate::encode::Encoder;
 
 /// The fixtures' rows: flags, topology, the root's CR4, leaf, subleaf, and the CPU's EAX, EBX, ECX,
@@ -55,7 +55,7 @@ fn fixture(fixture: &str) -> Input {
                 topology: counts.try_into().expect("six topology counts"),
             },
             leaf: Leaf::Any(hex(fields[3])),
-            subleaf: u8::try_from(hex(fields[4])).expect("a small subleaf"),
+            subleaf: Subleaf::Low(u8::try_from(hex(fields[4])).expect("a small subleaf")),
             native: [5, 6, 7, 8].map(|i| hex(fields[i])),
             cr4: u64::from(hex(fields[2])),
         }
@@ -102,9 +102,30 @@ pub fn seeds() -> Vec<(&'static str, Input)> {
         .chain(xsetbv(0, &faulting, all))
         .chain(xsetbv(1, &[0x7], all))
         .chain(xsetbv(0, &[0x2e7], 0x7));
+    // Subleaves past FFH: leaf 0DH's read as zero, and leaf 07H's past 1 are the CPU's own.
+    let high = [
+        (0xd, 0x100),
+        (0xd, 0x101),
+        (0xd, u32::MAX),
+        (0x7, 0x100),
+        (0x7, 0x101),
+    ];
+    let subleaves = high.map(|(leaf, subleaf)| Access::Cpuid {
+        config: ALL,
+        leaf: Leaf::Any(leaf),
+        subleaf: Subleaf::Any(subleaf),
+        native: [u32::MAX; 4],
+        cr4: 0,
+    });
     vec![
         ("cpuid-nested-probe", fixture(NESTED_PROBE)),
         ("cpuid-rules", fixture(RULES)),
+        (
+            "cpuid-subleaves",
+            Input {
+                accesses: subleaves.to_vec(),
+            },
+        ),
         (
             "cr",
             Input {
@@ -148,7 +169,16 @@ impl Access {
                 out.variant(0, 4);
                 config.encode(out);
                 leaf.encode(out);
-                out.u8(*subleaf);
+                match subleaf {
+                    Subleaf::Low(n) => {
+                        out.variant(0, 2);
+                        out.u8(*n);
+                    }
+                    Subleaf::Any(subleaf) => {
+                        out.variant(1, 2);
+                        out.u32(*subleaf);
+                    }
+                }
                 for register in native {
                     out.u32(*register);
                 }

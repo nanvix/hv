@@ -112,7 +112,7 @@ enum Access {
     Cpuid {
         config: Config,
         leaf: Leaf,
-        subleaf: u8,
+        subleaf: Subleaf,
         native: [u32; 4],
         cr4: u64,
     },
@@ -177,6 +177,22 @@ impl Leaf {
     }
 }
 
+/// A CPUID subleaf: one of the first 256, or any, since the root sets all of ECX.
+#[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
+enum Subleaf {
+    Low(u8),
+    Any(u32),
+}
+
+impl Subleaf {
+    fn value(self) -> u32 {
+        match self {
+            Subleaf::Low(n) => u32::from(n),
+            Subleaf::Any(subleaf) => subleaf,
+        }
+    }
+}
+
 /// The instructions whose exits `exits::decide` answers.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
 enum Instruction {
@@ -201,13 +217,7 @@ pub fn run(input: Input) {
                 cr4,
             } => {
                 let native = Regs { eax, ebx, ecx, edx };
-                check_cpuid(
-                    leaf.value(),
-                    u32::from(subleaf),
-                    native,
-                    cr4,
-                    config.cpuid(),
-                );
+                check_cpuid(leaf.value(), subleaf.value(), native, cr4, config.cpuid());
             }
             Access::Cr { cr0, cr4 } => check_cr(cr0, cr4),
             Access::Instruction(instruction) => check_instruction(instruction),
