@@ -4,7 +4,9 @@
 use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::translate_flags;
 use hv_abi_verus::hypercall::{PAGE_SIZE, Status};
-use hv_abi_verus::policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID};
+use hv_abi_verus::policy::call_code::{
+    GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
+};
 use hv_abi_verus::run_page::register_page::DIRTY_RESERVED;
 use hv_abi_verus::vp::call_code::{
     CREATE_VP, DELETE_VP, DISPATCH_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS,
@@ -546,7 +548,7 @@ pub(super) proof fn lemma_vp_codes(s: State, i: Inputs)
             ||| c == value(GET_VP_STATE) || c == value(SET_VP_STATE)
             ||| c == value(TRANSLATE_GVA) || c == value(ASSERT_INTERRUPT)
             ||| c == value(GET_SUPPORTED_CPUID) || c == value(SET_VP_CPUID)
-            ||| c == value(SET_MSR_POLICY)
+            ||| c == value(SET_MSR_POLICY) || c == value(SET_HYPERCALL_POLICY)
         }),
 {
     assert(form(code(i.rcx)) is Some);
@@ -604,7 +606,7 @@ pub(super) proof fn lemma_no_output(s: State, i: Inputs, st: Status, out: Output
             ||| c == value(CREATE_VP) || c == value(DELETE_VP)
             ||| c == value(SET_VP_REGISTERS) || c == value(SET_VP_STATE)
             ||| c == value(ASSERT_INTERRUPT) || c == value(SET_VP_CPUID)
-            ||| c == value(SET_MSR_POLICY)
+            ||| c == value(SET_MSR_POLICY) || c == value(SET_HYPERCALL_POLICY)
         }),
     ensures
         simple_wrote(s, i, decode_vp(s, i), st, out, page, 0),

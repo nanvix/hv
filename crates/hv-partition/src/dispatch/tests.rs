@@ -4,7 +4,9 @@
 use hv_abi_verus::event::call_code::{ASSERT_INTERRUPT, TRANSLATE_GVA};
 use hv_abi_verus::event::interrupt_type::{FIXED, NMI};
 use hv_abi_verus::hypercall::PAGE_SIZE;
-use hv_abi_verus::policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID};
+use hv_abi_verus::policy::call_code::{
+    GET_SUPPORTED_CPUID, SET_HYPERCALL_POLICY, SET_MSR_POLICY, SET_VP_CPUID,
+};
 use hv_abi_verus::policy::cpuid_entry::SUBLEAF_SIGNIFICANT;
 use hv_abi_verus::policy::{
     HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX,
@@ -598,6 +600,19 @@ fn vp_calls_reach_their_adapters_by_call_code() {
     assert_eq!(
         call(&mut t, vmcall(SET_MSR_POLICY.0, false, 0, 0), &page),
         ok
+    );
+    let page = hypercall_policy(1, 0, 0, &[]);
+    assert_eq!(
+        call(&mut t, vmcall(SET_HYPERCALL_POLICY.0, false, 0, 0), &page),
+        ok
+    );
+    // SET_MSR_POLICY takes these two ranges, but SET_HYPERCALL_POLICY reads two call codes, and hv
+    // has no fast path yet to take them.
+    let page = msr_policy(1, 2, 0, &[(0x174, 0x176), (0xc000_0080, 0xc000_0080)]);
+    let invalid = (code::INVALID_PARAMETER, 0);
+    assert_eq!(
+        call(&mut t, vmcall(SET_HYPERCALL_POLICY.0, false, 0, 0), &page),
+        invalid
     );
     let page = create_vp(1, 0, 0, [0x30, 0x31]);
     assert_eq!(call(&mut t, vmcall(CREATE_VP.0, false, 0, 0), &page), ok);

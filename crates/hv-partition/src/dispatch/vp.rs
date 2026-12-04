@@ -14,7 +14,7 @@ use hv_abi_verus::event::{interrupt_type, translate_flags};
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::{Status, status as code};
 #[cfg(verus_only)]
-use hv_abi_verus::policy::call_code::{SET_HYPERCALL_POLICY, SET_MSR_POLICY};
+use hv_abi_verus::policy::call_code::SET_HYPERCALL_POLICY;
 use hv_abi_verus::policy::{
     HYPERCALL_POLICY_MAX, MSR_POLICY_MAX, SET_CPUID_MAX, SUPPORTED_CPUID_MAX, cpuid_entry,
 };
@@ -22,7 +22,7 @@ use hv_abi_verus::policy::{
 use hv_abi_verus::{event::call_code::ASSERT_INTERRUPT, vp::call_code::SET_VP_STATE};
 use hv_abi_verus::{
     event::call_code::TRANSLATE_GVA,
-    policy::call_code::{GET_SUPPORTED_CPUID, SET_VP_CPUID},
+    policy::call_code::{GET_SUPPORTED_CPUID, SET_MSR_POLICY, SET_VP_CPUID},
     vp::call_code::{CREATE_VP, DELETE_VP, GET_VP_REGISTERS, GET_VP_STATE, SET_VP_REGISTERS},
 };
 #[cfg(verus_only)]
@@ -950,7 +950,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The policy calls (class 4), which `vp_call` hands over, by call code.
-    // Three adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
+    // Four adapters' contracts over hv-spec's whole decoding need more than the crate's budget.
     #[verifier::rlimit(30)]
     fn policy_call(
         &mut self,
@@ -1012,8 +1012,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
             }
             (st, 0, post, Ghost(Output::None), pre, post)
-        } else {
+        } else if code == SET_MSR_POLICY.0 {
             let (st, post) = self.msr_policy_call(pre, input);
+            proof {
+                let hc = decode::policy::decode(w);
+                proofs::lemma_no_output(pre@, w, st, Output::None, output@);
+                proofs::lemma_vp_ran(pre@, pre@, post@, _cpu@, w, hc, st, Output::None, output@, 0);
+            }
+            (st, 0, post, Ghost(Output::None), pre, post)
+        } else {
+            let (st, post) = self.hypercall_policy_call(pre, input);
             proof {
                 let hc = decode::policy::decode(w);
                 proofs::lemma_no_output(pre@, w, st, Output::None, output@);
