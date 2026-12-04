@@ -51,8 +51,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// - the table refines `st`, whose invariant holds;
     /// - `s` is a state of the shootdown protocol whose fields that the table's lock holds are the
     ///   table's;
-    /// - each CPU of `st` runs the partition that `st` says, in context `ctxs(c)`, with that
-    ///   partition's EPT pointer, and the EPT pointers `eptp` locate each partition's EPT;
+    /// - each CPU of `st` that runs a partition in `s` runs the partition that `st` says, in
+    ///   context `ctxs(c)`, the one of its next or last VM entry, with that partition's EPT
+    ///   pointer, and hv-spec's CPU is the protocol's. A CPU between two partitions runs hv: it
+    ///   fills nothing with an EPT and writes as no guest, and hv-spec catches it up when it enters
+    ///   the next one. The EPT pointers `eptp` locate each partition's EPT;
     /// - what each CPU caches, `tlbs(c)`, is what hv-paging's model allows;
     /// - physical memory `pm` holds every table that hardware walks, and what each IOMMU caches,
     ///   `caches(i)`, is within bounds.
@@ -72,12 +75,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& protocol_ok(s)
         &&& self.agrees(s)
         &&& forall|c: CpuId| #[trigger]
-            st.cpus.contains_key(c) ==> {
-                &&& s.local.contains_key(c)
+            st.cpus.contains_key(c) ==> s.local.contains_key(c) && (s.local[c].phase is Inside ==> {
                 &&& st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode)
                 &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
                 &&& ctxs(c).eptp == eptp(st.running(c).partition)
-            }
+            })
         &&& self.eptps_ok(eptp, caps)
         &&& self.cpus_ok(s, tlbs, caps, eptp)
         &&& self.memory_ok(pm, caches)
@@ -104,6 +106,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
             st.cpus.contains_key(c),
+            s.local[c].phase is Inside,
             tlb_fill(pm, caps, ctxs(c), tlbs(c), tlb),
         ensures
             self.system_ok(st, s, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
@@ -202,7 +205,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     )
         requires
             self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
-            hardware_wrote(st, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
+            hardware_wrote(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
         ensures
             self.system_ok(st, s, tlbs, ctxs, pm2, caches, caps, eptp),
     {
