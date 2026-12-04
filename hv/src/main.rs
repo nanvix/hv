@@ -18,10 +18,13 @@ mod gdt;
     feature = "test-pf",
     feature = "test-crash",
     feature = "test-hang",
-    feature = "test-mce"
+    feature = "test-mce",
+    feature = "test-dma",
+    feature = "test-takeover"
 ))]
 mod hooks;
 mod idt;
+mod locks;
 mod log;
 mod mce;
 mod memory;
@@ -110,6 +113,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let _boot = log::start_persistent(layout.persistent_log);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
+    // Firmware must have locked the registers that place memory and closed SMRAM, or the root
+    // could remap memory around hv or write SMM code (docs/architecture/boot.md, "VT-d first").
+    locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
     let dmar = {
@@ -119,13 +125,17 @@ extern "C" fn main(boot_info: u64) -> ! {
             Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
         };
         survey(&tables, boot.entry.identity_end);
-        vtd::parse(tables.dmar, boot.entry.identity_end)
+        vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings)
     };
     let table = frames::table(&regions, &layout, &dmar);
     // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
     // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
     // hv's page tables come after it.
-    let mut vtd = vtd::start(&dmar, &table, layout.pool);
+    let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
+    #[cfg(feature = "test-takeover")]
+    hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
+    #[cfg(feature = "test-dma")]
+    hooks::dma::probe(&mut vtd, &table, layout.pool);
     frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
@@ -166,8 +176,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::recover_general_protection();
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
-    // SAFETY: this is the bootstrap processor.
-    unsafe { vmx::summarize(percpu::cpus()) };
+    // SAFETY: the APs are online, and parked: none holds its VMX state yet.
+    unsafe { vmx::share(percpu::cpus()) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
+    unsafe {
+        vmx_smoke::adopt(cpu)
+    };
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))

@@ -3,12 +3,19 @@
 
 //! Test hooks, which scenarios build hv with as cargo features: each one raises an exception,
 //! panics, or hangs on purpose, so that a scenario checks hv's exception path or its crash
-//! diagnostics end to end.
+//! diagnostics end to end; takes VT-d over again, so that a scenario checks the path that takes it
+//! over from firmware; or aims a device's DMA at hv's memory, so that a scenario checks that VT-d
+//! stops it.
 
 #[cfg(any(feature = "test-ud", feature = "test-pf", feature = "test-mce"))]
 use core::arch::asm;
 #[cfg(feature = "test-crash")]
 use core::sync::atomic::Ordering;
+
+#[cfg(feature = "test-dma")]
+pub mod dma;
+#[cfg(feature = "test-takeover")]
+pub mod takeover;
 
 #[cfg(feature = "test-gp")]
 use hv_intrinsics::msr;
