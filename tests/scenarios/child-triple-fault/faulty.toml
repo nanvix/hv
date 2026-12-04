@@ -1,0 +1,13 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The child-triple-fault scenario's faulty partition (docs/hvctl.md): hv-testvmm runs the flat test
+# payload that triple-faults on purpose (tests/fault-payload). The scenario puts it on hv's ESP,
+# built from this tree.
+name = "faulty"
+vmm = "testvmm"
+memory_mib = 16
+
+[boot]
+mode = "flat"
+image = "/run/hv-esp/hv-test/fault-payload.bin"

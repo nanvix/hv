@@ -12,7 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 
@@ -88,6 +88,8 @@ pub struct Block {
     cr0_owned: Owned,
     cr4_owned: Owned,
     timer: Option<u64>,
+    /// The guest's TSC offset, which every new block starts at 0.
+    pub tsc_offset: u64,
     nested_root: u64,
     vp_tag: u64,
     /// The activity in which each entry found the block.
@@ -118,6 +120,7 @@ impl Block {
             cr0_owned: unowned,
             cr4_owned: unowned,
             timer: None,
+            tsc_offset: 0,
             nested_root: 0,
             vp_tag: 1,
             entered: Vec::new(),
@@ -156,13 +159,14 @@ impl Block {
             Exit::Wbinvd => x.wbinvd,
             Exit::Rdpmc => x.rdpmc,
             Exit::Exception { vector, .. } => vector < 32 && x.exceptions & (1 << vector) != 0,
+            Exit::MachineCheck { entry } => entry || x.exceptions & (1 << 18) != 0,
             Exit::InterruptWindow => self.interrupt_window,
             Exit::NmiWindow => self.nmi_window,
             Exit::TimerExpired => self.timer.is_some(),
             Exit::Msr { msr, write } => self.filter.msr(msr, write),
             Exit::PortIo { port, size, .. } => self.filter.port_io(port, size),
             Exit::CrAccess { cr, .. } => {
-                cr == 8
+                (cr == 8 && x.cr8)
                     || (cr == 0 && self.cr0_owned.mask != 0)
                     || (cr == 4 && self.cr4_owned.mask != 0)
             }
@@ -220,12 +224,24 @@ impl ControlBlock for Block {
         self.filter = filter.clone();
     }
 
+    fn cr_ownership(&self) -> (Owned, Owned) {
+        (self.cr0_owned, self.cr4_owned)
+    }
+
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned) {
         (self.cr0_owned, self.cr4_owned) = (cr0, cr4);
     }
 
     fn set_timer(&mut self, deadline: Option<u64>) {
         self.timer = deadline;
+    }
+
+    fn set_tsc_offset(&mut self, offset: u64) {
+        self.tsc_offset = offset;
+    }
+
+    fn nested_root(&self) -> u64 {
+        self.nested_root
     }
 
     fn set_translation(&mut self, nested_root: u64, vp_tag: u64) {
@@ -256,6 +272,7 @@ fn well_formed(info: &ExitInfo) -> bool {
             software,
         } => {
             vector < 32
+                && vector != 18
                 && (vector != 1 || payload & !DEBUG_CONDITIONS == 0)
                 && (matches!(vector, 1 | 14) || payload == 0)
                 && (!software
@@ -274,6 +291,7 @@ impl Run {
                 exit,
                 insn_len,
                 interrupted: None,
+                reason: 0,
             },
         }
     }
@@ -355,6 +373,10 @@ impl Processor for Cpu {
             !block.child || block.intercepts.child_safe(),
             "enter a child's block without the child's intercepts"
         );
+        assert!(
+            !block.child || (block.cr0_owned.owns(CHILD_CR0) && block.cr4_owned.owns(CHILD_CR4)),
+            "enter a child's block without hv owning the child's CR0 and CR4 bits"
+        );
         let run = self.script.pop_front().expect("a scripted run");
         assert!(
             block.allows(run.exit.exit),
@@ -364,7 +386,12 @@ impl Processor for Cpu {
         if !self.cached.contains(&block.nested_root) {
             self.cached.push(block.nested_root);
         }
-        if run.exit.exit == Exit::Gated {
+        // Nothing runs after a gated entry or a machine check that fails the entry: the block keeps
+        // its launch state, and the planned injection comes back.
+        if matches!(
+            run.exit.exit,
+            Exit::Gated | Exit::MachineCheck { entry: true }
+        ) {
             return ExitInfo {
                 interrupted: block.injection.take(),
                 ..run.exit

@@ -14,4 +14,6 @@ memory_mib = 256
 mode = "direct"
 kernel = "/run/hv-esp/child/vmlinuz"
 initrd = "/run/hv-esp/child/initramfs.img"
-cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.poweroff"
+# `no_timer_check`: Linux skips its check that the PIT's ticks reach it through the I/O APIC, which
+# late ticks fail under hv's nested load (docs/linux-images.md).
+cmdline = "console=ttyS0 earlycon=uart8250,io,0x3f8 panic=-1 hv_minimal.cpus=2 hv_minimal.poweroff no_timer_check"
