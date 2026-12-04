@@ -190,7 +190,6 @@ pub unsafe fn share(cpus: &[PerCpu]) {
 /// published them (`share`), for the CPU that runs this: `None` before, or if this CPU runs no
 /// guests, because it wasn't online and in VMX operation then, or its capabilities that VM-entry
 /// checks depend on aren't the bootstrap processor's.
-#[allow(dead_code, reason = "the root's run loop, from root-vmx, needs it")]
 pub fn shared() -> Option<Caps> {
     if !SHARED.published.load(Ordering::Acquire) {
         return None;
@@ -201,6 +200,14 @@ pub fn shared() -> Option<Caps> {
     }
     // SAFETY: the capabilities never change once published.
     unsafe { *SHARED.caps.get() }
+}
+
+/// Whether the CPU with index `index` runs guests, as the bootstrap processor admitted it when it
+/// published the shared capabilities (`share`): false before, and for a CPU that `shared` gives
+/// `None`. The set never changes once published.
+pub fn runs_guests(index: u32) -> bool {
+    SHARED.published.load(Ordering::Acquire)
+        && SHARED.members.load(Ordering::Relaxed) & (1u64 << index) != 0
 }
 
 /// Whether children's large pages may be 2 MiB EPT leaves: whether every CPU in VMX operation
