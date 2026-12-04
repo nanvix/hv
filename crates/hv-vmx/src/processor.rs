@@ -35,6 +35,8 @@ use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::block::spec::Placement;
 use hv_virt::caps::Caps as Shared;
+#[cfg(verus_only)]
+use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::flush::Flush;
 #[cfg(verus_only)]
