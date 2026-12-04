@@ -57,6 +57,10 @@ fn offset() -> u64 {
 /// CPU refreshes its shootdown generation: the CPU withholds the refresh while it walks
 /// (`DirectMem::loads`). A walk reaches only the child's tables, or tables that it unlinked
 /// meanwhile, which then stay in the pool, and the direct map maps all of them read-write.
+#[allow(
+    dead_code,
+    reason = "world-switch's check of a spurious EPT violation, on DispatchVp's way, uses it"
+)]
 pub unsafe fn direct_load() -> DirectLoad {
     // SAFETY: the caller keeps `DirectMem::loads`' obligations, as this function's own say.
     unsafe { DirectMem::new(offset()).loads() }
