@@ -90,6 +90,26 @@ pub proof fn lemma_t6_exit(s1: State, s2: State, p: PartitionId, step: Step, t1:
                 } else {
                     lemma_t6_handled(s1, s2, p, v, exit, info);
                 },
+                Exit::FastCall { input } => {
+                    if v.partition == p {
+                        assert(s1.partitions[p].vps =~= s2.partitions[p].vps);
+                    }
+                    let (c1, c2) = (
+                        crate::exit::flush::child_call(u1.regs, input),
+                        crate::exit::flush::child_call(u2.regs, input),
+                    );
+                    crate::exit::proofs::lemma_fast_call_shape(s1, v, c1, info);
+                    crate::exit::proofs::lemma_fast_call_shape(s2, v, c2, info);
+                    lemma_agree_flush_shaped(s1, s2, p, v.partition, t1, t2);
+                },
+                Exit::FlushDone => {
+                    if v.partition == p {
+                        assert(s1.partitions[p].vps =~= s2.partitions[p].vps);
+                    }
+                    crate::exit::proofs::lemma_flush_done_shape(s1, v, info);
+                    crate::exit::proofs::lemma_flush_done_shape(s2, v, info);
+                    lemma_agree_flush_shaped(s1, s2, p, v.partition, t1, t2);
+                },
                 _ => lemma_t6_handled(s1, s2, p, v, exit, info),
             }
         },
