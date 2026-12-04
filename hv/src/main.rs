@@ -208,12 +208,12 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    vtd::log_faults(&mut vtd);
     // With the APs online, the panic must stop them too.
     #[cfg(feature = "test-crash")]
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
-    vtd::log_faults(&mut vtd);
     root::share(
         ept,
         root::Facts {
