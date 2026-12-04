@@ -5,10 +5,15 @@
 //! those that firmware loads at run time (`dynamic/`) included, and what hv's checks read of them,
 //! decoded by hv-acpi's own parsers: each table's header and checksum, the FADT's sleep registers,
 //! SMI command port, and hardware-reduced flag, the FACS's S4BIOS support, and the MADT's
-//! processors with their x2APIC IDs. Linux doesn't list the RSDP, the RSDT, or the XSDT. The MSDM
-//! holds the machine's Windows product key, so its file keeps only its header, and no hv check
-//! reads the rest.
+//! processors with their x2APIC IDs. The MSDM holds the machine's Windows product key, so its file
+//! keeps only its header, and no hv check reads the rest.
+//!
+//! Linux doesn't list the RSDP, the RSDT, or the XSDT, so the probe reads them where hv does: in
+//! the memory map's ACPI regions (`regions`), from the RSDP that UEFI's configuration table gives.
+//! It records them raw, and hv-acpi's own verdict on each of them and on each table that they
+//! list, there: whether it lies whole in a region and sums to zero.
 
+mod regions;
 #[cfg(test)]
 mod tests;
 
@@ -19,15 +24,24 @@ use anyhow::{Context, Result};
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas::GenericAddress;
 use hv_acpi::madt::{self, Madt, MadtEntry};
+use hv_acpi::root_view::{self, AcpiMemory};
+use hv_acpi::rsdp::{Rsdp, V2_LEN};
+use hv_acpi::rsdt::Rsdt;
 use hv_acpi::sdt::{self, HEADER_LEN, SdtHeader};
+use hv_acpi::xsdt::Xsdt;
 use serde::Serialize;
 
 use crate::Ctx;
 use crate::sys;
+use regions::{Region, Regions};
 
 /// Where Linux lists the tables, each in a file named by its signature, with an instance number
 /// if more than one table has the signature.
 const TABLES: &str = "/sys/firmware/acpi/tables";
+
+/// UEFI's configuration table entries that Linux lists, among them `ACPI20=`: the RSDP with ACPI
+/// 2.0's GUID, which is the one that hvloader hands hv.
+const SYSTAB: &str = "/sys/firmware/efi/systab";
 
 /// The tables whose files keep only their headers, with the rest zeroed: the MSDM, whose body is
 /// the machine's Windows product key.
@@ -44,6 +58,42 @@ struct Acpi {
     fadt: Option<Decoded<FadtFields>>,
     facs: Option<Facs>,
     madt: Option<Decoded<MadtFields>>,
+    /// The RSDP that hv reads, if UEFI's configuration table gives one.
+    rsdp: Option<Placed>,
+    /// The memory map's ACPI regions, which hv reads the tables from.
+    regions: Vec<Region>,
+    /// Why the probe didn't read the regions, if it didn't: then it gives no verdicts.
+    regions_error: Option<String>,
+    /// The XSDT and the RSDT that the RSDP points at, each with the tables that it lists.
+    roots: Vec<Root>,
+}
+
+/// A structure's address, and hv-acpi's verdict on it in the ACPI regions: "ok", or the error that
+/// hv-acpi's check gives it there, which a lookup of hv's that reaches it stops at.
+#[derive(Serialize)]
+struct Placed {
+    address: String,
+    verdict: Option<String>,
+}
+
+/// A root table, and the tables that it lists, in its order.
+#[derive(Serialize)]
+struct Root {
+    signature: &'static str,
+    #[serde(flatten)]
+    placed: Placed,
+    tables: Vec<Listed>,
+}
+
+/// A table that a root table lists.
+#[derive(Serialize)]
+struct Listed {
+    #[serde(flatten)]
+    placed: Placed,
+    /// The signature at its address, if a region holds one there.
+    signature: Option<String>,
+    /// For a FADT, hv-acpi's verdict on the DSDT and the FACS that it points at.
+    targets: Option<String>,
 }
 
 /// A table's file and header.
@@ -149,13 +199,129 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     }
     let fadt = table(ctx, &fadt::SIGNATURE)?;
     let madt = table(ctx, &madt::SIGNATURE)?;
+    let regions = Regions::read(ctx)?;
+    let (rsdp, roots) = match rsdp_address(ctx)? {
+        Some(address) if regions.error.is_none() => {
+            let (rsdp, roots) = locate(ctx, &regions, address)?;
+            (Some(rsdp), roots)
+        }
+        Some(address) => (Some(placed(address, None)), Vec::new()),
+        None => (None, Vec::new()),
+    };
     let acpi = Acpi {
         tables,
         fadt: fadt.map(|bytes| decode(Fadt::parse(&bytes).map(|f| fadt_fields(&f)))),
         facs: table(ctx, b"FACS")?.map(|bytes| facs(&bytes)),
         madt: madt.map(|bytes| decode(Madt::parse(&bytes).map(|m| madt_fields(&m)))),
+        rsdp,
+        regions: regions.regions,
+        regions_error: regions.error,
+        roots,
     };
     ctx.out.json("acpi.json", &acpi)
+}
+
+/// The RSDP's address that hvloader hands hv, from Linux's copy of UEFI's configuration table:
+/// `None` without one.
+fn rsdp_address(ctx: &Ctx) -> Result<Option<u64>> {
+    let Some(systab) = sys::text(&ctx.root, SYSTAB)? else {
+        return Ok(None);
+    };
+    let Some(value) = systab.lines().find_map(|line| line.strip_prefix("ACPI20=")) else {
+        return Ok(None);
+    };
+    let digits = value.strip_prefix("0x").unwrap_or(value);
+    let address = u64::from_str_radix(digits, 16)
+        .with_context(|| format!("{SYSTAB}'s ACPI20 isn't an address: {value}"))?;
+    Ok(Some(address))
+}
+
+/// The RSDP at `address` in `regions`, and the root tables that it points at, each with hv-acpi's
+/// verdict. Their bytes go to acpi/, as many as the regions hold.
+fn locate(ctx: &Ctx, regions: &Regions, address: u64) -> Result<(Placed, Vec<Root>)> {
+    let bytes = regions.bytes_at(address);
+    if let Some(bytes) = bytes {
+        ctx.out
+            .bytes("acpi/RSDP.bin", &bytes[..bytes.len().min(V2_LEN)])?;
+    }
+    let rsdp = bytes.ok_or(hv_acpi::Error::Address).and_then(Rsdp::parse);
+    let mut roots = Vec::new();
+    if let Ok(rsdp) = &rsdp {
+        if let Some(xsdt) = rsdp.xsdt_address.filter(|&xsdt| xsdt != 0) {
+            roots.push(root(ctx, regions, "XSDT", xsdt)?);
+        }
+        if rsdp.rsdt_address != 0 {
+            roots.push(root(ctx, regions, "RSDT", u64::from(rsdp.rsdt_address))?);
+        }
+    }
+    Ok((placed(address, Some(rsdp.map(|_| ()))), roots))
+}
+
+/// The root table with `signature` at `address` in `regions`, and the tables that it lists.
+fn root(ctx: &Ctx, regions: &Regions, signature: &'static str, address: u64) -> Result<Root> {
+    if let Some(bytes) = raw(regions, address) {
+        ctx.out.bytes(&format!("acpi/{signature}.bin"), bytes)?;
+    }
+    let entries: Result<Vec<u64>, hv_acpi::Error> =
+        root_view::table(regions, address).and_then(|t| match signature {
+            "XSDT" => Xsdt::parse(t).map(|xsdt| xsdt.entries().collect()),
+            _ => Rsdt::parse(t).map(|rsdt| rsdt.entries().collect()),
+        });
+    let tables = (entries.as_deref().unwrap_or_default().iter())
+        .map(|&address| listed(regions, address))
+        .collect();
+    Ok(Root {
+        signature,
+        placed: placed(address, Some(entries.map(|_| ()))),
+        tables,
+    })
+}
+
+/// The table at `address` in `regions`, which a root table lists.
+fn listed(regions: &Regions, address: u64) -> Listed {
+    let table = root_view::table(regions, address);
+    let signature = (regions.bytes_at(address))
+        .filter(|bytes| bytes.len() >= 4)
+        .map(|bytes| String::from_utf8_lossy(&bytes[..4]).into_owned());
+    let targets = (table.as_ref().ok())
+        .filter(|t| t.starts_with(&fadt::SIGNATURE))
+        .map(|t| verdict(root_view::fadt::check(regions, t)));
+    Listed {
+        placed: placed(address, Some(table.map(|_| ()))),
+        signature,
+        targets,
+    }
+}
+
+/// A structure at `address`, with hv-acpi's verdict on it, if the probe has one.
+fn placed(address: u64, result: Option<Result<(), hv_acpi::Error>>) -> Placed {
+    Placed {
+        address: hex(address),
+        verdict: result.map(verdict),
+    }
+}
+
+/// "ok", or the error with which hv-acpi refuses a structure.
+fn verdict(result: Result<(), hv_acpi::Error>) -> String {
+    match result {
+        Ok(()) => "ok".to_owned(),
+        Err(error) => format!("{error:?}"),
+    }
+}
+
+/// The bytes at `address` in `regions`: up to the table's length, if its header gives one that
+/// they hold, or else up to a header's length.
+fn raw(regions: &Regions, address: u64) -> Option<&[u8]> {
+    let bytes = regions.bytes_at(address)?;
+    let length = bytes.get(4..8).map(|field| {
+        let length = u32::from_le_bytes(field.try_into().unwrap());
+        usize::try_from(length).unwrap_or(usize::MAX)
+    });
+    let end = match length {
+        Some(length) if (HEADER_LEN..=bytes.len()).contains(&length) => length,
+        _ => bytes.len().min(HEADER_LEN),
+    };
+    Some(&bytes[..end])
 }
 
 /// The bytes of the first table with `signature` that Linux lists, if it lists one.

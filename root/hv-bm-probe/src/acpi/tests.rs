@@ -1,12 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::{TABLES, collect, table};
+use crate::sys;
 use crate::testing::{ctx, file, json, scratch};
 
 /// hv-acpi's QEMU fixtures (crates/hv-acpi/tests/fixtures/README.md).
@@ -182,5 +184,143 @@ fn finds_the_first_table_with_a_signature() {
 fn fails_where_linux_lists_no_tables() {
     let dir = scratch("acpi-none");
     assert!(collect(&ctx(&dir)).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// q35's ACPI regions under OVMF: one with the tables, and the non-volatile storage that holds the
+/// FACS.
+const TABLES_REGION: (u64, u64, &str) = (0x7fb7_4000, 0x7fb7_f000, "ACPI Tables");
+const NVS_REGION: (u64, u64, &str) = (0x7fbd_d000, 0x7fbe_0000, "ACPI Non-volatile Storage");
+
+/// QEMU's `config` under `dir/root`, beyond the tables that Linux lists: UEFI's configuration table
+/// with the RSDP, a memory map with RAM, `regions`, and MMIO, and physical memory with every
+/// captured table at its address, and stand-ins for the DSDT and the FACS where the FADT points.
+fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
+    let root = dir.join("root");
+    let addresses = fs::read_to_string(fixtures(config).join("addresses.txt")).unwrap();
+    let mut placed = vec![(0x7fb7_a000, sdt(b"DSDT", &[])), (0x7fbd_d000, facs(0))];
+    for line in addresses.lines() {
+        let (signature, address) = line.split_once(" 0x").unwrap();
+        let bytes = fs::read(fixtures(config).join(format!("{signature}.dat"))).unwrap();
+        placed.push((u64::from_str_radix(address, 16).unwrap(), bytes));
+        if signature == "RSDP" {
+            file(
+                &root,
+                "/sys/firmware/efi/systab",
+                format!("ACPI20=0x{address}\n"),
+            );
+        }
+    }
+    file(&root, "/dev/mem", b"");
+    let mem = OpenOptions::new()
+        .write(true)
+        .open(sys::path(&root, "/dev/mem"));
+    let mem = mem.unwrap();
+    mem.set_len(1 << 32).unwrap();
+    for (address, bytes) in placed {
+        mem.write_all_at(&bytes, address).unwrap();
+    }
+    let ram = (0, 0xa_0000, "System RAM");
+    let mmio = (0xe000_0000, 0xf000_0000, "Reserved");
+    let map = [&[ram][..], regions, &[mmio]].concat();
+    for (index, (start, end, kind)) in map.into_iter().enumerate() {
+        let entry = format!("/sys/firmware/memmap/{index}");
+        file(&root, &format!("{entry}/start"), format!("{start:#x}\n"));
+        file(&root, &format!("{entry}/end"), format!("{:#x}\n", end - 1));
+        file(&root, &format!("{entry}/type"), format!("{kind}\n"));
+    }
+}
+
+/// The signatures and verdicts of the tables that the root table `root` lists, and the FADT's
+/// targets' verdict.
+fn listed(root: &Value) -> (Vec<(Value, Value)>, &Value) {
+    let tables = root["tables"].as_array().unwrap();
+    let fadt = tables.iter().find(|t| t["signature"] == "FACP").unwrap();
+    let listed = (tables.iter())
+        .map(|t| (t["signature"].clone(), t["verdict"].clone()))
+        .collect();
+    (listed, &fadt["targets"])
+}
+
+/// The probe finds the RSDP, the XSDT, and the RSDT where hv does, records them raw, and gives
+/// hv-acpi's verdict on each of them and on each table that they list, in their order.
+#[test]
+fn locates_the_root_tables_as_hv_does() {
+    let dir = scratch("acpi-roots");
+    machine(&dir, "q35");
+    firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    collect(&ctx(&dir)).unwrap();
+    for name in ["RSDP", "XSDT", "RSDT"] {
+        let recorded = fs::read(dir.join(format!("out/acpi/{name}.bin"))).unwrap();
+        let captured = fs::read(fixtures("q35").join(format!("{name}.dat"))).unwrap();
+        assert_eq!(recorded, captured, "{name}");
+    }
+    let acpi = json(&dir, "acpi.json");
+    assert_eq!(
+        acpi["rsdp"],
+        json!({"address": "0x7fb7e014", "verdict": "ok"})
+    );
+    let regions = json!([
+        {"start": "0x7fb74000", "end": "0x7fb7f000", "type": "ACPI Tables"},
+        {"start": "0x7fbdd000", "end": "0x7fbe0000", "type": "ACPI Non-volatile Storage"},
+    ]);
+    assert_eq!(
+        (&acpi["regions"], &acpi["regions_error"]),
+        (&regions, &Value::Null)
+    );
+    let roots = acpi["roots"].as_array().unwrap();
+    let signatures = ["FACP", "APIC", "HPET", "MCFG", "WAET", "BGRT"];
+    let ok: Vec<_> = (signatures.iter())
+        .map(|s| (json!(s), json!("ok")))
+        .collect();
+    for (root, (signature, address)) in roots
+        .iter()
+        .zip([("XSDT", "0x7fb7d0e8"), ("RSDT", "0x7fb7d074")])
+    {
+        assert_eq!(
+            (&root["signature"], &root["address"]),
+            (&json!(signature), &json!(address))
+        );
+        assert_eq!(root["verdict"], "ok");
+        assert_eq!(listed(root), (ok.clone(), &json!("ok")), "{signature}");
+    }
+    assert_eq!(roots.len(), 2);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A table outside the ACPI regions gets hv's refusal: here the BGRT, and the FACS that the FADT
+/// points at.
+#[test]
+fn gives_hvs_verdict_on_tables_outside_the_regions() {
+    let dir = scratch("acpi-outside");
+    machine(&dir, "q35");
+    let (_, end, kind) = TABLES_REGION;
+    firmware(&dir, "q35", &[(0x7fb7_5000, end, kind)]);
+    collect(&ctx(&dir)).unwrap();
+    let acpi = json(&dir, "acpi.json");
+    let (listed, targets) = listed(&acpi["roots"][0]);
+    assert_eq!(listed[5], (Value::Null, json!("Address")));
+    assert!(listed[..5].iter().all(|(_, verdict)| verdict == "ok"));
+    assert_eq!(targets, "Address");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Without /dev/mem, the probe says why, and gives no verdicts rather than hv's refusals.
+#[test]
+fn records_why_it_cant_read_the_regions() {
+    let dir = scratch("acpi-no-mem");
+    machine(&dir, "q35");
+    firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+    fs::remove_file(sys::path(&dir.join("root"), "/dev/mem")).unwrap();
+    collect(&ctx(&dir)).unwrap();
+    let acpi = json(&dir, "acpi.json");
+    let error = acpi["regions_error"].as_str().unwrap();
+    assert!(error.starts_with("failed to open /dev/mem"), "{error}");
+    assert_eq!(
+        acpi["rsdp"],
+        json!({"address": "0x7fb7e014", "verdict": null})
+    );
+    assert_eq!(acpi["roots"], json!([]));
+    assert!(!dir.join("out/acpi/RSDP.bin").exists());
     fs::remove_dir_all(dir).unwrap();
 }
