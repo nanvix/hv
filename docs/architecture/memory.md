@@ -95,7 +95,11 @@ splits the large page around it down to 4 KiB, with tables from hv's own memory,
 unmaps its page, which leaves an absent entry, its slot, in the last table. A withdrawal reveals it: hv
 maps the page back into its slot, so it needs no memory and can't fail. Both keep the root EPT's invariant: a
 hidden frame reaches nothing, every other frame reaches itself with its memory type, and every hidden frame
-keeps its slot. Neither invalidates what processors cache; their callers do.
+keeps its slot. Neither invalidates what processors cache; their callers do. Every memory that hiding, revealing,
+splitting or retyping goes through translates each root frame as before or as after the call, memory types aside,
+as a child's calls do (below). Splits and retypes change no frame's translation. A hide that succeeds, and a reveal,
+change one frame's, in their last write; a hide that runs out of memory may have split pages already, but changes
+no frame's translation.
 
 The memory types come from the host physical-type map. Each frame gets the type that the MTRRs give it (fixed,
 variable, and default ranges): RAM and root-accessible reserved memory take it as is, UC where the MTRRs leave it
@@ -128,22 +132,23 @@ that it leaves empty. A table thus leaves the EPT only in an unmapping, and the 
 invalidates the partition's translations (below) before the pool can hand the frame out again: processors may
 cache a pointer to a table even when none of its entries is present. So an address space that maps nothing holds
 only its root table, which deleting the partition returns, and no call does more than a fixed amount of work.
-What's verified: the address space's view, guest frame to host frame and rights, changes exactly as each call
-says; no table but the root is ever empty between calls; a mapping that fails changes no table; and the pool's
-accounting changes only by the tables that come and go. Both forms of a large page translate every guest-physical
-address alike through hardware's walk, to the same host address with the same rights and memory type; only the
-size of what a processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). Every call that changes a
-mapping, of a 4 KiB page or a large one, also goes through memories that each translate every guest-physical address
-as before or as after the call, so a processor that walks the EPT meanwhile finds only an address's old translation
-or its new one, even while a table-backed large page changes one entry at a time. The proofs consider each of those
-memories whole; a walk that reads its levels at different times finds the same, since a mapping only fills entries
-that were absent, and links each table that it adds once all of the table's entries are written, and the only
-links that the other calls change are those to tables that they emptied, which keep their frames untouched until
-the invalidation. No call invalidates what processors cache: the partition's generation and the shootdown do
-(below).
+What's verified: the address space's view, guest frame to host frame and rights, changes exactly as each call says;
+no table but the root is ever empty between calls; a mapping that fails changes no table; the pool's accounting
+changes only by the tables that come and go; and a table that an unmapping unlinks stays a free pool frame until the
+invalidation that follows the unmapping is done, since the partition table quarantines it and a call that takes pool
+frames first carries out the pending invalidation. Both forms of a large page translate every guest-physical address
+alike through hardware's walk, to the same host address with the same rights and memory type; only the size of what a
+processor caches differs. Every call that changes a mapping, of a 4 KiB
+page or a large one, also goes through memories that each translate every guest-physical address as before or as
+after the call, so a processor that walks the EPT meanwhile finds only an address's old translation or its new one,
+even while a table-backed large page changes one entry at a time. The proofs consider each of those memories whole; a
+walk that reads its levels at different times finds the same, since a mapping only fills entries that were absent,
+and links each table that it adds once all of the table's entries are written, and the only links that the other
+calls change are those to tables that they emptied, which keep their frames untouched until the invalidation. No call
+invalidates what processors cache: the partition's generation and the shootdown do (below).
 
-A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with
-`hv_ept::child::allows`: a walk of the EPT that takes no lock and loads one entry per level. It answers as the EPT
+A child's VP tells whether an EPT violation is spurious, because a call widened the rights meanwhile, with a walk
+of the EPT that takes no lock and loads one entry per level. It answers as the EPT
 stood at its last load, for three reasons. Each entry changes in one store. A table is linked once it's cleared or
 filled, and unlinked only once it's empty. And the walking CPU withholds its shootdown refresh, so no call that
 unlinked a table can finish its wait, and let the pool hand the table out again, before the walk ends.
@@ -169,7 +174,8 @@ RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB
 table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
 root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
-or MMIO that it keeps overlaps RAM: the table's boot step fails and names the range.
+when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
+MMIO that it keeps overlaps RAM: the table's boot step fails and names the range or the DMAR's record.
 
 ```mermaid
 stateDiagram-v2
@@ -202,6 +208,20 @@ The invariants:
 - hv never allocates from `Reserved` memory; only `Root` RAM can be deposited or mapped into a child.
 - Frames are conserved: none appear or vanish. The `lifecycle-churn` scenario checks this at run time too.
 
+hv keeps a census of the table that shows conservation at run time.
+- **The classes.** It counts the frames in each class: `Hv`, `Root`, `Shared`, free and used `HvPool`, and
+  `Reserved`. The reserved class includes every frame above the table's span. The classes add up to the table's
+  frames, which is proved, as is each count.
+- **Cost.** hv counts the classes once at boot, before any child exists. After that, each change of a frame's owner
+  moves it from one count to another, so reading the census takes constant time and never scans the table. A root
+  that reads it in a loop doesn't stall map, unmap, or dispatch.
+- **Reading it.** The root reads the census through `Stats`, under the table's lock, so the counts are one
+  consistent snapshot.
+- **What `lifecycle-churn` checks.** `Shared` counts the root's RAM that some child maps, so it's 0 whenever no
+  child maps a frame, and a destroyed child's leftovers show there. The scenario compares the census before and
+  after its create, start, stop, and destroy cycles. Once every child is gone and its deposits are withdrawn,
+  `Shared` and the used pool frames are 0, and `Root` and the free pool frames are back at their baselines.
+
 ## Child RAM: pinning and mapping
 
 Child RAM is memory that the VMM allocates in the root, as with KVM.
@@ -220,6 +240,12 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- `hvdrv` pins a range for writing when the child may write it. A range without write rights, such as a ROM, it pins
+  for reading alone, and only if the VMM could make that memory writable itself: private anonymous memory, or shared
+  memory (shmem), such as a memfd, that the VMM maps shared through a mapping that may still become writable, so not
+  after a write seal or a seal of the mapping. It refuses any other range without write rights (owner decision,
+  2026-12-03). So, as with pins for writing, a child reaches only memory that its VMM could write, and hv's EPT maps
+  such a range without write access.
 - `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
   [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
   contiguous range of root frames at a 2 MiB-aligned GPA, as one large mapping of the child's EPT: a 2 MiB page, or

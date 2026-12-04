@@ -11,21 +11,21 @@ use crate::state::proofs::*;
 verus! {
 
 /// Resuming the root VP from its VMCALL preserves the invariant and the partitions.
-proof fn lemma_returned(s: State, cpu: CpuId, outcome: Outcome)
+proof fn lemma_returned(s: State, cpu: CpuId, outcome: Outcome, len: nat)
     requires
         inv(s),
         s.cpus.contains_key(cpu),
     ensures
-        inv(returned(s, cpu, outcome)),
-        returned(s, cpu, outcome).partitions.dom() == s.partitions.dom(),
+        inv(returned(s, cpu, outcome, len)),
+        returned(s, cpu, outcome, len).partitions.dom() == s.partitions.dom(),
 {
     let r = VpRef { partition: ROOT, index: cpu };
-    lemma_vp_update(s, r, Vp { regs: vmcall_return(s.vp(r).regs, outcome), ..s.vp(r) });
-    assert(returned(s, cpu, outcome).partitions.dom() =~= s.partitions.dom());
+    lemma_vp_update(s, r, Vp { regs: vmcall_return(s.vp(r).regs, outcome, len), ..s.vp(r) });
+    assert(returned(s, cpu, outcome, len).partitions.dom() =~= s.partitions.dom());
 }
 
 /// The effect of a valid simple call preserves the invariant.
-proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output)
+pub proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
     requires
         inv(s),
         s.cpus.contains_key(cpu),
@@ -33,24 +33,25 @@ proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output)
         valid(s, call),
         output(s, call, out),
     ensures
-        inv(effect(s, cpu, call, out)),
-        effect(s, cpu, call, out).cpus.dom() == s.cpus.dom(),
+        inv(effect(s, cpu, call, out, len)),
+        effect(s, cpu, call, out, len).cpus.dom() == s.cpus.dom(),
 {
     match call {
         Call::CreatePartition => partition::proofs::lemma_create(s, out->id),
         Call::DeletePartition { partition } => partition::proofs::lemma_delete(s, partition),
         Call::SetProperty { partition, prop: _, value: _ }
         | Call::SetMsrPolicy { partition, msrs: _ }
+        | Call::SetHypercallPolicy { partition, codes: _ }
         | Call::FinalizePartition { partition } => partition::proofs::lemma_configure(
             s,
             partition,
-            effect(s, cpu, call, out).partitions[partition],
+            effect(s, cpu, call, out, len).partitions[partition],
         ),
         Call::CreateVp { vp, run_page } => vp::proofs::lemma_create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::proofs::lemma_delete(s, vp),
         Call::DispatchVp { vp, dirty, event } => {
             vp::proofs::lemma_take_inputs(s, vp, dirty, event);
-            vp::proofs::lemma_dispatch(vp::take_inputs(s, vp, dirty, event), cpu, vp);
+            vp::proofs::lemma_dispatch(vp::take_inputs(s, vp, dirty, event), cpu, vp, len);
         },
         Call::SetVpState { vp, regs, activity } => vp::proofs::lemma_set_state(
             s,
@@ -63,14 +64,21 @@ proof fn lemma_effect(s: State, cpu: CpuId, call: Call, out: Output)
         Call::AssertInterrupt { vp, vector } => vp::proofs::lemma_assert_interrupt(s, vp, vector),
         _ => {},
     }
-    assert(effect(s, cpu, call, out).cpus.dom() =~= s.cpus.dom());
+    assert(effect(s, cpu, call, out, len).cpus.dom() =~= s.cpus.dom());
 }
 
 /// Every hypercall preserves the invariant, and adds only partitions with unused identifiers.
-pub proof fn lemma_hypercall(pre: State, post: State, cpu: CpuId, call: Hypercall, outcome: Outcome)
+pub proof fn lemma_hypercall(
+    pre: State,
+    post: State,
+    cpu: CpuId,
+    call: Hypercall,
+    outcome: Outcome,
+    len: nat,
+)
     requires
         inv(pre),
-        hypercall(pre, post, cpu, call, outcome),
+        hypercall(pre, post, cpu, call, outcome, len),
     ensures
         inv(post),
         forall|p: PartitionId| #[trigger]
@@ -81,10 +89,10 @@ pub proof fn lemma_hypercall(pre: State, post: State, cpu: CpuId, call: Hypercal
         Hypercall::Simple { call } => {
             if outcome.status == Some(Status::Success) {
                 let out = outcome.out[0];
-                let mid = effect(pre, cpu, call, out);
-                lemma_effect(pre, cpu, call, out);
+                let mid = effect(pre, cpu, call, out, len);
+                lemma_effect(pre, cpu, call, out, len);
                 if !(call is DispatchVp) {
-                    lemma_returned(mid, cpu, outcome);
+                    lemma_returned(mid, cpu, outcome, len);
                 }
                 if call is CreatePartition {
                     assert(mid.partitions.dom() =~= pre.partitions.dom().insert(out->id));
@@ -92,7 +100,7 @@ pub proof fn lemma_hypercall(pre: State, post: State, cpu: CpuId, call: Hypercal
                     assert(mid.partitions.dom() <= pre.partitions.dom());
                 }
             } else {
-                lemma_returned(pre, cpu, outcome);
+                lemma_returned(pre, cpu, outcome, len);
             }
         },
         Hypercall::Rep { reps, start } => {
@@ -101,9 +109,10 @@ pub proof fn lemma_hypercall(pre: State, post: State, cpu: CpuId, call: Hypercal
                 rep::after_reps(pre, reps, outcome.out, start, outcome.reps),
                 cpu,
                 outcome,
+                len,
             );
         },
-        Hypercall::Malformed { start: _, code: _ } => lemma_returned(pre, cpu, outcome),
+        Hypercall::Malformed { start: _, code: _ } => lemma_returned(pre, cpu, outcome, len),
     }
 }
 
@@ -162,18 +171,28 @@ pub proof fn lemma_rep_pool_moves(a: State, b: State, r: Rep, out: Output)
 
 /// Pool moves don't change whether a simple call is valid or what it may return, and they commute
 /// with its effect.
-pub proof fn lemma_call_pool_moves(a: State, b: State, cpu: CpuId, call: Call, out: Output)
+pub proof fn lemma_call_pool_moves(
+    a: State,
+    b: State,
+    cpu: CpuId,
+    call: Call,
+    out: Output,
+    len: nat,
+)
     requires
         pool_moves(a, b),
     ensures
         valid(a, call) == valid(b, call),
         output(a, call, out) == output(b, call, out),
-        valid(a, call) ==> pool_moves(effect(a, cpu, call, out), effect(b, cpu, call, out)),
+        valid(a, call) ==> pool_moves(
+            effect(a, cpu, call, out, len),
+            effect(b, cpu, call, out, len),
+        ),
 {
     lemma_pool_moves_keep(a, b);
     if valid(a, call) {
-        let ea = effect(a, cpu, call, out);
-        let eb = effect(b, cpu, call, out);
+        let ea = effect(a, cpu, call, out, len);
+        let eb = effect(b, cpu, call, out, len);
         assert(eb.frames.dom() =~= ea.frames.dom());
         assert(eb == State { frames: eb.frames, ..ea });
         assert forall|f: Frame| #[trigger]
@@ -228,11 +247,11 @@ pub proof fn lemma_reps_pool_moves(
 }
 
 /// Pool moves commute with resuming the root VP from its VMCALL.
-pub proof fn lemma_returned_pool_moves(a: State, b: State, cpu: CpuId, outcome: Outcome)
+pub proof fn lemma_returned_pool_moves(a: State, b: State, cpu: CpuId, outcome: Outcome, len: nat)
     requires
         pool_moves(a, b),
     ensures
-        pool_moves(returned(a, cpu, outcome), returned(b, cpu, outcome)),
+        pool_moves(returned(a, cpu, outcome, len), returned(b, cpu, outcome, len)),
 {
 }
 

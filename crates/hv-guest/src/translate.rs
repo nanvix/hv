@@ -36,7 +36,8 @@ pub enum Mapping {
 
 /// Translates `la` in the paging mode that `regs` select (SDM Vol. 3A Table 5-1): none with
 /// CR0.PG = 0, 32-bit paging with CR4.PAE = 0, PAE paging with IA32_EFER.LME = 0, and otherwise
-/// 4-level or 5-level paging.
+/// 4-level or 5-level paging. Unless it reports a word that it couldn't read, it read every word
+/// that the translation reads.
 pub fn walk<M: GpaReader>(mem: &M, features: &Features, regs: &Regs, la: u64) -> (r: Result<
     Mapping,
     Fault,
@@ -52,6 +53,8 @@ pub fn walk<M: GpaReader>(mem: &M, features: &Features, regs: &Regs, la: u64) ->
             la,
             gpa,
         ),
+        !(r matches Err(Fault::Unreadable(_))) ==> forall|gpa: u64| #[trigger]
+            spec::linear_reads(mem.mem(), features@, regs@, la, gpa) ==> mem.readable(gpa),
 {
     if !bit(regs.cr0, 31) {
         return Ok(Mapping::Unpaged(la & mask(31, 0)));
