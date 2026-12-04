@@ -258,6 +258,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-bm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "hv-boot"
 version = "0.1.0"
 dependencies = [
