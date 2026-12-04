@@ -5,6 +5,8 @@
 # QEMU's hypervisor, so the payloads expect what hv does then (`nested`).
 [hv]
 image = '\EFI\hv\hv.elf'
+# QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL: development only, unsafe.
+unsafe_vtd_without_catch_all = true
 
 [root]
 kernel = '\EFI\hv\vmlinuz'

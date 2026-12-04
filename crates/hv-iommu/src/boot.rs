@@ -50,8 +50,8 @@ pub enum Error {
     Resources,
     /// The allocators ran out of frames for tables.
     OutOfMemory,
-    /// hv couldn't take a unit over.
-    Unit(unit::Error),
+    /// hv couldn't take over the unit at this index of `units`.
+    Unit(usize, unit::Error),
     /// A unit lacks the domain's page sizes, or the domain lies beyond the host address width.
     Unfit,
     /// A unit translates DMA addresses narrower than the frames below the bound: its maximum
@@ -197,7 +197,8 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
         // whose frames the caller vouches stay theirs for as long as the unit may walk them.
         let unit = match unsafe { Unit::start(bus, haw_field, mem, frame, status, root) } {
             Ok(unit) => unit,
-            Err(e) => return Err(Error::Unit(e)),
+            // The loop takes the units from the end of `units`.
+            Err(e) => return Err(Error::Unit(n - 1 - i, e)),
         };
         if !iommu::check_fits(&unit.caps(), limit, max_leaf) {
             return Err(Error::Unfit);
