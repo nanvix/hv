@@ -255,6 +255,19 @@ fn a_completed_hlt_leaves_the_single_step_trap_that_tf_raises() {
 }
 
 #[test]
+fn a_machine_check_stops_hv() {
+    // At an exit, and one that failed the entry.
+    for entry in [false, true] {
+        let (mut cpu, mut rec) = child([Run::exit(Exit::MachineCheck { entry }, 0)]);
+        assert_eq!(
+            run(&mut cpu, &mut rec, &mut Hv::default()),
+            Stop::MachineCheck,
+            "entry: {entry}"
+        );
+    }
+}
+
+#[test]
 fn physical_interrupts_and_nmis_return_to_the_root() {
     let script = [
         Run::exit(Exit::ExternalInterrupt, 0),
