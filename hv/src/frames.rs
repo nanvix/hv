@@ -10,24 +10,27 @@
 //! with the pool that the root deposits frames into for hv's metadata, which the partition table
 //! takes over.
 
-use hv_abi::boot::PAGE_SIZE;
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
-use hv_mm::frames;
+use hv_mm::frames::{self, PoolSize};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectMem;
 
 use crate::log::{error, info};
-use crate::{memory, stop, validation, vtd};
-
-/// By default, the pool can hold a 64th of the root's RAM (`HvMemory::deposit_limit`).
-const DEFAULT_SHARE: u64 = 64;
+use crate::{memory, root, stop, validation, vtd};
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
 /// in `layout` and what `dmar` describes, or stops hv with the range or the record at fault.
 pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTable {
-    let address_sizes = validation::address_sizes();
+    // The table covers the frames below MAXPHYADDR (CPUID 80000008H:EAX[7:0]) that the root's EPT
+    // can reach, and no more (`root::ept_width`): the root's identity maps cover every frame that
+    // the root may reach (`hv_partition`'s `root_identity`).
+    let cpuid = validation::address_sizes();
+    let address_sizes = match root::ept_width() {
+        Some(width) => (cpuid & !0xff) | (cpuid & 0xff).min(width),
+        None => cpuid,
+    };
     match FrameTable::from_platform(regions, layout, address_sizes, &dmar.rmrrs, &dmar.windows) {
         Ok(table) => {
             info!(
@@ -47,13 +50,10 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
 /// list doesn't fit in what is left of the boot pool.
 pub fn start(table: FrameTable, deposit_limit: u64) -> frames::Frames {
     let root = table.count(Owner::Root, table.frames());
-    let capacity = match deposit_limit {
-        0 => root / DEFAULT_SHARE,
-        limit => (limit / PAGE_SIZE).min(root),
-    };
-    // The free list holds a frame number for each frame of capacity, after the padding that
-    // aligning it may take.
-    let needed = capacity * size_of::<u64>() as u64 + align_of::<u64>() as u64 - 1;
+    let PoolSize {
+        capacity,
+        bytes: needed,
+    } = frames::pool_size(root, deposit_limit);
     let available = memory::available();
     if needed > available {
         stop::fatal(|| {
