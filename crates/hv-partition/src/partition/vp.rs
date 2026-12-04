@@ -529,7 +529,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                         &&& !(pairs_valid::<V>(lin.vp(v).cpuid, pairs@) && valid_all::<V>(
                             lin.vp(v).cpuid,
                             taken::<V>(dirty(final(page)@), lin.vp(v)),
-                        ) && valid(lin, call))
+                        ) && values_valid(lin.vp(v), call->regs))
                         &&& lin.is_child(p as nat)
                         &&& lin.vp(v).run is Idle
                         &&& post == lin
