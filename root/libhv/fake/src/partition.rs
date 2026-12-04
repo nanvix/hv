@@ -8,7 +8,9 @@ use std::io;
 
 use libhv::hv_abi::hypercall::Status;
 use libhv::hv_abi::memory::Access;
-use libhv::hv_abi::policy::{HANDLEABLE_MSRS, MsrRange};
+use libhv::hv_abi::policy::{
+    HANDLEABLE_MSRS, MSR_GUEST_OS_ID, MSR_HYPERCALL, MsrRange, TlfsCallCode,
+};
 use libhv::uapi;
 
 use crate::fail;
@@ -18,6 +20,8 @@ pub(crate) struct Partition {
     pub(crate) finalized: bool,
     pub(crate) tsc_offset: u64,
     pub(crate) msr_policy: Vec<MsrRange>,
+    /// The TLFS hypercalls that hv handles for the child: none when it's created.
+    pub(crate) hypercall_policy: Vec<TlfsCallCode>,
     pub(crate) mappings: Vec<Mapping>,
     pub(crate) vps: BTreeMap<u32, Vp>,
 }
@@ -33,6 +37,7 @@ impl Default for Partition {
             finalized: false,
             tsc_offset: 0,
             msr_policy: HANDLEABLE_MSRS.map(msr).to_vec(),
+            hypercall_policy: Vec::new(),
             mappings: Vec::new(),
             vps: BTreeMap::new(),
         }
@@ -68,6 +73,14 @@ impl Partition {
         if self.finalized {
             let busy = io::ErrorKind::ResourceBusy;
             return fail(&mut arg.status, busy, Status::INVALID_PARTITION_STATE);
+        }
+        // A hypercall policy needs the hypercall page's MSRs in the MSR policy.
+        let holds =
+            |msr| (self.msr_policy.iter()).any(|range| (range.first..=range.last).contains(&msr));
+        let page = holds(MSR_GUEST_OS_ID) && holds(MSR_HYPERCALL);
+        if !self.hypercall_policy.is_empty() && !page {
+            let invalid = io::ErrorKind::InvalidInput;
+            return fail(&mut arg.status, invalid, Status::INVALID_PARAMETER);
         }
         self.finalized = true;
         Ok(())

@@ -9,9 +9,13 @@
 #include <linux/mm.h>
 #include <linux/preempt.h>
 #include <linux/sched/signal.h>
+#include <linux/shmem_fs.h>
 
 unsigned long hvdrv_page_to_pfn(struct page *page);
 void *hvdrv_page_address(struct page *page);
+bool hvdrv_vma_is_anonymous(struct vm_area_struct *vma);
+bool hvdrv_vma_is_shmem(struct vm_area_struct *vma);
+bool hvdrv_vma_is_sealed(struct vm_area_struct *vma);
 bool hvdrv_fatal_signal_pending(void);
 void hvdrv_cond_resched(void);
 void hvdrv_preempt_disable(void);
@@ -29,6 +33,22 @@ unsigned long hvdrv_page_to_pfn(struct page *page)
 void *hvdrv_page_address(struct page *page)
 {
 	return page_address(page);
+}
+
+bool hvdrv_vma_is_anonymous(struct vm_area_struct *vma)
+{
+	return vma_is_anonymous(vma);
+}
+
+// `shmem_file` of the VMA's file: the kernel's `vma_is_shmem` isn't exported to modules.
+bool hvdrv_vma_is_shmem(struct vm_area_struct *vma)
+{
+	return shmem_file(vma->vm_file);
+}
+
+bool hvdrv_vma_is_sealed(struct vm_area_struct *vma)
+{
+	return vma->vm_flags & VM_SEALED;
 }
 
 bool hvdrv_fatal_signal_pending(void)
