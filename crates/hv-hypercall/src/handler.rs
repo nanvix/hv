@@ -67,6 +67,27 @@ pub trait Model {
             forall|c: CpuId| #[trigger]
                 st.cpus.contains_key(c) ==> reads(c).subset_of(st.cpus[c].tlb),
     ;
+
+    /// The components went from `old` to `self` through their own calls: what hv's run loop needs
+    /// of each hold of the partition table's lock besides refinement, such as how the EPTs'
+    /// histories move (hv-partition's `o1::call::kept`). Every call that changes the components
+    /// keeps it, and so does a whole VMCALL ([`crate::vmcall::handle`]).
+    spec fn kept(&self, old: &Self) -> bool;
+
+    /// The components keep their own state.
+    proof fn lemma_kept_refl(&self)
+        ensures
+            self.kept(self),
+    ;
+
+    /// Calls after calls keep the state that the first ones started from.
+    proof fn lemma_kept_trans(&self, mid: &Self, old: &Self)
+        requires
+            self.kept(mid),
+            mid.kept(old),
+        ensures
+            self.kept(old),
+    ;
 }
 
 /// The partition calls (class 0). Partitions are named by ID, as hv-abi's `PartitionId`.
@@ -78,6 +99,7 @@ pub trait PartitionCalls: Model {
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             match r.0 {
                 Ok(id) => spec::simple_ok(
                     pre@,
@@ -99,6 +121,7 @@ pub trait PartitionCalls: Model {
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             ({
                 let call = Call::DeletePartition { partition: partition as nat };
                 match r.0 {
@@ -139,6 +162,7 @@ pub trait PartitionCalls: Model {
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             ({
                 let call = Call::SetProperty {
                     partition: partition as nat,
@@ -162,6 +186,7 @@ pub trait PartitionCalls: Model {
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            final(self).kept(old(self)),
             ({
                 let call = Call::FinalizePartition { partition: partition as nat };
                 match r.0 {
@@ -181,6 +206,7 @@ pub trait MemoryCalls: Model {
             inv(s@),
         ensures
             final(self).refines_reps(s@),
+            final(self).kept(old(self)),
     ;
 
     /// Ends the reps of one execution of a rep call, before hv returns to the root: the work that
@@ -191,6 +217,7 @@ pub trait MemoryCalls: Model {
             inv(s@),
         ensures
             final(self).refines(s@),
+            final(self).kept(old(self)),
     ;
 
     /// Moves root frame `frame` into hv's pool.
@@ -200,6 +227,7 @@ pub trait MemoryCalls: Model {
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            final(self).kept(old(self)),
             ({
                 let rep = Rep::Deposit { frame: frame as nat };
                 match r.0 {
@@ -216,6 +244,7 @@ pub trait MemoryCalls: Model {
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            final(self).kept(old(self)),
             match r.0 {
                 Ok(frame) => spec::rep_ok(
                     pre@,
@@ -244,6 +273,7 @@ pub trait MemoryCalls: Model {
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            final(self).kept(old(self)),
             ({
                 let rep = Rep::MapGpa {
                     partition: partition as nat,
@@ -270,6 +300,7 @@ pub trait MemoryCalls: Model {
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            final(self).kept(old(self)),
             ({
                 let rep = Rep::UnmapGpa { partition: partition as nat, gfn: gfn as nat, large };
                 match r.0 {
@@ -294,6 +325,7 @@ pub trait MemoryCalls: Model {
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            final(self).kept(old(self)),
             ({
                 let rep = Rep::ProtectGpa {
                     partition: partition as nat,
@@ -364,6 +396,7 @@ pub trait VpCalls: Model {
                     ==> #[trigger] generic_failure(pre@, i) is None,
         ensures
             final(self).refines(r.2@),
+            final(self).kept(old(self)),
             r.1 <= PAGE_SIZE,
             runs_settle(pre@, r.4@, cpu as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, cpu as nat),
@@ -492,6 +525,7 @@ pub trait RootPages: Model {
             at + len <= PAGE_SIZE,
         ensures
             final(self).refines(pre@),
+            final(self).kept(old(self)),
             copied == root_ram(pre@, frame as nat),
     ;
 }

@@ -20,6 +20,11 @@ cargo-fuzz = true
 [package.metadata.flags]
 # An input is 64 words of memory and about 50 values for the scenario: at most 1 KiB, from the start.
 walker = ["-max_len=1024", "-len_control=0"]
+# Each input boots a partition table, whose frame table spans the first 4 GiB of frames: the boot
+# costs more than the calls, and many times more under the sanitizers' instrumentation. Inputs of
+# the full length from the start run more calls on each boot.
+hypercalls = ["-len_control=0"]
+vmcall = ["-len_control=0"]
 
 # Seeds that live elsewhere in the repository, which `cargo xtask fuzz` adds to those in
 # corpus/<target>/: paths from the repository's root, where a `*` component matches any name.
@@ -52,6 +57,8 @@ hv-mm = { path = "../crates/hv-mm" }
 hv-paging = { path = "../crates/hv-paging" }
 hv-partition = { path = "../crates/hv-partition" }
 hv-spec = { path = "../crates/hv-spec" }
+hv-virt = { path = "../crates/hv-virt" }
+hv-vp = { path = "../crates/hv-vp" }
 libfuzzer-sys = { version = "=0.4.13", default-features = false }
 # The root workspace's vstd, which an xtask test checks this against.
 vstd = { version = "=0.0.0-2026-11-29-0413", default-features = false, features = ["alloc"] }
@@ -122,6 +129,20 @@ bench = false
 [[bin]]
 name = "hypercalls"
 path = "fuzz_targets/hypercalls.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root"
+path = "fuzz_targets/root.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "root-exits"
+path = "fuzz_targets/root-exits.rs"
 test = false
 doc = false
 bench = false

@@ -43,6 +43,17 @@ pub open spec fn props(tsc_offset: Option<u64>) -> Map<nat, int> {
     }
 }
 
+/// The TLFS call codes `codes` (hv-spec's `decode::policy::tlfs_codes`).
+pub open spec fn code_set(codes: Seq<u16>) -> Set<nat>
+    decreases codes.len(),
+{
+    if codes.len() == 0 {
+        Set::empty()
+    } else {
+        code_set(codes.drop_last()).insert(codes.last() as nat)
+    }
+}
+
 /// What hv-abi fixes about the partitions' properties: v0 has one property, the TSC offset, which
 /// takes any 64-bit value and is 0 by default. hv-spec's ABI definitions imply it, so the calls
 /// that need it take it as a precondition, which their caller discharges.
@@ -209,7 +220,7 @@ pub open spec fn tsc_offset_of(tsc_offset: Option<u64>) -> u64 {
 }
 
 /// `after` is the VP directory `before` with the phase of slot `p` set to `phase`, and nothing else
-/// changed but `p`'s TSC offset.
+/// changed but `p`'s TSC offset and MSR policy.
 pub open spec fn rephased<V: Vps>(
     before: V,
     after: V,
@@ -222,6 +233,7 @@ pub open spec fn rephased<V: Vps>(
     &&& forall|q: PartitionId| #[trigger] after.vps(q) == before.vps(q)
     &&& forall|q: PartitionId| #[trigger] after.metadata(q) == before.metadata(q)
     &&& after.held() == before.held()
+    &&& after.cpus() == before.cpus()
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.tsc_offset(q) == before.tsc_offset(q)
     &&& forall|q: PartitionId| q != p ==> #[trigger] after.msrs(q) == before.msrs(q)
 }
@@ -432,13 +444,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// unmap unlinked stays a free pool frame until the invalidation that follows the unmap is
     /// done, what a CPU may read of a partition's EPT is within what the partition's address
     /// space held from the generation at which the CPU flushed it on, and hardware that walks the
-    /// EPT from there reads only well-formed entries, through changes that keep what it cached.
+    /// EPT from there reads only well-formed entries, through changes that keep what it cached
+    /// and drop only quarantined tables.
     pub open(super) spec fn caches_safe(&self) -> bool {
         &&& self.quarantines()
         &&& self.covers()
         &&& self.pool_hidden()
         &&& self.discs()
         &&& self.unreached()
+        &&& self.drops()
     }
 
     /// Partition `p`'s generation: the root's, or a live child's.
@@ -556,8 +570,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// Child `p` as hv-spec sees it. Its properties are the defaults, with the TSC offset that the
     /// VMM set, if any. Its MSR policy is the one that the VMM set in the VP directory, or the
     /// default. hv takes none of the enlightenments' fast paths yet, so its hypercall policy is
-    /// empty and its hypercall page cleared. Its VPs are the VP directory's, as the lock holder
-    /// sees them.
+    /// empty, its hypercall page cleared, and no remote flush marks or waits. Its VPs are the VP
+    /// directory's, as the lock holder sees them.
     pub open(super) spec fn child_view(&self, p: PartitionId) -> Partition {
         let c = self.child(p);
         Partition {
@@ -571,6 +585,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             },
             hypercall_policy: Set::empty(),
             hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+            stale: Set::empty(),
+            flushes: Map::empty(),
             aspace: c.space.view(),
             large: c.space.large(),
             vps: self.vps.vps(p),
@@ -604,12 +620,16 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     }
 
     /// The table's frames, children, and generations are `s`'s, as are the root's address space
-    /// and identity domain, and its capacity is the platform's partition cap; the root has the
-    /// default properties, and `s` has v0's shape. The root's VPs are other components'.
+    /// and identity domain, and its capacity is the platform's partition cap; the platform has
+    /// none of the enlightenments' fast paths, since hv has none yet. The root has the default
+    /// properties, and `s` has v0's shape. The root's VPs are other components'. `s`'s CPUs are
+    /// the VP directory's, which a dispatch runs VPs on.
     pub open(super) spec fn represents(&self, s: State) -> bool {
         &&& s.frames == self.frames@
         &&& s.last_gen == self.cpus.last()
+        &&& s.cpus.dom() == Set::<nat>::range(0, self.vps.cpus())
         &&& s.platform.partition_cap == self.children@.len()
+        &&& s.platform.fast_paths == 0
         &&& s.partitions.contains_key(ROOT)
         &&& s.partitions[ROOT].props == default_props()
         &&& s.partitions[ROOT].aspace == self.root.ept.view()

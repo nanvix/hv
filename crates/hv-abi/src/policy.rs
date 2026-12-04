@@ -19,9 +19,15 @@
 //!   so it reports no features, and hv checks register values against it: a VMM sets a VP's
 //!   CPUID before its registers.
 //! - **MSRs** are per partition: hv handles a child's accesses to the MSRs in its partition's
-//!   policy, natively or through an exit to hv, and the others exit to the VMM. hv can handle
-//!   [`HANDLEABLE_MSRS`]: those whose state it switches, and `IA32_PRED_CMD`, which it emulates. A
-//!   new child's policy holds all of them outside [`HYPERVISOR_MSRS`].
+//!   policy, natively or through an exit to hv, and the others exit to the VMM, but for the
+//!   accesses that a child makes natively in v0. hv can handle [`HANDLEABLE_MSRS`]: those whose
+//!   state it switches, and `IA32_PRED_CMD`, which it emulates. A new child's policy holds all of
+//!   them outside [`HYPERVISOR_MSRS`]. In v0, every child runs with the same MSR filter, so a
+//!   child always reaches some of them natively, whatever its policy: the SYSENTER and SYSCALL
+//!   MSRs, `IA32_PAT`, `IA32_SPEC_CTRL`, `IA32_EFER`, the FS, GS, and kernel GS bases,
+//!   `IA32_TSC_AUX`, and `IA32_DEBUGCTL`'s reads. The policy decides for the accesses that exit:
+//!   `IA32_XSS`'s and `IA32_PRED_CMD`'s. `IA32_DEBUGCTL`'s writes exit too, but go to the VMM
+//!   until hv handles them.
 //! - **Hypercalls** are per partition too, once hv has Hyper-V enlightenment fast paths, which a
 //!   child's VMM opts into during setup ([`FAST_PATHS`]; not in v0, docs/abi.md, "Enlightenment
 //!   fast paths"). hv then handles a child's TLFS hypercalls in its partition's hypercall policy,
@@ -55,12 +61,13 @@ impl CallCode {
     /// leaf 0Dh, whose rules [`XSAVE_COMPONENTS`] gives), or `INSUFFICIENT_MEMORY`.
     pub const SET_VP_CPUID: Self = Self(0x0402);
     /// [`MsrPolicyHeader`], then `count` [`MsrRange`]s. Replaces the MSR policy of a child in
-    /// setup with the MSRs in the ranges. Fails with `INVALID_PARAMETER` (reserved bits, `count`
-    /// above [`MSR_POLICY_MAX`], a range that ends before it starts, or an MSR outside
-    /// [`HANDLEABLE_MSRS`]), `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE`
-    /// (finalized). With fast paths (not in v0), it also fails with `INVALID_PARAMETER` for part
-    /// of a fast path's synthetic MSRs, or for those of a fast path whose needs the partition
-    /// doesn't meet ([`FastPath`]).
+    /// setup with the MSRs in the ranges. In v0, the policy decides only for the accesses that
+    /// exit, since a child makes some natively, whatever its policy (the module's doc). Fails with
+    /// `INVALID_PARAMETER` (reserved bits, `count` above [`MSR_POLICY_MAX`], a range that ends
+    /// before it starts, or an MSR outside [`HANDLEABLE_MSRS`]), `INVALID_PARTITION_ID` (not a
+    /// child), or `INVALID_PARTITION_STATE` (finalized). With fast paths (not in v0), it also
+    /// fails with `INVALID_PARAMETER` for part of a fast path's synthetic MSRs, or for those of a
+    /// fast path whose needs the partition doesn't meet ([`FastPath`]).
     pub const SET_MSR_POLICY: Self = Self(0x0403);
     /// [`HypercallPolicyHeader`], then `count` [`TlfsCallCode`]s. Replaces the hypercall policy of
     /// a child in setup with the codes: the TLFS hypercalls that hv handles for the child rather
@@ -68,8 +75,9 @@ impl CallCode {
     /// fixes it. Fails with `INVALID_PARAMETER` (reserved bits, `count` above
     /// [`HYPERCALL_POLICY_MAX`], a code of no fast path that discovery reports, part of a fast
     /// path's codes, or a fast path whose needs the partition doesn't meet),
-    /// `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE` (finalized). Not in v0:
-    /// an hv without fast paths fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
+    /// `INVALID_PARTITION_ID` (not a child), or `INVALID_PARTITION_STATE` (finalized). An addition
+    /// to v0: while hv has no fast path, it takes only an empty list, and an hv from before the
+    /// call fails it with `INVALID_HYPERCALL_CODE`, as any unknown call.
     pub const SET_HYPERCALL_POLICY: Self = Self(0x0404);
 }
 
