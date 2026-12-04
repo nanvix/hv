@@ -11,8 +11,8 @@ This page describes the contracts it runs under; how hv builds it is on the [boo
   VMMs, and owns the devices behind their virtual devices.
 - The root is **confined** by hv. It can never reach hv's memory, from the CPU (EPT) or by device DMA (VT-d), and
   every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv is to refuse to start while a chipset or
-  firmware lock bit is open, so that the root can't reprogram the platform to remap memory or move the IOMMU's
-  registers; that boot check isn't implemented yet
+  firmware lock bit is open, so that the root can't remap memory, a boot check that's in review. The registers that
+  have no lock bit, such as the IOMMU's register windows, are to be kept in place by a root policy, which is planned
   ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
 - A root failure is a platform failure. When the root triple-faults, or touches memory that its identity EPT leaves
   out, hv's frames or the IOMMU's registers, hv panics and resets the platform explicitly (owner decision,
