@@ -45,6 +45,9 @@ pub struct Facts {
     pub io: io::Config,
     /// The TSC's frequency in Hz, which the discovery leaves report.
     pub tsc_hz: u64,
+    /// The most partitions that hv hosts, the root's included, as hv set it at boot from
+    /// `hv.toml` (`HvMemory::partition_cap`), which the limits leaf reports.
+    pub partition_cap: u32,
 }
 
 /// The root's port policy, for hv's console on port `serial_port` and the FADT `fadt`, whose
@@ -207,21 +210,22 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
         msr,
         io: facts.io,
         xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
-        discovery: discovery(facts.tsc_hz),
+        discovery: discovery(facts.tsc_hz, facts.partition_cap),
         halt_state: caps.halt_state,
     }
 }
 
-/// hv's discovery leaves, 4000_0000H to 4000_0005H, for a TSC of `tsc_hz` Hz (hv-abi's
-/// `discovery`): v0 offers no features, and the root may make every call.
-fn discovery(tsc_hz: u64) -> [Regs; 6] {
+/// hv's discovery leaves, 4000_0000H to 4000_0005H, for a TSC of `tsc_hz` Hz and a cap of
+/// `partition_cap` partitions (hv-abi's `discovery`, and hv-spec's `abi::discovery` without fast
+/// paths): v0 offers no features, and the root may make every call.
+fn discovery(tsc_hz: u64, partition_cap: u32) -> [Regs; 6] {
     let regs = |eax, ebx, ecx, edx| Regs { eax, ebx, ecx, edx };
     [
         regs(LEAF_MAX, SIGNATURE[0], SIGNATURE[1], SIGNATURE[2]),
         regs(VERSION, 0, 0, 0),
         regs(0, 0, 0, 0),
         regs(Privileges::ROOT.0, 0, 0, 0),
-        regs(MAX_VPS, GUEST_WIDTH, 0, 0),
+        regs(MAX_VPS, GUEST_WIDTH, partition_cap, 0),
         regs(tsc_hz as u32, (tsc_hz >> 32) as u32, 0, 0),
     ]
 }
