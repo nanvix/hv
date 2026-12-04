@@ -15,6 +15,7 @@
 use verus_state_machines_macros::tokenized_state_machine;
 use vstd::prelude::*;
 
+#[cfg(verus_only)]
 use super::WORDS;
 #[cfg(verus_only)]
 use super::proofs::lemma_within;
