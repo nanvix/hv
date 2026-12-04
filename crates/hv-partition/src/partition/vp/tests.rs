@@ -491,6 +491,11 @@ fn a_register_page_with_a_reserved_dirty_bit_fails_the_calls() {
     assert_eq!((r.0, page), (parameter, reserved));
     let r = t.set_vp_registers(1, 0, &[(RBX, 2)], &mut page, ME, Ghost::assume_new());
     assert_eq!((r.0, page), (parameter, reserved));
+    let r = t.translate_gva(1, 0, 0x10, 0b1011, &mut page, ME, Ghost::assume_new());
+    assert_eq!(
+        (r.0, page),
+        (Err(Error::Invalid(Reason::Parameter)), reserved)
+    );
     assert!(t.vps.held.is_none() && !t.vps.regs.contains_key(&(1, 0)));
 }
 
@@ -531,7 +536,16 @@ fn interrupts_refuse_missing_children_and_vps() {
 }
 
 fn translate_gva(t: &mut Table, p: u64, index: u32, gva_page: u64) -> Result<(u32, u64), Error> {
-    let r = t.translate_gva(p, index, gva_page, 0b1011, ME, Ghost::assume_new());
+    let mut page = [0; 4096];
+    let r = t.translate_gva(
+        p,
+        index,
+        gva_page,
+        0b1011,
+        &mut page,
+        ME,
+        Ghost::assume_new(),
+    );
     assert!(t.vps.held.is_none());
     r.0
 }

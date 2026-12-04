@@ -7,8 +7,6 @@
 //! sees the call; the table's failures take the statuses of their reasons, as the other classes'
 //! do. `vp_call` picks the call by its code.
 
-#[cfg(verus_only)]
-use hv_abi_verus::event::translate_result;
 use hv_abi_verus::event::{interrupt_type, translate_flags};
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
@@ -319,7 +317,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 i.page == input@ && call_code(i.rcx) == value(ASSERT_INTERRUPT) ==> simple_ran(
                     pre@,
                     r.1@,
-                    #[trigger] decode::event::decode(i),
+                    #[trigger] decode::event::decode(pre@, i),
                     r.0,
                     Output::None,
                 ),
@@ -636,16 +634,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// TRANSLATE_GVA from input page `input`, from CPU `me`, into `output`: the VP that the header
     /// names, the checks at offset 16, which set no reserved flag, and the guest-virtual page at
     /// 24; the reserved field at 12 must be zero. On success, the output is hv-abi's
-    /// `TranslateGvaOutput`: the walk's result and the guest-physical page. It returns its status,
-    /// the output's length, the lock holder's view after it, its output, the state that it ran in,
-    /// and the state after it, as DELETE_VP's.
+    /// `TranslateGvaOutput`: the walk's result, a zero reserved field, and the guest-physical
+    /// page. It returns its status, the output's length, the lock holder's view after it, its
+    /// output, the state that it ran in, and the state after it, as DELETE_VP's, and what the
+    /// decoding reads beyond the input page: the VP's register page, the table's copy or a zeroed
+    /// page if the call made none (`Inputs::registers`), and the child's memory as the walk read it
+    /// (`Inputs::guest`).
     pub fn translate_gva_call(
         &mut self,
         pre: Ghost<State>,
         me: u32,
         input: &Page,
         output: &mut Page,
-    ) -> (r: (Status, usize, Ghost<State>, Ghost<Output>, Ghost<State>, Ghost<State>))
+    ) -> (r: Translated)
         requires
             old(self).refines(pre@),
             inv(pre@),
@@ -655,12 +656,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             runs_settle(pre@, r.4@, me as nat),
             r.5@ == r.2@ || runs_settle(r.2@, r.5@, me as nat),
             forall|i: Inputs|
-                i.page == input@ && call_code(i.rcx) == value(TRANSLATE_GVA) ==> {
-                    &&& simple_ran(r.4@, r.5@, #[trigger] decode::event::decode(i), r.0, r.3@)
+                i.page == input@ && i.registers == r.6@ && i.guest == r.7@ && call_code(i.rcx)
+                    == value(TRANSLATE_GVA) ==> {
+                    &&& simple_ran(r.4@, r.5@, #[trigger] decode::event::decode(r.4@, i), r.0, r.3@)
                     &&& simple_wrote(
                         r.4@,
                         i,
-                        decode::event::decode(i),
+                        decode::event::decode(r.4@, i),
                         r.0,
                         r.3@,
                         final(output)@,
@@ -668,41 +670,89 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     )
                 },
     {
+        let mut page = [0u8;4096];
+        proof {
+            lemma_runs_settle_refl(pre@, me as nat);
+            proofs::lemma_zero_page(page@);
+        }
         let (p, index) = (read_u64(input, 0), read_u32(input, 8));
         let flags = read_u64(input, 16);
         if read_u32(input, 12) != 0 || flags & translate_flags::RESERVED != 0 {
-            proof {
-                lemma_runs_settle_refl(pre@, me as nat);
-            }
-            return (code::INVALID_PARAMETER, 0, pre, Ghost(Output::None), pre, pre);
+            return (
+                code::INVALID_PARAMETER,
+                0,
+                pre,
+                Ghost(Output::None),
+                pre,
+                pre,
+                Ghost(page@),
+                Ghost(Map::empty()),
+            );
         }
         proof {
             proofs::lemma_translate_flags(flags);
         }
-        let (r, post, lin) = self.translate_gva(p, index, read_u64(input, 24), flags, me, pre);
+        let gva_page = read_u64(input, 24);
+        let (r, post, lin, memory) = self.translate_gva(
+            p,
+            index,
+            gva_page,
+            flags,
+            &mut page,
+            me,
+            pre,
+        );
+        let ghost v = VpRef { partition: p as nat, index: index as nat };
         let ghost call = Call::TranslateGva {
-            vp: VpRef { partition: p as nat, index: index as nat },
-            gva: le_u64(input@, 24) as nat,
+            vp: v,
+            gva: gva_page as nat,
+            flags: flags as nat,
+            dirty: if decode::vp::has_run_page(lin@, v) {
+                decode::vp::dirty(page@)
+            } else {
+                Map::empty()
+            },
+            memory: memory@,
         };
         match r {
             Ok((result, gpa_page)) => {
-                write_u64(output, 0, result as u64);
+                let ghost blank = output@;
+                write_u32(output, 0, result);
+                let ghost first = output@;
+                write_u32(output, 4, 0);
+                let ghost second = output@;
                 write_u64(output, 8, gpa_page);
-                let ghost gfn = if result == translate_result::SUCCESS.0 {
-                    Some(gpa_page as nat)
-                } else {
-                    None
-                };
                 proof {
                     hv_spec::env::proofs::lemma_pool_moves_refl(lin@);
+                    proofs::lemma_translation_bytes(
+                        result,
+                        gpa_page,
+                        blank,
+                        first,
+                        second,
+                        output@,
+                    );
                 }
-                (code::SUCCESS, 16, post, Ghost(Output::Translation { gfn }), lin, post)
+                (
+                    code::SUCCESS,
+                    16,
+                    post,
+                    Ghost(Output::Translation { result: result as nat, page: gpa_page as nat }),
+                    lin,
+                    post,
+                    Ghost(page@),
+                    memory,
+                )
             },
             Err(e) => {
                 let ghost failed = e == Error::Invalid(Reason::VpState);
+                let ghost malformed = e == Error::Invalid(Reason::Parameter);
                 proof {
                     if failed {
+                        assert(lin@.has_vp(v) && decode::vp::dirty_wf(page@));
                         proofs::lemma_ran(lin@, lin@, call, Err(e));
+                    } else if malformed {
+                        assert(lin@.has_vp(v));
                     } else {
                         proofs::lemma_ran(pre@, post@, call, Err(e));
                     }
@@ -712,11 +762,25 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 } else {
                     post@
                 };
-                (status(e), 0, post, Ghost(Output::None), lin, Ghost(after))
+                (status(e), 0, post, Ghost(Output::None), lin, Ghost(after), Ghost(page@), memory)
             },
         }
     }
 }
+
+/// What TRANSLATE_GVA returns to the dispatcher: its status, the output's length, the lock
+/// holder's view after it, its output, the state that it ran in, the state after it, the register
+/// page that the decoding reads, and the child's memory as the walk read it.
+pub type Translated = (
+    Status,
+    usize,
+    Ghost<State>,
+    Ghost<Output>,
+    Ghost<State>,
+    Ghost<State>,
+    Ghost<Seq<u8>>,
+    Ghost<Map<nat, nat>>,
+);
 
 /// What the VP calls return to the dispatcher (`VpCalls::vp_call`): the status, the output's
 /// length, the lock holder's view after the call, its output, the state that it ran in, and the
@@ -766,6 +830,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             state: Seq::empty(),
             control: Seq::empty(),
             registers: Seq::empty(),
+            guest: Map::empty(),
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -905,6 +970,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             state: Seq::empty(),
             control: Seq::empty(),
             registers: Seq::empty(),
+            guest: Map::empty(),
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
@@ -912,7 +978,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if code == TRANSLATE_GVA.0 {
             let r = self.translate_gva_call(pre, cpu, input, output);
             proof {
-                let hc = decode::event::decode(w);
+                let w = Inputs { registers: r.6@, guest: r.7@, ..w };
+                let hc = decode::event::decode(r.4@, w);
                 proofs::lemma_vp_ran(
                     pre@,
                     r.4@,
@@ -926,11 +993,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     r.1 as nat,
                 );
             }
-            r
+            (r.0, r.1, r.2, r.3, r.4, r.5)
         } else {
             let (st, post) = self.assert_interrupt_call(pre, input);
             proof {
-                let hc = decode::event::decode(w);
+                let hc = decode::event::decode(pre@, w);
                 proofs::lemma_no_output(pre@, w, st, Output::None, output@);
                 proofs::lemma_vp_ran(
                     pre@,
@@ -993,6 +1060,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             state: Seq::empty(),
             control: Seq::empty(),
             registers: Seq::empty(),
+            guest: Map::empty(),
         };
         proof {
             proofs::lemma_vp_codes(pre@, w);
