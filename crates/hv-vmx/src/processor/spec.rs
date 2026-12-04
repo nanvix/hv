@@ -1,21 +1,45 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! What the VM-entry checks make of a guest's view (`Processor::accepts`): the guest state that a
-//! view stands for (`guest`), checked with the controls that the guest-state checks read of a
-//! canonical block (`controls`). And what they make of the controls that a block enters with,
-//! with no injection (`Processor::controls_ok`): the checks on those controls without the windows
-//! and the IA-32e mode control (`plain`), and on the processor's host state (`controls_pass`).
+//! What the VM-entry checks make of a guest's view (`Processor::accepts`) and of the controls that
+//! a block enters with (`Processor::controls_ok`), so that a canonical block's validity splits into
+//! the two (`Processor::lemma_valid_splits`, T7); and what every `Cpu` keeps (`cpu_ok`), so that
+//! the control checks pass for every block whose controls hv keeps well formed
+//! (`Processor::lemma_controls_ok`).
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest, guest_modeled, guest_state_ok};
 use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
+use hv_virt::caps::{Caps as Shared, Intercepts};
 use hv_virt::guest::spec::GuestState;
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
+use crate::caps::spec::requirements_met;
+use crate::offer::spec::offer;
+use crate::vmcs::spec::adopted;
+
 verus! {
+
+/// Host state `h` passes the VM-entry checks on a processor with capabilities `caps`, with the
+/// controls that hv's entries use there: the host checks read only the exit controls, which those
+/// take from the processor and hv alone (`vmcs::spec::adopted`), whatever the block.
+pub open spec fn host_ok(caps: VmxCaps, h: VmcsHost) -> bool {
+    host_state_ok(caps, adopted(caps, arbitrary(), 0, 0), h)
+}
+
+/// What every `Cpu` keeps (`Cpu::inv`): its capabilities meet hv's requirements; the capabilities
+/// that hv-virt sees allow only intercepts that its own offer allows, with no wider physical
+/// addresses and no more VP tags (`Cpu::share`); and its host state passes the VM-entry checks
+/// (`host_ok`).
+pub open spec fn cpu_ok(caps: VmxCaps, shared: Shared, host: VmcsHost) -> bool {
+    &&& requirements_met(caps)
+    &&& forall|x: Intercepts| #[trigger] shared.allows(x) ==> offer(caps).allows(x)
+    &&& shared.phys_width <= offer(caps).phys_width
+    &&& shared.max_vp_tag <= offer(caps).max_vp_tag
+    &&& host_ok(caps, host)
+}
 
 /// Controls `c` without what `Processor::controls_ok` sets aside: the injection and the windows,
 /// which the guest's blocking decides, and the IA-32e mode control, which its EFER does.
