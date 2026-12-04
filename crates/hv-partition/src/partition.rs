@@ -23,6 +23,7 @@
 
 use alloc::vec::Vec;
 use hv_mm::frames::Frames;
+use hv_mm::table::Owner;
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
@@ -188,8 +189,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// that the root may access, which hid the pool's frames, with no IOTLB caching a hidden
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
-    /// generations.
-    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table: Self)
+    /// generations. It refuses an EPT whose root table isn't one of hv's frames: no partition's
+    /// EPT may share it, since CPUs tag what they cache with it (T4). It also refuses one whose
+    /// reserve, where its tables come from, holds a frame that isn't in hv's own memory: no guest
+    /// or device may write a table that CPUs walk (T4's O1).
+    pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
+        Option<Self>)
         requires
             frames.wf(),
             1 <= capacity <= PARTITIONS,
@@ -210,12 +215,60 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] vps.vps(p).is_empty(),
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
         ensures
-            forall|s: State|
-                #![trigger table.refines(s)]
+            table is Some <==> frames@.contains_key(ept.root_table())
+                && frames@[ept.root_table()] is Hv && forall|f: Frame| #[trigger]
+                ept.reserve().contains(f) ==> frames@.contains_key(f) && frames@[f] is Hv,
+            table is Some ==> forall|s: State|
+                #![trigger table->0.refines(s)]
                 init(s) && s.frames == frames@ && s.platform.partition_cap == capacity && s.last_gen
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
-                    ==> table.refines(s),
+                    ==> table->0.refines(s),
     {
+        let root_table = ept.root() / 4096;
+        proof {
+            assert((ept.root_table() * 4096) / 4096 == ept.root_table()) by (nonlinear_arith);
+        }
+        if root_table >= frames.table().frames() {
+            return None;
+        }
+        match frames.table().owner(root_table) {
+            Owner::Hv => {},
+            _ => return None,
+        }
+        let (start, end) = ept.reserve_span();
+        let mut f = start;
+        while f < end
+            invariant
+                frames.wf(),
+                start <= f,
+                forall|g: Frame| #[trigger] ept.reserve().contains(g) <==> start <= g < end,
+                forall|g: Frame|
+                    start <= g < f ==> #[trigger] frames@.contains_key(g) && frames@[g] is Hv,
+            decreases end - f,
+        {
+            if f >= frames.table().frames() {
+                proof {
+                    assert(ept.reserve().contains(f as nat));
+                    assert(!frames@.contains_key(f as nat));
+                }
+                return None;
+            }
+            match frames.table().owner(f) {
+                Owner::Hv => {
+                    proof {
+                        assert(frames@.contains_key(f as nat) && frames@[f as nat] is Hv);
+                    }
+                },
+                _ => {
+                    proof {
+                        assert(ept.reserve().contains(f as nat));
+                        assert(!(frames@[f as nat] is Hv));
+                    }
+                    return None;
+                },
+            }
+            f += 1;
+        }
         let mut children = Vec::with_capacity(capacity);
         while children.len() < capacity
             invariant
@@ -260,10 +313,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 coverage::lemma_covers_new(table);
                 pool_side::lemma_hidden_new(table);
                 o1::table::lemma_discs_new(table);
+                o1::release::lemma_unreached_none(table);
                 proofs::lemma_new(table, s);
             }
         }
-        table
+        Some(table)
     }
 
     /// The EPT root of child `p`, if `p` is a child, which a dispatch of `p`'s VPs loads. Before
@@ -445,6 +499,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             coverage::lemma_covers_create(before, *self, id as nat);
             pool_side::lemma_taken(before, *self, pre@);
             o1::table::lemma_discs_create(before, *self, id as nat);
+            o1::release::lemma_unreached_none(*self);
             proofs::lemma_create(before, *self, pre@, id as nat);
         }
         (Ok(id as u64), Ghost(post))
