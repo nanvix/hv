@@ -4,7 +4,9 @@
 //! The root's MSRs: the MSR policy (`hv_partition::root::msr`), and the shadow MTRRs that it hands
 //! the MTRRs to (`hv_partition::root::mtrr`). A run checks what root-partition.md says of them:
 //! - default-deny: an MSR outside the policy's table raises #GP, and so do the VMX capability
-//!   MSRs; the MSR filter makes the accesses that hv handles exit, and only those;
+//!   MSRs; the MSR filter makes the accesses that hv handles exit, and only those; and the MSRs
+//!   that the document doesn't name are the root's own or denied, exactly as the table's row for
+//!   the access's direction says, which the target finds with a scan of its own;
 //! - IA32_FEATURE_CONTROL reads as locked, without its VMX, SENTER, and SGX enables;
 //!   IA32_ARCH_CAPABILITIES and IA32_CORE_CAPABILITIES read as the CPU's, without the MSRs that the
 //!   root can't use, and the former enumerates IA32_XAPIC_DISABLE_STATUS, which reports the x2APIC
@@ -239,10 +241,13 @@ pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut
     let write = value.is_some();
     let kind = msr::kind(msr, write);
     assert_eq!(msr::exits(msr, write), kind != Kind::Native, "{msr:#x}");
-    let listed = TABLE
+    // The policy's table, read with a scan of the target's own: what the row that lists the MSR,
+    // if any, says of this direction.
+    let row = TABLE
         .iter()
-        .any(|&(first, last, ..)| (first..=last).contains(&msr));
-    if !listed || (0x480..=0x493).contains(&msr) {
+        .find(|&&(first, last, ..)| (first..=last).contains(&msr));
+    let listed = row.map(|&(_, _, read, written)| if write { written } else { read });
+    if listed.is_none() || (0x480..=0x493).contains(&msr) {
         assert_eq!(kind, Kind::Gp, "{msr:#x}");
     }
     let outcome = (kind != Kind::Native).then(|| msr::handle(msr, value, &env.env()));
@@ -283,10 +288,11 @@ pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut
         }
         _ if mtrrs().any(|m| m == msr) => Outcome::Mtrr,
         _ => {
-            assert!(
-                matches!(outcome, None | Some(Outcome::Gp)),
-                "{msr:#x}: {outcome:?}"
-            );
+            // Every other MSR is the root's own or denied, exactly as its row says, and an MSR
+            // that no row lists is denied. A row with a handler that the model doesn't name fails.
+            let native = listed == Some(Kind::Native);
+            let expected = (!native).then_some(Outcome::Gp);
+            assert_eq!(outcome, expected, "{msr:#x}: {listed:?}");
             return;
         }
     };
