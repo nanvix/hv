@@ -268,6 +268,18 @@ MSR with no state: a child's write of 1 runs IBPB on the CPU, and a write of 0 d
 every read, raise #GP, as do all its accesses on a CPU without IBPB. A new child's policy holds all of them, and
 `SetMsrPolicy` replaces it with a subset.
 
+In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
+child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
+- the SYSENTER MSRs;
+- IA32_PAT, IA32_SPEC_CTRL and IA32_EFER;
+- the SYSCALL MSRs;
+- the FS and GS bases, and the kernel GS base;
+- IA32_TSC_AUX;
+- IA32_DEBUGCTL's reads.
+
+The policy decides for the accesses that exit: IA32_XSS's and IA32_PRED_CMD's, which hv handles if the policy holds
+the MSR, and forwards to the VMM otherwise. A later ABI may let a policy route the others to the VMM too.
+
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
 kept byte if the ring overwrote it (`lost` says how many were lost), and a reader passes `next` to its next call
