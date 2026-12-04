@@ -131,7 +131,7 @@ Besides the run loop's facts at the hold's start and end, they take three premis
   from `settled` at the hold's start and the calls' `kept`: its clauses on each EPT's new generations and drops for
   the partitions that the hold keeps (#1292, `lemma_settled_kept`), and one for those that it creates (#1307).
 
-With those, `lemma_system_hold` gives `system_ok` at the hold's end (in review), deriving each EPT's `settled` there.
+With those, `lemma_system_hold` gives `system_ok` at the hold's end (#1315), deriving each EPT's `settled` there.
 It takes `memory_ok` there, which `o1::hold::units` gives from each IOMMU's trace through the hold
 (`lemma_memory_hold`, #1305), and the running clause there. The traces and the running clause are obligations on
 the run loop's glue ([T4's table](#t4-for-the-caches-that-the-cpus-really-hold-in-review)).
@@ -164,7 +164,12 @@ is on main, with what keeps it: hardware's steps (#1188), a CPU between two part
 protocol steps (#1206), purges, and the calls that change no EPT (#1207). The calls that change an EPT are to reach
 it through hv-hypercall's `Model::kept`, which every component call keeps (#1220). hv-partition's is what one hold
 of the table's lock keeps, or equality (`o1::call::kept`, #1270), and every call of the table keeps it, the holds
-outside VMCALLs included (#1273). The IOMMUs' fill, evict, and drain steps reached the port with #1171.
+outside VMCALLs included (#1273). The IOMMUs' fill, evict, and drain steps reached the port with #1171. A hold that
+changes EPTs keeps `system_ok` (`lemma_system_hold`, #1315), given the run loop's glue's obligations in T4's table.
+`system_ok` holds at the start (`lemma_system_start`, in review): no CPU is in a partition, holds a pair, or caches
+anything; the table that `new` built refines hv-spec's initial state, which has no child; and `new` gives the
+root's EPT `settled`. The protocol's state, the EPT pointers, and `memory_ok` there are boot's to give: H1 at the
+start, and the IOMMUs' caches at takeover (the open row above).
 
 ## Boot
 
