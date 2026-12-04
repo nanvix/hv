@@ -56,6 +56,15 @@ verus! {
 /// succeeded.
 pub type Translation = (u32, u64);
 
+/// What TranslateGva returns: its translation or why it failed, the view after it, the state that
+/// it took effect in, and the child's memory as the walk read it.
+pub type TranslateRan = (
+    Result<Translation, Error>,
+    Ghost<State>,
+    Ghost<State>,
+    Ghost<Map<nat, nat>>,
+);
+
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// CreateVp: VP `index` of child `p`, which is in setup and has no such VP, with the run page
     /// of root frames `run_page`, which are the root's RAM, not shared, and no VP's run page. The
@@ -833,7 +842,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         page: &mut Page,
         me: u32,
         pre: Ghost<State>,
-    ) -> (r: (Result<Translation, Error>, Ghost<State>, Ghost<State>, Ghost<Map<nat, nat>>))
+    ) -> (r: TranslateRan)
         requires
             old(self).refines(pre@),
             inv(pre@),
