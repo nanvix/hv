@@ -104,6 +104,7 @@ pub proof fn lemma_init_exists()
     assert(CR4_CONFINED & CR4_CONFINED == CR4_CONFINED) by (compute);
     reveal(confines);
     assert(confines(intercepts));
+    vstd::arithmetic::power2::lemma_pow2_pos(crate::hypercall::fast_path::count());
     assert(frames.dom().filter(|f: Frame| frames[f].root_accessible()) =~= set![root_frame]);
     assert(s.partitions.dom() =~= set![ROOT]);
     assert(s.domains.dom() =~= set![ROOT_DOMAIN]);
