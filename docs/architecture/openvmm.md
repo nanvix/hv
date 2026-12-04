@@ -9,20 +9,18 @@ the backend does, from creating a child to running its VPs. [OpenVMM integration
 the contracts down at the ABI level, and [root-side software](root-software.md) places the VMM among the root's
 other components.
 
-The backend lands in steps, and the sections below describe the design. On the fork's `hv/main`:
-- **Built:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID, reaches VP
-  state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O and MMIO,
-  answers MSR exits, and runs OpenVMM's APIC: it injects the APIC's events through the run page, halts a VP in the
-  VMM until its APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through
-  MMIO and MSRs. Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state,
-  which is in review on hv's side.
-- **In review:** the rest of the Hyper-V interface, which OpenVMM gives a child with its `--hv` option. Its CPUID
-  leaves and synthetic MSRs are built: the hypercall page, the VP index, the reference counter, the TSC's and the
-  APIC timer's frequencies, and the invariant-TSC control. In review, in this order: the SynIC, the hypercalls that
-  VMBus uses (`HvPostMessage` and `HvSignalEvent`), the reference TSC page, and a 50 ms floor on the period of
-  synthetic timers, a v0 limit.
+The backend lands in steps, and the sections below describe the design. On the fork's `hv/main`, it's built:
+- **Partitions and VPs:** OpenVMM selects the backend, which creates partitions and their VPs, with their CPUID,
+  reaches VP state, maps guest memory, runs VPs with their kicks, completes plain port I/O, emulates string port I/O
+  and MMIO, and answers MSR exits.
+- **OpenVMM's APIC:** the backend injects the APIC's events through the run page, halts a VP in the VMM until its
+  APIC has an event for it, starts APs with INIT and SIPI, and answers the APIC's registers through MMIO and MSRs.
+  Starting an AP also needs hv to rewrite a VP's register page whenever a call changes the VP's state, and to take
+  the VP's pending debug exceptions in its register calls, which INIT clears: both are in review on hv's side.
+- **The Hyper-V interface,** which OpenVMM gives a child with its `--hv` option: its CPUID leaves and synthetic
+  MSRs, the SynIC, the hypercalls that VMBus uses, and the reference TSC page ([below](#the-hyper-v-interface)).
 
-Until a handler lands, its exit ends the run with an error that names it.
+The root image builds the fork at the commit that hv pins ([below](#components)), which can lag behind `hv/main`.
 
 ## Components
 
@@ -109,11 +107,16 @@ sequenceDiagram
   `0x4000_0000` belong to the VMM, for the Hyper-V interface.
 - **Guest memory:** OpenVMM's memory manager maps child RAM through the backend. For each range of the VMM's own
   memory, `hvdrv` pins the whole range and has hv map it at its guest-physical address with the guest's rights:
-  always readable, and writable or executable as asked. A range that the guest may not write, such as a ROM, is
-  mapped from a writable copy, read-only for the guest, until `virt_hv` maps the ranges that `hvdrv` pins for reading
-  alone directly ([memory](memory.md#child-ram-pinning-and-mapping)). Device models and the emulator then reach
-  guest memory through the VMM's mappings, without hv. Child RAM stays in the root's VT-d domain in v0, so root
-  devices can DMA into it too, and I/O can be zero-copy.
+  always readable, and writable or executable as asked. A range that the guest may not write is RAM that the chipset
+  makes read-only, such as the PC's shadow of its firmware below 1 MiB, since OpenVMM's ROMs are device regions,
+  which `virt_hv` refuses (below). `virt_hv` first has hv map such a range in place, which works when `hvdrv` can
+  pin it for reading alone, as it can OpenVMM's RAM ([memory](memory.md#child-ram-pinning-and-mapping)), and no
+  other mapping already holds its frames. If that map fails, for any reason, it maps a writable snapshot copy
+  instead, read-only for the guest, and reports an error if it can't make or map the copy. The VMM can't tell which it
+  got, so the source of every read-only range must stay unchanged while it's mapped.
+  Device models and the emulator then reach guest memory through the VMM's mappings, without hv. Child RAM stays in
+  the root's VT-d domain in v0, so root devices can DMA into the child's writable RAM too, and I/O to it can be
+  zero-copy.
 - **What can be guest memory:** so that `hvdrv` can pin it long-term for writing, the VMM allocates child RAM as
   anonymous, memfd, or hugetlbfs memory, shared or not, but never as a shared mapping of a regular file, which Linux
   doesn't pin that way. `hvdrv` pins a snapshot of the pages, so in v0 the VMM unmaps a range from the child before
@@ -160,12 +163,19 @@ flowchart TB
   - string port I/O, and MMIO, either to an unmapped address or without the access right, go to the instruction
     emulator, which reaches the devices or the APIC. It walks the child's page tables in user mode, starting from
     the translation in hv's message when it has one, and it raises the exceptions that it finds through hv's
-    pending-event register;
-  - MSRs: the backend answers the MSRs that Linux reads at boot, as OpenVMM answers its guests elsewhere. The MTRRs
-    go to hv's MTRR registers, and the others, such as the feature-control and machine-check MSRs, read as a
-    processor without VMX or machine-check banks would. Every other MSR gets #GP, raised through hv's pending-event
-    register, with RIP left on the instruction, until the user-mode APIC and `hv1` take theirs. VMCALLs go to
-    `hv1`'s hypercall dispatcher;
+    pending-event register. For an operand that it finds in guest RAM, it holds the guest-memory map from that check
+    to its access there, so no map or unmap, from another VP or a device, comes between them. It lets go before it
+    calls a device, which may change the mappings itself, and its page-table walks and instruction fetches don't
+    consult the map;
+  - MSRs: hv answers those that the VMM's MSR policy covers, without an exit, and forwards the rest
+    ([exit routing](exits-and-interrupts.md#exit-routing)). Of those, the backend answers the MSRs that Linux reads
+    at boot, as OpenVMM answers its guests elsewhere. The MTRRs go to hv's MTRR registers, and the others, such as
+    the feature-control and machine-check MSRs, read as a processor without VMX or machine-check banks would. The
+    user-mode APIC answers `IA32_APIC_BASE` and the x2APIC MSRs, and with `--hv`, the APIC timer's frequency, while
+    `hv1` answers the other synthetic MSRs. Every other forwarded MSR gets #GP, raised through hv's pending-event
+    register, with RIP left on the instruction;
+  - with `--hv`, VMCALLs from the child's kernel go to `hv1`'s hypercall dispatcher; a VMCALL from user mode, or
+    without `--hv`, gets #UD ([below](#the-hyper-v-interface));
   - HLT parks the VP in the VMM until its APIC has work, since hv has already completed the instruction;
   - an interrupt or NMI window lets the VMM inject the event that waited for it ([below](#interrupts));
   - a triple fault halts the VP, and an invalid VP state or a message that ABI v0 doesn't define is a fatal error.
@@ -201,7 +211,8 @@ IOAPIC, the PIC, the PIT, and the RTC, and hv keeps no APIC state for children.
   for each event that it leaves pending. hv checks the event again against the VP's live state when it enters the
   VP.
 - hv injects external interrupts only from vector 16 on, so the VMM drops a PIC interrupt whose vector the guest
-  put below 16, as only a real-mode BIOS does, and ends it on its PIC, as the guest's EOI would.
+  put below 16, as a real-mode BIOS does, and ends it on its PIC, as the guest's EOI would. The VMM holds the
+  PICs from the interrupt's acknowledgment until it has ended it, so no other VP's access to them comes between.
 - EOIs, the APIC page, which isn't mapped in the child, and the x2APIC MSRs reach the APIC as exits. The APIC's task
   priority is the VP's CR8, which hv keeps, since hv handles a child's CR8 accesses itself: the VMM reads and sets it
   through hv's register calls, so its priority class is all that the TPR holds.
@@ -215,13 +226,28 @@ VP state that hv keeps. `virt_hv` will pick the stage for each partition when it
 
 ## The Hyper-V interface
 
-With OpenVMM's `--hv` option, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards, including VMBus's
-messages and events once the SynIC and its hypercalls land. For reference time, hv reports the TSC frequency and
-applies one TSC offset per partition, which the VMM sets as a partition property or by writing any of its VPs' TSC
-registers, as in Hyper-V. So the VMM can give children a TSC-based reference page instead of a clock MSR that exits
-on every read. In v0, periodic synthetic timers fire at most every 50 ms by default (in review): under nested
-virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
-until its stack overflows. An option of the VMM changes the floor, or removes it.
+With OpenVMM's `--hv` option, `hv1` handles the VMCALLs and synthetic MSRs that hv forwards: the hypercall page, the
+VP index, the reference counter, the TSC's frequency, the invariant-TSC control, and the SynIC, through which VMBus
+passes its messages and events. The user-mode APIC answers its timer's frequency.
+- **The SynIC:** its message and event flags pages, and its synthetic timers in direct mode. Their interrupts go to
+  the VP's user-mode APIC. A VP's queue holds at most 4096 messages for each SINT, so a child that never takes its
+  messages can't grow the VMM's memory without bound; a message to a full queue, to a VP that doesn't exist, or to a
+  SINT past the last is dropped, with a warning. The SynIC's state isn't saved yet, so saving a child with `--hv`
+  fails with an error.
+- **Hypercalls:** the two that VMBus uses, `HvPostMessage` and `HvSignalEvent`; others fail with
+  `HV_STATUS_INVALID_HYPERCALL_CODE`. In v0, `virt_hv` offers no monitor pages, so VMBus turns its monitored
+  notifications off, and a child signals a channel with `HvSignalEvent` instead.
+- **Reference time:** hv reports the TSC frequency and applies one TSC offset per partition, which the VMM sets as a
+  partition property or by writing any of its VPs' TSC registers, as in Hyper-V. So the VMM gives children a
+  TSC-based reference page instead of a clock MSR that exits on every read, and the page, the reference counter, and
+  the synthetic timers all follow the child's TSC.
+- **A floor on periodic timers:** in v0, periodic synthetic timers fire at most every 50 ms by default: under nested
+  virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
+  until its stack overflows. OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` changes the floor, and 0 removes it; a
+  partition's manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses,
+  keep their deadlines. The floor is provisional (2026-12-04), until exits get cheaper.
+
+hv's own verified handling of parts of this interface comes later ([enlightenments](enlightenments.md)).
 
 ## Design rationale
 
@@ -239,8 +265,6 @@ until its stack overflows. An option of the VMM changes the floor, or removes it
 
 ## Open points
 
-- Mapping a range that the guest may not write through `hvdrv`'s pins for reading alone, instead of a copy
-  (`openvmm-virt-hv`).
 - Guest memory whose mapping changes while it's mapped, such as OpenVMM's device regions, which v0 refuses: either
   `virt_hv` unmaps a range in hv whenever OpenVMM changes it, or `hvdrv` follows the VMM's address space itself, as
   an MMU notifier would, which would change `hvdrv`'s design and is the owner's call (`openvmm-virt-hv`, later).

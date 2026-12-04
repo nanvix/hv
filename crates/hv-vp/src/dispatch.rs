@@ -21,8 +21,6 @@ use hv_virt::processor::Processor;
 
 use crate::child::{Host, Stop, run};
 use crate::directory::Records;
-#[cfg(verus_only)]
-use crate::directory::slot::MAX_CPUS;
 use crate::directory::slot::{Observed, Slot};
 use crate::record::Record;
 
@@ -74,9 +72,11 @@ impl Binding {
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it checks it: not shut down, and its control block
 /// passes the entry checks. It runs the VP only if the checks pass, and either way parks it again
-/// with its control block clear, so that any CPU may load it next. The directory keeps every parked
-/// record idle for CPUs with capabilities `caps`. Since the slot's key names its VP in the
-/// directory, `binding`, the CPU's only one, keeps telling apart the VPs that ran on the CPU.
+/// with its control block clear, so that any CPU may load it next. It counts the runs that entered
+/// the VP in the slot.
+/// The directory keeps every parked record idle for CPUs with capabilities `caps`. Since the slot's
+/// key names its VP in the directory, `binding`, the CPU's only one, keeps telling apart the VPs
+/// that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -87,7 +87,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
 ) -> (r: Result<Stop, Refusal>)
     requires
         key as nat == slot.key(),
-        old(binding).cpu < MAX_CPUS,
+        old(binding).cpu < slot.cpus(),
         old(binding).cpu as nat == old(cpu).cpu(),
         old(cpu).caps() == caps,
         forall|r: Record<P::Block>| #[trigger] M::parked(r) == r.idle(caps),
@@ -100,7 +100,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             binding,
         ).last,
 {
-    let mut claim = match slot.hold() {
+    let mut claim = match slot.hold(binding.cpu) {
         Ok(c) => c,
         Err(o) => {
             return Err(Refusal::Slot(o));
@@ -127,9 +127,12 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         if binding.stale(key, rec.last_cpu) {
             cpu.flush(Flush::Vp(CHILD_VPID));
         }
-        let stop = run(cpu, rec, host);
+        let (stop, handled, entered) = run(cpu, rec, host);
         cpu.clear(&mut rec.block);
         rec.last_cpu = Some(binding.cpu);
+        if entered {
+            slot.count(matches!(stop, Stop::Interrupted), handled);
+        }
         stop
     };
     binding.last = Some(key);
