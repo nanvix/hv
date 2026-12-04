@@ -129,8 +129,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   the APIC base, VMX and SMX, microcode loads, the MSRs that point the processor at memory outside the EPT (debug
   store, PEBS, Processor Trace, hardware feedback), or the range and memory-encryption registers (SMRRs, PRMRRs,
   TME); the MTRRs shadowed, so that the root's writes change its EPT's memory types instead; no branch-trace store or
-  Processor Trace state; IA32_MISC_ENABLE's bits 18, 22, and 34 kept; CR4.VMXE, SMXE and UINTR owned; VMX
-  instructions and GETSEC refused; INVD as WBINVD; the ICR emulated; and sleep policed. hv-partition's root policies
+  Processor Trace state; IA32_MISC_ENABLE's bits 18, 22, and 34 kept; CR4.VMXE, SMXE and UINTR owned; CR0.NW kept
+  clear on the processor (#1287, spec-model, over #1277's ownership of it, root-vmx); VMX instructions and GETSEC
+  refused; INVD as WBINVD; the ICR emulated; and sleep policed. hv-partition's root policies
   described in those terms, with proofs that the description meets them and that the MSR and port policies answer
   as each handling says (#1104), acpi-root-view. That proof covers every platform that hv starts on: hv refuses to
   start where a sleep register isn't a PM1 control register in I/O space (`pm1_only`, which #608's boot check gives),
