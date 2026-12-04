@@ -3,13 +3,14 @@
 
 //! The root's identity EPT and its MTRRs at boot (docs/architecture/memory.md, "The root's EPT").
 //! The EPT maps every frame that the root may reach: the frame table's root, shared, and reserved
-//! frames, everything but hv's, each at its own address. Each frame's memory type comes from the
-//! bootstrap processor's MTRRs through hv-ept's host physical-type map, by what the frame is:
-//! RAM and the reserved memory that the memory map lists keep their MTRR type, and MMIO keeps
-//! only UC or WC, whether the map lists it as MMIO or leaves it out. The VT-d units' registers are
-//! hv's frames, so the root never reaches them. The EPT keeps its large pages even on processors
-//! that iTLB multihit affects (CVE-2018-12207), since the root is trusted for availability
-//! (docs/architecture/root-partition.md).
+//! frames, everything but hv's, each at its own address, below the physical-address width that
+//! VMX discovery reports, which TME-MK's key IDs narrow below MAXPHYADDR. Each frame's memory
+//! type comes from the bootstrap processor's MTRRs through hv-ept's host physical-type map, by
+//! what the frame is: RAM and the reserved memory that the memory map lists keep their MTRR type,
+//! and MMIO keeps only UC or WC, whether the map lists it as MMIO or leaves it out. The VT-d
+//! units' registers are hv's frames, so the root never reaches them. The EPT keeps its large pages
+//! even on processors that iTLB multihit affects (CVE-2018-12207), since the root is trusted for
+//! availability (docs/architecture/root-partition.md).
 //!
 //! The root's MTRRs start out as the bootstrap processor's, which the EPT's memory types follow.
 //! hv refuses to start on a processor with more variable ranges than the root can have, since
@@ -50,21 +51,27 @@ struct BootMtrrs {
     variable: [u64; 32],
 }
 
-/// Builds the root's identity EPT over the frames below the frame `table`'s limit, with the
-/// memory map's `regions`, and the root's MTRRs. Returns `None` if the processor lacks what hv
-/// needs from VMX, which leaves hv no root to run, and stops hv if the boot pool can't hold the
-/// EPT's tables.
+/// Builds the root's identity EPT over the frames below the frame `table`'s limit and the width
+/// that an EPT entry's address may have, with the memory map's `regions`, and the root's MTRRs.
+/// Returns `None` if the processor lacks what hv needs from VMX, which leaves hv no root to run,
+/// and stops hv if the boot pool can't hold the EPT's tables.
 pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootEpt<DirectMem>, Mtrrs)> {
     let raw = hv_vmx::cpu::read_raw();
-    if let Err(missing) = hv_vmx::caps::discover(&raw) {
-        info!("root EPT: none, VMX lacks {missing:?}");
-        return None;
-    }
+    let vmx = match hv_vmx::caps::discover(&raw) {
+        Ok(vmx) => vmx,
+        Err(missing) => {
+            info!("root EPT: none, VMX lacks {missing:?}");
+            return None;
+        }
+    };
+    // The MTRRs' masks span MAXPHYADDR, but an EPT entry may hold only the address bits that
+    // TME-MK's key IDs leave (`phys_width`, as VMX discovery reports it): the others are reserved.
     let maxphyaddr = u64::from(raw.cpuid_80000008_eax & 0xff);
+    let width = vmx.offer().phys_width;
     let caps = Caps {
         page_2m: raw.ept_vpid_cap & EPT_2M != 0,
         page_1g: raw.ept_vpid_cap & EPT_1G != 0,
-        maxphyaddr,
+        maxphyaddr: width,
     };
     let boot = read_mtrrs();
     let Some(mtrrs) = Mtrrs::new(
@@ -84,7 +91,7 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<(RootEpt<Direc
         variable: &pairs[..count],
         maxphyaddr,
     };
-    let end = (1u64 << maxphyaddr.min(48)).min(GPA_END) / PAGE_SIZE;
+    let end = (1u64 << width.min(48)).min(GPA_END) / PAGE_SIZE;
     let runs = runs(table, regions, &values, table.frames().min(end));
     // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
     // which its page tables keep at their identity addresses for good.
