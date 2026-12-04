@@ -64,6 +64,40 @@ pub(crate) proof fn lemma_reads_descend(
 {
 }
 
+/// The walk from `level` reads the entry there and, only past a present entry with no reserved
+/// bit that maps no page, what the walk from the next level reads.
+pub(crate) proof fn lemma_reads_step(
+    mem: PhysMem,
+    reserved: spec_fn(u64, nat) -> bool,
+    la: u64,
+    level: nat,
+    table: u64,
+)
+    requires
+        level > 0,
+    ensures
+        forall|gpa: u64| #[trigger]
+            walk_from_reads(mem, reserved, la, level, table, gpa) ==> gpa == entry_addr(
+                table,
+                la,
+                level,
+            ) || {
+                let entry = mem(entry_addr(table, la, level));
+                &&& bit(entry, 0)
+                &&& !reserved(entry, level)
+                &&& !is_leaf(entry, level)
+                &&& walk_from_reads(
+                    mem,
+                    reserved,
+                    la,
+                    (level - 1) as nat,
+                    entry & mask(51, 12),
+                    gpa,
+                )
+            },
+{
+}
+
 /// Every word that a walk from `level` reads is 8-byte aligned.
 pub(crate) proof fn lemma_reads_aligned(
     mem: PhysMem,
