@@ -15,6 +15,11 @@
 //! then applies the write as the processor would (`cr0_write`, `cr0_lmsw`), so the root's mode
 //! switches never run inside a nested hypervisor's guest, whose IA-32e activation fails under
 //! nested VMX, and bare metal runs the same path.
+//!
+//! hv owns CR0.NW as well, and keeps it clear on the CPU: with CD set, NW stops the caches'
+//! coherency (SDM Vol. 3A, table 12-5), on which hv's state that the CPUs share relies. Its read
+//! shadow is the root's own NW, which only a MOV to CR0 that changes it sets (`cr0_shadow`), so
+//! the root reads back the NW that it wrote, and INIT keeps it, as it keeps CD and NW.
 
 use vstd::prelude::*;
 
@@ -27,15 +32,17 @@ pub mod spec;
 
 verus! {
 
-/// CR0.PE, CR0.NE, and CR0.PG.
+/// CR0.PE, CR0.NE, CR0.NW, and CR0.PG.
 pub const CR0_PE: u64 = 1;
 
 pub const CR0_NE: u64 = 1 << 5;
 
+pub const CR0_NW: u64 = 1 << 29;
+
 pub const CR0_PG: u64 = 1 << 31;
 
 /// The CR0 bits that hv owns (the guest/host mask), whose read shadow is the root's own value.
-pub const CR0_OWNED: u64 = CR0_PE | CR0_PG;
+pub const CR0_OWNED: u64 = CR0_PE | CR0_NW | CR0_PG;
 
 /// CR4.VMXE, CR4.SMXE, CR4.UINTR, and CR4.FRED.
 pub const CR4_VMXE: u64 = 1 << 13;
@@ -89,12 +96,22 @@ pub fn visible_cr4(actual: u64) -> (r: u64)
     (actual & !CR4_OWNED) | (CR4_SHADOW & CR4_OWNED)
 }
 
-/// The CR0 read shadow of the root that runs with CR0 `actual`: its own PE and PG.
-pub fn cr0_shadow(actual: u64) -> (r: u64)
+/// The CR0 read shadow of the root that runs with CR0 `actual` and whose read shadow is `shadow`:
+/// its own PE and PG, which it runs with, and its own NW, which only the shadow keeps.
+pub fn cr0_shadow(actual: u64, shadow: u64) -> (r: u64)
     ensures
-        r == spec::cr0_shadow(actual),
+        r == spec::cr0_shadow(actual, shadow),
 {
-    actual & CR0_OWNED
+    (actual & (CR0_PE | CR0_PG)) | (shadow & CR0_NW)
+}
+
+/// The CR0 that the root runs with when its own is `cr0`: NW clear, which its read shadow keeps
+/// instead (`cr0_shadow`).
+pub fn cr0_runs(cr0: u64) -> (r: u64)
+    ensures
+        r == spec::cr0_runs(cr0),
+{
+    cr0 & !CR0_NW
 }
 
 /// What the root's MOV to CR0 of `value` does in state `s`: the CR0 and CR4 that it runs with,
