@@ -2,24 +2,26 @@
 // Licensed under the MIT License.
 
 //! The `root` target: hv-partition's root policies (`hv_partition::root`), on what the root does
-//! and what its CPU reports. A run checks what the root may see and do, as
-//! docs/architecture/root-partition.md states it, apart from the policies' own specifications:
-//! - CPUID: the root never sees VMX, SMX, the hypervisor bit, or the other features that hv hides
-//!   (the masks of `cpuid`; INVPCID, WAITPKG, RDPID, and RDTSCP unless the backend enables them;
-//!   and MONITOR where its exits are forced); the hypervisor range, the hidden features' own
-//!   leaves, and the hidden XSAVE states' subleaves read as zero; XCR0's and IA32_XSS's states
-//!   are among the allowlisted ones; OSXSAVE and OSPKE follow the root's CR4; and the topology
-//!   leaves count the root's processors, as configured;
-//! - CR0 and CR4: the root runs with its own CR0 with NE set, and with its CR4 with VMXE set and
-//!   SMXE, UINTR, and FRED clear, and reads back the CR4 that it loaded, but for the bits that hv
-//!   owns, which it reads as clear;
+//! and what its CPU reports. A run checks each policy's answers against a model of what
+//! docs/architecture/root-partition.md says the root may see and do. The model has its own masks,
+//! with the SDM's bit positions, rather than the policies' constants or specifications, so that a
+//! policy whose specification drifts from the document fails here:
+//! - CPUID: the CPU's own results, minus VMX, SMX, the hypervisor bit, and the other features that
+//!   hv hides, with INVPCID, WAITPKG, RDPID, and RDTSCP unless the backend enables them, and MONITOR
+//!   where its exits are forced; the hypervisor range, the hidden features' own leaves, and the
+//!   hidden XSAVE states' subleaves read as zero; XCR0 and IA32_XSS offer the allowlisted states
+//!   only; IA32_ARCH_CAPABILITIES is enumerated; OSXSAVE and OSPKE follow the root's CR4; and the
+//!   topology leaves count the root's processors where a count is configured;
+//! - CR0 and CR4: the root runs with its CR0 with NE set, and with its CR4 with VMXE set and SMXE,
+//!   UINTR, and FRED clear, and reads back the CR4 that it loaded, with hv's bits clear;
 //! - GETSEC, the VMX instructions, MONITOR, and MWAIT raise #UD, INVD runs as WBINVD, HLT halts
 //!   the root's vCPU, and a triple fault resets the platform;
-//! - XSETBV loads only XCR0, with x87, and with states that the root's CPUID view reports.
+//! - XSETBV loads XCR0 with any value that the SDM allows of the states that the root's CPUID view
+//!   reports, and raises #GP for any other value or XCR.
 
 use arbitrary::Arbitrary;
-use hv_partition::root::cpuid::{self, *};
-use hv_partition::root::cr::{CR0_NE, CR4_OWNED, CR4_VMXE, actual_cr0, actual_cr4, visible_cr4};
+use hv_partition::root::cpuid::{self, Regs, view};
+use hv_partition::root::cr::{actual_cr0, actual_cr4, visible_cr4};
 use hv_partition::root::exits::{self, Effect, Exit, decide};
 
 mod seeds;
@@ -28,9 +30,73 @@ mod tests;
 
 pub use seeds::seeds;
 
-/// The leaves of the features that hv hides, which read as zero: DCA's, RDT's, SGX's, Processor
-/// Trace's, PCONFIG's, the architectural LBRs', and HRESET's.
+/// A register's bits `bits`.
+const fn mask(bits: &[u32]) -> u32 {
+    let mut mask = 0;
+    let mut i = 0;
+    while i < bits.len() {
+        mask |= 1 << bits[i];
+        i += 1;
+    }
+    mask
+}
+
+// What the root's CPUID view hides, as root-partition.md lists it ("CPUID policy"), by leaf and
+// register, with the SDM's bit positions (Vol. 2A, CPUID).
+/// 01H:ECX: DTES64, DS-CPL, VMX, SMX, silicon debug, DCA, and the hypervisor bit; EDX: the debug
+/// store.
+const LEAF1_ECX: u32 = mask(&[2, 4, 5, 6, 11, 18, 31]);
+const LEAF1_EDX: u32 = mask(&[21]);
+/// 06H:EAX: HDC, fast IA32_HWP_REQUEST access, HFI, and Thread Director, whose classes
+/// (ECX[15:8]) are hidden too, as is HFI's enumeration (EDX).
+const LEAF6_EAX: u32 = mask(&[13, 18, 19, 23]);
+/// 07H.0:EBX: SGX, RDT monitoring, MPX, RDT allocation, and Processor Trace; ECX: bus-lock
+/// detection, ENQCMD, and SGX launch control; EDX: user interrupts, TSX force-abort, PCONFIG, and
+/// the architectural LBRs.
+const LEAF7_EBX: u32 = mask(&[2, 12, 14, 15, 25]);
+const LEAF7_ECX: u32 = mask(&[24, 29, 30]);
+const LEAF7_EDX: u32 = mask(&[5, 13, 18, 19]);
+/// 07H.1: FRED, HRESET, and MSRLIST (EAX); PPIN (EBX); MSR_IMM, the immediate forms of RDMSR and
+/// WRMSRNS (ECX); and APX (EDX).
+const LEAF7_1: Regs = Regs {
+    eax: mask(&[17, 22, 27]),
+    ebx: mask(&[0]),
+    ecx: mask(&[5]),
+    edx: mask(&[21]),
+};
+/// 19H:EBX: Key Locker's IWKey backup.
+const LEAF19_EBX: u32 = mask(&[4]);
+/// The leaves of hidden features, which read as zero: DCA's, RDT's, SGX's, Processor Trace's,
+/// PCONFIG's, the architectural LBRs', and HRESET's.
 const HIDDEN_LEAVES: [u32; 8] = [0x9, 0xf, 0x10, 0x12, 0x14, 0x1b, 0x1c, 0x20];
+
+/// The XSAVE states that XCR0 offers: x87, SSE, AVX, AVX-512's opmask, ZMM_Hi256, and Hi16_ZMM,
+/// PKRU, and AMX's TILECFG and TILEDATA; and those that IA32_XSS offers where the root can execute
+/// XSAVES: CET's user and supervisor states, and HWP's.
+const XCR0_STATES: u32 = mask(&[0, 1, 2, 5, 6, 7, 9, 17, 18]);
+const XSS_STATES: u32 = mask(&[11, 12, 16]);
+
+/// What the backend may enable: 01H:ECX's MONITOR, 07H.0's INVPCID (EBX), WAITPKG and RDPID
+/// (ECX), 0DH.1:EAX's XSAVES, and 80000001H:EDX's RDTSCP.
+const MONITOR: u32 = 1 << 3;
+const INVPCID: u32 = 1 << 10;
+const WAITPKG: u32 = 1 << 5;
+const RDPID: u32 = 1 << 22;
+const XSAVES: u32 = 1 << 3;
+const RDTSCP: u32 = 1 << 27;
+
+/// 01H:ECX's OSXSAVE and 07H.0:ECX's OSPKE, which reflect CR4.OSXSAVE and CR4.PKE; and 07H.0:EDX's
+/// IA32_ARCH_CAPABILITIES.
+const OSXSAVE: u32 = 1 << 27;
+const OSPKE: u32 = 1 << 4;
+const CR4_OSXSAVE: u64 = 1 << 18;
+const CR4_PKE: u64 = 1 << 22;
+const ARCH_CAPABILITIES: u32 = 1 << 29;
+
+/// CR0.NE; and the CR4 bits that hv owns: VMXE, SMXE, UINTR, and FRED.
+const CR0_NE: u64 = 1 << 5;
+const CR4_VMXE: u64 = 1 << 13;
+const CR4_OWNED: u64 = CR4_VMXE | (1 << 14) | (1 << 25) | (1 << 32);
 
 /// A run: what the root does, in order.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
@@ -155,85 +221,104 @@ pub fn run(input: Input) {
     }
 }
 
-/// The bit `bit` unless `enabled`.
-fn unless(enabled: bool, bit: u32) -> u32 {
-    if enabled { 0 } else { bit }
-}
-
-/// Checks the root's view of CPUID leaf `leaf`, subleaf `subleaf`, on a CPU whose own results are
-/// `native`, while its CR4 is `cr4`.
-fn check_cpuid(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: cpuid::Config) {
-    let r = view(leaf, subleaf, native, cr4, config);
+/// The root's view of CPUID leaf `leaf`, subleaf `subleaf`, on a CPU whose own results are
+/// `native`, while its CR4 is `cr4`, as root-partition.md states it.
+fn expected(leaf: u32, subleaf: u32, native: Regs, cr4: u64, c: cpuid::Config) -> Regs {
     let zeros = Regs {
         eax: 0,
         ebx: 0,
         ecx: 0,
         edx: 0,
     };
-    let monitor = leaf == 5 && config.hide_monitor;
-    if leaf >> 28 == 4 || HIDDEN_LEAVES.contains(&leaf) || monitor {
-        assert_eq!(r, zeros);
-        return;
-    }
+    let unless = |enabled: bool, bits: u32| if enabled { 0 } else { bits };
+    // `value` with `bits` set if `on`, and clear otherwise.
+    let reflect = |value: u32, bits: u32, on: bool| if on { value | bits } else { value & !bits };
+    let monitor = if c.hide_monitor { MONITOR } else { 0 };
+    let states = XCR0_STATES | if c.xsaves { XSS_STATES } else { 0 };
     match (leaf, subleaf) {
-        (1, _) => {
-            let hidden = LEAF1_ECX_HIDDEN | if config.hide_monitor { MONITOR } else { 0 };
-            assert_eq!(r.ecx & hidden, 0);
-            assert_eq!(r.ecx & OSXSAVE != 0, cr4 & CR4_OSXSAVE != 0);
-            assert_eq!(r.edx & DS, 0);
+        _ if leaf >> 28 == 4 || HIDDEN_LEAVES.contains(&leaf) || (leaf == 5 && monitor != 0) => {
+            zeros
         }
-        (6, _) => {
-            assert_eq!(r.eax & LEAF6_EAX_HIDDEN, 0);
-            assert_eq!(r.ecx & THREAD_DIRECTOR_CLASSES, 0);
-            assert_eq!(r.edx, 0);
-        }
+        (1, _) => Regs {
+            ecx: reflect(
+                native.ecx & !(LEAF1_ECX | monitor),
+                OSXSAVE,
+                cr4 & CR4_OSXSAVE != 0,
+            ),
+            edx: native.edx & !LEAF1_EDX,
+            ..native
+        },
+        (6, _) => Regs {
+            eax: native.eax & !LEAF6_EAX,
+            ecx: native.ecx & !(0xff << 8),
+            edx: 0,
+            ..native
+        },
         (7, 0) => {
-            let ebx = LEAF7_EBX_HIDDEN | unless(config.invpcid, INVPCID);
-            let ecx =
-                LEAF7_ECX_HIDDEN | unless(config.user_wait, WAITPKG) | unless(config.rdtscp, RDPID);
-            assert_eq!(r.ebx & ebx, 0);
-            assert_eq!(r.ecx & ecx, 0);
-            assert_eq!(r.ecx & OSPKE != 0, cr4 & CR4_PKE != 0);
-            assert_eq!(r.edx & LEAF7_EDX_HIDDEN, 0);
-            assert_ne!(r.edx & ARCH_CAPABILITIES, 0);
-        }
-        (7, 1) => {
-            assert_eq!(r.eax & LEAF7_1_EAX_HIDDEN, 0);
-            assert_eq!((r.ebx & PPIN, r.ecx & MSR_IMM, r.edx & APX), (0, 0, 0));
-        }
-        (0xd, 0) => {
-            assert_eq!(r.eax & !XCR0_VISIBLE, 0);
-            assert_eq!(r.edx, 0);
-        }
-        (0xd, 1) => {
-            assert_eq!(r.edx, 0);
-            if config.xsaves {
-                assert_eq!(r.ecx & !XSS_VISIBLE, 0);
-            } else {
-                assert_eq!((r.eax & XSAVES, r.ecx), (0, 0));
+            let ecx = LEAF7_ECX | unless(c.user_wait, WAITPKG) | unless(c.rdtscp, RDPID);
+            Regs {
+                ebx: native.ebx & !(LEAF7_EBX | unless(c.invpcid, INVPCID)),
+                ecx: reflect(native.ecx & !ecx, OSPKE, cr4 & CR4_PKE != 0),
+                edx: (native.edx & !LEAF7_EDX) | ARCH_CAPABILITIES,
+                ..native
             }
         }
-        (0xd, state) => {
-            // A state's subleaf reads as zero unless the root may enable the state.
-            let visible = XCR0_VISIBLE | if config.xsaves { XSS_VISIBLE } else { 0 };
-            if state >= 32 || visible & (1 << state) == 0 {
-                assert_eq!(r, zeros);
-            }
-        }
-        (0x19, _) => assert_eq!(r.ebx & IWKEY_BACKUP, 0),
+        (7, 1) => Regs {
+            eax: native.eax & !LEAF7_1.eax,
+            ebx: native.ebx & !LEAF7_1.ebx,
+            ecx: native.ecx & !LEAF7_1.ecx,
+            edx: native.edx & !LEAF7_1.edx,
+        },
+        (0xd, 0) => Regs {
+            eax: native.eax & XCR0_STATES,
+            edx: 0,
+            ..native
+        },
+        (0xd, 1) if c.xsaves => Regs {
+            ecx: native.ecx & XSS_STATES,
+            edx: 0,
+            ..native
+        },
+        (0xd, 1) => Regs {
+            eax: native.eax & !XSAVES,
+            ecx: 0,
+            edx: 0,
+            ..native
+        },
+        (0xd, state) if state >= 32 || states & (1 << state) == 0 => zeros,
+        (0x19, _) => Regs {
+            ebx: native.ebx & !LEAF19_EBX,
+            ..native
+        },
         (0xb | 0x1f, _) => {
-            // The level type's count of the root's processors, if configured.
+            // EBX[15:0] counts the processors at the level type in ECX[15:8]: 1 (SMT) to 6 (die
+            // group).
             let level = (native.ecx >> 8) & 0xff;
-            let count = config.topology.get((level as usize).wrapping_sub(1));
-            if let Some(&count) = count
-                && count != 0
+            match (1..=6)
+                .contains(&level)
+                .then(|| c.topology[level as usize - 1])
             {
-                assert_eq!(r.ebx & 0xffff, u32::from(count));
+                Some(count) if count != 0 => Regs {
+                    ebx: (native.ebx & 0xffff_0000) | u32::from(count),
+                    ..native
+                },
+                _ => native,
             }
         }
-        (0x8000_0001, _) => assert_eq!(r.edx & unless(config.rdtscp, RDTSCP), 0),
-        _ => {}
+        (0x8000_0001, _) => Regs {
+            edx: native.edx & !unless(c.rdtscp, RDTSCP),
+            ..native
+        },
+        _ => native,
     }
+}
+
+/// Checks the root's view of CPUID leaf `leaf`, subleaf `subleaf`, on a CPU whose own results are
+/// `native`, while its CR4 is `cr4`.
+fn check_cpuid(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: cpuid::Config) {
+    let seen = view(leaf, subleaf, native, cr4, config);
+    let expected = expected(leaf, subleaf, native, cr4, config);
+    assert_eq!(seen, expected, "{leaf:#x}.{subleaf:#x}");
 }
 
 /// Checks the CR0 and CR4 that the root runs with for the CR0 and CR4 that it loads, and the CR4
@@ -241,8 +326,7 @@ fn check_cpuid(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: cpuid::C
 fn check_cr(cr0: u64, cr4: u64) {
     assert_eq!(actual_cr0(cr0), cr0 | CR0_NE);
     let actual = actual_cr4(cr4);
-    assert_eq!(actual & CR4_OWNED, CR4_VMXE);
-    assert_eq!(actual & !CR4_OWNED, cr4 & !CR4_OWNED);
+    assert_eq!(actual, (cr4 & !CR4_OWNED) | CR4_VMXE);
     assert_eq!(visible_cr4(actual), cr4 & !CR4_OWNED);
 }
 
@@ -260,8 +344,9 @@ fn check_instruction(instruction: Instruction) {
     assert_eq!(decide(exit), effect);
 }
 
-/// Checks the root's XSETBV of `value` to the XCR that `ecx` names, against the XCR0 states that
-/// its CPUID view reports on a CPU whose own are `native`.
+/// Checks the root's XSETBV of `value` to the XCR that `ecx` names, on a CPU whose own XCR0 states
+/// are `native`: hv loads XCR0 with the value if the SDM allows it of the states that the root's
+/// CPUID view reports (Vol. 1, 13.3), and raises #GP otherwise.
 fn check_xsetbv(ecx: u32, value: u64, native: u64, config: cpuid::Config) {
     let native = Regs {
         eax: native as u32,
@@ -269,16 +354,27 @@ fn check_xsetbv(ecx: u32, value: u64, native: u64, config: cpuid::Config) {
         ecx: 0,
         edx: (native >> 32) as u32,
     };
-    let reported = view(0xd, 0, native, 0, config);
+    let reported = expected(0xd, 0, native, 0, config);
     let supported = (u64::from(reported.edx) << 32) | u64::from(reported.eax);
-    match exits::xsetbv(ecx, value, supported) {
-        Effect::Gp => {}
-        Effect::SetXcr0(xcr0) => {
-            assert_eq!((ecx, xcr0), (0, value));
-            assert_ne!(xcr0 & 1, 0);
-            assert_eq!(xcr0 & !supported, 0);
-            assert_eq!(xcr0 & !u64::from(XCR0_VISIBLE), 0);
-        }
-        effect => panic!("XSETBV can only raise #GP or load XCR0, not {effect:?}"),
-    }
+    let bit = |n: u32| value & (1 << n) != 0;
+    let avx512 = (value >> 5) & 0x7;
+    // XCR0 only, with x87; AVX only with SSE; MPX's two states together; AVX-512's three together,
+    // and only with AVX; AMX's two together.
+    let allowed = ecx == 0
+        && value & !supported == 0
+        && bit(0)
+        && (bit(1) || !bit(2))
+        && bit(3) == bit(4)
+        && (avx512 == 0 || (avx512 == 0x7 && bit(2) && bit(1)))
+        && bit(17) == bit(18);
+    let effect = if allowed {
+        Effect::SetXcr0(value)
+    } else {
+        Effect::Gp
+    };
+    let answer = exits::xsetbv(ecx, value, supported);
+    assert_eq!(
+        answer, effect,
+        "XSETBV {ecx:#x} {value:#x} of {supported:#x}"
+    );
 }
