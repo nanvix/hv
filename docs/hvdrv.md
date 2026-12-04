@@ -150,7 +150,8 @@ size. hvdrv checks the buffer to the byte, though hv checks only the pages that 
 state's size, so a buffer that ends inside the state's last page fails (`ENOSPC`) instead of setting zeros.
 
 **`HVCALL`** makes one of the simple calls in `HVCALLS`: those whose inputs hold no root frames, and whose effects
-hvdrv doesn't track (properties, registers, translation, interrupts, CPUID and MSR policy, the log, and counters).
+hvdrv doesn't track (properties, registers, translation, interrupts, CPUID, MSR, and hypercall policies, the log, and
+counters).
 hvdrv copies the caller's input into its own input page, zeroes the rest of the page, checks that the partition that
 the input names first is one of the file's (the reads of properties and counters may also name the root), makes the
 call, and copies the start of its output page back. The calls that need an idle VP (registers, translation, and
