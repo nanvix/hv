@@ -327,6 +327,40 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
 }
 
 #[test]
+fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
+    let (caps, mut child) = block_of(true);
+    let (_, mut root) = translated();
+    let proc1 = |b: &Block| b.vmcs.checked.controls.proc1;
+    // Both use TSC offsetting (bit 3), with no offset until one is set.
+    assert_eq!((proc1(&child) & 8, proc1(&root) & 8), (8, 8));
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0);
+    child.set_tsc_offset(0x1000);
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0x1000);
+    child.set_translation(0x20_0000, 2);
+    // Nested VMX forces HLT, MWAIT, and MONITOR exiting on.
+    let fewest = Intercepts {
+        external_interrupt: false,
+        nmi: true,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        rdpmc: false,
+        cr8: false,
+        exceptions: 0,
+    };
+    // A child's intercepts bring RDPMC exiting (bit 11) and CR8-load and CR8-store exiting (19,
+    // 20); the root's don't.
+    child.set_intercepts(fewest.for_child());
+    assert_eq!(proc1(&child) & 0x18_0800, 0x18_0800);
+    assert!(child.vmcs.check(&caps));
+    root.set_intercepts(fewest);
+    assert_eq!(proc1(&root) & 0x18_0800, 0);
+    assert!(root.vmcs.check(&caps));
+}
+
+#[test]
 fn an_exits_state_takes_the_form_that_the_view_reads() {
     let (_, mut block) = translated();
     // The processor may leave an unusable segment's P bit set, which the view reads as clear.
