@@ -153,6 +153,18 @@ impl<M: TableMem> Tables<M> {
     {
     }
 
+    /// The memory holds just the two tables' frames, which are 4-KByte aligned, below `limit`.
+    pub proof fn lemma_frames(&self, limit: u64)
+        requires
+            self.wf(limit),
+        ensures
+            self.contents().dom() == self.frames(),
+            forall|t: u64| #[trigger] self.frames().contains(t) ==> t % 0x1000 == 0 && t < limit,
+    {
+        proofs::lemma_multiple(self.root);
+        proofs::lemma_multiple(self.context);
+    }
+
     /// When physical memory `pm` holds the tables, a unit with capabilities `caps` that
     /// translates with them sends requester `source_id` to hv's context entry.
     pub proof fn lemma_requesters(&self, pm: PhysMem, caps: VtdCaps, limit: u64, source_id: u16)

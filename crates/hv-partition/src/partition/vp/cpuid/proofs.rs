@@ -10,6 +10,7 @@ use vstd::prelude::*;
 
 use super::super::super::proofs::lemma_retabled_hides;
 use super::super::super::spec::*;
+use super::super::spec::cpuid_reason;
 use super::*;
 use crate::ports::spec::{cpuid_of, pool_of, retabled};
 use crate::ports::vps::CpuidEntry;
@@ -82,6 +83,22 @@ pub(super) proof fn lemma_cpuid_refused(
     }
 }
 
+/// After `k` entries that hv accepts, the reason for the entries that it refuses is the one from
+/// the `k`-th entry on.
+pub(super) proof fn lemma_cpuid_reason(entries: Seq<CpuidEntry>, k: nat)
+    requires
+        k <= entries.len(),
+        forall|j: int| 0 <= j < k ==> cpuid_allowed(#[trigger] entries[j]@.0, entries[j]@.1),
+    ensures
+        cpuid_reason(entries, 0) == cpuid_reason(entries, k),
+    decreases k,
+{
+    if k > 0 {
+        lemma_cpuid_reason(entries, (k - 1) as nat);
+        assert(cpuid_allowed(entries[k - 1]@.0, entries[k - 1]@.1));
+    }
+}
+
 /// A table whose VP directory merged `table` into VP `v`'s CPUID table, whose records took free
 /// pool frames for it, refines the state after SetVpCpuid, once those frames are counted.
 pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps>(
@@ -99,6 +116,7 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
         after == (Partitions { frames: after.frames, vps: after.vps, ..before }),
         after.frames.wf(),
         after.vps.wf(),
+        after.vps.cpus() == before.vps.cpus(),
         after.vps.held() == before.vps.held(),
         forall|q: nat| #[trigger] after.vps.phase(q) == before.vps.phase(q),
         forall|q: nat| q != v.partition ==> #[trigger] after.vps.vps(q) == before.vps.vps(q),
@@ -129,7 +147,9 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
             State { frames: after.frames@, ..set_cpuid(pre, v, table) },
         ),
         after.refines(State { frames: after.frames@, ..set_cpuid(pre, v, table) }),
+        crate::partition::o1::call::kept(after, before),
 {
+    crate::partition::o1::call::lemma_kept_root(before, after);
     let p = v.partition;
     let merged = set_cpuid(pre, v, table);
     let post = State { frames: after.frames@, ..merged };
@@ -233,6 +253,7 @@ pub(super) proof fn lemma_cpuid<A: AddressSpace, S: Shootdown, E: RootEpt, I: Io
     crate::partition::pool_side::lemma_taken(before, after, pre);
     crate::partition::o1::table::lemma_discs_kept(before, after);
     crate::partition::o1::release::lemma_unreached_kept(before, after);
+    crate::partition::o1::drops::lemma_drops_kept(before, after);
 }
 
 } // verus!

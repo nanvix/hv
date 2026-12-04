@@ -88,7 +88,8 @@ pub open spec fn valid(map: Seq<u8>, size: nat, version: u32, limit: nat) -> boo
 
 /// The kind of memory that a descriptor of `memory_type` with the `attribute` bits describes:
 /// Linux's EFI stub classes (`setup_e820`, with soft reservation on), with the memory types it
-/// skips reserved, and unaccepted memory reserved too, since hv can't accept it.
+/// skips reserved, and unaccepted memory reserved too, since hv can't accept it. MMIO, which the
+/// stub reserves, keeps a class of its own.
 pub open spec fn kind(memory_type: u32, attribute: u64) -> Kind {
     if memory_type == memory_type::CONVENTIONAL.0 && attribute & MEMORY_SP != 0 {
         Kind::Firmware(FirmwareKind::SoftReserved)
@@ -104,6 +105,8 @@ pub open spec fn kind(memory_type: u32, attribute: u64) -> Kind {
         Kind::Firmware(FirmwareKind::Unusable)
     } else if memory_type == memory_type::PERSISTENT.0 {
         Kind::Firmware(FirmwareKind::Persistent)
+    } else if memory_type == memory_type::MMIO.0 || memory_type == memory_type::MMIO_PORT_SPACE.0 {
+        Kind::Firmware(FirmwareKind::Mmio)
     } else {
         Kind::Firmware(FirmwareKind::Reserved)
     }

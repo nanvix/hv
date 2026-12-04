@@ -111,7 +111,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// A CPU that runs partition `p` between calls holds a pair for `p`, at the generation at which
     /// it last flushed `p`, which is live, and `p` is the root or a child.
-    proof fn lemma_running(&self, st: State, s: ShootdownProtocol::State, c: CpuId, p: PartitionId)
+    pub(super) proof fn lemma_running(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        c: CpuId,
+        p: PartitionId,
+    )
         requires
             self.refines(st),
             protocol_ok(s),
@@ -263,7 +269,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
 
     /// What `lemma_cached` and `lemma_combined` take of a CPU `c` that runs partition `p`, from the
     /// run loop's hypotheses.
-    proof fn lemma_cache_ok(
+    pub(super) proof fn lemma_cache_ok(
         &self,
         st: State,
         s: ShootdownProtocol::State,

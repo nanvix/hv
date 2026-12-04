@@ -5,6 +5,8 @@
 use vstd::prelude::*;
 
 #[cfg(verus_only)]
+use hv_abi_verus::policy::{MSR_GUEST_OS_ID, hypercall_msr};
+#[cfg(verus_only)]
 use hv_abi_verus::register::register_name;
 #[cfg(verus_only)]
 use vstd::arithmetic::power2::pow2;
@@ -15,6 +17,8 @@ use crate::prim::*;
 #[cfg(verus_only)]
 use crate::state::*;
 
+#[cfg(verus_keep_ghost)]
+pub mod flush;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 
@@ -57,17 +61,18 @@ pub enum Exit {
     Xsetbv,
     /// A control-register access.
     CrAccess,
-    /// An access to an MSR that the partition's policy covers.
-    Msr { msr: nat },
+    /// An access to an MSR that the partition's policy covers: a WRMSR, of EDX:EAX, if `write`,
+    /// else a RDMSR.
+    Msr { msr: nat, write: bool },
     /// A VMX instruction: hv injects #UD.
     VmxInstruction,
     /// The VMX preemption timer.
     PreemptionTimer,
     /// One of the root's other intercepts (§4.3, §4.7): MTRR accesses, microcode loads
-    /// (blocked), ACPI sleep requests (refused), GETSEC, INVD, the hidden COM1 ports, ICR writes,
-    /// which hv emulates, accesses to frames that hv keeps, and the HLT, MWAIT, and MONITOR exits
-    /// that nested VMX forces (hv resumes the root halted, and hides MONITOR and MWAIT), plus PAUSE
-    /// and WBINVD where enabled.
+    /// (blocked), ACPI sleep requests (refused), GETSEC, INVD, the hidden ports of hv's serial
+    /// console, ICR writes, which hv emulates, accesses to frames that hv keeps, and the HLT,
+    /// MWAIT, and MONITOR exits that nested VMX forces (hv resumes the root halted, and hides
+    /// MONITOR and MWAIT), plus PAUSE and WBINVD where enabled.
     RootIntercept,
     /// Any other exit that hv handles itself. At a child: MONITOR, MWAIT, and GETSEC, which CPUID
     /// hides, so they get #UD; RDPMC, which gets #GP, since children have no PMU; and INVD,
@@ -104,8 +109,22 @@ pub enum Exit {
     UnknownMsr { msr: nat },
     /// VMCALL other than a hypercall: a child's, which is a Hyper-V hypercall that hv forwards to
     /// its VMM (OpenVMM's hv1 emulator), or one from the root outside CPL 0, such as from its user
-    /// mode, which gets #UD. Only the root's kernel calls hv (`hypercall::hypercall`).
+    /// mode, which gets #UD. Only the root's kernel calls hv (`hypercall::hypercall`). For a child
+    /// whose hypercall page hv keeps, the calls that the TLFS refuses exit as `VmcallRefused`, and
+    /// the calls in the child's hypercall policy exit as `FastCall`, so neither reaches the VMM.
     Vmcall,
+    /// A child's VMCALL that the TLFS refuses, while hv keeps the child's hypercall page
+    /// (`keeps_page`): outside protected mode, above CPL 0, or with the page disabled
+    /// (`refused`). hv raises #UD itself, as the TLFS says, and the VP keeps running.
+    VmcallRefused,
+    /// A child's VMCALL of a call in its hypercall policy, while hv keeps the child's hypercall
+    /// page and the TLFS doesn't refuse it: hv handles the call itself (`flush::fast_call`), with
+    /// the input that it read from the child's input page (`flush::child_call`). A VP whose
+    /// remote flush is still in progress makes no call: it stays in hv until `FlushDone`.
+    FastCall { input: Option<Seq<u8>> },
+    /// hv completes a child's remote flush once none of its targets can still use a guest
+    /// translation cached before it (`flush::flushed`), and resumes the VP past its VMCALL.
+    FlushDone,
     /// HLT, which hv completes and forwards.
     Hlt,
     /// An interrupt or NMI window that the child's VMM asked for opened: the CPU returns to the
@@ -125,9 +144,9 @@ pub enum Exit {
 /// The effect of an exit that hv handles: a function of the exit, what the VMCS reports about it,
 /// the VP's own state, which includes what CPUID reports to it (`cpuid`, from `cpuid_view`), and
 /// its partition's MSR policy only (T6). CPUID says which features the VP has, and so which writes
-/// hv accepts, such as the XCR0 bits that XSETBV may set. For a VMX instruction, and for the
-/// root's VMCALL outside CPL 0, it injects #UD. root-vmx and world-switch define it against
-/// hv-hwspec.
+/// hv accepts, such as the XCR0 bits that XSETBV may set. For a VMX instruction, for the root's
+/// VMCALL outside CPL 0, and for a child's `VmcallRefused`, it injects #UD. root-vmx and
+/// world-switch define it against hv-hwspec.
 #[verifier::opaque]
 pub open spec fn handled_effect(
     exit: Exit,
@@ -206,6 +225,116 @@ pub open spec fn cpuid_result(s: State, v: VpRef, leaf: nat, subleaf: nat) -> (n
 #[verifier::opaque]
 pub open spec fn cpuid_return(regs: Regs, result: (nat, nat, nat, nat), info: ExitInfo) -> Regs {
     arbitrary::<spec_fn(Regs, (nat, nat, nat, nat), ExitInfo) -> Regs>()(regs, result, info)
+}
+
+/// A VP's state after RDMSR returns `value`: EDX:EAX hold it, and RIP is past the instruction,
+/// whose length `info` reports. world-switch defines it.
+#[verifier::opaque]
+pub open spec fn msr_read(regs: Regs, value: nat, info: ExitInfo) -> Regs {
+    arbitrary::<spec_fn(Regs, nat, ExitInfo) -> Regs>()(regs, value, info)
+}
+
+/// A VP's state after hv completes its WRMSR: RIP is past the instruction, whose length `info`
+/// reports. world-switch defines it.
+#[verifier::opaque]
+pub open spec fn msr_written(regs: Regs, info: ExitInfo) -> Regs {
+    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(0, regs, info)
+}
+
+/// A VP's state after hv refuses its WRMSR with #GP(0), which the VP takes at its next entry.
+/// world-switch defines it.
+#[verifier::opaque]
+pub open spec fn msr_refused(regs: Regs, info: ExitInfo) -> Regs {
+    arbitrary::<spec_fn(nat, Regs, ExitInfo) -> Regs>()(1, regs, info)
+}
+
+/// The value that WRMSR writes from registers `regs`: EDX:EAX.
+pub open spec fn wrmsr_value(regs: Regs) -> nat {
+    field(reg_value(regs, reg(register_name::RDX)) as nat, 0, pow2(32)) * pow2(32) + field(
+        reg_value(regs, reg(register_name::RAX)) as nat,
+        0,
+        pow2(32),
+    )
+}
+
+/// Hypercall MSR value `msr` enables the hypercall page.
+pub open spec fn page_enabled(msr: nat) -> bool {
+    msr as u64 & hypercall_msr::ENABLE != 0
+}
+
+/// The guest page that hypercall MSR value `msr` names.
+pub open spec fn page_gfn(msr: nat) -> Gfn {
+    (msr as u64 >> hypercall_msr::PAGE_SHIFT) as nat
+}
+
+/// Partition `part` takes `msr` into its hypercall MSR, as the TLFS and OpenVMM's emulator do: it
+/// sets no reserved bit, the MSR isn't locked, and the page stays where the partition maps a guest
+/// page (`page_mapped`).
+pub open spec fn page_write_valid(part: Partition, msr: nat) -> bool {
+    let old = part.hypercall_page.msr;
+    &&& msr as u64 & hypercall_msr::RESERVED == 0
+    &&& old as u64 & hypercall_msr::LOCKED == 0
+    &&& page_mapped(part, msr)
+}
+
+/// Hypercall MSR value `msr`, if it enables partition `part`'s page or moves an enabled one, names
+/// a guest page that the partition maps, where hv writes the page's code.
+pub open spec fn page_mapped(part: Partition, msr: nat) -> bool {
+    let old = part.hypercall_page.msr;
+    page_enabled(msr) && !(page_enabled(old) && page_gfn(old) == page_gfn(msr))
+        ==> part.aspace.contains_key(page_gfn(msr))
+}
+
+/// VP `v`'s access to MSR `msr` of the hypercall page, which hv keeps for the partition as a whole.
+/// RDMSR reads the partition's value. WRMSR sets the guest OS ID to any value, and the hypercall
+/// MSR to a value that the partition takes (`page_write_valid`), or else raises #GP and changes
+/// nothing. hv writes the page's code into the guest page that an enabled MSR names when that page
+/// changes; the model leaves memory contents out.
+pub open spec fn page_access(s: State, v: VpRef, msr: nat, write: bool, info: ExitInfo) -> State {
+    let part = s.partitions[v.partition];
+    let page = part.hypercall_page;
+    let regs = s.vp(v).regs;
+    let value = wrmsr_value(regs);
+    if !write {
+        let read = if msr == MSR_GUEST_OS_ID as nat {
+            page.guest_os_id
+        } else {
+            page.msr
+        };
+        s.with_vp(v, Vp { regs: msr_read(regs, read, info), ..s.vp(v) })
+    } else if msr != MSR_GUEST_OS_ID as nat && !page_write_valid(part, value) {
+        s.with_vp(v, Vp { regs: msr_refused(regs, info), ..s.vp(v) })
+    } else {
+        let page = if msr == MSR_GUEST_OS_ID as nat {
+            HypercallPage { guest_os_id: value, ..page }
+        } else {
+            HypercallPage { msr: value, ..page }
+        };
+        let t = s.with_partition(v.partition, Partition { hypercall_page: page, ..part });
+        t.with_vp(v, Vp { regs: msr_written(regs, info), ..s.vp(v) })
+    }
+}
+
+/// The TLFS refuses a VMCALL from a VP with registers `regs`, of a partition whose hypercall page
+/// is `page`, with #UD: outside protected mode, above CPL 0, or while the page is disabled.
+pub open spec fn refused(regs: Regs, page: HypercallPage) -> bool {
+    ||| field(reg_value(regs, reg(register_name::CR0)) as nat, 0, 2) == 0
+    ||| crate::hypercall::cpl(regs) != 0
+    ||| !page_enabled(page.msr)
+}
+
+/// hv keeps partition `part`'s hypercall page: its MSR policy holds the page's MSRs.
+pub open spec fn keeps_page(part: Partition) -> bool {
+    crate::hypercall::fast_path::page_msrs().subset_of(part.policy.msrs)
+}
+
+/// Exit `exit` of VP `v` is a child's access to the hypercall page's MSRs (`page_access`).
+pub open spec fn page_exit(v: VpRef, exit: Exit) -> bool {
+    match exit {
+        Exit::Msr { msr, .. } => v.partition != ROOT
+            && crate::hypercall::fast_path::page_msrs().contains(msr),
+        _ => false,
+    }
 }
 
 /// A VP's state after INIT (§4.2), on a processor whose signature (CPUID.01H:EAX) is
@@ -356,7 +485,14 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
                 Vp { regs: cpuid_return(pre.vp(v).regs, result, info), ..pre.vp(v) },
             )
         },
-        Exit::Msr { msr } => policy.msrs.contains(msr) && post == handled(pre, v, exit, info),
+        Exit::Msr { msr, write } => {
+            &&& policy.msrs.contains(msr)
+            &&& post == if page_exit(v, exit) {
+                page_access(pre, v, msr, write, info)
+            } else {
+                handled(pre, v, exit, info)
+            }
+        },
         Exit::RootIntercept => v.partition == ROOT && post == handled(pre, v, exit, info),
         Exit::Init => {
             &&& v.partition == ROOT
@@ -397,10 +533,42 @@ pub open spec fn exit(pre: State, post: State, cpu: CpuId, exit: Exit, info: Exi
         Exit::Nmi => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::TripleFault => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::PortIo { insn: _ } => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
-        Exit::Vmcall => if v.partition == ROOT {
-            crate::hypercall::cpl(pre.vp(v).regs) != 0 && post == handled(pre, v, exit, info)
-        } else {
-            post == to_root(pre, cpu, exit, info)
+        Exit::Vmcall => {
+            let part = pre.partitions[v.partition];
+            let regs = pre.vp(v).regs;
+            if v.partition == ROOT {
+                crate::hypercall::cpl(regs) != 0 && post == handled(pre, v, exit, info)
+            } else {
+                // While hv keeps the page, it refuses the calls that the TLFS refuses
+                // (`VmcallRefused`), and handles those that the hypercall policy names.
+                &&& !(keeps_page(part) && (refused(regs, part.hypercall_page)
+                    || part.hypercall_policy.contains(crate::hypercall::child_code(regs))))
+                &&& post == to_root(pre, cpu, exit, info)
+            }
+        },
+        Exit::VmcallRefused => {
+            let part = pre.partitions[v.partition];
+            &&& v.partition != ROOT
+            &&& keeps_page(part)
+            &&& refused(pre.vp(v).regs, part.hypercall_page)
+            &&& post == handled(pre, v, exit, info)
+        },
+        Exit::FastCall { input } => {
+            let part = pre.partitions[v.partition];
+            let regs = pre.vp(v).regs;
+            &&& v.partition != ROOT
+            &&& keeps_page(part)
+            &&& !refused(regs, part.hypercall_page)
+            &&& part.hypercall_policy.contains(crate::hypercall::child_code(regs))
+            &&& !part.flushes.contains_key(v.index)
+            &&& post == flush::fast_call(pre, v, flush::child_call(regs, input), info)
+        },
+        Exit::FlushDone => {
+            let part = pre.partitions[v.partition];
+            &&& v.partition != ROOT
+            &&& part.flushes.contains_key(v.index)
+            &&& flush::flushed(part, v.index)
+            &&& post == flush::flush_done(pre, v, info)
         },
         Exit::Hlt => v.partition != ROOT && post == to_root(pre, cpu, exit, info),
         Exit::Deliverable => v.partition != ROOT && post == to_root(pre, cpu, exit, info),

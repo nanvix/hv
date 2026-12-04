@@ -8,20 +8,35 @@
 use vstd::prelude::*;
 
 use crate::fixed::Fixed;
+use crate::ipi::{Delivery, Dest, delivery_mode};
 use crate::regs::{Lvt, Reg, VERSION};
 
 #[cfg(verus_only)]
-use crate::fixed::spec::power_up_state;
+use crate::fixed::proofs::lemma_fixed_wf;
+#[cfg(verus_only)]
+use crate::ipi::spec::dest_matches;
 #[cfg(verus_only)]
 use crate::regs::spec::word_in_range;
+#[cfg(verus_only)]
+use hv_hwspec::lapic::Lapic;
 #[cfg(verus_only)]
 use hv_hwspec::lapic::access::{
     Apic, LVT_MASK, lvt_index, masked_lvt, read_allows, reserved_access_allows, write_allows,
 };
 #[cfg(verus_only)]
+use hv_hwspec::lapic::ipi::{receive_allows, send_allows};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::mode::{init, power_up, transition_allows};
+#[cfg(verus_only)]
+use hv_hwspec::lapic::receive_fixed;
+#[cfg(verus_only)]
 use hv_hwspec::lapic::regs::{
     lvt_status_bits, lvt_writable_bits, rdmsr_faults, writable, wrmsr_faults, x2apic_reg, xapic_reg,
 };
+#[cfg(verus_only)]
+use hv_hwspec::lapic::timer::timer_mode;
+#[cfg(verus_only)]
+use hv_hwspec::msr::ApicMode;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -106,23 +121,13 @@ fn lvt_bits(e: Lvt) -> (r: (u64, u64))
 }
 
 impl Registers {
-    /// The registers after power-up or reset of the VP whose x2APIC ID is `id` (SDM Vol. 3A
-    /// §13.4.7.1): the xAPIC ID is the ID's bits 7:0, the fixed-interrupt state is
+    /// The registers after power-up or reset of the VP whose x2APIC ID is `id`, as the model gives
+    /// them (§13.4.7.1): the xAPIC ID is the ID's bits 7:0, the fixed-interrupt state is
     /// `Fixed::power_up`'s, the ESR, the LDR, and the ICR are 0, the DFR reads all ones, and every
     /// LVT entry is masked.
     pub fn power_up(id: u32) -> (r: Self)
         ensures
-            r@ == (Apic {
-                x2apic_id: id,
-                xapic_id: id as u8,
-                version: VERSION,
-                ints: power_up_state(),
-                esr: 0,
-                ldr: 0,
-                dfr: 0xf000_0000,
-                icr: 0,
-                lvt: Seq::new(7, |_i: int| LVT_MASK),
-            }),
+            r@ == power_up(id, VERSION),
     {
         let r = Registers {
             x2apic_id: id,
@@ -134,8 +139,127 @@ impl Registers {
             icr: 0,
             lvt: [0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000, 0x1_0000],
         };
+        proof {
+            lemma_power_up(id);
+        }
         assert(r@.lvt =~= Seq::new(7, |_i: int| LVT_MASK));
         r
+    }
+
+    /// An INIT, or a change of mode to or from the disabled state: the IDs stay, and every other
+    /// register takes its power-up value (§13.4.7.3, §13.12.5.1).
+    pub fn init(&mut self)
+        ensures
+            final(self)@ == init(old(self)@),
+    {
+        let xapic_id = self.xapic_id;
+        *self = Registers::power_up(self.x2apic_id);
+        self.xapic_id = xapic_id;
+    }
+
+    /// The change from xAPIC to x2APIC mode: the registers keep their values, but the LDR, the
+    /// xAPIC ID, and ICR bits 63:32, which the SDM doesn't preserve, take their power-up values
+    /// (§13.12.5.1).
+    pub fn to_x2apic(&mut self)
+        ensures
+            transition_allows(old(self)@, ApicMode::XApic, ApicMode::X2Apic, final(self)@),
+    {
+        proof {
+            lemma_x2apic_icr(self.icr);
+            lemma_fixed_wf(self.fixed);
+        }
+        self.ldr = 0;
+        self.xapic_id = self.x2apic_id as u8;
+        self.icr &= 0xffff_ffff;
+    }
+
+    /// The timer mode that the LVT timer entry selects, its bits 18:17.
+    pub fn timer_mode(&self) -> (r: u64)
+        ensures
+            r == timer_mode(self@),
+    {
+        proof {
+            lemma_timer_mode(self.lvt[0]);
+        }
+        (self.lvt[0] as u64 >> 17u64) & 3
+    }
+
+    /// The timer's expiry, as the registers see it: unless the LVT timer entry is masked, the
+    /// vLAPIC takes the entry's vector as an edge-triggered fixed interrupt.
+    pub fn fire_timer(&mut self)
+        ensures
+            ({
+                let entry = old(self)@.lvt[lvt_index(hv_hwspec::lapic::regs::Lvt::Timer)];
+                if entry & LVT_MASK != 0 {
+                    final(self)@ == old(self)@
+                } else {
+                    &&& receive_fixed(
+                        old(self)@.ints,
+                        final(self)@.ints,
+                        (entry & 0xff) as u8,
+                        false,
+                    )
+                    &&& final(self)@ == (Apic { ints: final(self)@.ints, ..old(self)@ })
+                }
+            }),
+    {
+        let entry = self.lvt[0];
+        if entry & 0x1_0000 == 0 {
+            self.fixed.receive((entry & 0xff) as u8, false);
+        }
+    }
+
+    /// What the IPI send path needs of this vLAPIC: its IDs, its LDR and DFR, and whether it's
+    /// software-enabled.
+    pub fn dest(&self) -> (r: Dest)
+        ensures
+            dest_matches(r, self@),
+    {
+        Dest {
+            x2apic_id: self.x2apic_id,
+            xapic_id: self.xapic_id,
+            ldr: self.ldr,
+            dfr: self.dfr,
+            enabled: self.fixed.software_enabled(),
+        }
+    }
+
+    /// Records the errors that sending the IPI with ICR value `icr`, in x2APIC mode (if `x2apic`)
+    /// or in xAPIC mode, detects: a send-illegal-vector error for a fixed or lowest-priority IPI
+    /// with vector 0 to 15. The vLAPIC sends lowest-priority IPIs, so the IPI goes out.
+    pub fn send(&mut self, icr: u64, x2apic: bool)
+        ensures
+            send_allows(old(self)@.ints.errors, icr, x2apic, true, final(self)@.ints.errors),
+            final(self)@ == (Apic {
+                ints: Lapic { errors: final(self)@.ints.errors, ..old(self)@.ints },
+                ..old(self)@
+            }),
+    {
+        proof {
+            lemma_vector(icr);
+        }
+        let mode = delivery_mode(icr, x2apic);
+        if matches!(mode, Some(Delivery::Fixed) | Some(Delivery::LowestPriority)) && icr & 0xff
+            < 16 {
+            self.fixed.record_error(0x20);
+        }
+    }
+
+    /// Takes the IPI with ICR value `icr`, in x2APIC mode (if `x2apic`) or in xAPIC mode, as one of
+    /// its receivers: a fixed or lowest-priority IPI as an edge-triggered fixed interrupt with the
+    /// ICR's vector. The other delivery modes leave the registers as they are, for the VP to act
+    /// on.
+    pub fn accept(&mut self, icr: u64, x2apic: bool)
+        ensures
+            receive_allows(old(self)@, final(self)@, icr, x2apic),
+    {
+        proof {
+            lemma_vector(icr);
+        }
+        let mode = delivery_mode(icr, x2apic);
+        if matches!(mode, Some(Delivery::Fixed) | Some(Delivery::LowestPriority)) {
+            self.fixed.receive(icr as u8, false);
+        }
     }
 
     /// What reading `r` returns, in x2APIC mode (if `x2apic`) or in xAPIC mode. An x2APIC ICR read

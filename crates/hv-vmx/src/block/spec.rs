@@ -163,6 +163,18 @@ pub proof fn lemma_regs(r: Reg)
     set_int_range(0, 71).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
 }
 
+/// The view maps only well-formed registers: `regs` holds the registers numbered 0 to 70, each of
+/// which is well-formed.
+pub proof fn lemma_regs_wf(r: Reg)
+    requires
+        regs().contains(r),
+    ensures
+        r.wf(),
+{
+    lemma_int_range(0, 71);
+    set_int_range(0, 71).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
+}
+
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
 /// before, and the rest of the shadow that hv-virt sees is unchanged; only the interrupt shadow's
 /// kind may change (`same_blocking`). Opaque, so that callers frame a register by name rather
@@ -250,18 +262,18 @@ pub open spec fn frame_ok(a: u64, width: u64) -> bool {
     a & 0xfff == 0 && a >> width == 0
 }
 
-/// The bitmaps of a filter at `pa`, I/O bitmaps A and B and the MSR bitmap in the three frames
-/// from `pa`, lie below 2^`width` (`ControlBlock::filter_wf`).
-pub open spec fn filter_frames_ok(pa: u64, width: u64) -> bool {
-    &&& frame_ok(pa, width)
-    &&& frame_ok((pa + 0x1000) as u64, width)
-    &&& frame_ok((pa + 0x2000) as u64, width)
+/// The bitmaps of a filter whose I/O bitmaps A and B are the two frames from `io_pa` and whose MSR
+/// bitmap is the frame at `msr_pa` lie below 2^`width` (`ControlBlock::filter_wf`).
+pub open spec fn filter_frames_ok(io_pa: u64, msr_pa: u64, width: u64) -> bool {
+    &&& frame_ok(io_pa, width)
+    &&& frame_ok((io_pa + 0x1000) as u64, width)
+    &&& frame_ok(msr_pa, width)
 }
 
 impl Block {
     /// Guest register `r`, for a well-formed `r`: the general registers but RSP in the shadow's
-    /// array, CR2, DR0 to DR3, and DR6 beside the VMCS, and the others in their VMCS fields. The
-    /// descriptor-table limits have 16 bits.
+    /// array, CR2, DR0 to DR3, and DR6 in its soft registers, and the others in their VMCS
+    /// fields. The descriptor-table limits have 16 bits.
     pub open(crate) spec fn reg_view(&self, r: Reg) -> u64 {
         let g = self.vmcs.checked.guest;
         let u = self.vmcs.unchecked;
@@ -274,11 +286,11 @@ impl Block {
             Reg::Rip => g.rip,
             Reg::Rflags => g.rflags,
             Reg::Cr0 => g.cr0,
-            Reg::Cr2 => self.cr2,
+            Reg::Cr2 => self.vmcs.soft.cr2,
             Reg::Cr3 => g.cr3,
             Reg::Cr4 => g.cr4,
-            Reg::Dr(n) => self.dr@[n as int],
-            Reg::Dr6 => self.dr6,
+            Reg::Dr(n) => self.vmcs.soft.dr@[n as int],
+            Reg::Dr6 => self.vmcs.soft.dr6,
             Reg::Dr7 => g.dr7,
             Reg::PendingDebug => view::pending_debug(g.pending_debug),
             Reg::Efer => g.efer,

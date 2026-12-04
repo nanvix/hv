@@ -18,11 +18,13 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
+#[cfg(feature = "test-child")]
+use crate::child_smoke;
 use crate::percpu::{self, PerCpu, Role};
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
-use crate::{apic, idt, paging, sipi, stacks, tsc, vmx};
+use crate::{apic, idt, paging, root, stacks, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
 /// gets to claim its start and then to come online, in microseconds.
@@ -77,8 +79,8 @@ fn settle(index: u32) -> bool {
 
 /// An AP's entry from the trampoline: it claims its start, moves onto hv's page tables, whose root
 /// is `root`, sets itself up, comes online, and parks. Until it moves, the startup page tables map
-/// only hv's image and the direct map. A CPU that runs a root vCPU parks until the root starts the
-/// vCPU.
+/// only hv's image and the direct map. A CPU that runs a root vCPU runs it instead of parking
+/// (`root::run`), and the vCPU waits for the root to start it.
 extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     if !settle(cpu.index) {
         // The bootstrap processor gave up on this AP, and its INIT is on the way.
@@ -97,15 +99,21 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         // it started the APs.
         unsafe { vmx::start(cpu) };
         #[cfg(feature = "test-vmx")]
-        // SAFETY: this is the CPU's own data.
+        // SAFETY: this is the CPU's own data, and it isn't online yet.
         unsafe {
             vmx_smoke::run(cpu)
+        };
+        #[cfg(feature = "test-child")]
+        // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds its
+        // VMX state.
+        unsafe {
+            child_smoke::migrate(cpu)
         };
         cpu.online.store(true, Ordering::Release);
         #[cfg(feature = "test-hang")]
         crate::hooks::hang(cpu);
         if cpu.role == Role::Root {
-            sipi::run_ap(cpu);
+            root::run(cpu, None);
         }
     }
     park()

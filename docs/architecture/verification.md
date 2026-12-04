@@ -59,8 +59,9 @@ flowchart LR
 - **Address spaces.** The root's is the identity map over the frames it may access. A child's translates only to
   frames shared with it, each from a single guest frame.
 - **Device domains.** A domain translates DMA for its devices, never beyond its owner's address space. The root's
-  identity domain covers the same frames as its address space, child memory included: children trust the root, so
-  its devices are kept only from hv's frames and its pool.
+  identity domain covers the root's address space below the end of the memory that the platform describes (the
+  first 4 GiB, RAM, hv's regions, and the RMRRs), child memory included: children trust the root, so below that end
+  its devices are kept only from hv's frames and its pool ([boot](boot.md#vt-d-first)).
 - **Run ownership.** A child VP runs on at most one CPU, and each CPU runs its root VP or the one child VP that root
   VP dispatched.
 - **Invalidation.** CPUs cache translations under their partition's tag. A call that removes translations or rights
@@ -77,7 +78,7 @@ flowchart LR
   call does bounded work: a partition is deleted only once the root has unmapped its memory and deleted its VPs.
 
 The global invariant holds in every initial state and after every step, and it implies T1–T5 and T10. It assumes
-the boot preconditions: hv refuses to start while a chipset or firmware lock bit is open, and SMT is off unless
+the boot preconditions: firmware closed the host bridge's registers, which hv checks at boot, and SMT is off unless
 enabled explicitly.
 
 T6 is stated over what a child observes, its view (owner decision, 2026-12-03): its VPs' architectural state,
@@ -133,11 +134,14 @@ root devices may DMA into it, and the VMMs can do zero-copy I/O. T3 allows this,
 `Shared(Root, P)`, and T2 still keeps every device away from `Hv` and `HvPool` frames.
 
 **The boot preconditions.** hv establishes the global invariant at boot, and only on a platform that the hardware
-models describe. It refuses to start while a chipset or firmware lock bit is open, because the root could then remap
-memory or move the IOMMU's registers underneath the models. It also refuses to start unless VT-d supports draining
-and needs no write-buffer flushing (RWBF = 0), as the VT-d models assume, and it refuses units in caching mode
-(CM = 1), which may cache non-present entries ([boot](boot.md#vt-d-first)). If QEMU's q35 machine leaves the lock
-bits open, an explicit, documented dev-only override lets hv start there, without that guarantee.
+models describe. It refuses to start unless firmware closed the host bridge's registers, because the root could
+otherwise remap memory or move the IOMMU's registers underneath the models. It checks them by the host bridge's
+family: its lock bits, and on the families that have it, MSR_BIOS_DONE's IA_UNTRUSTED, which keeps every
+host-bridge register read-only outside SMM. It refuses a family that it doesn't know, which, until its table of
+families lands, is every one. hv also refuses to start unless VT-d supports draining and needs no write-buffer
+flushing (RWBF = 0), as the VT-d models assume, and it refuses units in caching mode (CM = 1), which may cache
+non-present entries ([boot](boot.md#vt-d-first)). QEMU's q35 machine has no such locks, so an explicit, documented
+dev-only override lets hv start there, without that guarantee.
 
 **Re-entering a guest (T8).** A VM exit saves guest state that the guest chose, so hv doesn't assume that it passes
 the entry checks again: the backend checks the saved state against an executable refinement of the entry checks, and
@@ -197,6 +201,7 @@ Every CPU runs hv code concurrently, and the shared protocols are proven with Ve
 and ghost atomics:
 - the ticket spinlock;
 - the generation-numbered per-CPU mailboxes, with acks and retries;
+- the per-CPU INIT/SIPI latches of the root's vCPUs, which hand their CPU every latched signal once, in order;
 - the TLB shootdown protocol, for unmaps and deposits;
 - the VP run-owner state machine.
 
@@ -235,10 +240,12 @@ level as it gets there, and it caches paging-structure entries that later walks 
 - An unmap's memories only lose frames, so a table that it drops stays out of every later memory, unwritten, while
   the partition table keeps it free until the unmap's invalidation.
 
-The cache model takes two facts about physical memory as hypotheses, which [composition](../composition.md) argues
-under "TLB fills": an EPT's tables in memory hold its current memory, and a dropped table reads as not present.
-A write to a frame that holds none of those tables keeps both, and a proof that guests' writes between calls reach
-none of them, since the tables lie in hv's frames, is in review.
+The cache model takes two facts about physical memory as hypotheses: an EPT's tables in memory hold its current
+memory, and a dropped table reads as not present. A write to a frame that holds none of those tables keeps both, and
+every table lies in hv's own memory, which neither a guest nor a device can write (T2). So proofs show that guests'
+and devices' writes between calls keep both facts, and keep the IOMMUs' tables and caches within bounds too.
+[Composition](../composition.md) argues the rest, under "TLB fills": that every change of physical memory is a write
+that a model allows, the writes during a call, and devices' writes while hv is partway through a hide or a reveal.
 
 The table's invariant also keeps the pool frames that hold metadata out of reach of what the root's CPUs and devices
 may still cache (T4's pool side). It records the root's generation at its last invalidation, which every CPU that
@@ -278,8 +285,9 @@ memory meanwhile holds the old tables unchanged, and then one write links it.
   its calls on another's. They carry only the root's decisions, never register state, and T6 leaves them out, as it
   does timing.
 - Hardware behavior beyond the models, errata, firmware, and SMM.
-- Whether the lock bits that hv checks cover every register that could remap memory or move the IOMMU: the
-  [threat model](../threat-model.md) assumes they do.
+- Whether the locks that hv checks, on the host-bridge families that it accepts, cover every register that could
+  remap memory or move the IOMMU: the [threat model](../threat-model.md) assumes they do, as the families'
+  datasheets say.
 - The root-side software, and the root's behavior toward its children, including its devices' DMA into their RAM.
 - Liveness and timing: for example, how long a shootdown takes.
 - That hv meets the end-to-end obligation ([above](#the-abstract-model)). Each verified crate refines its own

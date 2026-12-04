@@ -46,6 +46,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            super::o1::call::kept(*final(self), *old(self)),
             ({
                 let rep = Rep::Deposit { frame: frame as nat };
                 let f = frame as nat;
@@ -99,11 +100,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if self.root.ept.hide(frame).is_err() {
             proof {
                 super::proofs::lemma_quarantine_kept(before, *self);
+                super::o1::drops::lemma_drops_root(before, *self);
                 super::coverage::lemma_covers_root_same(before, *self);
                 super::pool_side::lemma_hidden_same(before, *self);
                 super::o1::table::lemma_discs_root(before, *self);
                 super::o1::release::lemma_unreached_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
+                super::o1::call::lemma_kept_root(before, *self);
             }
             return (Err(Error::InsufficientMemory), pre);
         }
@@ -111,6 +114,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         if self.root.iommu.hide(frame).is_err() {
             self.root.ept.reveal(frame);
             proof {
+                super::o1::drops::lemma_drops_root_twice(before, hidden, *self);
                 assert(self.root.ept.view() =~= before.root.ept.view());
                 lemma_old_or_new_chain(
                     before.root.ept.memories(),
@@ -134,13 +138,22 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::o1::table::lemma_discs_root(before, *self);
                 super::o1::release::lemma_unreached_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
+                super::o1::call::lemma_domain_same(before.root.iommu, self.root.iommu);
+                hv_paging::table::proofs::lemma_growing_concat(
+                    hidden.root.ept.history(),
+                    before.root.ept.history().len() - 1,
+                    self.root.ept.history(),
+                );
+                super::o1::call::lemma_kept_root(before, *self);
             }
             return (Err(Error::InsufficientMemory), pre);
         }
+        let ghost domain_hid = self.root.iommu;
         if self.frames.deposit(frame).is_err() {
             self.root.iommu.reveal(frame);
             self.root.ept.reveal(frame);
             proof {
+                super::o1::drops::lemma_drops_root_twice(before, hidden, *self);
                 assert(self.root.ept.view() =~= before.root.ept.view());
                 assert(self.root.iommu.view() =~= before.root.iommu.view());
                 lemma_old_or_new_chain(
@@ -165,6 +178,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::o1::table::lemma_discs_root(before, *self);
                 super::o1::release::lemma_unreached_kept(before, *self);
                 proofs::lemma_unchanged(before, *self, pre@);
+                super::o1::call::lemma_domain_hide(before.root.iommu, domain_hid, frame as nat);
+                super::o1::call::lemma_domain_reveal(domain_hid, self.root.iommu, frame as nat);
+                super::o1::call::lemma_domain_kept_trans(
+                    before.root.iommu,
+                    domain_hid,
+                    self.root.iommu,
+                );
+                hv_paging::table::proofs::lemma_growing_concat(
+                    hidden.root.ept.history(),
+                    before.root.ept.history().len() - 1,
+                    self.root.ept.history(),
+                );
+                super::o1::call::lemma_kept_root(before, *self);
             }
             return (Err(Error::InsufficientMemory), pre);
         }
@@ -191,7 +217,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_hidden_deposited(before, *self, frame as nat);
             super::o1::table::lemma_discs_root(before, *self);
             super::o1::release::lemma_unreached_kept(before, *self);
+            super::o1::drops::lemma_drops_root(before, mid);
+            super::o1::drops::lemma_drops_pended(mid, *self, 0);
             proofs::lemma_deposited(before, mid, *self, pre@, frame as nat);
+            super::o1::call::lemma_domain_hide(before.root.iommu, mid.root.iommu, frame as nat);
+            super::o1::call::lemma_kept_root(before, mid);
+            super::o1::call::lemma_kept_root(mid, *self);
+            super::o1::call::lemma_kept_trans(*self, mid, before);
         }
         (Ok(()), Ghost(deposit(pre@, frame as nat)))
     }
@@ -204,6 +236,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines_reps(r.1@),
+            super::o1::call::kept(*final(self), *old(self)),
             match r.0 {
                 Ok(frame) => {
                     &&& rep_ok(pre@, Rep::Withdraw, Output::Frame { frame: frame as nat })
@@ -222,6 +255,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         // A withdrawal takes a free pool frame, so the pending invalidation, if any, is done first:
         // no table that a CPU may still walk goes back to the root.
+        let ghost start = *self;
         self.finish_pending();
         let ghost before = *self;
         proof {
@@ -238,6 +272,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proof {
                     super::proofs::lemma_caches_kept(before, *self);
                     proofs::lemma_unchanged(before, *self, pre@);
+                    super::o1::call::lemma_kept_root(before, *self);
+                    super::o1::call::lemma_kept_trans(*self, before, start);
                 }
                 return (Err(Error::Invalid(Reason::NoResources)), pre);
             },
@@ -259,7 +295,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             super::pool_side::lemma_hidden_withdrawn(before, *self, frame as nat);
             super::o1::table::lemma_discs_root(before, *self);
             super::o1::release::lemma_unreached_kept(before, *self);
+            super::o1::drops::lemma_drops_root(before, *self);
             proofs::lemma_withdrawn(before, *self, pre@, frame as nat);
+            super::o1::call::lemma_domain_reveal(before.root.iommu, self.root.iommu, frame as nat);
+            super::o1::call::lemma_kept_root(before, *self);
+            super::o1::call::lemma_kept_trans(*self, before, start);
         }
         (Ok(frame), Ghost(withdraw(pre@, frame as nat)))
     }
