@@ -51,7 +51,7 @@ serial numbers, asset tags, and anything else that identifies the machine.
 - [ ] The disk-encryption recovery key of every internal disk is at hand, and the firmware settings are written
       down. Firmware changes and booting the USB stick change the TPM's measurements, so the machine's own OS may
       ask for the key on its next boot.
-- [ ] A USB stick of 8 GB or more whose contents may be lost.
+- [ ] A USB stick of 16 GB or more whose contents may be lost.
 - [ ] The USB image is built and written to the stick ([below](#the-usb-image)).
 - [ ] A way to see the consoles: the display shows hvloader, hv, and the root; a serial port or IPMI SOL, if the
       machine has one, shows hv's log on COM1 and the root's console on COM2.
@@ -68,11 +68,22 @@ serial numbers, asset tags, and anything else that identifies the machine.
 
 ```powershell
 cargo xtask rpms        # kernel-hv, hvdrv-kmod, hv-tools, ... in the build container
-cargo xtask images      # target/images/root.raw and root-boot/, with the Image Customizer
+cargo xtask images      # target/images/root.raw, root-boot/, child.raw and minimal/, with the Image Customizer
 cargo xtask image usb   # target/images/usb.raw; --release for the optimized hv and hvloader
 ```
 
-`usb.raw` is a GPT disk: the root disk's Azure Linux root partition, and an ESP that holds:
+`usb.raw` is a GPT disk of about 10 GiB, with four partitions:
+
+| Partition | GPT type | What it holds |
+|---|---|---|
+| `HV-ESP` (a FAT32 volume label) | EFI system partition | hvloader, hv, the root's and the minimal child's kernels and initramfs, and `hv.toml` (below) |
+| The root disk's root partition | Linux root (x86-64) | Azure Linux with `kernel-hv`, hvdrv, hvctl and OpenVMM, as `cargo xtask images` built it |
+| `HVCHILD` (a GPT partition name) | Linux filesystem data | The Azure Linux child's whole disk, `child.raw` with its own GPT, which OpenVMM opens as a child partition's disk |
+| `HVRESULTS` (both a GPT partition name and a FAT32 volume label) | Microsoft basic data | Empty: 4 GiB for unattended runs' plans and results (`--results-gib` picks another size). Windows reads it without tools |
+
+The first two keep the root disk's GUIDs, since the root's command line names its root partition by its GUID and its
+`/etc/fstab` names the ESP. The last two get GUIDs derived from the root disk's, so each image's are its own. The ESP
+holds:
 
 | ESP path | What it is |
 |---|---|
@@ -80,6 +91,7 @@ cargo xtask image usb   # target/images/usb.raw; --release for the optimized hv 
 | `\EFI\hv\hvloader.efi` | hvloader again, for a firmware boot entry |
 | `\EFI\hv\hv.elf` | hv |
 | `\EFI\hv\vmlinuz`, `\EFI\hv\initramfs.img` | The root's `kernel-hv` and its generic initramfs, which carries the USB storage drivers |
+| `\EFI\hv\minimal\vmlinuz`, `\EFI\hv\minimal\initramfs.img` | The minimal child ([Linux images](linux-images.md)), which the root's tests run as a child partition |
 | `\EFI\hv\hv.toml` | hvloader's configuration: hv's defaults, and the root's command line with `root=PARTUUID=…` |
 
 Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only setting: it never sets
@@ -122,10 +134,10 @@ size, and model, never by its number alone.
   sudo dd if=target/images/usb.raw of=/dev/sdX bs=4M conv=fsync status=progress
   ```
 
-Afterwards, the stick has a FAT32 volume labeled `HV-ESP` with `EFI\hv\hv.toml` on it. The image is smaller than
-the stick, so its backup GPT sits at the image's end, not the stick's: Linux logs that the alternate GPT header
-isn't at the end of the disk, and firmware uses the primary table. `sudo sgdisk -e /dev/sdX` moves the backup table
-to the end.
+Afterwards, the stick has a FAT32 volume labeled `HV-ESP` with `EFI\hv\hv.toml` on it, and an empty one labeled
+`HVRESULTS`. The image is smaller than the stick, so its backup GPT sits at the image's end, not the stick's: Linux
+logs that the alternate GPT header isn't at the end of the disk, and firmware uses the primary table. `sudo sgdisk
+-e /dev/sdX` moves the backup table to the end.
 
 ## Firmware settings (with the owner's approval)
 

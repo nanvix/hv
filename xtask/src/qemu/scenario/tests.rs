@@ -40,7 +40,15 @@ fn usb_scenarios_lay_their_root_disk_out_as_the_usb_image() {
     let root = "timeout-secs = 1\ndebug-exit = 0x10\n[root]\ndisk = \"target/images/root.raw\"\n\
         boot = \"target/images/root-boot\"\n";
     let usb = |text: &str| Scenario::parse(&format!("{root}{text}")).map(|scenario| scenario.usb);
-    assert_eq!(usb("[usb]\n").unwrap().unwrap().bus, Bus::Usb);
+    let plain = usb("[usb]\n").unwrap().unwrap();
+    assert_eq!(
+        (plain.bus, plain.child, plain.results_mib),
+        (Bus::Usb, None, 64)
+    );
+    let stick = usb("[usb]\nchild = \"target/images/child.raw\"\nresults-mib = 128\n");
+    let stick = stick.unwrap().unwrap();
+    assert_eq!(stick.child.as_deref(), Some("target/images/child.raw"));
+    assert_eq!(stick.results_mib, 128);
     assert_eq!(
         usb("[usb]\nbus = \"nvme\"\n").unwrap().unwrap().bus,
         Bus::Nvme
