@@ -54,7 +54,21 @@ pub proof fn lemma_dispatch(s: State, cpu: CpuId, v: VpRef, len: nat)
     ensures
         inv(dispatch(s, cpu, v, len)),
 {
-    let t = dispatch(s, cpu, v, len);
+    crate::exit::proofs::lemma_fresh(s, v);
+    lemma_enter(crate::exit::flush::fresh(s, v), cpu, v, len);
+}
+
+pub proof fn lemma_enter(s: State, cpu: CpuId, v: VpRef, len: nat)
+    requires
+        inv(s),
+        s.cpus.contains_key(cpu),
+        s.cpus[cpu].mode is Root,
+        idle_child_vp(s, v),
+        s.partitions[v.partition].phase is Finalized,
+    ensures
+        inv(enter(s, cpu, v, len)),
+{
+    let t = enter(s, cpu, v, len);
     let p = v.partition;
     assert(t.partitions.dom() =~= s.partitions.dom());
     assert(t.partitions[p].vps.dom() =~= s.partitions[p].vps.dom());
