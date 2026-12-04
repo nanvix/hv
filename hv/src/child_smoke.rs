@@ -38,6 +38,7 @@ use hv_vp::dispatch::{Binding, CHILD_VPID, dispatch};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 use vstd::prelude::{Ghost, Tracked};
+use vstd::raw_ptr::PointsTo;
 
 use crate::log::{error, info};
 use crate::percpu::PerCpu;
@@ -121,8 +122,12 @@ fn linear(pa: u64) -> u64 {
 struct Image;
 
 impl Records<Record<Block>> for Image {
-    fn exec_address(frame: u64) -> *mut Record<Block> {
-        linear(frame) as *mut Record<Block>
+    fn exec_page<T>(frame: u64) -> *mut T {
+        linear(frame) as *mut T
+    }
+
+    unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
+        Tracked::assume_new()
     }
 }
 
@@ -294,8 +299,18 @@ fn child_block(vmx: &Cpu, filter: &Filter, region: *mut Region) -> Block {
 /// Puts the VP of control block `block`, with its record in frame `record`, idle in slot `i` of
 /// partition 0 of `directory`.
 fn park(directory: &Directory<Record<Block>, Image>, i: u64, record: *mut Frame, block: Block) {
+    // The smoke's host switches no XSAVE state and answers CPUID itself, so the record names no
+    // run page, XSAVE area, or CPUID table.
+    let record_of = Record::new(
+        block,
+        [0; 2],
+        0,
+        Tracked::assume_new(),
+        0,
+        Tracked::assume_new(),
+    );
     // SAFETY: the frame is the record's, and nothing reads it yet.
-    unsafe { (*record).0.write(Record::new(block)) };
+    unsafe { (*record).0.write(record_of) };
     let slot = directory.slot(0, i);
     // The record's frame holds the record, and the directory owns it from now on.
     let Ok(vp) = slot.create(physical(record as u64), Tracked::assume_new()) else {
