@@ -1,11 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! The diagnostics calls (class 5): LogRead reads hv's log, and Stats its counters.
+//! The diagnostics calls (class 5): LogRead reads hv's log, and Stats its counters, its VM exits,
+//! and its frame census.
 
 use vstd::prelude::*;
 
-use hv_abi_verus::diag::{HvStats, PartitionStats, VpStats, call_code, stats_scope};
+use hv_abi_verus::diag::{
+    EXIT_REASONS, ExitStats, FrameStats, HvStats, PartitionStats, VpStats, call_code, stats_scope,
+};
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
 use hv_abi_verus::hypercall::{Status, status};
@@ -168,6 +171,12 @@ fn stats<H: DiagCalls>(
             Ok(stats) => (status::SUCCESS, write_vp(output, &stats), bytes),
             Err(s) => (s, 0, bytes),
         }
+    } else if scope == stats_scope::EXITS.0 && partition == 0 && index == 0 {
+        let stats = h.exit_stats();
+        (status::SUCCESS, write_exits(output, &stats), bytes)
+    } else if scope == stats_scope::FRAMES.0 && partition == 0 && index == 0 {
+        let stats = h.frame_stats();
+        (status::SUCCESS, write_frames(output, &stats), bytes)
     } else {
         (status::INVALID_PARAMETER, 0, bytes)
     }
@@ -209,6 +218,41 @@ fn write_vp(output: &mut Page, stats: &VpStats) -> (length: usize)
     page::write_u64(output, 16, stats.interrupted);
     page::write_u64(output, 24, stats.hv_exits);
     32
+}
+
+/// Writes hv's VM exits to the start of `output`, each basic exit reason's root and children
+/// counts in turn, and returns their length.
+fn write_exits(output: &mut Page, stats: &ExitStats) -> (length: usize)
+    ensures
+        length == 16 * EXIT_REASONS,
+{
+    let mut reason: usize = 0;
+    while reason < EXIT_REASONS
+        invariant
+            reason <= EXIT_REASONS,
+        decreases EXIT_REASONS - reason,
+    {
+        page::write_u64(output, 16 * reason, stats.reasons[reason].root);
+        page::write_u64(output, 16 * reason + 8, stats.reasons[reason].children);
+        reason += 1;
+    }
+    16 * EXIT_REASONS
+}
+
+/// Writes the frame census to the start of `output`, in `FrameStats`' order, and returns its
+/// length.
+fn write_frames(output: &mut Page, stats: &FrameStats) -> (length: usize)
+    ensures
+        length == 56,
+{
+    page::write_u64(output, 0, stats.frames);
+    page::write_u64(output, 8, stats.hv);
+    page::write_u64(output, 16, stats.root);
+    page::write_u64(output, 24, stats.shared);
+    page::write_u64(output, 32, stats.pool_free);
+    page::write_u64(output, 40, stats.pool_used);
+    page::write_u64(output, 48, stats.reserved);
+    56
 }
 
 } // verus!
