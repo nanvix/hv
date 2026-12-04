@@ -218,6 +218,14 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
   itself, though, so where firmware enabled SGX, a root that ignores its CPUID could still execute it. Trapping
   it, so that it raises #UD, is later hardening (`perf-hardening`), once hv's hardware model covers ENCLS exiting.
 
+These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
+memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
+states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
+policies answer as hv-spec's handlings say. That proof covers the platforms whose FADT names no SMI command port: hv
+refuses to start where another kind of sleep register exists, and it polices firmware's S4BIOS request at the SMI
+command port, which the proof doesn't cover yet. hv-vp proves what T3 needs of the ICR's emulation: no physical INIT
+or SIPI, and IPIs only to root vCPUs.
+
 | Intercept | Why | Effect |
 |---|---|---|
 | VMX instructions | No nested virtualization in partitions | Inject #UD |
@@ -240,13 +248,14 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
 | COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
+| Port I/O that wraps past FFFFh | Every filter intercepts it, and the ports that it reaches from 0 again could be ones that hv polices | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |
 | HLT, MWAIT, and MONITOR, under nested VMX | Hyper-V forces these exits | HLT re-enters the root active, past the instruction, because WHPX fails every entry in the HLT activity state, so the root's idle loop spins through HLT exits there ([halted state](virtualization-interface.md#capabilities-and-the-nested-vmx-fallbacks)); MONITOR and MWAIT are hidden |
 | PAUSE, under another hypervisor | [The LAPIC contract](#the-lapic-contract): there, the root's interrupts may wait for its vCPU's next exit | hv re-enters the root past the PAUSE |
 | NMIs | The NMI policy | Mailbox work, or re-injection into the root |
 | EPT violations | The root reached memory that its identity EPT doesn't map: hv's frames, or the IOMMU's registers | A root failure: hv panics and resets the platform explicitly |
 | Triple fault | A root failure | hv panics and resets the platform explicitly |
-| Machine checks at VM entry | The root handles its own machine checks, as on bare metal ([crash diagnostics](crash-diagnostics.md#machine-checks)) | An entry that a machine check fails (exit reason 41) gets #MC, without an error code, ahead of the event that it would have delivered, which follows the #MC. A machine check while the root takes a double fault or another machine check would shut a processor down: hv resets the platform |
+| Machine checks at VM entry | The root handles its own machine checks, as on bare metal ([crash diagnostics](crash-diagnostics.md#machine-checks)) | An entry that a machine check fails (exit reason 41) gets #MC, without an error code, ahead of the event that it would have delivered: an NMI or an external interrupt follows the #MC, and an exception or a software event is discarded, as the processor discards one that a machine check outranks. A machine check while the root takes another machine check would shut a processor down: hv resets the platform |
 
 ## Design rationale
 
@@ -275,8 +284,6 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 ## Open points
 
 - The `IA32_FEATURE_CONTROL` and TXT cases at boot, such as a CPU whose firmware locked VMX off (`vmx-enable`).
-- Sleep control outside I/O space, such as a hardware-reduced FADT's sleep control register or PM1 control
-  registers in memory space: hv must police it too, or refuse to start (`root-vmx`).
 - hv-managed early microcode (not scheduled).
 
 Related: [boot](boot.md), [memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md).
