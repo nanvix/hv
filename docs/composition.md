@@ -437,10 +437,11 @@ the VP records' state, the slots' events, and the partitions' MSR policy (#1298)
 over its pool's frames (`hv/src/world.rs`, #1299), the children's filter (#1302), the VP port's first layers, with
 #810's control block, built and verified on two trusted primitives (#821), the policy (#845, #847, #857, #858), the
 register layers (#865 to #907), TranslateGva's walk over the child's memory, with its tests (#1290, #1294, #1297,
-#1300, #1301), and the port's register page and state (#1310, #1311), and the glue's side of Stats' exits and frames
-scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679). In review:
-- the ports: the rest of the VP directory's port implementation, its frame helpers and proofs, and its implementation
-  (#1312 to #1314); the blocks glue comes with the VP port;
+#1300, #1301), and the port's register page, state, and frame helpers (#1310, #1311, #1312), and the glue's side of
+Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123,
+#679). In review:
+- the ports: the rest of the VP directory's port implementation, its entry readers with the rest of its proofs, and
+  its implementation (#1313, #1314); the blocks glue comes with the VP port;
 - DispatchVp (#774) and the MTRR arm (#758);
 - #749, which implements `Table::census` over `Partitions::census`.
 
