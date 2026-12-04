@@ -736,4 +736,28 @@ pub(crate) proof fn lemma_kept_view(pre: Block, post: Block)
     lemma_regs(Reg::Cr4);
 }
 
+/// Writing a block's host state, its controls, and the host's IA32_SYSENTER_CS keeps the registers
+/// that its view shows (`Block::reg_view`), which read none of those. `Processor::ready` gets this
+/// from here, where the registers' map is compared on its own.
+pub(crate) proof fn lemma_same_regs(pre: Block, post: Block)
+    requires
+        post.vmcs.checked.guest == pre.vmcs.checked.guest,
+        post.vmcs.unchecked == (crate::vmcs::Unchecked {
+            host_sysenter_cs: post.vmcs.unchecked.host_sysenter_cs,
+            ..pre.vmcs.unchecked
+        }),
+        post == (Block {
+            vmcs: crate::vmcs::Vmcs {
+                checked: post.vmcs.checked,
+                unchecked: post.vmcs.unchecked,
+                ..pre.vmcs
+            },
+            ..pre
+        }),
+    ensures
+        post.guest().regs == pre.guest().regs,
+{
+    assert(post.guest().regs =~= pre.guest().regs);
+}
+
 } // verus!
