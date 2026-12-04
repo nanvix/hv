@@ -105,6 +105,13 @@ timer, and with it, on Hyper-V's reference TSC page. OpenVMM exits when the chil
 it runs with `--guest-shutdown-action exit`. With `panic=-1` on the child's command line, a panic
 resets the child, and `--guest-reset-action exit:<code>` then ends OpenVMM with that code.
 
+Under hv, the child scenarios also put `no_timer_check` on the minimal child's command line.
+Without `--hv`, Linux checks at boot that the PIT's ticks reach it through the I/O APIC
+(`timer_irq_works`): enough of them must arrive within a time that it measures on the TSC, before
+it knows the TSC's frequency. Each tick costs the child several exits, slow under nested
+virtualization, so late ticks fail the check and the kernel panics with "IO-APIC + timer doesn't
+work!", though the route works. Linux skips the check itself on Hyper-V.
+
 The initramfs images are generic (dracut `hostonly="no"`): Azure Linux defaults to host-only
 images, which would carry only the drivers of the machine that built them.
 
