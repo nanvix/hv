@@ -104,7 +104,11 @@ than a VMCB field:
 - **Activity:** the VMCB has no activity state, so every entry starts the guest active. A guest that halts
   natively, as the root does, resumes past its HLT after the exit that woke it.
 - **The intercept filter:** the MSR permission map (two bits per MSR, over three ranges) and the I/O permission map,
-  which a partition's blocks share, as VMX's bitmaps are shared.
+  which a partition's blocks share, as VMX's bitmaps are shared. The map's third range, C001_0000h to C001_1FFFh,
+  holds AMD's system MSRs, VM_CR and VM_HSAVE_PA among them. VMX's bitmaps don't cover it, so every access there
+  exits on VMX, and the backend keeps it that way: it leaves the range out of what a policy decides and intercepts
+  all of it. It also intercepts IA32_EFER whatever the policy says, and completes, itself, an EFER access that the
+  policy lets run natively, against the VMCB's EFER, with SVME kept set there.
 
 Load and clear have no hardware step: a VMCB holds no state on a CPU between runs, since the clean bits stay 0, so
 VP migration needs nothing beyond the interface's rules. A VMCB enables nothing beyond nested paging: no LBR or
