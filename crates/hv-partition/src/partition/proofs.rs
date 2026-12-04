@@ -27,6 +27,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         t.frames.wf(),
         t.frames@ == s.frames,
         t.root.ept.wf(),
+        t.frames@.contains_key(t.root.ept.root_table()),
+        t.frames@[t.root.ept.root_table()] is Hv,
         t.root.iommu.wf(),
         t.root.ept.view() == root_identity(t.frames@, Perms::all()),
         t.root.iommu.view() == root_identity(t.frames@, Perms::dma()),
@@ -58,7 +60,8 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
     assert forall|p: PartitionId| #[trigger] t.vps.phase(p) == t.phase(p) by {}
     assert forall|p: PartitionId, i: nat|
         #![trigger t.vps.vps(p)[i]]
-        t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle by {
+        t.vps.vps(p).contains_key(i) implies t.vps.vps(p)[i].run is Idle && i
+        < crate::ports::vps::MAX_VPS by {
         assert(t.vps.vps(p).dom().is_empty());
     }
     assert forall|p: PartitionId| p != ROOT implies (#[trigger] s.partitions.contains_key(p)
@@ -618,6 +621,7 @@ pub(super) proof fn lemma_caches_kept<A: AddressSpace, S: Shootdown, E: RootEpt,
     coverage::lemma_covers_kept(before, after);
     pool_side::lemma_hidden_kept(before, after);
     super::o1::table::lemma_discs_kept(before, after);
+    super::o1::release::lemma_unreached_kept(before, after);
 }
 
 /// With no invalidation pending, no frame is quarantined.
@@ -742,6 +746,7 @@ pub(super) proof fn lemma_finished<A: AddressSpace, S: Shootdown, E: RootEpt, I:
     coverage::lemma_covers_kept(before, after);
     pool_side::lemma_hidden_kept(before, after);
     super::o1::table::lemma_discs_kept(before, after);
+    super::o1::release::lemma_unreached_kept(before, after);
 }
 
 /// A frame is a VP's run page exactly when it's in the run page of one of the VP directory's VPs:
