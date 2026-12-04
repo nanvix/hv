@@ -75,3 +75,57 @@ fn xapic_writes() {
     assert_eq!(r.write(Reg::Dfr, false, 0x0fff_ffff), Effect::None);
     assert_eq!(r.read(Reg::Dfr, false), 0x0fff_ffff);
 }
+
+#[test]
+fn msr_accesses() {
+    let mut r = Registers::power_up(1);
+    assert_eq!(r.wrmsr(0x80f, 0x1ff), Some(Effect::None));
+    assert_eq!(r.wrmsr(0x808, 0x45), Some(Effect::None));
+    // A fault changes nothing.
+    assert_eq!(r.wrmsr(0x808, 0x100), None);
+    assert_eq!(r.rdmsr(0x808), Some(0x45));
+    assert_eq!(r.rdmsr(0x80b), None);
+    // The ICR reads back all 64 bits, and the LDR the logical ID: cluster 0, bit 1.
+    assert_eq!(
+        r.wrmsr(0x830, 0x2_0000_10fe),
+        Some(Effect::Ipi(0x2_0000_10fe))
+    );
+    assert_eq!(r.rdmsr(0x830), Some(0x2_0000_10fe));
+    assert_eq!(r.rdmsr(0x80d), Some(2));
+}
+
+#[test]
+fn xapic_page_accesses() {
+    let mut r = Registers::power_up(3);
+    assert_eq!(r.xapic_write(0x31, 0x0300_0000), Effect::None);
+    assert_eq!(
+        r.xapic_write(0x30, 0x10fe),
+        Effect::Ipi(0x0300_0000_0000_00fe)
+    );
+    assert_eq!(r.xapic_read(0x30), 0xfe);
+    assert_eq!(r.xapic_read(0x31), 0x0300_0000);
+    // Reserved offsets ignore writes and read 0, and so does the write-only EOI register.
+    assert_eq!(r.xapic_write(0x9, 0xffff_ffff), Effect::None);
+    assert_eq!(r.xapic_read(0x9), 0);
+    assert_eq!(r.xapic_read(0xb), 0);
+}
+
+#[test]
+fn sends_and_accepts_ipis() {
+    let mut r = Registers::power_up(2);
+    assert_eq!(r.write(Reg::Svr, true, 0x1ff), Effect::None);
+    let d = r.dest();
+    assert!(d.enabled && d.x2apic_id == 2 && d.xapic_id == 2);
+    // Sending a fixed IPI with vector 5 records a send-illegal-vector error; an NMI's vector
+    // doesn't count.
+    r.send(0x405, true);
+    r.send(0x5, true);
+    assert_eq!(r.write(Reg::Esr, true, 0), Effect::None);
+    assert_eq!(r.read(Reg::Esr, true), 0x20);
+    // A receiver takes a fixed IPI, even a level-triggered one, as edge-triggered; an NMI leaves
+    // its registers alone.
+    r.accept(0xc041, true);
+    r.accept(0x442, true);
+    assert_eq!(r.read(Reg::Irr(2), true), 0b10);
+    assert_eq!(r.read(Reg::Tmr(2), true), 0);
+}

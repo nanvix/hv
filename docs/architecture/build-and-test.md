@@ -246,8 +246,9 @@ no executable form, so a target checks the outcomes that the documentation state
 - A target may also start from files elsewhere in the repository (`[package.metadata.seeds]` in `fuzz/Cargo.toml`):
   the ACPI parsers' targets start from the QEMU fixtures' tables, which hv-acpi's tests read where they are.
 - The targets on main fuzz each ACPI table parser, the guest page-table walker, and the partition table's partition,
-  memory, and pool calls, as the root's VMCALLs reach them. That last target runs over doubles of the table's ports,
-  which fail on demand where the real ports can (a split that finds no table, a drain that times out), and assert
+  memory, and pool calls, as the root's VMCALLs reach them. That last target runs over hv-partition's own doubles of
+  the table's ports, which its host tests use too, so a port change that updates them keeps both building. The
+  doubles fail on demand where the real ports can (a split that finds no table, a drain that times out), and assert
   the preconditions that each port's specification gives the verified code.
 
 ## Design rationale
