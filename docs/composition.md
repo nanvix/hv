@@ -26,7 +26,8 @@ updates this page, as it updates TRUSTED.md's rows.
 state. It's taken at boundaries where no CPU is between a hypercall's linearization point and the end of its
 shootdown. hv's execution divides into transitions as follows. That each one meets `refines` is the composition
 that stays unproven; see each path's "Nothing checks".
-- **The start** is the state in which boot has handed every CPU to its root VP (in review: #607 to #610):
+- **The start** is the state in which boot has handed every CPU to its root VP (#607 and #608 on main, #610 in
+  review):
   - the bootstrap processor is about to enter the root;
   - each AP runs its root VP, parked in wait-for-SIPI;
   - nothing is cached yet: no TLB or IOTLB entries, and no flushed generations.
@@ -40,9 +41,9 @@ that stays unproven; see each path's "Nothing checks".
     register windows, MCHBAR, and PCIEXBAR, which have no lock bit (provisional scope, pending the owner);
   - the root's intercepts (`root_intercepts`) are hv's root policies, and they confine the root
     (`intercepts::confines`, T3). That needs the policies' description and its proof (#1104), hv-vp's proof that its
-    ICR emulation meets `ipi_confined` (#1135), both on main, and boot's refusal of sleep registers that hv doesn't
-    police (#608). Until #608's policy for the SMI command port lands with acpi-root-view's follow-up, the proof
-    covers only platforms whose FADT names no SMI command port.
+    ICR emulation meets `ipi_confined` (#1135), and boot's refusal of sleep registers that hv doesn't police (#608,
+    #1268), all on main. Until the proof's SMI command port case lands (#1269), it covers only platforms whose FADT
+    names no SMI command port.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -118,9 +119,10 @@ The rest is the composition's:
 The run loop's part is to carry `memory_ok`, what the CPUs cache (`cpus_ok`), and each IOMMU's caches from one call
 to the next, from the start state, in which nothing is cached. What guests and devices reach depends on the caches
 that T4 bounds, so the facts hold together, step by step. `system_ok`, an invariant of the machine between calls,
-is on main with hardware's steps, which keep it (#1188). In review: a CPU between two partitions (#1199), and the
-run loop's protocol steps (#1206), purges, and the calls that change no EPT (#1207), which keep it. The IOMMUs'
-fill, evict, and drain steps reached the port with #1171.
+is on main, with what keeps it: hardware's steps (#1188), a CPU between two partitions (#1199), the run loop's
+protocol steps (#1206), purges, and the calls that change no EPT (#1207). The calls that change an EPT are to reach
+it through hv-hypercall's `Model::kept`, which every component call keeps (#1220). The IOMMUs' fill, evict, and
+drain steps reached the port with #1171.
 
 ## Boot
 
@@ -180,13 +182,15 @@ Nothing checks:
 - that nothing allocates before `memory::init`;
 - the order itself, beyond boot-smoke and smp-smoke running it end to end.
 
-On `main`, hv stops after the kick round trips. In review:
-- #508 publishes the capabilities that all CPUs share (`hv_vmx::offer::meet`) once the APs are online;
-- #549 builds the frame table, starts VT-d and the run-time frames between the DMAR parse and `paging::build`, and
-  maps the VT-d register windows;
-- #607 builds the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it;
-- #742 loads the root's kernel;
-- #866 and #906 make `stop::fatal` report and reset once, with the first caller winning.
+On `main`, hv stops after the kick round trips, once it has:
+- published the capabilities that all CPUs share (`hv_vmx::offer::meet`) once the APs are online (#508);
+- built the frame table and started VT-d (#544, #1235), and the run-time frames, with the deposit pool that hv.toml
+  sizes (#549);
+- built the root's EPT and MTRR shadow at boot, over that frame table, once `vtd::start` has used it (#607), and
+  published the root's policies and intercept filter (#608).
+
+`stop::fatal` reports and resets once, with the first caller winning (#866, #906). In review: #610 runs the root's
+vCPUs, and #742 loads the root's kernel.
 
 ## NMIs and VM exits
 
@@ -202,10 +206,10 @@ which reads the exit and the guest state back.
 
 - Verified: `run` enters only with a shadow that passes hv-hwspec's VM-entry checks, and the VMCS that the entry
   finds passes them too (T8; `hv_vmx::run::proofs::lemma_t8`, #894, #899).
-- In review, hv-vmx's hv-virt backend (#332 to #816) adds more:
+- On main too, hv-vmx's hv-virt backend (#332 to #816) adds more:
   - `Processor::enter` rechecks the state that an exit saved;
   - it switches CR2, DR0 to DR3 and DR6 (#816), keeps the CR bits that hv owns, and drops the NMI blocking of an
-    interrupted NMI delivery (#802);
+    interrupted NMI delivery (#785, which superseded #802);
   - the run loops' entry gate (#572) and the speculative-execution mitigations (#665) come with it.
 - Obligations of the wiring:
   - the VMCS is current on this CPU (`load`), and only this CPU uses it;
@@ -221,8 +225,8 @@ which reads the exit and the guest state back.
 
 ## The root run loop (in review)
 
-`hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608 and #610, with INIT and SIPI from
-the #398 line and #684/#685, and the MTRR arm in #758.
+`hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607 and #608, on main, and #610, with INIT
+and SIPI from the #398 line and #684/#685, and the MTRR arm in #758.
 
 - **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT and the MTRR shadow over the
   frame table (#607). It takes the table as `frames::table` built it, after `vtd::start`, so VT-d keeps devices out
@@ -268,8 +272,8 @@ Nothing checks:
 ## The child run loop: DispatchVp (in review)
 
 `hv/src/world.rs` ([partitions and the world switch](architecture/partitions-and-world-switch.md)): #729 and #774,
-with hv-vp's dispatcher in #632 to #682, #748 and #881, and the token that parks a shut-down VP (#1031, merged into
-the integration branch).
+with hv-vp's dispatcher (#632 to #682, with the shut-down token and the entry and exit hooks, #1196 and #1197, on
+main; #748 and #881 in review).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -327,10 +331,9 @@ Nothing checks:
 ## Hypercall entry (in review)
 
 `hv/src/hypercall.rs`: the glue is #679, hooked up in #749. Of the pieces it composes, the dispatcher (#375 to #589,
-and #755), the partition and memory calls' forwarders (#609, #611), and the VP calls' forwarders and first decodes
-(#675, #676, #683) are on main. In review:
-- the VP calls' adapters: #699 to #793 (#700, #709, #715, #791 and #792 decode the calls; #793 implements
-  `VpCalls`), with #1028 and #1085 above them;
+and #755), the partition and memory calls' forwarders (#609, #611), and the VP calls' adapters (#675 to #793: #676,
+#683, #700, #709, #715, #791 and #792 decode the calls, and #793 implements `VpCalls`), with #1028 and #1085 above
+them, are on main. In review:
 - the ports: #678, #680, #691/#701, #727/#729, and #810 (merged into `world-switch/blocks-glue`), and the VP
   directory's port implementation (#821 to #891, and the port's own PRs from `hypercall-core/vp-port-impl`, which
   #749 merges);
