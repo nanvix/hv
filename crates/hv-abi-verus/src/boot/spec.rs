@@ -45,4 +45,7 @@ pub struct ExEntryState(hv_abi::boot::EntryState);
 #[verifier::external_type_specification]
 pub struct ExRootPayloads(hv_abi::boot::RootPayloads);
 
+#[verifier::external_type_specification]
+pub struct ExUnsafeSettings(hv_abi::boot::UnsafeSettings);
+
 } // verus!

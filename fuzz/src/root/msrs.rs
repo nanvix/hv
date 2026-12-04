@@ -93,7 +93,7 @@ const MTRRS: [u32; 45] = {
 
 /// An MSR.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
-pub(super) enum Msr {
+pub(crate) enum Msr {
     /// One of the MSRs of the policy's table: range `range`, mod the table's length, from its first
     /// MSR plus `offset`, mod the range's length.
     Listed {
@@ -106,7 +106,7 @@ pub(super) enum Msr {
 }
 
 impl Msr {
-    pub(super) fn value(self) -> u32 {
+    pub(crate) fn value(self) -> u32 {
         match self {
             Msr::Listed { range, offset } => {
                 let (first, last, ..) = TABLE[usize::from(range) % TABLE.len()];
@@ -120,17 +120,17 @@ impl Msr {
 
 /// The CPU's MSRs that the policy reports or checks (`msr::Env`).
 #[derive(Arbitrary, Debug, Clone, Copy, Default, PartialEq)]
-pub(super) struct Env {
-    pub(super) feature_control: u64,
-    pub(super) arch_capabilities: u64,
-    pub(super) core_capabilities: Option<u64>,
-    pub(super) misc_enable: u64,
-    pub(super) apic_base: u64,
-    pub(super) xss: Option<u64>,
+pub(crate) struct Env {
+    pub(crate) feature_control: u64,
+    pub(crate) arch_capabilities: u64,
+    pub(crate) core_capabilities: Option<u64>,
+    pub(crate) misc_enable: u64,
+    pub(crate) apic_base: u64,
+    pub(crate) xss: Option<u64>,
 }
 
 impl Env {
-    fn env(self) -> msr::Env {
+    pub(crate) fn env(self) -> msr::Env {
         msr::Env {
             feature_control: self.feature_control,
             arch_capabilities: self.arch_capabilities,
