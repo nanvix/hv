@@ -89,7 +89,8 @@ fn a_test_only_statement_is_code() {
 
 #[test]
 fn test_attributes_in_macro_input_or_on_a_binding_hide_nothing() {
-    // A macro may drop the attribute and use what follows it, and `union` is a name in a pattern.
+    // A macro may drop the attribute and use what follows it, or use the attribute's own tokens,
+    // and `union` is a name in a pattern.
     let source = r#"
 macro_rules! call {
     (#![cfg(test)] $f:path) => { unsafe { $f(0, 0) } };
@@ -122,6 +123,10 @@ fn enter(x: u8) {
 union Words<T> { vmwrite: T }
 #[cfg(test)]
 union Bytes where u8: Copy { vmlaunch: u8 }
+macro_rules! inner {
+    (#![$f:path]) => { unsafe { $f(0, 0) } };
+}
+inner!(#![hv_intrinsics::vmx::vmwrite]);
 "#;
     assert_eq!(
         uses(source),
@@ -131,7 +136,8 @@ union Bytes where u8: Copy { vmlaunch: u8 }
             (11, "vmresume", true),
             (16, "vmlaunch", true),
             (21, "vmwrite", true),
-            (26, "vmresume", true)
+            (26, "vmresume", true),
+            (36, "vmwrite", false)
         ]
     );
 }
