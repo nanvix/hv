@@ -46,6 +46,7 @@ pub open spec fn child_intercepts(forced: Intercepts) -> Intercepts {
         nmi: true,
         rdpmc: true,
         cr8: true,
+        hlt: true,
         exceptions: forced.exceptions | CHILD_EXCEPTIONS,
         ..forced
     }

@@ -223,15 +223,19 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-ept",
+ "hv-hypercall",
  "hv-intrinsics",
  "hv-iommu",
  "hv-mm",
  "hv-paging",
  "hv-partition",
+ "hv-shootdown",
  "hv-smp",
+ "hv-spec",
  "hv-virt",
  "hv-vmx",
  "hv-vp",
+ "vstd",
 ]
 
 [[package]]
@@ -380,6 +384,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-svm"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-virt",
+ "vstd",
+]
+
+[[package]]
 name = "hv-testvmm"
 version = "0.1.0"
 dependencies = [
@@ -429,6 +442,7 @@ dependencies = [
  "hv-hypercall",
  "hv-intrinsics",
  "hv-partition",
+ "hv-shootdown",
  "hv-spec",
  "hv-virt",
  "verus_state_machines_macros",
