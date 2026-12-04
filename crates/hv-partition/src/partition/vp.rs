@@ -85,6 +85,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             run_page[0] != run_page[1],
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let pages = set![run_page[0] as nat, run_page[1] as nat];
@@ -196,6 +197,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -297,6 +299,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|k: int| 0 <= k < names@.len() ==> V::known(#[trigger] names@[k] as nat),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             final(values)@.len() == old(values)@.len(),
             ({
@@ -528,6 +531,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|n: nat| dirty_name(n) ==> #[trigger] V::known(n),
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
@@ -756,6 +760,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             vector == 2 || 16 <= vector <= 255,
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };
                 let call = Call::AssertInterrupt { vp: v, vector: vector as nat };
@@ -819,6 +824,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).shut_claim(p as nat, index as nat, c),
         ensures
             final(self).refines(_pre@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
     {
         let i = match self.slot(p) {
             Some(i) => i,
@@ -864,6 +870,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             flags < 16,
         ensures
             final(self).refines(r.1@),
+            crate::partition::o1::call::kept(*final(self), *old(self)),
             runs_settle(pre@, r.2@, me as nat),
             ({
                 let v = VpRef { partition: p as nat, index: index as nat };

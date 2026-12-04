@@ -30,7 +30,13 @@ use vstd::prelude::*;
 use crate::ports::spec::pool_of;
 use crate::ports::{AddressSpace, Iommu, RootEpt, Shootdown, Vps};
 #[cfg(verus_only)]
+use hv_hwspec::addr::PhysMem;
+#[cfg(verus_only)]
 use hv_mm::table::PARTITIONS;
+#[cfg(verus_only)]
+use hv_paging::table::spec::agrees;
+#[cfg(verus_only)]
+use hv_shootdown::protocol::ShootdownProtocol;
 #[cfg(verus_only)]
 use hv_spec::hypercall::partition::{create, delete, finalize, in_setup, set_property};
 #[cfg(verus_only)]
@@ -55,7 +61,7 @@ use spec::{
 mod coverage;
 pub mod memory;
 #[cfg(verus_keep_ghost)]
-mod o1;
+pub(crate) mod o1;
 pub mod policy;
 pub mod pool;
 #[cfg(verus_keep_ghost)]
@@ -239,11 +245,17 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// frame; the generations, where only the root has one; and the VP directory, with no child.
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
     /// generations, on a platform without the enlightenments' fast paths, which hv doesn't have
-    /// yet: its discovery leaf for them reads as zeros. It refuses an EPT whose root table isn't
+    /// yet: its discovery leaf for them reads as zeros. The root's generation begins at its EPT's
+    /// last memory, so its EPT is `settled`, and with no child and nothing quarantined, physical
+    /// memory holds every table once it holds the root's current EPT memory (`mem_ok`). The table
+    /// keeps the shootdown port that it's given, so
+    /// a state of hv-shootdown's protocol agrees with it once it agrees with the port's view
+    /// (`agrees`). It refuses an EPT whose root table isn't
     /// one of hv's frames: no partition's EPT may share it, since CPUs tag what they cache with it
     /// (T4). It also refuses an EPT or a domain whose reserve, where its tables come from, the boot
     /// pool in hv, holds a frame that isn't in hv's own memory: no guest or device may write a
-    /// table that CPUs or IOMMUs walk (T4's O1).
+    /// table that CPUs or IOMMUs walk (T4's O1). The table keeps `iommu` as the root's identity
+    /// domain (`domain`), so boot's traces of the IOMMUs reach it (`o1::takeover`).
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
         Option<Self>)
         requires
@@ -277,6 +289,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     == cpus.last() && s.partitions[ROOT].ept_gen == cpus.generation(ROOT)->0
                     && s.cpus.dom() == Set::<nat>::range(0, vps.cpus()) && s.platform.fast_paths
                     == 0 ==> table->0.refines(s),
+            table is Some ==> table->0.settled(ROOT),
+            table is Some ==> forall|s: ShootdownProtocol::State|
+                #![trigger table->0.agrees(s)]
+                s.ops == cpus.ops() && s.gens == cpus.gens() && s.last == cpus.last()
+                    ==> table->0.agrees(s),
+            table is Some ==> table->0.domain() == iommu,
+            table is Some ==> forall|pm: PhysMem|
+                #![trigger table->0.mem_ok(pm)]
+                agrees(pm, ept.history().last()) ==> table->0.mem_ok(pm),
     {
         let root_table = ept.root() / 4096;
         proof {
@@ -368,6 +389,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 o1::drops::lemma_drops_new(table);
                 proofs::lemma_new(table, s);
             }
+            // The root's generation begins at its EPT's last memory.
+            table.lemma_settled_fresh(ROOT);
+            // No child is live and nothing is quarantined, so memory holds every table once it
+            // holds the root's current EPT memory.
+            assert forall|p: PartitionId| !#[trigger] table.live(p) by {}
+            assert forall|pm: PhysMem|
+                agrees(pm, table.root.ept.history().last()) implies #[trigger] table.mem_ok(pm) by {
+                table.lemma_mem_ok_fresh(pm);
+            }
         }
         Some(table)
     }
@@ -395,6 +425,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             old(self).wf(),
         ensures
             final(self).wf(),
+            o1::call::kept(*final(self), *old(self)),
             forall|s: State|
                 #![trigger final(self).refines(s)]
                 old(self).refines(s) ==> final(self).refines(s),
@@ -406,6 +437,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         let fault = self.root.iommu.next_fault();
         proof {
             proofs::lemma_faults_taken(before, *self);
+            o1::call::lemma_domain_same(before.root.iommu, self.root.iommu);
+            o1::call::lemma_kept_root(before, *self);
         }
         fault
     }
@@ -475,6 +508,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
             match r.0 {
                 Ok(id) => {
                     &&& valid(pre@, Call::CreatePartition)
@@ -512,6 +546,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 proof {
                     proofs::lemma_caches_kept(before, *self);
                     proofs::lemma_frames_kept(before, *self, pre@);
+                    o1::call::lemma_kept_root(before, *self);
                 }
                 return (Err(Error::InsufficientMemory), pre);
             },
@@ -559,6 +594,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.child(id as nat).space.lemma_tables();
             o1::drops::lemma_drops_create(before, *self, id as nat);
             proofs::lemma_create(before, *self, pre@, id as nat);
+            o1::call::lemma_kept_create(before, *self, id as nat);
         }
         (Ok(id as u64), Ghost(post))
     }
@@ -623,6 +659,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             abi_properties(),
         ensures
             final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
             ({
                 let call = Call::SetProperty {
                     partition: p as nat,
@@ -675,6 +712,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_set_property(before, *self, pre@, p as nat, value as int);
+            o1::call::lemma_kept_root(before, *self);
         }
         (Ok(()), Ghost(set_property(pre@, p as nat, prop as nat, value as int)))
     }
@@ -689,6 +727,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
             match r.0 {
                 Ok(()) => {
                     &&& valid(pre@, Call::FinalizePartition { partition: p as nat })
@@ -729,6 +768,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             );
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_finalize(before, *self, pre@, p as nat);
+            o1::call::lemma_kept_root(before, *self);
         }
         (Ok(()), Ghost(finalize(pre@, p as nat)))
     }
@@ -745,6 +785,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             inv(pre@),
         ensures
             final(self).refines(r.1@),
+            o1::call::kept(*final(self), *old(self)),
             match r.0 {
                 Ok(()) => {
                     &&& valid(pre@, Call::DeletePartition { partition: p as nat })
@@ -786,6 +827,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             proofs::lemma_none_quarantined(before);
             proofs::lemma_caches_kept(before, *self);
             proofs::lemma_delete(before, *self, child, pre@, p as nat);
+            o1::call::lemma_kept_root(before, *self);
         }
         (Ok(()), Ghost(delete(pre@, p as nat)))
     }

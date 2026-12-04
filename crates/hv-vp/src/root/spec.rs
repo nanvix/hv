@@ -268,7 +268,9 @@ pub open spec fn cr_state(g: Guest) -> CrState {
 
 /// The root's MOV to CR0 from general register `gpr`, of its low 32 bits outside 64-bit mode, as
 /// `hv_partition::root::cr` decides it: #GP, a platform reset, or the instruction completed with
-/// the new CR0 and IA32_EFER, and a flush of the VP's translations if PG changed.
+/// the new CR0 and IA32_EFER, and a flush of the VP's translations if PG changed. The VP runs with
+/// the new CR0's NW clear, and its read shadow holds the new PE, NW, and PG, so the root reads
+/// back the CR0 that it wrote (`cr::proofs::lemma_cr0_nw`).
 pub open spec fn mov_to_cr0(g: Guest, len: u8, gpr: u8) -> (Guest, Next) {
     let source = g.reg(Reg::Gpr(gpr));
     let value = if long_mode(g) {
@@ -280,7 +282,13 @@ pub open spec fn mov_to_cr0(g: Guest, len: u8, gpr: u8) -> (Guest, Next) {
         Cr0Write::Gp => (faulted(g), gp(g)),
         Cr0Write::Unsupported => (g, Next::Reset),
         Cr0Write::Write { cr0, efer } => (
-            completed(g, len).with_reg(Reg::Cr0, cr0).with_reg(Reg::Efer, efer),
+            Guest {
+                cr0_owned: Owned { shadow: cr::spec::cr0_shadow(cr0, cr0), ..g.cr0_owned },
+                ..completed(g, len).with_reg(Reg::Cr0, cr::spec::cr0_runs(cr0)).with_reg(
+                    Reg::Efer,
+                    efer,
+                )
+            },
             if (cr0 ^ g.reg(Reg::Cr0)) & CR0_PG != 0 {
                 Next::Flush
             } else {
