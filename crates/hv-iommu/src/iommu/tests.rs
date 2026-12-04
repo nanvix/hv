@@ -4,12 +4,14 @@
 use super::*;
 use crate::descriptor::{iotlb_domain, wait};
 use crate::mem::VtdMem;
-use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::sim::{HostFrames, QEMU_HAW_FIELD, Sim, Word, host_clflush};
 
-/// Memory for tables in host pages, which it reaches at their addresses.
+/// Memory for tables in host pages, which it reaches at their addresses, and which flushes its
+/// writes if the host has `clflush`.
 fn host_mem() -> VtdMem {
-    // SAFETY: the tests' frames are host pages that only their tables and queues use.
-    unsafe { VtdMem::new(0, true) }
+    // SAFETY: the tests' frames are host pages that only their tables and queues use, and the
+    // memory flushes only where CPUID reports `clflush`.
+    unsafe { VtdMem::new(0, host_clflush()) }
 }
 
 #[test]
@@ -17,10 +19,9 @@ fn drains_every_unit_after_a_hide() {
     let sims = [Sim::default(), Sim::default()];
     let words = [Word::alloc(), Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
     let mut domain = Domain::new(host_mem(), HostFrames::new(16), 3, 1 << 48).unwrap();
     assert_eq!(domain.map(0, 0x8_0000), Ok(()));
-    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
     let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
     for (sim, word) in sims.iter().zip(&words) {
         let frame = queues.alloc().unwrap();
@@ -52,9 +53,8 @@ fn reports_each_units_faults_in_turn() {
     let sims = [Sim::default(), Sim::default()];
     let words = [Word::alloc(), Word::alloc()];
     let mut queues = HostFrames::new(2);
-    let mut frames = HostFrames::new(2);
-    let domain = Domain::new(host_mem(), HostFrames::new(1), 3, 1 << 48).unwrap();
-    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let mut domain = Domain::new(host_mem(), HostFrames::new(3), 3, 1 << 48).unwrap();
+    let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
     let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
     for (sim, word) in sims.iter().zip(&words) {
         let frame = queues.alloc().unwrap();
@@ -109,9 +109,8 @@ fn reports_a_unit_that_doesnt_drain() {
     let sim = Sim::default();
     let word = Word::alloc();
     let mut queues = HostFrames::new(1);
-    let mut frames = HostFrames::new(2);
-    let domain = Domain::new(host_mem(), HostFrames::new(1), 3, 1 << 48).unwrap();
-    let tables = Tables::new(host_mem(), &mut frames, domain.root(), u64::MAX).unwrap();
+    let mut domain = Domain::new(host_mem(), HostFrames::new(3), 3, 1 << 48).unwrap();
+    let tables = domain.context_tables(host_mem(), u64::MAX).unwrap();
     let mut iommu = Iommu::new(tables, domain, Ghost::assume_new());
     let frame = queues.alloc().unwrap();
     let mut queue = host_mem();

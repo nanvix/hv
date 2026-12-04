@@ -17,6 +17,8 @@ use crate::prim::*;
 use crate::state::*;
 
 #[cfg(verus_keep_ghost)]
+pub mod fast_path;
+#[cfg(verus_keep_ghost)]
 pub mod memory;
 #[cfg(verus_keep_ghost)]
 pub mod partition;
@@ -26,6 +28,8 @@ pub mod proofs;
 pub mod rep;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(verus_keep_ghost)]
+pub mod translate;
 #[cfg(verus_keep_ghost)]
 pub mod vp;
 
@@ -38,6 +42,9 @@ pub enum Call {
     GetProperty { partition: PartitionId, prop: nat },
     SetProperty { partition: PartitionId, prop: nat, value: int },
     SetMsrPolicy { partition: PartitionId, msrs: Set<nat> },
+    /// Sets the TLFS hypercalls, by call code, that hv handles for the child's VPs
+    /// (`fast_path`).
+    SetHypercallPolicy { partition: PartitionId, codes: Set<nat> },
     FinalizePartition { partition: PartitionId },
     /// Creates VP `vp`, with the root frames `run_page` as its run page.
     CreateVp { vp: VpRef, run_page: Set<Frame> },
@@ -57,7 +64,10 @@ pub enum Call {
     SetVpCpuid { vp: VpRef, entries: Map<CpuidKey, (nat, nat, nat, nat)> },
     /// Reads what hv can virtualize for each CPUID leaf and subleaf in `queries`.
     GetSupportedCpuid { queries: Seq<(nat, nat)> },
-    TranslateGva { vp: VpRef, gva: nat },
+    /// Translates guest-virtual page `gva` of VP `vp` as an access with the checks `flags` would,
+    /// with the register-page fields that the VMM changed, `dirty`, through the child's memory as
+    /// the walk read it, `memory` (`translate::gva`).
+    TranslateGva { vp: VpRef, gva: nat, flags: nat, dirty: Regs, memory: Map<nat, nat> },
     AssertInterrupt { vp: VpRef, vector: nat },
     /// Reads hv's log ring from `position` on.
     LogRead { position: nat },
@@ -70,6 +80,10 @@ pub enum StatsScope {
     Hv,
     Partition { partition: PartitionId },
     Vp { vp: VpRef },
+    /// hv's VM exits, by reason.
+    Exits,
+    /// The census of the frames that hv's frame table covers.
+    Frames,
 }
 
 /// One rep of a rep call: an element of the call's list, with the inputs that its header gives
@@ -108,7 +122,8 @@ pub enum Output {
     State { regs: Regs },
     /// GetSupportedCpuid's results, one per query.
     Cpuid { results: Seq<(nat, nat, nat, nat)> },
-    Translation { gfn: Option<Gfn> },
+    /// TranslateGva's result code (hv-abi's `TranslateResult`) and guest-physical page.
+    Translation { result: nat, page: nat },
     Bytes { bytes: Seq<u8> },
 }
 
@@ -140,6 +155,14 @@ pub struct Outcome {
 #[verifier::opaque]
 pub open spec fn cpl(regs: Regs) -> nat {
     crate::abi::cpl(regs)
+}
+
+/// The TLFS call code of a child's VMCALL from a VP with registers `regs`: bits 15:0 of the
+/// control word, which the TLFS's 64-bit form passes in RCX and its 32-bit form in EAX. The ABI
+/// defines it (`abi::child::call_code`).
+#[verifier::opaque]
+pub open spec fn child_code(regs: Regs) -> nat {
+    crate::abi::child::call_code(regs)
 }
 
 /// The root VP's registers once hv returns `outcome` from its VMCALL, which is `len` bytes long
@@ -260,9 +283,20 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             partition::in_setup(s, partition) && partition::property_valid(prop, value)
         },
         Call::SetMsrPolicy { partition, msrs } => {
-            partition::in_setup(s, partition) && msrs.subset_of(partition::handleable_msrs())
+            &&& partition::in_setup(s, partition)
+            &&& msrs.subset_of(partition::handleable_msrs())
+            &&& fast_path::msr_policy_valid(s, partition, msrs)
         },
-        Call::FinalizePartition { partition } => partition::in_setup(s, partition),
+        Call::SetHypercallPolicy { partition, codes } => {
+            partition::in_setup(s, partition) && fast_path::hypercall_policy_valid(
+                s,
+                partition,
+                codes,
+            )
+        },
+        Call::FinalizePartition { partition } => {
+            partition::in_setup(s, partition) && fast_path::needs_met(s.partitions[partition])
+        },
         Call::CreateVp { vp, run_page } => {
             &&& partition::in_setup(s, vp.partition)
             &&& vp.index < vp::max_vps()
@@ -287,7 +321,9 @@ pub open spec fn valid(s: State, call: Call) -> bool {
         },
         Call::GetVpState { vp, ids: _, dirty: _ } => vp::idle_child_vp(s, vp),
         Call::SetVpState { vp, regs, activity: _ } => {
-            vp::idle_child_vp(s, vp) && vp::values_valid(s.vp(vp), regs)
+            &&& vp::idle_child_vp(s, vp)
+            &&& vp::values_valid(s.vp(vp), regs)
+            &&& vp::page_regs_valid(s.partitions[vp.partition], regs)
         },
         Call::SetVpCpuid { vp, entries } => {
             &&& partition::in_setup(s, vp.partition)
@@ -296,7 +332,7 @@ pub open spec fn valid(s: State, call: Call) -> bool {
                 entries.contains_key(k) ==> vp::cpuid_allowed(k, entries[k])
         },
         Call::GetSupportedCpuid { queries: _ } => true,
-        Call::TranslateGva { vp, gva: _ } => vp::idle_child_vp(s, vp),
+        Call::TranslateGva { vp, .. } => vp::idle_child_vp(s, vp),
         Call::AssertInterrupt { vp, vector } => {
             &&& s.is_child(vp.partition)
             &&& s.has_vp(vp)
@@ -307,6 +343,8 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             StatsScope::Hv => true,
             StatsScope::Partition { partition } => s.is_child(partition),
             StatsScope::Vp { vp } => s.is_child(vp.partition) && s.has_vp(vp),
+            StatsScope::Exits => true,
+            StatsScope::Frames => true,
         },
     }
 }
@@ -324,6 +362,11 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
             value,
         ),
         Call::SetMsrPolicy { partition, msrs } => partition::set_msr_policy(s, partition, msrs),
+        Call::SetHypercallPolicy { partition, codes } => partition::set_hypercall_policy(
+            s,
+            partition,
+            codes,
+        ),
         Call::FinalizePartition { partition } => partition::finalize(s, partition),
         Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::delete(s, vp),
@@ -340,11 +383,11 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
     }
 }
 
-/// Whether `out` is what valid simple call `call` returns in `s`. TranslateGva's result depends
-/// on guest memory, and LogRead's and Stats' on hv's log and counters, which the model leaves
-/// out; guest-pt-walker specifies TranslateGva against hv-hwspec. A VP's TSC is the host's TSC
-/// plus its partition's offset, so GetVpState may read any TSC, and SetVpState reports the
-/// offset it sets.
+/// Whether `out` is what valid simple call `call` returns in `s`. TranslateGva's result is the
+/// walk's, through the memory that the call read (`translate::gva`). LogRead's and Stats' depend on
+/// hv's log and counters, which the model leaves out. A VP's TSC is the host's TSC plus its
+/// partition's offset, so GetVpState may read any TSC, and SetVpState reports the offset it sets.
+/// GetVpState reads the hypercall page's registers from the VP's partition (`vp::read_regs`).
 pub open spec fn output(s: State, call: Call, out: Output) -> bool {
     match call {
         Call::CreatePartition => out is Partition && partition::unused(s, out->id),
@@ -354,9 +397,7 @@ pub open spec fn output(s: State, call: Call, out: Output) -> bool {
         Call::GetVpState { vp, ids, dirty } => {
             let tsc = vp::tsc_register();
             &&& out is State
-            &&& out->regs.remove(tsc) == s.vp(vp).regs.union_prefer_right(dirty).restrict(
-                ids,
-            ).remove(tsc)
+            &&& out->regs.remove(tsc) == vp::read_regs(s, vp, ids, dirty).remove(tsc)
             &&& out->regs.contains_key(tsc) == ids.contains(tsc)
         },
         Call::SetVpState { vp: _, regs, activity: _ } => if regs.contains_key(vp::tsc_register()) {
@@ -369,7 +410,10 @@ pub open spec fn output(s: State, call: Call, out: Output) -> bool {
                 results: Seq::new(queries.len(), |i: int| supported_cpuid(queries[i])),
             })
         },
-        Call::TranslateGva { vp: _, gva: _ } => out is Translation,
+        Call::TranslateGva { vp, gva, flags, dirty, memory } => {
+            let (result, page) = translate::gva(s, vp, gva, flags, dirty, memory);
+            out == (Output::Translation { result, page })
+        },
         Call::LogRead { position: _ } => out is Bytes,
         Call::Stats { scope: _ } => out is Bytes,
         _ => out is None,

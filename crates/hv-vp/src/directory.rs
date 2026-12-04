@@ -11,8 +11,12 @@
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
 //! - `IDLE`: the VP is idle in a finalized partition, and the slot keeps its record.
+//! - `SHUT`: the VP is idle after a triple fault shut it down, and the slot keeps its record: no
+//!   dispatch takes it, and only the holder of the token that parked it holds it again
+//!   (`Slot::park_shut`, `Slot::hold_shut`), to make the VP active again.
 //! - `HELD`: a partition call holds the record, or a dispatch does while it checks the VP.
-//! - `RUNNING + c`: CPU `c` runs the VP.
+//! - `RUNNING + c`: CPU `c` runs the VP. The directory's CPUs are those below a bound that it
+//!   fixes at boot.
 //!
 //! The run-owner protocol (`protocol`) gives a VP's record to one owner at a time, so a VP never
 //! runs on two CPUs, nor while a call reads or writes its state. Only the owner changes the word
@@ -105,13 +109,16 @@ pub struct Directory<R, M: Records<R>> {
     entries: Vec<Entry>,
     /// VP `i` of partition `p` has slot `p * MAX_VPS + i`.
     slots: Vec<Slot<R, M>>,
+    cpus: u64,
 }
 
 impl<R, M: Records<R>> Directory<R, M> {
-    /// Each partition identifier has a slot per VP index.
+    /// Each partition identifier has a slot per VP index, for VPs that run on the directory's CPUs.
     pub closed spec fn wf(&self) -> bool {
         &&& self.slots.len() == self.entries.len() * MAX_VPS
         &&& forall|k: int| 0 <= k < self.slots.len() ==> #[trigger] self.slots[k].key() == k
+        &&& forall|k: int|
+            0 <= k < self.slots.len() ==> #[trigger] self.slots[k].cpus() == self.cpus as nat
     }
 
     /// The number of partition identifiers.
@@ -119,16 +126,33 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.entries.len() as nat
     }
 
-    /// A directory for the partition identifiers below `n`, without partitions or VPs.
-    pub fn new(n: u64) -> (d: Self)
+    /// The CPUs that may run VPs: those below it.
+    pub closed spec fn cpus(&self) -> nat {
+        self.cpus as nat
+    }
+
+    /// The CPUs that may run VPs: those below it.
+    pub fn cpu_count(&self) -> (c: u64)
+        ensures
+            c == self.cpus(),
+    {
+        self.cpus
+    }
+
+    /// A directory for the partition identifiers below `n`, without partitions or VPs, whose VPs
+    /// run on the CPUs below `cpus`.
+    pub fn new(n: u64, cpus: u64) -> (d: Self)
         requires
             n <= MAX_PARTITIONS,
+            cpus <= slot::MAX_CPUS,
         ensures
             d.wf(),
             d.len() == n,
+            d.cpus() == cpus,
     {
-        let slots = slot::slots(n * MAX_VPS);
-        let mut entries: Vec<Entry> = Vec::new();
+        let slots = slot::slots(n * MAX_VPS, Ghost(cpus as nat));
+        // hv's allocator never frees, so the vector takes its final size at once rather than grow.
+        let mut entries: Vec<Entry> = Vec::with_capacity(n as usize);
         let mut p: u64 = 0;
         while p < n
             invariant
@@ -141,7 +165,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             entries.push(Entry { phase, tsc_offset });
             p += 1;
         }
-        Directory { entries, slots }
+        Directory { entries, slots, cpus }
     }
 
     /// The slot of VP `i` of partition `p`.
@@ -152,6 +176,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             i < MAX_VPS,
         ensures
             s.key() == key(p as nat, i as nat),
+            s.cpus() == self.cpus(),
     {
         proof {
             assert(p * MAX_VPS + i < self.entries.len() * MAX_VPS) by (nonlinear_arith)

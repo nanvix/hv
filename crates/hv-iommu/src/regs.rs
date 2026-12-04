@@ -300,6 +300,8 @@ impl<B: Bus> Regs<B> {
     /// once translation is on, hv's tables protect its memory. PMEN_REG.PRS follows.
     #[verifier::external_body]
     pub fn disable_pmr(&mut self)
+        requires
+            old(self).hw().tes,
         ensures
             final(self).hw() == old(self).hw(),
     {
@@ -330,6 +332,13 @@ impl<B: Bus> Regs<B> {
     #[verifier::external_body]
     pub fn queue_ends(&self) -> (u64, u64) {
         (self.bus.read64(IQH), self.bus.read64(IQT))
+    }
+
+    /// Reads IQA_REG: the queue's base, descriptor width (DW, bit 11), and size (QS, bits 2:0),
+    /// as hv or firmware set them. It has no side effects.
+    #[verifier::external_body]
+    pub fn queue_address(&self) -> u64 {
+        self.bus.read64(IQA)
     }
 
     /// Clears GCMD_REG.QIE once the unit has completed every descriptor that hv submitted, and

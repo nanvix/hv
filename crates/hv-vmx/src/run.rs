@@ -11,8 +11,9 @@
 //! fields that VM-entry checks read as the current VMCS then holds them, whatever it held before in
 //! the fields that `run` doesn't write. `run` ensures that they pass the checks too (`proofs`).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
-//! the processor holds, and the next entry checks it again. The shadow's controls stay the
-//! caller's: they say how the next entry goes (`run`).
+//! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
+//! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
+//! the next entry goes (`run`).
 //!
 //! No VM transition switches CR2, DR0 to DR3, or DR6 (`vmcs::Soft`), so `run` does, in software,
 //! through the processor's `SoftSwitch`. The root's stay in the processor while it runs, and a
@@ -25,7 +26,7 @@ use core::sync::atomic::AtomicU32;
 
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
-use hv_intrinsics::vmx::{self, Entry, Gprs, VmFail};
+use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
 
@@ -38,6 +39,8 @@ use crate::vmcs::{
 mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
+#[cfg(test)]
+mod tests;
 
 verus! {
 
@@ -428,29 +431,10 @@ fn read_segment(index: u32) -> Result<Segment, VmFail>
     )
 }
 
-/// VMCS shadow `new` keeps what an entry and an exit don't change of `old`: its region, its
-/// controls, its host state, and the fields beside them but the guest's RSP and
-/// IA32_SYSENTER_CS.
-pub open spec fn kept(old: Vmcs, new: Vmcs) -> bool {
-    &&& new.region == old.region
-    &&& new.checked.controls == old.checked.controls
-    &&& new.checked.host == old.checked.host
-    &&& new.unchecked.host_sysenter_cs == old.unchecked.host_sysenter_cs
-    &&& new.unchecked.exception_bitmap == old.unchecked.exception_bitmap
-    &&& new.unchecked.pf_error_code_mask == old.unchecked.pf_error_code_mask
-    &&& new.unchecked.pf_error_code_match == old.unchecked.pf_error_code_match
-    &&& new.unchecked.cr0_mask == old.unchecked.cr0_mask
-    &&& new.unchecked.cr0_read_shadow == old.unchecked.cr0_read_shadow
-    &&& new.unchecked.cr4_mask == old.unchecked.cr4_mask
-    &&& new.unchecked.cr4_read_shadow == old.unchecked.cr4_read_shadow
-    &&& new.unchecked.tsc_offset == old.unchecked.tsc_offset
-    &&& new.unchecked.xss_exiting == old.unchecked.xss_exiting
-}
-
 /// Reads the guest state that a VM exit saved (§30.3) from the current VMCS into `v`.
 fn read_guest(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     ensures
-        kept(*old(v), *final(v)),
+        spec::kept(*old(v), *final(v)),
         final(v).gprs == old(v).gprs && final(v).launched == old(v).launched,
 {
     v.checked.guest.cr0 = vmx::vmread(field::GUEST_CR0)?;
@@ -543,8 +527,10 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 /// Writes `vmcs` to the current VMCS and enters its guest, with VMLAUNCH while it's clear and
 /// VMRESUME while it's launched, if it passes the VM-entry checks, its controls use only the
 /// fields that `run` writes, and `gate` holds 0 at the entry (`None` for no gate,
-/// `vmx::vmlaunch`); then returns the guest's next exit, with the guest's state read back into
-/// `vmcs`. A VM entry that fails after the checks leaves the launch state as it was (§29.8).
+/// `vmx::vmlaunch`), and with the mitigations that `switch` turns on; then returns the guest's
+/// next exit, with the guest's state read back into `vmcs` and, with `switch.spec_ctrl`, its
+/// IA32_SPEC_CTRL in `switch.guest_spec_ctrl`. A VM entry that fails after the checks leaves the
+/// launch state as it was (§29.8).
 ///
 /// The shadow's controls stay as the caller set them, since `run` writes them all again before
 /// the next entry. A VM exit also updates two VM-entry controls in the VMCS (§30.2): it clears the
@@ -566,25 +552,25 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
-/// what it may use. `soft` is this processor's.
+/// what it may use. The processor supports what `switch` turns on (`vmx::vmlaunch`). `soft` is
+/// this processor's.
 pub unsafe fn run(
     caps: &Caps,
     vmcs: &mut Vmcs,
     gate: Option<&AtomicU32>,
+    switch: &mut Switch,
     soft: &mut SoftSwitch,
     child: bool,
 ) -> (r: Result<Exit, NotRun>)
     ensures
-        kept(*old(vmcs), *final(vmcs)),
+        spec::kept(*old(vmcs), *final(vmcs)),
         r is Ok ==> hv_hwspec::vmx::entry::vm_entry_checks_pass(
             caps@,
             old(vmcs).checked,
             old(vmcs).launched,
             old(vmcs).launched,
         ),
-        r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
-            ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
-        r matches Err(NotRun::Gated) ==> final(vmcs).soft == old(vmcs).soft,
+        r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
         // T8 at the hardware: unless `run` refused the shadow, and so executed no VMLAUNCH or
         // VMRESUME, the VMCS that its entry finds, the shadow written over whatever the VMCS held
         // before, passes the VM-entry checks (`spec::ran`, and `proofs::lemma_t8` for hv-spec's T8).
@@ -596,6 +582,8 @@ pub unsafe fn run(
         r is Ok ==> final(vmcs).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask == old(
             vmcs,
         ).checked.guest.cr4 & old(vmcs).unchecked.cr4_mask,
+        r matches Ok(exit) && nmi_cut_short(exit.idt_vectoring_info)
+            ==> final(vmcs).checked.guest.interruptibility & 8 == 0,
 {
     if !vmcs.check(caps) || !fields_written(&vmcs.checked.controls) {
         return Err(NotRun::Invalid);
@@ -618,9 +606,9 @@ pub unsafe fn run(
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
         if launched {
-            vmx::vmresume(&mut gprs, gate)
+            vmx::vmresume(&mut gprs, gate, switch)
         } else {
-            vmx::vmlaunch(&mut gprs, gate)
+            vmx::vmlaunch(&mut gprs, gate, switch)
         }
     };
     match entered {

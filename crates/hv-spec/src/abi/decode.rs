@@ -60,6 +60,10 @@ pub struct Inputs {
     pub control: Seq<u8>,
     /// The same VP's register page.
     pub registers: Seq<u8>,
+    /// For `TRANSLATE_GVA`, the child's memory as the walk read it: the value of each 8-byte word
+    /// that it read, by guest-physical address. The model doesn't track memory contents, so, like
+    /// the pages above, this is an input; the walk's result is a function of it (`translate`).
+    pub guest: Map<nat, nat>,
 }
 
 /// The shape of a call's encoding.
@@ -187,7 +191,7 @@ pub open spec fn decode(s: State, i: Inputs) -> Hypercall {
             } else if class == 2 {
                 vp::decode(s, i)
             } else if class == 3 {
-                event::decode(i)
+                event::decode(s, i)
             } else if class == 4 {
                 policy::decode(i)
             } else {

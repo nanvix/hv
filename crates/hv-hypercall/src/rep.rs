@@ -89,13 +89,21 @@ pub fn run<H: MemoryCalls, C: Clock>(
         spec::fits(call.reps, call.count as nat),
     ensures
         final(h).refines(r.2@),
+        final(h).kept(old(h)),
         spec::ran(pre@, r.2@, call, input@, old(output)@, final(output)@, r.0, r.1, r.3@),
         spec::clocked(call.start as nat, r.0 as nat, call.count as nat, r.1, r.4@),
         r.1 is None ==> final(clock).passed(),
 {
+    let ghost start = *h;
     h.begin_reps(pre);
+    let ghost begun = *h;
     let r = steps(h, clock, pre, call, input, output);
+    let ghost stepped = *h;
     h.end_reps(r.2);
+    proof {
+        stepped.lemma_kept_trans(&begun, &start);
+        h.lemma_kept_trans(&stepped, &start);
+    }
     r
 }
 
@@ -115,12 +123,14 @@ fn steps<H: MemoryCalls, C: Clock>(
         spec::fits(call.reps, call.count as nat),
     ensures
         final(h).refines_reps(r.2@),
+        final(h).kept(old(h)),
         inv(r.2@),
         spec::ran(pre@, r.2@, call, input@, old(output)@, final(output)@, r.0, r.1, r.3@),
         spec::clocked(call.start as nat, r.0 as nat, call.count as nat, r.1, r.4@),
         r.1 is None ==> final(clock).passed(),
 {
     let ghost (start, all) = (call.start as nat, spec::reps(call.reps, input@, call.count as nat));
+    let ghost first = *h;
     let mut cur = pre;
     let ghost mut outs = Seq::<Output>::empty();
     let ghost mut answers = Seq::<bool>::empty();
@@ -128,6 +138,7 @@ fn steps<H: MemoryCalls, C: Clock>(
     proof {
         proofs::lemma_written_none(call.reps, output@, start);
         hv_spec::env::proofs::lemma_pool_moves_refl(pre@);
+        h.lemma_kept_refl();
     }
     loop
         invariant
@@ -137,6 +148,8 @@ fn steps<H: MemoryCalls, C: Clock>(
             all == spec::reps(call.reps, input@, call.count as nat),
             inv(pre@),
             h.refines_reps(cur@),
+            h.kept(&first),
+            first == *old(h),
             inv(cur@),
             start + outs.len() == i,
             answers.len() == outs.len(),
@@ -150,9 +163,11 @@ fn steps<H: MemoryCalls, C: Clock>(
         proof {
             proofs::lemma_fits(call.reps, i as nat + 1, call.count as nat);
         }
+        let ghost before_rep = *h;
         let (result, next, Ghost(out)) = one(h, cur, call.reps, i, input);
         proof {
             assert(all[i as int] == spec::rep(call.reps, input@, i as nat));
+            h.lemma_kept_trans(&before_rep, &first);
         }
         match result {
             Err(status) => {
@@ -169,6 +184,9 @@ fn steps<H: MemoryCalls, C: Clock>(
                 }
                 proof {
                     proofs::lemma_step(pre@, all, outs, out, start, i as nat, cur@, next@);
+                    if call.reps.has_output() {
+                        proofs::lemma_element(out);
+                    }
                     proofs::lemma_written_step(
                         call.reps,
                         old(output)@,
@@ -211,15 +229,22 @@ fn one<H: MemoryCalls>(h: &mut H, pre: Ghost<State>, reps: Reps, i: u16, input: 
         spec::fits(reps, i as nat + 1),
     ensures
         final(h).refines_reps(r.1@),
+        final(h).kept(old(h)),
         ({
             let rep = spec::rep(reps, input@, i as nat);
-            match r.0 {
+            &&& spec::bounded(r.2@)
+            &&& r.0 is Ok && reps.spec_has_output() ==> r.2@ is Frame || r.2@ is Mapping
+            &&& !reps.spec_has_output() ==> r.2@ == Output::None
+            &&& match r.0 {
                 Ok(element) => crate::handler::spec::rep_ok(pre@, r.1@, rep, r.2@) && element
                     == spec::element(r.2@),
                 Err(status) => crate::handler::spec::rep_failed(pre@, r.1@, rep, status),
             }
         }),
 {
+    proof {
+        h.lemma_kept_refl();
+    }
     match reps {
         Reps::Deposit => {
             let (r, post) = h.deposit(pre, page::read_u64(input, 8 + 8 * i as usize));

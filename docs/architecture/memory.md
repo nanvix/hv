@@ -138,7 +138,7 @@ changes only by the tables that come and go; and a table that an unmapping unlin
 invalidation that follows the unmapping is done, since the partition table quarantines it and a call that takes pool
 frames first carries out the pending invalidation. Both forms of a large page translate every guest-physical address
 alike through hardware's walk, to the same host address with the same rights and memory type; only the size of what a
-processor caches differs (`hv_ept::child::ChildEpt::lemma_backings`). Every call that changes a mapping, of a 4 KiB
+processor caches differs. Every call that changes a mapping, of a 4 KiB
 page or a large one, also goes through memories that each translate every guest-physical address as before or as
 after the call, so a processor that walks the EPT meanwhile finds only an address's old translation or its new one,
 even while a table-backed large page changes one entry at a time. The proofs consider each of those memories whole; a
@@ -174,7 +174,8 @@ RAM, such as the HyperTransport hole that AMD platforms reserve just below 1 TiB
 table 512 MiB. So RAM that ends at 64 GiB takes 32 MiB, whatever the map lists above it. If MMIO that hv must keep,
 such as the IOMMU's registers, lies above the span, hv refuses to start: it couldn't mark those frames `Hv`, and the
 root would reach them as `Reserved`. hv refuses to start, too, when an RMRR or ACPI range overlaps hv's own memory,
-or MMIO that it keeps overlaps RAM: the table's boot step fails and names the range.
+when an RMRR shares a frame with an IOMMU's registers, which hv keeps from the devices that the RMRR serves, or when
+MMIO that it keeps overlaps RAM: the table's boot step fails and names the range or the DMAR's record.
 
 ```mermaid
 stateDiagram-v2
@@ -207,6 +208,20 @@ The invariants:
 - hv never allocates from `Reserved` memory; only `Root` RAM can be deposited or mapped into a child.
 - Frames are conserved: none appear or vanish. The `lifecycle-churn` scenario checks this at run time too.
 
+hv keeps a census of the table that shows conservation at run time.
+- **The classes.** It counts the frames in each class: `Hv`, `Root`, `Shared`, free and used `HvPool`, and
+  `Reserved`. The reserved class includes every frame above the table's span. The classes add up to the table's
+  frames, which is proved, as is each count.
+- **Cost.** hv counts the classes once at boot, before any child exists. After that, each change of a frame's owner
+  moves it from one count to another, so reading the census takes constant time and never scans the table. A root
+  that reads it in a loop doesn't stall map, unmap, or dispatch.
+- **Reading it.** The root reads the census through `Stats`, under the table's lock, so the counts are one
+  consistent snapshot.
+- **What `lifecycle-churn` checks.** `Shared` counts the root's RAM that some child maps, so it's 0 whenever no
+  child maps a frame, and a destroyed child's leftovers show there. The scenario compares the census before and
+  after its create, start, stop, and destroy cycles. Once every child is gone and its deposits are withdrawn,
+  `Shared` and the used pool frames are 0, and `Root` and the free pool frames are back at their baselines.
+
 ## Child RAM: pinning and mapping
 
 Child RAM is memory that the VMM allocates in the root, as with KVM.
@@ -225,6 +240,12 @@ sequenceDiagram
     D-->>V: done
 ```
 
+- `hvdrv` pins a range for writing when the child may write it. A range without write rights, such as RAM that the
+  child's chipset makes read-only, it pins for reading alone, and only if the VMM could make that memory writable
+  itself: private anonymous memory, or shared memory (shmem), such as a memfd, that the VMM maps shared through a
+  mapping that may still become writable, so not after a write seal or a seal of the mapping. It refuses any other
+  range without write rights (owner decision, 2026-12-03). So, as with pins for writing, a child reaches only memory
+  that its VMM could write, and hv's EPT maps such a range without write access.
 - `MapGpaPages`, `UnmapGpaPages`, and `ProtectGpaPages` take a large-page flag ([ABI](../abi.md#calls),
   [rationale](hypercall-interface.md#design-rationale)). With it, each map rep maps one 2 MiB-aligned, physically
   contiguous range of root frames at a 2 MiB-aligned GPA, as one large mapping of the child's EPT: a 2 MiB page, or

@@ -200,59 +200,62 @@ pub open spec fn same_blocking(old: u32, new: u32) -> bool {
     &&& new & !3 == old & !3
 }
 
-/// What a reset state needs of the guest state that hv-virt's view leaves out (SDM Vol. 3C
-/// §27.4): no shadow VMCS linked; no pending debug exception but the ones that the view holds,
-/// and no blocking but by STI, MOV SS, or NMI, which the view holds too (`events_clear`); and no
-/// access-rights bit above the unusable bit (bit 16) and no descriptor-table limit bit above bit
-/// 15, which the view drops. Opaque, so that only the proofs that read its parts carry them.
+/// What the VM-entry checks read of guest state `g` beyond hv-virt's view follows from the view,
+/// so that the checks read only the view (`ControlBlock::canonical`): no shadow VMCS linked; an
+/// activity state that the view names; blocking by STI only with RFLAGS.IF and never with
+/// blocking by MOV SS, and none by SMI or by enclave interruption; no pending debug exception but
+/// the view's and the enabled-breakpoint bit (12), which the checks read only with RTM's (bit 16);
+/// access rights that `canonical_rights` describes; and no descriptor-table limit bit above bit
+/// 15. Opaque, so that only the proofs that read its parts carry them.
 #[verifier::opaque]
-pub open spec fn hidden_clear(g: VmcsGuest) -> bool {
+pub open spec fn canonical_guest(g: VmcsGuest) -> bool {
     &&& g.link_pointer == u64::MAX
-    &&& events_clear(g)
-    &&& g.es.access_rights < 0x2_0000 && g.cs.access_rights < 0x2_0000
-    &&& g.ss.access_rights < 0x2_0000 && g.ds.access_rights < 0x2_0000
-    &&& g.fs.access_rights < 0x2_0000 && g.gs.access_rights < 0x2_0000
-    &&& g.ldtr.access_rights < 0x2_0000 && g.tr.access_rights < 0x2_0000
+    &&& g.activity <= 3
+    &&& g.interruptibility & !0xb == 0 && g.interruptibility & 3 != 3
+    &&& g.interruptibility & 1 != 0 ==> g.rflags & 0x200 != 0
+    &&& g.pending_debug & !0x500f == 0
+    &&& canonical_rights(g.es.access_rights) && canonical_rights(g.cs.access_rights)
+    &&& canonical_rights(g.ss.access_rights) && canonical_rights(g.ds.access_rights)
+    &&& canonical_rights(g.fs.access_rights) && canonical_rights(g.gs.access_rights)
+    &&& canonical_rights(g.ldtr.access_rights) && canonical_rights(g.tr.access_rights)
     &&& g.gdtr_limit <= 0xffff && g.idtr_limit <= 0xffff
 }
 
-/// Guest state `g` has no pending debug exception outside B0 to B3 and BS, which the view's
-/// `PendingDebug` holds, so none by an enabled breakpoint (bit 12) or by RTM (bit 16); and
-/// nothing blocks events but STI, MOV SS, or NMI: no SMI or enclave interruption.
-pub open spec fn events_clear(g: VmcsGuest) -> bool {
-    g.pending_debug & !0x400f == 0 && g.interruptibility & !0xb == 0
+/// Access rights `ar` are what `view::access_rights` makes of the attributes that the view reads:
+/// no bit above the unusable bit (16), which is set exactly when P (bit 7) isn't.
+pub open spec fn canonical_rights(ar: u32) -> bool {
+    ar < 0x2_0000 && (ar & 0x1_0000 != 0) == (ar & 0x80 == 0)
 }
 
-/// Block `new`, which a setter made of `old`, keeps what a reset state needs beyond hv-virt's
-/// view: hidden guest state that was clear stays clear, unless `new` has a breakpoint pending
-/// that DR7 enables (bit 12, which `PendingDebug` and DR7 writes derive), and unrestricted guest
-/// stays on.
-pub open(crate) spec fn keeps_hidden(old: Block, new: Block) -> bool {
-    &&& old.hidden_clear() && new.vmcs.checked.guest.pending_debug & 0x1000 == 0
-        ==> new.hidden_clear()
-    &&& old.unrestricted() ==> new.unrestricted()
+/// What the guest-state checks read of controls `c` beyond hv-virt's view is what hv sets
+/// (`canonical_guest` for the guest state): unrestricted guest; loading the debug controls,
+/// IA32_PAT, and IA32_EFER at entries; virtual NMIs exactly with NMI exiting; and no injected
+/// event that the view doesn't name (`view::injection`).
+pub open spec fn canonical_controls(c: VmcsControls) -> bool {
+    &&& c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0
+    &&& c.entry & 0xc004 == 0xc004
+    &&& (c.pin & 0x20 != 0) == (c.pin & 8 != 0)
+    &&& view::injection(c.event, c.event_error_code, c.entry_instruction_length) is None ==> c.event
+        & 0x8000_0000 == 0
 }
 
-/// Block `new`, which a setter made of `old`, holds `old`'s guest state: the setter changed only
-/// controls, or state beside the VMCS.
-pub open(crate) spec fn guest_kept(old: Block, new: Block) -> bool {
-    new.vmcs.checked.guest == old.vmcs.checked.guest
+/// Block `new`, which a setter made of `old`, is canonical if `old` was (`Block::is_canonical`).
+pub open(crate) spec fn keeps_canonical(old: Block, new: Block) -> bool {
+    old.is_canonical() ==> new.is_canonical()
 }
 
-/// Controls `c` with "activate secondary controls" (primary bit 31) and "unrestricted guest"
-/// (secondary bit 7) run the guest under unrestricted guest.
-pub proof fn lemma_unrestricted(c: VmcsControls)
-    requires
-        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
-    ensures
-        c.unrestricted_guest(),
-{
-    let (proc1, proc2) = (c.proc1, c.proc2);
-    assert((proc1 as u64) & (1u64 << 31u64) != 0 && (proc2 as u64) & (1u64 << 7u64) != 0)
-        by (bit_vector)
-        requires
-            proc1 & 0x8000_0000 != 0 && proc2 & 0x80 != 0,
-    ;
+/// Physical address `a` starts a 4-KByte frame below 2^`width`, as the VM-entry checks want a
+/// bitmap's (`hv_hwspec::vmx::controls::page_addr_ok`, for that physical-address width).
+pub open spec fn frame_ok(a: u64, width: u64) -> bool {
+    a & 0xfff == 0 && a >> width == 0
+}
+
+/// The bitmaps of a filter whose I/O bitmaps A and B are the two frames from `io_pa` and whose MSR
+/// bitmap is the frame at `msr_pa` lie below 2^`width` (`ControlBlock::filter_wf`).
+pub open spec fn filter_frames_ok(io_pa: u64, msr_pa: u64, width: u64) -> bool {
+    &&& frame_ok(io_pa, width)
+    &&& frame_ok((io_pa + 0x1000) as u64, width)
+    &&& frame_ok(msr_pa, width)
 }
 
 impl Block {
@@ -313,9 +316,9 @@ impl Block {
             cr0_owned: Owned { mask: u.cr0_mask, shadow: u.cr0_read_shadow },
             cr4_owned: Owned { mask: u.cr4_mask, shadow: u.cr4_read_shadow },
             timer: self.timer,
-            tsc_offset: u.tsc_offset,
             nested_root: self.nested_root,
             vp_tag: self.vp_tag,
+            tsc_offset: u.tsc_offset,
         }
     }
 
@@ -332,21 +335,19 @@ impl Block {
         }
     }
 
-    /// The block's guest state beyond hv-virt's view is clear (`hidden_clear`).
-    pub open(crate) spec fn hidden_clear(&self) -> bool {
-        hidden_clear(self.vmcs.checked.guest)
+    /// The block's state beyond hv-virt's view follows from the view (`canonical_guest`,
+    /// `canonical_controls`).
+    pub open(crate) spec fn is_canonical(&self) -> bool {
+        canonical_guest(self.vmcs.checked.guest) && canonical_controls(self.vmcs.checked.controls)
     }
 
-    /// The block's guest has no pending debug exception, and no blocking by SMI or by enclave
-    /// interruption (`events_clear`).
-    pub open(crate) spec fn events_clear(&self) -> bool {
-        events_clear(self.vmcs.checked.guest)
-    }
-
-    /// The block runs its guest under unrestricted guest (`lemma_unrestricted`).
-    pub open(crate) spec fn unrestricted(&self) -> bool {
+    /// The bitmaps that the controls name lie below 2^`width` (`ControlBlock::filter_ok`).
+    pub open(crate) spec fn bitmaps_ok(&self, width: u64) -> bool {
         let c = self.vmcs.checked.controls;
-        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0
+        frame_ok(c.io_bitmap_a, width) && frame_ok(c.io_bitmap_b, width) && frame_ok(
+            c.msr_bitmap,
+            width,
+        )
     }
 }
 

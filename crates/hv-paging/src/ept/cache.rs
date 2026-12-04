@@ -24,7 +24,9 @@
 //! tables that they drop (`lemma_step`, and `lemma_steps` for a call's changes), which read as not
 //! present (`lemma_dropped`). A dropped table leaves `dead` once no memory since the processor's
 //! flush links it (`lemma_release`). A disciplined history's memories have well-formed walks
-//! (`lemma_walks`), as these lemmas need.
+//! (`lemma_walks`), as these lemmas need. Fills read physical memory, which must hold the current
+//! memory and read the tables in `dead` as not present; writes to frames that hold none of those
+//! tables keep both (`lemma_mem_kept`).
 
 use vstd::prelude::*;
 
@@ -99,6 +101,12 @@ pub open spec fn target(c: GuestPhysCached) -> PhysAddr {
 pub open spec fn dead_ok(pm: PhysMem, dead: Set<u64>) -> bool {
     forall|t: u64, gpa: u64, level: nat|
         dead.contains(t) ==> !ept_present(#[trigger] pm(entry_addr(t, gpa, level)))
+}
+
+/// Whether physical memory `pm2` differs from `pm` only in frames that `written` holds of, the
+/// frames that writes, a guest's, a device's or hv's, may have changed.
+pub open spec fn written_within(pm: PhysMem, pm2: PhysMem, written: spec_fn(u64) -> bool) -> bool {
+    forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) ==> written(frame_number(a))
 }
 
 /// Whether memory `mem` of hv's tables translates `gpa` to `t`: a walk from the root that `eptp`
@@ -865,6 +873,55 @@ pub proof fn lemma_dropped(
         assert(entry_addr(t, v, level) == t | (i << 3));
         assert(pm(t | (i << 3)) == h[n + 1][t][i as int]);
         assert(Ept::interp(h[n][t][i as int], l) is Absent);
+    }
+}
+
+/// Writes to frames that hold no table of memory `mem` and no table in `dead` keep what fills
+/// need of physical memory: it still holds `mem`, and still reads the tables in `dead` as not
+/// present. A guest's or a device's write is such a write when every table is in a frame of hv's,
+/// which no address space or device domain translates to (T2).
+pub proof fn lemma_mem_kept(
+    pm: PhysMem,
+    pm2: PhysMem,
+    mem: Map<u64, Seq<u64>>,
+    dead: Set<u64>,
+    written: spec_fn(u64) -> bool,
+)
+    requires
+        agrees(pm, mem),
+        dead_ok(pm, dead),
+        written_within(pm, pm2, written),
+        forall|t: u64| #[trigger] mem.contains_key(t) ==> t % 0x1000 == 0 && !written(t >> 12),
+        forall|t: u64| #[trigger]
+            dead.contains(t) ==> t % 0x1000 == 0 && t < MAX_PHYS && !written(t >> 12),
+    ensures
+        agrees(pm2, mem),
+        dead_ok(pm2, dead),
+{
+    assert forall|t: u64, i: u64|
+        #![trigger mem[t][i as int]]
+        mem.contains_key(t) && i < 512 implies pm2(t | (i << 3)) == mem[t][i as int] by {
+        assert((t | (i << 3)) >> 12 == t >> 12) by (bit_vector)
+            requires
+                t % 0x1000 == 0,
+                i < 512,
+        ;
+        assert(pm(t | (i << 3)) == mem[t][i as int]);
+    }
+    assert(mask(51, 12) == (u64::MAX >> 12u64) & (u64::MAX << 12u64));
+    assert forall|t: u64, gpa: u64, level: nat| dead.contains(t) implies !ept_present(
+        #[trigger] pm2(entry_addr(t, gpa, level)),
+    ) by {
+        let i = table_index(gpa, level);
+        lemma_index(gpa, level);
+        assert(((t & ((u64::MAX >> 12u64) & (u64::MAX << 12u64))) | (i << 3)) >> 12 == t >> 12)
+            by (bit_vector)
+            requires
+                t % 0x1000 == 0,
+                t < 0x10_0000_0000_0000,
+                i < 512,
+        ;
+        assert(!ept_present(pm(entry_addr(t, gpa, level))));
     }
 }
 
