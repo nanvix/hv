@@ -3,11 +3,13 @@
 
 //! Model-specific registers: `rdmsr` and `wrmsr` (SDM Vol. 4).
 //!
-//! `rdmsr` is `nomem`: it touches no memory, so the compiler may move memory accesses across a
-//! read, and a read's callers mustn't rely on its order relative to them. `wrmsr` isn't `nomem`,
-//! so the compiler doesn't move memory accesses across it: a write can change how memory behaves
-//! (PAT, the MTRRs, the FS and GS bases) or reach a device, such as an IPI that the x2APIC's ICR
-//! sends to a CPU that reads memory that hv wrote before the write.
+//! [`read`]'s `rdmsr` is `nomem`: it touches no memory, so the compiler may move memory accesses
+//! across a read, and a read's callers mustn't rely on its order relative to them. `wrmsr` isn't
+//! `nomem`, so the compiler doesn't move memory accesses across it: a write can change how memory
+//! behaves (PAT, the MTRRs, the FS and GS bases) or reach a device, such as an IPI that the
+//! x2APIC's ICR sends to a CPU that reads memory that hv wrote before the write. [`try_read`]'s
+//! `rdmsr` and [`try_write`]'s `wrmsr` are neither `nomem` nor `nostack`: the #GP that they may
+//! raise pushes a frame onto the stack, and hv's handler reads the fixup table.
 
 use core::arch::asm;
 use vstd::prelude::*;
@@ -114,7 +116,6 @@ pub unsafe fn try_write(msr: u32, value: u64) -> bool
             in("ecx") msr,
             in("eax") low,
             in("edx") high,
-            options(nostack),
         );
     }
     ok != 0
@@ -151,7 +152,6 @@ pub unsafe fn try_read(msr: u32) -> Option<u64>
             in("ecx") msr,
             out("eax") low,
             out("edx") high,
-            options(nomem, nostack),
         );
     }
     if ok != 0 {
