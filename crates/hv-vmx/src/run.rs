@@ -276,9 +276,8 @@ unsafe fn put(held: &mut Known, encoding: u32, value: u64) -> (r: Result<(), VmF
     if !vmx::is_writable(encoding, value) {
         return Err(VmFail::Valid);
     }
-    // The copy comes back once the model has the write.
-
     let host = held.host;
+    // The copy comes back once the model has the write.
     held.host = None;
     // SAFETY: the caller guarantees that the value is sound, and that `held` is the VMCS's.
     let r = unsafe { vmx::vmwrite(encoding, value, &mut held.model) };
