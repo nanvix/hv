@@ -52,9 +52,10 @@ const STATE: &str = r#"{ "format": 1, "run": "lab-a-002", "boots": 3, "step": 2,
 fn bundle(test: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = env::temp_dir().join(format!("hv-xtask-bare-metal-{test}-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
     for (path, text) in files {
-        fs::write(dir.join(path), text).unwrap();
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
     dir
 }
@@ -76,7 +77,10 @@ fn reports_each_step_with_its_result() {
     assert_eq!(results, expected);
     assert_eq!(
         facts.problems,
-        ["state.json: its run is lab-a-002, not lab-a-001"]
+        [
+            "state.json: its run is lab-a-002, not lab-a-001",
+            "boot/: no boot's directory"
+        ]
     );
     let md = markdown(&facts);
     for line in [
@@ -164,4 +168,58 @@ fn keeps_the_row_of_a_variant_named_like_a_label() {
         assert!(md.contains(&row), "{row}\n\nnot in:\n{md}");
         fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// A boot of hv that refused to start, as the next boot's runner recorded it.
+const REFUSED: &str = r#"{ "format": 1, "run": "lab-a-001", "seq": 1, "step": "hv-release",
+  "attempt": 0, "stage": "hv", "variant": "release", "image": null,
+  "hv": { "commit": "0123456789abcdef0123456789abcdef01234567", "dirty": true,
+          "profile": "release", "features": ["test-crash"] },
+  "start": null, "end": null, "outcome": "hv-stopped",
+  "reason": "hv: error: hv refuses to start: the firmware lists no DMAR", "written_by": "next-boot" }"#;
+
+#[test]
+fn reports_each_boot_and_its_tests() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let probe = r#"{ "format": 1, "test": "probe", "result": "passed", "reason": null }"#;
+    let checks = r#"{ "format": 1, "test": "root-checks", "result": "failed",
+        "reason": "eth0 (02:00:00:aa:bb:cc) got no address" }"#;
+    let dir = bundle(
+        "boots",
+        &[
+            ("plan.toml", PLAN),
+            ("state.json", &state),
+            ("boot/0000/tests/probe.json", probe),
+            ("boot/0001/boot.json", REFUSED),
+            ("boot/0002/boot.json", r#"{ "format": 2 }"#),
+            ("boot/0002/tests/root-checks.json", checks),
+            ("boot/notes/todo.txt", ""),
+        ],
+    );
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    let seqs: Vec<_> = facts.boots.iter().map(|boot| boot.seq).collect();
+    assert_eq!(seqs, [0, 1, 2]);
+    assert!(facts.boots[2].summary.is_none());
+    let reason = facts.boots[2].tests[0].reason.as_deref();
+    assert_eq!(reason, Some("eth0 (<mac>) got no address"));
+    assert_eq!(facts.problems.len(), 3, "{:?}", facts.problems);
+    assert!(facts.problems[0].starts_with("boot/0000/boot.json: "));
+    assert_eq!(
+        facts.problems[1],
+        "boot/0002/boot.json: its format is 2, not 1"
+    );
+    assert_eq!(facts.problems[2], "boot/notes: not a boot's directory");
+    let md = markdown(&facts);
+    for line in [
+        "| 0001 | `hv-release` | hv | `release` | 0123456789ab release +test-crash (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: the firmware lists no DMAR |",
+        "| 0002 | - | - | - | - | no boot.json | - | - | - |",
+        "- Boot 0002, `root-checks`: failed: eth0 (<mac>) got no address",
+    ] {
+        assert!(md.contains(line), "{line}\n\nnot in:\n{md}");
+    }
+    let json = serde_json::to_value(&facts).unwrap();
+    assert_eq!(json["boots"][1]["outcome"], "hv-stopped");
+    assert_eq!(json["boots"][1]["hv"]["features"][0], "test-crash");
+    fs::remove_dir_all(&dir).unwrap();
 }

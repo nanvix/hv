@@ -65,9 +65,52 @@ pub struct StepResult {
     pub reason: Option<String>,
 }
 
+/// A boot's directory, `boot/<seq>/`: its `boot.json`, if that reads, and its tests' results.
+#[derive(Serialize)]
+pub struct Boot {
+    pub seq: u32,
+    #[serde(flatten)]
+    pub summary: Option<Summary>,
+    pub tests: Vec<TestResult>,
+}
+
+/// `boot.json`.
+#[derive(Deserialize, Serialize)]
+pub struct Summary {
+    pub step: Option<String>,
+    pub stage: String,
+    pub variant: Option<String>,
+    pub hv: Option<Build>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub outcome: String,
+    pub reason: Option<String>,
+    pub written_by: String,
+}
+
+/// A variant's `build.json`, as `boot.json` repeats it.
+#[derive(Deserialize, Serialize)]
+pub struct Build {
+    pub commit: String,
+    pub dirty: bool,
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+/// `tests/<test>.json`.
+#[derive(Deserialize, Serialize)]
+pub struct TestResult {
+    pub test: String,
+    pub result: String,
+    pub reason: Option<String>,
+}
+
 pub struct Bundle {
     pub plan: Plan,
     pub state: Option<State>,
+    /// The boots, by sequence number.
+    pub boots: Vec<Boot>,
     /// What couldn't be read, each naming its file within the bundle.
     pub problems: Vec<String>,
 }
@@ -99,12 +142,58 @@ impl Bundle {
                 problems.push(why);
             }
         }
+        let mut boots = Vec::new();
+        for entry in fs::read_dir(dir.join("boot"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match name.parse() {
+                Ok(seq) if name.len() == 4 && name.bytes().all(|b| b.is_ascii_digit()) => {
+                    boots.push(boot(dir, seq, &name, &mut problems));
+                }
+                _ => problems.push(format!("boot/{name}: not a boot's directory")),
+            }
+        }
+        if boots.is_empty() {
+            problems.push("boot/: no boot's directory".into());
+        }
+        boots.sort_by_key(|boot| boot.seq);
         let problems = problems.iter().map(|p| scrub::line(p)).collect();
         Ok(Self {
             plan,
             state,
+            boots,
             problems,
         })
+    }
+}
+
+/// The boot whose directory is `boot/<name>/` in `dir`.
+fn boot(dir: &Path, seq: u32, name: &str, problems: &mut Vec<String>) -> Boot {
+    let mut summary: Option<Summary> = json(dir, &format!("boot/{name}/boot.json"), problems);
+    if let Some(summary) = &mut summary {
+        scrub(&mut summary.reason);
+    }
+    let mut files: Vec<String> = fs::read_dir(dir.join(format!("boot/{name}/tests")))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|file| file.ends_with(".json"))
+        .collect();
+    files.sort();
+    let mut tests: Vec<TestResult> = (files.iter())
+        .filter_map(|file| json(dir, &format!("boot/{name}/tests/{file}"), problems))
+        .collect();
+    for test in &mut tests {
+        scrub(&mut test.reason);
+    }
+    Boot {
+        seq,
+        summary,
+        tests,
     }
 }
 

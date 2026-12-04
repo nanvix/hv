@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::bundle::{Bundle, Step};
+use super::bundle::{Boot, Build, Bundle, Step};
 use super::scrub;
 
 #[derive(Serialize)]
@@ -25,6 +25,7 @@ struct Facts<'a> {
     budget_minutes: u64,
     max_boots: u64,
     steps: Vec<StepFacts<'a>>,
+    boots: &'a [Boot],
     problems: &'a [String],
 }
 
@@ -103,6 +104,7 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
         budget_minutes: bundle.plan.budget_minutes,
         max_boots: bundle.plan.max_boots,
         steps: steps.collect(),
+        boots: &bundle.boots,
         problems: &bundle.problems,
     }
 }
@@ -110,10 +112,10 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
 fn markdown(facts: &Facts) -> String {
     let mut md = format!("# Bare-metal run `{}`\n\n", facts.run);
     let end = facts.end.unwrap_or("none recorded");
-    let (max, budget) = (facts.max_boots, facts.budget_minutes);
+    let (boots, max, budget) = (facts.boots.len(), facts.max_boots, facts.budget_minutes);
     let _ = writeln!(
         md,
-        "- End: {end}\n- Limits: {max} boots, {budget} minutes\n"
+        "- End: {end}\n- Boots: {boots}, of at most {max}, in {budget} minutes\n"
     );
     md += "## Steps\n\n| Step | Stage | Variant | Expect | Result | Boots | First error |\n";
     md += "|---|---|---|---|---|---|---|\n";
@@ -125,17 +127,50 @@ fn markdown(facts: &Facts) -> String {
     } in &facts.steps
     {
         let (name, stage, expect) = (&step.name, &step.stage, &step.expect);
-        // In backticks, as the step's name is, so that the scrubbing never takes a variant named
-        // like a label, such as `serialnumber`, for one.
-        let variant = step
-            .variant
-            .as_deref()
-            .map_or("-".to_owned(), |v| format!("`{v}`"));
-        let (boots, reason) = (seqs(boots), cell(*reason));
+        let (variant, boots, reason) = (code(step.variant.as_deref()), seqs(boots), cell(*reason));
         let _ = writeln!(
             md,
             "| `{name}` | {stage} | {variant} | {expect} | {result} | {boots} | {reason} |"
         );
+    }
+    md += "\n## Boots\n\n| Boot | Step | Stage | Variant | hv | Outcome | Start | End | Reason |\n";
+    md += "|---|---|---|---|---|---|---|---|---|\n";
+    for boot in facts.boots {
+        let _ = write!(md, "| {:04} | ", boot.seq);
+        let Some(s) = &boot.summary else {
+            md += "- | - | - | - | no boot.json | - | - | - |\n";
+            continue;
+        };
+        let hv = s.hv.as_ref().map_or_else(|| "-".to_owned(), build);
+        let next = if s.written_by == "next-boot" {
+            " (from the next boot)"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            md,
+            "{} | {} | {} | {hv} | {}{next} | {} | {} | {} |",
+            code(s.step.as_deref()),
+            s.stage,
+            code(s.variant.as_deref()),
+            s.outcome,
+            or_none(s.start.as_deref()),
+            or_none(s.end.as_deref()),
+            cell(s.reason.as_deref()),
+        );
+    }
+    md += "\n## Tests that didn't pass\n\n";
+    let failed: Vec<_> = (facts.boots.iter())
+        .flat_map(|boot| boot.tests.iter().map(move |test| (boot.seq, test)))
+        .filter(|(_, test)| test.result != "passed")
+        .collect();
+    for (seq, test) in &failed {
+        let (name, result) = (&test.test, &test.result);
+        let reason = or_none(test.reason.as_deref());
+        let _ = writeln!(md, "- Boot {seq:04}, `{name}`: {result}: {reason}");
+    }
+    if failed.is_empty() {
+        md += "None.\n";
     }
     md += "\n## Problems reading the bundle\n\n";
     for problem in facts.problems {
@@ -147,8 +182,28 @@ fn markdown(facts: &Facts) -> String {
     md
 }
 
+/// A variant's build, shortly: its commit's first 12 digits, its profile and features, and
+/// whether the tree had changes beyond the commit.
+fn build(build: &Build) -> String {
+    let commit = build.commit.get(..12).unwrap_or(&build.commit);
+    let mut text = format!("{commit} {}", or_none(build.profile.as_deref()));
+    for feature in &build.features {
+        let _ = write!(text, " +{feature}");
+    }
+    if build.dirty {
+        text += " (dirty)";
+    }
+    text
+}
+
 fn or_none(text: Option<&str>) -> &str {
     text.unwrap_or("-")
+}
+
+/// A name in backticks, as every step's, variant's, and test's is, so that the scrubbing never
+/// takes one named like a label, such as `serialnumber`, for a label.
+fn code(text: Option<&str>) -> String {
+    text.map_or_else(|| "-".to_owned(), |text| format!("`{text}`"))
 }
 
 fn seqs(boots: &[u32]) -> String {
