@@ -13,8 +13,8 @@ verus! {
 
 /// The exit codes name the intercept bits that Table B-1 gives their intercepts: CR8's read and
 /// write (vector 0, bits 8 and 24), INTR, IOIO_PROT, MSR_PROT, and shutdown (vector 3, bits 0,
-/// 27, 28, and 31), VMRUN and RDPRU (vector 4, bits 0 and 14), and each exception vector's
-/// (vector 2).
+/// 27, 28, and 31), VMRUN and RDPRU (vector 4, bits 0 and 14), INVLPGB (vector 5, bit 0), and each
+/// exception vector's (vector 2).
 pub proof fn lemma_codes_are_bits(c: Control)
     ensures
         intercepted(c, VMEXIT_CR8_READ) == bit(c.intercept_cr as u64, 8),
@@ -25,6 +25,7 @@ pub proof fn lemma_codes_are_bits(c: Control)
         intercepted(c, VMEXIT_SHUTDOWN) == bit(c.intercept_misc1 as u64, 31),
         intercepted(c, VMEXIT_VMRUN) == bit(c.intercept_misc2 as u64, 0),
         intercepted(c, VMEXIT_RDPRU) == bit(c.intercept_misc2 as u64, 14),
+        intercepted(c, VMEXIT_INVLPGB) == bit(c.intercept_misc3 as u64, 0),
         forall|v: u64|
             v < 32 ==> #[trigger] intercepted(c, (VMEXIT_EXCP0 + v) as u64) == bit(
                 c.intercept_exceptions as u64,
