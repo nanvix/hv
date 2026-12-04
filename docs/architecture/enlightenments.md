@@ -226,6 +226,8 @@ sequenceDiagram
   target's CPU, or the target sees the mark and invalidates before it enters.
 - The wait is bounded: a target leaves the child at the kick, and a CPU that waits keeps acknowledging other CPUs'
   kicks, as in an unmap. A kicked target's dispatch returns `interrupted`, and its VMM thread dispatches it again.
+  The flush waits only until each kicked target has left the run that it was in: the target may enter again at
+  once, since its mark makes it invalidate first.
 - It needs no vLAPIC, so this fast path comes first, with the hypercall page.
 
 ### IPIs
@@ -260,7 +262,7 @@ signals its events, through new root calls, as `virt_mshv` does with the Microso
   policy, the calls that hv handles, and each one's effect, such as a flush's stale marks (T7).
 - **The flush's guarantee.** The world switch's proofs already keep, for each CPU, the VP that its translations under
   the children's VPID belong to, and show that a stale VP invalidates before it enters. A flush adds its targets to
-  the stale ones, and the proofs show that every target that was running has left the child before the call returns.
+  the stale ones, and the proofs show that every target that was running has left that run before the call returns.
 - **Behavior.** Tests run each fast path against the forwarded path, where the VMM implements the call: for the
   flush, the conservative emulation below.
 
