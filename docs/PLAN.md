@@ -934,9 +934,12 @@ docs/                              # PLAN (this file), architecture/ (pages), th
 | T9 | Panic and UB freedom across hv |
 | T10 | Child confinement: a child reaches only frames it owns or `Shared(Root, itself)` |
 
-T1, T3, and T4 were sharpened, and T10 added, on 2026-12-01 (§2.2). T8 rests on one trusted assumption, which the
-owner approved with the hardware models on 2026-12-02: the model of the VM-entry checks is sound in one direction,
-so a state that passes the modeled checks passes the processor's. A VP's reset states reach T8 through hv-virt's
+T1, T3, and T4 were sharpened, and T10 added, on 2026-12-01 (§2.2). T8 rests on two trusted assumptions. The owner
+approved the first with the hardware models on 2026-12-02: the model of the VM-entry checks is sound in one direction,
+so a state that passes the modeled checks passes the processor's. The second, approved on 2026-12-04, is the model
+of what a VMCS holds (`hv_intrinsics::vmx::Held`): a VMWRITE of a whole field writes it, VM entries and exits keep
+the control and host-state fields but those that they update, and VMCLEAR and VMPTRLD keep every field. It lets the
+VMX backend skip the writes that wouldn't change the VMCS. A VP's reset states reach T8 through hv-virt's
 `real_mode` predicate: hv-vp proves it of `CreateVp`'s state and of INIT followed by SIPI, and hv-vmx turns it
 into the modeled checks. Composing those facts with the state outside hv-virt's view stays in hv's trusted glue,
 which `docs/composition.md` lists (2026-12-03). T6 is stated over what a child observes: from two states with the

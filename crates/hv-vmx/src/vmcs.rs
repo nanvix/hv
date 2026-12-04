@@ -15,11 +15,11 @@
 use hv_hwspec::vmx::controls::VmcsControls;
 pub use hv_hwspec::vmx::entry::Vmcs as Checked;
 use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
-use hv_intrinsics::vmx::Held;
 use vstd::prelude::*;
 
 use crate::caps::{Caps, PROC2_NATIVE, PROC2_USER_WAIT};
 use crate::checks::vm_entry_checks_pass;
+use crate::run::known::Known;
 
 pub mod field;
 #[cfg(verus_keep_ghost)]
@@ -109,9 +109,9 @@ pub struct Vmcs {
     pub soft_set: u8,
     /// The launch state: VMLAUNCH makes it launched, and VMCLEAR clear (§27.11.3).
     pub launched: bool,
-    /// What hv knows the VMCS in the region to hold (ghost): only `run`'s writes and entries change
-    /// it.
-    pub held: Held,
+    /// What hv knows the VMCS in the region to hold: its model, and a copy of the host-state fields
+    /// while the VMCS holds them. Only `run`'s writes and entries change it.
+    pub held: Known,
 }
 
 impl Vmcs {
@@ -131,7 +131,7 @@ impl Vmcs {
             soft: Soft { cr2: 0, dr: [0;4], dr6: 0 },
             soft_set: 0,
             launched: false,
-            held: Held::unknown(),
+            held: Known::unknown(),
         }
     }
 
