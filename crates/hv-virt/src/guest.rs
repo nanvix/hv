@@ -132,6 +132,46 @@ pub struct Owned {
     pub shadow: u64,
 }
 
+/// The bits of CR0 that hv owns in every child's block: NW (29) and CD (30). VM entries and exits
+/// never load them, so a child that set them would change how the CPU caches memory for the root
+/// and for hv.
+pub const CHILD_CR0: u64 = (1 << 29) | (1 << 30);
+
+/// The bits of CR4 that hv owns in every child's block: KL (19), CET (23), PKS (24), UINTR (25),
+/// and FRED (32). Neither VM transitions nor hv switch these features' state for children (VMX:
+/// the IWKey, the CET and PKRS registers, the user-interrupt state, the FRED registers), and
+/// hiding a feature from CPUID doesn't stop a MOV to CR4 from enabling it.
+pub const CHILD_CR4: u64 = (1 << 19) | (1 << 23) | (1 << 24) | (1 << 25) | (1 << 32);
+
+impl Owned {
+    /// hv owns all of `bits`.
+    pub open spec fn spec_owns(self, bits: u64) -> bool {
+        self.mask & bits == bits
+    }
+
+    #[verifier::when_used_as_spec(spec_owns)]
+    pub fn owns(self, bits: u64) -> (r: bool)
+        ensures
+            r == self.owns(bits),
+    {
+        self.mask & bits == bits
+    }
+
+    /// What the guest reads from the register whose actual value is `actual`: the shadow's bits
+    /// where hv owns them, and the actual value's elsewhere.
+    pub open spec fn spec_visible(self, actual: u64) -> u64 {
+        (actual & !self.mask) | (self.shadow & self.mask)
+    }
+
+    #[verifier::when_used_as_spec(spec_visible)]
+    pub fn visible(self, actual: u64) -> (r: u64)
+        ensures
+            r == self.visible(actual),
+    {
+        (actual & !self.mask) | (self.shadow & self.mask)
+    }
+}
+
 /// A VP's activity state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
