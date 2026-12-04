@@ -113,11 +113,18 @@ impl Cpu {
     }
 
     /// The controls with which `block` enters on this processor (`vmcs::spec::adopted`), with
-    /// the IA-32e mode control that the guest's EFER sets (`view::spec::in_mode`).
+    /// the IA-32e mode control that the guest's EFER sets (`view::spec::in_mode`), and user wait
+    /// and pause only for the root's blocks (`Block::child`).
     pub open(crate) spec fn entry_controls(&self, block: &Block) -> VmcsControls {
         let c = block.vmcs.checked;
         view::spec::in_mode(
-            vmcs::spec::adopted(self.caps@, c.controls, block.nested_root, block.vp_tag),
+            vmcs::spec::adopted(
+                self.caps@,
+                c.controls,
+                block.nested_root,
+                block.vp_tag,
+                !block.child,
+            ),
             c.guest.efer,
         )
     }
@@ -161,6 +168,7 @@ impl Cpu {
                     block.vmcs.checked.controls,
                     block.nested_root,
                     block.vp_tag,
+                    !block.child,
                 ),
             ),
             self.host,
@@ -177,6 +185,7 @@ impl Cpu {
             &block.vmcs.checked.controls,
             block.nested_root,
             block.vp_tag,
+            !block.child,
         );
         view::in_mode(&c, block.vmcs.checked.guest.efer)
     }
@@ -252,10 +261,11 @@ impl Cpu {
                 entered,
                 block.nested_root,
                 block.vp_tag,
+                !block.child,
                 block.vmcs.checked.guest.efer,
                 block.vmcs.unchecked.exception_bitmap,
             );
-            assert(block.guest().regs =~= old(block).guest().regs);
+            proofs::lemma_same_regs(*old(block), *block);
         }
     }
 
@@ -675,6 +685,7 @@ impl Processor for Cpu {
                 block.vmcs.checked.controls,
                 block.nested_root,
                 block.vp_tag,
+                !block.child,
                 old(block).vmcs.checked.guest.efer,
             );
         }
