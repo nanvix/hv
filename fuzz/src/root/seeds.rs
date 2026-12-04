@@ -321,6 +321,15 @@ fn ports() -> [(&'static str, Vec<Access>); 4] {
     ];
     let sleep = q35.map(|(port, size, value)| io(Q35, port, size, Some(value), false));
     let others = others.map(|(ports, port, value)| io(ports, port, 2, Some(value), false));
+    // A PM1_CNT_LEN below 2, which the model takes as 2, and a string access across its first port.
+    let short = Ports {
+        com1: false,
+        pm1a: Some(Pm1 {
+            port: 0x604,
+            len: 0,
+        }),
+        ..Q35
+    };
     let string = [
         io(Q35, 0x604, 2, None, false),
         io(Q35, 0x604, 2, Some(0x2000), true),
@@ -329,6 +338,7 @@ fn ports() -> [(&'static str, Vec<Access>); 4] {
         io(Q35, 0xfffd, 4, Some(0), true),
         io(Q35, 0xfffc, 4, None, true),
         io(Q35, 0xffff, 2, None, false),
+        io(short, 0x603, 2, None, true),
     ];
     [
         ("io-filter", filter.collect()),

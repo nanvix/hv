@@ -42,7 +42,8 @@ pub(super) struct Ports {
 }
 
 /// A PM1 control register: its first port and its length (the FADT's PM1x_CNT_BLK and
-/// PM1_CNT_LEN). The model moves it to port `FIRST_PM1` and up, and so that it ends by FFFFh.
+/// PM1_CNT_LEN). The model makes it at least the 2 bytes that ACPI requires and hv's proof of T3
+/// assumes (`lemma_confines`), and moves it to port `FIRST_PM1` and up, so that it ends by FFFFh.
 #[derive(Arbitrary, Debug, Clone, Copy, PartialEq)]
 pub(super) struct Pm1 {
     pub(super) port: u16,
@@ -69,8 +70,8 @@ pub(super) enum Size {
 
 impl Pm1 {
     fn register(self) -> io::Pm1 {
-        let len = u16::from(self.len);
-        let last = 0x1_0000 - u32::from(len.max(1));
+        let len = u16::from(self.len).max(2);
+        let last = 0x1_0000 - u32::from(len);
         let port = u32::from(self.port).clamp(FIRST_PM1, last);
         io::Pm1 {
             port: port as u16,
@@ -154,7 +155,7 @@ fn expected(port: u16, size: u32, write: Option<u32>, string: bool, c: &io::Conf
     };
     // The register's second byte holds SLP_EN and SLP_TYP: the byte of the write that lands there.
     let sleeps = |register: Option<io::Pm1>, s5: Option<u8>| {
-        let Some(r) = register.filter(|r| r.len >= 2) else {
+        let Some(r) = register else {
             return false;
         };
         let Some(byte) = ports.iter().position(|&p| p == r.port + 1) else {
