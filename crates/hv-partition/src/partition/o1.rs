@@ -36,6 +36,7 @@ pub mod call;
 pub mod cpu;
 pub mod dma;
 pub mod drops;
+pub mod hold;
 pub mod memory;
 pub mod release;
 pub mod steps;
