@@ -1,0 +1,41 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# The Azure Linux root reboots the machine (docs/PLAN.md section 9.4, `root-linux-boot`). The root
+# boots as in root-azurelinux, then root-azurelinux/hv-test.sh, from hv's ESP, marks the root disk
+# and runs `systemctl reboot`. Linux resets the machine through the FADT's reset register, which hv
+# leaves to the root. The firmware boots hvloader and hv again, hv boots the root again, and
+# hv-test.sh, finding its mark, ends the run through isa-debug-exit with 0x72 ("r"), or 0x66 ("f")
+# when a check fails. The root disk is a snapshot, which keeps its writes until QEMU exits.
+timeout-secs = 600
+debug-exit = 0x72
+vmx = true
+smp = 4
+memory-mib = 4096
+# `-action reboot=reset` deliberately overrides xtask's -no-reboot, under which the reset would end
+# QEMU: here it must boot the machine again. A NIC, so that the root's boots don't wait for
+# systemd-networkd-wait-online to time out.
+qemu-args = [
+    "-action", "reboot=reset",
+    "-netdev", "user,id=net0", "-device", "virtio-net-pci,netdev=net0",
+]
+
+[esp.files]
+'hv-test.sh' = "tests/scenarios/root-azurelinux/hv-test.sh"
+
+[root]
+disk = "target/images/root.raw"
+boot = "target/images/root-boot"
+# As in root-azurelinux: hv-test.sh runs as a unit of its own once the root boots.
+cmdline = "systemd.unit=multi-user.target systemd.wants=kernel-command-line.service systemd.run_success_action=none systemd.run=\"/usr/bin/systemd-run --no-block --unit=hv-test /usr/bin/sh -c 'mkdir -p /run/hv-esp && mount -o ro /dev/disk/by-id/nvme-QEMU_NVMe_Ctrl_hvesp /run/hv-esp && exec sh /run/hv-esp/hv-test.sh reboot'\""
+
+[serial]
+# hv starts twice.
+com1 = ["hv: version", "hv: starting the root", "hv: version", "hv: starting the root"]
+com2 = [
+    "hv-test: ok: multi-user.target is active (system running)",
+    "hv-test: rebooting",
+    "reboot: Restarting system",
+    "hv-test: ok: multi-user.target is active (system running)",
+    "hv-test: back after the reboot",
+]

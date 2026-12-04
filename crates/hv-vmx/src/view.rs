@@ -6,6 +6,7 @@
 //! turns on or off. Each encoder ensures that decoding its result (`spec`) gives back what it
 //! encoded, so the VMX control block's setters change its view exactly.
 
+use hv_hwspec::vmx::controls::VmcsControls;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Injection;
 use hv_virt::guest::Activity;
@@ -17,6 +18,38 @@ pub mod spec;
 mod tests;
 
 verus! {
+
+/// Controls `c` with the "IA-32e mode guest" VM-entry control as the guest's EFER.LMA says
+/// (`spec::in_mode`).
+pub fn in_mode(c: &VmcsControls, efer: u64) -> (r: VmcsControls)
+    ensures
+        r == spec::in_mode(*c, efer),
+{
+    VmcsControls {
+        pin: c.pin,
+        proc1: c.proc1,
+        proc2: c.proc2,
+        exit: c.exit,
+        entry: if efer & 0x400 != 0 {
+            c.entry | 0x200
+        } else {
+            c.entry & !0x200
+        },
+        cr3_target_count: c.cr3_target_count,
+        io_bitmap_a: c.io_bitmap_a,
+        io_bitmap_b: c.io_bitmap_b,
+        msr_bitmap: c.msr_bitmap,
+        vpid: c.vpid,
+        eptp: c.eptp,
+        tsc_multiplier: c.tsc_multiplier,
+        exit_msr_store_count: c.exit_msr_store_count,
+        exit_msr_load_count: c.exit_msr_load_count,
+        entry_msr_load_count: c.entry_msr_load_count,
+        event: c.event,
+        event_error_code: c.event_error_code,
+        entry_instruction_length: c.entry_instruction_length,
+    }
+}
 
 /// The access rights of a segment with attributes `a`: unusable if it isn't present, and with no
 /// bit above the unusable bit.
@@ -148,6 +181,36 @@ pub fn injection_fields(i: Option<Injection>) -> (f: (u32, u32, u32))
             ;
             (0x8000_0000 | kind << 8 | v, 0, insn_len as u32)
         },
+    }
+}
+
+/// The injection that the VM-entry interruption information `event`, exception error code
+/// `error_code`, and instruction length `length` describe (`spec::injection`).
+pub fn injection(event: u32, error_code: u32, length: u32) -> (i: Option<Injection>)
+    ensures
+        i == spec::injection(event, error_code, length),
+{
+    let vector = (event & 0xff) as u8;
+    if event & 0x8000_0000 == 0 {
+        None
+    } else {
+        match (event >> 8) & 7 {
+            0 => Some(Injection::Interrupt { vector }),
+            2 => Some(Injection::Nmi),
+            3 => Some(
+                Injection::Exception {
+                    vector,
+                    error_code: if event & 0x800 != 0 {
+                        Some(error_code)
+                    } else {
+                        None
+                    },
+                },
+            ),
+            4 => Some(Injection::Software { vector, insn_len: length as u8, exception: false }),
+            5 | 6 => Some(Injection::Software { vector, insn_len: length as u8, exception: true }),
+            _ => None,
+        }
     }
 }
 

@@ -18,6 +18,9 @@ use super::*;
 /// The DMAR's Host Address Width, VER_REG, CAP_REG, and ECAP_REG of QEMU's intel-iommu.
 pub const QEMU_HAW_FIELD: u8 = 47;
 
+/// QEMU's host address width, in bits.
+pub const QEMU_HAW: u64 = QEMU_HAW_FIELD as u64 + 1;
+
 pub const QEMU_VER: u32 = 0x10;
 
 pub const QEMU_CAP: u64 = 0x80d2_008c_222f_0606;
@@ -57,9 +60,10 @@ pub struct Sim {
     pub completed: RefCell<Vec<Descriptor>>,
     /// FECTL_REG.
     pub fectl: Cell<u32>,
-    /// PMEN_REG, and capabilities that the unit has beyond QEMU's.
+    /// PMEN_REG, and capabilities that the unit has beyond QEMU's, and QEMU's that it lacks.
     pub pmen: Cell<u32>,
     pub extra_cap: Cell<u64>,
+    pub missing_cap: Cell<u64>,
     /// How many reads of PMEN_REG still see PRS set once EPM clears, before the unit stops
     /// enforcing the protected memory regions: `u32::MAX` keeps PRS set for good.
     pub prs_reads: Cell<u32>,
@@ -114,10 +118,11 @@ impl Bus for &Sim {
 
     fn read64(&self, offset: usize) -> u64 {
         match offset {
-            CAP => QEMU_CAP | self.extra_cap.get(),
+            CAP => (QEMU_CAP | self.extra_cap.get()) & !self.missing_cap.get(),
             ECAP => QEMU_ECAP,
             IQH => self.head.get() << 4,
             IQT => self.tail.get() << 4,
+            IQA => self.iqa.get(),
             QEMU_FRCD => self.frcd.get().0,
             o if o == QEMU_FRCD + 8 => self.frcd.get().1,
             _ => panic!("64-bit read of {offset:#x}"),

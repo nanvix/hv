@@ -222,13 +222,19 @@ dependencies = [
  "hv-acpi",
  "hv-boot",
  "hv-console",
+ "hv-ept",
+ "hv-hypercall",
  "hv-intrinsics",
+ "hv-iommu",
+ "hv-mm",
  "hv-paging",
  "hv-partition",
  "hv-smp",
+ "hv-spec",
  "hv-virt",
  "hv-vmx",
  "hv-vp",
+ "vstd",
 ]
 
 [[package]]
@@ -320,6 +326,7 @@ dependencies = [
 name = "hv-mm"
 version = "0.1.0"
 dependencies = [
+ "hv-boot",
  "hv-paging",
  "hv-spec",
  "vstd",
@@ -370,6 +377,7 @@ name = "hv-spec"
 version = "0.1.0"
 dependencies = [
  "hv-abi-verus",
+ "hv-hwspec",
  "vstd",
 ]
 
@@ -379,6 +387,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "libhv",
  "libhv-fake",
 ]
@@ -419,6 +428,7 @@ dependencies = [
  "hv-hwspec",
  "hv-intrinsics",
  "hv-partition",
+ "hv-shootdown",
  "hv-spec",
  "hv-virt",
  "verus_state_machines_macros",
@@ -519,6 +529,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "map-payload"
+version = "0.1.0"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -539,6 +553,10 @@ dependencies = [
 
 [[package]]
 name = "perf-payload"
+version = "0.1.0"
+
+[[package]]
+name = "probe-payload"
 version = "0.1.0"
 
 [[package]]

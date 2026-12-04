@@ -5,14 +5,19 @@
 //! partition calls hold (docs/architecture/partitions-and-world-switch.md, "VP run ownership").
 //!
 //! hv allocates it once at boot and never frees it: an entry per partition identifier, with the
-//! partition's phase and its TSC offset, and a slot per VP index (`slot`). A slot's word holds the
-//! physical address of the VP's record, a frame from hv's pool, and the VP's run-owner status:
+//! partition's phase, its TSC offset, and its MSR policy, and a slot per VP index (`slot`). A
+//! slot's word holds the physical address of the VP's record, a frame from hv's pool, and the
+//! VP's run-owner status:
 //!
 //! - `EMPTY`: there's no VP.
 //! - `SETUP`: the VP's partition is in setup, and the partition calls own its record.
 //! - `IDLE`: the VP is idle in a finalized partition, and the slot keeps its record.
+//! - `SHUT`: the VP is idle after a triple fault shut it down, and the slot keeps its record: no
+//!   dispatch takes it, and only the holder of the token that parked it holds it again
+//!   (`Slot::park_shut`, `Slot::hold_shut`), to make the VP active again.
 //! - `HELD`: a partition call holds the record, or a dispatch does while it checks the VP.
-//! - `RUNNING + c`: CPU `c` runs the VP.
+//! - `RUNNING + c`: CPU `c` runs the VP. The directory's CPUs are those below a bound that it
+//!   fixes at boot.
 //!
 //! The run-owner protocol (`protocol`) gives a VP's record to one owner at a time, so a VP never
 //! runs on two CPUs, nor while a call reads or writes its state. Only the owner changes the word
@@ -27,6 +32,7 @@ use alloc::vec::Vec;
 use vstd::atomic_ghost::AtomicU64;
 use vstd::atomic_with_ghost;
 use vstd::prelude::*;
+use vstd::raw_ptr::PointsTo;
 
 pub mod protocol;
 pub mod slot;
@@ -57,18 +63,30 @@ pub const PHASE_SETUP: u64 = 1;
 /// The phase word of a finalized partition.
 pub const PHASE_FINALIZED: u64 = 2;
 
-/// Where hv reaches VP records, and what an idle VP's record satisfies. The hv glue implements
-/// it.
+/// Where hv reaches the frames of its pool that hold VP records, and the areas that records name,
+/// and what an idle VP's record satisfies. The hv glue implements it.
 pub trait Records<R> {
-    /// The address at which hv reaches the record in the frame at physical address `frame`.
-    spec fn address(frame: nat) -> *mut R;
+    /// The address at which hv reaches the frame at physical address `frame`, as a `T`.
+    spec fn page<T>(frame: nat) -> *mut T;
 
     /// `record` can be an idle VP's: any CPU may load its control block (VMX: its VMCS is clear).
     spec fn parked(record: R) -> bool;
 
-    fn exec_address(frame: u64) -> (p: *mut R)
+    fn exec_page<T>(frame: u64) -> (p: *mut T)
         ensures
-            p == Self::address(frame as nat),
+            p == Self::page::<T>(frame as nat),
+    ;
+
+    /// The permission to reach the frame at physical address `frame` as a `T`.
+    ///
+    /// # Safety
+    ///
+    /// The frame is one that the caller just took from hv's pool for a `T`, which fits in a frame,
+    /// and the caller takes each such frame's permission once.
+    unsafe fn take<T>(frame: u64) -> (perm: Tracked<PointsTo<T>>)
+        ensures
+            perm@.ptr() == Self::page::<T>(frame as nat),
+            perm@.is_uninit(),
     ;
 }
 
@@ -86,6 +104,7 @@ struct_with_invariants! {
     pub struct Entry {
         phase: AtomicU64<_, (), _>,
         tsc_offset: AtomicU64<_, (), _>,
+        msrs: AtomicU64<_, (), _>,
     }
 
     #[verifier::type_invariant]
@@ -97,6 +116,10 @@ struct_with_invariants! {
         invariant on tsc_offset is (v: u64, g: ()) {
             true
         }
+
+        invariant on msrs is (v: u64, g: ()) {
+            true
+        }
     }
 }
 
@@ -105,13 +128,16 @@ pub struct Directory<R, M: Records<R>> {
     entries: Vec<Entry>,
     /// VP `i` of partition `p` has slot `p * MAX_VPS + i`.
     slots: Vec<Slot<R, M>>,
+    cpus: u64,
 }
 
 impl<R, M: Records<R>> Directory<R, M> {
-    /// Each partition identifier has a slot per VP index.
+    /// Each partition identifier has a slot per VP index, for VPs that run on the directory's CPUs.
     pub closed spec fn wf(&self) -> bool {
         &&& self.slots.len() == self.entries.len() * MAX_VPS
         &&& forall|k: int| 0 <= k < self.slots.len() ==> #[trigger] self.slots[k].key() == k
+        &&& forall|k: int|
+            0 <= k < self.slots.len() ==> #[trigger] self.slots[k].cpus() == self.cpus as nat
     }
 
     /// The number of partition identifiers.
@@ -119,15 +145,31 @@ impl<R, M: Records<R>> Directory<R, M> {
         self.entries.len() as nat
     }
 
-    /// A directory for the partition identifiers below `n`, without partitions or VPs.
-    pub fn new(n: u64) -> (d: Self)
+    /// The CPUs that may run VPs: those below it.
+    pub closed spec fn cpus(&self) -> nat {
+        self.cpus as nat
+    }
+
+    /// The CPUs that may run VPs: those below it.
+    pub fn cpu_count(&self) -> (c: u64)
+        ensures
+            c == self.cpus(),
+    {
+        self.cpus
+    }
+
+    /// A directory for the partition identifiers below `n`, without partitions or VPs, whose VPs
+    /// run on the CPUs below `cpus`.
+    pub fn new(n: u64, cpus: u64) -> (d: Self)
         requires
             n <= MAX_PARTITIONS,
+            cpus <= slot::MAX_CPUS,
         ensures
             d.wf(),
             d.len() == n,
+            d.cpus() == cpus,
     {
-        let slots = slot::slots(n * MAX_VPS);
+        let slots = slot::slots(n * MAX_VPS, Ghost(cpus as nat));
         // hv's allocator never frees, so the vector takes its final size at once rather than grow.
         let mut entries: Vec<Entry> = Vec::with_capacity(n as usize);
         let mut p: u64 = 0;
@@ -139,10 +181,11 @@ impl<R, M: Records<R>> Directory<R, M> {
         {
             let phase = AtomicU64::new(Ghost(()), PHASE_NONE, Tracked(()));
             let tsc_offset = AtomicU64::new(Ghost(()), 0, Tracked(()));
-            entries.push(Entry { phase, tsc_offset });
+            let msrs = AtomicU64::new(Ghost(()), 0, Tracked(()));
+            entries.push(Entry { phase, tsc_offset, msrs });
             p += 1;
         }
-        Directory { entries, slots }
+        Directory { entries, slots, cpus }
     }
 
     /// The slot of VP `i` of partition `p`.
@@ -153,6 +196,7 @@ impl<R, M: Records<R>> Directory<R, M> {
             i < MAX_VPS,
         ensures
             s.key() == key(p as nat, i as nat),
+            s.cpus() == self.cpus(),
     {
         proof {
             assert(p * MAX_VPS + i < self.entries.len() * MAX_VPS) by (nonlinear_arith)
@@ -222,6 +266,32 @@ impl<R, M: Records<R>> Directory<R, M> {
             use_type_invariant(entry);
         }
         atomic_with_ghost!(&entry.tsc_offset => store(offset); ghost g => {});
+    }
+
+    /// Partition `p`'s MSR policy, which DispatchVp reads without the lock: the MSRs that hv
+    /// handles for its VPs rather than their VMM, as bits over a fixed list of the MSRs that hv can
+    /// handle, which the partition calls define.
+    pub fn msrs(&self, p: u64) -> u64
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.msrs => load(); ghost g => {})
+    }
+
+    /// Sets partition `p`'s MSR policy to `bits`.
+    pub fn set_msrs(&self, p: u64, bits: u64)
+        requires
+            p < self.len(),
+    {
+        let entry = &self.entries[p as usize];
+        proof {
+            use_type_invariant(entry);
+        }
+        atomic_with_ghost!(&entry.msrs => store(bits); ghost g => {});
     }
 }
 

@@ -6,7 +6,7 @@ use super::slot::{Claim, Observed};
 use super::*;
 
 fn directory() -> Directory<u64, Frames> {
-    Directory::new(4)
+    Directory::new(4, 2)
 }
 
 fn create(d: &Directory<u64, Frames>, p: u64, i: u64) -> Claim<u64, Frames> {
@@ -22,7 +22,7 @@ fn a_new_directory_has_no_partitions_and_no_vps() {
     for p in 0..4 {
         assert_eq!((d.phase(p), d.tsc_offset(p)), (Phase::None, 0));
         for i in [0, MAX_VPS - 1] {
-            assert_eq!(d.slot(p, i).hold().err(), Some(Observed::Empty));
+            assert_eq!(d.slot(p, i).hold(0).err(), Some(Observed::Empty));
         }
     }
 }
@@ -37,24 +37,26 @@ fn each_vp_index_of_each_partition_has_its_own_slot() {
         d.slot(p, i).park(vp);
     }
     for (n, &(p, i)) in vps.iter().enumerate() {
-        let mut held = d.slot(p, i).hold().ok().unwrap();
+        let mut held = d.slot(p, i).hold(0).ok().unwrap();
         assert_eq!(*held.get_mut(), n as u64);
         d.slot(p, i).park(held);
     }
-    assert_eq!(d.slot(2, 0).hold().err(), Some(Observed::Empty));
+    assert_eq!(d.slot(2, 0).hold(0).err(), Some(Observed::Empty));
 }
 
 #[test]
-fn partitions_keep_their_phase_and_tsc_offset() {
+fn partitions_keep_their_phase_tsc_offset_and_msr_policy() {
     let d = directory();
     d.set_phase(1, Phase::Setup);
     d.set_phase(2, Phase::Finalized);
     d.set_tsc_offset(2, u64::MAX);
+    d.set_msrs(3, 0b101);
     assert_eq!(
         [d.phase(0), d.phase(1), d.phase(2)],
         [Phase::None, Phase::Setup, Phase::Finalized]
     );
     assert_eq!([d.tsc_offset(1), d.tsc_offset(2)], [0, u64::MAX]);
+    assert_eq!([d.msrs(2), d.msrs(3)], [0, 0b101]);
     d.set_phase(2, Phase::None);
     assert_eq!(d.phase(2), Phase::None);
 }

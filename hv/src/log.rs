@@ -3,7 +3,8 @@
 
 //! hv's log. Each record is one line on every console and in the log ring: `hv: <message>`, with
 //! the level after the prefix unless it's `info`. Records more verbose than the BootInfo's log
-//! level are dropped.
+//! level are dropped, except a `warning!`, which hv keeps for the settings that weaken its
+//! protections.
 //!
 //! Once [`start_persistent`] adopts the persistent log region that hvloader handed over, each
 //! record also goes to the region's ring, and the cache lines that it changed go back to memory at
@@ -360,10 +361,10 @@ fn release(me: u32) {
 /// on it again, once it has taken it back. The bootstrap processor calls this right before the
 /// root's first entry; a second call, or one while hv stops after a fatal error, does nothing.
 #[cfg_attr(
-    not(feature = "test-crash"),
+    all(feature = "test-root", not(feature = "test-crash")),
     allow(
         dead_code,
-        reason = "the Linux root's start calls it, on the root-linux-boot line (#742)"
+        reason = "test roots have no Linux root, which takes the screen, so they keep hv's console"
     )
 )]
 pub fn hand_over_screen() {
@@ -467,13 +468,18 @@ impl Write for Screen<'_> {
     }
 }
 
-/// Writes a record at `level`, unless the log's level drops it. The record waits for the one that
-/// another CPU is writing, unless hv is stopping after a fatal error or the record comes from the
-/// NMI handler.
+/// Writes a record at `level`, unless the log's level drops it, as `write_unfiltered` does.
 pub fn write(level: LogLevel, args: fmt::Arguments<'_>) {
     if level.0 > LEVEL.load(Ordering::Relaxed) {
         return;
     }
+    write_unfiltered(level, args);
+}
+
+/// Writes a record at `level` whatever the log's level. The record waits for the one that another
+/// CPU is writing, unless hv is stopping after a fatal error or the record comes from the NMI
+/// handler.
+pub fn write_unfiltered(level: LogLevel, args: fmt::Arguments<'_>) {
     if stop::stopping() || percpu::current().in_nmi.load(Ordering::Relaxed) {
         line(level, args);
     } else {
@@ -517,6 +523,29 @@ fn line(level: LogLevel, args: fmt::Arguments<'_>) {
     if exclusive && !fatal {
         release(me);
     }
+}
+
+/// Runs `f` on the log ring between two records: it takes its turn with the records that other
+/// CPUs write, and holds the ring as a record does, so that none writes to it meanwhile. Not for
+/// the NMI handler or a fatal error's report.
+#[allow(dead_code, reason = "the hypercall hookup (#749) uses it")]
+pub fn with_ring<R>(f: impl FnOnce(&LogRing) -> R) -> R {
+    let record = RECORD.lock();
+    let me = percpu::current().index + 1;
+    // A record that doesn't take turns may hold the ring, on another CPU: it lets go at the end of
+    // its line. After a fatal error, BUSY stays the reporting CPU's, which resets the platform.
+    while BUSY
+        .compare_exchange(FREE, me, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        hv_intrinsics::cpu::pause();
+    }
+    let ring = &raw const RING;
+    // SAFETY: this holds `BUSY`, which makes this the only reference to the ring.
+    let result = f(unsafe { &*ring });
+    release(me);
+    record.unlock();
+    result
 }
 
 fn name(level: LogLevel) -> &'static str {
@@ -581,4 +610,12 @@ macro_rules! info {
     };
 }
 
-pub(crate) use {error, info};
+/// Writes a `warning` record whatever the log's level, for a setting that weakens hv's protections,
+/// such as an unsafe one in `hv.toml`: `warning!("format", args...)`.
+macro_rules! warning {
+    ($($arg:tt)*) => {
+        $crate::log::write_unfiltered(::hv_abi::boot::LogLevel::WARN, format_args!($($arg)*))
+    };
+}
+
+pub(crate) use {error, info, warning};

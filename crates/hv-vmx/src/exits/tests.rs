@@ -48,8 +48,8 @@ fn raw(reason: u32, qualification: u64) -> run::Exit {
 fn instruction_exits_carry_their_length() {
     let info = decode(&raw(10, 0), &block());
     assert_eq!(
-        (info.exit, info.insn_len, info.interrupted),
-        (Exit::Cpuid, 2, None)
+        (info.exit, info.insn_len, info.interrupted, info.reason),
+        (Exit::Cpuid, 2, None, 10)
     );
     assert_eq!(decode(&raw(18, 0), &block()).exit, Exit::Hypercall);
 }
@@ -110,9 +110,10 @@ fn a_machine_check_is_its_own_exit() {
     let unsupported = Exit::Unsupported { reason: 0 };
     assert_eq!(decode(&machine_check, &block).exit, unsupported);
     block.vmcs.unchecked.exception_bitmap = 1 << 18;
+    let info = decode(&machine_check, &block);
     assert_eq!(
-        decode(&machine_check, &block).exit,
-        Exit::MachineCheck { entry: false }
+        (info.exit, info.reason),
+        (Exit::MachineCheck { entry: false }, 0)
     );
 }
 
@@ -270,4 +271,21 @@ fn an_instruction_length_beyond_15_bytes_counts_as_none() {
         exception: true,
     };
     assert_eq!((info.insn_len, info.interrupted), (0, Some(int3)));
+}
+
+#[test]
+fn a_valid_delivery_that_cannot_be_decoded_is_unsupported() {
+    // Interruption types 1 and 7 are unused in IDT-vectoring information (§30.2.4).
+    for kind in [1, 7] {
+        let mut cpuid = raw(10, 0);
+        cpuid.idt_vectoring_info = 0x8000_0000 | kind << 8 | 0x20;
+        let info = decode(&cpuid, &block());
+        assert_eq!(info.exit, Exit::Unsupported { reason: 10 });
+        assert_eq!(info.interrupted, None);
+    }
+    // Without the valid bit, the same type is no delivery.
+    let mut cpuid = raw(10, 0);
+    cpuid.idt_vectoring_info = 0x720;
+    let info = decode(&cpuid, &block());
+    assert_eq!((info.exit, info.interrupted), (Exit::Cpuid, None));
 }

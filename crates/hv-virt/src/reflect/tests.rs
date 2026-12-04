@@ -148,6 +148,7 @@ fn info(vector: u8, interrupted: Option<Injection>) -> ExitInfo {
         exit: exception(vector, Some(0), 0),
         insn_len: 0,
         interrupted,
+        reason: 0,
     }
 }
 
@@ -237,6 +238,7 @@ fn the_roots_machine_check_goes_ahead_of_what_its_failed_entry_planned() {
         exit: Exit::MachineCheck { entry },
         insn_len: 0,
         interrupted,
+        reason: if entry { 41 | 1 << 31 } else { 0 },
     };
     let inject = |after| Reflection::Inject {
         now: mc,
