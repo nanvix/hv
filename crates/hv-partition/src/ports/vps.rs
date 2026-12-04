@@ -34,6 +34,8 @@ use hv_spec::hypercall::partition::handleable_msrs;
 #[cfg(verus_only)]
 use hv_spec::hypercall::supported_cpuid;
 #[cfg(verus_only)]
+use hv_spec::hypercall::translate;
+#[cfg(verus_only)]
 use hv_spec::hypercall::vp::{cpuid_allowed, cpuid_reset_regs};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, RegId, VpRef};
@@ -592,7 +594,8 @@ pub trait Vps: Sized {
     /// still, would in the VP's state, with the register page's dirty fields `dirty` in place of
     /// the VP's own: the walk's result code (hv-abi's `TranslateResult`) and, if it succeeds, the
     /// guest-physical page. The walk reads the VP's guest page tables through `space`, the child's
-    /// address space, and changes nothing, not even their accessed and dirty bits.
+    /// address space, and changes nothing, not even their accessed and dirty bits. The result is
+    /// hv-spec's `translate::vp_gva` through the words that the walk read.
     fn translate<A: AddressSpace>(
         &self,
         space: &A,
@@ -601,7 +604,7 @@ pub trait Vps: Sized {
         dirty: &[(u32, u128)],
         gva_page: u64,
         flags: u64,
-    ) -> (u32, u64)
+    ) -> (r: (u32, u64))
         requires
             self.wf(),
             space.wf(),
@@ -610,6 +613,16 @@ pub trait Vps: Sized {
                 VpRef { partition: p as nat, index: i as nat },
             ),
             flags < 16,
+        ensures
+            exists|memory: Map<nat, nat>| #[trigger]
+                translate::vp_gva(
+                    space.view(),
+                    self.vps(p as nat)[i as nat],
+                    gva_page as nat,
+                    flags as nat,
+                    regs_of(dirty@),
+                    memory,
+                ) == (r.0 as nat, r.1 as nat),
     ;
 
     /// Sets the TSC offset of child `p`, which its VPs' dispatches load from then on.

@@ -5,8 +5,8 @@
 //! by hv-guest's verified walker as an access with the call's checks would in the VP's state,
 //! through the child's address space. The walk uses the paging features of hv's CPUs, as a
 //! hardware walk does whatever the child's CPUID reports. It reads each word of the child's memory
-//! at most once (hv-guest's `Memo`), so it follows one memory whatever the child writes meanwhile.
-//! hv-spec leaves the call's result open, so the result codes rest on the walker's own proofs.
+//! at most once (hv-guest's `Memo`), so it follows one memory whatever the child writes meanwhile,
+//! and its result is hv-spec's `translate::walk` through the words that it read.
 
 use vstd::prelude::*;
 
@@ -14,18 +14,32 @@ use hv_abi_verus::event::{translate_flags, translate_result};
 use hv_abi_verus::register::register_name as name;
 use hv_guest::access::{Access, AccessKind, permitted};
 use hv_guest::memo::{Memo, RawReader, walk};
-use hv_guest::regs::{Features, Regs};
+use hv_guest::pae::pdpte_reserved_bit_set;
+use hv_guest::regs::{Controls, Features, Regs};
 use hv_guest::translate::Mapping;
 use hv_guest::translation::{Fault, Translation};
 use hv_partition::guest::SpaceMemory;
 use hv_partition::ports::{AddressSpace, HostRam};
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::{Reg, Segment};
 
+#[cfg(verus_only)]
+use hv_hwspec::pae::PaeMode;
+#[cfg(verus_only)]
+use hv_partition::partition::vp::spec::regs_of;
+#[cfg(verus_only)]
+use hv_spec::hypercall::translate;
+#[cfg(verus_only)]
+use hv_spec::prim::{Gfn, Mapping as GuestMapping};
+
+use crate::directory::Records;
 use crate::record::Record;
 
-use super::Blocks;
+use super::{Blocks, regs};
 
+#[cfg(verus_keep_ghost)]
+pub(crate) mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -49,12 +63,31 @@ const RFLAGS_AC: u64 = 1 << 18;
 /// A child's memory as the walk reads it, which also tells a guest frame that the child's address
 /// space doesn't map from one that the child can't read.
 pub trait ChildMemory: RawReader {
+    /// The child's address space.
+    spec fn aspace(&self) -> Map<Gfn, GuestMapping>;
+
+    /// The walk can read a word exactly where the child's address space lets the child read it.
+    proof fn lemma_readable(&self, gpa: u64)
+        ensures
+            self.readable(gpa) == translate::readable(self.aspace(), gpa as nat),
+    ;
+
     /// Whether the child's address space maps the guest frame that holds `gpa`.
-    fn mapped(&self, gpa: u64) -> bool;
+    fn mapped(&self, gpa: u64) -> (mapped: bool)
+        ensures
+            mapped == self.aspace().contains_key(gpa as nat / 4096),
+    ;
 }
 
 impl<'a, A: AddressSpace, R: HostRam> ChildMemory for SpaceMemory<'a, A, R> {
-    fn mapped(&self, gpa: u64) -> bool {
+    open spec fn aspace(&self) -> Map<Gfn, GuestMapping> {
+        self.space().view()
+    }
+
+    proof fn lemma_readable(&self, gpa: u64) {
+    }
+
+    fn mapped(&self, gpa: u64) -> (mapped: bool) {
         SpaceMemory::mapped(self, gpa)
     }
 }
@@ -67,30 +100,37 @@ pub struct Paging {
 impl Paging {
     #[verifier::type_invariant]
     spec fn inv(self) -> bool {
-        self.features.wf()
+        &&& self.features.wf()
+        &&& self.features@ == translate::features()
     }
 
     /// The paging features of this CPU, which hv's CPUs share: MAXPHYADDR (CPUID.80000008H:EAX
     /// bits 7:0), 1-GByte pages (CPUID.80000001H:EDX bit 26), and PSE-36 (CPUID.01H:EDX bit 17).
     pub fn new<B: ControlBlock, M: Blocks<B>>() -> (p: Paging) {
-        let width = (M::cpuid(0x8000_0008, 0)[0] & 0xff) as u8;
-        Paging {
-            features: Features {
-                maxphyaddr: if width > 52 {
-                    52
-                } else {
-                    width
-                },
-                page_1g: M::cpuid(0x8000_0001, 0)[3] & (1 << 26) != 0,
-                pse36: M::cpuid(1, 0)[3] & (1 << 17) != 0,
+        let widths = M::cpuid(0x8000_0008, 0);
+        let extended = M::cpuid(0x8000_0001, 0);
+        let basic = M::cpuid(1, 0);
+        let width = (widths[0] & 0xff) as u8;
+        let features = Features {
+            maxphyaddr: if width > 52 {
+                52
+            } else {
+                width
             },
+            page_1g: extended[3] & 0x0400_0000 != 0,
+            pse36: basic[3] & 0x0002_0000 != 0,
+        };
+        proof {
+            proofs::lemma_features(widths[0], extended[3], basic[3], features);
         }
+        Paging { features }
     }
 
-    /// The features, which hv-guest's walker takes.
+    /// The features, which hv-guest's walker takes: hv-spec's `translate::features`.
     pub fn features(&self) -> (f: &Features)
         ensures
             f.wf(),
+            f@ == translate::features(),
     {
         proof {
             use_type_invariant(self);
@@ -116,53 +156,97 @@ pub struct VpRegs {
 
 impl VpRegs {
     /// The registers of the VP whose record is `rec` and whose PKRU is `pkru`, with the register
-    /// page's dirty fields `dirty` in place of the VP's own: SS, whose TLFS value holds its
-    /// attributes in bits 127:112, and RFLAGS.
-    pub fn of<B: ControlBlock>(rec: &Record<B>, pkru: u32, dirty: &[(u32, u128)]) -> VpRegs {
-        let ss = match dirty_value(dirty, name::SS.0) {
-            Some(segment) => (segment >> 112) as u64,
-            None => rec.block.reg(Reg::Attributes(Segment::Ss)),
-        };
-        let rflags = match dirty_value(dirty, name::RFLAGS.0) {
-            Some(value) => value as u64,
-            None => rec.block.reg(Reg::Rflags),
-        };
+    /// page's dirty fields `dirty` in place of the VP's own, as the VP reads them: CR0 and CR4 with
+    /// the bits that hv owns from their shadows, and SS's attributes from bits 127:112 of its TLFS
+    /// value.
+    pub fn of<B: ControlBlock, M: Records<Record<B>>>(
+        rec: &Record<B>,
+        pkru: u32,
+        dirty: &[(u32, u128)],
+    ) -> (vp: VpRegs)
+        requires
+            rec.areas::<M>(),
+        ensures
+            vp == spec::vp_regs(*rec, pkru, dirty@),
+    {
         VpRegs {
-            cr0: rec.block.reg(Reg::Cr0),
-            cr3: rec.block.reg(Reg::Cr3),
-            cr4: rec.block.reg(Reg::Cr4),
-            efer: rec.block.reg(Reg::Efer),
-            ss,
-            rflags,
+            cr0: field::<B, M>(rec, dirty, name::CR0.0) as u64,
+            cr3: field::<B, M>(rec, dirty, name::CR3.0) as u64,
+            cr4: field::<B, M>(rec, dirty, name::CR4.0) as u64,
+            efer: field::<B, M>(rec, dirty, name::EFER.0) as u64,
+            ss: (field::<B, M>(rec, dirty, name::SS.0) >> 112) as u64,
+            rflags: field::<B, M>(rec, dirty, name::RFLAGS.0) as u64,
             pkru,
         }
     }
 }
 
+/// Register `n` of the VP whose record is `rec`, in the TLFS format, with the register page's dirty
+/// fields `dirty` in place of the VP's own.
+fn field<B: ControlBlock, M: Records<Record<B>>>(
+    rec: &Record<B>,
+    dirty: &[(u32, u128)],
+    n: u32,
+) -> (v: u128)
+    requires
+        rec.areas::<M>(),
+    ensures
+        v as int == spec::field(*rec, dirty@, n as nat),
+{
+    match dirty_value(dirty, n) {
+        Some(v) => v,
+        None => regs::read::<B, M>(rec, n),
+    }
+}
+
 /// TranslateGva's result for guest-virtual page `gva_page` of a VP with registers `vp`, on CPUs
 /// with `features`, through the child's memory `mem`, as an access with the checks `flags` would:
-/// its result code and, if it succeeds, the guest-physical page. With PRIVILEGE_EXEMPT, the checks
-/// ignore the access mode: the access is a supervisor one, with SMEP and SMAP off. A page above
-/// the 52 bits of a linear address isn't present.
+/// its result code and, if it succeeds, the guest-physical page. That's hv-spec's
+/// `translate::walk` through the words that the walk read: with PRIVILEGE_EXEMPT, the checks
+/// ignore the access mode, and a page above the 52 bits of a linear address isn't present.
 pub fn translate_gva<G: ChildMemory>(
     features: &Features,
     mem: &G,
     vp: &VpRegs,
     gva_page: u64,
     flags: u64,
-) -> (u32, u64)
+) -> (r: (u32, u64))
     requires
         features.wf(),
+    ensures
+        exists|memory: Map<nat, nat>| #[trigger]
+            translate::walk(
+                features@,
+                mem.aspace(),
+                vp.linear(),
+                vp.ss,
+                vp.rflags,
+                gva_page as nat,
+                flags as nat,
+                memory,
+            ) == (r.0 as nat, r.1 as nat),
 {
-    if gva_page >= 1u64 << 52 {
+    if gva_page >= 0x10_0000_0000_0000 {
+        proof {
+            proofs::lemma_beyond(features@, mem, *vp, gva_page, flags);
+        }
         return (translate_result::PAGE_NOT_PRESENT.0, 0);
     }
-    let la = gva_page << 12;
+    let la = gva_page * 4096;
+    let pae = vp.cr0 & CR0_PG != 0 && vp.cr4 & CR4_PAE != 0 && vp.efer & EFER_LME == 0;
     let mut memo = Memo::new();
-    let pdptes = if vp.cr0 & CR0_PG != 0 && vp.cr4 & CR4_PAE != 0 && vp.efer & EFER_LME == 0 {
+    proof {
+        proofs::lemma_pae(*vp);
+    }
+    let pdptes = if pae {
         match load_pdptes(mem, &mut memo, vp.cr3) {
             Ok(entries) => entries,
-            Err(gpa) => return (unreadable(mem, gpa), 0),
+            Err(gpa) => {
+                proof {
+                    proofs::lemma_pdpt_unreadable(features@, mem, *vp, gva_page, flags, gpa, memo);
+                }
+                return (unreadable(mem, gpa), 0);
+            },
         }
     } else {
         [0u64;4]
@@ -176,20 +260,43 @@ pub fn translate_gva<G: ChildMemory>(
         pkru: vp.pkru,
         pkrs: 0,
     };
-    let t = match walk(mem, &mut memo, features, &regs, la) {
-        Ok(Mapping::Unpaged(gpa)) => return (translate_result::SUCCESS.0, gpa >> 12),
+    let c = Controls::new(features, &regs);
+    proof {
+        proofs::lemma_loaded(mem, *vp, memo, pdptes);
+    }
+    if pae && refused(&c, &pdptes) {
+        proof {
+            proofs::lemma_refused(features@, mem, *vp, gva_page, flags, memo, pdptes);
+        }
+        return (translate_result::INVALID_PAGE_TABLE_FLAGS.0, 0);
+    }
+    let ghost loaded = memo;
+    let walked = walk(mem, &mut memo, features, &regs, la);
+    proof {
+        proofs::lemma_walked(
+            features@,
+            mem,
+            *vp,
+            gva_page,
+            flags,
+            loaded,
+            memo,
+            pdptes,
+            regs@,
+            walked,
+        );
+    }
+    let t = match walked {
+        Ok(Mapping::Unpaged(gpa)) => {
+            proof {
+                proofs::lemma_page(gpa);
+            }
+            return (translate_result::SUCCESS.0, gpa >> 12);
+        },
         Ok(Mapping::Paged(t)) => t,
         Err(fault) => return (failure(mem, fault), 0),
     };
-    let exempt = flags & translate_flags::PRIVILEGE_EXEMPT.0 != 0;
-    let checked = if exempt {
-        Regs { cr4: vp.cr4 & !CR4_SMEP_SMAP, ..regs }
-    } else {
-        regs
-    };
-    let cpl3 = !exempt && (vp.ss >> 5) & 3 == 3;
-    let ac = vp.rflags & RFLAGS_AC != 0;
-    if !permits(features, &checked, &t, flags, cpl3, ac) {
+    if !permits(features, &regs, &t, flags, vp.ss, vp.rflags) {
         return (translate_result::PRIVILEGE_VIOLATION.0, 0);
     }
     let shift = t.size.shift();
@@ -200,35 +307,90 @@ pub fn translate_gva<G: ChildMemory>(
         ;
     }
     let offset = la & ((1u64 << shift) - 1);
+    proof {
+        proofs::lemma_offset(t@, la, shift);
+        proofs::lemma_page(t.page | offset);
+    }
     (translate_result::SUCCESS.0, (t.page | offset) >> 12)
 }
 
 /// Whether translation `t`, from a walk with `regs`, permits each access that `flags` validates:
-/// a read, a write, and an instruction fetch, at CPL 3 if `cpl3`, with RFLAGS.AC = `ac`.
+/// a read, a write, and an instruction fetch, at CPL 3 if the DPL in SS's attributes `ss` is 3,
+/// with RFLAGS.AC from `rflags`. With PRIVILEGE_EXEMPT, the accesses are supervisor ones, with SMEP
+/// and SMAP off.
 fn permits(
     features: &Features,
     regs: &Regs,
     t: &Translation,
     flags: u64,
-    cpl3: bool,
-    ac: bool,
-) -> bool
+    ss: u64,
+    rflags: u64,
+) -> (allowed: bool)
     requires
         features.wf(),
         t.pkey < 16,
+    ensures
+        allowed == translate::permits(features@, regs@, t@, flags as nat, ss, rflags),
 {
+    let exempt = flags & translate_flags::PRIVILEGE_EXEMPT.0 != 0;
+    let checked = if exempt {
+        Regs { cr4: regs.cr4 & !CR4_SMEP_SMAP, ..*regs }
+    } else {
+        *regs
+    };
+    let cpl3 = !exempt && (ss >> 5) & 3 == 3;
+    let ac = rflags & RFLAGS_AC != 0;
     let read = Access { kind: AccessKind::Read, cpl3, implicit: false, ac };
     let write = Access { kind: AccessKind::Write, cpl3, implicit: false, ac };
     let execute = Access { kind: AccessKind::Execute, cpl3, implicit: false, ac };
-    (flags & translate_flags::VALIDATE_READ.0 == 0 || permitted(features, regs, t, &read)) && (flags
-        & translate_flags::VALIDATE_WRITE.0 == 0 || permitted(features, regs, t, &write)) && (flags
-        & translate_flags::VALIDATE_EXECUTE.0 == 0 || permitted(features, regs, t, &execute))
+    (flags & translate_flags::VALIDATE_READ.0 == 0 || permitted(features, &checked, t, &read)) && (
+    flags & translate_flags::VALIDATE_WRITE.0 == 0 || permitted(features, &checked, t, &write)) && (
+    flags & translate_flags::VALIDATE_EXECUTE.0 == 0 || permitted(features, &checked, t, &execute))
+}
+
+/// Whether MOV to CR3 refuses PDPTEs `pdptes` with controls `c`: a present one sets a reserved bit
+/// (SDM Vol. 3A §5.4.1).
+fn refused(c: &Controls, pdptes: &[u64; 4]) -> (r: bool)
+    requires
+        c.maxphyaddr <= 52,
+    ensures
+        r == translate::pdptes_refused(PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr }, pdptes@),
+{
+    let ghost mode = PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr };
+    let mut k: usize = 0;
+    while k < 4
+        invariant
+            k <= 4,
+            c.maxphyaddr <= 52,
+            mode == (PaeMode { nxe: c.nxe, maxphyaddr: c.maxphyaddr }),
+            forall|j: int| 0 <= j < k ==> !#[trigger] translate::pdpte_refused(mode, pdptes@[j]),
+        decreases 4 - k,
+    {
+        let e = pdptes[k];
+        proof {
+            proofs::lemma_present(e);
+        }
+        if e & 1 != 0 && pdpte_reserved_bit_set(c, e) {
+            assert(translate::pdpte_refused(mode, pdptes@[k as int]));
+            return true;
+        }
+        k += 1;
+    }
+    false
 }
 
 /// The result code of a walk that faulted with `fault`. hv-abi has no code for a non-canonical
 /// address, which 4-level and 5-level paging don't translate, so it reads as a page that isn't
 /// present.
-fn failure<G: ChildMemory>(mem: &G, fault: Fault) -> u32 {
+fn failure<G: ChildMemory>(mem: &G, fault: Fault) -> (code: u32)
+    ensures
+        code as nat == match fault {
+            Fault::NotPresent | Fault::NonCanonical => translate_result::PAGE_NOT_PRESENT.0 as nat,
+            Fault::ReservedBit => translate_result::INVALID_PAGE_TABLE_FLAGS.0 as nat,
+            Fault::Denied => translate_result::PRIVILEGE_VIOLATION.0 as nat,
+            Fault::Unreadable(gpa) => translate::unreadable(mem.aspace(), gpa as nat),
+        },
+{
     match fault {
         Fault::NotPresent | Fault::NonCanonical => translate_result::PAGE_NOT_PRESENT.0,
         Fault::ReservedBit => translate_result::INVALID_PAGE_TABLE_FLAGS.0,
@@ -239,7 +401,10 @@ fn failure<G: ChildMemory>(mem: &G, fault: Fault) -> u32 {
 
 /// The result code of a walk that couldn't read the paging-structure entry at `gpa`: the child's
 /// address space doesn't map its guest frame, or doesn't let the child read it.
-fn unreadable<G: ChildMemory>(mem: &G, gpa: u64) -> u32 {
+fn unreadable<G: ChildMemory>(mem: &G, gpa: u64) -> (code: u32)
+    ensures
+        code as nat == translate::unreadable(mem.aspace(), gpa as nat),
+{
     if mem.mapped(gpa) {
         translate_result::GPA_NO_READ_ACCESS.0
     } else {
@@ -248,16 +413,29 @@ fn unreadable<G: ChildMemory>(mem: &G, gpa: u64) -> u32 {
 }
 
 /// The PDPTEs that PAE paging translates through, as MOV to CR3 loads them (SDM Vol. 3A §5.4.1):
-/// the 4 entries of the page-directory-pointer table at CR3 bits 31:5, read through `memo`, or the
-/// address of one that can't be read. A VP's record doesn't keep the PDPTE registers, so the walk
-/// reads them again.
+/// the 4 entries of the page-directory-pointer table at CR3 bits 31:5, read through a new memo,
+/// or the address of one that can't be read. A VP's record doesn't keep the PDPTE registers, so
+/// the walk reads them again.
 fn load_pdptes<R: RawReader>(raw: &R, memo: &mut Memo, cr3: u64) -> (r: Result<[u64; 4], u64>)
     requires
         old(memo).wf(),
         old(memo).agrees(raw),
+        old(memo).spec_len() == 0,
+        forall|g: u64| #[trigger] old(memo).entry(g) is None,
     ensures
         final(memo).wf(),
         final(memo).agrees(raw),
+        final(memo).spec_len() <= 4,
+        match r {
+            Ok(entries) => forall|k: u64|
+                k < 4 ==> #[trigger] final(memo).read_spec(translate::pdpte_addr(cr3, k)) == Some(
+                    entries@[k as int],
+                ),
+            Err(gpa) => {
+                &&& exists|k: u64| k < 4 && gpa == #[trigger] translate::pdpte_addr(cr3, k)
+                &&& !raw.readable(gpa)
+            },
+        },
 {
     let base = cr3 & 0xffff_ffe0;
     let mut entries = [0u64;4];
@@ -268,13 +446,36 @@ fn load_pdptes<R: RawReader>(raw: &R, memo: &mut Memo, cr3: u64) -> (r: Result<[
             base == cr3 & 0xffff_ffe0,
             memo.wf(),
             memo.agrees(raw),
+            memo.spec_len() <= k,
+            forall|j: u64|
+                j < k ==> #[trigger] memo.read_spec(translate::pdpte_addr(cr3, j)) == Some(
+                    entries@[j as int],
+                ),
+            forall|j: u64|
+                k <= j < 4 ==> #[trigger] memo.entry(translate::pdpte_addr(cr3, j)) is None,
         decreases 4 - k,
     {
         proof {
             assert(((cr3 & 0xffff_ffe0) | (k << 3)) & 7 == 0) by (bit_vector);
+            proofs::lemma_pdpte_addrs(cr3, k);
         }
         let gpa = base | (k << 3);
-        match memo.load(raw, gpa) {
+        let ghost before = *memo;
+        let value = memo.load(raw, gpa);
+        proof {
+            assert(gpa == translate::pdpte_addr(cr3, k));
+            assert forall|j: u64| j < 4 && j != k implies #[trigger] memo.entry(
+                translate::pdpte_addr(cr3, j),
+            ) == before.entry(translate::pdpte_addr(cr3, j)) by {}
+            assert forall|j: u64| j < 4 && j != k implies #[trigger] memo.read_spec(
+                translate::pdpte_addr(cr3, j),
+            ) == before.read_spec(translate::pdpte_addr(cr3, j)) by {
+                assert(memo.entry(translate::pdpte_addr(cr3, j)) == before.entry(
+                    translate::pdpte_addr(cr3, j),
+                ));
+            }
+        }
+        match value {
             Some(entry) => {
                 entries[k as usize] = entry;
             },
@@ -286,25 +487,33 @@ fn load_pdptes<R: RawReader>(raw: &R, memo: &mut Memo, cr3: u64) -> (r: Result<[
 }
 
 /// Register `n`'s value among the register page's dirty fields `dirty`, if the VMM changed it
-/// there.
+/// there: the last pair for `n`, as hv-partition's `regs_of` takes a list of pairs.
 fn dirty_value(dirty: &[(u32, u128)], n: u32) -> (r: Option<u128>)
     ensures
-        r matches Some(v) ==> exists|k: int| 0 <= k < dirty@.len() && dirty@[k] == (n, v),
-        r is None ==> forall|k: int| 0 <= k < dirty@.len() ==> #[trigger] dirty@[k].0 != n,
+        r is Some == regs_of(dirty@).contains_key(n as nat),
+        r matches Some(v) ==> v as int == regs_of(dirty@)[n as nat],
 {
+    let mut r: Option<u128> = None;
     let mut k: usize = 0;
     while k < dirty.len()
         invariant
             k <= dirty@.len(),
-            forall|j: int| 0 <= j < k ==> #[trigger] dirty@[j].0 != n,
+            r is Some == regs_of(dirty@.subrange(0, k as int)).contains_key(n as nat),
+            r matches Some(v) ==> v as int == regs_of(dirty@.subrange(0, k as int))[n as nat],
         decreases dirty@.len() - k,
     {
+        proof {
+            proofs::lemma_regs_of_step(dirty@, k as int);
+        }
         if dirty[k].0 == n {
-            return Some(dirty[k].1);
+            r = Some(dirty[k].1);
         }
         k += 1;
     }
-    None
+    proof {
+        assert(dirty@.subrange(0, dirty@.len() as int) =~= dirty@);
+    }
+    r
 }
 
 } // verus!

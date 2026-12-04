@@ -1440,7 +1440,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         dirty: &[(u32, u128)],
         gva_page: u64,
         flags: u64,
-    ) -> (u32, u64) {
+    ) -> (r: (u32, u64)) {
         proof {
             assert(self.part_wf(p as nat));
             assert(self.present(p as nat, i as nat));
@@ -1449,9 +1449,26 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let features = self.features(p, i);
         let rec = self.record(p, i);
         let mem = SpaceMemory::new(space, M::ram());
-        let pkru = xsave::pkru::<B, M>(rec, features, Ghost(self.vps_of(p as nat)[i as nat]));
-        let vp = VpRegs::of(rec, pkru, dirty);
-        translate_gva(self.paging.features(), &mem, &vp, gva_page, flags)
+        let ghost vp = self.vps_of(p as nat)[i as nat];
+        let pkru = xsave::pkru::<B, M>(rec, features, Ghost(vp));
+        let regs = VpRegs::of::<B, M>(rec, pkru, dirty);
+        let r = translate_gva(self.paging.features(), &mem, &regs, gva_page, flags);
+        proof {
+            lemma_agrees(vp, features, *rec);
+            xsave::spec::lemma_features_ok(vp.cpuid, features);
+            translate::proofs::lemma_translated(
+                &mem,
+                vp,
+                *rec,
+                features,
+                pkru,
+                dirty@,
+                gva_page,
+                flags,
+                r,
+            );
+        }
+        r
     }
 
     fn set_tsc_offset(&mut self, p: u16, offset: u64) {
