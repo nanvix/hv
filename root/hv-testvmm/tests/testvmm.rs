@@ -1,14 +1,14 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv-testvmm on libhv's fake device: the payload's machine, the run loop's port I/O, and the map
-//! stress.
+//! hv-testvmm on libhv's fake device: the payload's machine, the run loop's port I/O, the map
+//! stress, and the GPA probes.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
-use hv_testvmm::{PAYLOAD, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES};
+use hv_testvmm::{ANSWER, PAYLOAD, PROBES, READY_PORT, STOP, TestVm, WINDOW, WINDOW_PAGES};
 use libhv::Hv;
 use libhv::hv_abi::message::{
     AccessType, ExecutionState, InterceptHeader, IoPortIntercept, MemoryIntercept, Message,
@@ -298,5 +298,124 @@ fn fails_the_map_stress_when_the_payload_stops_before_its_rounds() {
         let error = vm.run_map_stress(u32::MAX, &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains(early), "{error}");
         assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
+    }
+}
+
+/// probe-payload's probes: `mov rax, [rdi]` and `mov [rdi], rax`.
+const READ: [u8; 3] = [0x48, 0x8b, 0x07];
+const WRITE: [u8; 3] = [0x48, 0x89, 0x07];
+/// RDI's index in the register page's general-purpose registers.
+const RDI: usize = 7;
+
+/// An exit for an unmapped page at `gpa`, from an access of `access_type` by the instruction
+/// `bytes`, at `rip`.
+fn access(access_type: AccessType, bytes: &[u8], gpa: u64, rip: u64) -> Message {
+    let mut instruction_bytes = [0; 16];
+    instruction_bytes[..bytes.len()].copy_from_slice(bytes);
+    let memory = MemoryIntercept {
+        header: InterceptHeader {
+            access_type,
+            ..header(rip)
+        },
+        cache_type: 0,
+        instruction_byte_count: bytes.len() as u8,
+        access_info: 0,
+        tpr_priority: 0,
+        reserved: 0,
+        gva: gpa,
+        gpa,
+        instruction_bytes,
+    };
+    message(MessageType::UNMAPPED_GPA, memory)
+}
+
+/// A VM of `memory_mib` MiB for the probes, and its partition's ID.
+fn probe_vm(fake: &FakeHv, memory_mib: u64) -> (TestVm, u64) {
+    let vm = TestVm::new(&Hv::with_device(fake.clone()), memory_mib, &[0xf4; 100]).unwrap();
+    (vm, fake.partitions()[0])
+}
+
+#[test]
+fn answers_the_payloads_probes() {
+    let fake = fake();
+    let (mut vm, id) = probe_vm(&fake, 16);
+    let gpa = PROBES.start + 0x1000;
+    fake.on_run(id, 0, move |run| {
+        run.registers.gp[RDI] = gpa;
+        *run.message = access(AccessType::READ, &READ, gpa, PAYLOAD);
+    });
+    // The VP runs again past each probe, with the read's answer in RAX.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let saw = seen.clone();
+    fake.on_run(id, 0, move |run| {
+        saw.lock()
+            .unwrap()
+            .push((run.registers.gp[0], run.registers.rip));
+        run.registers.gp[RDI] = gpa;
+        *run.message = access(AccessType::WRITE, &WRITE, gpa, PAYLOAD + 3);
+    });
+    let saw = seen.clone();
+    fake.on_run(id, 0, move |run| {
+        saw.lock()
+            .unwrap()
+            .push((run.registers.gp[0], run.registers.rip));
+        *run.message = out(0xf4, 0, PAYLOAD + 6);
+    });
+    let mut console = Vec::new();
+    assert_eq!(vm.run_probes(&mut console).unwrap(), 0);
+    let answer = ANSWER ^ gpa;
+    let expected = [(answer, PAYLOAD + 3), (answer, PAYLOAD + 6)];
+    assert_eq!(*seen.lock().unwrap(), expected);
+    let console = String::from_utf8(console).unwrap();
+    let summary = "hv-testvmm: probes: 1 reads and 1 writes of unmapped GPAs exited";
+    assert!(console.contains(summary), "{console}");
+}
+
+#[test]
+fn fails_the_probes_on_an_exit_that_isnt_one() {
+    let gpa = PROBES.start;
+    // Each case: the VM's memory, RDI, the first exit, and what the error says.
+    let cases = [
+        (32, gpa, out(0xf4, 0, PAYLOAD), "need at most 16 MiB"),
+        (
+            16,
+            gpa,
+            out(0xf4, 0, PAYLOAD),
+            "status 0 after 0 reads, 0 writes",
+        ),
+        (
+            16,
+            gpa - 0x1000,
+            access(AccessType::READ, &READ, gpa - 0x1000, PAYLOAD),
+            "outside the probes' range",
+        ),
+        (
+            16,
+            gpa,
+            access(AccessType::READ, &WRITE, gpa, PAYLOAD),
+            "isn't a probe",
+        ),
+        (
+            16,
+            gpa,
+            access(AccessType::READ, &READ[..2], gpa, PAYLOAD),
+            "isn't a probe",
+        ),
+        (
+            16,
+            gpa + 8,
+            access(AccessType::READ, &READ, gpa, PAYLOAD),
+            "for the payload's probe of",
+        ),
+    ];
+    for (memory_mib, rdi, exit, expected) in cases {
+        let fake = fake();
+        let (mut vm, id) = probe_vm(&fake, memory_mib);
+        fake.on_run(id, 0, move |run| {
+            run.registers.gp[RDI] = rdi;
+            *run.message = exit;
+        });
+        let error = vm.run_probes(&mut Vec::new()).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
     }
 }
