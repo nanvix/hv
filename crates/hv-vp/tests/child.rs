@@ -461,6 +461,14 @@ fn the_vmm_gets_the_window_it_asked_for_once_cr8_allows_it() {
     let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
     rec.cr8 = 3;
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(!rec.block.interrupt_window, "CR8 at the class: no window");
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.cr8 = 2;
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(
+        rec.block.interrupt_window,
+        "CR8 below the class: the window"
+    );
 }
 
 #[test]
@@ -482,6 +490,44 @@ fn hvs_own_window_delivers_its_event_before_the_vmm_sees_one() {
     };
     assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
     assert_eq!(rec.block.injected, [Injection::Interrupt { vector: 0x30 }]);
+}
+
+#[test]
+fn a_held_delivery_keeps_the_vmms_other_window_shut() {
+    // An interrupt that an exit cut short waits for RFLAGS.IF while NMIs aren't blocked: hv opens
+    // its interrupt window, and the VMM's NMI window waits until that delivery is done.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, 2);
+    rec.redo = Some(Injection::Interrupt { vector: 0x30 });
+    let mut hv = Hv {
+        windows: Some(Windows {
+            interrupt: false,
+            class: 0,
+            nmi: true,
+        }),
+        ..Hv::default()
+    };
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(rec.block.interrupt_window, "hv's window for the interrupt");
+    assert!(!rec.block.nmi_window, "the VMM's NMI window waits");
+    assert_eq!(rec.redo, Some(Injection::Interrupt { vector: 0x30 }));
+    // An NMI that waits for NMIs to unblock keeps the VMM's interrupt window shut the same way.
+    let (mut cpu, mut rec) = child([Run::exit(Exit::Hlt, 1)]);
+    rec.block.set_reg(Reg::Rflags, IF | 2);
+    rec.block.set_blocking(false, true);
+    rec.redo = Some(Injection::Nmi);
+    hv.windows = Some(Windows {
+        interrupt: true,
+        class: 0,
+        nmi: false,
+    });
+    assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(Exit::Hlt, 1));
+    assert!(rec.block.nmi_window, "hv's window for the NMI");
+    assert!(
+        !rec.block.interrupt_window,
+        "the VMM's interrupt window waits"
+    );
+    assert_eq!(rec.redo, Some(Injection::Nmi));
 }
 
 #[test]
