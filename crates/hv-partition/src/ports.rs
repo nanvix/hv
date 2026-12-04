@@ -14,7 +14,8 @@ use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
 #[cfg(verus_only)]
 use hv_hwspec::iotlb::{
-    IotlbInvalidation, VtdCache, dma_may_access, iotlb_invalidate, vtd_evicts, vtd_fill,
+    ContextCached, IotlbInvalidation, VtdCache, context_may_cache, dma_may_access,
+    iotlb_invalidate, vtd_evicts, vtd_fill,
 };
 #[cfg(verus_only)]
 use hv_hwspec::vtd::{DmaRequest, VtdCaps};
@@ -1107,6 +1108,29 @@ pub trait Iommu: Sized {
             i < self.units(),
             self.dma_ok(pm, i, pre),
             vtd_evicts(pre, post),
+        ensures
+            self.dma_ok(pm, i, post),
+    ;
+
+    /// Once IOMMU `i` completes a global IOTLB invalidation, its caches are within bounds, with
+    /// physical memory `pm`, which holds the tables, if each context entry that it cached before
+    /// was its requester's entry in some memory that held them too: the end of boot's takeover of
+    /// the unit, which first has it invalidate its context-cache globally (hv-iommu's
+    /// `lemma_dma_global`).
+    proof fn lemma_dma_global(&self, pm: PhysMem, i: nat, pre: VtdCache, post: VtdCache)
+        requires
+            self.wf(),
+            i < self.units(),
+            agrees(pm, self.memory()),
+            forall|c: ContextCached| #[trigger]
+                pre.context.contains(c) ==> exists|pn: PhysMem|
+                    agrees(pn, self.memory()) && #[trigger] context_may_cache(
+                        pn,
+                        self.unit_caps(i),
+                        self.unit_root(i),
+                        c,
+                    ),
+            iotlb_invalidate(self.unit_caps(i), pre, post, IotlbInvalidation::Global),
         ensures
             self.dma_ok(pm, i, post),
     ;
