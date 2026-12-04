@@ -34,15 +34,21 @@ pub open spec fn vp_agree(a: Vp, b: Vp, foreign: bool) -> bool {
     }
 }
 
-/// Partitions `a` and `b` agree: equal but for their VPs, which agree one by one.
+/// Partitions `a` and `b` agree: equal but for their VPs, which agree one by one, and, outside the
+/// observer, their hypercall pages, whose MSRs are registers too.
 pub open spec fn part_agree(a: Partition, b: Partition, foreign: bool) -> bool {
-    &&& Partition { vps: b.vps, ..a } == b
+    &&& if foreign {
+        Partition { vps: b.vps, hypercall_page: b.hypercall_page, ..a } == b
+    } else {
+        Partition { vps: b.vps, ..a } == b
+    }
     &&& a.vps.dom() == b.vps.dom()
     &&& forall|i: VpIndex| #[trigger]
         a.vps.contains_key(i) ==> vp_agree(a.vps[i], b.vps[i], foreign)
 }
 
-/// States `s1` and `s2` agree for child `p`: equal but for the registers of VPs outside `p`.
+/// States `s1` and `s2` agree for child `p`: equal but for the registers of the partitions other
+/// than `p`.
 pub open spec fn agree(s1: State, s2: State, p: PartitionId) -> bool {
     &&& State { partitions: s2.partitions, ..s1 } == s2
     &&& s1.partitions.dom() == s2.partitions.dom()

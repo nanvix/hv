@@ -34,9 +34,11 @@ use super::*;
 pub mod caches;
 pub mod cpu;
 pub mod dma;
+pub mod drops;
 pub mod memory;
 pub mod release;
 pub mod table;
+pub mod units;
 pub mod writes;
 
 verus! {
