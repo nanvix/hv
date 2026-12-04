@@ -222,6 +222,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
+            partition_cap: boot.hv.partition_cap(),
         },
     );
     stop::done()
