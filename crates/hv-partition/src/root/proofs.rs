@@ -192,7 +192,8 @@ pub proof fn lemma_policed(c: io::Config, pm1_only: bool, smi_cmd: nat, s4bios_r
     }
 }
 
-/// hv drops every write that hv-spec's `refused` says it must: the sleep requests other than S5.
+/// hv never forwards a write that hv-spec's `refused` says it must not: a sleep request other than
+/// S5. It drops the write, or raises #GP if the access wraps past port FFFFh.
 pub proof fn lemma_refused(
     c: io::Config,
     pm1_only: bool,
@@ -211,7 +212,11 @@ pub proof fn lemma_refused(
             value,
         ),
     ensures
-        io::spec::handle(port, size, Some(value), false, c) == io::Outcome::Dropped,
+        ({
+            let o = io::spec::handle(port, size, Some(value), false, c);
+            &&& o == io::Outcome::Dropped || o == io::Outcome::Gp
+            &&& port as int + size as int <= io::PORTS as int ==> o == io::Outcome::Dropped
+        }),
 {
     let i = intercepts(c, pm1_only, smi_cmd, s4bios_req);
     let a = pm1(c.pm1a, s5(c).0);
