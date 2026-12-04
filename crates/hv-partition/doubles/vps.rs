@@ -317,13 +317,24 @@ impl Vps for Directory {
 
     fn takes_state(&self, p: u16, i: u32, state: &Page) -> bool {
         assert!(self.exists(p, i));
-        state[520..528] == XCOMP_BV.to_le_bytes()
+        // hv-spec's `xsave::area_valid` for the double's components: the compacted format, only
+        // those components in XSTATE_BV, zero reserved header bytes, and no reserved MXCSR bit.
+        let word = |at: usize| u64::from_le_bytes(state[at..at + 8].try_into().unwrap());
+        word(520) == XCOMP_BV
+            && word(512) & !(XCOMP_BV & !(1 << 63)) == 0
+            && state[528..576].iter().all(|&b| b == 0)
+            && u32::from_le_bytes(state[24..28].try_into().unwrap()) >> 16 == 0
     }
 
     fn state_valid(&self, p: u16, i: u32, state: &Page) -> bool {
         assert!(self.takes_state(p, i, state));
-        // MXCSR's reserved bits.
-        u32::from_le_bytes(state[24..28].try_into().unwrap()) >> 16 == 0
+        // The state's XMM registers, which it gives only with SSE's bit set; the rest of the state
+        // holds no value that the double refuses.
+        state[512] & 2 == 0
+            || (0..16).all(|n| {
+                let at = 160 + 16 * n;
+                u128::from_le_bytes(state[at..at + 16].try_into().unwrap()) != INVALID
+            })
     }
 
     fn tsc(&self) -> u64 {
@@ -373,7 +384,13 @@ impl Vps for Directory {
             let bytes = state[at..at + 16].try_into().unwrap();
             regs.insert(XMM0 + n, if sse { u128::from_le_bytes(bytes) } else { 0 });
         }
-        self.states.insert((p, i), state[..STATE_SIZE].to_vec());
+        let mut kept = state[..STATE_SIZE].to_vec();
+        // Without SSE's state, XRSTORS loads MXCSR's initial value, as hv-spec's `xsave::rest`
+        // has it, whatever the area's MXCSR bytes hold.
+        if !sse {
+            kept[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+        }
+        self.states.insert((p, i), kept);
     }
 
     fn assert(&mut self, p: u16, i: u32, vector: u32) {
