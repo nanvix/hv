@@ -42,7 +42,7 @@ macro_rules! row {
 }
 
 /// Each constant of `vmcs::field`, in Appendix B's order.
-const FIELDS: [(&str, u32, Width, Type, u32); 87] = [
+const FIELDS: [(&str, u32, Width, Type, u32); 88] = [
     // B.1: 16-bit fields.
     row!(VPID, Bits16, Control, 0),
     row!(GUEST_ES_SELECTOR, Bits16, Guest, 0),
@@ -110,6 +110,7 @@ const FIELDS: [(&str, u32, Width, Type, u32); 87] = [
     row!(CR0_READ_SHADOW, Natural, Control, 2),
     row!(CR4_READ_SHADOW, Natural, Control, 3),
     row!(EXIT_QUALIFICATION, Natural, ExitInfo, 0),
+    row!(GUEST_LINEAR_ADDRESS, Natural, ExitInfo, 5),
     row!(GUEST_CR0, Natural, Guest, 0),
     row!(GUEST_CR3, Natural, Guest, 1),
     row!(GUEST_CR4, Natural, Guest, 2),
