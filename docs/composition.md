@@ -325,8 +325,8 @@ and #755) and the partition and memory calls' forwarders (#609, #611) are on mai
   directory's port implementation (#821 to #891, and the port's own PRs from `hypercall-core/vp-port-impl`, which
   #749 merges);
 - DispatchVp (#774) and the MTRR arm (#758);
-- the glue for Stats' exits and frames scopes, which the dispatcher serves (#1108) from the table's census (#1123),
-  in #679 and #749.
+- the glue for Stats' exits and frames scopes, which the dispatcher serves (#1108): `stats::exits()` and the table's
+  census (#1123), to come in #679 and #749 once the integration branch takes main with both.
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:

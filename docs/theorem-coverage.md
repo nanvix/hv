@@ -325,9 +325,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   (#1100), guest-pt-walker. The diagnostics calls proved one call per function, with encoders for the counters, so
   that the dispatcher's proof stays within its budget as hv-spec's state grows (#1113), hypercall-core. The table's
   counters for Stats (#674) and its drain of the root domain's DMA faults (#775). Stats' exits scope and frame
-  census, in the model (#949, #1063, hv-abi-v0) and served by the dispatcher (#1108), with the table's census for
-  the glue (#1123), hypercall-core. hv-vp's run-owner protocol for the children's VPs, their slots, and their
-  directory (#593, #595, #596), world-switch.
+  census, in the model (#949 and #1063, hv-abi-v0, which #1108 carried) and served by the dispatcher (#1108), with
+  the table's census for the glue (#1123), hypercall-core. hv-vp's run-owner protocol for the children's VPs, their
+  slots, and their directory (#593, #595, #596), world-switch.
 - **In review.**
   - The Stats counters' adapter (#686), and the glue and hookup (#679, #749), which serve every call but
     DispatchVp from the root, and discovery's limits leaf, which reports the partition cap (#779), hypercall-core.
