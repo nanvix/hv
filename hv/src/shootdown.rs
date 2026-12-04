@@ -17,7 +17,8 @@
 //!
 //! An NMI can interrupt the CPU's own use of its dispatcher, in `enter`. The CPU marks itself busy
 //! meanwhile, and an NMI that finds it busy leaves its work to it: the CPU serves the protocol as
-//! soon as it's done.
+//! soon as it's done. Both mark the CPU busy with a read-modify-write, which reads the flag that
+//! the last one to use the dispatcher cleared, so that use ends before the next one starts.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -148,7 +149,7 @@ pub fn enter(p: u16) -> bool {
     if !local.member.load(Ordering::Relaxed) {
         stop::fatal(|| error!("shootdown: CPU {index} enters a partition, but takes no part"));
     }
-    local.busy.store(true, Ordering::SeqCst);
+    local.busy.swap(true, Ordering::SeqCst);
     local.ran.store(true, Ordering::Relaxed);
     // SAFETY: this is the CPU's own dispatcher, and the CPU is busy.
     let dispatcher = unsafe { dispatcher(local) };
@@ -191,7 +192,7 @@ fn settle(local: &Local, shared: &Shared, index: usize) {
         if !local.deferred.swap(false, Ordering::SeqCst) {
             return;
         }
-        local.busy.store(true, Ordering::SeqCst);
+        local.busy.swap(true, Ordering::SeqCst);
         serve(local, shared, index);
     }
 }
