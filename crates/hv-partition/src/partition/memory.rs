@@ -111,6 +111,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 Some(p) => released(old(self).quarantine@, p as nat),
                 None => old(self).quarantine@,
             },
+            final(self).released@ == match old(self).pending {
+                Some(p) => old(self).releasing(p as nat),
+                None => old(self).released@,
+            },
             final(self).root_flushed() == final(self).generation(ROOT),
             forall|s: State|
                 #![trigger final(self).refines_reps(s)]
@@ -118,6 +122,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         let ghost before = *self;
         if let Some(p) = self.pending {
+            self.released = Ghost(self.releasing(p as nat));
             self.cpus.wait(p);
             self.pending = None;
             self.quarantine = Ghost(released(self.quarantine@, p as nat));
@@ -154,6 +159,14 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 ),
             forall|q: nat| #[trigger] final(self).cpus.pending(q) == (q == p),
             final(self).quarantine@ == pended(old(self).quarantine@, old(self).pending, p),
+            final(self).released@ == match old(self).pending {
+                Some(q) => if q != p {
+                    old(self).releasing(q as nat)
+                } else {
+                    old(self).released@
+                },
+                None => old(self).released@,
+            },
             final(self).history == old(self).history,
             final(self).from == old(self).from,
             final(self).root_flushed() == if p == 0 {
@@ -164,6 +177,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         match self.pending {
             Some(q) if q != p => {
+                self.released = Ghost(self.releasing(q as nat));
                 self.cpus.wait(q);
                 self.quarantine = Ghost(released(self.quarantine@, q as nat));
             },

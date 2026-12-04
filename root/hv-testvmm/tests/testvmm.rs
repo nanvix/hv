@@ -242,9 +242,16 @@ fn runs_the_map_stress_until_the_payload_stops() {
     let mut console = Vec::new();
     assert_eq!(vm.run_map_stress(64, &mut console).unwrap(), 0);
     let console = String::from_utf8(console).unwrap();
-    let exits = u8::from(saw.load(Ordering::Relaxed));
-    let summary = format!("hv-testvmm: map stress: 64 rounds; exits for an unmapped page: {exits}");
-    assert!(console.contains(&summary), "{console}");
+    let exits = usize::from(saw.load(Ordering::Relaxed));
+    let summary =
+        format!("hv-testvmm: map stress: 64 rounds; exits for an unmapped page: {exits}; CPUs: ");
+    let cpus: usize = console
+        .split_once(&summary)
+        .and_then(|(_, rest)| rest.lines().next()?.parse().ok())
+        .unwrap_or_else(|| panic!("{console}"));
+    // The VP's thread starts on a CPU, and each exit moves it to the next one that it may run on,
+    // if it has another (hv-testvmm's unit tests check the moves).
+    assert!((1..=1 + exits).contains(&cpus), "{console}");
     // The stress mapped every page back.
     assert_eq!(fake.mappings(id).len(), 1 + WINDOW_PAGES);
 }
