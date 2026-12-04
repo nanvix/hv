@@ -11,6 +11,7 @@ use crate::{
         diag::{HvStats, LogReadHeader, LogReadInput, StatsInput, StatsScope, VpStats},
         hypercall::CallCode,
         partition::{GetPropertyInput, PartitionId, Property, PropertyOutput, SetPropertyInput},
+        policy::HypercallPolicyHeader,
         register::RegisterName,
         vp::{VpIndex, VpRegistersHeader},
     },
@@ -125,6 +126,16 @@ fn set_tsc_offset(file: &File, partition: u64, value: u64) -> (io::Result<()>, u
     hvcall(file, CallCode::SET_PARTITION_PROPERTY, &input, &mut ())
 }
 
+/// Sets an empty hypercall policy for `partition`; returns the result and the call's status.
+fn set_hypercall_policy(file: &File, partition: u64) -> (io::Result<()>, u16) {
+    let input = HypercallPolicyHeader {
+        partition: PartitionId(partition),
+        count: 0,
+        reserved: 0,
+    };
+    hvcall(file, CallCode::SET_HYPERCALL_POLICY, &input, &mut ())
+}
+
 pub(crate) fn counters(file: &File) -> Outcome {
     let before = stats(file)?.partitions;
     let id = create(file)?;
@@ -137,6 +148,8 @@ pub(crate) fn counters(file: &File) -> Outcome {
     Ok(())
 }
 
+/// A partition's properties, and its hypercall policy: through `HVCALL`, the calls that set them
+/// name one of the file's partitions, never the root.
 pub(crate) fn properties(file: &File) -> Outcome {
     let id = create(file)?;
     let (result, _) = set_tsc_offset(file, id, 0x1234);
@@ -157,6 +170,17 @@ pub(crate) fn properties(file: &File) -> Outcome {
         ENOENT,
         "another file's",
     )?;
+    // The fake hv lacks SET_HYPERCALL_POLICY, as an hv from before the call does, so the call is
+    // made once hvdrv has checked the partition.
+    let (result, status) = set_hypercall_policy(file, id);
+    fails(result, EOPNOTSUPP, "SET_HYPERCALL_POLICY")?;
+    if status != INVALID_HYPERCALL_CODE {
+        return Err(format!("SET_HYPERCALL_POLICY: status {status:#x}"));
+    }
+    let (result, _) = set_hypercall_policy(file, PartitionId::ROOT.0);
+    fails(result, ENOENT, "the root's hypercall policy")?;
+    let (result, _) = set_hypercall_policy(&other, id);
+    fails(result, ENOENT, "another file's hypercall policy")?;
     finalize(file, id)
         .0
         .map_err(|e| format!("FINALIZE_PARTITION: {e}"))?;

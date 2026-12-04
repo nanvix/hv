@@ -144,6 +144,10 @@ pub const INTERRUPT_SSP_TABLE_ADDR: RegisterName = RegisterName(0x0008_0093);
 
 pub const TSC_DEADLINE: RegisterName = RegisterName(0x0008_0095);
 
+pub const HYPERCALL: RegisterName = RegisterName(0x0009_0001);
+
+pub const GUEST_OS_ID: RegisterName = RegisterName(0x0009_0002);
+
 } // verus!
 
 const _: () = {
@@ -215,4 +219,6 @@ const _: () = {
     assert!(SSP.0 == RegisterName::SSP.0);
     assert!(INTERRUPT_SSP_TABLE_ADDR.0 == RegisterName::INTERRUPT_SSP_TABLE_ADDR.0);
     assert!(TSC_DEADLINE.0 == RegisterName::TSC_DEADLINE.0);
+    assert!(HYPERCALL.0 == RegisterName::HYPERCALL.0);
+    assert!(GUEST_OS_ID.0 == RegisterName::GUEST_OS_ID.0);
 };
