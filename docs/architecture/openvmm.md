@@ -243,9 +243,9 @@ SynIC, through which VMBus passes its messages and events.
   the synthetic timers all follow the child's TSC.
 - **A floor on periodic timers:** in v0, periodic synthetic timers fire at most every 50 ms by default: under nested
   virtualization, a child's exits can take longer than a shorter period, and a UEFI child's timer handler then nests
-  until its stack overflows. OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` changes the floor, and 0 removes it.
-  One-shot timers, which Linux uses, keep their deadlines. The floor is provisional (2026-12-04), until exits get
-  cheaper.
+  until its stack overflows. OpenVMM's `--hypervisor hv:stimer_floor_ms=<n>` changes the floor, and 0 removes it; a
+  partition's manifest can pass it ([hvctl](../hvctl.md#the-vmms-command-lines)). One-shot timers, which Linux uses,
+  keep their deadlines. The floor is provisional (2026-12-04), until exits get cheaper.
 
 hv's own verified handling of parts of this interface comes later ([enlightenments](enlightenments.md)).
 
