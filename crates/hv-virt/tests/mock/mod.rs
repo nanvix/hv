@@ -81,8 +81,10 @@ pub struct Block {
     shadow: bool,
     nmi_blocked: bool,
     injection: Option<Injection>,
-    interrupt_window: bool,
-    nmi_window: bool,
+    /// The interrupt-window control that the last plan set.
+    pub interrupt_window: bool,
+    /// The NMI-window control that the last plan set.
+    pub nmi_window: bool,
     intercepts: Intercepts,
     filter: Filter,
     cr0_owned: Owned,
@@ -304,6 +306,8 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The flushes that the CPU executed, in order.
+    pub flushes: Vec<Flush>,
     script: VecDeque<Run>,
 }
 
@@ -314,6 +318,7 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            flushes: Vec::new(),
             script: VecDeque::new(),
         }
     }
@@ -398,7 +403,8 @@ impl Processor for Cpu {
             };
         }
         block.entered.push(block.activity);
-        block.injected.extend(block.injection.take());
+        let injected = block.injection.take();
+        block.injected.extend(injected);
         block.activity = Activity::Active;
         let owned = [
             (Reg::Cr0, block.cr0_owned.mask, block.reg(Reg::Cr0)),
@@ -414,12 +420,21 @@ impl Processor for Cpu {
                 "a run that changes owned bits"
             );
         }
+        // Delivering an NMI blocks NMIs until its handler returns, and the backend drops that
+        // blocking when an exit cut the delivery short.
+        if injected == Some(Injection::Nmi) {
+            block.nmi_blocked = true;
+        }
+        if run.exit.interrupted == Some(Injection::Nmi) {
+            block.nmi_blocked = false;
+        }
         assert!(block.valid(), "a run that leaves the block invalid");
         block.launched = true;
         run.exit
     }
 
     fn flush(&mut self, f: Flush) {
+        self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
             Flush::Vp(_) => {}

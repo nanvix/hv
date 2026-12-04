@@ -237,6 +237,23 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
 }
 
 #[test]
+fn the_hlt_state_needs_the_single_step_trap_that_tf_raises() {
+    // A HLT that hv completed with RFLAGS.TF set (`hv_vp::root::complete`).
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x302);
+    block.set_activity(Activity::Halted);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0x10);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
+    assert!(block.vmcs.check(&caps));
+    // IA32_DEBUGCTL.BTF keeps single steps for branches, so none may be pending.
+    block.set_reg(Reg::DebugCtl, 0x2);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
 fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x202);
@@ -307,6 +324,40 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
         (1 << 1) | (1 << 17) | (1 << 18)
     );
     assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
+    let (caps, mut child) = block_of(true);
+    let (_, mut root) = translated();
+    let proc1 = |b: &Block| b.vmcs.checked.controls.proc1;
+    // Both use TSC offsetting (bit 3), with no offset until one is set.
+    assert_eq!((proc1(&child) & 8, proc1(&root) & 8), (8, 8));
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0);
+    child.set_tsc_offset(0x1000);
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0x1000);
+    child.set_translation(0x20_0000, 2);
+    // Nested VMX forces HLT, MWAIT, and MONITOR exiting on.
+    let fewest = Intercepts {
+        external_interrupt: false,
+        nmi: true,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        rdpmc: false,
+        cr8: false,
+        exceptions: 0,
+    };
+    // A child's intercepts bring RDPMC exiting (bit 11) and CR8-load and CR8-store exiting (19,
+    // 20); the root's don't.
+    child.set_intercepts(fewest.for_child());
+    assert_eq!(proc1(&child) & 0x18_0800, 0x18_0800);
+    assert!(child.vmcs.check(&caps));
+    root.set_intercepts(fewest);
+    assert_eq!(proc1(&root) & 0x18_0800, 0);
+    assert!(root.vmcs.check(&caps));
 }
 
 #[test]

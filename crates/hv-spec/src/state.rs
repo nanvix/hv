@@ -110,12 +110,42 @@ pub struct Vp {
     pub run_page: Set<Frame>,
 }
 
+/// The hypercall page's MSRs (TLFS: `HV_X64_MSR_GUEST_OS_ID` and `HV_X64_MSR_HYPERCALL`), which
+/// the TLFS defines for the partition as a whole, as the guest last wrote them. hv keeps them for a
+/// child whose MSR policy holds them, the enlightenments' fast path 0 (docs/abi.md, "Enlightenment
+/// fast paths"); otherwise the VMM keeps them, and they stay zero here.
+pub struct HypercallPage {
+    /// The guest OS ID, which the guest sets to identify itself.
+    pub guest_os_id: nat,
+    /// The hypercall MSR, in the TLFS layout: the page is enabled (bit 0), locked (bit 1), at
+    /// guest page bits 63:12.
+    pub msr: nat,
+}
+
+/// A remote TLB flush in progress (the enlightenments' fast path 1): the VPs that the calling VP
+/// still waits for, the targets that haven't entered since the call, and the reps that the call
+/// completes, which the TLFS counts for the list forms.
+pub struct Flush {
+    pub targets: Set<VpIndex>,
+    pub reps: nat,
+}
+
 /// A partition: the root, or a child.
 pub struct Partition {
     pub phase: Phase,
     /// Properties, by the ABI's property identifiers.
     pub props: Map<nat, int>,
     pub policy: Policy,
+    /// The TLFS hypercalls, by call code, that hv handles for the child's VPs instead of its VMM:
+    /// its hypercall policy, which is empty when the partition is created, and fixed at
+    /// finalization.
+    pub hypercall_policy: Set<nat>,
+    pub hypercall_page: HypercallPage,
+    /// The VPs whose cached guest translations hv drops before it next enters them: the targets of
+    /// the remote flushes that the partition's VPs called.
+    pub stale: Set<VpIndex>,
+    /// The remote flushes in progress, by calling VP.
+    pub flushes: Map<VpIndex, Flush>,
     /// The partition's address space (its EPT): guest frames to host frames.
     pub aspace: Map<Gfn, Mapping>,
     /// The first guest frames of its large pages. Each maps the whole aligned 2 MiB range from
@@ -211,6 +241,10 @@ pub struct Platform {
     /// and what hv does with the others. They keep the root from reaching past its address space
     /// and its domains through the processor and the platform (`intercepts::confines`, T3).
     pub root_intercepts: RootIntercepts,
+    /// The enlightenments' fast paths that hv has, as discovery's fast-path leaf reports them: bit
+    /// n is set when hv has fast path n of hv-abi's list (docs/abi.md, "Enlightenment fast
+    /// paths"). A VMM can opt a child into these only (`hypercall::fast_path`).
+    pub fast_paths: nat,
 }
 
 /// The abstract state of the system.

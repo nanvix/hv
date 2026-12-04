@@ -16,6 +16,10 @@ anyhow = "1.0.100"
 clap = { version = "4.6.0", features = ["derive"] }
 libhv = { path = "../libhv" }
 
+# The map stress moves the VP's thread between CPUs (sched_setaffinity).
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 libhv-fake = { path = "../libhv/fake" }
 

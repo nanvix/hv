@@ -24,7 +24,8 @@ mod tests;
 verus! {
 
 /// Translates `la` through the paging structures that `cr3` locates, with CR4.PSE = `pse`, on a
-/// processor with MAXPHYADDR `maxphyaddr` that supports PSE-36 if `pse36`.
+/// processor with MAXPHYADDR `maxphyaddr` that supports PSE-36 if `pse36`. Unless it reports a word
+/// that it couldn't read, it read every word that the walk reads.
 pub fn walk<M: GpaReader>(
     mem: &M,
     pse: bool,
@@ -46,6 +47,9 @@ pub fn walk<M: GpaReader>(
             la,
             gpa,
         ),
+        !(r matches Err(Fault::Unreadable(_))) ==> forall|gpa: u64| #[trigger]
+            spec::walk_reads(mem.mem(), Paging32Mode { pse, pse36, maxphyaddr }, cr3, la, gpa)
+                ==> mem.readable(gpa),
 {
     let pde_addr = (cr3 & mask(31, 12)) | (bits(la, 31, 22) << 2);
     proof {
