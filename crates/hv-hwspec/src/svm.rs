@@ -11,17 +11,20 @@
 //! which registers VMRUN, #VMEXIT, VMLOAD, and VMSAVE switch, `state` the values that they move,
 //! `npt` nested paging's translation of guest-physical addresses, `guest_paging` a guest's own
 //! paging under nested paging, `memtype` the memory types of guest accesses under nested paging,
-//! and `tlb` the translations that a processor caches under ASIDs and what TLB_CONTROL flushes. The
-//! models describe a processor that hv runs on in 64-bit mode at CPL 0, with guests that use
-//! neither SEV, SEV-ES, nor SEV-SNP, and without relying on the optional features that hv's SVM
-//! backend does without: next-RIP saving, decode assists, flush by ASID, and NMI virtualization,
-//! which QEMU's TCG lacks.
+//! `tlb` the translations that a processor caches under ASIDs and what TLB_CONTROL flushes, and
+//! `cr` which of a guest's CR0, CR4, and XCR0 writes fault and flush the TLB. The models describe
+//! a processor that hv runs on in 64-bit mode at CPL 0, with guests that use neither SEV, SEV-ES,
+//! nor SEV-SNP, and without relying on the optional features that hv's SVM backend does without:
+//! next-RIP saving, decode assists, flush by ASID, and NMI virtualization, which QEMU's TCG lacks.
 //!
 //! Section numbers in these modules refer to the AMD64 Architecture Programmer's Manual (APM):
-//! Volume 2, System Programming, publication 24593, revision 3.46 (October 2026), and Volume 3,
-//! General-Purpose and System Instructions, publication 24594, revision 3.39 (October 2026).
+//! Volume 2, System Programming, publication 24593, revision 3.46 (October 2026); Volume 3,
+//! General-Purpose and System Instructions, publication 24594, revision 3.39 (October 2026); and
+//! Volume 4, 128-Bit, 256-Bit, and 512-Bit Media Instructions, publication 26568, revision 3.27
+//! (July 2026).
 
 pub mod caps;
+pub mod cr;
 pub mod delivery;
 pub mod enable;
 pub mod event;
