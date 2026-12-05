@@ -20,6 +20,7 @@ use hv_bm::linux::{self, Params};
 use hv_bm::plan::{Expect, POWEROFF, Plan, Stage, Upload};
 use hv_bm::records::{self, BootOutcome, BootRecord, TestRecord, TestResult, WrittenBy, boot_dir};
 use hv_bm::state::{End, Outcome, State, Status};
+use hv_bm::update::{self, Manifest, Stick, fetch};
 use hv_bm::{FORMAT, time};
 use hv_bm_format::prevlog::Prevlog;
 
@@ -27,6 +28,8 @@ use hv_bm_format::prevlog::Prevlog;
 const RESULTS: &str = "/run/hv-stick/results";
 /// hv's directory on the stick's ESP, which the root mounts at /boot/efi.
 const EFI_HV: &str = "/boot/efi/EFI/hv";
+/// The ESP, where its fstab entry mounts it.
+const ESP: &str = "/boot/efi";
 /// The tests that steps name, a program each.
 const TESTS: &str = "/usr/libexec/hv/bm";
 /// The platform watchdog's flags about the last reset. Its WDIOF_CARDRESET says that the watchdog
@@ -42,11 +45,18 @@ enum Next {
 }
 
 fn main() -> ExitCode {
-    let next = run().unwrap_or_else(|error| {
+    let mut wakes = None;
+    let next = run(&mut wakes).unwrap_or_else(|error| {
         eprintln!("hv-bm: {error:#}");
         // No one waits at the machine: whatever went wrong, the run stops here.
         Next::PowerOff
     });
+    // Right before the power-off, after any upload, so that the RTC's alarm can't pass first.
+    if next == Next::PowerOff
+        && let Some(wakes) = wakes
+    {
+        wakes.arm();
+    }
     let verb = match next {
         Next::Reboot => "reboot",
         Next::PowerOff => "poweroff",
@@ -68,8 +78,10 @@ fn systemctl(args: &[&str]) -> bool {
     status.is_ok_and(|status| status.success())
 }
 
-/// Runs this boot's part of the run, and says what the machine does next.
-fn run() -> Result<Next> {
+/// Runs this boot's part of the run, and says what the machine does next. Once the plan parses,
+/// `wakes` holds its wakes, on a stick that updates itself, for any power-off that follows, even
+/// one for an error.
+fn run(wakes: &mut Option<Wakes>) -> Result<Next> {
     let params = Params::parse(&fs::read_to_string("/proc/cmdline")?)?;
     let mounts = fs::read_to_string("/proc/self/mountinfo")?;
     ensure!(
@@ -79,6 +91,17 @@ fn run() -> Result<Next> {
     let (results, efi_hv) = (Path::new(RESULTS), Path::new(EFI_HV));
     let start = now();
     let mut seq = records::this_boot(results, params.seq)?;
+    // A stick with an update key finishes an interrupted update on a native boot, before it reads
+    // the plan (docs/bare-metal.md, "Self-update").
+    let stick = Stick {
+        results,
+        esp: Path::new(ESP),
+    };
+    let keyed = Path::new(fetch::KEY).is_file();
+    let updates = params.stage == Stage::Native && keyed;
+    if updates {
+        update::recover(&stick)?;
+    }
     let plan_path = results.join("plan.toml");
     if !plan_path.exists() {
         let default =
@@ -125,6 +148,7 @@ fn run() -> Result<Next> {
             return stop(results, 0, &params, start, None, ending);
         }
     };
+    *wakes = keyed.then(|| Wakes::of(&plan));
     let state = match state.transpose() {
         Ok(state) => state,
         Err(error) => {
@@ -139,6 +163,39 @@ fn run() -> Result<Next> {
             return stop(results, seq, &params, start, state, ending);
         }
     };
+    // Once its run has ended, it takes the next from update.conf's directory, if one is new to it,
+    // and starts it in this boot. A failure leaves the ended run, and goes in this boot's record.
+    let mut plan = plan;
+    let mut update_failure = None;
+    if updates && update::looks(&plan, state.as_ref()) {
+        match fs::read_to_string(results.join(fetch::CONF)) {
+            // Without update.conf, the stick has nowhere to look.
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            conf => {
+                let key = Path::new(fetch::KEY);
+                let taken = (conf.context(fetch::CONF))
+                    .and_then(|conf| fetch::take(&stick, key, &conf, &plan, state.as_ref()));
+                match taken {
+                    Ok(Some(_)) => plan = Plan::parse(&fs::read_to_string(&plan_path)?)?,
+                    Ok(None) => {}
+                    Err(error) => {
+                        // An error that cut the commit short leaves it to the recovery, which
+                        // finishes it: then the update is in place after all.
+                        let text = fs::read_to_string(&plan_path);
+                        let new = (text.ok()).and_then(|text| Plan::parse(&text).ok());
+                        match new.filter(|new| new.run != plan.run) {
+                            Some(new) => {
+                                eprintln!("hv-bm: update: {error:#}; its recovery finished it");
+                                plan = new;
+                            }
+                            None => update_failure = Some(format!("update: {error:#}")),
+                        }
+                    }
+                }
+                *wakes = Some(Wakes::of(&plan));
+            }
+        }
+    }
     if (state.as_ref()).is_none_or(|state| state.run != plan.run) {
         let previous = state.as_ref().map_or("unnamed", |state| state.run.as_str());
         records::start_run(results, previous, seq)?;
@@ -195,6 +252,9 @@ fn run() -> Result<Next> {
     }
     if let Some((outcome, reason)) = failure {
         (record.outcome, record.reason) = (outcome, Some(reason));
+    }
+    if update_failure.is_some() {
+        record.reason = update_failure;
     }
     let mut msr = params.stage == Stage::Native;
     let next = loop {
@@ -282,6 +342,49 @@ fn run() -> Result<Next> {
         }
     }
     Ok(next)
+}
+
+/// The wakes that a plan asks for after the run's power-off, so that a stick that updates itself
+/// looks for the next run.
+struct Wakes {
+    wake_on_lan: bool,
+    rtc_wake_minutes: Option<u32>,
+}
+
+impl Wakes {
+    fn of(plan: &Plan) -> Self {
+        Self {
+            wake_on_lan: plan.wake_on_lan,
+            rtc_wake_minutes: plan.rtc_wake_minutes,
+        }
+    }
+
+    /// Arms the wakes before the power-off: Wake-on-LAN for a magic packet on every wired NIC, and
+    /// the RTC's alarm. A NIC or an RTC that can't is noted, and the power-off goes on.
+    fn arm(&self) {
+        let arm = |wake: &str, command: &mut Command| {
+            let armed = command.status();
+            if !armed.as_ref().is_ok_and(|status| status.success()) {
+                eprintln!("hv-bm: {wake}: {armed:?}");
+            }
+        };
+        if self.wake_on_lan {
+            for nic in linux::wired_nics(Path::new("/sys/class/net")) {
+                let mut ethtool = Command::new("ethtool");
+                arm(
+                    &format!("Wake-on-LAN on {nic}"),
+                    ethtool.args(["-s", &nic, "wol", "g"]),
+                );
+            }
+        }
+        if let Some(minutes) = self.rtc_wake_minutes {
+            let seconds = (u64::from(minutes) * 60).to_string();
+            arm(
+                "the RTC's wake",
+                Command::new("rtcwake").args(["-m", "no", "-s", &seconds]),
+            );
+        }
+    }
 }
 
 /// Keeps the state that doesn't parse with this boot, `seq`, as `state.json.bad`, flushed, for the
@@ -585,7 +688,21 @@ fn pack(results: &Path, run: &str) -> Result<()> {
     fs::create_dir_all(&bundles)?;
     let bundle = format!("{run}.tar.gz");
     let tmp = bundles.join(format!("{bundle}.tmp"));
-    let members = ["plan.toml", "state.json", "boot"];
+    // The manifest and its signature, if the run came from an update.
+    let manifest = fs::read_to_string(results.join("manifest.toml"));
+    let updated =
+        manifest.is_ok_and(|text| Manifest::parse(&text).is_ok_and(|manifest| manifest.run == run));
+    let members = if updated {
+        &[
+            "plan.toml",
+            "manifest.toml",
+            "manifest.toml.sig",
+            "state.json",
+            "boot",
+        ][..]
+    } else {
+        &["plan.toml", "state.json", "boot"]
+    };
     let status = Command::new("tar")
         .args(["--create", "--gzip", "--sort=name"])
         .arg(format!("--transform=s,^,{run}/,"))

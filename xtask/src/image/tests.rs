@@ -6,7 +6,7 @@ use fatfs::{FatType, FileSystem, FsOptions};
 
 use super::{
     Bounded, CHILD, MIN_RESULTS, RESULTS, Window, base64, copy_results, hv_toml, partition_guid,
-    plain_name, public_key, public_keys, usb_disk, write_esp_disk,
+    plain_name, public_key, public_keys, update_key, usb_disk, write_esp_disk,
 };
 use crate::gpt::{self, BASIC_DATA, BLOCK, ESP, LINUX_DATA, Partition};
 
@@ -376,4 +376,21 @@ fn keys_hold_their_types_fields() {
     ));
     assert!(!public_key("sk-ssh-ed25519@openssh.com", &[&ed25519, b""]));
     assert!(!public_key("ssh-dss", &[&exponent, &modulus]));
+}
+
+#[test]
+fn an_update_key_is_one_ed25519_public_key() {
+    let ed25519 = "ssh-ed25519 \
+        AAAAC3NzaC1lZDI1NTE5AAAAIHyiQKw+t6oQc7bRv5X4rUqzti68kcGjpC1aFMlV6Zef lab@host";
+    assert_eq!(
+        update_key(&format!("{ed25519}\r\n")).unwrap(),
+        format!("{ed25519}\n")
+    );
+    assert!(update_key(&format!("{ed25519}\n{ed25519}\n")).is_err());
+    // A tab between the fields, which OpenSSH takes too.
+    let tabbed = ed25519.replace(' ', "\t");
+    assert_eq!(update_key(&tabbed).unwrap(), format!("{tabbed}\n"));
+    let ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBDc2Q53TfKYa\
+        QtXbqsWHxCF20pl5fv5nVEVLfIsKJPN8AHBO53YBpP5WbfAZLaU4469Zip+JBZQsN9HMy8L+cm0=";
+    assert!(update_key(ecdsa).is_err());
 }

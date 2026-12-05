@@ -168,7 +168,7 @@ pub fn write_from(path: &Path, fill: impl FnOnce(File) -> io::Result<()>) -> io:
 
 /// Makes the directory `dir` and its missing ancestors, and flushes each new one's parent, so that
 /// a reset doesn't lose them with the records in them.
-fn make_dirs(dir: &Path) -> io::Result<()> {
+pub(crate) fn make_dirs(dir: &Path) -> io::Result<()> {
     if dir.as_os_str().is_empty() || dir.is_dir() {
         return Ok(());
     }
