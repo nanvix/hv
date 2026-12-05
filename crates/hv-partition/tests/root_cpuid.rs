@@ -27,6 +27,7 @@ fn config(flags: &str, topology: &str) -> Config {
         invpcid: flags.contains('i'),
         xsaves: flags.contains('x'),
         user_wait: flags.contains('w'),
+        hide_cet: flags.contains('c'),
         topology: counts.try_into().expect("six topology counts"),
     }
 }
@@ -56,7 +57,7 @@ fn nested_probe_dump() {
 
 #[test]
 fn each_rule() {
-    assert_eq!(check(include_str!("fixtures/root-cpuid-rules.txt")), 47);
+    assert_eq!(check(include_str!("fixtures/root-cpuid-rules.txt")), 60);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about the root's identity EPT: how mapping its runs one after the other comes to
+//! Lemmas about the root's identity tables: how mapping its runs one after the other comes to
 //! `identity`.
 
 use vstd::prelude::*;
@@ -9,13 +9,13 @@ use vstd::prelude::*;
 use hv_hwspec::table::table_index;
 
 use super::spec::*;
-use super::{Caps, GPA_END, RootEpt, Run};
+use super::{Caps, GPA_END, Root, Run};
 use crate::child::MAX_GFN;
 use crate::child::proofs::lemma_gpa;
 use crate::child::spec::{old_or_new_pages, page_of, translations};
-use hv_paging::ept::{Attrs, Ept};
 use hv_paging::format::{MAX_PHYS, page_size};
 use hv_paging::mem::TableMem;
+use hv_paging::nested::{Nested, Rights};
 use hv_paging::table::Leaf;
 use hv_paging::table::spec::{disciplined, growing, low, same_page, steps, translates, walk};
 
@@ -61,15 +61,15 @@ pub proof fn lemma_run(r: Run, caps: Caps)
 }
 
 /// Before `build` maps run `k`, nothing maps its frames.
-pub proof fn lemma_run_unmapped(
-    view: spec_fn(u64) -> Option<Leaf<Attrs>>,
+pub proof fn lemma_run_unmapped<F: Nested>(
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
     runs: Seq<Run>,
     caps: Caps,
     k: int,
 )
     requires
         valid(runs, caps),
-        mapped(view, runs, k),
+        mapped::<F>(view, runs, k),
         0 <= k < runs.len(),
     ensures
         forall|x: u64| in_low(runs[k].start, runs[k].pages, x) ==> #[trigger] view(x) is None,
@@ -91,34 +91,34 @@ pub proof fn lemma_run_unmapped(
 }
 
 /// Mapping run `k` onto its frames, and nothing else, extends `mapped` to it.
-pub proof fn lemma_map_run(
-    pre: spec_fn(u64) -> Option<Leaf<Attrs>>,
-    post: spec_fn(u64) -> Option<Leaf<Attrs>>,
+pub proof fn lemma_map_run<F: Nested>(
+    pre: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    post: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
     runs: Seq<Run>,
     caps: Caps,
     k: int,
 )
     requires
         valid(runs, caps),
-        mapped(pre, runs, k),
+        mapped::<F>(pre, runs, k),
         0 <= k < runs.len(),
         forall|x: u64|
             in_low(runs[k].start, runs[k].pages, x) ==> translates(
                 #[trigger] post(x),
                 x,
                 runs[k].start + (low(x) - low(runs[k].start)),
-                attrs(runs[k].memtype),
+                attrs::<F>(runs[k].memtype),
             ),
         forall|x: u64| !in_low(runs[k].start, runs[k].pages, x) ==> #[trigger] post(x) == pre(x),
     ensures
-        mapped(post, runs, k + 1),
+        mapped::<F>(post, runs, k + 1),
 {
     assert forall|c: int, x: u64|
         0 <= c < k + 1 && in_low(runs[c].start, runs[c].pages, x) implies translates(
         #[trigger] post(x),
         x,
         runs[c].start + (low(x) - low(runs[c].start)),
-        attrs((#[trigger] runs[c]).memtype),
+        attrs::<F>((#[trigger] runs[c]).memtype),
     ) by {
         if c < k {
             lemma_sorted(runs, max_phys(caps), c, k);
@@ -132,19 +132,23 @@ pub proof fn lemma_map_run(
     }
 }
 
-/// Once `build` has mapped every run, the EPT is the identity on them.
-pub proof fn lemma_identity(view: spec_fn(u64) -> Option<Leaf<Attrs>>, runs: Seq<Run>, caps: Caps)
+/// Once `build` has mapped every run, the tables are the identity on them.
+pub proof fn lemma_identity<F: Nested>(
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
+    runs: Seq<Run>,
+    caps: Caps,
+)
     requires
         valid(runs, caps),
-        mapped(view, runs, runs.len() as int),
+        mapped::<F>(view, runs, runs.len() as int),
     ensures
-        identity(view, runs),
+        identity::<F>(view, runs),
 {
     assert forall|k: int, gpa: u64| 0 <= k < runs.len() && in_run(runs[k], gpa) implies translates(
         #[trigger] view(gpa),
         gpa,
         gpa as int,
-        attrs((#[trigger] runs[k]).memtype),
+        attrs::<F>((#[trigger] runs[k]).memtype),
     ) by {
         lemma_run(runs[k], caps);
         lemma_low(gpa);
@@ -262,7 +266,7 @@ pub proof fn lemma_split_offset(v: u64, level: nat)
 }
 
 /// The frames that the root reaches are in the tables, below `GPA_END`.
-pub proof fn lemma_visible<M: TableMem>(ept: RootEpt<M>, frame: u64)
+pub proof fn lemma_visible<F: Nested, M: TableMem>(ept: Root<F, M>, frame: u64)
     requires
         ept.wf(),
         ept.types().contains_key(frame),
@@ -272,11 +276,11 @@ pub proof fn lemma_visible<M: TableMem>(ept: RootEpt<M>, frame: u64)
         ept.table()@(frame) is Some,
 {
     assert(frame % 0x1000 == 0);
-    assert(reaches(ept.table()@(frame), ept.types(), ept.hidden(), frame));
+    assert(reaches::<F>(ept.table()@(frame), ept.types(), ept.hidden(), frame));
 }
 
 /// A hidden frame can come back: it's aligned, below `max_phys`, and it has its slot.
-pub proof fn lemma_hidden<M: TableMem>(ept: RootEpt<M>, frame: u64)
+pub proof fn lemma_hidden<F: Nested, M: TableMem>(ept: Root<F, M>, frame: u64)
     requires
         ept.wf(),
         ept.hidden().contains(frame),
@@ -290,15 +294,15 @@ pub proof fn lemma_hidden<M: TableMem>(ept: RootEpt<M>, frame: u64)
     assert(ept.types().contains_key(frame));
 }
 
-/// The root's EPT is well formed as `new` makes it, from `build`'s tables for `runs`.
-pub proof fn lemma_new<M: TableMem>(ept: RootEpt<M>, runs: Seq<Run>, caps: Caps)
+/// The root's tables are well formed as `new` makes them, from `build`'s tables for `runs`.
+pub proof fn lemma_new<F: Nested, M: TableMem>(ept: Root<F, M>, runs: Seq<Run>, caps: Caps)
     requires
         valid(runs, caps),
         ept.table().wf(),
         ept.table().spec_levels() == 4,
         ept.table().spec_max_leaf() == max_leaf(caps),
         ept.table().spec_max_phys() == max_phys(caps),
-        identity(ept.table()@, runs),
+        identity::<F>(ept.table()@, runs),
         ept.types() == run_types(runs),
         ept.hidden() == Set::<u64>::empty(),
     ensures
@@ -317,13 +321,13 @@ pub proof fn lemma_new<M: TableMem>(ept: RootEpt<M>, runs: Seq<Run>, caps: Caps)
         assert(run_ok(runs[k], max));
         lemma_page_in_run(runs[k], max, f);
     }
-    assert forall|gpa: u64| gpa < GPA_END implies reaches(
+    assert forall|gpa: u64| gpa < GPA_END implies reaches::<F>(
         #[trigger] ept.table()@(gpa),
         types,
         Set::<u64>::empty(),
         gpa,
     ) by {
-        lemma_reaches_new(ept.table()@, runs, caps, gpa);
+        lemma_reaches_new::<F>(ept.table()@, runs, caps, gpa);
     }
 }
 
@@ -366,18 +370,18 @@ proof fn lemma_page_in_run(r: Run, max: u64, gpa: u64)
 }
 
 /// What `new` makes of `build`'s tables reaches each address as the runs say.
-proof fn lemma_reaches_new(
-    view: spec_fn(u64) -> Option<Leaf<Attrs>>,
+proof fn lemma_reaches_new<F: Nested>(
+    view: spec_fn(u64) -> Option<Leaf<F::Attrs>>,
     runs: Seq<Run>,
     caps: Caps,
     gpa: u64,
 )
     requires
         valid(runs, caps),
-        identity(view, runs),
+        identity::<F>(view, runs),
         gpa < GPA_END,
     ensures
-        reaches(view(gpa), run_types(runs), Set::<u64>::empty(), gpa),
+        reaches::<F>(view(gpa), run_types(runs), Set::<u64>::empty(), gpa),
 {
     let (f, types, max) = (page(gpa), run_types(runs), max_phys(caps));
     if exists|k: int| 0 <= k < runs.len() && in_run(#[trigger] runs[k], gpa) {
@@ -397,9 +401,14 @@ proof fn lemma_reaches_new(
     }
 }
 
-/// Splitting the page that maps `frame`, at `level`, keeps the root's EPT well formed, and the
+/// Splitting the page that maps `frame`, at `level`, keeps the root's tables well formed, and the
 /// page that maps `frame` is one level down.
-pub proof fn lemma_split<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: u64, level: nat)
+pub proof fn lemma_split<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
+    frame: u64,
+    level: nat,
+)
     requires
         pre.wf(),
         2 <= level <= 3,
@@ -430,7 +439,7 @@ pub proof fn lemma_split<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: 
 {
     let (t, u) = (pre.table(), post.table());
     lemma_visible(pre, frame);
-    assert forall|gpa: u64| gpa < GPA_END implies reaches(
+    assert forall|gpa: u64| gpa < GPA_END implies reaches::<F>(
         #[trigger] u@(gpa),
         post.types(),
         post.hidden(),
@@ -438,8 +447,8 @@ pub proof fn lemma_split<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: 
     ) by {
         if same_page(gpa, frame, level, 4) {
             t.lemma_same_leaf(frame, gpa);
-            assert(reaches(t@(gpa), pre.types(), pre.hidden(), gpa));
-            assert(reaches(t@(frame), pre.types(), pre.hidden(), frame));
+            assert(reaches::<F>(t@(gpa), pre.types(), pre.hidden(), gpa));
+            assert(reaches::<F>(t@(frame), pre.types(), pre.hidden(), frame));
             lemma_split_offset(gpa, level);
             lemma_same_large_page(gpa, frame, level);
         }
@@ -448,7 +457,7 @@ pub proof fn lemma_split<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: 
 }
 
 /// Unmapping the 4 KiB page of `frame` hides it.
-pub proof fn lemma_hide<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: u64)
+pub proof fn lemma_hide<F: Nested, M: TableMem>(pre: Root<F, M>, post: Root<F, M>, frame: u64)
     requires
         pre.wf(),
         pre.types().contains_key(frame),
@@ -470,19 +479,24 @@ pub proof fn lemma_hide<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: u
         post.wf(),
 {
     lemma_visible(pre, frame);
-    assert forall|gpa: u64| gpa < GPA_END implies reaches(
+    assert forall|gpa: u64| gpa < GPA_END implies reaches::<F>(
         #[trigger] post.table()@(gpa),
         post.types(),
         post.hidden(),
         gpa,
     ) by {
         lemma_same_frame(gpa, frame);
-        assert(reaches(pre.table()@(gpa), pre.types(), pre.hidden(), gpa));
+        assert(reaches::<F>(pre.table()@(gpa), pre.types(), pre.hidden(), gpa));
     }
 }
 
 /// Mapping the 4 KiB page of a hidden `frame` back, with memory type `memtype`, reveals it.
-pub proof fn lemma_reveal<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame: u64, memtype: u8)
+pub proof fn lemma_reveal<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
+    frame: u64,
+    memtype: u8,
+)
     requires
         pre.wf(),
         pre.hidden().contains(frame),
@@ -493,7 +507,7 @@ pub proof fn lemma_reveal<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame:
         post.table().same_shape(&pre.table()),
         forall|v: u64| #[trigger]
             post.table()@(v) == if same_page(v, frame, 1, 4) {
-                Some(Leaf { addr: frame, level: 1, attrs: attrs(memtype) })
+                Some(Leaf { addr: frame, level: 1, attrs: attrs::<F>(memtype) })
             } else {
                 pre.table()@(v)
             },
@@ -506,14 +520,14 @@ pub proof fn lemma_reveal<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, frame:
         post.wf(),
 {
     lemma_hidden(pre, frame);
-    assert forall|gpa: u64| gpa < GPA_END implies reaches(
+    assert forall|gpa: u64| gpa < GPA_END implies reaches::<F>(
         #[trigger] post.table()@(gpa),
         post.types(),
         post.hidden(),
         gpa,
     ) by {
         lemma_same_frame(gpa, frame);
-        assert(reaches(pre.table()@(gpa), pre.types(), pre.hidden(), gpa));
+        assert(reaches::<F>(pre.table()@(gpa), pre.types(), pre.hidden(), gpa));
     }
     assert forall|f: u64| #[trigger] post.hidden().contains(f) implies post.table().slot(f, 1) by {
         assert(pre.types().contains_key(f));
@@ -570,7 +584,7 @@ pub proof fn lemma_page_of(x: u64, v: u64, level: nat)
 }
 
 /// The addresses in the page that maps `v` map to that page.
-pub proof fn lemma_in_page<M: TableMem>(ept: RootEpt<M>, v: u64, x: u64)
+pub proof fn lemma_in_page<F: Nested, M: TableMem>(ept: Root<F, M>, v: u64, x: u64)
     requires
         ept.wf(),
         v < GPA_END,
@@ -585,14 +599,14 @@ pub proof fn lemma_in_page<M: TableMem>(ept: RootEpt<M>, v: u64, x: u64)
     let leaf = t@(v)->0;
     let size = page_size(leaf.level as nat);
     t.lemma_leaf(v);
-    assert(reaches(t@(v), ept.types(), ept.hidden(), v));
+    assert(reaches::<F>(t@(v), ept.types(), ept.hidden(), v));
     assert(x as nat / size == v as nat / size);
     lemma_page_of(x, v, leaf.level as nat);
     t.lemma_same_leaf(v, x);
 }
 
 /// No page crosses `b`, a frame's address, if no page maps it or the one that does starts there.
-pub proof fn lemma_clean<M: TableMem>(ept: RootEpt<M>, b: u64)
+pub proof fn lemma_clean<F: Nested, M: TableMem>(ept: Root<F, M>, b: u64)
     requires
         ept.wf(),
         b < GPA_END,
@@ -610,8 +624,8 @@ pub proof fn lemma_clean<M: TableMem>(ept: RootEpt<M>, b: u64)
     }
 }
 
-/// No page crosses `GPA_END`, where the root's EPT ends.
-pub proof fn lemma_clean_end<M: TableMem>(ept: RootEpt<M>)
+/// No page crosses `GPA_END`, where the root's tables end.
+pub proof fn lemma_clean_end<F: Nested, M: TableMem>(ept: Root<F, M>)
     requires
         ept.wf(),
     ensures
@@ -625,9 +639,9 @@ pub proof fn lemma_clean_end<M: TableMem>(ept: RootEpt<M>)
 }
 
 /// Splitting a page keeps every boundary that no page crossed.
-pub proof fn lemma_split_clean<M: TableMem>(
-    pre: RootEpt<M>,
-    post: RootEpt<M>,
+pub proof fn lemma_split_clean<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
     frame: u64,
     level: nat,
     b: u64,
@@ -679,7 +693,7 @@ pub proof fn lemma_split_clean<M: TableMem>(
 }
 
 /// After the page at `gpa`, which starts there, no page crosses the page's end.
-pub proof fn lemma_page_end<M: TableMem>(ept: RootEpt<M>, gpa: u64)
+pub proof fn lemma_page_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
     requires
         ept.wf(),
         gpa < GPA_END,
@@ -702,7 +716,7 @@ pub proof fn lemma_page_end<M: TableMem>(ept: RootEpt<M>, gpa: u64)
 }
 
 /// After the hidden frame at `gpa`, no page crosses the frame's end.
-pub proof fn lemma_hidden_end<M: TableMem>(ept: RootEpt<M>, gpa: u64)
+pub proof fn lemma_hidden_end<F: Nested, M: TableMem>(ept: Root<F, M>, gpa: u64)
     requires
         ept.wf(),
         gpa < GPA_END,
@@ -726,11 +740,11 @@ pub proof fn lemma_hidden_end<M: TableMem>(ept: RootEpt<M>, gpa: u64)
 
 /// Changing the attributes of the page at `gpa` moves no page, so every boundary that no page
 /// crossed stays one.
-pub proof fn lemma_protect_clean<M: TableMem>(
-    pre: RootEpt<M>,
-    post: RootEpt<M>,
+pub proof fn lemma_protect_clean<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
     gpa: u64,
-    attrs: Attrs,
+    attrs: F::Attrs,
     b: u64,
 )
     requires
@@ -766,9 +780,9 @@ pub proof fn lemma_protect_clean<M: TableMem>(
 
 /// The frames of the page at `gpa`, which starts there and lies in `run` from `gpa` on, take the
 /// run's memory type when the page does.
-pub proof fn lemma_retype_page<M: TableMem>(
-    pre: RootEpt<M>,
-    post: RootEpt<M>,
+pub proof fn lemma_retype_page<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
     gpa: u64,
     run: Run,
     types: IMap<u64, u8>,
@@ -793,7 +807,7 @@ pub proof fn lemma_retype_page<M: TableMem>(
                     Leaf {
                         addr: gpa,
                         level: pre.table()@(gpa)->0.level,
-                        attrs: attrs(run.memtype),
+                        attrs: attrs::<F>(run.memtype),
                     },
                 )
             } else {
@@ -808,13 +822,13 @@ pub proof fn lemma_retype_page<M: TableMem>(
     let s = page_size(level);
     t.lemma_leaf(gpa);
     assert(gpa as nat % s == 0);
-    assert forall|x: u64| x < GPA_END implies reaches(
+    assert forall|x: u64| x < GPA_END implies reaches::<F>(
         #[trigger] u@(x),
         post.types(),
         post.hidden(),
         x,
     ) by {
-        assert(reaches(t@(x), pre.types(), pre.hidden(), x));
+        assert(reaches::<F>(t@(x), pre.types(), pre.hidden(), x));
         lemma_page_of(x, gpa, level);
         if level == 1 {
             assert((x as nat / 0x1000 == gpa as nat / 0x1000) == (gpa <= x < gpa + 0x1000));
@@ -837,9 +851,9 @@ pub proof fn lemma_retype_page<M: TableMem>(
 }
 
 /// A hidden frame of `run`, at `gpa`, takes the run's memory type with no change to the tables.
-pub proof fn lemma_retype_hidden<M: TableMem>(
-    pre: RootEpt<M>,
-    post: RootEpt<M>,
+pub proof fn lemma_retype_hidden<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
     gpa: u64,
     run: Run,
     types: IMap<u64, u8>,
@@ -859,14 +873,14 @@ pub proof fn lemma_retype_hidden<M: TableMem>(
         post.wf(),
 {
     let t = pre.table();
-    assert(reaches(t@(gpa), pre.types(), pre.hidden(), gpa));
-    assert forall|x: u64| x < GPA_END implies reaches(
+    assert(reaches::<F>(t@(gpa), pre.types(), pre.hidden(), gpa));
+    assert forall|x: u64| x < GPA_END implies reaches::<F>(
         #[trigger] t@(x),
         post.types(),
         post.hidden(),
         x,
     ) by {
-        assert(reaches(t@(x), pre.types(), pre.hidden(), x));
+        assert(reaches::<F>(t@(x), pre.types(), pre.hidden(), x));
     }
     assert forall|f: u64| #[trigger] post.types().contains_key(f) implies memtype_ok(
         post.types()[f],
@@ -876,13 +890,13 @@ pub proof fn lemma_retype_hidden<M: TableMem>(
 }
 
 /// In a leaf that maps guest frame `g`'s address onto itself, the frame of `g` is `g`.
-proof fn lemma_identity_frame(g: nat, leaf: Leaf<Attrs>)
+proof fn lemma_identity_frame<F: Nested>(g: nat, leaf: Leaf<F::Attrs>)
     requires
         g < MAX_GFN,
         1 <= leaf.level <= 3,
         leaf.addr + (g * 0x1000) % page_size(leaf.level as nat) == g * 0x1000,
     ensures
-        page_of(leaf, g).frame == g,
+        page_of::<F>(leaf, g).frame == g,
 {
     let x = g * 0x1000;
     if leaf.level == 2 {
@@ -896,53 +910,64 @@ proof fn lemma_identity_frame(g: nat, leaf: Leaf<Attrs>)
     }
 }
 
-/// A memory that holds the tables of a well-formed root's EPT, whatever other frames it holds,
+/// The attributes of the root's pages are valid, and grant every right.
+proof fn lemma_attrs<F: Nested>(memtype: u8)
+    ensures
+        F::attrs_wf(attrs::<F>(memtype)),
+        F::rights(attrs::<F>(memtype)) == (Rights { read: true, write: true, execute: true }),
+{
+    let rights = Rights { read: true, write: true, execute: true };
+    F::lemma_page(rights, memtype_of(memtype), true, false);
+}
+
+/// A memory that holds the tables of a well-formed root's tables, whatever other frames it holds,
 /// translates each guest frame as the root's pages say.
-pub proof fn lemma_translations<M: TableMem>(ept: RootEpt<M>, m: Map<u64, Seq<u64>>)
+pub proof fn lemma_translations<F: Nested, M: TableMem>(ept: Root<F, M>, m: Map<u64, Seq<u64>>)
     requires
         ept.wf(),
         ept.table().contents().submap_of(m),
     ensures
-        translations(m, ept.table().spec_root()) == ept.pages(),
+        translations::<F>(m, ept.table().spec_root()) == ept.pages(),
 {
     broadcast use vstd::set_lib::range_set_properties;
 
     let t = ept.table();
     let root = t.spec_root();
     t.lemma_walk_supermap(m);
-    let tr = translations(m, root);
+    let tr = translations::<F>(m, root);
     assert forall|g: nat| #[trigger] tr.contains_key(g) == ept.pages().contains_key(g) by {
         if g < MAX_GFN {
             lemma_gpa(g as u64);
             let x = (g * 0x1000) as u64;
-            assert(walk::<Ept>(m, root, 4, x) == t@(x));
-            assert(reaches(t@(x), ept.types(), ept.hidden(), x));
+            assert(walk::<F>(m, root, 4, x) == t@(x));
+            assert(reaches::<F>(t@(x), ept.types(), ept.hidden(), x));
         }
     }
     assert forall|g: nat| #[trigger] tr.contains_key(g) implies tr[g] == ept.pages()[g] by {
         lemma_gpa(g as u64);
         let x = (g * 0x1000) as u64;
-        assert(walk::<Ept>(m, root, 4, x) == t@(x));
-        assert(reaches(t@(x), ept.types(), ept.hidden(), x));
+        assert(walk::<F>(m, root, 4, x) == t@(x));
+        assert(reaches::<F>(t@(x), ept.types(), ept.hidden(), x));
         t.lemma_leaf(x);
-        lemma_identity_frame(g, t@(x)->0);
+        lemma_identity_frame::<F>(g, t@(x)->0);
+        lemma_attrs::<F>(ept.types()[x]);
     }
     assert(tr =~= ept.pages());
 }
 
-/// A root's EPT whose history went through memories that each translate as its pages did before
-/// or do after goes from old to new, guest frame by guest frame.
-pub proof fn lemma_old_or_new_pages<M: TableMem>(old: RootEpt<M>, new: RootEpt<M>)
+/// A root's tables whose history went through memories that each translate as its pages did
+/// before or do after go from old to new, guest frame by guest frame.
+pub proof fn lemma_old_or_new_pages<F: Nested, M: TableMem>(old: Root<F, M>, new: Root<F, M>)
     requires
         new.table().spec_root() == old.table().spec_root(),
         old.history().len() <= new.history().len(),
         forall|k: int|
             0 <= k < old.history().len() ==> #[trigger] new.history()[k] == old.history()[k],
         forall|k: int|
-            old.history().len() <= k < new.history().len() ==> translations(
+            old.history().len() <= k < new.history().len() ==> translations::<F>(
                 #[trigger] new.history()[k],
                 old.table().spec_root(),
-            ) == old.pages() || translations(new.history()[k], old.table().spec_root())
+            ) == old.pages() || translations::<F>(new.history()[k], old.table().spec_root())
                 == new.pages(),
     ensures
         old_or_new_pages(old.memories(), new.memories(), old.pages(), new.pages()),
@@ -956,13 +981,13 @@ pub proof fn lemma_old_or_new_pages<M: TableMem>(old: RootEpt<M>, new: RootEpt<M
             && #[trigger] new.memories()[k].contains_key(g) implies (old.pages().contains_key(g)
         && new.memories()[k][g] == old.pages()[g]) || (new.pages().contains_key(g)
         && new.memories()[k][g] == new.pages()[g]) by {
-        assert(new.memories()[k] == translations(new.history()[k], new.table().spec_root()));
+        assert(new.memories()[k] == translations::<F>(new.history()[k], new.table().spec_root()));
     }
 }
 
 /// The history's last memory is the current one, which translates each guest frame as the root's
 /// pages say.
-pub proof fn lemma_memories_current<M: TableMem>(ept: RootEpt<M>)
+pub proof fn lemma_memories_current<F: Nested, M: TableMem>(ept: Root<F, M>)
     requires
         ept.wf(),
         ept.table().synced(),
@@ -971,19 +996,22 @@ pub proof fn lemma_memories_current<M: TableMem>(ept: RootEpt<M>)
         ept.memories().last() == ept.pages(),
 {
     lemma_translations(ept, ept.table().contents());
-    assert(ept.memories().last() == translations(ept.history().last(), ept.table().spec_root()));
+    assert(ept.memories().last() == translations::<F>(
+        ept.history().last(),
+        ept.table().spec_root(),
+    ));
 }
 
 /// Each memory of the history has its translations in `memories()`, and the walks of the current
 /// memory read only well-formed entries: where the discipline that each call keeps (`steps_from`)
-/// starts, for the root's EPT as it was built. Its pages are at most 1 GiB.
-pub proof fn lemma_history<M: TableMem>(ept: RootEpt<M>)
+/// starts, for the root's tables as they were built. Their pages are at most 1 GiB.
+pub proof fn lemma_history<F: Nested, M: TableMem>(ept: Root<F, M>)
     requires
         ept.wf(),
         ept.table().synced(),
     ensures
         ept.memories().len() == ept.history().len(),
-        disciplined::<Ept>(
+        disciplined::<F>(
             ept.history(),
             ept.history().len() - 1,
             ept.table().spec_root(),
@@ -996,9 +1024,9 @@ pub proof fn lemma_history<M: TableMem>(ept: RootEpt<M>)
     ept.table().lemma_disciplined_start();
 }
 
-/// The current memory of the history holds exactly the EPT's tables, at aligned addresses below
-/// 2^52: what the root's port says of them, for T4's O1.
-pub proof fn lemma_tables<M: TableMem>(ept: RootEpt<M>)
+/// The current memory of the history holds exactly the tables, at aligned addresses below 2^52:
+/// what the root's port says of them, for T4's O1.
+pub proof fn lemma_tables<F: Nested, M: TableMem>(ept: Root<F, M>)
     requires
         ept.wf(),
         ept.table().synced(),
@@ -1012,7 +1040,7 @@ pub proof fn lemma_tables<M: TableMem>(ept: RootEpt<M>)
 }
 
 /// Retyping frames keeps the root's pages: only memory types change.
-pub proof fn lemma_retyped_pages<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>)
+pub proof fn lemma_retyped_pages<F: Nested, M: TableMem>(pre: Root<F, M>, post: Root<F, M>)
     requires
         post.hidden() == pre.hidden(),
         forall|f: u64| #[trigger] post.types().contains_key(f) == pre.types().contains_key(f),
@@ -1025,7 +1053,11 @@ pub proof fn lemma_retyped_pages<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>)
 /// A split of the root's tables adds memories that each hold its tables before, but for the last,
 /// which holds them after: all translate as the root's pages, which the split keeps. So a run of
 /// changes from `orig` whose memories all translate as `orig`'s pages keeps doing so.
-pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, orig: RootEpt<M>)
+pub proof fn lemma_split_history<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
+    orig: Root<F, M>,
+)
     requires
         pre.wf(),
         post.wf(),
@@ -1037,7 +1069,7 @@ pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
         forall|k: int|
             0 <= k < orig.history().len() ==> #[trigger] pre.history()[k] == orig.history()[k],
         forall|k: int|
-            orig.history().len() <= k < pre.history().len() ==> translations(
+            orig.history().len() <= k < pre.history().len() ==> translations::<F>(
                 #[trigger] pre.history()[k],
                 orig.table().spec_root(),
             ) == orig.pages(),
@@ -1047,7 +1079,7 @@ pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
         forall|k: int|
             0 <= k < orig.history().len() ==> #[trigger] post.history()[k] == orig.history()[k],
         forall|k: int|
-            orig.history().len() <= k < post.history().len() ==> translations(
+            orig.history().len() <= k < post.history().len() ==> translations::<F>(
                 #[trigger] post.history()[k],
                 orig.table().spec_root(),
             ) == orig.pages(),
@@ -1056,10 +1088,9 @@ pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
     assert forall|k: int| 0 <= k < n implies #[trigger] post.history()[k] == pre.history()[k] by {
         assert(post.history().subrange(0, n as int)[k] == post.history()[k]);
     }
-    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations(
-        #[trigger] post.history()[k],
-        orig.table().spec_root(),
-    ) == orig.pages() by {
+    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations::<
+        F,
+    >(#[trigger] post.history()[k], orig.table().spec_root()) == orig.pages() by {
         if k < n {
             assert(post.history()[k] == pre.history()[k]);
         } else if k < post.history().len() - 1 {
@@ -1072,7 +1103,11 @@ pub proof fn lemma_split_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
 
 /// A change that writes the root's tables once adds one memory, which holds the tables after it, so
 /// it translates as the root's pages after the change.
-pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>, orig: RootEpt<M>)
+pub proof fn lemma_write_history<F: Nested, M: TableMem>(
+    pre: Root<F, M>,
+    post: Root<F, M>,
+    orig: Root<F, M>,
+)
     requires
         post.wf(),
         post.table().spec_root() == orig.table().spec_root(),
@@ -1080,7 +1115,7 @@ pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
         forall|k: int|
             0 <= k < orig.history().len() ==> #[trigger] pre.history()[k] == orig.history()[k],
         forall|k: int|
-            orig.history().len() <= k < pre.history().len() ==> translations(
+            orig.history().len() <= k < pre.history().len() ==> translations::<F>(
                 #[trigger] pre.history()[k],
                 orig.table().spec_root(),
             ) == orig.pages(),
@@ -1090,18 +1125,19 @@ pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
         forall|k: int|
             0 <= k < orig.history().len() ==> #[trigger] post.history()[k] == orig.history()[k],
         forall|k: int|
-            orig.history().len() <= k < post.history().len() ==> translations(
+            orig.history().len() <= k < post.history().len() ==> translations::<F>(
                 #[trigger] post.history()[k],
                 orig.table().spec_root(),
-            ) == orig.pages() || translations(post.history()[k], orig.table().spec_root())
+            ) == orig.pages() || translations::<F>(post.history()[k], orig.table().spec_root())
                 == post.pages(),
 {
     lemma_translations(post, post.table().contents());
-    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations(
-        #[trigger] post.history()[k],
+    assert forall|k: int| orig.history().len() <= k < post.history().len() implies translations::<
+        F,
+    >(#[trigger] post.history()[k], orig.table().spec_root()) == orig.pages() || translations::<F>(
+        post.history()[k],
         orig.table().spec_root(),
-    ) == orig.pages() || translations(post.history()[k], orig.table().spec_root())
-        == post.pages() by {
+    ) == post.pages() by {
         if k < pre.history().len() {
             assert(post.history()[k] == pre.history()[k]);
         }
@@ -1111,13 +1147,17 @@ pub proof fn lemma_write_history<M: TableMem>(pre: RootEpt<M>, post: RootEpt<M>,
 /// A change of the root's tables whose memories, from `pre`'s current one on, follow one another
 /// as hardware that walks the tables needs, after changes from `orig` that did too, leaves the
 /// history so from `orig`'s current memory on.
-pub proof fn lemma_steps_from<M: TableMem>(orig: RootEpt<M>, pre: RootEpt<M>, post: RootEpt<M>)
+pub proof fn lemma_steps_from<F: Nested, M: TableMem>(
+    orig: Root<F, M>,
+    pre: Root<F, M>,
+    post: Root<F, M>,
+)
     requires
         pre.steps_from(&orig),
         pre.history().len() <= post.history().len(),
         forall|k: int|
             0 <= k < pre.history().len() ==> #[trigger] post.history()[k] == pre.history()[k],
-        disciplined::<Ept>(
+        disciplined::<F>(
             post.history(),
             pre.history().len() - 1,
             orig.table().spec_root(),
@@ -1131,7 +1171,7 @@ pub proof fn lemma_steps_from<M: TableMem>(orig: RootEpt<M>, pre: RootEpt<M>, po
     ensures
         post.steps_from(&orig),
 {
-    hv_paging::table::proofs::lemma_disciplined_concat::<Ept>(
+    hv_paging::table::proofs::lemma_disciplined_concat::<F>(
         pre.history(),
         orig.history().len() - 1,
         post.history(),

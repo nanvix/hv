@@ -10,10 +10,10 @@ This page describes the contracts it runs under; how hv builds it is on the [boo
 - The root is in its children's trusted base, as in Hyper-V and Xen's dom0. It allocates their memory, runs their
   VMMs, and owns the devices behind their virtual devices.
 - The root is **confined** by hv. It can never reach hv's memory, from the CPU (EPT) or by device DMA (VT-d), and
-  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv is to refuse to start while a chipset or
-  firmware lock bit is open, so that the root can't reprogram the platform to remap memory or move the IOMMU's
-  registers; that boot check isn't implemented yet
-  ([threat model](../threat-model.md#residual-risks-and-known-limitations)).
+  every hypercall it makes is checked against the ABI (T2, T3, T7, T9). hv refuses to start unless firmware closed
+  the host bridge's registers that could remap memory or move the IOMMU's registers, so the root can't reprogram the
+  platform around hv. It checks them on the Intel Core lines that its table of host bridges lists, and refuses every
+  other host bridge ([boot](boot.md#vt-d-first)).
 - A root failure is a platform failure. When the root triple-faults, or touches memory that its identity EPT leaves
   out, hv's frames or the IOMMU's registers, hv panics and resets the platform explicitly (owner decision,
   2026-12-02; [rationale](#design-rationale)). The reset is explicit because under QEMU/WHPX, a triple fault of hv
@@ -53,7 +53,8 @@ Unlike a child's EPT, the identity EPT keeps its large pages on CPUs affected by
 ## The LAPIC contract
 
 The root uses the physical LAPIC directly, in x2APIC mode: hv switches every LAPIC to x2APIC before it starts the
-root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively. Under another
+root. External-interrupt exiting is off while the root runs, so interrupts reach its IDT natively; on a processor
+that forces it on, hv runs no root, since an interrupt that exits would exit again at each entry. Under another
 hypervisor, whose nested VMX may hold such an interrupt until the vCPU next exits, the root also exits on PAUSE, on
 which Linux's busy loops spin, so that a busy root vCPU still gets its interrupts ([nested
 probe](../nested-probe.md), fallback 9).
@@ -104,7 +105,7 @@ only to CPUs that must act *now*:
   flushes the root's EPT when it returns to the root, because the root's EPT generation moved;
 - for a partition deletion, every CPU, in one mailbox round that flushes the child before the call returns, so the
   tags of its cached translations can be reused at once ([memory](memory.md#unmap-and-tlb-shootdown));
-- for an MTRR update, which retypes the root's EPT, the CPUs that run the root, twice
+- for an MTRR update, which retypes the root's EPT, the CPUs that run the root, twice, as for a deposit
   ([below](#memory-types-and-mtrr-virtualization));
 - for an INIT or SIPI to a root vCPU, that vCPU's CPU ([boot](boot.md#ap-start-the-initsipi-state-machine)).
 
@@ -148,11 +149,15 @@ limitation.
   resources. RAM is WB and MMIO is UC, unless the MTRRs say otherwise.
 - The identity EPT carries these types with IPAT = 0, so the root's PAT still applies. For example, EPT UC
   combined with PAT WC gives WC, so write-combining framebuffers work.
-- The root's MTRR reads and writes go to one shadow for the whole root, not one per vCPU, because Linux programs the
-  same MTRRs on every CPU and the identity EPT has one set of memory types. The root has the processor's variable
-  ranges: hv refuses to start on a processor with more than 16, the most that the shadow holds.
-  An invalid write gets #GP. A write that changes the shadow retypes the identity EPT in two steps, each followed by
-  an acknowledged invalidation of the root's translations, under hv's lock (orchestrator, 2026-12-02):
+- The root's MTRR reads and writes go to one copy for the whole root, not one per vCPU, because Linux programs the
+  same MTRRs on every CPU and the identity EPT has one set of memory types. The partition table keeps it with the
+  root's EPT, under hv's lock. The root has the processor's variable ranges: hv refuses to start on a processor with
+  more than 16, the most that the copy holds. Each write retypes the root's memory in two steps
+  ([memory](memory.md#the-roots-ept)), each followed by an acknowledged invalidation of the root's translations, as
+  for a deposit ([NMI policy](#the-nmi-policy-mailboxes-and-kicks)): first the large pages that the new types cut are
+  split, then the types change (orchestrator, 2026-12-02). Every write takes both invalidations, even one that
+  changes nothing, as hv-spec's step for it does. An invalid write gets #GP, and so does one for which hv's memory
+  can't hold the split tables; no type changes then:
 
 ```mermaid
 sequenceDiagram
@@ -162,15 +167,13 @@ sequenceDiagram
     R->>H: MTRR write exit
     Note over H: take hv's lock
     Note over H: split the large pages that the new types cut,<br/>keeping every frame's type
-    opt something was split
-        H->>O: kick: flush the root's EPT
-        O-->>H: ack
-    end
+    H->>O: new root EPT generation, NMI kick
+    O-->>H: INVEPT, ack
     Note over H: give the frames their new types
-    H->>O: kick: flush the root's EPT
-    O-->>H: ack
+    H->>O: new root EPT generation, NMI kick
+    O-->>H: INVEPT, ack
     Note over H: release the lock
-    H->>R: resume after the write
+    H->>R: resume after the write, or #GP
 ```
 
 - No CPU may hold a large translation and a smaller one of another memory type for the same frame where it uses
@@ -197,12 +200,28 @@ sequenceDiagram
     fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
     and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
     features keep the rest of their enumeration;
-  - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
+  - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model;
+  - AMD's (M8):
+    - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
+    - MONITORX, INVLPGB and TLBSYNC, and RDPRU, which no control block of hv's lets a guest run;
+    - memory encryption (leaf 8000_001FH), which v0 doesn't give guests;
+    - the AMD features that work only through MSRs, or MSR bits, that the root's MSR policy denies: OSVW, IBS (with
+      its leaf 8000_001BH), the watchdog timer, LWP (with its leaf 8000_001CH), NodeId, the data-fabric, LLC, and
+      memory-controller counters, the breakpoint address masks, PerfTsc, ProcFeedbackInterface and
+      ProcPowerReporting, IRPERF, QoS's bandwidth enforcement (with QoS's leaf 8000_0020H), PPIN, SSBD through
+      `VIRT_SPEC_CTRL`, branch sampling and the LBR stack, the prefetch control, CPUID faulting and the FP512
+      downgrade (`HWCR` bits), workload classification, and the SRSO fix (a `BP_CFG` bit).
+
+    Intel's processors leave all of these bits clear, and lack these leaves, so the view hides them whatever the
+    vendor;
+  - CET, its bits in leaf 07H's subleaves 0 and 1 with its `IA32_XSS` states, where the backend doesn't switch CET's
+    state: under SVM in v0 (M8, 2026-12-05).
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and
-  supervisor, and HWP, and only when XSAVES is enabled. Every other state is hidden, and its CPUID subleaf reads as
-  zero: Processor Trace, whose output EPT wouldn't confine; MPX, PASID, user interrupts, architectural LBRs, and
-  HDC, whose MSRs the MSR policy denies; and any later one, such as APX, whose feature bit is hidden too.
+  supervisor, where CET is visible, and HWP, and only when XSAVES is enabled. Every other state is hidden, and its
+  CPUID subleaf reads as zero: Processor Trace, whose output EPT wouldn't confine; MPX, PASID, user interrupts,
+  architectural LBRs, and HDC, whose MSRs the MSR policy denies; and any later one, such as APX, whose feature bit
+  is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
 - The topology leaves count only the root's logical processors, so the parked SMT siblings don't appear, but they
@@ -226,10 +245,10 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
-policies answer as hv-spec's handlings say. That proof covers the platforms whose FADT names no SMI command port: hv
-refuses to start where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS
-request at the SMI command port, which the proof doesn't cover yet. hv-vp proves what T3 needs of the ICR's emulation:
-no physical INIT or SIPI, and IPIs only to root vCPUs.
+policies answer as hv-spec's handlings say. That proof covers every platform that hv starts on: hv refuses to start
+where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS request at the SMI
+command port, which ACPI doesn't define on hardware-reduced platforms. hv-vp proves what T3 needs of the ICR's
+emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|
@@ -238,7 +257,7 @@ no physical INIT or SIPI, and IPIs only to root vCPUs.
 | Any MSR outside the root's MSR policy | Default-deny: one verified table, of about 70 ranges that hv reviewed, says for each MSR and direction whether the root accesses it natively or hv intercepts it, and how hv answers | #GP, as if the CPU didn't implement the MSR; the root's CPUID hides the features that need one |
 | CPUID | The CPUID policy | As above |
 | CR4 writes | hv owns VMXE, SMXE, UINTR, and FRED, which the root reads as clear | Setting an owned bit gets #GP, as on a CPU without the feature; CR0.NE stays set, as VMX operation fixes it |
-| CR0 writes that toggle PE or PG | The root's mode switches (AP start-up's real mode → protected mode → long mode, and back) must work on every platform, and under nested VMX the root's own IA-32e activation fails at L0; hv runs one path everywhere | hv owns PE and PG, with the root's own values as their read shadow, so only a MOV to CR0 or an LMSW that toggles one exits. hv applies it as the processor would: CR0, IA32_EFER.LMA (and with it IA-32e mode at the next entry), a flush of the vCPU's linear translations when PG changes, and #GP where the processor raises one, including for clearing NE. A switch to PAE paging, which needs the PDPTEs loaded, resets the platform: hv doesn't run the root in that mode |
+| CR0 writes that toggle PE or PG, or change NW | The root's mode switches (AP start-up's real mode → protected mode → long mode, and back) must work on every platform, and under nested VMX the root's own IA-32e activation fails at L0; hv runs one path everywhere. NW, with CD, would stop the caches' coherency, on which the state that hv's CPUs share relies | hv owns PE, PG, and NW, with the root's own values as their read shadow, so only a MOV to CR0 or an LMSW that changes one exits. The CPU never has NW, and the root's NW lives in the read shadow only (provisional, orchestrator, 2026-12-04). hv applies it as the processor would: CR0, IA32_EFER.LMA (and with it IA-32e mode at the next entry), a flush of the vCPU's linear translations when PG changes, and #GP where the processor raises one, including for clearing NE. VM entry doesn't load CD and NW, so hv gives the CPU's own CR0 the write's CD. A switch to PAE paging, which needs the PDPTEs loaded, resets the platform: hv doesn't run the root in that mode |
 | XSETBV and `IA32_XSS` writes | The XSAVE states must be in the allowlist, which hv supports and switches | A state outside it, or an `IA32_XSS` write without XSAVES, gets #GP |
 | MTRR reads and writes | Memory types live in the EPT | Virtualized in one shadow and folded into the identity EPT's memory types |
 | `IA32_DEBUGCTL` writes | VM entry checks DEBUGCTL against the bits that hv knows are supported | Only LBR and BTF: a write that sets any other bit gets #GP, and bus-lock detection, which needs one, is hidden |
@@ -248,10 +267,10 @@ no physical INIT or SIPI, and IPIs only to root vCPUs.
 | x2APIC ICR writes | No CPU may start outside hv's control, and no IPI may reach a parked sibling | INIT and SIPI become hv's own signals to the addressed root vCPUs ([INIT/SIPI state machine](boot.md#ap-start-the-initsipi-state-machine)), and an INIT for the BSP resets the platform; other IPIs re-sent to each addressed root vCPU in physical mode; reserved bits get #GP ([the LAPIC contract](#the-lapic-contract)) |
 | VMCALL | Hypercalls | From the root kernel, the hypercall dispatcher; from root user mode, #UD |
 | Microcode loads | A microcode update would change the CPU underneath hv; hv-managed early microcode comes later | Blocked |
-| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), or a PM1 control block outside I/O space ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
+| ACPI sleep requests | hv doesn't support suspend and resume | A write that sets SLP_EN in a PM1 control register (the FADT's I/O ports) is dropped unless its sleep type is the platform's S5 (soft-off), from the DSDT's `\_S5` object; if hv finds no `\_S5`, every such write is dropped. Before it forwards an S5 write, hv logs that the root powers the platform off. A write of the FADT's S4BIOS_REQ to its SMI command port, with which the firmware would hibernate the platform itself, is dropped too; every other SMI command passes. hv refuses to start where a sleep register isn't an I/O port that it polices: a sleep control register (hardware-reduced ACPI), a PM1 control block outside I/O space or past its first port's bit 0, or a PM1 control block or SMI command port past port FFFFh ([bare metal](../bare-metal.md#what-hv-refuses-on-bare-metal)). The root uses s2idle, with hibernation off |
 | INVD | It would discard dirty cache lines, including hv's | Never executed natively: hv executes WBINVD instead, which writes the dirty lines back first |
 | GETSEC | SMX is hidden, because TXT/SMX state affects VMX | Inject #UD |
-| COM1 ports, in QEMU | hv owns COM1 ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
+| The ports of hv's serial console: COM1 by default and in QEMU, or the COM port that `hv.toml`'s `serial` picks | hv owns its console's UART ([consoles](consoles-and-logging.md)) | Reads return 0xFF, writes are dropped |
 | String I/O (INS, OUTS) to an intercepted port | hv doesn't emulate it | #GP |
 | Port I/O that wraps past FFFFh | The processor exits on it whatever the I/O bitmaps say, and past FFFFh it reaches ports from 0 again, which hv may police | #GP |
 | Native INIT exits | The root's INIT and SIPI reach hv only through the ICR | Dropped, such as an INIT that a device sends |

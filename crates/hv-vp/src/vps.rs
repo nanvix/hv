@@ -74,6 +74,8 @@ mod proofs;
 pub mod regs;
 #[cfg(verus_keep_ghost)]
 mod spec;
+#[cfg(test)]
+mod tests;
 mod translate;
 pub mod xsave;
 
@@ -168,7 +170,9 @@ fn release_one(frames: &mut Frames, p: u16, f: u64)
 }
 
 /// Takes a free frame of the pool for partition `p`, whose physical address a slot word can hold,
-/// or nothing, changing nothing.
+/// or nothing, changing nothing. Frame 0 is the only free frame that a slot word can't hold. A take
+/// that finds such a frame on top of the pool's free frames takes the next one instead, and puts
+/// the first back on top, so a frame 0 that the root deposits keeps no other frame from its VPs.
 fn take_one(frames: &mut Frames, p: u16) -> (r: Option<u64>)
     requires
         old(frames).wf(),
@@ -189,19 +193,46 @@ fn take_one(frames: &mut Frames, p: u16) -> (r: Option<u64>)
             None => final(frames)@ == old(frames)@,
         },
 {
-    match frames.take(p) {
-        Ok(f) => {
-            if f == 0 || f >= 0x100_0000_0000 {
-                release_one(frames, p, f);
+    let f = match frames.take(p) {
+        Ok(f) => f,
+        Err(_) => return None,
+    };
+    if 0 < f && f < 0x100_0000_0000 {
+        return Some(f);
+    }
+    let ghost mid = frames@;
+    let next = frames.take(p);
+    proof {
+        if let Ok(g) = next {
+            assert(mid[g as nat] == (FrameState::HvPool { user: None }));
+            assert(g != f);
+        }
+    }
+    release_one(frames, p, f);
+    match next {
+        Ok(g) => {
+            if 0 < g && g < 0x100_0000_0000 {
+                proof {
+                    assert(frames@ =~= old(frames)@.insert(
+                        g as nat,
+                        FrameState::HvPool { user: Some(p as nat) },
+                    ));
+                }
+                Some(g)
+            } else {
+                release_one(frames, p, g);
                 proof {
                     assert(frames@ =~= old(frames)@);
                 }
                 None
-            } else {
-                Some(f)
             }
         },
-        Err(_) => None,
+        Err(_) => {
+            proof {
+                assert(frames@ =~= old(frames)@);
+            }
+            None
+        },
     }
 }
 
@@ -542,6 +573,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         &&& M::parked(c.record())
     }
 
+    closed spec fn parked_shut(&self, p: nat, i: nat) -> bool {
+        self.parked(p, i)
+    }
+
     proof fn lemma_abi() {
     }
 
@@ -740,6 +775,23 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                         q2,
                         j,
                     ) as int]);
+                }
+            }
+            assert forall|q2: nat, j: nat| #[trigger]
+                self.parked(q2, j) == before.parked(q2, j) by {
+                if q2 < before.phases@.len() && j < MAX_VPS {
+                    proofs::lemma_key_range(q2, j, before.phases@.len());
+                    proofs::lemma_key_range(q, 0, before.phases@.len());
+                    if q2 == q {
+                        assert(self.entries@[slot_key(q, j) as int] == unclaimed(
+                            before.entries@[slot_key(q, j) as int],
+                        ));
+                    } else {
+                        assert(self.entries@[slot_key(q2, j) as int] == before.entries@[slot_key(
+                            q2,
+                            j,
+                        ) as int]);
+                    }
                 }
             }
             Self::lemma_bounds_kept(before, *self);
@@ -1114,6 +1166,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
                     assert(self.entry_wf(q, j));
                     Self::lemma_bounds_grown(before, *self, q, j);
                     Self::lemma_created(before, *self, q, j, vp);
+                    Self::lemma_parked_kept(before, *self, q, j);
                     let (from, to) = (before.owners_of(q).dom(), self.owners_of(q).dom());
                     assert forall|f: Frame| #[trigger]
                         to.contains(f) && !from.contains(f) implies fbefore.contains_key(f)
@@ -1217,6 +1270,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         proof {
             let q = p as nat;
             Self::lemma_deleted(before, *self, q, i as nat);
+            Self::lemma_parked_kept(before, *self, q, i as nat);
             let (from, to) = (before.owners_of(q).dom(), self.owners_of(q).dom());
             assert(to =~= from.difference(frame_set(owned)));
             assert(retabled(fbefore, frames@, q, from, to));

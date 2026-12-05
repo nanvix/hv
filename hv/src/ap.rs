@@ -6,7 +6,8 @@
 //! and waits for it to come online. Every AP, SMT siblings included, sets itself up with machine
 //! checks enabled where the processor has them, since the trampoline takes CR4 over from the
 //! bootstrap processor: a broadcast machine check that finds CR4.MCE clear on any thread shuts the
-//! machine down. Then it parks.
+//! machine down. One whose SMRR isn't the bootstrap processor's stays offline (`locks`). Then it
+//! parks.
 //!
 //! An AP claims its start once it has left the trampoline, and the bootstrap processor gives up on
 //! an AP that doesn't claim it in time, with the same atomic exchange. So exactly one of them
@@ -18,19 +19,28 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use hv_intrinsics::cpu;
 use hv_smp::x2apic::Icr;
 
+#[cfg(feature = "test-child")]
+use crate::child_smoke;
 use crate::percpu::{self, PerCpu, Role};
 #[cfg(feature = "test-shootdown")]
 use crate::shootdown_smoke;
 use crate::trampoline::Trampoline;
 #[cfg(feature = "test-vmx")]
 use crate::vmx_smoke;
-use crate::{apic, idt, mitigation, paging, root, stacks, tsc, vmx};
+use crate::{apic, idt, locks, mitigation, paging, root, stacks, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
-/// gets to claim its start and then to come online, in microseconds.
+/// gets to claim its start, in microseconds.
 const INIT_DELAY_US: u64 = 10_000;
 const STARTUP_DELAY_US: u64 = 200;
-const TIMEOUT_US: u64 = 1_000_000;
+const CLAIM_TIMEOUT_US: u64 = 1_000_000;
+
+/// How long an AP that claimed its start gets to set itself up and come online, in microseconds.
+/// On hardware an AP's setup takes milliseconds at most, so this bound only matters for one that
+/// started and then hung, which stays offline either way: the bootstrap processor just waits
+/// longer before it goes on. An emulator such as QEMU's TCG on a busy host runs that setup far
+/// slower, and one second left some APs behind.
+const ONLINE_TIMEOUT_US: u64 = 10_000_000;
 
 /// The index of the AP that is starting, until it claims its start or the bootstrap processor
 /// gives up on it.
@@ -59,11 +69,11 @@ pub unsafe fn start(trampoline: &Trampoline) {
             tsc::delay(STARTUP_DELAY_US);
         }
         let claimed = || STARTING.load(Ordering::Acquire) != cpu.index;
-        if !tsc::wait(TIMEOUT_US, claimed) && settle(cpu.index) {
+        if !tsc::wait(CLAIM_TIMEOUT_US, claimed) && settle(cpu.index) {
             apic::send(Icr::init(cpu.apic_id));
             tsc::delay(INIT_DELAY_US);
         } else {
-            tsc::wait(TIMEOUT_US, || cpu.online.load(Ordering::Acquire));
+            tsc::wait(ONLINE_TIMEOUT_US, || cpu.online.load(Ordering::Acquire));
         }
     }
 }
@@ -92,6 +102,11 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
     unsafe { percpu::install(cpu, stacks::ist(cpu.index)) };
     // SAFETY: the bootstrap processor built the IDT, and `install` loaded this CPU's TSS.
     unsafe { idt::load() };
+    // An AP whose SMRR isn't the bootstrap processor's stays offline, and hv refuses to start
+    // (`locks::check_cpus`).
+    if !locks::check_cpu(cpu.index) {
+        park();
+    }
     // The bootstrap processor checked that the processor has an x2APIC.
     if apic::enable() {
         // SAFETY: this is the CPU's own data, it isn't online yet, it has moved onto hv's page
@@ -104,6 +119,13 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
             vmx_smoke::run(cpu)
         };
         mitigation::enumerate(cpu);
+        mitigation::settle(cpu);
+        #[cfg(feature = "test-child")]
+        // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds its
+        // VMX state.
+        unsafe {
+            child_smoke::migrate(cpu)
+        };
         cpu.online.store(true, Ordering::Release);
         #[cfg(feature = "test-shootdown")]
         shootdown_smoke::ap(cpu);

@@ -24,19 +24,21 @@ use super::e820::{
 
 verus! {
 
-/// The map `map` with the addresses of `r` given `r`'s kind: the parts of `map`'s regions before
-/// `r`, then `r`, then the parts after it. Regions of one kind may touch, which `e820::build`
-/// merges.
-pub fn overlay(map: &[Region], r: Region) -> (out: Vec<Region>)
+/// The map `map` with the addresses of `r` given `r`'s kind, in `out`, which this clears first: the
+/// parts of `map`'s regions before `r`, then `r`, then the parts after it. Regions of one kind may
+/// touch, which `e820::build` merges. `r` splits one region of `map` in two at most, so `out` ends
+/// with 2 regions more than `map` at most.
+pub fn overlay(map: &[Region], r: Region, out: &mut Vec<Region>)
     requires
         sorted(map@),
         r.start < r.end,
     ensures
-        sorted(out@),
+        sorted(final(out)@),
+        final(out)@.len() <= map@.len() + 2,
         forall|a: int, k: Kind|
-            #![trigger has(out@, a, k)]
+            #![trigger has(final(out)@, a, k)]
             #![trigger has(map@, a, k)]
-            has(out@, a, k) == if r.start <= a < r.end {
+            has(final(out)@, a, k) == if r.start <= a < r.end {
                 k == r.kind
             } else {
                 has(map@, a, k)
@@ -51,7 +53,7 @@ pub fn overlay(map: &[Region], r: Region) -> (out: Vec<Region>)
     {
         q += 1;
     }
-    let mut out: Vec<Region> = Vec::new();
+    out.clear();
     let mut p = 0;
     while p < map.len() && map[p].start < r.start
         invariant
@@ -110,24 +112,45 @@ pub fn overlay(map: &[Region], r: Region) -> (out: Vec<Region>)
     }
     proof {
         proofs::lemma_overlay(map@, r, out@, p as int, q as int);
+        // Only the region at q can start before r and end after it.
+        assert(p <= q + 1) by {
+            if p > q + 1 {
+                assert(map@[q + 1].start < r.start);
+                assert(map@[q as int].end <= map@[q + 1].start);
+            }
+        }
     }
-    out
 }
 
-/// The map `map` with each region of `rs` overlaid on it in turn, as [`overlay`] does: where two
-/// regions of `rs` overlap, the later one's kind wins. `proofs::lemma_kept` gives what that
-/// means for a kind that no region of `rs` has, such as RAM.
-pub fn overlay_all(map: &[Region], rs: &[Region]) -> (out: Vec<Region>)
+/// The map `map` with each region of `rs` overlaid on it in turn, as [`overlay`] does, in `out`:
+/// where two regions of `rs` overlap, the later one's kind wins. `proofs::lemma_kept` gives what
+/// that means for a kind that no region of `rs` has, such as RAM. The steps alternate between
+/// `out` and `scratch`, which this clears, and each step's map has 2 regions more than the last at
+/// most. So with room for `map.len() + 2 * rs.len()` regions in each, the steps allocate nothing,
+/// which matters on a heap that never frees, such as hv's.
+pub fn overlay_all(map: &[Region], rs: &[Region], out: &mut Vec<Region>, scratch: &mut Vec<Region>)
     requires
         sorted(map@),
         forall|i: int| 0 <= i < rs@.len() ==> #[trigger] rs@[i].start < rs@[i].end,
     ensures
-        sorted(out@),
+        sorted(final(out)@),
+        final(out)@.len() <= map@.len() + 2 * rs@.len(),
         forall|a: int, k: Kind|
-            #![trigger has(out@, a, k)]
-            has(out@, a, k) == spec::overlaid(map@, rs@, a, k),
+            #![trigger has(final(out)@, a, k)]
+            has(final(out)@, a, k) == spec::overlaid(map@, rs@, a, k),
 {
-    let mut out = vstd::slice::slice_to_vec(map);
+    out.clear();
+    let mut j = 0;
+    while j < map.len()
+        invariant
+            j <= map.len(),
+            out@ =~= map@.subrange(0, j as int),
+        decreases map.len() - j,
+    {
+        out.push(map[j]);
+        j += 1;
+    }
+    assert(out@ =~= map@);
     assert(rs@.subrange(0, 0).len() == 0);
     let mut i = 0;
     while i < rs.len()
@@ -135,20 +158,20 @@ pub fn overlay_all(map: &[Region], rs: &[Region]) -> (out: Vec<Region>)
             i <= rs.len(),
             forall|t: int| 0 <= t < rs@.len() ==> #[trigger] rs@[t].start < rs@[t].end,
             sorted(out@),
+            out@.len() <= map@.len() + 2 * i,
             forall|a: int, k: Kind|
                 #![trigger has(out@, a, k)]
                 has(out@, a, k) == spec::overlaid(map@, rs@.subrange(0, i as int), a, k),
         decreases rs.len() - i,
     {
-        let next = overlay(out.as_slice(), rs[i]);
+        overlay(out.as_slice(), rs[i], scratch);
         proof {
             proofs::lemma_overlaid_step(map@, rs@, i as int);
         }
-        out = next;
+        core::mem::swap(out, scratch);
         i += 1;
     }
     assert(rs@.subrange(0, rs@.len() as int) =~= rs@);
-    out
 }
 
 } // verus!
