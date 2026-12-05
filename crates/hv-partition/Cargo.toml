@@ -20,6 +20,7 @@ hv-mm = { path = "../hv-mm" }
 hv-paging = { path = "../hv-paging" }
 hv-shootdown = { path = "../hv-shootdown" }
 hv-spec = { path = "../hv-spec" }
+hv-virt = { path = "../hv-virt" }
 vstd = { workspace = true, features = ["alloc"] }
 
 [package.metadata.verus]
