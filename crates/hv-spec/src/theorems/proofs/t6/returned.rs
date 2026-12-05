@@ -45,8 +45,10 @@ proof fn lemma_call_returns_alike(s1: State, s2: State, p: PartitionId, call: Ca
         returns_alike(s1, s2, call),
 {
     reveal(explains);
+    reveal(unavailable);
     assert(s1.partitions.dom() == s2.partitions.dom());
     assert(s1.frames == s2.frames);
+    assert(s1.platform == s2.platform);
     match call {
         Call::CreateVp { vp, .. }
         | Call::DeleteVp { vp }
@@ -97,6 +99,9 @@ proof fn lemma_rep_returns_alike(s1: State, s2: State, p: PartitionId, r: Rep)
     if s1.partitions.contains_key(p) {
         lemma_agree_part(s1, s2, p, p);
     }
+    assert(rep::rep_valid(s1, r) == rep::rep_valid(s2, r));
+    assert(rep::rep_valid(s1, r) ==> rep::rep_output(s1, r) == rep::rep_output(s2, r));
+    assert forall|code: nat| #[trigger] rep_explains(s1, r, code) == rep_explains(s2, r, code) by {}
 }
 
 /// T6 holds for what hv returns to a child's VMM.
