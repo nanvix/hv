@@ -48,9 +48,9 @@ verus! {
 
 /// hv's ownership of the CR0 and CR4 bits of a child's VP, as `vps::regs`'s writes, CreateVp's
 /// block, and `exits::mov_to_cr0` set it, and as a run keeps it (`hv_virt::guest::spec::ran`):
-/// CR0's `exits::OWNED_CR0` (CD, NW, NE, and PG), whose CD and NW the child runs with clear, NE
-/// set, and the others as it reads them, and CR4's `exits::OWNED_CR4`, which it reads as 0 and
-/// runs with only VMXE set.
+/// CR0's CD, NW, NE, and PG (`exits::OWNED_CR0`), which the child runs with clear, clear, set, and
+/// as it reads it (its shadow's PG), and CR4's `exits::OWNED_CR4`, which it reads as 0 and runs
+/// with only VMXE set.
 pub open spec fn hv_owned<B: ControlBlock>(rec: Record<B>) -> bool {
     let g = rec.block.guest();
     &&& g.cr0_owned.mask == OWNED_CR0
@@ -84,8 +84,8 @@ pub open spec fn segment_name(s: Segment) -> nat {
     (name::ES.0 + segment_index(s)) as nat
 }
 
-/// The CR0 that a child that reads CR0 as `v` runs with: CD and NW clear, which hv clears, and NE
-/// set, as VMX operation needs.
+/// The CR0 that a child that reads CR0 as `v` runs with, but CD and NW, which hv clears: NE set,
+/// as VMX operation needs, and PG as the child reads it.
 pub open spec fn cr0_run(v: int) -> int {
     (((v as u64) & !CHILD_CR0) | CR0_NE) as int
 }
@@ -311,11 +311,12 @@ pub proof fn lemma_segment_name(s: Segment)
 /// While a child's VP runs, each register that it reaches and the model holds has the value that
 /// the VP's registers in its view give it (T6): the world switch loads it from the VP's record,
 /// and the view reads it there. CR0 and CR4 read as the child reads them, and hv's ownership
-/// fixes the bits that it doesn't read.
+/// fixes the bits that it doesn't read. The model doesn't hold IA32_SPEC_CTRL, so whether hv
+/// switches it doesn't matter here: `reachable` takes the case where it does, which reaches the most.
 pub proof fn lemma_loaded<B: ControlBlock>(rec: Record<B>, events: Set<Event>, r: HwReg)
     requires
         hv_owned(rec),
-        reachable(r),
+        reachable(r, true),
         modeled(r),
     ensures
         loaded(rec, r) == hw(rec.view(events).regs, r),

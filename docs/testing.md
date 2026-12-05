@@ -46,6 +46,8 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
 | `oneshot` | `baremetal-laptop` | hvloader follows the one-shot (`\EFI\hv\oneshot`, [bare metal](bare-metal.md)): it reads and deletes it, and boots hv with the variant's `hv.toml`, whose panic delay hv then shows; hv panics on purpose (`test-crash`) and resets, and the next boot, with the one-shot gone, boots hv with `\EFI\hv\hv.toml`, which replays the previous boot's report and logs that configuration's command line. In CI under TCG |
 | `oneshot-fallback` | `baremetal-laptop` | The one-shot names a variant without an `hv.toml`: hvloader deletes it, logs the failure, and boots hv with `\EFI\hv\hv.toml` instead of returning to the firmware. In CI under TCG |
+| `native` | `baremetal-laptop` | The one-shot chooses `native`, so hvloader starts the root's kernel itself, without hv: a stand-in for Linux's EFI stub (`efi-stub`, through `[esp.apps]`) prints the command line from its load options, with `hv.bm.stage=native` added, and the initramfs that it reads through LoadFile2 on Linux's initrd device path, then exits. In CI under TCG |
+| `ladder` | `baremetal-laptop` | `\EFI\hv\hv.toml` has `[ladder]` without `default`, so the default stage is native. The one-shot names a variant without an `hv.toml`, so hvloader boots the default, which fails too, for want of the root's kernel: hvloader powers the machine off rather than return to the firmware. In CI under TCG |
 | `svm-probe` | `svm-backend` | The nested-SVM probe (`tests/probes/svm-probe`), booted directly with `-kernel` on a CPU with SVM and nested paging (`svm = true`), runs a guest under SVM: CPUID, HLT, I/O, nested-page-fault, and CR3-write exits; VMRUN's consistency checks; nested remaps with TLB_CONTROL and ASIDs, and INVLPGA; VMLOAD and VMSAVE; CLGI and STGI; the INTR and VINTR intercepts and V_IRQ; EXITINTINFO; and TSC_OFFSET. Each is checked, then it exits with 0x10. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
 | `svm-smoke` | `svm-backend` | hv boots on four CPUs with SVM and nested paging (`svm = true`), without VT-x: every CPU comes online and answers an NMI kick, and hv, with no root to run, exits with 0x10. The SVM backend's stages add their lines as they land. In CI under TCG; on the development host under WHPX, on an AMD host |
@@ -80,7 +82,9 @@ invalidation shows only on AMD hardware: a manual run on an AMD machine checks t
 - **Memory maps** from QEMU and from real hardware, for the frame ownership tests.
 - Fixtures from real hardware identify the machine: OEM IDs, model strings, serial numbers. The repository is
   public, so a real-hardware fixture is committed only after scrubbing: identifying strings replaced, and checksums
-  fixed. Raw dumps stay local and are never committed.
+  fixed. Raw dumps stay local and are never committed. A fixture or test from the bare-metal test machine also uses
+  made-up IDs in place of the machine's own, such as its CPU signature and host bridge IDs, which reveal its
+  generation ([bare metal](bare-metal.md#machine-record)).
 - Fixtures are small binary files, marked binary in `.gitattributes`. Disk images and ISOs are never committed.
 
 ## Fuzzing
