@@ -195,11 +195,20 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 4] = [
+    let cases: [(Change, &str, &str); 5] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
             "BootInfo is invalid: NotRam(Stack)",
+        ),
+        (
+            // hv checks BootInfo's size field first, so the record's lack of CPUID doesn't matter.
+            |p| {
+                p.boot.size = 0;
+                p.cpuid.clear();
+            },
+            "bootinfo",
+            "BootInfo is invalid: Header",
         ),
         (
             |p| p.dmar = None,
@@ -262,13 +271,16 @@ fn decides_what_a_record_shows() {
         });
         assert_eq!(verdicts(&replayed(&platform)), decided.collect::<Vec<_>>());
     }
-    // A native boot's record can't place the entry identity map's end above 4 GiB.
-    let mut high = platform();
-    high.native = true;
-    high.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000)]));
-    let window = replayed(&high).checks.pop().unwrap();
-    assert_eq!(
-        (window.id, window.verdict),
-        ("dmar-unit-window", Verdict::Unknown)
-    );
+    // A native boot's record can't place the entry identity map's end, which lies between 4 GiB
+    // and the end of the lower half.
+    for (base, verdict) in [
+        (0x1_0000_0000, Verdict::Unknown),
+        (1 << 47, Verdict::Refuse),
+    ] {
+        let mut high = platform();
+        high.native = true;
+        high.dmar = Some(dmar(&[drhd(1, base)]));
+        let window = replayed(&high).checks.pop().unwrap();
+        assert_eq!((window.id, window.verdict), ("dmar-unit-window", verdict));
+    }
 }
