@@ -80,10 +80,11 @@ pub enum SvmIpiEffect {
 }
 
 /// The effect of an accepted IPI with delivery mode `mode` and vector `vector` at a processor in
-/// state `cpu`, or `None` for an SMI, which isn't modeled, and for a SIPI, which is open. GIF 0 holds INITs, NMIs, and maskable
-/// interrupts pending (Table 15-10). With GIF 1, in a guest, the INTR, NMI, and INIT intercepts
-/// turn them into #VMEXITs, after which they stay pending (Tables 15-12 and 15-13); otherwise the
-/// processor takes them, but takes an INIT as #SX while R_INIT is set (Table 15-12).
+/// state `cpu`, or `None` for an SMI, which isn't modeled, and for a SIPI, which is open. GIF 0
+/// holds INITs, NMIs, and maskable interrupts pending (Table 15-10). With GIF 1, in a guest, the
+/// INTR, NMI, and INIT intercepts turn them into #VMEXITs, after which they stay pending (Tables
+/// 15-12 and 15-13); otherwise the processor takes them, but takes an INIT as #SX while R_INIT is
+/// set (Table 15-12).
 pub open spec fn ipi_effect(cpu: SvmCpuState, mode: DeliveryMode, vector: u64) -> Option<
     SvmIpiEffect,
 > {
