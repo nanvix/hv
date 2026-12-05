@@ -363,6 +363,14 @@ fn esp_files(
             .with_context(|| format!("failed to flatten {}", image.display()))?;
         files.push((esp_path(path), flat));
     }
+    for (path, package) in &scenario.esp.apps {
+        let image = images
+            .get(package)
+            .with_context(|| format!("{package} isn't a bare-metal package"))?;
+        let data =
+            fs::read(image).with_context(|| format!("failed to read {}", image.display()))?;
+        files.push((esp_path(path), data));
+    }
     Ok(files)
 }
 
