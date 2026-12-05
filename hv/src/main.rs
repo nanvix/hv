@@ -62,6 +62,7 @@ use core::sync::atomic::Ordering;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
+use hv_acpi::lookup::{self, Tables};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_intrinsics::{cpu, cr};
@@ -167,9 +168,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     // tables replace: nothing that points into the tables outlives this block.
     let (dmar, io) = {
         let memory = acpi::Memory::new(&boot);
-        let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
+        let tables = match lookup::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
-            Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
+            Err(error) => stop::fatal(|| error!("{}", lookup::Refusal(error))),
         };
         survey(&tables, boot.entry.identity_end);
         let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
@@ -328,7 +329,7 @@ fn partitions(_: Frames, _: Option<root::RootSpace>, _: RootDomain, _: u32) {
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
 /// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
 /// place.
-fn survey(tables: &acpi::Tables, identity_end: u64) {
+fn survey(tables: &Tables, identity_end: u64) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
