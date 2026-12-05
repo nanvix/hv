@@ -197,6 +197,36 @@ pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
 /// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
 pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 
+/// CPUID.(EAX=7,ECX=2):EDX's PSFD: IA32_SPEC_CTRL has PSFD.
+pub const PSFD: u32 = 1 << 0;
+
+/// CPUID.(EAX=7,ECX=2):EDX's IPRED_CTRL: IA32_SPEC_CTRL has IPRED_DIS_U and IPRED_DIS_S.
+pub const IPRED_CTRL: u32 = 1 << 1;
+
+/// CPUID.(EAX=7,ECX=2):EDX's RRSBA_CTRL: IA32_SPEC_CTRL has RRSBA_DIS_U and RRSBA_DIS_S.
+pub const RRSBA_CTRL: u32 = 1 << 2;
+
+/// CPUID.(EAX=7,ECX=2):EDX's DDPD_U: IA32_SPEC_CTRL has DDPD_U.
+pub const DDPD_U: u32 = 1 << 3;
+
+/// IA32_SPEC_CTRL's STIBP (bit 1).
+pub const SPEC_CTRL_STIBP: u64 = 1 << 1;
+
+/// IA32_SPEC_CTRL's SSBD (bit 2).
+pub const SPEC_CTRL_SSBD: u64 = 1 << 2;
+
+/// IA32_SPEC_CTRL's IPRED_DIS_U and IPRED_DIS_S (bits 3 and 4).
+pub const SPEC_CTRL_IPRED: u64 = 0x18;
+
+/// IA32_SPEC_CTRL's RRSBA_DIS_U and RRSBA_DIS_S (bits 5 and 6).
+pub const SPEC_CTRL_RRSBA: u64 = 0x60;
+
+/// IA32_SPEC_CTRL's PSFD (bit 7).
+pub const SPEC_CTRL_PSFD: u64 = 1 << 7;
+
+/// IA32_SPEC_CTRL's DDPD_U (bit 8).
+pub const SPEC_CTRL_DDPD_U: u64 = 1 << 8;
+
 /// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX;
 /// CPUID.1:EAX, whose family AMD's vulnerabilities go by, and CPUID.1:ECX, which says whether the
 /// CPU runs under a hypervisor; CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and
@@ -581,6 +611,95 @@ impl Enumerated {
             r == self.has_spec_ctrl(),
     {
         self.leaf7_edx & SPEC_CTRL_MSR != 0 || self.leaf8000_0008_ebx & AMD_SPEC_CTRL_MSR != 0
+    }
+
+    /// The bits of IA32_SPEC_CTRL that the CPU's controls (`controls`) let a value set, Intel's in
+    /// leaves 7 and 7.2 or AMD's in leaf 80000008H: IBRS, STIBP, SSBD, IPRED_DIS_U and IPRED_DIS_S,
+    /// RRSBA_DIS_U and RRSBA_DIS_S, PSFD, DDPD_U, and BHI_DIS_S, each where the CPU enumerates its
+    /// control. STIBP counts too wherever Intel's CPU has the MSR, and IBRS and STIBP both wherever
+    /// AMD's has either: a WRMSR there doesn't fault on the bit, as Intel's guidance on STIBP and
+    /// AMD's on indirect branch control say, so a guest may set it. A WRMSR that sets another bit
+    /// raises #GP, so a guest's value, which only the guest and VP reset write, sets none, and a
+    /// backend that loads the value itself can bound it by these (`same_controls`: the same bits).
+    pub open spec fn spec_spec_ctrl_bits(self) -> u64 {
+        let (intel, intel_2, amd) = self.controls();
+        (if intel & IBRS_IBPB != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
+            SPEC_CTRL_IBRS
+        } else {
+            0
+        }) | (if intel != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
+            SPEC_CTRL_STIBP
+        } else {
+            0
+        }) | (if intel & SSBD != 0 || amd & AMD_SSBD != 0 {
+            SPEC_CTRL_SSBD
+        } else {
+            0
+        }) | (if intel_2 & IPRED_CTRL != 0 {
+            SPEC_CTRL_IPRED
+        } else {
+            0
+        }) | (if intel_2 & RRSBA_CTRL != 0 {
+            SPEC_CTRL_RRSBA
+        } else {
+            0
+        }) | (if intel_2 & PSFD != 0 || amd & AMD_PSFD != 0 {
+            SPEC_CTRL_PSFD
+        } else {
+            0
+        }) | (if intel_2 & DDPD_U != 0 {
+            SPEC_CTRL_DDPD_U
+        } else {
+            0
+        }) | (if intel_2 & BHI_CTRL != 0 {
+            SPEC_CTRL_BHI_DIS_S
+        } else {
+            0
+        })
+    }
+
+    /// The bits of IA32_SPEC_CTRL that the CPU lets a value set, as `spec_spec_ctrl_bits` says.
+    #[verifier::when_used_as_spec(spec_spec_ctrl_bits)]
+    pub fn spec_ctrl_bits(self) -> (b: u64)
+        ensures
+            b == self.spec_ctrl_bits(),
+    {
+        let intel = self.leaf7_edx & SPEC_CTRL_MSR;
+        let intel_2 = self.leaf7_2_edx & SPEC_CTRL_CONTROLS;
+        let amd = self.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS;
+        (if intel & IBRS_IBPB != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
+            SPEC_CTRL_IBRS
+        } else {
+            0
+        }) | (if intel != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
+            SPEC_CTRL_STIBP
+        } else {
+            0
+        }) | (if intel & SSBD != 0 || amd & AMD_SSBD != 0 {
+            SPEC_CTRL_SSBD
+        } else {
+            0
+        }) | (if intel_2 & IPRED_CTRL != 0 {
+            SPEC_CTRL_IPRED
+        } else {
+            0
+        }) | (if intel_2 & RRSBA_CTRL != 0 {
+            SPEC_CTRL_RRSBA
+        } else {
+            0
+        }) | (if intel_2 & PSFD != 0 || amd & AMD_PSFD != 0 {
+            SPEC_CTRL_PSFD
+        } else {
+            0
+        }) | (if intel_2 & DDPD_U != 0 {
+            SPEC_CTRL_DDPD_U
+        } else {
+            0
+        }) | (if intel_2 & BHI_CTRL != 0 {
+            SPEC_CTRL_BHI_DIS_S
+        } else {
+            0
+        })
     }
 
     /// Whether CPU `e` enumerates the same controls of IA32_SPEC_CTRL as this one, so that the MSR

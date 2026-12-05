@@ -115,12 +115,15 @@ fn readings_record<'a>(
 }
 
 /// A native boot's record, in `buffer`, whose CPUID reports MTRRs, with the MSRs `locks` among the
-/// locks' readings and `mtrrs` as the MTRRs', IA32_MTRRCAP's readings with the value `cap`.
-fn mtrr_record<'a>(buffer: &'a mut [u8], cap: u64, locks: &[u32], mtrrs: &[u32]) -> &'a [u8] {
-    let msr = |&index: &u32| Reading {
-        space: Reading::MSR,
-        index,
-        value: if index == 0xfe { cap } else { 0 },
+/// locks' readings and `mtrrs` as the MTRRs', IA32_MTRRCAP's readings with the values `caps`, the
+/// locks' and the MTRRs'.
+fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &[u32]) -> &'a [u8] {
+    let msr = |cap: u64| {
+        move |&index: &u32| Reading {
+            space: Reading::MSR,
+            index,
+            value: if index == 0xfe { cap } else { 0 },
+        }
     };
     let mut writer = Writer::new(buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
@@ -139,13 +142,13 @@ fn mtrr_record<'a>(buffer: &'a mut [u8], cap: u64, locks: &[u32], mtrrs: &[u32])
         index: dword * 4,
         value: 0,
     });
-    let locks = config.chain(locks.iter().map(msr));
+    let locks = config.chain(locks.iter().map(msr(caps[0])));
     writer
         .section(Tag::LOCKS, |p| {
             locks.into_iter().try_for_each(|r| p.entry(&r))
         })
         .unwrap();
-    let mtrrs = mtrrs.iter().map(msr);
+    let mtrrs = mtrrs.iter().map(msr(caps[1]));
     writer
         .section(Tag::MTRRS, |p| {
             mtrrs.into_iter().try_for_each(|r| p.entry(&r))
@@ -366,14 +369,14 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
 
 #[test]
 fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
-    check_record(mtrr_record(&mut [0; 2048], 0, &[0xfe], &[0xfe, 0x2ff])).unwrap();
+    check_record(mtrr_record(&mut [0; 2048], [0; 2], &[0xfe], &[0xfe, 0x2ff])).unwrap();
     let lacking: [(&[u32], &[u32]); 3] = [
         (&[], &[0xfe, 0x2ff]),
         (&[0xfe], &[0x2ff]),
         (&[0xfe], &[0xfe]),
     ];
     for (locks, mtrrs) in lacking {
-        assert!(check_record(mtrr_record(&mut [0; 2048], 0, locks, mtrrs)).is_err());
+        assert!(check_record(mtrr_record(&mut [0; 2048], [0; 2], locks, mtrrs)).is_err());
     }
     // IA32_MTRRCAP reports the fixed ranges and two variable ranges, each of whose MTRRs counts.
     let fixed = [
@@ -383,10 +386,14 @@ fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
         .chain(fixed)
         .chain(0x200..0x204)
         .collect();
-    check_record(mtrr_record(&mut [0; 2048], 0x102, &[0xfe], &all)).unwrap();
+    check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &all)).unwrap();
     for missing in [0x250, 0x26f, 0x201, 0x202] {
         let some: Vec<u32> = all.iter().copied().filter(|&i| i != missing).collect();
-        assert!(check_record(mtrr_record(&mut [0; 2048], 0x102, &[0xfe], &some)).is_err());
+        assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &some)).is_err());
+    }
+    // The locks' and the MTRRs' readings of IA32_MTRRCAP must agree.
+    for caps in [[0x100, 0x102], [0x102, 0x902]] {
+        assert!(check_record(mtrr_record(&mut [0; 2048], caps, &[0xfe], &all)).is_err());
     }
 }
 

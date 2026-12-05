@@ -6,10 +6,11 @@
 
 mod bundle;
 mod hvlog;
+mod predict;
 mod report;
 mod scrub;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Args as ClapArgs, Subcommand};
@@ -50,4 +51,13 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// Writes the report of the unpacked bundle in `dir` to `out`, as `cargo xtask bare-metal report`
+/// does, and returns the problems that reading it found: the files that are missing or don't
+/// parse.
+pub fn report(dir: &Path, out: &Path) -> Result<Vec<String>> {
+    let bundle = bundle::Bundle::load(dir)?;
+    report::write(&bundle, out)?;
+    Ok(bundle.problems)
 }

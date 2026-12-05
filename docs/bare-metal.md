@@ -361,6 +361,20 @@ command line has `hv.bm.stage=hv hv.bm.variant=<variant>`. The stick's own `hv.t
 `iomem=relaxed intel_iommu=on iommu=pt`. Every boot's root command line has `systemd.watchdog_sec=120`, so that
 systemd takes the platform's watchdog over from hvloader and feeds it, and arms it for a reboot too.
 
+Every iteration's stick runs under QEMU first, on the same commits. The scenario `rehearsal` (tests/scenarios/README.md)
+builds a stick as `cargo xtask image usb --ladder` does, and boots it under OVMF, through its plan's steps and their
+reboots, until the runner powers it off. It then checks `HVRESULTS`: that the run ended as planned, that the bundle
+matches its `.sha256`, and that `cargo xtask bare-metal report` reads the bundle without a problem. Its own plan runs
+the probe, then a boot of hv that expects hv to refuse, as hv does under QEMU, whose host bridge it doesn't know. The
+step passes only through the refusal that the next boot finds in its copy of hv's log. `--plan` rehearses another
+plan, such as an iteration's, and then checks only that the run ended, with its bundle whole and readable. No native
+boot needs VT-x, so the rehearsal runs under TCG too:
+
+```powershell
+cargo xtask qemu rehearsal --accel tcg
+cargo xtask qemu rehearsal --accel tcg --release --plan <iteration's plan.toml>
+```
+
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
 
@@ -658,7 +672,8 @@ abridged here:
   it, as whether a unit turns firmware's invalidation queue off. `detail` says why.
 - `stops` says whether the check's refusal stops hv. Each one does but three: after `survey-smt`'s and
   `survey-cpus`', hv runs on with fewer root vCPUs or CPUs, and after `acpi-root-view`'s, without a root.
-- `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing.
+- `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing or where the
+  records can't say which line, as `detail` says.
 - `children_on_every_cpu` says whether every CPU enumerates the same IA32_SPEC_CTRL controls as the bootstrap
   processor, which hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by
   x2APIC ID. It's null where the probe can't tell, as when it can't read a CPU's CPUID, and the list is then empty.
@@ -702,10 +717,17 @@ and the partition table's refusals, and the boot pool's running out for VT-d, hv
 the APs' trampoline.
 
 The report compares the checks with hv's log in order, up to the first refusal that stopped hv, since hv runs no
-check after it. A predicted refusal that hv didn't log is a mismatch, and so is a refusal that hv logged where the
-probe predicted `pass`. A predicted refusal without a message matches a boot of hv that logged nothing, and the
-report shows a refusal that no check names as unpredicted. hv's log names CPUs by hv's own index, and gives each
-one's x2APIC ID at boot, which the report matches the predictions' IDs with.
+check after it. It compares each boot of hv with the last probe before it, and with none if that probe's
+`predict.json` doesn't read. A predicted refusal that hv didn't log is a mismatch, and so is a stop other than the
+predicted one. A predicted refusal without a message matches a boot of hv that stopped there: with no line, or with a
+line that no other check names. Where a line in the log marks records that hv overwrote before anything read them, a
+missing refusal that doesn't stop hv may be among them, and the report lists its check as unseen instead. A stop
+where the probe predicted none, or a `the root kernel can't boot` line that no check predicts, shows as unpredicted:
+it may come from a check that the probe couldn't decide or got wrong, or from a stop that no check names, such as a
+test variant's panic. A predicted `bootinfo` refusal matches only a boot of hv that stopped before its persistent log
+started, which leaves the next boot's copy of the region as it found it, since hv checks BootInfo before that log
+starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the report matches the
+predictions' IDs with.
 
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.
@@ -756,10 +778,12 @@ count is below the ring's size, the copy has zeros for the ring's bytes past the
 and which may hold what the memory held before; the region itself stays as it is.
 
 The report checks the header too, decodes the ring's text by hv's rule (only printable ASCII and line breaks pass),
-and writes it as `prevlog.txt`. A copy holds the log of the boot of hv before it, unless that boot stopped before it
-took the region over and so left the previous log in place. The report tells the two apart by comparing each copy
-with the copy before it, count and text, and by `boot.json`'s `fresh`. After a `fresh` start, the region's count
-starts again at 0, so a log can repeat an earlier log's count and even its text, and it's still new.
+and writes it as `prevlog.txt`. If hv wrote more than the ring holds, a line atop the text marks how many bytes hv
+overwrote, as `hvctl log` marks them, in place of the line that they cut. A copy holds the log of the boot of hv
+before it, unless that boot stopped before it took the region over and so left the previous log in place. The report
+tells the two apart by comparing each copy with the copy before it, count and text, and by `boot.json`'s `fresh`.
+After a `fresh` start, the region's count starts again at 0, so a log can repeat an earlier log's count and even its
+text, and it's still new.
 
 #### The bundle
 
@@ -885,7 +909,9 @@ limits.
   stopped hv, which it finds as the runner finds `boot.json`'s `reason`, by hv's fatal-report marker;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
-- for each failure, the decoded logs around it, and the facts that the failing check reads;
+- for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
+  log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
+  test that left its output but no result, as when a reset stopped it, shows as `no result`;
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
