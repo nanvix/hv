@@ -19,6 +19,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, run, take_event};
+use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
@@ -179,11 +180,12 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn events(&mut self) -> Events {
-        Events {
+    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
+        let events = Events {
             nmi: self.nmi,
             interrupt: self.vectors.iter().copied().max(),
-        }
+        };
+        (events, Tracked::assume_new())
     }
 
     fn windows(&self) -> Windows {
