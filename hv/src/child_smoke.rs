@@ -213,9 +213,9 @@ impl Host<Block> for Smoke {
         self.entries += 1;
     }
 
-    fn exited(&mut self, reason: u32) {
+    fn exited(&mut self, info: &ExitInfo) {
         self.exits += 1;
-        self.last = Some(reason);
+        self.last = Some(info.reason);
         self.last_nmi = false;
     }
 

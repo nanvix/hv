@@ -129,7 +129,7 @@ pub fn frame_stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
 /// Writes hv's VM exits to `out`: a line for each basic exit reason that the root's or the
 /// children's VPs exited for, with its number, its name, and the two counts, after a header.
 pub fn exit_stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
-    let ExitStats { reasons } = hv.exit_stats()?;
+    let ExitStats { reasons, .. } = hv.exit_stats()?;
     let header = ("reason", "name", "root", "children");
     writeln!(
         out,
