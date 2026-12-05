@@ -13,9 +13,16 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1.0.100"
+hv-bm-format = { path = "../../crates/hv-bm-format" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 toml = "1.2.3"
+
+[dev-dependencies]
+# Its persistent log region, which the tests lay out as hv does.
+hv-console = { path = "../../crates/hv-console" }
+# hvloader's reading of the one-shot, which the tests check the runner's against.
+hvloader-core = { path = "../../crates/hvloader-core" }
 
 [lints]
 workspace = true

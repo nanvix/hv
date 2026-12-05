@@ -374,7 +374,10 @@ are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and C
 below MAXPHYADDR. A pending interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that
 fits its type, an error code below 2^16 and only for an exception that pushes one, an instruction length from 1 to
 15 for the software types, the nested bit clear (hv never reports a nested event), and in pending event 0 an
-exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table.
+exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table. Whether an
+exception's error code fits the VP's mode waits for `DispatchVp`, which fails with `INVALID_REGISTER_VALUE` for a
+first delivery that VM entry couldn't make: an exception that, outside real mode, pushes no error code where its
+vector pushes one, or that pushes one in real mode.
 
 ## The run page
 
@@ -422,7 +425,7 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 | `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed | Header only | Nothing |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
-| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
+| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks, or the VP turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
 
 A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL with the registers of the TLFS calling
 convention, its 32-bit form's included. The VMM completes it through the register page, as the TLFS returns:
