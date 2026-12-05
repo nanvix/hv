@@ -42,6 +42,7 @@ fn reads_the_log_in_stream_order() {
     let log = Prevlog::parse(&bytes).unwrap();
     assert_eq!((log.boot, log.written), (5, 16));
     assert_eq!(log.text(), (&b"hv: one\nhv: two\n"[..], &b""[..]));
+    assert_eq!(format!("{log:?}"), "Prevlog { boot: 5, written: 16, .. }");
 
     let stream: Vec<u8> = (0..CAPACITY + 10).map(|i| (i % 251) as u8).collect();
     let bytes = region(6, 0, &stream);
@@ -76,4 +77,11 @@ fn copies_only_what_the_log_wrote() {
     bad[0] ^= 1;
     assert!(!copy(&bad, &mut out));
     assert!(!copy(&bytes, &mut out[..SIZE - 1]));
+}
+
+#[test]
+fn shows_text_by_hvs_rule() {
+    let mut shown: Vec<u8> = (0..=u8::MAX).collect();
+    persist::make_printable(&mut shown);
+    assert_eq!((0..=u8::MAX).map(printable).collect::<Vec<_>>(), shown);
 }

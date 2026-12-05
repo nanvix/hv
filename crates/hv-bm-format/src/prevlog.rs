@@ -9,7 +9,10 @@
 //! hv checks the header before it reads any of the region, since the region's contents are
 //! untrusted, and so does [`Prevlog::parse`], by hv's rule. hvloader writes `prevlog.bin` only if
 //! the header checks out, and [`copy`] then zeroes the ring's bytes that no boot of hv wrote, which
-//! may hold whatever the memory held before.
+//! may hold whatever the memory held before. The log's text is untrusted too, so its readers show
+//! it by hv's rule, [`printable`].
+
+use core::fmt;
 
 /// The header's magic number: `"hvpstlog"` in little-endian byte order.
 pub const MAGIC: u64 = u64::from_le_bytes(*b"hvpstlog");
@@ -30,7 +33,7 @@ pub const CAPACITY: usize = 0x1_0000;
 pub const SIZE: usize = HEADER + CAPACITY + size_of::<u64>();
 
 /// A region whose header checks out.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Prevlog<'a> {
     /// The boot that wrote the region, as the boots that found the region before it counted.
     pub boot: u64,
@@ -65,6 +68,25 @@ impl<'a> Prevlog<'a> {
                 (&self.ring[oldest..], &self.ring[..oldest])
             }
         }
+    }
+}
+
+// Leaves out the ring's 64 KiB.
+impl fmt::Debug for Prevlog<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Prevlog")
+            .field("boot", &self.boot)
+            .field("written", &self.written)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `byte` of the log's text as hv shows it (hv-console's `persist::make_printable`): printable
+/// ASCII and the line break as they are, and every other byte as `?`.
+pub fn printable(byte: u8) -> u8 {
+    match byte {
+        b'\n' | 0x20..=0x7e => byte,
+        _ => b'?',
     }
 }
 
