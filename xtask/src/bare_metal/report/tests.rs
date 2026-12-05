@@ -223,3 +223,47 @@ fn reports_each_boot_and_its_tests() {
     assert_eq!(json["boots"][1]["hv"]["features"][0], "test-crash");
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn flags_what_isnt_its_boots_own() {
+    let mac = "02:00:00:aa:bb:cc";
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let other_run = REFUSED.replace("lab-a-001", "lab-a-000");
+    let leaky = REFUSED.replace("0123456789abcdef0123456789abcdef01234567", mac);
+    let dir = bundle(
+        "own",
+        &[
+            ("plan.toml", PLAN),
+            ("state.json", &state),
+            ("boot/0001/boot.json", &other_run),
+            ("boot/0002/boot.json", &leaky),
+            ("boot/0003", ""),
+            (
+                "boot/0004/boot.json",
+                &REFUSED.replace("\"seq\": 1", "\"seq\": 4"),
+            ),
+            ("boot/0004/tests", ""),
+        ],
+    );
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    let seqs: Vec<_> = facts.boots.iter().map(|boot| boot.seq).collect();
+    assert_eq!(seqs, [1, 2, 4]);
+    let problems = &facts.problems;
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert_eq!(
+        problems[0],
+        "boot/0001/boot.json: its run is lab-a-000, not lab-a-001"
+    );
+    assert_eq!(problems[1], "boot/0002/boot.json: its seq is 1, not 2");
+    assert_eq!(problems[2], "boot/0003: not a boot's directory");
+    assert!(
+        problems[3].starts_with("boot/0004/tests/: "),
+        "{problems:?}"
+    );
+    let out = dir.join("report");
+    write(&bundle, &out).unwrap();
+    let md = fs::read_to_string(out.join("report.md")).unwrap();
+    assert!(!md.contains("02:00:00:aa"), "{md}");
+    fs::remove_dir_all(&dir).unwrap();
+}

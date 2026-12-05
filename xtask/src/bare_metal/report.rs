@@ -185,7 +185,10 @@ fn markdown(facts: &Facts) -> String {
 /// A variant's build, shortly: its commit's first 12 digits, its profile and features, and
 /// whether the tree had changes beyond the commit.
 fn build(build: &Build) -> String {
-    let commit = build.commit.get(..12).unwrap_or(&build.commit);
+    // Scrubbed whole before it's cut short, which could otherwise leave a fragment that the
+    // output's scrubbing no longer recognizes.
+    let commit = scrub::line(&build.commit);
+    let commit = commit.get(..12).unwrap_or(&commit);
     let mut text = format!("{commit} {}", or_none(build.profile.as_deref()));
     for feature in &build.features {
         let _ = write!(text, " +{feature}");
