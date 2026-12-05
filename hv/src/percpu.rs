@@ -55,6 +55,10 @@ pub struct PerCpu {
     /// Whether a kick, an NMI that another CPU sent, is in flight to the CPU: the sender sets it,
     /// and the CPU consumes it when it takes an NMI (`smp`).
     pub kick: AtomicBool,
+    /// Whether hv's NMI handler asks the CPU's SVM processor for a flush of every guest ASID: the
+    /// handler sets it, and the processor takes it with GIF clear before its next VMRUN takes an
+    /// ASID (`hv_svm::cpu::Cpu::take_flush_request`), which then flushes every ASID.
+    pub flush_asids: AtomicBool,
     /// Whether the CPU runs hv's NMI handler, which may have interrupted any of hv's code, a lock's
     /// holder included. Only the CPU itself touches it.
     pub in_nmi: AtomicBool,
@@ -104,6 +108,7 @@ impl PerCpu {
             role: Role::Root,
             online: AtomicBool::new(false),
             kick: AtomicBool::new(false),
+            flush_asids: AtomicBool::new(false),
             in_nmi: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             in_hv_since: AtomicU64::new(0),
