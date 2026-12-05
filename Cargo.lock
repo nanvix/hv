@@ -223,6 +223,7 @@ dependencies = [
  "hv-boot",
  "hv-console",
  "hv-ept",
+ "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
  "hv-iommu",
@@ -255,6 +256,25 @@ name = "hv-acpi"
 version = "0.1.0"
 dependencies = [
  "vstd",
+]
+
+[[package]]
+name = "hv-bm-format"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+]
+
+[[package]]
+name = "hv-bm-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hv-acpi",
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -441,6 +461,8 @@ dependencies = [
  "hv-hwspec",
  "hv-hypercall",
  "hv-intrinsics",
+ "hv-mm",
+ "hv-paging",
  "hv-partition",
  "hv-shootdown",
  "hv-spec",

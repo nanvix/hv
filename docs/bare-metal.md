@@ -280,6 +280,363 @@ A refusal is a finding: record the log in the table below, and ask the owner bef
 | Shutdown paths | Reboot and poweroff work | |
 | Crash diagnostics | After an induced panic and a warm reboot, the persistent log is readable | |
 
+## Unattended runs
+
+> **Status:** being built (2026-12-04): the stick's extra partitions and its runner, hvloader's native mode and its
+> record, the probe, and the report. Nothing boots real hardware until the owner approves an iteration (rule 1).
+
+An unattended run boots the test machine many times from one stick, with no one at the keyboard, and powers it off
+at the end. A controller on the stick, the runner, follows a plan: a list of steps, each of one or more boots in one
+of two stages.
+
+- `native`: Linux boots natively, without hv. Its tests can include the probe, which records the machine and
+  predicts which of hv's refusals the machine would trip.
+- `hv`: one of the stick's builds of hv, its variants, boots the root, and the runner runs the step's tests there.
+
+Every boot leaves its evidence on the stick. At the end, the runner packs the run into a bundle, which
+`cargo xtask bare-metal report` turns into a report.
+
+```mermaid
+flowchart TD
+    P["power on: the stick boots"] --> L["hvloader: reads and deletes the one-shot,<br/>records the boot"]
+    L --> C{"the one-shot?"}
+    C -- "native, or none" --> N["native Linux, no hv:<br/>the runner runs the step's tests"]
+    C -- "hv and a variant" --> H["hv starts"]
+    H -- "the root boots" --> Q["the root: the runner runs<br/>the step's tests"]
+    H -- "hv refuses, stops on a fatal<br/>error, or a watchdog fires" --> R["reset"]
+    N --> D{"the next step?"}
+    Q --> D
+    D -- "a boot to make" --> S["write the one-shot; reboot"]
+    S --> R
+    D -- "none left, or a limit reached" --> E["pack the bundle; power off"]
+    R --> L
+```
+
+Nothing hangs for good:
+
+- each step has a timeout, after which the runner reboots into native Linux;
+- the platform's watchdog resets a machine that stops: hvloader arms it right before it hands over, and the OS
+  feeds it. An unattended stick never boots without it: hvloader powers the machine off if it can't arm it;
+- the plan's limits on boots and minutes end any loop that the runner sees, and hvloader's own limit ends one that
+  it doesn't, as when native Linux hangs before the runner starts;
+- a plan or a state that doesn't parse ends the run: the runner packs what it has and powers off.
+
+### The stick
+
+| Partition | Label | Contents |
+|---|---|---|
+| ESP (FAT32) | `HV-ESP` | As in the [USB image](#the-usb-image), plus the variants (`\EFI\hv\v\<variant>\`: `hv.elf`, `hv.toml`, and `build.json`), the image's `\EFI\hv\image.json`, the default plan (`\EFI\hv\plan.toml`), and the one-shot (`\EFI\hv\oneshot`) |
+| Linux root (ext4) | | Azure Linux, with the runner, the probe, and a persistent journal |
+| Linux data | `HVCHILD` | The Azure Linux child's disk image |
+| Microsoft basic data (FAT32) | `HVRESULTS`, its GPT name and its volume label | The plan, the run's state, a directory per boot, and the bundles; any OS reads it |
+
+`cargo xtask image usb` writes `image.json`, and each variant's `build.json`, from the build: the commit, whether
+the tree had changes beyond it, and, for hv, its profile and features. Like the USB image's, a variant's `hv.toml`
+never sets a development-only setting, and its root command line has `hv.bm.stage=hv hv.bm.variant=<variant>`.
+
+**hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
+that file alone, on every boot, so a variant's `hv.toml` has none:
+
+```toml
+[ladder]
+default = "native"        # the stage without a one-shot: "native" (also without the key) or "hv"
+watchdog_seconds = 600    # required, at least 1: arms the platform's watchdog right before hand-over
+max_boots = 48            # required: powers off instead of booting once HVRESULTS holds this many boots
+```
+
+On every boot, hvloader:
+
+1. reads `\EFI\hv\oneshot`, if there is one, and deletes it, with the deletion flushed to the stick before it acts,
+   so that a boot that resets, hangs into the watchdog, or stops on a fatal error doesn't come back to that choice;
+2. finds `HVRESULTS` by its volume label, on the disk that it booted from only, and makes the boot's directory there
+   with its record (below). If it can't, or if `HVRESULTS` already holds `max_boots` boots' directories, it logs why
+   on the console and powers the machine off, writing nothing. That ends a loop that no runner sees, such as native
+   Linux hanging before the runner starts, and the watchdog resetting it, again and again;
+3. boots the one-shot's stage, or the default. If a variant fails before hand-over, as for a missing `hv.toml` or
+   `hv.elf`, hvloader logs why and boots the default instead. If the default fails too, or if hvloader can't arm
+   the watchdog, it logs why and powers the machine off. It writes the boot's record before it arms the watchdog,
+   so such a machine still leaves its record and the reason. An unattended stick never returns to the firmware,
+   which could boot the machine's own OS; only the USB image, which someone watches, does.
+
+The one-shot is one line of ASCII, with an optional line break at its end, and hvloader logs and ignores any other
+content:
+
+- `native`: boot the root's kernel natively, through its EFI stub, with `\EFI\hv\hv.toml`'s root command line and
+  `hv.bm.stage=native`. Native mode uses only `[root]` and `[ladder]`; it ignores `[hv]`, which every `hv.toml`
+  still has, so that the file is valid in both modes;
+- `hv <variant>`: boot hv with `\EFI\hv\v\<variant>\hv.toml`;
+- `hv <variant> fresh`: the same, but hvloader first clears the persistent log region's header, once it has copied
+  the region to the boot's record, so that hv starts the region over at its boot 0. The runner asks for it on the
+  first boot of each attempt of a `panic-then-replay` step (below), whose variant stops on purpose on the region's
+  boot 0, whatever earlier boots left in the region.
+
+hvloader also appends `hv.bm.seq=<seq>` to the command line, the number of the boot's directory, when it made that
+directory. In native mode, it keeps the persistent log region reserved, so that Linux leaves it alone and the next
+boot of hv still finds the last one's log. The runner starts only on a command line with `hv.bm.stage`.
+
+### Formats
+
+The runner, hvloader, the probe, and the report share these formats, and this section is their reference.
+
+- Integers in binary files are little-endian.
+- Every TOML and JSON file has a `format` key, 1 for the formats below; a reader refuses a format it doesn't know.
+- The names of runs, steps, variants, and tests are 1 to 32 lowercase letters, digits, and `-`, starting with a
+  letter or a digit, and none is one of Windows' reserved device names (`con`, `prn`, `aux`, `nul`, `com1` to
+  `com9`, and `lpt1` to `lpt9`), since they become file names, on the stick and on the hosts that read a bundle.
+- Times are RFC 3339 strings in UTC, from the OS's clock. The machine's clock may be off, so a report compares
+  durations, never absolute times.
+- Every file is written as `<name>.tmp`, flushed, and then renamed, so a reset loses at most the file being
+  written.
+
+#### The plan: `HVRESULTS\plan.toml`
+
+When `HVRESULTS` has no plan, the runner copies the stick's default there.
+
+```toml
+format = 1
+run = "lab-a-001"         # names the run and its bundle
+budget_minutes = 90       # then the runner packs the bundle and powers off
+max_boots = 24
+upload = "none"           # or "https"
+
+[[step]]
+name = "probe"
+stage = "native"
+tests = ["probe"]
+timeout_minutes = 10
+
+[[step]]
+name = "hv-release"
+stage = "hv"
+variant = "release"       # \EFI\hv\v\release\
+tests = ["root-checks", "reboot"]
+timeout_minutes = 15
+
+[[step]]
+name = "crash-replay"
+stage = "hv"
+variant = "test-crash"
+expect = "panic-then-replay"
+timeout_minutes = 10
+```
+
+| Key | Meaning |
+|---|---|
+| `run` | The run's name, which names its bundle |
+| `budget_minutes`, `max_boots` | The run's limits: once either is spent, the runner packs the bundle and powers off, and the steps left are `skipped` |
+| `upload` | `"none"`, or `"https"` ([below](#the-bundle)) |
+| `step.name` | The step's name, unique in the plan |
+| `step.stage` | `"native"` or `"hv"` |
+| `step.variant` | For `"hv"`: the variant, in `\EFI\hv\v\<variant>\` |
+| `step.tests` | The tests to run once the OS is up, in order, each at most once; none by default. A test that reboots, such as `reboot`, splits the step across boots: the runner boots the same stage and variant again, and goes on with the next test. `poweroff` ends the run, so it comes last |
+| `step.timeout_minutes` | From the step's first boot to its end. When it runs out, the runner records `timeout` and reboots into native Linux |
+| `step.on_failure` | `"continue"` with the next step (the default), or `"stop"`: pack the bundle and power off |
+| `step.retries` | How many more times a failed step runs; 0 by default |
+| `step.expect` | What passes: `"up"` (the default), the OS comes up and the step's tests pass; `"refusal"`, hv refuses to start; `"panic-then-replay"`, the variant stops on purpose on its first boot of the attempt, which the runner makes with `fresh`, and its second boot, without it, replays that stop's report from the persistent log region |
+
+#### The run's state: `HVRESULTS\state.json`
+
+The runner's own record, which it rewrites at each milestone and before each reboot:
+
+```json
+{
+  "format": 1,
+  "run": "lab-a-001",
+  "started": "2026-01-01T09:00:12Z",
+  "boots": 3,
+  "step": 1,
+  "attempt": 0,
+  "test": 1,
+  "step_started": "2026-01-01T09:06:30Z",
+  "step_boots": [1, 2],
+  "status": "launched",
+  "results": [{ "step": "probe", "result": "passed", "boots": [0], "reason": null }],
+  "end": null
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `started`, `boots` | When the run's first boot started, and how many boots it has had |
+| `step`, `attempt`, `test` | The current step's index in the plan, its attempt, and the index of its next test, all from 0 |
+| `step_started`, `step_boots` | When the current attempt's first boot started, which its timeout counts from, and the attempt's boots so far, which tell the first boot of `panic-then-replay` from its second |
+| `status` | The current step's progress: `launched` (its boot started), `up` (its OS came up: native Linux, or the root under hv), `done`, `failed`, `timeout`, or `hung` |
+| `results` | One entry per finished step: its name, its result (`passed`, `failed`, `timeout`, `hung`, or `skipped`), its last attempt's boots, and its first error line or null |
+| `end` | Null while the run goes on, and then why it ended: `plan-done`, `budget`, `max-boots`, `stopped` (a step failed with `on_failure = "stop"`), `bad-plan`, or `bad-state` |
+
+When a boot finds the current step `launched` but not `up`, the step's last boot failed before its OS came up, as
+when hv refuses to start, and the runner records that boot from the evidence that hvloader saved. A step whose boot
+the platform watchdog reset is `hung`.
+
+When the plan names a new run, the runner first moves the previous run's boot directories to
+`runs\<previous run>\boot\`, all but the current boot's, which becomes `boot\0000`, and then starts a new state.
+
+#### A boot's directory: `HVRESULTS\boot\<seq>\`
+
+Each boot gets a directory, named by four decimal digits from `0000`. hvloader makes it on every boot, native or hv,
+before it hands over: the number after the highest directory there, or `0000`. It passes the number on as
+`hv.bm.seq=<seq>`. Without that parameter, the runner makes the next directory itself.
+
+| File | Written by | Contents |
+|---|---|---|
+| `boot.json` | The runner | The boot's summary (below) |
+| `bootinfo.bin` | hvloader | What hv gets from the firmware and hvloader ([below](#bootinfobin)) |
+| `prevlog.bin` | hvloader | The persistent log region, as hvloader found it ([below](#prevlogbin)) |
+| `hvloader.log` | hvloader | Its console lines, in ASCII with LF line ends |
+| `hv.log` | The runner, in the root | `hvctl log --follow` |
+| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot |
+| `probe/` | The probe | The machine's record, and the predictions (below) |
+| `tests/<test>.json`, `tests/<test>.log` | The runner | Each test's result, and its output |
+
+`boot.json`:
+
+```json
+{
+  "format": 1,
+  "run": "lab-a-001",
+  "seq": 2,
+  "step": "hv-release",
+  "attempt": 0,
+  "stage": "hv",
+  "variant": "release",
+  "image": { "commit": "<40 hex digits>", "dirty": false },
+  "hv": { "commit": "<40 hex digits>", "dirty": false, "profile": "release", "features": [] },
+  "start": "2026-01-01T09:12:40Z",
+  "end": "2026-01-01T09:19:02Z",
+  "outcome": "done",
+  "reason": null,
+  "fresh": false,
+  "written_by": "this-boot"
+}
+```
+
+- `stage` is `native` or `hv`. `step` is null for a boot outside any step, and `variant` and `hv` are null on a
+  native boot.
+- `image` and `hv` repeat `image.json` and the variant's `build.json`, without their `format` keys.
+- `start` and `end` are null where they aren't known.
+- `outcome` is `done` (the boot did its part), `failed` (a test failed), `timeout` (the step's timeout ran out),
+  `hv-stopped` (hv refused to start, or stopped on a fatal error, before the root came up), `hung` (the platform
+  watchdog reset the machine), or `unknown`.
+- `reason` is the first error line, such as hv's `hv refuses to start: …`, or null.
+- `fresh` says whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
+- `written_by` is `this-boot`, or `next-boot` for a boot that never reached the runner, such as a boot of hv that
+  refused to start: the next boot's runner writes it from the state and `prevlog.bin`.
+
+`tests/<test>.json` is `{ "format": 1, "test": …, "result": …, "start": …, "end": …, "reason": … }`, whose `result`
+is `passed`, `failed`, `timeout`, or `skipped`.
+
+#### The probe's predictions: `probe/predict.json`
+
+The probe runs hv's own refusal checks on the machine's records, and lists them in the order that hv runs them:
+
+```json
+{
+  "format": 1,
+  "checks": [
+    { "id": "x2apic", "verdict": "pass", "stops": true, "message": null, "detail": null },
+    { "id": "vtd-catch-all", "verdict": "refuse", "stops": true, "message": "hv refuses …", "detail": "…" }
+  ],
+  "children_on_every_cpu": true,
+  "cpus_without_children": []
+}
+```
+
+- `verdict` is `pass`, `refuse`, or `unknown`, which marks a check that only hvloader's record can decide, such as
+  the frame table's: the replay decides it.
+- `stops` says whether the check's refusal stops hv. Each one does, except those that only keep the root from
+  booting, after which hv runs on without it.
+- `message` is the line that hv would log, after `hv: error: `.
+- `children_on_every_cpu` says whether every CPU enumerates the same IA32_SPEC_CTRL controls as the bootstrap
+  processor, which hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by
+  x2APIC ID.
+
+The report compares the checks with hv's log in order, up to the first refusal that stopped hv, since hv runs no
+check after it. A predicted refusal that hv didn't log is a mismatch, and so is a refusal that hv logged where the
+probe predicted `pass`. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the
+report matches the predictions' IDs with.
+
+The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
+memory maps, the devices, the firmware, and the watchdog.
+
+#### `bootinfo.bin`
+
+hvloader's record of what hv gets at hand-over, so that a host can replay hv's boot checks on it. It starts with the
+8 bytes `HVBMREC1`, followed by sections, each a `u32` tag, a `u32` length, and that many bytes, with no padding.
+Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
+the record; a record without it was cut short, and only its whole sections count.
+
+Sections 5, 6 and 9 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
+configuration space, at 00:00.0, through the legacy configuration ports, and 2 for the MSRs), its index there
+(`u32`: a doubleword's offset, or the MSR's number), and its value (`u64`).
+
+| Tag | Section | Contents |
+|---|---|---|
+| 1 | BootInfo | Its physical address (`u64`), then the BootInfo that hvloader hands hv, byte for byte: its `size` bytes, magic and version included |
+| 2 | UEFI memory map | The descriptor size and version (`u32` each), then the descriptors, as GetMemoryMap returned them for ExitBootServices: the map that BootInfo describes |
+| 3 | DMAR | The DMAR table, as the firmware's XSDT points at it; no section without one |
+| 4 | CPUID | 24-byte records from the bootstrap processor, for each leaf that hv reads, 80000008H included: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each) |
+| 5 | VMX | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
+| 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's configuration, its IDs at offset 0 included, and the bootstrap processor's MSRs. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
+| 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |
+| 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
+| 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs |
+| 10 | VT-d queues | 32-byte records, one per DRHD: the register base, then IQH, IQT, and IQA (`u64` each), read where ECAP reports queued invalidation, and 0 otherwise |
+
+A native boot writes sections 2 to 6 and 8 to 10, and a boot of hv writes them all. hv's link address and image
+size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless
+ExitBootServices failed once because the map changed after the record was written: hvloader then retries with a new
+map, which the record can't show.
+
+#### `prevlog.bin`
+
+A copy of the [persistent log region](architecture/crash-diagnostics.md) as hvloader found it on this boot: its
+32-byte header, its 64 KiB ring of hv's log text, and the ring's 8-byte count of bytes written, 65,576 bytes in all.
+hvloader writes it only if the header checks out as hv checks it (its magic, version, size, and checksum). While the
+count is below the ring's size, the copy has zeros for the ring's bytes past the count, which no boot of hv wrote,
+and which may hold what the memory held before; the region itself stays as it is.
+
+The report checks the header too, decodes the ring's text by hv's rule (only printable ASCII and line breaks pass),
+and writes it as `prevlog.txt`. A copy holds the log of the boot of hv before it, unless that boot stopped before it
+took the region over and so left the previous log in place. The report tells the two apart by comparing each copy
+with the copy before it, count and text, and by `boot.json`'s `fresh`. After a `fresh` start, the region's count
+starts again at 0, so a log can repeat an earlier log's count and even its text, and it's still new.
+
+#### The bundle
+
+At the end of a run, the runner packs it into `HVRESULTS\bundles\<run>.tar.gz`, a gzip-compressed tar archive, with
+`<run>.sha256` beside it in `sha256sum`'s format:
+
+```text
+<run>/
+  plan.toml        the plan, as run
+  state.json       the final state
+  boot/<seq>/      each boot's directory
+```
+
+With `upload = "https"`, `HVRESULTS\upload.conf` holds one line: a directory URL with its query, write-only and
+expiring, such as a storage container's shared-access URL. It never goes into a repository. The runner puts
+`<run>.tar.gz`, then `<run>.sha256`, each to that URL with `/<file>` appended to its path, the query unchanged, and
+the header `x-ms-blob-type: BlockBlob`, which Azure Blob Storage requires. It retries for 5 minutes, and the bundle
+stays on the stick either way.
+
+A raw bundle carries the machine's serial numbers, so it stays outside every repository until the report has
+scrubbed it.
+
+### Reports
+
+`cargo xtask bare-metal report <bundle>` reads a bundle, packed or unpacked, and writes `report.md` and
+`facts.json`:
+
+- each step's result, with its boots, its time, and its first error;
+- the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
+  the other;
+- for each failure, the decoded logs around it, and the facts that the failing check reads;
+- the machine's record, scrubbed, for the [table above](#machine-record).
+
+The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
+addresses, and devices' serial-number capabilities. Fixtures from a bundle follow [testing](testing.md#fixtures)'s
+rules before they're committed.
+
 ## Platform hazards
 
 - **Hybrid CPUs:** P- and E-cores report different CPUID data, so child CPUID must be normalized, and the RFDS
