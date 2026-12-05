@@ -167,8 +167,9 @@ hv parses ACPI with the IVRS first, as it does with the DMAR. It marks `Reserved
 unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv refuses to start in these cases:
 - an IVRS without IOMMUs;
 - an IOMMU outside PCI segment 0;
-- a register base that is 0, shared by two IOMMUs, or not aligned to the register window's size: 16 KBytes, or
-  512 KBytes with performance counters (§2.3);
+- a register base that is 0, shared by two IOMMUs, or not 512-KByte aligned: the capability block's base requires
+  bits 18:14 clear (Capability Offset 04h), whether the register window is 16 KBytes, or 512 KBytes with
+  performance counters (§2.3);
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
@@ -176,12 +177,13 @@ The IOMMUs share one device table and the domain's tables (§2.2.1), and each ha
 all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the root's nested tables.
 - **One device table of 64K entries, 2 MBytes, the largest (MMIO 0000h).** A DeviceID beyond the table would have its
   requests blocked, and IVRS needn't list them all: hot-plugged devices, phantom functions, and bridges' aliases
-  (virt-arch-5, M8 lead, 2026-12-05).
+  (virt-arch, 2026-12-05).
   - Every entry is valid, with valid translation fields (V and TV set). An entry with V clear lets DMA through
     untranslated (§2.2.2.1, Table 8), unlike VT-d's not-present context entry, which blocks it.
   - Each entry sends its device to the root identity domain: DomainID 1, Mode 4 with the domain's root, and IR and IW
     set.
-  - I is clear, so pretranslated and translation requests are aborted (Table 64), and IoCtl is 00b, so port I/O is
+  - I is clear, so pretranslated and translation requests are aborted (Table 64), and devices' own IOTLBs never
+    hold a translation, which is why hv never needs INVALIDATE_IOTLB_PAGES (§2.4.4). IoCtl is 00b, so port I/O is
     aborted.
   - SysMgt is the value that IVRS's device entries give the DeviceID (their DTE setting, Table 106), or 00b where
     they give none. None of its values lets a device reach memory except through the domain (Table 7).
@@ -190,7 +192,9 @@ all in hv's frames. Each IOMMU's register window, like VT-d's, stays out of the 
     stays locked ([svm-backend.md](svm-backend.md)).
 - **The identity domain's I/O page tables, in AMD's format (§2.2.3).** They map what VT-d's identity domain maps:
   every frame below the end of the platform's memory except hv's, the IVMD ranges counting toward that end as the
-  RMRRs do.
+  RMRRs do. They leave out FD_0000_0000h to FF_FFFF_FFFFh, even below that end on a machine with more than
+  1012 GBytes: there, with HTRangeIgnore clear, the page tables decide access to the configuration, extended
+  configuration, and IACK ranges (§2.1.2, Table 3).
   - They have four levels, which every IOMMU supports (HATS). Each directory entry names the level right below
     it, and the entries hold no reserved bits. They use 2-MByte and 1-GByte pages where those fit; those page sizes
     need no capability, so the tables stay small whatever the memory size.
@@ -203,10 +207,12 @@ Each IOMMU goes through the same steps:
 2. Point it at hv's device table, its command buffer, and its event log (§3.4.1).
 3. Set Coherent, so that its device-table reads snoop the CPU caches. SD clear does the same for its walks.
 4. Turn on the event log, the command buffer, and translation (IommuEn), with the event interrupt off. hv polls the
-   event log, as it polls VT-d's fault records.
+   event log, as it polls VT-d's fault records. The control register's other features stay off, device table
+   segmentation, guest translation, PPR, and interrupt remapping's among them, as `amdvi` assumes (§3.4.1).
 5. Invalidate everything, then issue COMPLETION_WAIT and wait for its store (§2.4.1). INVALIDATE_IOMMU_ALL does it
    where the IOMMU supports it (IASup, §2.4.8). Elsewhere, hv issues INVALIDATE_DEVTAB_ENTRY for every DeviceID and
-   INVALIDATE_IOMMU_PAGES for the whole domain (§2.4.2, §2.4.3).
+   INVALIDATE_IOMMU_PAGES for the whole domain (§2.4.2, §2.4.3), in batches, since a command buffer holds at most
+   32768 commands (§2.4).
 
 Only then does hv treat its own memory as DMA-protected, as once VT-d's units are up.
 
@@ -217,10 +223,11 @@ going from not present to present, which the IOMMU may hold as a fault.
   and `amdvi`'s cache model lets them keep the IR and IW that they were filled with. So an entry whose translation
   fields, permissions, or DomainID change also gets INVALIDATE_IOMMU_PAGES for its old domain.
 
-hv then waits for the sequence's own COMPLETION_WAIT, which also drains the DMA that relied on what was invalidated
-(§2.4.11.2). Until `amdvi` models their order (§2.4.11.1), a COMPLETION_WAIT sits between an INVALIDATE_DEVTAB_ENTRY
-and a later INVALIDATE_IOMMU_PAGES. In v0, the entries change only at boot, and the domain's tables only as deposits
-and withdrawals move pages between the root and hv.
+hv sends each sequence to every IOMMU, since each caches the shared tables, and waits for each IOMMU's own
+COMPLETION_WAIT, which also drains the DMA that relied on what was invalidated (§2.4.11.2). Until `amdvi` models their
+order (§2.4.11.1), a COMPLETION_WAIT sits between an INVALIDATE_DEVTAB_ENTRY and a later INVALIDATE_IOMMU_PAGES. In
+v0, the entries change only at boot, and the domain's tables only as deposits and withdrawals move pages between the
+root and hv.
 
 ## The BootInfo hand-off
 
@@ -545,5 +552,7 @@ services.
     (Capability Offset 04h). The root can still reach the function's configuration space, its command register
     included, through the configuration ports and ECAM. A policy for that comes with AMD's lock model.
   - **SysMgt 10b.** `amdvi` leaves it open, so hwspec models it before hv writes it for a device that IVRS marks.
+  - **HTRangeIgnore.** Since the identity domain leaves FD_0000_0000h to FF_FFFF_FFFFh unmapped, an IOMMU that sets
+    it is only stricter: one flag in `amdvi` would let hv accept it rather than refuse it.
 
 Related: [root partition](root-partition.md), [memory](memory.md), [consoles and logging](consoles-and-logging.md).
