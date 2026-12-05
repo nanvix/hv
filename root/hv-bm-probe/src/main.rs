@@ -19,6 +19,7 @@
 
 mod acpi;
 mod cpu;
+mod devices;
 mod dmar;
 mod firmware;
 mod locks;
@@ -30,6 +31,7 @@ mod testing;
 #[cfg(test)]
 mod tests;
 mod vmx;
+mod watchdog;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -74,6 +76,8 @@ const COLLECTORS: &[(&str, Collector)] = &[
     ("firmware", firmware::collect),
     ("acpi", acpi::collect),
     ("dmar", dmar::collect),
+    ("watchdog", watchdog::collect),
+    ("devices", devices::collect),
     ("predict", predict::collect),
 ];
 

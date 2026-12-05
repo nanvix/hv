@@ -4,6 +4,7 @@ use super::{
     version,
 };
 use crate::esp::RootBoot;
+use crate::image::STICK_ARGS;
 
 #[test]
 fn the_roots_hv_toml_skips_linuxs_timer_check() {
@@ -28,14 +29,20 @@ fn the_roots_hv_toml_skips_linuxs_timer_check() {
     let disk = "root=PARTUUID=0f1e console=ttyS1,115200";
     // A scenario's arguments end with a quoted `systemd.run`, as child-linux's do; it stays last.
     let args = r#"printk.devkmsg=on systemd.run="/usr/bin/sh -c 'exec bash /run/hv-esp/hv-test/driver.sh'""#;
-    let files = root_boot_files(boot(disk), Some(args)).unwrap();
+    let files = root_boot_files(boot(disk), false, Some(args)).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check {args}"));
-    let files = root_boot_files(boot(disk), None).unwrap();
+    let files = root_boot_files(boot(disk), false, None).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check"));
+    // A root on a USB stick keeps the machine's internal disks down, as the USB image's does.
+    let files = root_boot_files(boot(disk), true, Some(args)).unwrap();
+    assert_eq!(
+        cmdline(files),
+        format!("{disk} {STICK_ARGS} no_timer_check {args}")
+    );
     // The parts are one space apart, whatever whitespace surrounds them, and empty ones add none.
-    let files = root_boot_files(boot(disk), Some("  quiet ")).unwrap();
+    let files = root_boot_files(boot(disk), false, Some("  quiet ")).unwrap();
     assert_eq!(cmdline(files), format!("{disk} no_timer_check quiet"));
-    let files = root_boot_files(boot(""), Some(" ")).unwrap();
+    let files = root_boot_files(boot(""), false, Some(" ")).unwrap();
     assert_eq!(cmdline(files), "no_timer_check");
 }
 
