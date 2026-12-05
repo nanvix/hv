@@ -102,7 +102,7 @@ network() {
 # would turn into a reset.
 memory() {
     if [ "$stage" = hv ]; then
-        copy=${HV_BM_RESULTS-}/${HV_BM_RUN-}/boot/${HV_BM_SEQ-}/hv.log
+        copy=${HV_BM_RESULTS-}/boot/${HV_BM_SEQ-}/hv.log
         pool=$({ cat "$copy" 2>/dev/null; hvctl log 2>/dev/null; } |
             sed -n 's/^hv: pool: frames 0x\([0-9a-f]*\)\.\.0x\([0-9a-f]*\)$/\1 \2/p' | head -n 1)
         [ -n "$pool" ] || fail "hv's log doesn't locate hv's pool"
