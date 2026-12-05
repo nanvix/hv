@@ -13,9 +13,9 @@ mod tests;
 
 verus! {
 
-/// The offsets of the registers that hv accesses in an IOMMU's register window (§3.4.1, §3.4.15,
-/// §3.4.16): the device table's, the command buffer's, and the event log's bases, the control
-/// register, the exclusion range's base and limit, the two Extended Feature Registers, the
+/// The offsets of the registers that hv accesses in an IOMMU's register window (§3.4.1, §3.4.13,
+/// §3.4.15, §3.4.16): the device table's, the command buffer's, and the event log's bases, the
+/// control register, the exclusion range's base and limit, the two Extended Feature Registers, the
 /// command buffer's and the event log's head and tail pointers, and the status register.
 pub const DEV_TAB: usize = 0x0000;
 
@@ -47,8 +47,13 @@ pub const STATUS: usize = 0x2020;
 /// which hold every register above (§2.3).
 pub const MAPPED: u64 = 0x4000;
 
-/// The alignment of a register window's base: the capability block's base register requires its
-/// bits 18:14 clear (Capability Offset 04h), whatever the window's size.
+/// The alignment of a register window's base. The specification disagrees with itself: Capability
+/// Offset 04h's field definition requires the base's bits 18:14 clear, while the paragraph that
+/// introduces the register allows a 16-KByte-aligned base without performance counters (§3.2).
+/// hv takes the strict reading. A base with those bits clear decodes the same under both, and
+/// hv must keep the whole window out of the root's nested tables: under the looser reading, a
+/// processor that follows the field definition could place the window at the 512-KByte boundary
+/// below the base that IVRS reports, and hv's exclusion would miss its start.
 pub const WINDOW_ALIGN: u64 = 0x8_0000;
 
 /// The control register's bits that hv sets to turn an IOMMU on (MMIO 0018h): IommuEn (bit 0);
@@ -80,8 +85,9 @@ pub const CMD_BUF_RUN: u64 = 0x10;
 /// The size of a command and of an event log entry: 16 bytes (§2.4, §2.5).
 pub const ENTRY: u64 = 16;
 
-/// What hv uses of an IOMMU's Extended Feature Registers (MMIO 0030h and 01A0h). An IOMMU without
-/// them (Capability Offset 00h's EFRSup clear) reads as 0.
+/// What hv uses of an IOMMU's Extended Feature Registers (MMIO 0030h and 01A0h). Where an IOMMU
+/// doesn't have one, such as EFR without Capability Offset 00h's EFRSup, the register is reserved
+/// and may read anything, so the caller passes 0 for it instead of reading it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Features {
     /// HATS (EFR bits 11:10): the host translation levels supported, 4 to 6, or `None` for the
@@ -132,8 +138,8 @@ pub fn window(f: &Features) -> (w: u64)
 
 /// The control register with which hv turns an IOMMU on, from the value `read` that it read
 /// there: the reset value, since hv refuses an IOMMU that firmware left enabled. hv sets
-/// `CONTROL_ON`, clears `CONTROL_OFF`, and keeps the rest as read: among them Coherent's and
-/// BlkStopMrkEn's (bit 41) resets to 1; PassPW, ResPassPW, and Isoc (bits 8, 9, and 11), whose
+/// `CONTROL_ON`, Coherent among it, clears `CONTROL_OFF`, and keeps the rest as read: among them
+/// BlkStopMrkEn's (bit 41) reset to 1; PassPW, ResPassPW, and Isoc (bits 8, 9, and 11), whose
 /// resets to 0 are the strict ordering, and which firmware sets as its platform needs; the
 /// invalidation time-out; the SMI filter's enables, firmware's protection of SMM; and the bits
 /// that the specification reserves.
