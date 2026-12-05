@@ -112,7 +112,8 @@ impl<B: Bus> Regs<B> {
     }
 
     /// Clears the exclusion range's base and limit registers, which turns it off (ExEn and Allow
-    /// clear), while the IOMMU is off (MMIO 0020h and 0028h).
+    /// clear), while the IOMMU is off (MMIO 0020h and 0028h). That holds outside SNP, which hv
+    /// doesn't enable: there, 0020h holds the completion store's base, locked.
     #[verifier::external_body]
     pub fn clear_exclusion(&mut self)
         requires
