@@ -89,7 +89,7 @@ The crate mirrors `hv-vmx`, with specifications, proofs, and tests in their own 
 
 `hv-hwspec` gains SVM models from AMD's APM Vol. 2. They follow the APM's structure and hold hardware facts only, as
 the VMX models do; a small capabilities summary is what `hv-svm` turns into the interface's capabilities. Each is a
-new model, so each goes to the owner for approval, in this order:
+new model, so each goes to the owner for approval, and they go as one item (orchestrator, 2026-12-05):
 1. **Capabilities, enabling SVM, and the VMCB's fields:** CPUID 8000_000Ah, with HOST_MCE_OVERRIDE; EFER.SVME,
    VM_CR's LOCK and SVMDIS, and the host save area's address (§15.4); and the control and save areas' fields with
    their widths and meanings. The byte layout stays in `hv-svm`'s tests.
@@ -100,8 +100,16 @@ new model, so each goes to the owner for approval, in this order:
    combines with the MTRRs and with the guest's type. It's shaped with the NPT layer.
 4. **ASIDs and TLB_CONTROL** (§15.16): which translations a VMRUN may use under an ASID, what each TLB_CONTROL value
    drops, and fresh ASIDs instead of flushes by ASID.
-5. **#VMEXIT:** the guest's state saved, hv's loaded (§15.6), the exit codes (Appendix C), and EXITINFO1/2.
+5. **#VMEXIT and the world switches:** the exit codes (Appendix C) and EXITINFO1/2; which registers VMRUN,
+   #VMEXIT, VMLOAD, and VMSAVE move, and the values that they move (§15.5, §15.6), with the attribute bits that the
+   processor observes in each segment register.
 6. **GIF, EVENTINJ, EXITINTINFO, and the interrupt shadow** (§15.17, §15.20).
+7. **What the intercepts catch** (§15.10, §15.11, Table 15-7), the permission maps' lookups included: the filter and
+   the offer prove against it.
+8. **The guest's own walk under nested paging** (§15.25.5): its accesses to the guest's tables, each a nested user
+   write; whether a guest #PF or a nested fault comes first; and the guest-physical width, a reading for the owner.
+9. **Instruction encodings** (APM Vol. 3), generic x86 in `hv_hwspec::insn`: the opcodes, prefixes, and lengths of
+   the instructions that the decoder completes.
 
 ## Layers and their interfaces
 
