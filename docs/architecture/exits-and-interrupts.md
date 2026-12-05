@@ -55,8 +55,8 @@ VMX basic exit reason ([crash diagnostics](crash-diagnostics.md#counters)).
 - RDPMC, by injecting #GP, since the PMU stays hidden from children;
 - EPT misconfigurations, by resetting the platform: one would mean that hv's own tables are wrong, which the proofs
   rule out;
-- machine checks, in review: a child's machine check, or one during an entry into the child, stops hv through the
-  fatal path, while one during an entry into the root reaches the root as #MC, as on bare metal
+- machine checks: one during an entry into the root reaches the root as #MC, as on bare metal, while a child's
+  machine check, or one during an entry into the child, stops hv through the fatal path (in review)
   ([crash diagnostics](crash-diagnostics.md#machine-checks)).
 
 hv applies the VMM's CPUID and MSR policy only within the allowlist of features it can switch
