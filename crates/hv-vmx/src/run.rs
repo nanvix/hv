@@ -35,7 +35,7 @@ use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
 
-use self::known::{GuestRegs, Known};
+use self::known::{GuestRegs, Known, Recent};
 use crate::caps::Caps;
 use crate::vmcs::{
     SOFT_ALL, SOFT_CR2, SOFT_DR0, SOFT_DR1, SOFT_DR2, SOFT_DR3, SOFT_DR6, Soft, Unchecked, Vmcs,
@@ -283,17 +283,20 @@ unsafe fn get(held: &mut Known, encoding: u32) -> (r: Result<u64, VmFail>)
         r is Ok ==> final(held).regs == old(held).regs && final(held).segments == old(
             held,
         ).segments,
+        r is Ok ==> final(held).recent == old(held).recent,
 {
     proof {
         use_type_invariant(&*held);
     }
     let ghost before = held.fields();
     let (stable, host, regs, segments) = (held.stable, held.host, held.regs, held.segments);
+    let recent = held.recent;
     // The copies come back once the read has left the model with them.
     held.stable = None;
     held.host = None;
     held.regs = None;
     held.segments = None;
+    held.recent = Recent::none();
     // SAFETY: the caller guarantees that `held` is the current VMCS's.
     let r = unsafe { vmx::vmread(encoding, &mut held.model) };
     if r.is_ok() {
@@ -306,6 +309,7 @@ unsafe fn get(held: &mut Known, encoding: u32) -> (r: Result<u64, VmFail>)
         held.host = host;
         held.regs = regs;
         held.segments = segments;
+        held.recent = recent;
     }
     r
 }
@@ -322,12 +326,14 @@ unsafe fn get(held: &mut Known, encoding: u32) -> (r: Result<u64, VmFail>)
 unsafe fn put(held: &mut Known, encoding: u32, value: u64) -> (r: Result<(), VmFail>)
     requires
         old(held).stable is Some ==> !spec::stable_key(encoding),
+        spec::recent_apart(old(held).recent, encoding),
         old(held).host is Some ==> !spec::host_key(encoding),
         old(held).regs is Some ==> !spec::regs_key(encoding),
         old(held).segments is Some ==> !spec::segments_key(encoding),
     ensures
         r is Ok ==> final(held).fields() == old(held).fields().insert(encoding, value),
         r is Ok ==> final(held).stable == old(held).stable,
+        r is Ok ==> final(held).recent == old(held).recent,
         r is Ok ==> final(held).host == old(held).host,
         r is Ok ==> final(held).regs == old(held).regs,
         r is Ok ==> final(held).segments == old(held).segments,
@@ -335,6 +341,7 @@ unsafe fn put(held: &mut Known, encoding: u32, value: u64) -> (r: Result<(), VmF
     proof {
         use_type_invariant(&*held);
         proofs::lemma_stable_insert(held.fields(), encoding, value);
+        proofs::lemma_recent_insert(held.fields(), encoding, value);
         proofs::lemma_host_insert(held.fields(), encoding, value);
         proofs::lemma_regs_insert(held.fields(), encoding, value);
         proofs::lemma_segments_insert(held.fields(), encoding, value);
@@ -343,11 +350,13 @@ unsafe fn put(held: &mut Known, encoding: u32, value: u64) -> (r: Result<(), VmF
         return Err(VmFail::Valid);
     }
     let (stable, host, regs, segments) = (held.stable, held.host, held.regs, held.segments);
+    let recent = held.recent;
     // The copies come back once the model has the write.
     held.stable = None;
     held.host = None;
     held.regs = None;
     held.segments = None;
+    held.recent = Recent::none();
     // SAFETY: the caller guarantees that the value is sound, and that `held` is the VMCS's.
     let r = unsafe { vmx::vmwrite(encoding, value, &mut held.model) };
     if r.is_ok() {
@@ -355,6 +364,7 @@ unsafe fn put(held: &mut Known, encoding: u32, value: u64) -> (r: Result<(), VmF
         held.host = host;
         held.regs = regs;
         held.segments = segments;
+        held.recent = recent;
     }
     r
 }
@@ -370,11 +380,13 @@ unsafe fn update(held: &mut Known, encoding: u32, value: u64, same: bool) -> (r:
     requires
         same ==> old(held).fields().contains_key(encoding) && old(held).fields()[encoding] == value,
         old(held).stable is Some ==> !spec::stable_key(encoding),
+        spec::recent_apart(old(held).recent, encoding),
         old(held).host is Some ==> !spec::host_key(encoding),
         old(held).regs is Some ==> !spec::regs_key(encoding),
         old(held).segments is Some ==> !spec::segments_key(encoding),
     ensures
         r is Ok ==> final(held).fields() == old(held).fields().insert(encoding, value),
+        r is Ok ==> final(held).recent == old(held).recent,
         r is Ok ==> final(held).regs == old(held).regs,
 {
     if same {
@@ -390,8 +402,8 @@ unsafe fn update(held: &mut Known, encoding: u32, value: u64, same: bool) -> (r:
 
 /// Enters the guest of the current VMCS, which `held` is of, with VMRESUME if `resume`, and
 /// VMLAUNCH if not (`vmx::vmlaunch`). `held` then has the fields that the entry keeps, and so do
-/// its copies of the stable controls and the host state (`vmx::kept`). No guest-state field
-/// survives an entry, so it drops its copies of the guest state.
+/// its copies of the controls and the host state (`vmx::kept`). No guest-state field survives an
+/// entry, so it drops its copies of the guest state.
 ///
 /// # Safety
 ///
@@ -409,11 +421,13 @@ unsafe fn enter(
     proof {
         use_type_invariant(&*held);
         proofs::lemma_stable_kept(held.fields());
+        proofs::lemma_recent_kept(held.fields());
         proofs::lemma_host_kept(held.fields());
     }
-    let (stable, host) = (held.stable, held.host);
+    let (stable, host, recent) = (held.stable, held.host, held.recent);
     held.stable = None;
     held.host = None;
+    held.recent = Recent::none();
     held.regs = None;
     held.segments = None;
     let r = if resume {
@@ -425,6 +439,7 @@ unsafe fn enter(
     };
     held.stable = stable;
     held.host = host;
+    held.recent = recent;
     r
 }
 
@@ -475,20 +490,28 @@ unsafe fn write_controls(v: &mut Vmcs) -> (r: Result<(), VmFail>)
         r is Ok ==> final(v).held.fields() == spec::control_writes(old(v).held.fields(), *old(v)),
 {
     let s = known::stable(v);
+    let recent = v.held.take_entry_recent();
     let (c, u) = (&v.checked.controls, &v.unchecked);
+    let proc1 = known::same_u32(recent.proc1, c.proc1);
+    let error_code = known::same_u32(recent.error_code, c.event_error_code);
+    let length = known::same_u32(recent.length, c.entry_instruction_length);
     if v.held.knows_stable(&s) {
         proof {
-            proofs::lemma_controls_known(v.held.fields(), *v);
+            proofs::lemma_controls_known(v.held.fields(), *old(v));
         }
         let held = &mut v.held;
         // SAFETY: the caller guarantees that the fields are sound.
         unsafe {
+            update(held, field::PROC_CONTROLS, c.proc1 as u64, proc1)?;
             put(held, field::ENTRY_CONTROLS, c.entry as u64)?;
             put(held, field::EPT_POINTER, c.eptp)?;
             put(held, field::ENTRY_INTERRUPTION_INFO, c.event as u64)?;
-            put(held, field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64)?;
-            put(held, field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)?;
+            let code = c.event_error_code as u64;
+            update(held, field::ENTRY_EXCEPTION_ERROR_CODE, code, error_code)?;
+            let instruction = c.entry_instruction_length as u64;
+            update(held, field::ENTRY_INSTRUCTION_LENGTH, instruction, length)?;
         }
+        held.remember_entry_recent(c.proc1, c.event_error_code, c.entry_instruction_length);
         return Ok(());
     }
     proof {
@@ -531,6 +554,7 @@ unsafe fn write_controls(v: &mut Vmcs) -> (r: Result<(), VmFail>)
         }
     }
     held.remember_stable(s);
+    held.remember_entry_recent(c.proc1, c.event_error_code, c.entry_instruction_length);
     Ok(())
 }
 
@@ -844,17 +868,21 @@ unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
         proofs::lemma_host_writes_ignore_held(v1.held.fields(), v0, v1.held);
         proofs::lemma_guest_writes_ignore_held(v2.held.fields(), v0, v2.held);
     }
-    let (c, u) = (&v.checked.controls, &v.unchecked);
-    let held = &mut v.held;
     // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS exit only for the components that both
     // IA32_XSS and the XSS-exiting bitmap enable (§27.6.20). The field exists only where that
     // control can be 1.
-    if c.proc2 & 0x10_0000 != 0 {
+    if v.checked.controls.proc2 & 0x10_0000 != 0 {
+        let xss = v.held.take_xss();
+        let bitmap = v.unchecked.xss_exiting;
+        let same = known::same_u64(xss, bitmap);
+        let held = &mut v.held;
         // SAFETY: the caller guarantees that the field is sound.
-        unsafe { put(held, field::XSS_EXIT_BITMAP, u.xss_exiting) }
-    } else {
-        Ok(())
+        unsafe {
+            update(held, field::XSS_EXIT_BITMAP, bitmap, same)?;
+        }
+        held.remember_xss(bitmap);
     }
+    Ok(())
 }
 
 /// Reads guest segment register `index`, in `field`'s order, from the current VMCS, which `held`

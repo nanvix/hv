@@ -17,7 +17,7 @@ use hv_hwspec::vmx::guest::{Segment, VmcsGuest};
 use hv_hwspec::vmx::host::VmcsHost;
 use vstd::prelude::*;
 
-use super::known::{GuestRegs, GuestSegments, HostKey, Known, SegKey, Stable};
+use super::known::{GuestRegs, GuestSegments, HostKey, Known, Recent, SegKey, Stable};
 use super::{Exit, NotRun};
 use crate::vmcs::{Checked, Unchecked, Vmcs, field};
 
@@ -382,7 +382,6 @@ pub open spec fn stable_of(v: Vmcs) -> Stable {
     let (c, u) = (v.checked.controls, v.unchecked);
     Stable {
         pin: c.pin,
-        proc1: c.proc1,
         proc2: c.proc2,
         exit: c.exit,
         cr3_target_count: c.cr3_target_count,
@@ -436,7 +435,6 @@ pub open spec fn host_of(v: Vmcs) -> HostKey {
 /// Whether `e` encodes one of the stable control fields.
 pub open spec fn stable_key(e: u32) -> bool {
     ||| e == field::PIN_CONTROLS
-    ||| e == field::PROC_CONTROLS
     ||| e == field::PROC_CONTROLS2
     ||| e == field::EXIT_CONTROLS
     ||| e == field::CR3_TARGET_COUNT
@@ -486,7 +484,6 @@ pub open spec fn host_key(e: u32) -> bool {
 /// Whether a VMCS with contents `m` holds stable fields `s`, as `write_fields` writes them.
 pub open spec fn stable_known(m: Map<u32, u64>, s: Stable) -> bool {
     &&& m.contains_key(field::PIN_CONTROLS) && m[field::PIN_CONTROLS] == s.pin as u64
-    &&& m.contains_key(field::PROC_CONTROLS) && m[field::PROC_CONTROLS] == s.proc1 as u64
     &&& m.contains_key(field::PROC_CONTROLS2) && m[field::PROC_CONTROLS2] == s.proc2 as u64
     &&& m.contains_key(field::EXIT_CONTROLS) && m[field::EXIT_CONTROLS] == s.exit as u64
     &&& m.contains_key(field::CR3_TARGET_COUNT) && m[field::CR3_TARGET_COUNT]
@@ -543,15 +540,33 @@ pub open spec fn host_known(m: Map<u32, u64>, k: HostKey) -> bool {
 }
 
 /// `w` with the control fields that `write_fields` writes for every entry of shadow `v`, in
-/// `control_writes`' order: the VM-entry controls, the EPT pointer, and the event that the entry
-/// injects.
+/// `control_writes`' order: the primary processor-based controls, which the interrupt and NMI
+/// windows change, the VM-entry controls, the EPT pointer, and the event that the entry injects.
+/// `write_controls` skips those that `Known::recent` says the VMCS holds already.
 pub open spec fn entry_writes(w: Map<u32, u64>, v: Vmcs) -> Map<u32, u64> {
     let c = v.checked.controls;
+    let w = w.insert(field::PROC_CONTROLS, c.proc1 as u64);
     let w = w.insert(field::ENTRY_CONTROLS, c.entry as u64);
     let w = w.insert(field::EPT_POINTER, c.eptp);
     let w = w.insert(field::ENTRY_INTERRUPTION_INFO, c.event as u64);
     let w = w.insert(field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64);
     w.insert(field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)
+}
+
+/// Whether a VMCS with contents `m` holds each field that `r` knows, with `r`'s value.
+pub open spec fn recent_known(m: Map<u32, u64>, r: Recent) -> bool {
+    &&& r.proc1 matches Some(x) ==> has(m, field::PROC_CONTROLS, x as u64)
+    &&& r.error_code matches Some(x) ==> has(m, field::ENTRY_EXCEPTION_ERROR_CODE, x as u64)
+    &&& r.length matches Some(x) ==> has(m, field::ENTRY_INSTRUCTION_LENGTH, x as u64)
+    &&& r.xss matches Some(x) ==> has(m, field::XSS_EXIT_BITMAP, x)
+}
+
+/// Whether a write to the field whose encoding is `e` keeps each field that `r` knows.
+pub open spec fn recent_apart(r: Recent, e: u32) -> bool {
+    &&& r.proc1 is Some ==> e != field::PROC_CONTROLS
+    &&& r.error_code is Some ==> e != field::ENTRY_EXCEPTION_ERROR_CODE
+    &&& r.length is Some ==> e != field::ENTRY_INSTRUCTION_LENGTH
+    &&& r.xss is Some ==> e != field::XSS_EXIT_BITMAP
 }
 
 /// Shadow `v`'s guest-state fields that `GuestRegs` holds (`known::regs`).
@@ -733,6 +748,7 @@ impl Known {
     #[verifier::type_invariant]
     pub open(super) spec fn inv(&self) -> bool {
         &&& self.stable matches Some(s) ==> stable_known(self.model.fields(), s)
+        &&& recent_known(self.model.fields(), self.recent)
         &&& self.host matches Some(k) ==> host_known(self.model.fields(), k)
         &&& self.regs matches Some(r) ==> regs_known(self.model.fields(), r)
         &&& self.segments matches Some(s) ==> segments_known(self.model.fields(), s)
