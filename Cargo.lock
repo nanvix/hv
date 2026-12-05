@@ -1050,6 +1050,7 @@ dependencies = [
  "clap",
  "fatfs",
  "flate2",
+ "hv-abi",
  "hv-bm",
  "hv-bm-format",
  "hvloader-core",

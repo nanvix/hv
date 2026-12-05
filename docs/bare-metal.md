@@ -731,7 +731,8 @@ hvloader's record of what hv gets at hand-over, so that a host can replay hv's b
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
 the record once it holds every section that hvloader meant to write. A record without it was cut short, or hvloader
 couldn't write one of its sections: only its whole sections count, and a section that it lacks says nothing about
-the machine.
+the machine. hvloader doesn't write every section in the table below yet (it writes sections 1, 2 and 7), so for
+now its records end without it.
 
 Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
 configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; and 3 for the platform
@@ -753,9 +754,12 @@ offset from TCOBASE), and its value (`u64`).
 | 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the watchdog reset the machine right before this boot |
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
-size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless
-ExitBootServices failed once because the map changed after the record was written: hvloader then retries with a new
-map, which the record can't show.
+size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
+BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
+hvloader then retries with a new map, which neither section shows. On a native boot, section 2 is the map as
+hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which
+hvloader frees before it starts the kernel, and not what the record's write allocates. The kernel's EFI stub reads
+its own map when it exits boot services.
 
 #### `prevlog.bin`
 
@@ -891,6 +895,8 @@ limits.
 
 - each step's result, with its boots, its time, and its first error;
 - for a run that came from a self-update, its manifest's SHA-256, which the owner's approval names;
+- for each boot of hv, its log, from the next boot's copy of the persistent log region or else `hv.log`, and what
+  stopped hv, which it finds as the runner finds `boot.json`'s `reason`, by hv's fatal-report marker;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
 - for each failure, the decoded logs around it, and the facts that the failing check reads;

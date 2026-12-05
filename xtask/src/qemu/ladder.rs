@@ -97,7 +97,8 @@ fn unpack(bundle: &Path, run: &str, to: &Path, limit: u64) -> Result<()> {
             File::open(bundle).with_context(|| format!("failed to open {}", bundle.display()))?;
         Ok(Archive::new(Budget(GzDecoder::new(file), limit)))
     };
-    for (count, entry) in open()?.entries()?.enumerate() {
+    let mut archive = open()?;
+    for (count, entry) in archive.entries()?.enumerate() {
         ensure!(
             count < MAX_MEMBERS,
             "the bundle has more than {MAX_MEMBERS} members"
@@ -119,6 +120,10 @@ fn unpack(bundle: &Path, run: &str, to: &Path, limit: u64) -> Result<()> {
             path.display()
         );
     }
+    // tar stops at its end marker, so only reading on to the stream's end has gzip check its
+    // trailer: the data's CRC-32 and size.
+    io::copy(&mut archive.into_inner(), &mut io::sink())
+        .context("the bundle's gzip stream doesn't end whole")?;
     for entry in open()?.entries()?.take(MAX_MEMBERS) {
         entry?.unpack_in(to)?;
     }

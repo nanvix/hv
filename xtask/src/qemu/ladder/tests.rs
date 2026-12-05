@@ -129,5 +129,19 @@ fn a_bundle_unpacks_only_its_runs_files_and_directories() {
         "{error:#}"
     );
     assert!(!to.exists());
+    // Nor may its gzip trailer be wrong, which tar alone never reads.
+    let path = bundle(&dir, &good);
+    let mut data = fs::read(&path).unwrap();
+    let crc = data.len() - 8;
+    data[crc] ^= 1;
+    fs::write(&path, data).unwrap();
+    let to = dir.join("corrupt");
+    fs::create_dir_all(&to).unwrap();
+    let error = format!(
+        "{:#}",
+        unpack(&path, "rehearsal", &to, 1 << 20).unwrap_err()
+    );
+    assert!(error.contains("doesn't end whole"), "{error}");
+    assert!(fs::read_dir(&to).unwrap().next().is_none());
     fs::remove_dir_all(&dir).unwrap();
 }
