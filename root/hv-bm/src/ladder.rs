@@ -76,6 +76,9 @@ pub struct Ladder<'a> {
     pub state: State,
     /// Whether this boot came back from the step's `reboot`, which then passed.
     pub rebooted: bool,
+    /// Whether this boot hosts a step's attempt: each attempt starts on a boot of its own, so that a
+    /// boot's evidence belongs to one attempt, and a retry gets a clean machine.
+    hosts: bool,
 }
 
 impl<'a> Ladder<'a> {
@@ -96,6 +99,7 @@ impl<'a> Ladder<'a> {
             boot,
             state,
             rebooted: false,
+            hosts: false,
         };
         ladder.state.boots = ladder.boot.seq + 1;
         let action = match ladder.state.end {
@@ -149,6 +153,7 @@ impl<'a> Ladder<'a> {
             && self.boot.seq == launched;
         match self.state.status {
             Status::Launched if ours => {
+                self.hosts = true;
                 self.state.step_boots.push(self.boot.seq);
                 self.state.status = Status::Up;
                 let last = self.state.test.checked_sub(1).map(|test| &step.tests[test]);
@@ -270,8 +275,8 @@ impl<'a> Ladder<'a> {
         self.begin()
     }
 
-    /// Starts the current step's attempt, in this boot if it can run here, or with a reboot, unless
-    /// the run's budget is spent.
+    /// Starts the current step's attempt, in this boot if it can run here and hosts no attempt yet,
+    /// or with a reboot, unless the run's budget is spent.
     fn begin(&mut self) -> Action {
         if self.boot.now >= self.run_deadline() {
             return self.end(End::Budget);
@@ -279,7 +284,8 @@ impl<'a> Ladder<'a> {
         self.state.test = 0;
         self.state.step_boots.clear();
         self.state.step_started = Some(time::format(self.boot.now));
-        if self.step().stage == Stage::Native && self.boot.stage == Stage::Native {
+        if self.step().stage == Stage::Native && self.boot.stage == Stage::Native && !self.hosts {
+            self.hosts = true;
             self.state.step_boots.push(self.boot.seq);
             self.state.status = Status::Up;
             return self.proceed();

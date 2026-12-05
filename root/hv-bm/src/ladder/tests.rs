@@ -198,20 +198,24 @@ fn failed_steps_retry_and_time_out() {
     );
     let (mut ladder, action) = start(&plan, None, native(0, T0));
     assert_eq!(action, run("a", T0 + 600));
-    // The retry starts at once, in this native boot, with its own timeout.
+    // Each attempt, and each step, gets a boot of its own: the retry reboots, with its own timeout.
     assert_eq!(
         ladder.tested(Tested::Failed("a: 1".into()), T0 + 30),
-        run("a", T0 + 630)
+        reboot(None)
     );
     assert_eq!(ladder.state.attempt, 1);
-    assert_eq!(ladder.tested(Tested::Passed, T0 + 50), run("b", T0 + 650));
+    let (mut ladder, action) = start(&plan, Some(ladder.state), native(1, T0 + 90));
+    assert_eq!(action, run("a", T0 + 630));
+    assert_eq!(ladder.tested(Tested::Passed, T0 + 100), reboot(None));
+    let (mut ladder, action) = start(&plan, Some(ladder.state), native(2, T0 + 160));
+    assert_eq!(action, run("b", T0 + 700));
     assert_eq!(
-        ladder.tested(Tested::Timeout, T0 + 650),
+        ladder.tested(Tested::Timeout, T0 + 700),
         Action::End(End::PlanDone)
     );
     assert_eq!(
         results(&ladder.state),
-        [(Outcome::Passed, vec![0]), (Outcome::Timeout, vec![0])]
+        [(Outcome::Passed, vec![1]), (Outcome::Timeout, vec![2])]
     );
     // A boot that finds the step's time spent records a timeout.
     let state = State {
@@ -222,7 +226,7 @@ fn failed_steps_retry_and_time_out() {
         step_started: Some(time::format(T0)),
         ..ladder.state
     };
-    let (ladder, action) = start(&plan, Some(state), native(1, T0 + 600));
+    let (ladder, action) = start(&plan, Some(state), native(3, T0 + 600));
     assert_eq!(action, Action::End(End::PlanDone));
     assert_eq!(ladder.state.results[1].result, Outcome::Timeout);
 }
