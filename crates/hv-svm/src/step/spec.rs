@@ -126,8 +126,12 @@ pub open spec fn exception(vector: u64, info1: u64) -> Injection {
 /// - an exception that the block intercepts is the interface's exception exit, a #DB with the
 ///   guest's own conditions;
 /// - one that only the step intercepts, the guest's own #DB among them, goes to the guest, as the
-///   processor would have delivered it. #BP and #OF, which only INT3 and INTO raise, and #TS, which
-///   the decoder doesn't report, go on as without the step, since the step runs none of those;
+///   processor would have delivered it, but for these, which `Exit` sends on to `exits::decode`:
+///   #BP and #OF are unreachable, since only INT3 and INTO raise them and the step runs neither
+///   (`insn::step_skip`), and so is the NMI's vector, which the step doesn't intercept
+///   (`vectors`); #TS, which a far CALL through a call gate can still raise in 64-bit code, is
+///   `exits::decode`'s unsupported exit, since its exit leaves the error code undefined
+///   (§15.12.11);
 /// - a physical interrupt that only the step intercepts, at the root, ends the step before its
 ///   instruction, so that the root takes it when the guest runs again;
 /// - any other exit, of an instruction that exits by itself among them, ends the step with that
