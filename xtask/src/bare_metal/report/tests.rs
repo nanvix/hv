@@ -538,3 +538,16 @@ fn shows_what_a_log_may_have_lost() {
     let line = "  - Unseen, as hv overwrote records that may hold them: `survey-smt`\n";
     assert_eq!(md, line);
 }
+
+#[test]
+fn lists_the_cpus_without_children() {
+    let mut md = String::new();
+    let found = Comparison {
+        children_on_every_cpu: Some(false),
+        cpus_without_children: vec![(6, Some(3)), (9, None)],
+        ..Comparison::default()
+    };
+    comparison(&mut md, &found);
+    let cpus = "  - CPUs without children: x2APIC ID 6 (hv's CPU 3), x2APIC ID 9\n";
+    assert_eq!(md, format!("  - As boot 0000's probe predicts.\n{cpus}"));
+}
