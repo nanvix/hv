@@ -27,7 +27,7 @@ use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::EptCaps;
 use hv_hwspec::iotlb::{VtdCache, vtd_evicts, vtd_fill};
 use hv_hwspec::tlb::{CombinedCached, GuestPhysCached, TlbContext, TlbState, tlb_evicts, tlb_fill};
-use hv_paging::ept::cache::{dead_ok, dropped};
+use hv_paging::ept::cache::dead_ok;
 use hv_paging::table::spec::agrees;
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::proofs::lemma_start_state;
@@ -63,9 +63,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// drops tables gives the partition a new generation once they're gone, and a CPU whose pair
     /// is current may hold mappings only from the memories since then.
     pub open(super) spec fn settled(&self, p: PartitionId) -> bool {
-        forall|k: int, t: u64|
-            self.start(p, self.generation(p)) <= k < self.ept_history(p).len() - 1
-                ==> !#[trigger] dropped(self.ept_history(p), k, self.ept_rta(p), t)
+        let s = self.start(p, self.generation(p));
+        self.ept_undropped(p, self.ept_history(p), self.ept_rta(p), s, s)
     }
 
     /// The machine between calls:
@@ -107,7 +106,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         &&& self.memory_ok(pm, caches)
         &&& forall|p: PartitionId| #[trigger] self.ept_partition(p) ==> self.settled(p)
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// CPU `c`'s fill of its cache, from `tlbs(c)` to `tlb`, while it runs its guest, keeps
     /// `system_ok`. `lemma_cpu_fill` takes what the run loop's hypotheses give of the partition
     /// that `c` runs (`lemma_cache_ok`): its pair, its EPT pointer, the walks of its EPT's
@@ -144,7 +151,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         assert forall|t: nat| #[trigger] l.tlb.contains((p, t)) implies t == l.flushed_gen(p) by {
             assert(l.tlb.contains((p, t)));
         }
-        self.lemma_cpu_fill(
+        let h = self.ept_history(p);
+        assert forall|k: int|
+            self.start(p, l.flushed_gen(p)) <= k
+                < h.len() implies #[trigger] hv_paging::cache::walks_ok::<Ept>(
+            h[k],
+            EptCache::root(eptp(p)),
+            self.ept_max_leaf(p),
+            self.ept_max_phys(p),
+        ) by {
+            assert(walks_ok(h[k], eptp(p), self.ept_max_leaf(p), self.ept_max_phys(p)));
+        }
+        self.lemma_cpu_fill::<EptCache>(
             l,
             s.gens,
             tlbs(c),
@@ -159,7 +177,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.ept_max_phys(p),
         );
         let tlbs2 = with_cpu(tlbs, c, tlb);
-        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok(
+        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok::<EptCache>(
             s.local[d],
             s.gens,
             tlbs2(d),
@@ -195,7 +213,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.system_ok(st, s, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
     {
         let tlbs2 = with_cpu(tlbs, c, tlb);
-        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok(
+        assert forall|d: CpuId| #[trigger] s.local.contains_key(d) implies self.cpu_ok::<EptCache>(
             s.local[d],
             s.gens,
             tlbs2(d),
@@ -204,7 +222,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             eptp,
         ) by {
             if d == c {
-                self.lemma_cpu_evict(s.local[d], s.gens, tlbs(c), tlb, self.dead(), caps, eptp);
+                self.lemma_cpu_evict::<EptCache>(
+                    s.local[d],
+                    s.gens,
+                    tlbs(c),
+                    tlb,
+                    self.dead(),
+                    caps,
+                    eptp,
+                );
             } else {
                 assert(tlbs2(d) == tlbs(d));
             }
@@ -283,7 +309,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     {
         self.lemma_unit_evict(pm, caches, i, cache);
     }
+}
 
+impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Partition `p`'s EPT is `settled` while its current generation begins at its last memory,
     /// as the root's does in the table that `new` builds.
     pub(in crate::partition) proof fn lemma_settled_fresh(&self, p: PartitionId)
@@ -316,7 +344,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
         }
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// The machine at the run loop's start, where no CPU caches anything, is between calls
     /// (`system_ok`): the table that `new` built refines `st`, an initial state of hv-spec, which
     /// has no child, and the root's EPT is `settled`, which `new` gives. No CPU is in a partition
@@ -361,7 +397,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
         }
         // No CPU holds a pair or caches anything.
-        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok(
+        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies self.cpu_ok::<EptCache>(
             s.local[c],
             s.gens,
             tlbs(c),

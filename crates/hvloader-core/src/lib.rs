@@ -10,4 +10,5 @@ pub mod native;
 pub mod oneshot;
 pub mod paging;
 pub mod persist;
+pub mod results;
 pub mod toml;

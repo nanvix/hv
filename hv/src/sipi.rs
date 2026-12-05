@@ -8,18 +8,25 @@
 //! mailbox only acks. A target applies its latch before it enters its root vCPU again, or in its
 //! parked loop, where it spins until the latch holds signals (`root::run`).
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use hv_intrinsics::cpu;
 use hv_partition::root::cpus::RootCpus;
 use hv_smp::x2apic;
 use hv_virt::signal::ApSignal;
-use hv_vp::icr::Sink;
+use hv_vp::icr::{self, Sink};
 use hv_vp::signal::latch::{Latch, Wait};
 
+use crate::log::warning;
 use crate::percpu::{self, MAX_CPUS, PerCpu, Role};
 use crate::{apic, root, smp, vmx};
 
 /// Each CPU's latch of the INIT and SIPI signals for its root vCPU, by CPU index.
 static LATCHES: [Latch; MAX_CPUS] = [const { Latch::new() }; MAX_CPUS];
+
+/// Whether every root CPU's LDR reads the logical ID that its x2APIC ID gives (`check_ldr`), so
+/// that the ICR emulation decodes the root's logical destinations as its CPUs would.
+static LOGICAL: AtomicBool = AtomicBool::new(true);
 
 /// The latch of `cpu`'s root vCPU.
 pub fn latch(cpu: &PerCpu) -> &'static Latch {
@@ -43,6 +50,38 @@ pub fn root_cpus(ids: &mut [Option<u32>; MAX_CPUS]) -> RootCpus<'_> {
         ids[cpu.index as usize] = runs.then_some(cpu.apic_id);
     }
     RootCpus::new(&ids[..cpus.len()]).expect("the root's vCPUs have distinct x2APIC IDs")
+}
+
+/// Checks, on root CPU `cpu` once its local APIC is in x2APIC mode and before it runs the root,
+/// that its LDR reads the logical x2APIC ID that its x2APIC ID gives (SDM Vol. 3A §13.12.10.2, APM
+/// Vol. 2 §16.14), by which the ICR emulation decodes the root's logical destinations
+/// (`icr::ldr_of`). An emulated APIC may derive it otherwise (QEMU's, for x2APIC IDs of 16 and up),
+/// so hv reads each LDR rather than assume it. Where one differs, or its read faults, hv refuses
+/// the root's logical-mode IPIs from then on (`refuses`). The SMT siblings run no root vCPU, so
+/// their LDRs don't matter.
+pub fn check_ldr(cpu: &PerCpu) {
+    if cpu.role != Role::Root {
+        return;
+    }
+    let derived = icr::ldr_of(cpu.apic_id);
+    let ldr = apic::ldr();
+    if ldr != Some(derived) {
+        LOGICAL.store(false, Ordering::Release);
+        warning!(
+            "CPU {}'s LDR is {ldr:#x?}, not {derived:#x}, the logical ID that its x2APIC ID {:#x} \
+             gives: the root's logical-mode IPIs get #GP",
+            cpu.index,
+            cpu.apic_id
+        );
+    }
+}
+
+/// Whether hv refuses the root's ICR write of `value`, with #GP: a logical-mode IPI whose
+/// destination names logical IDs (`icr::logical_ids`), where a root CPU's LDR isn't the logical ID
+/// that the emulation would decode for it (`check_ldr`). The root uses physical destination mode,
+/// so it sends none.
+pub fn refuses(value: u64) -> bool {
+    icr::logical_ids(value) && !LOGICAL.load(Ordering::Acquire)
 }
 
 /// The sink of hv's emulation of an ICR write by the root vCPU of CPU `sender`.

@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 use hv_abi_verus::diag::{
-    EXIT_REASONS, ExitCounts, ExitStats, FrameStats, HvStats, PartitionStats, VpStats,
+    EXIT_OTHER, EXIT_REASONS, ExitCounts, ExitStats, FrameStats, HvStats, PartitionStats, VpStats,
 };
 use hv_abi_verus::hypercall::{CallCode as C, Control, PAGE_SIZE, Status};
 use hv_abi_verus::memory::{Access, GpaPagesHeader};
@@ -264,6 +264,10 @@ impl DiagCalls for Hv {
         stats.reasons[EXIT_REASONS - 1] = ExitCounts {
             root: 5,
             children: 6,
+        };
+        stats.other = ExitCounts {
+            root: 7,
+            children: 8,
         };
         stats
     }
@@ -607,8 +611,9 @@ fn reads_the_exits_and_the_frame_census() {
     let counts = |reason: usize| (read_u64(out, 16 * reason), read_u64(out, 16 * reason + 8));
     assert_eq!(counts(10), (3, 4));
     assert_eq!(counts(EXIT_REASONS - 1), (5, 6));
+    assert_eq!(counts(EXIT_OTHER), (7, 8));
     assert_eq!(counts(11), (0, 0));
-    assert!(out[16 * EXIT_REASONS..].iter().all(|&b| b == 0xee));
+    assert!(out[16 * (EXIT_OTHER + 1)..].iter().all(|&b| b == 0xee));
     hv.ram[2] = [0xee; PAGE_SIZE];
     hv.write(1, &[0, 4 << 32]);
     assert_eq!(

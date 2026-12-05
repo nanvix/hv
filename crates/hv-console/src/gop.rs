@@ -125,6 +125,13 @@ impl Gop {
         }
     }
 
+    /// Whether the next byte starts a line: the console hasn't drawn a character since it started,
+    /// restarted, or wrote a line feed with [`write`](Self::write). A full row doesn't end its
+    /// line, which goes on on the next row.
+    pub fn ends_line(&self) -> bool {
+        self.column == 0
+    }
+
     /// Writes `bytes` as text on the current row, as [`write`](Self::write) does, but drops what
     /// doesn't fit on the row instead of wrapping it, so it scrolls nothing away. A line feed ends
     /// the text.

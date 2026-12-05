@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use hv_acpi::dmar::{Dmar as Table, RemappingStructure};
-use hv_mm::table::dmar::{Rmrr, Unit};
+use hv_mm::table::iommu::{Reserved, Unit};
 use vstd::prelude::*;
 
 use crate::drhd::{self, Drhd};
@@ -36,7 +36,7 @@ pub struct Dmar {
     /// Each unit's registers, in the order of `units`: their base and the DRHD's size field.
     pub windows: Vec<Unit>,
     /// The memory that devices keep using for DMA (the RMRRs): each one's first and last byte.
-    pub rmrrs: Vec<Rmrr>,
+    pub rmrrs: Vec<Reserved>,
     /// The end of the entry identity map, which reaches the units' registers.
     pub identity_end: u64,
 }
@@ -84,7 +84,7 @@ pub fn take(table: Option<&[u8]>, identity_end: u64, without_catch_all: bool) ->
     };
     let mut units: Vec<Drhd> = Vec::new();
     let mut windows: Vec<Unit> = Vec::new();
-    let mut rmrrs: Vec<Rmrr> = Vec::new();
+    let mut rmrrs: Vec<Reserved> = Vec::new();
     for structure in table.structures()
         invariant
             spec::paired(units@, windows@),
@@ -98,7 +98,7 @@ pub fn take(table: Option<&[u8]>, identity_end: u64, without_catch_all: bool) ->
             },
             // The limit is the region's last byte.
             RemappingStructure::Rmrr(region) => {
-                rmrrs.push(Rmrr { base: region.base, last: region.limit });
+                rmrrs.push(Reserved { base: region.base, last: region.limit });
             },
             _ => {},
         }

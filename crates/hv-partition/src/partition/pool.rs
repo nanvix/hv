@@ -127,7 +127,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::proofs::lemma_quarantine_kept(before, *self);
                 super::coverage::lemma_covers_root_same(before, *self);
                 super::pool_side::lemma_hidden_same(before, *self);
-                super::o1::table::lemma_extends(
+                super::o1::table::lemma_extends::<E::F>(
                     before.root.ept.history(),
                     hidden.root.ept.history(),
                     self.root.ept.history(),
@@ -167,7 +167,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 super::proofs::lemma_quarantine_kept(before, *self);
                 super::coverage::lemma_covers_root_same(before, *self);
                 super::pool_side::lemma_hidden_same(before, *self);
-                super::o1::table::lemma_extends(
+                super::o1::table::lemma_extends::<E::F>(
                     before.root.ept.history(),
                     hidden.root.ept.history(),
                     self.root.ept.history(),
