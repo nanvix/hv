@@ -401,7 +401,9 @@ main.
     was.
   - Inside it: the slot protocol (hold, run, park), `hv_vp::child::run` (the entry checks before every entry, T8),
     the exit loaders, the VP policy and register calls, the shootdown, and the mitigation choice.
-  - The glue's `child::Host` keeps what the dispatcher's contract names across `prepare`, `handle` and `leave`.
+  - The glue's `child::Host` keeps what the dispatcher's contract names across `handle` and `leave`. The
+    register-page fields that its `inputs` reads go into the record only through hv-vp's verified
+    `inputs::take`.
 
 | Obligation | Checked by |
 |---|---|
