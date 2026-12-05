@@ -21,6 +21,8 @@ toml = "1.2.3"
 [dev-dependencies]
 # Its persistent log region, which the tests lay out as hv does.
 hv-console = { path = "../../crates/hv-console" }
+# hvloader's reading of the one-shot, which the tests check the runner's against.
+hvloader-core = { path = "../../crates/hvloader-core" }
 
 [lints]
 workspace = true
