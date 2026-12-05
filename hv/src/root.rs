@@ -39,7 +39,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use hv_boot::regions::Region as MapRegion;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
-use hv_partition::root::cr::{CR0_NW, CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
+use hv_partition::root::cr::{CR0_NW, cr0_owned, cr0_shadow, cr4_owned};
 use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
 use hv_virt::block::ControlBlock;
@@ -48,7 +48,7 @@ use hv_virt::event::{self, Injection};
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Reg, Segment};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{self, Recorded, Reflection};
 use hv_vmx::block::Block;
@@ -540,23 +540,6 @@ fn cache_disable(block: &Block) {
         // SAFETY: only CD and NW change, and caching stays coherent with NW clear: hv relies on
         // coherent memory, not on its caches being on, and CD with NW clear is a valid CR0.
         unsafe { cr::write_cr0(wanted) };
-    }
-}
-
-/// hv's CR0 bits in the root, PE, NW, and PG, with read shadow `shadow`: the vCPU's own, so that
-/// only its writes that change one exit (`hv_partition::root::cr`).
-fn cr0_owned(shadow: u64) -> Owned {
-    Owned {
-        mask: CR0_OWNED,
-        shadow,
-    }
-}
-
-/// hv's CR4 bits in the root, which the root reads as clear.
-fn cr4_owned() -> Owned {
-    Owned {
-        mask: CR4_OWNED,
-        shadow: CR4_SHADOW,
     }
 }
 

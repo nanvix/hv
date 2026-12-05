@@ -10,8 +10,9 @@ use hvloader_core::persist;
 use uefi::boot::{self, MemoryType};
 use uefi::mem::memory_map::MemoryMap as _;
 use uefi::runtime::{self, VariableAttributes, VariableVendor};
-use uefi::{CStr16, cstr16, guid, println};
+use uefi::{CStr16, cstr16, guid};
 
+use crate::console::println;
 use crate::memory::Allocation;
 
 /// The variable that keeps the region's address.

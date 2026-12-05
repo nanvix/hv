@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 hv-abi = { path = "../crates/hv-abi" }
+hv-bm-format = { path = "../crates/hv-bm-format" }
 hvloader-core = { path = "../crates/hvloader-core" }
 uefi = { version = "0.41.0", features = ["alloc", "global_allocator", "panic_handler"] }
 uefi-raw = "0.17.0"

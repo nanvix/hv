@@ -150,7 +150,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 &&& e.mapping == cached_mapping(tr, gpa)
             }
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// What `o1_read` allows a CPU is what `lemma_t4` needs of its reads: each translation is one
     /// that a memory of its partition's EPT holds, from the memory at which the generation of the
     /// CPU's pair began on. The ports' `lemma_translated` takes a walk's translation to the
