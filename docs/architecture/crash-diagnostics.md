@@ -59,6 +59,8 @@ has stopped, and answers no kick.
 Every report starts with the same record, `hv: error: fatal error; hv stops`, which the reporting CPU logs once
 it has taken the log over, whatever `log` in `hv.toml` says, and before the report's own lines: a panic, an
 exception, a machine check, the watchdog, or hv's refusal to start (`hv: error: hv refuses to start: ...`).
+The take-over first ends the line of a record that the error cut short, or that a stopped CPU left, so the
+record always starts a line of its own; crash-reboot panics in the middle of a record to check it.
 No other record starts with `fatal error; hv stops`, and the next boot replays it as `hv: error: previous boot:
 fatal error; hv stops`. So a log that holds it, as a record of its own boot, ends in a fatal stop, and the line
 after it says why. The bare-metal ladder's runner tells a stop from a hang by it, in the log that a lost boot left

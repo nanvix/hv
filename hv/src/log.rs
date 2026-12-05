@@ -326,6 +326,7 @@ fn flush(phys: u64, start: u64) {
 /// release them. From then on, the calling CPU's records always reach them, and other CPUs'
 /// records only reach the serial console. After that fallback, the report is best-effort: the late
 /// record and the report may write the ring, the screen, and the region at once while hv goes down.
+/// The take-over ends the line of a record that won't go on, so that the report starts its own.
 pub fn take_over() {
     let me = percpu::current().index + 1;
     let taken = tsc::wait(TAKE_OVER_MICROSECONDS, || {
@@ -338,6 +339,43 @@ pub fn take_over() {
     if !taken {
         BUSY.store(me | FATAL, Ordering::Release);
     }
+    end_line();
+}
+
+/// Ends the line that a record left unfinished in the log ring or the persistent log region, as
+/// one that a fatal error interrupts or a stopped CPU never ends does, so that the report starts a
+/// line of its own there (`stop::fatal`'s first line), and on the consoles. The caller holds `BUSY`
+/// for good.
+fn end_line() {
+    let persistent = PERSISTENT.load(Ordering::Acquire);
+    let ring = &raw const RING;
+    // SAFETY: the caller holds `BUSY`, which makes these the only references to the ring and to
+    // the region, which `start_persistent` adopted if `persistent` isn't 0.
+    let (open, start) = unsafe {
+        let region = (persistent != 0).then(|| (*mapped::<Region>(persistent)).log());
+        let open = !ends_line(&*ring) || region.is_some_and(|log| !ends_line(log));
+        (open, region.map(LogRing::written))
+    };
+    if open {
+        // The consoles never fail.
+        let _ = Consoles {
+            exclusive: true,
+            persistent,
+        }
+        .write_str("\n");
+        if let Some(start) = start {
+            flush(persistent, start);
+        }
+    }
+}
+
+/// Whether `ring`'s stream ends a line: it's empty, or its last byte is a line break.
+fn ends_line(ring: &LogRing) -> bool {
+    let mut last = *b"\n";
+    if let Some(position) = ring.written().checked_sub(1) {
+        ring.read(position, &mut last, 0);
+    }
+    last[0] == b'\n'
 }
 
 /// Whether the CPU whose index plus 1 is `owner` has stopped for good: its record never goes on.
