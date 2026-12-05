@@ -59,7 +59,7 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         ),
         Some(Ok(_)) => Prediction::pass(
             IDS[1],
-            "no \\_S5_ in the DSDT: hv drops every sleep request",
+            "hv reads no S5 sleep types from the DSDT, so it drops every sleep request",
         ),
         Some(Err(refusal)) => Prediction::refuse(IDS[1], refusal.to_string()),
     };
