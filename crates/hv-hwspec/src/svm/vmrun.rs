@@ -177,8 +177,8 @@ pub open spec fn vintr_modeled() -> u64 {
 /// word sets at most INTERRUPT_SHADOW (bit 0); no VMCB clean bit is set (§15.15.1); and
 /// TLB_CONTROL is 00h or 01h, the encodings that don't need flush by ASID (§15.16.1, Table 15-9).
 /// On a processor without SPEC_CTRL virtualization (`caps`), SPEC_CTRL's field (2E0h) is zero:
-/// the processor doesn't define it, and the APM treats undefined VMCB fields as SBZ (§15.15.1),
-/// which software that sets them gets "undefined behavior" for.
+/// the processor doesn't define it, the APM treats undefined VMCB fields as SBZ (§15.15.1), and
+/// setting an SBZ bit "results in undefined behavior".
 pub open spec fn vmcb_modeled(caps: SvmCaps, v: Vmcb) -> bool {
     &&& v.control.nested_control == 1
     &&& v.control.virtualization_extensions == 0
