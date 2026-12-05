@@ -219,10 +219,10 @@ pub unsafe fn list(madt: &Madt) -> usize {
     if bits.is_none() {
         error!("{NoSmtLevel}");
     }
-    let processors: Vec<u32> = madt
-        .entries()
-        .filter_map(|entry| entry.enabled_processor())
-        .collect();
+    // The boot pool never frees, so the vector takes its full size at once rather than growing.
+    let enabled = || madt.entries().filter_map(|entry| entry.enabled_processor());
+    let mut processors = Vec::with_capacity(enabled().count());
+    processors.extend(enabled());
     let mut ids = [0; MAX_CPUS];
     let (count, more) = topology::list(&processors, bsp, bits, &mut ids);
     let cpus = &raw mut CPUS;
