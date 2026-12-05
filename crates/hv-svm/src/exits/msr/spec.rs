@@ -36,6 +36,9 @@ pub open spec fn faults(g: Guest, bits: u64) -> bool {
 
 /// Guest `g` once its RDMSR of IA32_EFER, of `len` bytes, completes: EDX:EAX holds EFER, and the
 /// high halves of RAX and RDX are clear, as RDMSR leaves them in 64-bit mode (APM Vol. 3, RDMSR).
+/// Outside 64-bit mode no instruction reads those halves, and the architecture leaves them
+/// undefined there (SDM Vol. 1, the general-purpose registers in 64-bit mode), so clearing them is
+/// one of the values that the processor may leave, as hv-vp's emulated RDMSRs leave them.
 pub open spec fn read(g: Guest, len: u8) -> Guest {
     let efer = g.reg(Reg::Efer);
     completed(g.with_reg(Reg::Gpr(0), efer & 0xffff_ffff).with_reg(Reg::Gpr(2), efer >> 32), len)
