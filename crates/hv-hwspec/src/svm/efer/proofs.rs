@@ -1,9 +1,10 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about a WRMSR to EFER: one that doesn't fault leaves only bits whose features are
-//! supported, so that VMRUN accepts the EFER that it leaves in a guest's VMCB (`caps::efer_ok`)
-//! where a VMM narrowed the processor's features, and it keeps LMA.
+//! Lemmas about a WRMSR to EFER: one that doesn't fault leaves no reserved bit, whatever supported
+//! bits a caller passes, and only bits whose features are supported, so that VMRUN accepts the
+//! EFER that it leaves in a guest's VMCB (`caps::efer_ok`) where a VMM narrowed the processor's
+//! features, and it keeps LMA.
 
 use vstd::prelude::*;
 
@@ -21,11 +22,26 @@ pub proof fn lemma_written_ok(caps: SvmCaps, supported: u64, cr0: u64, efer: u64
     ensures
         efer_ok(caps, efer_after_write(value)),
 {
-    let s = caps.efer_supported;
+    let (s, r) = (caps.efer_supported, efer_reserved());
     assert((value & !0xfeu64) & !s == 0) by (bit_vector)
         requires
-            value & !(supported | 0xfeu64) == 0,
+            value & !((supported & !r) | 0xfeu64) == 0,
             supported & !s == 0,
+    ;
+}
+
+/// A WRMSR to EFER that doesn't fault leaves no reserved bit set (`caps::efer_reserved`), whatever
+/// supported bits `supported` are: the MBZ bits fault, and bits 7:1 read as zero.
+pub proof fn lemma_written_unreserved(supported: u64, cr0: u64, efer: u64, value: u64)
+    requires
+        !efer_write_faults(supported, cr0, efer, value),
+    ensures
+        efer_after_write(value) & efer_reserved() == 0,
+{
+    let r = efer_reserved();
+    assert((value & !0xfeu64) & r == 0) by (bit_vector)
+        requires
+            value & !((supported & !r) | 0xfeu64) == 0,
     ;
 }
 

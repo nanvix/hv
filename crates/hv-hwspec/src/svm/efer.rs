@@ -18,6 +18,8 @@ use vstd::prelude::*;
 
 #[cfg(verus_only)]
 use crate::bits::*;
+#[cfg(verus_only)]
+use crate::svm::caps::efer_reserved;
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -44,11 +46,12 @@ pub open spec const EFER_RAZ: u64 = 0xfe;
 /// Whether a WRMSR of `value` to EFER, which holds `efer`, faults (#GP(0)) on a processor whose
 /// CR0 is `cr0` and that supports the features of EFER's bits `supported` (§3.1.7, Table 14-5).
 /// It faults when it would:
-/// - set a bit outside `supported` but bits 7:1, which read as zero: a bit that must be zero (MBZ:
-///   63:25, 23:22, 19, 16, and 9, `caps::efer_reserved`), or the enable bit of a feature that the
-///   processor doesn't support ("Attempting to set an enable bit for a feature that is not
-///   supported by the processor will result in a #GP(0) exception"), such as LMSLE where
-///   Fn8000_0008_EBX[EferLmlseUnsupported] (bit 20) is set ("attempting to set EFER.LMSLE =1
+/// - set a bit that must be zero (MBZ: 63:25, 23:22, 19, 16, and 9, `caps::efer_reserved`),
+///   whatever `supported` says;
+/// - set another bit outside `supported` but bits 7:1, which read as zero: the enable bit of a
+///   feature that the processor doesn't support ("Attempting to set an enable bit for a feature
+///   that is not supported by the processor will result in a #GP(0) exception"), such as LMSLE
+///   where Fn8000_0008_EBX[EferLmlseUnsupported] (bit 20) is set ("attempting to set EFER.LMSLE =1
 ///   causes a #GP exception"), or SVME where VM_CR.SVMDIS is set (`enable::svme_settable`), which
 ///   `supported` leaves out there;
 /// - change LMA ("When writing the EFER register the value of this bit must be preserved. [...] An
@@ -57,7 +60,7 @@ pub open spec const EFER_RAZ: u64 = 0xfe;
 /// - change LME while CR0.PG (bit 31) is 1 (Table 14-5: "EFER.LME 0 → 1: If (CR0.PG=1) then
 ///   #GP(0); 1 → 0: If (CR0.PG=1) then #GP(0)").
 pub open spec fn efer_write_faults(supported: u64, cr0: u64, efer: u64, value: u64) -> bool {
-    ||| value & !(supported | EFER_RAZ) != 0
+    ||| value & !((supported & !efer_reserved()) | EFER_RAZ) != 0
     ||| value & EFER_LMA != efer & EFER_LMA
     ||| value & EFER_LME != efer & EFER_LME && bit(cr0, 31)
 }
