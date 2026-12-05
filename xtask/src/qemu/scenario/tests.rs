@@ -40,12 +40,33 @@ fn usb_scenarios_lay_their_root_disk_out_as_the_usb_image() {
     let root = "timeout-secs = 1\ndebug-exit = 0x10\n[root]\ndisk = \"target/images/root.raw\"\n\
         boot = \"target/images/root-boot\"\n";
     let usb = |text: &str| Scenario::parse(&format!("{root}{text}")).map(|scenario| scenario.usb);
-    assert_eq!(usb("[usb]\n").unwrap().unwrap().bus, Bus::Usb);
+    let plain = usb("[usb]\n").unwrap().unwrap();
+    assert_eq!(
+        (plain.bus, plain.child, plain.results_mib),
+        (Bus::Usb, None, 64)
+    );
+    let stick = usb("[usb]\nchild = \"target/images/child.raw\"\nresults-mib = 128\n");
+    let stick = stick.unwrap().unwrap();
+    assert_eq!(stick.child.as_deref(), Some("target/images/child.raw"));
+    assert_eq!(stick.results_mib, 128);
     assert_eq!(
         usb("[usb]\nbus = \"nvme\"\n").unwrap().unwrap().bus,
         Bus::Nvme
     );
     assert!(usb("[usb]\nbus = \"sata\"\n").is_err());
+    // HVRESULTS's size fits an image's, so its bytes can't overflow.
+    for mib in ["63", "65537", "17592186044480"] {
+        let error = usb(&format!("[usb]\nresults-mib = {mib}\n")).err();
+        let error = error.map(|error| error.to_string()).unwrap_or_default();
+        assert!(error.contains("from 64 to 65536"), "{mib}: {error:?}");
+    }
+    assert_eq!(
+        usb("[usb]\nresults-mib = 65536\n")
+            .unwrap()
+            .unwrap()
+            .results_mib,
+        65536
+    );
     let error = Scenario::parse("timeout-secs = 1\ndebug-exit = 0x10\n[usb]\n").err();
     let error = error.map(|error| error.to_string()).unwrap_or_default();
     assert!(error.contains("needs a [root] disk"), "{error:?}");

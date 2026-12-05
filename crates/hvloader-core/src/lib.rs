@@ -6,6 +6,7 @@ extern crate alloc;
 
 pub mod config;
 pub mod elf;
+pub mod oneshot;
 pub mod paging;
 pub mod persist;
 pub mod toml;

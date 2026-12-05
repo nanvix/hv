@@ -23,6 +23,7 @@ fn leaf1(family: u32, model: u32) -> u32 {
 const INTEL: Enumerated = Enumerated {
     vendor: [0x756e_6547, 0x4965_6e69, 0x6c65_746e],
     leaf1_eax: 0x0009_0670,
+    leaf1_ecx: 0,
     leaf7_edx: 0,
     leaf7_2_edx: 0,
     arch_capabilities: 0,
@@ -88,6 +89,7 @@ fn a_cpu_without_arch_capabilities_takes_every_mitigation_that_it_has() {
         zenbleed: false,
         suppress_nobr_pred: false,
         op_cache_fix: false,
+        shared_btb_fix: false,
         fp_denorm_fix: false,
         clear_divider: false,
     };
@@ -398,6 +400,7 @@ fn a_zen_4_cpu_takes_automatic_ibrs_verw_and_ibpb_after_a_childs_exits() {
         zenbleed: false,
         suppress_nobr_pred: false,
         op_cache_fix: false,
+        shared_btb_fix: false,
         fp_denorm_fix: false,
         clear_divider: false,
     };
@@ -661,5 +664,83 @@ fn lfence_is_made_serializing_on_amd_unless_it_always_is() {
     assert!(
         !INTEL.choose().lfence_serialize,
         "LFENCE is serializing on Intel's CPUs"
+    );
+}
+
+#[test]
+fn zen_4_takes_erratum_1485s_workaround_by_model() {
+    let cpu = |model: u32| Enumerated {
+        leaf1_eax: leaf1(0x19, model),
+        ..amd_cpu(0x19)
+    };
+    for model in [0x10, 0x11, 0x18, 0x1f, 0x60, 0x61, 0x74, 0x7f, 0xa0, 0xaf] {
+        assert!(
+            cpu(model).choose().shared_btb_fix,
+            "Zen 4, model {model:#x}"
+        );
+    }
+    for model in [0x00, 0x0f, 0x20, 0x21, 0x5f, 0xb0] {
+        assert!(
+            !cpu(model).choose().shared_btb_fix,
+            "Zen 3, or no Zen 4, model {model:#x}"
+        );
+    }
+    let zen5 = Enumerated {
+        leaf1_eax: leaf1(0x1a, 0x11),
+        ..amd_cpu(0x1a)
+    };
+    assert!(
+        !zen5.choose().shared_btb_fix,
+        "Linux's list is family 19h's"
+    );
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0x19, 0x11),
+        ..INTEL
+    };
+    assert!(!intel.choose().shared_btb_fix, "the workaround is AMD's");
+}
+
+#[test]
+fn zen_2s_and_zen_4s_bits_are_left_to_an_outer_hypervisor() {
+    let nested = |e: Enumerated| {
+        Enumerated {
+            leaf1_ecx: HYPERVISOR,
+            ..e
+        }
+        .choose()
+    };
+    let zen2 = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x31),
+        ..amd_cpu(0x17)
+    };
+    let bare = zen2.choose();
+    assert!(bare.zenbleed && bare.suppress_nobr_pred && bare.op_cache_fix);
+    let m = nested(zen2);
+    assert!(
+        !m.zenbleed && !m.suppress_nobr_pred && !m.op_cache_fix,
+        "the outer hypervisor owns Zen 2's bits"
+    );
+    assert!(
+        m.lfence_serialize,
+        "Linux sets LFENCE_SERIALIZE under a hypervisor too"
+    );
+    let zen4 = Enumerated {
+        leaf1_eax: leaf1(0x19, 0x11),
+        ..amd_cpu(0x19)
+    };
+    assert!(zen4.choose().shared_btb_fix);
+    assert!(
+        !nested(zen4).shared_btb_fix,
+        "the outer hypervisor owns Zen 4's bit"
+    );
+    let zen1 = nested(amd_cpu(0x17));
+    assert!(
+        zen1.fp_denorm_fix && zen1.clear_divider,
+        "Linux sets Zen 1's fix against FPDSS under a hypervisor too"
+    );
+    assert_eq!(
+        nested(INTEL),
+        INTEL.choose(),
+        "nothing changes on Intel's CPUs"
     );
 }
