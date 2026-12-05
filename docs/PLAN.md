@@ -1353,8 +1353,7 @@ under TCG in CI, and nested SVM under WHPX on the AMD development host.
 - **VMM:** `openvmm-backend-spike` → `hv-abi-v0`.
 - **Gate:** `nested-vmx-probe`. Do it early: it de-risks the whole development environment.
 - **CI:** `ci-pipeline`.
-- **AMD (M8):** `svm-backend` started beside the DispatchVp chain, on the AMD development host (owner, 2026-12-04),
-  and joined the critical path on 2026-12-05 (above).
+- **AMD (M8):** `svm-backend` runs beside the DispatchVp chain, on the AMD development host (owner, 2026-12-04).
 
 ### 9.4 Todo details
 
