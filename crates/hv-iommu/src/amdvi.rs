@@ -8,4 +8,6 @@
 //! publication 48882, revision 3.11 (April 2026), whose license allows citing it but not copying
 //! it.
 
+pub mod mmio;
 pub mod regs;
+pub mod unit;
