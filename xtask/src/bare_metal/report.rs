@@ -324,7 +324,8 @@ fn markdown(facts: &Facts) -> String {
 /// in hv or in the probe.
 fn comparison(md: &mut String, found: &Comparison) {
     let probe = found.probe;
-    if found.mismatches.is_empty() && found.unpredicted.is_empty() {
+    let clear = [&found.mismatches, &found.unpredicted, &found.unseen];
+    if clear.iter().all(|lines| lines.is_empty()) {
         let _ = writeln!(md, "  - As boot {probe:04}'s probe predicts.");
     }
     for mismatch in &found.mismatches {
@@ -333,9 +334,17 @@ fn comparison(md: &mut String, found: &Comparison) {
     for refusal in &found.unpredicted {
         let _ = writeln!(md, "  - No check predicts: {refusal}");
     }
+    let ids = |ids: &[String]| ids.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>();
     if !found.unknown.is_empty() {
-        let ids: Vec<_> = found.unknown.iter().map(|id| format!("`{id}`")).collect();
-        let _ = writeln!(md, "  - The probe couldn't decide: {}", ids.join(", "));
+        let unknown = ids(&found.unknown).join(", ");
+        let _ = writeln!(md, "  - The probe couldn't decide: {unknown}");
+    }
+    if !found.unseen.is_empty() {
+        let unseen = ids(&found.unseen).join(", ");
+        let _ = writeln!(
+            md,
+            "  - Unseen, as hv overwrote records that may hold them: {unseen}"
+        );
     }
     let cpus: Vec<_> = (found.cpus_without_children.iter())
         .map(|(x2apic, index)| match index {

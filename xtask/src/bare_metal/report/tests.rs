@@ -8,7 +8,8 @@ use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
 
 use super::super::bundle::Bundle;
 use super::super::hvlog::Source;
-use super::{facts, markdown, write};
+use super::super::predict::Comparison;
+use super::{comparison, facts, markdown, write};
 
 const PLAN: &str = r#"
 format = 1
@@ -512,4 +513,17 @@ fn compares_each_boot_with_the_last_probe_only() {
     assert_eq!(facts.logs[0].source, Some(Source::NextCopy));
     assert!(facts.logs[0].predictions.is_none());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shows_what_a_log_may_have_lost() {
+    let mut md = String::new();
+    let found = Comparison {
+        unseen: vec!["survey-smt".into()],
+        children_on_every_cpu: Some(true),
+        ..Comparison::default()
+    };
+    comparison(&mut md, &found);
+    let line = "  - Unseen, as hv overwrote records that may hold them: `survey-smt`\n";
+    assert_eq!(md, line);
 }
