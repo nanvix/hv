@@ -11,7 +11,7 @@ use hv_hwspec::svm::caps::SvmCaps;
 use vstd::prelude::*;
 
 use crate::bits::{bit, bits, mask};
-use crate::vmcb::{Control, Save, Vmcb};
+use crate::vmcb::{Control, Save};
 
 #[cfg(test)]
 mod tests;
@@ -151,30 +151,36 @@ pub fn nested_ok(caps: &SvmCaps, c: &Control, s: &Save) -> (r: bool)
         && phys_addr_ok(caps, c.nested_cr3) && pat_ok(s.g_pat)
 }
 
-/// `vmrun::vmcb_modeled`: VMCB `v` is within the model of VMRUN's checks.
-pub fn vmcb_modeled(caps: &SvmCaps, v: &Vmcb) -> (r: bool)
+/// `vmrun::vmcb_modeled`: a VMCB with control area `c` and state-save area `s` is within the model
+/// of VMRUN's checks.
+pub fn vmcb_modeled(caps: &SvmCaps, c: &Control, s: &Save) -> (r: bool)
     ensures
-        r == hv_hwspec::svm::vmrun::vmcb_modeled(*caps, v@),
+        r == hv_hwspec::svm::vmrun::vmcb_modeled(
+            *caps,
+            hv_hwspec::svm::vmcb::Vmcb { control: c@, save: s@ },
+        ),
 {
-    let c = &v.control;
     let vintr = mask(3, 0) | mask(8, 8) | mask(20, 16) | mask(24, 24) | mask(39, 32);
     c.nested_control == 1 && c.virtualization_extensions == 0 && c.virtual_interrupt & !vintr == 0
         && c.interrupt_state & !1u64 == 0 && c.vmcb_clean == 0 && c.tlb_control <= 1 && (bit(
         caps.features as u64,
         20,
-    ) || v.save.spec_ctrl == 0)
+    ) || s.spec_ctrl == 0)
 }
 
-/// `vmrun::vmrun_checks_pass`: VMRUN with VMCB `v` passes its consistency checks, and enters the
-/// guest rather than exiting with VMEXIT_INVALID.
-pub fn vmrun_checks_pass(caps: &SvmCaps, v: &Vmcb) -> (r: bool)
+/// `vmrun::vmrun_checks_pass`: VMRUN with a VMCB whose control area is `c` and whose state-save
+/// area is `s` passes its consistency checks, and enters the guest rather than exiting with
+/// VMEXIT_INVALID. The areas needn't be a VMCB's own: the entry checks compose them.
+pub fn vmrun_checks_pass(caps: &SvmCaps, c: &Control, s: &Save) -> (r: bool)
     requires
         caps.phys_width < 64,
     ensures
-        r == hv_hwspec::svm::vmrun::vmrun_checks_pass(*caps, v@),
+        r == hv_hwspec::svm::vmrun::vmrun_checks_pass(
+            *caps,
+            hv_hwspec::svm::vmcb::Vmcb { control: c@, save: s@ },
+        ),
 {
-    vmcb_modeled(caps, v) && save_ok(caps, &v.save) && control_ok(caps, &v.control, &v.save)
-        && nested_ok(caps, &v.control, &v.save)
+    vmcb_modeled(caps, c, s) && save_ok(caps, s) && control_ok(caps, c, s) && nested_ok(caps, c, s)
 }
 
 } // verus!

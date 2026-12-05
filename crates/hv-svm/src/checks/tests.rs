@@ -39,7 +39,7 @@ fn passes_on(spec_ctrl: bool, change: impl FnOnce(&mut Vmcb)) -> bool {
     (s.efer, s.cr0, s.cr4) = (0x1500, 0x8000_0011, 0x20);
     (s.cs.attributes, s.g_pat) = (0x29b, 0x0007_0406_0007_0406);
     change(&mut v);
-    vmrun_checks_pass(&caps(spec_ctrl), &v)
+    vmrun_checks_pass(&caps(spec_ctrl), &v.control, &v.save)
 }
 
 /// `passes_on` a processor without GuestSpecCtrl.
