@@ -4,6 +4,7 @@
 //! A bundle's report (docs/bare-metal.md, "Reports"): `report.md` for people and agents, and
 //! `facts.json`, the same facts for tools.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write as _};
@@ -295,11 +296,7 @@ fn markdown(facts: &Facts) -> String {
                 "- Boot {seq:04}: hv stopped before it took the persistent log region over"
             ),
             (Some(source), Some(hv)) => {
-                let from = if source == Source::Followed {
-                    "hv.log".to_owned()
-                } else {
-                    format!("boot {:04}'s copy", seq + 1)
-                };
+                let from = from(source, seq);
                 match &hv.stop {
                     Some(stop) => writeln!(md, "- Boot {seq:04} stopped ({from}): {stop}"),
                     None => writeln!(
@@ -321,6 +318,7 @@ fn markdown(facts: &Facts) -> String {
     if facts.logs.is_empty() {
         md += "None.\n";
     }
+    failures(&mut md, facts);
     md += "\n## Problems reading the bundle\n\n";
     for problem in facts.problems {
         let _ = writeln!(md, "- {problem}");
@@ -329,6 +327,92 @@ fn markdown(facts: &Facts) -> String {
         md += "None.\n";
     }
     md
+}
+
+/// The results of a step that failed, whose boots' last lines the report shows.
+const FAILED: [&str; 3] = ["failed", "timeout", "hung"];
+
+/// For each boot of each step that failed, each attempt's, the last lines of its logs: hv's, the
+/// journal's, and the output of each test that didn't pass.
+fn failures(md: &mut String, facts: &Facts) {
+    *md += "\n## Failures\n";
+    let failed = (facts.steps.iter()).filter(|step| FAILED.contains(&step.result));
+    let boots: Vec<_> = failed
+        .flat_map(|step| {
+            // The state keeps a retried step's last attempt's boots only, but the earlier attempts'
+            // boots stay in the bundle, and their summaries name the step.
+            let name = Some(step.step.name.as_str());
+            let named = (facts.boots.iter())
+                .filter(move |boot| boot.summary.as_ref().and_then(|s| s.step.as_deref()) == name)
+                .map(|boot| boot.seq);
+            let seqs: BTreeSet<_> = step.boots.iter().copied().chain(named).collect();
+            seqs.into_iter().map(move |seq| (step, seq))
+        })
+        .collect();
+    for (step, seq) in &boots {
+        let _ = writeln!(
+            md,
+            "\n### `{}`: {}, boot {seq:04}",
+            step.step.name, step.result
+        );
+        let Some(index) = facts.boots.iter().position(|boot| boot.seq == *seq) else {
+            *md += "\nThe bundle has no directory for this boot.\n";
+            continue;
+        };
+        let boot = &facts.boots[index];
+        // The step's stage stands in for a summary that didn't survive.
+        let stage = (boot.summary.as_ref()).map_or(step.step.stage.as_str(), |s| s.stage.as_str());
+        if stage == "hv" {
+            match hvlog::of(facts.boots, index) {
+                Some((Source::Untouched, _)) => {
+                    *md += "\nhv stopped before it took the persistent log region over.\n";
+                }
+                Some((source, text)) => {
+                    let lines: Vec<_> = text.lines().collect();
+                    let last = &lines[lines.len().saturating_sub(bundle::TAIL)..];
+                    let last: String = last.iter().map(|line| format!("{line}\n")).collect();
+                    excerpt(md, &format!("hv's log, from {}", from(source, *seq)), &last);
+                }
+                None => *md += "\nNo log of hv survived.\n",
+            }
+        }
+        if let Some(journal) = &boot.journal {
+            excerpt(md, "The journal", journal);
+        }
+        for test in boot.tests.iter().filter(|test| test.result != "passed") {
+            if let Some(output) = &test.output {
+                excerpt(md, &format!("`{}`'s output", test.test), output);
+            }
+        }
+    }
+    if boots.is_empty() {
+        *md += "\nNone.\n";
+    }
+}
+
+/// The last lines of a log, `text`, under `title`, in a code block whose fence no line closes.
+/// A last line that a reset cut short ends the block all the same.
+fn excerpt(md: &mut String, title: &str, text: &str) {
+    let ticks = (text.split(|c| c != '`').map(str::len)).max().unwrap_or(0);
+    let fence = "`".repeat(ticks.max(2) + 1);
+    let cut = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let _ = write!(
+        md,
+        "\n{title}, its last lines:\n\n{fence}text\n{text}{cut}{fence}\n"
+    );
+}
+
+/// Where a boot of hv's log comes from: `hv.log`, or the next boot's copy of the region.
+fn from(source: Source, seq: u32) -> String {
+    if source == Source::Followed {
+        "hv.log".to_owned()
+    } else {
+        format!("boot {:04}'s copy", seq + 1)
+    }
 }
 
 /// A boot of hv's lines against the predictions, `found`: its mismatches first, since each is a bug
