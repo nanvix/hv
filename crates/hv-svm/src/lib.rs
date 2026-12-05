@@ -6,7 +6,8 @@
 //! run hv-virt's control blocks with VMRUN. For now, it holds the VMCB's layout, how the VMCB
 //! encodes hv-virt's view of a block, the control block's registers and its entry checks, the
 //! intercept filters, whose permission maps decide which port I/O and which MSR accesses exit, each
-//! CPU's guest ASIDs, and the decoder of the instructions whose intercepts it completes.
+//! CPU's guest ASIDs, and the fetch and the decoder of the instructions whose intercepts it
+//! completes.
 //!
 //! Section, table, and appendix numbers refer to the AMD64 Architecture Programmer's Manual,
 //! Volume 2 (APM), as in hv-hwspec's SVM model (`hv_hwspec::svm`).
@@ -19,6 +20,7 @@ pub mod block;
 pub mod checks;
 pub mod decode;
 pub mod exits;
+pub mod fetch;
 pub mod filter;
 pub mod intercepts;
 pub mod view;
