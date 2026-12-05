@@ -14,7 +14,8 @@ clap = { version = "4.6.0", features = ["derive"] }
 fatfs = { version = "0.3.6", default-features = false, features = ["alloc", "std"] }
 # A ladder stick's default plan must be one that its runner takes.
 hv-bm = { path = "../root/hv-bm" }
-# The bare-metal report reads hvloader's records as hvloader writes them.
+# The bare-metal report reads hvloader's records as hvloader writes them, and `cargo xtask qemu`
+# checks the bootinfo.bin files that scenarios copy out of HVRESULTS.
 hv-bm-format = { path = "../crates/hv-bm-format" }
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 serde = { version = "1.0.228", features = ["derive"] }
@@ -23,6 +24,7 @@ sha2 = { version = "0.11.3", default-features = false }
 toml = "1.2.3"
 
 [dev-dependencies]
+hv-abi = { path = "../crates/hv-abi" }
 # The hv.toml that scenarios with a [root] write must parse as hvloader parses it.
 hvloader-core = { path = "../crates/hvloader-core" }
 
