@@ -115,15 +115,19 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             matches!(kind, EntryType::Regular | EntryType::Directory),
             "{shown}: the bundle holds only files and directories"
         );
-        let mut parts = path.components();
-        let Some(Component::Normal(first)) = parts.next() else {
-            bail!("{shown}: not a path within the bundle");
+        // Plain names only, each one that Windows and Linux both take as a plain file's, so that
+        // nothing lands outside `into`, or in an NTFS stream or a device there.
+        let names = (path.components())
+            .map(|part| match part {
+                Component::Normal(name) => name.to_str().filter(|name| portable(name)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|names| !names.is_empty());
+        let Some(names) = names else {
+            bail!("{shown}: not a path within the bundle, of portable names");
         };
-        ensure!(
-            parts.all(|part| matches!(part, Component::Normal(_))),
-            "{shown}: not a path within the bundle"
-        );
-        let first = first.to_owned();
+        let first = names[0].to_owned();
         ensure!(
             *top.get_or_insert_with(|| first.clone()) == first,
             "{shown}: outside the run's directory"
@@ -149,6 +153,25 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
     );
     let top = top.context("the bundle is empty")?;
     Ok(into.join(top))
+}
+
+/// Whether `name` names the same plain file on Windows as on Linux: only POSIX's portable filename
+/// characters, so no NTFS stream (`:`); no trailing dot, which Windows drops; and no Windows device
+/// name, with or without an extension.
+fn portable(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let device = matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || (stem.len() == 4
+            && (stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    (1..=255).contains(&name.len())
+        && (name.bytes()).all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
+        && !name.ends_with('.')
+        && !device
 }
 
 /// Writes `contents` to a new file at `path`, under the directories that it needs.

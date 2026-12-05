@@ -270,6 +270,18 @@ fn unpacks_only_the_runs_own_files() {
             ("lab-a-001/link", EntryType::Symlink, ""),
             "only files and directories",
         ),
+        (
+            ("lab-a-001/plan.toml:hidden", EntryType::Regular, "x"),
+            "of portable names",
+        ),
+        (
+            ("lab-a-001/NUL.txt", EntryType::Regular, "x"),
+            "of portable names",
+        ),
+        (
+            ("lab-a-001/plan.", EntryType::Regular, "x"),
+            "of portable names",
+        ),
     ] {
         let packed = bundle(&dir, "lab-a-001", &[plan, entry]);
         let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
