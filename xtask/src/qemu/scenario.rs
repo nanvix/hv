@@ -260,7 +260,7 @@ impl Scenario {
         );
         ensure!(
             (esp.native_records.iter().flatten()).all(|record| {
-                record.ends_with("bootinfo.bin")
+                Path::new(record).file_name() == Some("bootinfo.bin".as_ref())
                     && esp.results.iter().flatten().any(|f| f == record)
             }),
             "[esp] native-records names only bootinfo.bin files that [esp] results lists"

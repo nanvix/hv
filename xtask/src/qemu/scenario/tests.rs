@@ -221,7 +221,7 @@ fn a_screen_check_has_a_marker_a_color_and_a_share() {
 #[test]
 fn native_records_are_bootinfo_files_that_results_lists() {
     let parse = |records: &str| {
-        let results = r#"results = ["boot/0000/bootinfo.bin", "boot/0000/hvloader.log"]"#;
+        let results = r#"results = ["boot/0000/bootinfo.bin", "boot/0000/notbootinfo.bin"]"#;
         let esp = format!("[esp]\n{results}\nnative-records = {records}\n");
         Scenario::parse(&format!("timeout-secs = 1\ndebug-exit = 0x10\n{esp}"))
     };
@@ -230,9 +230,10 @@ fn native_records_are_bootinfo_files_that_results_lists() {
         scenario.esp.native_records.as_deref(),
         Some(&["boot/0000/bootinfo.bin".to_owned()][..])
     );
+    // A record that results doesn't list, and a file that xtask doesn't take for a record.
     for records in [
         r#"["boot/0001/bootinfo.bin"]"#,
-        r#"["boot/0000/hvloader.log"]"#,
+        r#"["boot/0000/notbootinfo.bin"]"#,
     ] {
         let Err(error) = parse(records) else {
             panic!("{records} parsed");
