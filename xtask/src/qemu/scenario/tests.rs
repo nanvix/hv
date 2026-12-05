@@ -269,3 +269,30 @@ fn a_ladders_scenario_boots_its_own_stick_until_it_powers_off() {
     let debug_exit = debug_exit.err().map(|error| error.to_string());
     assert!(debug_exit.unwrap_or_default().contains("shutdown = true"));
 }
+
+#[test]
+fn native_records_are_bootinfo_files_that_results_lists() {
+    let parse = |records: &str| {
+        let results = r#"results = ["boot/0000/bootinfo.bin", "boot/0000/notbootinfo.bin"]"#;
+        let esp = format!("[esp]\n{results}\nnative-records = {records}\n");
+        Scenario::parse(&format!("timeout-secs = 1\ndebug-exit = 0x10\n{esp}"))
+    };
+    let scenario = parse(r#"["boot/0000/bootinfo.bin"]"#).unwrap();
+    assert_eq!(
+        scenario.esp.native_records.as_deref(),
+        Some(&["boot/0000/bootinfo.bin".to_owned()][..])
+    );
+    // A record that results doesn't list, and a file that xtask doesn't take for a record.
+    for records in [
+        r#"["boot/0001/bootinfo.bin"]"#,
+        r#"["boot/0000/notbootinfo.bin"]"#,
+    ] {
+        let Err(error) = parse(records) else {
+            panic!("{records} parsed");
+        };
+        assert!(
+            error.to_string().contains("native-records"),
+            "{records}: {error}"
+        );
+    }
+}
