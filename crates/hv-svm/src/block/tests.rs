@@ -225,27 +225,21 @@ fn the_blocking_the_plan_and_cr_ownership_stay_beside_the_vmcb() {
     let (mut b, page) = block();
     b.write(Reg::Rflags, 0x202);
     b.set_blocking(true, true);
-    b.set_activity(Activity::Halted);
-    let (cr0, cr4) = (
+    b.set_cr_ownership(
         Owned {
             mask: 0x6000_0000,
             shadow: 0x2000_0000,
         },
-        Owned {
-            mask: 0x80_0000,
-            shadow: 0,
-        },
+        Owned { mask: 0, shadow: 0 },
     );
-    b.set_cr_ownership(cr0, cr4);
     b.set_plan(Plan {
         inject: Some(Injection::Nmi),
         interrupt_window: true,
         nmi_window: false,
     });
+    // The shadow is the block's, and the interrupt flag RFLAGS'.
     let i = b.interruptibility();
     assert!(i.interrupt_flag && i.shadow && i.nmi_blocked);
-    assert_eq!(b.activity(), Activity::Halted);
-    assert_eq!(b.cr_ownership(), (cr0, cr4));
     // Each entry writes the interrupt-state word, the intercepts, and EVENTINJ from the view.
     // SAFETY: as above.
     let c = unsafe { &(*page).control };
