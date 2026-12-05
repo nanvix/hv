@@ -185,7 +185,7 @@ impl Cpu {
             final(self).spec_mitigations() == old(self).spec_mitigations(),
             final(self).spec_asids().spec_cpu() == old(self).spec_asids().spec_cpu(),
             final(self).spec_asids().spec_last() == old(self).spec_asids().spec_last(),
-            final(self).spec_asids().kept(old(self).spec_asids()),
+            requested ==> final(self).spec_asids().kept(old(self).spec_asids()),
             old(self).spec_asids().owed() ==> final(self).spec_asids().owed(),
             requested ==> final(self).spec_asids().flushed(Flush::All),
             !requested ==> final(self).spec_asids() == old(self).spec_asids(),
