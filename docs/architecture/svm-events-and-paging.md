@@ -64,8 +64,9 @@ instructions as on VMX.
     within the run. Where it fails, the outcome stays within the guest;
   - otherwise, the event that EXITINTINFO reports. A software event of the guest's own, INT n or INT3's and INTO's
     exceptions, needs its instruction's length, which EXITINTINFO lacks. A fault during its delivery leaves RIP at
-    the instruction, so the backend fetches and decodes it there, checks that it raises that event and has no LOCK,
-    and gives the event back with its length; a fetch that fails, or another instruction, makes the exit
+    the instruction, as hv-hwspec's exit model reads §15.7 (`first_exit_rip_ok`, which the owner reviews with the
+    other SVM models), so the backend fetches and decodes it there, checks that it raises that event and has no
+    LOCK, and gives the event back with its length; a fetch that fails, or another instruction, makes the exit
     unsupported. ICEBP always exits on its own intercept ([exits](svm-control-blocks.md#exits)), so a #DB there
     that isn't the backend's own injection is a hardware one, and needs no fetch.
 - **Interrupt window:** a virtual interrupt request (V_IRQ, with TPR ignored) and the VINTR intercept exit as soon as
