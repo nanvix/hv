@@ -66,9 +66,11 @@ const REPLAYED: &str = "previous boot: ";
 /// The levels that hv's records name after `hv: `, besides `error`.
 const LEVELS: [&str; 3] = ["warning: ", "debug: ", "trace: "];
 
-/// Whether the error `line` is one that hv goes on after: a device's DMA fault.
+/// Whether the error `line` is one that hv goes on after: what VT-d's fault handler logs, a
+/// device's DMA fault or the faults that a unit dropped (hv/src/vtd.rs). hv's other lines about a
+/// unit that are errors refuse to start.
 fn recoverable(line: &str) -> bool {
-    line.starts_with("VT-d unit ") && line.contains(" faulted")
+    line.starts_with("VT-d unit ")
 }
 
 /// Why the lost boot ended. `this` is the region as this boot found it, and `before` as the lost
