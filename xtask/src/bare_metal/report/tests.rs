@@ -608,3 +608,28 @@ fn shows_the_last_lines_of_each_failure() {
     assert!(!md.contains("line 10\n") && !md.contains("step 12\n"));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn shows_each_attempt_of_a_failed_step() {
+    // hv-release failed on boot 0001, and again on its retry's boot 0002, the only one that the
+    // state keeps.
+    let state =
+        (STATE.replace("lab-a-002", "lab-a-001")).replace(r#""boots": [1]"#, r#""boots": [2]"#);
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0001/journal.txt", "attempt 0\n"),
+        ("boot/0002/journal.txt", "attempt 1\n"),
+    ];
+    let dir = bundle("retries", &files);
+    let named = summary(1, "hv", false).replace(r#""step": null"#, r#""step": "hv-release""#);
+    fs::write(dir.join("boot/0001/boot.json"), named).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    let first = md.find("### `hv-release`: failed, boot 0001\n");
+    let second = md.find("### `hv-release`: failed, boot 0002\n");
+    assert!(first.is_some() && first < second, "{md}");
+    for part in ["```text\nattempt 0\n```", "```text\nattempt 1\n```"] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
+}
