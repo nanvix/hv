@@ -77,9 +77,9 @@ pub struct Ladder<'a> {
     pub state: State,
     /// Whether this boot came back from the step's `reboot`, which then passed.
     pub rebooted: bool,
-    /// Whether this boot hosts a step's attempt: each attempt starts on a boot of its own, so that a
-    /// boot's evidence belongs to one attempt, and a retry gets a clean machine.
-    hosts: bool,
+    /// The step's index and its attempt that this boot hosts, if any: each attempt starts on a boot
+    /// of its own, so that a boot's evidence belongs to one attempt, and a retry gets a clean machine.
+    pub hosted: Option<(usize, u32)>,
 }
 
 impl<'a> Ladder<'a> {
@@ -100,7 +100,7 @@ impl<'a> Ladder<'a> {
             boot,
             state,
             rebooted: false,
-            hosts: false,
+            hosted: None,
         };
         ladder.state.boots = ladder.boot.seq + 1;
         let action = match ladder.state.end {
@@ -156,7 +156,7 @@ impl<'a> Ladder<'a> {
             && self.boot.seq == launched;
         match self.state.status {
             Status::Launched if ours => {
-                self.hosts = true;
+                self.hosted = Some((self.state.step, self.state.attempt));
                 self.state.step_boots.push(self.boot.seq);
                 self.state.status = Status::Up;
                 let last = self.state.test.checked_sub(1).map(|test| &step.tests[test]);
@@ -181,6 +181,11 @@ impl<'a> Ladder<'a> {
             }
             Status::Launched => {
                 let lost = lost();
+                // A launch that hvloader couldn't boot, which booted the default in the same boot
+                // instead, makes this boot the attempt's.
+                if lost.seq == self.boot.seq {
+                    self.hosted = Some((self.state.step, self.state.attempt));
+                }
                 self.state.step_boots.push(lost.seq);
                 let first = self.state.step_boots.len() == 1;
                 match (step.expect, lost.cause) {
@@ -297,8 +302,11 @@ impl<'a> Ladder<'a> {
         self.state.test = 0;
         self.state.step_boots.clear();
         self.state.step_started = Some(time::format(self.boot.now));
-        if self.step().stage == Stage::Native && self.boot.stage == Stage::Native && !self.hosts {
-            self.hosts = true;
+        if self.step().stage == Stage::Native
+            && self.boot.stage == Stage::Native
+            && self.hosted.is_none()
+        {
+            self.hosted = Some((self.state.step, self.state.attempt));
             self.state.step_boots.push(self.boot.seq);
             self.state.status = Status::Up;
             return self.proceed();

@@ -17,7 +17,7 @@ use hv_bm::ladder::{Action, Boot, Cause, Ladder, Lost, REBOOT, Tested};
 use hv_bm::linux::{self, Params};
 use hv_bm::plan::{Expect, Plan, Stage};
 use hv_bm::records::{self, BootOutcome, BootRecord, TestRecord, TestResult, WrittenBy, boot_dir};
-use hv_bm::state::{State, Status};
+use hv_bm::state::{Outcome, State, Status};
 use hv_bm::{FORMAT, time};
 
 /// HVRESULTS, where hv-stick.service mounts it.
@@ -113,8 +113,15 @@ fn run() -> Result<Next> {
             cause: lost.cause.take().expect("taken once"),
         }
     });
+    // A launch that hvloader couldn't boot, so that it booted the default in the same boot, is this
+    // boot's own failure, which its record keeps.
+    let mut failure = None;
     if let (Some(lost), Some(before)) = (lost, &before) {
-        record_lost(results, &plan, before, lost)?;
+        if lost.seq == seq {
+            failure = lost.reason.map(|reason| (BootOutcome::Failed, reason));
+        } else {
+            record_lost(results, &plan, before, lost)?;
+        }
     }
     if ladder.rebooted {
         write_test(&dir, REBOOT, TestResult::Passed, None, None, None)?;
@@ -127,6 +134,12 @@ fn run() -> Result<Next> {
         efi_hv,
     );
     (record.start, record.fresh) = (Some(time::format(start)), fresh);
+    if let Some((step, attempt)) = ladder.hosted {
+        (record.step, record.attempt) = (Some(plan.steps[step].name.clone()), attempt);
+    }
+    if let Some((outcome, reason)) = failure {
+        (record.outcome, record.reason) = (outcome, Some(reason));
+    }
     let mut msr = params.stage == Stage::Native;
     let next = loop {
         records::write(
@@ -136,7 +149,6 @@ fn run() -> Result<Next> {
         match action {
             Action::Run { test, deadline } => {
                 let step = &plan.steps[ladder.state.step];
-                (record.step, record.attempt) = (Some(step.name.clone()), ladder.state.attempt);
                 // The probe reads the CPUs' MSRs in a native boot.
                 if std::mem::take(&mut msr) {
                     let _ = Command::new("modprobe").arg("msr").status();
@@ -177,6 +189,17 @@ fn run() -> Result<Next> {
             Action::End(_) => break Next::PowerOff,
         }
     };
+    // The ladder may end this boot's attempt without a test, as when it came up past the step's
+    // time, or up when the step expects hv to refuse.
+    let ended = (ladder.state.results.iter())
+        .find(|result| result.boots.contains(&seq) && result.result != Outcome::Passed);
+    if let Some(result) = ended.filter(|_| record.reason.is_none()) {
+        record.outcome = match result.result {
+            Outcome::Timeout => BootOutcome::Timeout,
+            _ => BootOutcome::Failed,
+        };
+        record.reason.clone_from(&result.reason);
+    }
     record.end = Some(time::format(now()));
     records::write_json(&dir.join("boot.json"), &record)?;
     Ok(next)
@@ -196,9 +219,23 @@ struct LostBoot {
 /// it ended.
 fn find_lost(results: &Path, plan: &Plan, before: Option<&State>, seq: u32) -> LostBoot {
     let before = before.expect("only a run in progress has lost boots");
+    let step = &plan.steps[before.step];
+    // The launched boot is this one, which came up natively, not as launched: hvloader couldn't
+    // boot the launch's stage (hvloader.log says why), and booted the default instead.
+    if before.status == Status::Launched && before.boots == seq {
+        let what = step.variant.as_deref().unwrap_or("native Linux");
+        return LostBoot {
+            seq,
+            fresh: false,
+            cause: Some(Cause::Unknown),
+            outcome: BootOutcome::Failed,
+            reason: Some(format!(
+                "hvloader couldn't boot {what} and booted the default instead (hvloader.log)"
+            )),
+        };
+    }
     let lost = records::lost_boot(results, seq).unwrap_or(seq.saturating_sub(1));
-    let fresh =
-        plan.steps[before.step].expect == Expect::PanicThenReplay && before.step_boots.is_empty();
+    let fresh = step.expect == Expect::PanicThenReplay && before.step_boots.is_empty();
     let prevlog = |seq| {
         let bytes = fs::read(boot_dir(results, seq).join("prevlog.bin")).ok()?;
         Prevlog::parse(&bytes)
@@ -268,9 +305,22 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
     let log_path = tests.join(format!("{test}.log"));
     let log = File::create(&log_path)?;
     let start = now();
+    // The deadline may pass while the runner writes the state or loads a module.
+    if start >= deadline {
+        let reason = Some(timed_out(test));
+        write_test(
+            dir,
+            test,
+            TestResult::Timeout,
+            Some(start),
+            Some(start),
+            reason,
+        )?;
+        return Ok(Tested::Timeout);
+    }
     // At the deadline, coreutils' timeout asks the test's process group to stop, and kills it
     // 10 s later.
-    let seconds = deadline.saturating_sub(start).max(1);
+    let seconds = deadline - start;
     let status = Command::new("timeout")
         .args(["--kill-after=10s", &format!("{seconds}s")])
         .arg(Path::new(TESTS).join(test))
