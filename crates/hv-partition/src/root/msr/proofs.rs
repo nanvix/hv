@@ -51,6 +51,25 @@ pub proof fn lemma_hidden(msr: u32, write: bool)
     }
 }
 
+/// AMD's MSRs never reach the hardware from the root: the table lists neither TSC_RATIO
+/// (C000_0104H) nor any of AMD's system MSRs (C001_0000H to C001_1FFFH), so they raise #GP. They
+/// include every AMD MSR that hv-spec seals or whose bits it pins (`intercepts::sealed`,
+/// `intercepts::pinned`).
+pub proof fn lemma_amd(msr: u32, write: bool)
+    requires
+        msr == 0xc000_0104 || 0xc001_0000 <= msr <= 0xc001_1fff,
+    ensures
+        kind(msr, write) == Gp,
+{
+    assert(avoids(TABLE@, 0xc000_0104, 0xc000_0104)) by (compute);
+    assert(avoids(TABLE@, 0xc001_0000, 0xc001_1fff)) by (compute);
+    if msr == 0xc000_0104 {
+        lemma_gap(TABLE@, 0xc000_0104, 0xc000_0104, msr, write);
+    } else {
+        lemma_gap(TABLE@, 0xc001_0000, 0xc001_1fff, msr, write);
+    }
+}
+
 /// The MSRs that hv virtualizes reach their handlers, and writes to their read-only ones raise
 /// #GP.
 pub proof fn lemma_virtualized(msr: u32, write: bool)

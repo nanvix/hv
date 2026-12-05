@@ -8,17 +8,16 @@
 use alloc::vec::Vec;
 
 use hv_abi::boot::{PAGE_SIZE, UnsafeSettings};
-use hv_acpi::dmar::{self, RemappingStructure};
 use hv_boot::map::{FirmwareKind, Kind};
 use hv_boot::regions::Region;
 use hv_iommu::boot::{self, Frames, Resources};
+use hv_iommu::dmar;
 use hv_iommu::domain::Domain;
-use hv_iommu::drhd::{self, Drhd};
 use hv_iommu::iommu::{DmaFault, Iommu};
 use hv_iommu::mem::VtdMem;
 use hv_iommu::regs::{Mmio, Status};
 use hv_iommu::unit;
-use hv_mm::table::dmar::{Rmrr, Unit, register_bytes};
+use hv_mm::table::dmar::{Unit, register_bytes};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
@@ -26,8 +25,7 @@ use hv_paging::mem::FrameAlloc;
 use crate::log::{error, info, warning};
 use crate::{memory, stop};
 
-/// The most units that hv drives: their status words share a frame.
-const MAX_UNITS: usize = (PAGE_SIZE / 4) as usize;
+pub use hv_iommu::dmar::Dmar;
 
 /// The most fault reports that `log_faults` takes at a time: a device that keeps faulting keeps
 /// the units reporting.
@@ -44,26 +42,11 @@ const WAIT_DESCRIPTOR: u64 = 0x5;
 /// hv's VT-d units, translating with the root identity domain.
 pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
 
-/// What hv takes from the DMAR, copied out of the table, which hv's page tables don't map. hv-mm
-/// decides which frames the RMRRs and the units' registers touch, and refuses the records that
-/// make no sense (`FrameTable::from_platform`).
-pub struct Dmar {
-    /// The Host Address Width field: the platform's DMA address width, in bits, minus one.
-    pub haw: u8,
-    /// The remapping units, which `drhd::check` accepted.
-    pub units: Vec<Drhd>,
-    /// Each unit's registers: their base and the DRHD's size field.
-    pub windows: Vec<Unit>,
-    /// The memory that devices keep using for DMA (the RMRRs): each one's first and last byte.
-    pub rmrrs: Vec<Rmrr>,
-    /// The end of the entry identity map, which reaches the units' registers.
-    pub identity_end: u64,
-}
-
-/// Reads the units and the RMRRs from `table`, the firmware's DMAR, whose units' registers must
-/// lie below `identity_end`, on the entry identity map, where hv brings them up. Without a valid
-/// DMAR, hv refuses to start: VT-d is what keeps devices out of its memory. So it does without a
-/// unit that catches every device, unless `unsafe_settings` lets it.
+/// Takes the units and the RMRRs from `table`, the firmware's DMAR, as hv-iommu's verified
+/// `dmar::take` decides: the units' registers must lie below `identity_end`, on the entry identity
+/// map, where hv brings them up. Without a valid DMAR, hv refuses to start: VT-d is what keeps
+/// devices out of its memory. So it does without a unit that catches every device, unless
+/// `unsafe_settings` lets it.
 pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSettings) -> Dmar {
     let without_catch_all = unsafe_settings.flags & UnsafeSettings::VTD_WITHOUT_CATCH_ALL != 0;
     if without_catch_all {
@@ -72,60 +55,10 @@ pub fn parse(table: Option<&[u8]>, identity_end: u64, unsafe_settings: UnsafeSet
              can reach any memory, hv's included (development only)"
         );
     }
-    let Some(bytes) = table else {
-        stop::fatal(|| error!("hv refuses to start: the firmware lists no DMAR"))
+    let dmar = match dmar::take(table, identity_end, without_catch_all) {
+        Ok(dmar) => dmar,
+        Err(refusal) => stop::fatal(|| error!("{refusal}")),
     };
-    let table = match dmar::Dmar::parse(bytes) {
-        Ok(table) => table,
-        Err(error) => stop::fatal(|| error!("hv refuses to start: the DMAR: {error:?}")),
-    };
-    let mut dmar = Dmar {
-        haw: table.host_address_width(),
-        units: Vec::new(),
-        windows: Vec::new(),
-        rmrrs: Vec::new(),
-        identity_end,
-    };
-    for structure in table.structures() {
-        match structure {
-            RemappingStructure::Drhd(unit) => {
-                dmar.units.push(Drhd {
-                    base: unit.register_base,
-                    segment: unit.segment,
-                    flags: unit.flags,
-                });
-                dmar.windows.push(Unit {
-                    base: unit.register_base,
-                    size: unit.size,
-                });
-            }
-            // The limit is the region's last byte.
-            RemappingStructure::Rmrr(region) => dmar.rmrrs.push(Rmrr {
-                base: region.base,
-                last: region.limit,
-            }),
-            _ => {}
-        }
-    }
-    if let Err(invalid) = drhd::check(&dmar.units, without_catch_all) {
-        stop::fatal(|| error!("hv refuses to start: the DMAR's units: {invalid:?}"));
-    }
-    if dmar.units.len() > MAX_UNITS {
-        stop::fatal(|| error!("hv refuses to start: more than {MAX_UNITS} VT-d units"));
-    }
-    for window in &dmar.windows {
-        // `None` if the registers run past the end of the address space.
-        let end = window.frames().map(|frames| frames.start + frames.pages);
-        if end.is_none_or(|end| end > identity_end / PAGE_SIZE) {
-            stop::fatal(|| {
-                error!(
-                    "hv refuses to start: the VT-d unit at {:#x} lies beyond the entry identity \
-                     map",
-                    window.base
-                )
-            });
-        }
-    }
     for (unit, window) in dmar.units.iter().zip(&dmar.windows) {
         info!(
             "VT-d unit at {:#x}, {:#x} bytes, segment {}, flags {:#x}",
@@ -187,7 +120,8 @@ pub fn start(
             error!("hv refuses to start: the processor has no CLFLUSH for VT-d's tables")
         });
     }
-    // One frame, by its physical address, for the units' status words: unit `i`'s is its `i`-th.
+    // One frame, by its physical address, for the units' status words: unit `i`'s is its `i`-th,
+    // and `dmar::take` takes at most `dmar::MAX_UNITS`, as many as the frame holds.
     let Some(words) = memory::alloc_frames(1) else {
         stop::fatal(|| error!("the boot pool can't spare VT-d's status words"))
     };
