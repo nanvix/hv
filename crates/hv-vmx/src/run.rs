@@ -7,9 +7,10 @@
 //!
 //! T8 holds at the hardware: `run` enters only with a shadow that passes
 //! `vm_entry_checks_pass`, and first writes every field that the check reads to the current VMCS.
-//! `write_fields` records its writes as it makes them (`put`), and `spec::entered` gives the
-//! fields that VM-entry checks read as the current VMCS then holds them, whatever it held before in
-//! the fields that `run` doesn't write. `run` ensures that they pass the checks too (`proofs`).
+//! `write_fields` makes its writes through the VMCS's model (`hv_intrinsics::vmx::Held`, `put`),
+//! and `spec::entered` gives the fields that VM-entry checks read as the current VMCS then holds
+//! them, whatever it held before in the fields that `run` doesn't write. `run` ensures that they
+//! pass the checks too (`proofs`).
 //! After the exit it reads the guest state back, so the shadow's guest state stays the one that
 //! the processor holds, and the next entry checks it again, but for the CR0 and CR4 bits that hv
 //! owns, which it puts back (`keep_owned`). The shadow's controls stay the caller's: they say how
@@ -26,7 +27,7 @@ use core::sync::atomic::AtomicU32;
 
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::Segment;
-use hv_intrinsics::vmx::{self, Entry, Gprs, Switch, VmFail};
+use hv_intrinsics::vmx::{self, Entry, Gprs, Held, Switch, VmFail};
 use hv_intrinsics::{cr, dr};
 use vstd::prelude::*;
 
@@ -248,48 +249,47 @@ pub fn instruction_error() -> Result<u64, VmFail> {
     vmx::vmread(field::INSTRUCTION_ERROR)
 }
 
-/// Writes `value` to the field of the current VMCS whose encoding is `encoding`, and returns the
-/// writes `w` before it with this one: `run`'s record of what it wrote to the VMCS.
+/// Writes `value` to the field of the current VMCS whose encoding is `encoding`, which `held`, the
+/// VMCS's model, then has. hv writes only whole fields, with values that fit them: `put` refuses
+/// any other write, which VMWRITE would apply to half a field or truncate, so that the model stays
+/// exact (`vmx::writable`).
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn put(Ghost(w): Ghost<Map<u32, u64>>, encoding: u32, value: u64) -> (r: Result<
-    Ghost<Map<u32, u64>>,
-    VmFail,
->)
+unsafe fn put(held: &mut Held, encoding: u32, value: u64) -> (r: Result<(), VmFail>)
     ensures
-        r matches Ok(n) ==> n@ == w.insert(encoding, value),
+        r is Ok ==> final(held).fields() == old(held).fields().insert(encoding, value),
 {
-    // SAFETY: the caller guarantees that the value is sound.
-    unsafe { vmx::vmwrite(encoding, value)? };
-    Ok(Ghost(w.insert(encoding, value)))
+    if !vmx::is_writable(encoding, value) {
+        return Err(VmFail::Valid);
+    }
+    // SAFETY: the caller guarantees that the value is sound, and that `held` models the VMCS.
+
+    unsafe { vmx::vmwrite(encoding, value, held) }
 }
 
 /// Writes guest segment register `s`, at index `index` in `field`'s order, to the current VMCS,
-/// after the writes `w`.
+/// whose model `held` is.
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_segment(w: Ghost<Map<u32, u64>>, index: u32, s: &Segment) -> (r: Result<
-    Ghost<Map<u32, u64>>,
-    VmFail,
->)
+unsafe fn write_segment(held: &mut Held, index: u32, s: &Segment) -> (r: Result<(), VmFail>)
     requires
         index < 8,
     ensures
-        r matches Ok(n) ==> n@ == spec::segment_writes(w@, index, *s),
+        r is Ok ==> final(held).fields() == spec::segment_writes(old(held).fields(), index, *s),
 {
     proof {
         reveal(spec::segment_writes);
     }
     // SAFETY: the caller guarantees that the values are sound.
     unsafe {
-        let w = put(w, field::GUEST_ES_SELECTOR + 2 * index, s.selector as u64)?;
-        let w = put(w, field::GUEST_ES_BASE + 2 * index, s.base)?;
-        let w = put(w, field::GUEST_ES_LIMIT + 2 * index, s.limit as u64)?;
-        put(w, field::GUEST_ES_ACCESS_RIGHTS + 2 * index, s.access_rights as u64)
+        put(held, field::GUEST_ES_SELECTOR + 2 * index, s.selector as u64)?;
+        put(held, field::GUEST_ES_BASE + 2 * index, s.base)?;
+        put(held, field::GUEST_ES_LIMIT + 2 * index, s.limit as u64)?;
+        put(held, field::GUEST_ES_ACCESS_RIGHTS + 2 * index, s.access_rights as u64)
     }
 }
 
@@ -300,15 +300,16 @@ fn fields_written(c: &VmcsControls) -> bool {
     c.pin & 0x40 == 0 && c.cr3_target_count == 0 && c.proc2 & 0x400 == 0
 }
 
-/// Writes every field of `v` to the current VMCS, and returns its record of the writes, which are
-/// `spec::writes(Map::empty(), *v)`.
+/// Writes every field of `v` to the current VMCS, whose model `v.held` is, which then has the
+/// writes over what it had before (`spec::writes`). Nothing else of `v` changes.
 ///
 /// # Safety
 ///
 /// As for `run`.
-unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
+unsafe fn write_fields(v: &mut Vmcs) -> (r: Result<(), VmFail>)
     ensures
-        r matches Ok(w) ==> w@ == spec::writes(Map::empty(), *v),
+        *final(v) == (Vmcs { held: final(v).held, ..*old(v) }),
+        r is Ok ==> final(v).held.fields() == spec::writes(old(v).held.fields(), *old(v)),
 {
     proof {
         reveal(spec::control_writes);
@@ -316,102 +317,100 @@ unsafe fn write_fields(v: &Vmcs) -> (r: Result<Ghost<Map<u32, u64>>, VmFail>)
         reveal(spec::guest_writes);
     }
     let (c, h, g, u) = (&v.checked.controls, &v.checked.host, &v.checked.guest, &v.unchecked);
-    let w = Ghost(Map::empty());
+    let held = &mut v.held;
     // SAFETY: the caller guarantees that the fields are sound.
     unsafe {
-        let w = put(w, field::PIN_CONTROLS, c.pin as u64)?;
-        let w = put(w, field::PROC_CONTROLS, c.proc1 as u64)?;
-        let w = put(w, field::PROC_CONTROLS2, c.proc2 as u64)?;
-        let w = put(w, field::EXIT_CONTROLS, c.exit as u64)?;
-        let w = put(w, field::ENTRY_CONTROLS, c.entry as u64)?;
-        let w = put(w, field::CR3_TARGET_COUNT, c.cr3_target_count as u64)?;
-        let w = put(w, field::IO_BITMAP_A, c.io_bitmap_a)?;
-        let w = put(w, field::IO_BITMAP_B, c.io_bitmap_b)?;
-        let w = put(w, field::MSR_BITMAP, c.msr_bitmap)?;
-        let w = put(w, field::TSC_OFFSET, u.tsc_offset)?;
-        let w = put(w, field::VPID, c.vpid as u64)?;
-        let w = put(w, field::EPT_POINTER, c.eptp)?;
-        let w = put(w, field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64)?;
-        let w = put(w, field::EXIT_MSR_LOAD_COUNT, c.exit_msr_load_count as u64)?;
-        let w = put(w, field::ENTRY_MSR_LOAD_COUNT, c.entry_msr_load_count as u64)?;
-        let w = put(w, field::ENTRY_INTERRUPTION_INFO, c.event as u64)?;
-        let w = put(w, field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64)?;
-        let w = put(w, field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)?;
-        let w = put(w, field::EXCEPTION_BITMAP, u.exception_bitmap as u64)?;
-        let w = put(w, field::PF_ERROR_CODE_MASK, u.pf_error_code_mask as u64)?;
-        let w = put(w, field::PF_ERROR_CODE_MATCH, u.pf_error_code_match as u64)?;
-        let w = put(w, field::CR0_GUEST_HOST_MASK, u.cr0_mask)?;
-        let w = put(w, field::CR0_READ_SHADOW, u.cr0_read_shadow)?;
-        let w = put(w, field::CR4_GUEST_HOST_MASK, u.cr4_mask)?;
-        let w = put(w, field::CR4_READ_SHADOW, u.cr4_read_shadow)?;
+        put(held, field::PIN_CONTROLS, c.pin as u64)?;
+        put(held, field::PROC_CONTROLS, c.proc1 as u64)?;
+        put(held, field::PROC_CONTROLS2, c.proc2 as u64)?;
+        put(held, field::EXIT_CONTROLS, c.exit as u64)?;
+        put(held, field::ENTRY_CONTROLS, c.entry as u64)?;
+        put(held, field::CR3_TARGET_COUNT, c.cr3_target_count as u64)?;
+        put(held, field::IO_BITMAP_A, c.io_bitmap_a)?;
+        put(held, field::IO_BITMAP_B, c.io_bitmap_b)?;
+        put(held, field::MSR_BITMAP, c.msr_bitmap)?;
+        put(held, field::TSC_OFFSET, u.tsc_offset)?;
+        put(held, field::VPID, c.vpid as u64)?;
+        put(held, field::EPT_POINTER, c.eptp)?;
+        put(held, field::EXIT_MSR_STORE_COUNT, c.exit_msr_store_count as u64)?;
+        put(held, field::EXIT_MSR_LOAD_COUNT, c.exit_msr_load_count as u64)?;
+        put(held, field::ENTRY_MSR_LOAD_COUNT, c.entry_msr_load_count as u64)?;
+        put(held, field::ENTRY_INTERRUPTION_INFO, c.event as u64)?;
+        put(held, field::ENTRY_EXCEPTION_ERROR_CODE, c.event_error_code as u64)?;
+        put(held, field::ENTRY_INSTRUCTION_LENGTH, c.entry_instruction_length as u64)?;
+        put(held, field::EXCEPTION_BITMAP, u.exception_bitmap as u64)?;
+        put(held, field::PF_ERROR_CODE_MASK, u.pf_error_code_mask as u64)?;
+        put(held, field::PF_ERROR_CODE_MATCH, u.pf_error_code_match as u64)?;
+        put(held, field::CR0_GUEST_HOST_MASK, u.cr0_mask)?;
+        put(held, field::CR0_READ_SHADOW, u.cr0_read_shadow)?;
+        put(held, field::CR4_GUEST_HOST_MASK, u.cr4_mask)?;
+        put(held, field::CR4_READ_SHADOW, u.cr4_read_shadow)?;
         // With "use TSC scaling", the guest's TSC reads scale by the multiplier, which the check
         // reads (§27.6.5). The field exists only where that control can be 1.
-        let w = if c.proc2 & 0x200_0000 != 0 {
-            put(w, field::TSC_MULTIPLIER, c.tsc_multiplier)?
-        } else {
-            w
-        };
-        let w = put(w, field::HOST_CR0, h.cr0)?;
-        let w = put(w, field::HOST_CR3, h.cr3)?;
-        let w = put(w, field::HOST_CR4, h.cr4)?;
-        let w = put(w, field::HOST_RIP, h.rip)?;
-        let w = put(w, field::HOST_CS_SELECTOR, h.cs as u64)?;
-        let w = put(w, field::HOST_SS_SELECTOR, h.ss as u64)?;
-        let w = put(w, field::HOST_DS_SELECTOR, h.ds as u64)?;
-        let w = put(w, field::HOST_ES_SELECTOR, h.es as u64)?;
-        let w = put(w, field::HOST_FS_SELECTOR, h.fs as u64)?;
-        let w = put(w, field::HOST_GS_SELECTOR, h.gs as u64)?;
-        let w = put(w, field::HOST_TR_SELECTOR, h.tr as u64)?;
-        let w = put(w, field::HOST_FS_BASE, h.fs_base)?;
-        let w = put(w, field::HOST_GS_BASE, h.gs_base)?;
-        let w = put(w, field::HOST_TR_BASE, h.tr_base)?;
-        let w = put(w, field::HOST_GDTR_BASE, h.gdtr_base)?;
-        let w = put(w, field::HOST_IDTR_BASE, h.idtr_base)?;
-        let w = put(w, field::HOST_SYSENTER_CS, u.host_sysenter_cs as u64)?;
-        let w = put(w, field::HOST_SYSENTER_ESP, h.sysenter_esp)?;
-        let w = put(w, field::HOST_SYSENTER_EIP, h.sysenter_eip)?;
-        let w = put(w, field::HOST_PAT, h.pat)?;
-        let w = put(w, field::HOST_EFER, h.efer)?;
-        let w = put(w, field::GUEST_CR0, g.cr0)?;
-        let w = put(w, field::GUEST_CR3, g.cr3)?;
-        let w = put(w, field::GUEST_CR4, g.cr4)?;
-        let w = put(w, field::GUEST_DR7, g.dr7)?;
-        let w = put(w, field::GUEST_RSP, u.rsp)?;
-        let w = put(w, field::GUEST_RIP, g.rip)?;
-        let w = put(w, field::GUEST_RFLAGS, g.rflags)?;
-        let w = put(w, field::GUEST_GDTR_BASE, g.gdtr_base)?;
-        let w = put(w, field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64)?;
-        let w = put(w, field::GUEST_IDTR_BASE, g.idtr_base)?;
-        let w = put(w, field::GUEST_IDTR_LIMIT, g.idtr_limit as u64)?;
-        let w = put(w, field::GUEST_DEBUGCTL, g.debugctl)?;
-        let w = put(w, field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64)?;
-        let w = put(w, field::GUEST_SYSENTER_ESP, g.sysenter_esp)?;
-        let w = put(w, field::GUEST_SYSENTER_EIP, g.sysenter_eip)?;
-        let w = put(w, field::GUEST_PAT, g.pat)?;
-        let w = put(w, field::GUEST_EFER, g.efer)?;
-        let w = put(w, field::GUEST_ACTIVITY, g.activity as u64)?;
-        let w = put(w, field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64)?;
-        let w = put(w, field::GUEST_PENDING_DEBUG, g.pending_debug)?;
-        let w = put(w, field::LINK_POINTER, g.link_pointer)?;
-        let w = put(w, field::GUEST_PDPTE0, g.pdpte0)?;
-        let w = put(w, field::GUEST_PDPTE1, g.pdpte1)?;
-        let w = put(w, field::GUEST_PDPTE2, g.pdpte2)?;
-        let w = put(w, field::GUEST_PDPTE3, g.pdpte3)?;
-        let w = write_segment(w, 0, &g.es)?;
-        let w = write_segment(w, 1, &g.cs)?;
-        let w = write_segment(w, 2, &g.ss)?;
-        let w = write_segment(w, 3, &g.ds)?;
-        let w = write_segment(w, 4, &g.fs)?;
-        let w = write_segment(w, 5, &g.gs)?;
-        let w = write_segment(w, 6, &g.ldtr)?;
-        let w = write_segment(w, 7, &g.tr)?;
+        if c.proc2 & 0x200_0000 != 0 {
+            put(held, field::TSC_MULTIPLIER, c.tsc_multiplier)?;
+        }
+        put(held, field::HOST_CR0, h.cr0)?;
+        put(held, field::HOST_CR3, h.cr3)?;
+        put(held, field::HOST_CR4, h.cr4)?;
+        put(held, field::HOST_RIP, h.rip)?;
+        put(held, field::HOST_CS_SELECTOR, h.cs as u64)?;
+        put(held, field::HOST_SS_SELECTOR, h.ss as u64)?;
+        put(held, field::HOST_DS_SELECTOR, h.ds as u64)?;
+        put(held, field::HOST_ES_SELECTOR, h.es as u64)?;
+        put(held, field::HOST_FS_SELECTOR, h.fs as u64)?;
+        put(held, field::HOST_GS_SELECTOR, h.gs as u64)?;
+        put(held, field::HOST_TR_SELECTOR, h.tr as u64)?;
+        put(held, field::HOST_FS_BASE, h.fs_base)?;
+        put(held, field::HOST_GS_BASE, h.gs_base)?;
+        put(held, field::HOST_TR_BASE, h.tr_base)?;
+        put(held, field::HOST_GDTR_BASE, h.gdtr_base)?;
+        put(held, field::HOST_IDTR_BASE, h.idtr_base)?;
+        put(held, field::HOST_SYSENTER_CS, u.host_sysenter_cs as u64)?;
+        put(held, field::HOST_SYSENTER_ESP, h.sysenter_esp)?;
+        put(held, field::HOST_SYSENTER_EIP, h.sysenter_eip)?;
+        put(held, field::HOST_PAT, h.pat)?;
+        put(held, field::HOST_EFER, h.efer)?;
+        put(held, field::GUEST_CR0, g.cr0)?;
+        put(held, field::GUEST_CR3, g.cr3)?;
+        put(held, field::GUEST_CR4, g.cr4)?;
+        put(held, field::GUEST_DR7, g.dr7)?;
+        put(held, field::GUEST_RSP, u.rsp)?;
+        put(held, field::GUEST_RIP, g.rip)?;
+        put(held, field::GUEST_RFLAGS, g.rflags)?;
+        put(held, field::GUEST_GDTR_BASE, g.gdtr_base)?;
+        put(held, field::GUEST_GDTR_LIMIT, g.gdtr_limit as u64)?;
+        put(held, field::GUEST_IDTR_BASE, g.idtr_base)?;
+        put(held, field::GUEST_IDTR_LIMIT, g.idtr_limit as u64)?;
+        put(held, field::GUEST_DEBUGCTL, g.debugctl)?;
+        put(held, field::GUEST_SYSENTER_CS, u.guest_sysenter_cs as u64)?;
+        put(held, field::GUEST_SYSENTER_ESP, g.sysenter_esp)?;
+        put(held, field::GUEST_SYSENTER_EIP, g.sysenter_eip)?;
+        put(held, field::GUEST_PAT, g.pat)?;
+        put(held, field::GUEST_EFER, g.efer)?;
+        put(held, field::GUEST_ACTIVITY, g.activity as u64)?;
+        put(held, field::GUEST_INTERRUPTIBILITY, g.interruptibility as u64)?;
+        put(held, field::GUEST_PENDING_DEBUG, g.pending_debug)?;
+        put(held, field::LINK_POINTER, g.link_pointer)?;
+        put(held, field::GUEST_PDPTE0, g.pdpte0)?;
+        put(held, field::GUEST_PDPTE1, g.pdpte1)?;
+        put(held, field::GUEST_PDPTE2, g.pdpte2)?;
+        put(held, field::GUEST_PDPTE3, g.pdpte3)?;
+        write_segment(held, 0, &g.es)?;
+        write_segment(held, 1, &g.cs)?;
+        write_segment(held, 2, &g.ss)?;
+        write_segment(held, 3, &g.ds)?;
+        write_segment(held, 4, &g.fs)?;
+        write_segment(held, 5, &g.gs)?;
+        write_segment(held, 6, &g.ldtr)?;
+        write_segment(held, 7, &g.tr)?;
         // With "enable XSAVES/XRSTORS", XSAVES and XRSTORS exit only for the components that both
         // IA32_XSS and the XSS-exiting bitmap enable (§27.6.20). The field exists only where that
         // control can be 1.
         if c.proc2 & 0x10_0000 != 0 {
-            put(w, field::XSS_EXIT_BITMAP, u.xss_exiting)
+            put(held, field::XSS_EXIT_BITMAP, u.xss_exiting)
         } else {
-            Ok(w)
+            Ok(())
         }
     }
 }
@@ -552,8 +551,9 @@ fn keep_owned(vmcs: &mut Vmcs, cr0: u64, cr4: u64)
 ///
 /// `vmcs` is this processor's current VMCS (`load`), its host state is this processor's
 /// (`cpu::host_state`), so that the exit resumes hv, and its EPT and bitmaps give the guest only
-/// what it may use. The processor supports what `switch` turns on (`vmx::vmlaunch`). `soft` is
-/// this processor's.
+/// what it may use. Since the shadow was made (`Vmcs::new`), only `run` with this shadow has written
+/// the VMCS in its region, so that `vmcs.held` models it. The processor supports what `switch`
+/// turns on (`vmx::vmlaunch`). `soft` is this processor's.
 pub unsafe fn run(
     caps: &Caps,
     vmcs: &mut Vmcs,
@@ -570,7 +570,11 @@ pub unsafe fn run(
             old(vmcs).launched,
             old(vmcs).launched,
         ),
-        r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs { soft_set: 0, ..*old(vmcs) }),
+        r matches Err(NotRun::Gated) ==> *final(vmcs) == (Vmcs {
+            soft_set: 0,
+            held: final(vmcs).held,
+            ..*old(vmcs)
+        }),
         // T8 at the hardware: unless `run` refused the shadow, and so executed no VMLAUNCH or
         // VMRESUME, the VMCS that its entry finds, the shadow written over whatever the VMCS held
         // before, passes the VM-entry checks (`spec::ran`, and `proofs::lemma_t8` for hv-spec's T8).
@@ -606,9 +610,9 @@ pub unsafe fn run(
             Err(failed) => return Err(NotRun::Failed(failed)),
         }
         if launched {
-            vmx::vmresume(&mut gprs, gate, switch)
+            vmx::vmresume(&mut gprs, gate, switch, &mut vmcs.held)
         } else {
-            vmx::vmlaunch(&mut gprs, gate, switch)
+            vmx::vmlaunch(&mut gprs, gate, switch, &mut vmcs.held)
         }
     };
     match entered {

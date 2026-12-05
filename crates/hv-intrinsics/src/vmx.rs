@@ -319,6 +319,86 @@ pub enum Entry {
     Gated,
 }
 
+/// Whether a VMCS may change field `f` across an entry through `vm_enter`, beside the guest-state
+/// and VM-exit information fields:
+/// - host RSP (0x6C14), which the trampoline sets;
+/// - the VM-entry controls (0x4012) and the VM-entry interruption information (0x4016), which every
+///   VM exit updates: "IA-32e mode guest" and the valid bit (§30.2);
+/// - the EPTP index (0x0004) and the EPT pointer (0x201A, and 0x201B for its high half), which
+///   VMFUNC's EPTP switching would change, were it on.
+pub open spec fn volatile(f: u32) -> bool {
+    f == 0x6c14 || f == 0x4012 || f == 0x4016 || f == 0x0004 || f == 0x201a || f == 0x201b
+}
+
+/// Whether a VMCS keeps field `f` across an entry through `vm_enter` and its exit, whatever the
+/// outcome: a control or host-state field (bits 11:10 of its encoding are 0 or 3, Appendix B),
+/// unless it's `volatile`.
+pub open spec fn survives(f: u32) -> bool {
+    let kind = (f as int / 1024) % 4;
+    (kind == 0 || kind == 3) && !volatile(f)
+}
+
+/// The part of the record `fields` of what a VMCS holds that it keeps across an entry through
+/// `vm_enter` and its exit (`survives`).
+pub open spec fn kept(fields: Map<u32, u64>) -> Map<u32, u64> {
+    fields.restrict(fields.dom().filter(|f: u32| survives(f)))
+}
+
+/// Whether VMWRITE writes `value` to field `f` whole, so that the field then holds `value`
+/// (§33.3 VMWRITE, Appendix B):
+/// - `f` names a whole field: bit 0 is 0, where 1 names the high half of a 64-bit field;
+/// - `value` fits the field's width, which bits 14:13 give: 16 bits for 0, 64 for 1, 32 for 2,
+///   and the natural width, 64 bits in IA-32e mode, for 3. VMWRITE drops the bits beyond it.
+pub open spec fn writable(f: u32, value: u64) -> bool {
+    let width = (f as int / 8192) % 4;
+    &&& f & 1 == 0
+    &&& width == 0 ==> value < 0x1_0000
+    &&& width == 2 ==> value < 0x1_0000_0000
+}
+
+/// `writable`.
+pub fn is_writable(f: u32, value: u64) -> (r: bool)
+    ensures
+        r == writable(f, value),
+{
+    let width = (f / 8192) % 4;
+    f & 1 == 0 && (width != 0 || value < 0x1_0000) && (width != 2 || value < 0x1_0000_0000)
+}
+
+/// What hv knows a VMCS to hold (ghost): the values of fields that hv wrote with `vmwrite` since
+/// the model was made (`Held::unknown`), and that no entry through `vmlaunch` or `vmresume` changed
+/// since (`kept`).
+/// hv keeps one with each VMCS and passes it to every VMWRITE and entry of that VMCS, so that it
+/// follows the VMCS.
+///
+/// The model is trusted (docs/TRUSTED.md):
+/// - VMWRITE writes the field, if the write is `writable`.
+/// - An entry, whether the guest runs and exits, the entry fails, or the gate holds it back, keeps
+///   every control and host-state field but the `volatile` ones.
+/// - VMCLEAR and VMPTRLD keep every field. That holds when another processor loads the VMCS too,
+///   provided that the processor that last had it active cleared it first, as the SDM requires
+///   before a VMCS moves (§27.11.1): `vmptrld`'s caller guarantees that.
+pub struct Held {
+    // Only ghost code reads the model, and plain builds erase it.
+    #[allow(dead_code)]
+    fields: Ghost<Map<u32, u64>>,
+}
+
+impl Held {
+    /// The fields that hv knows the VMCS to hold, by encoding.
+    pub closed spec fn fields(&self) -> Map<u32, u64> {
+        self.fields@
+    }
+
+    /// The model of a VMCS that hv knows nothing of yet, which holds of any VMCS.
+    pub fn unknown() -> (h: Held)
+        ensures
+            h.fields() == Map::<u32, u64>::empty(),
+    {
+        Held { fields: Ghost(Map::empty()) }
+    }
+}
+
 /// A guest's general-purpose registers by number: RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI, and R8
 /// to R15. VM entries load them from here and VM exits save them here, except RSP, which the VMCS
 /// holds.
@@ -448,7 +528,8 @@ pub unsafe fn vmxoff() -> Result<(), VmFail>
 }
 
 /// Writes the VMCS at physical address `vmcs` back to its region, makes it inactive and not
-/// current, and clears its launch state (§33.3 VMCLEAR).
+/// current, and clears its launch state (§33.3 VMCLEAR). The VMCS keeps every field, so its model
+/// (`Held`) stays true.
 ///
 /// # Safety
 ///
@@ -479,7 +560,9 @@ pub unsafe fn vmclear(vmcs: u64) -> Result<(), VmFail>
 }
 
 /// Makes the VMCS at physical address `vmcs` current and active on this processor (§33.3
-/// VMPTRLD).
+/// VMPTRLD), with every field that it held, so its model (`Held`) stays true. That needs the
+/// VMCS active nowhere else, which the safety condition gives: a processor that had it active
+/// cleared it before this one loads it (§27.11.1).
 ///
 /// # Safety
 ///
@@ -530,15 +613,25 @@ pub fn vmread(field: u32) -> Result<u64, VmFail>
 }
 
 /// Writes `value` to the field with encoding `field` of the current VMCS (§33.3 VMWRITE,
-/// Appendix B).
+/// Appendix B), which `held` models: `held` then has the field's new value, if the write is
+/// `writable`. After any other write, which may write only part of a field or drop bits of
+/// `value`, or after a failure, which writes no field, `held` claims nothing.
 ///
 /// # Safety
 ///
 /// The VMCS's host-state fields keep returning VM exits to hv's own state, and its controls and
 /// guest-state fields keep every guest within what it may use: memory (EPT), ports and MSRs (the
-/// bitmaps), and events.
+/// bitmaps), and events. `held` is the model of the current VMCS: the VMCS holds every field that
+/// `held` has, with its value.
 #[verifier::external_body]
-pub unsafe fn vmwrite(field: u32, value: u64) -> Result<(), VmFail>
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub unsafe fn vmwrite(field: u32, value: u64, held: &mut Held) -> (r: Result<(), VmFail>)
+    ensures
+        r is Ok && writable(field, value) ==> final(held).fields() == old(held).fields().insert(
+            field,
+            value,
+        ),
+        r is Err || !writable(field, value) ==> final(held).fields() == Map::<u32, u64>::empty(),
     opens_invariants none
     no_unwind
 {
@@ -575,7 +668,8 @@ pub fn exit_rip() -> u64
 /// next VM exit, with the guest's registers saved in `gprs` and, with `switch.spec_ctrl`, its
 /// IA32_SPEC_CTRL in `switch.guest_spec_ctrl`, `Gated` if the gate kept hv from entering, or the
 /// failure of an entry that didn't happen. An entry that fails the checks on the guest state also
-/// exits, with bit 31 of the exit reason set (§29.8).
+/// exits, with bit 31 of the exit reason set (§29.8). Whatever the outcome, the VMCS keeps the
+/// fields of `held`, its model, that survive an entry, and `held` keeps only those (`kept`).
 ///
 /// # Safety
 ///
@@ -583,12 +677,18 @@ pub fn exit_rip() -> u64
 /// the host RIP field, so that the VM exit resumes hv; this wrapper sets the host RSP field. The
 /// VMCS's controls and guest state keep the guest within what it may use. The processor supports
 /// what `switch` turns on: IA32_SPEC_CTRL, which holds `switch.host_spec_ctrl` and accepts
-/// `switch.guest_spec_ctrl`, for `spec_ctrl`, and IA32_FLUSH_CMD for `flush_l1d`.
+/// `switch.guest_spec_ctrl`, for `spec_ctrl`, and IA32_FLUSH_CMD for `flush_l1d`. `held` is the
+/// model of the current VMCS (`vmwrite`).
 #[verifier::external_body]
-pub unsafe fn vmlaunch(gprs: &mut Gprs, gate: Option<&AtomicU32>, switch: &mut Switch) -> Result<
-    Entry,
-    VmFail,
->
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub unsafe fn vmlaunch(
+    gprs: &mut Gprs,
+    gate: Option<&AtomicU32>,
+    switch: &mut Switch,
+    held: &mut Held,
+) -> Result<Entry, VmFail>
+    ensures
+        final(held).fields() == kept(old(held).fields()),
     opens_invariants none
     no_unwind
 {
@@ -600,16 +700,21 @@ pub unsafe fn vmlaunch(gprs: &mut Gprs, gate: Option<&AtomicU32>, switch: &mut S
 }
 
 /// Resumes the guest of the current VMCS, whose launch state is launched, as `vmlaunch` does
-/// (§33.3 VMRESUME).
+/// (§33.3 VMRESUME), with the same model of what the VMCS keeps.
 ///
 /// # Safety
 ///
 /// As for `vmlaunch`.
 #[verifier::external_body]
-pub unsafe fn vmresume(gprs: &mut Gprs, gate: Option<&AtomicU32>, switch: &mut Switch) -> Result<
-    Entry,
-    VmFail,
->
+#[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+pub unsafe fn vmresume(
+    gprs: &mut Gprs,
+    gate: Option<&AtomicU32>,
+    switch: &mut Switch,
+    held: &mut Held,
+) -> Result<Entry, VmFail>
+    ensures
+        final(held).fields() == kept(old(held).fields()),
     opens_invariants none
     no_unwind
 {
