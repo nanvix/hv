@@ -274,6 +274,14 @@ subleaf, or for subleaf 0 if the entry answers every subleaf, and otherwise `Set
   the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU: hv-abi's `XSAVE_COMPONENTS`), no
   supervisor component and no XFD, and the CPU's size, offset, and alignment for each of those components.
 
+The table, once the call's entries are merged into it, must also report protection keys (CPUID.(07H,0):ECX.PKU)
+only with XSAVE's PKRU component (component 9 in leaf 0Dh's subleaf 0), and otherwise `SetVpCpuid` fails with
+`CPUID_XSAVE_FEATURE_VALIDATION_ERROR` too. hv's world switch saves a child's XSAVE components, its PKRU among them
+only with the component, so a VP with protection keys keeps its PKRU across runs. A VMM that splits its table over
+several calls sends leaf 0Dh's subleaf 0 with or before a leaf 7 entry that reports PKU. `GetSupportedCpuid` reports
+the component wherever the CPU's XSAVE has it, as on every CPU with PKU that runs children (`DispatchVp`), so a table
+built from it passes there.
+
 Every other bit is the VMM's: the vendor, the signature, the topology and APIC IDs, the caches, and the brand.
 The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
 hv, and forwards the others to the VMM, except the accesses that a child makes natively in v0, whatever its policy
