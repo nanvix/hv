@@ -171,7 +171,8 @@ unity and exclusion ranges alike (§5.2.2.2), before it allocates anything. hv r
   bits 18:14 clear (Capability Offset 04h), whether the register window is 16 KBytes, or 512 KBytes with
   performance counters (§2.3);
 - an IOMMU that reports HTRangeIgnore (MMIO 01A0h), under which `amdvi`'s special address ranges don't apply;
-- an IOMMU whose capability block holds another base than the IVHD's (Capability Offset 04h and 08h);
+- an IOMMU whose capability block is locked (Enable set) with another base than the IVHD's (Capability Offset 04h and
+  08h);
 - an IOMMU that firmware left enabled ([open points](#open-points)).
 
 The IOMMUs share one device table and the domain's tables (§2.2.1), and each has its own command buffer and event log,
@@ -247,9 +248,11 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   ([root partition](root-partition.md#what-the-root-sees)). Where MCFG doesn't cover the IOMMU's bus, only the ports
   reach the function.
 - **The capability block's lock:** before the root runs, hv reads the capability block through the configuration
-  ports, at the IVHD's capability offset, and refuses an IOMMU whose base isn't the IVHD's. Where firmware left
-  Enable clear (Capability Offset 04h), hv sets it, with that base. Enable makes the register window decode, and
-  locks the block's RW registers until reset (§3.2): a claim that hv relies on, as defense in depth.
+  ports, at the IVHD's capability offset. Where firmware set Enable (Capability Offset 04h), the block is locked, and
+  hv refuses an IOMMU whose base isn't the IVHD's. Where firmware left Enable clear, the base means nothing yet, since
+  the window doesn't decode: hv writes the IVHD's base, its high half first and then its low half together with
+  Enable, in one write, as §3.2 allows, and reads the block back. Enable makes the register window decode, and locks
+  the block's RW registers until reset (§3.2): a claim that hv relies on, as defense in depth.
 - **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
   IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
   function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`.
