@@ -11,9 +11,9 @@
 //! FD_0000_0000h to FF_FFFF_FFFFh keep their special meanings (HTRangeIgnore clear), and requests
 //! without a PASID. It leaves open (`None`) what it doesn't model: entries that enable guest
 //! translation or other optional features, six-level tables, pages larger than 1 GByte, and pages
-//! whose size an entry encodes in its address (Next Level 7). Interrupt remapping, address
-//! translation requests, the IOMMU's caches, and its commands are left out, and so are requests to
-//! FEE0_0000h to FEEF_FFFFh, which the IOMMU may take as interrupts.
+//! whose size an entry encodes in its address (Next Level 7). `cache` models the IOMMU's caches.
+//! Interrupt remapping, address translation requests, and the IOMMU's commands are left out, and so
+//! are requests to FEE0_0000h to FEEF_FFFFh, which the IOMMU may take as interrupts.
 
 use crate::addr::*;
 use vstd::prelude::*;
@@ -23,6 +23,7 @@ use crate::bits::*;
 #[cfg(verus_only)]
 use crate::table::*;
 
+pub mod cache;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
 
