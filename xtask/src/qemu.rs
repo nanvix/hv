@@ -57,6 +57,9 @@ pub struct Args {
 enum Accel {
     Whpx,
     Tcg,
+    /// KVM, for the hosted runners' VT-x probe only: `-cpu host`, which nests VMX or SVM where the
+    /// runner's KVM does.
+    Kvm,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -87,6 +90,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         (Accel::Whpx, true, _) => {
             bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on")
         }
+        (Accel::Kvm, _, _) => ("kvm", "host"),
     };
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
@@ -138,24 +142,55 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         command.arg("-no-reboot");
     }
     command.args(&scenario.qemu_args);
-    for log in LOGS {
-        // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
-        fs::remove_file(dir.join(log)).ok();
+    // The VT-x probe's variants: extra QEMU arguments, which QEMU merges with the ones above, a
+    // timeout, and a firmware watchdog: where hvloader hasn't started hv within the watchdog's
+    // seconds of a boot from the ESP, the boot is a firmware hang, and xtask boots again, up to
+    // the tries.
+    if let Ok(extra) = std::env::var("HV_QEMU_EXTRA") {
+        command.args(extra.split_whitespace());
     }
-    // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
-    match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => {
-            return Err(error).context("failed to remove the last run's copy of HVRESULTS");
+    let probe = |key: &str| std::env::var(key).ok().and_then(|v| v.parse::<u64>().ok());
+    let timeout = probe("HV_QEMU_TIMEOUT").unwrap_or(scenario.timeout_secs);
+    let watchdog = probe("HV_FIRMWARE_WATCHDOG").filter(|_| scenario.kernel.is_none());
+    let tries = probe("HV_FIRMWARE_TRIES").unwrap_or(1).max(1);
+    let mut attempt = 0;
+    let outcome = loop {
+        attempt += 1;
+        for log in LOGS {
+            // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
+            fs::remove_file(dir.join(log)).ok();
         }
-        _ => {}
-    }
-    let child = command.spawn().context("failed to start QEMU")?;
-    let timeout = scenario.timeout_secs;
-    // A failed poll ends the run too, and its error gets the logs' tails and the context below.
-    let outcome = wait(child, Duration::from_secs(timeout), || {
-        screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
-    })
-    .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
+        // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
+        match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(error).context("failed to remove the last run's copy of HVRESULTS");
+            }
+            _ => {}
+        }
+        let child = command.spawn().context("failed to start QEMU")?;
+        let started = Instant::now();
+        let mut through = watchdog.is_none();
+        // A failed poll ends the run too, and its error gets the logs' tails and the context below.
+        let exited = wait(child, Duration::from_secs(timeout), || {
+            if let Some(seconds) = watchdog.filter(|_| !through) {
+                let hv = fs::read(dir.join("hv.log")).unwrap_or_default();
+                through = String::from_utf8_lossy(&hv).contains("hvloader: starting hv");
+                if !through && started.elapsed() > Duration::from_secs(seconds) {
+                    bail!("firmware hang: hvloader didn't start hv within {seconds}s");
+                }
+            }
+            screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
+        });
+        match exited {
+            Err(error) if attempt < tries && error.to_string().starts_with("firmware hang") => {
+                eprintln!("{name}: boot {attempt}: {error:#}; booting again");
+            }
+            exited => break exited,
+        }
+    };
+    let outcome = outcome.and_then(|exited| {
+        check_outcome(exited.map(|status| status.code()), timeout, scenario.exit())
+    });
     // HVRESULTS holds the run's records, which a failed run needs most.
     let extracted = extract_results(&scenario, &dir);
     let logs = LOGS.map(|log| {

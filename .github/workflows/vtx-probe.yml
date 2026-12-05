@@ -1,0 +1,188 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A feasibility probe, not for main: whether GitHub's hosted runners with Intel CPUs run hv's VMX
+# scenarios under KVM, which nests VMX, once OVMF gets through. Each job checks its runner's
+# vendor first, and only an Intel runner's goes on. It runs on pushes to its own branch only.
+name: vtx-probe
+
+on:
+  push:
+    branches: [vp-calls/vtx-probe]
+
+permissions:
+  contents: read
+
+# One run at a time, at most four jobs: a later push waits for the running one.
+concurrency:
+  group: vtx-probe
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: [1, 2, 3, 4]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      # The answers go to $RUNNER_TEMP, since the checkout cleans the workspace.
+      - name: The runner's CPU
+        id: cpu
+        run: |
+          vendor=$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)
+          model=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)
+          if [[ $vendor == GenuineIntel ]]; then intel=true; else intel=false; fi
+          echo "intel=$intel" >>"$GITHUB_OUTPUT"
+          echo "- job ${{ matrix.slot }}: $vendor, $model, $(nproc) CPUs" | tee -a "$RUNNER_TEMP/probe.md"
+
+      - if: steps.cpu.outputs.intel == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # GitHub's documented rule that lets the runner's user open /dev/kvm.
+      - name: Enable KVM
+        if: steps.cpu.outputs.intel == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          nested=$(cat /sys/module/kvm_intel/parameters/nested 2>/dev/null || echo none)
+          echo "- kvm_intel nested: $nested; /dev/kvm: $(ls -l /dev/kvm 2>&1)" | tee -a "$RUNNER_TEMP/probe.md"
+
+      # QEMU and three OVMF builds: the runner's, QEMU's own (pc-bios, at the installed QEMU's
+      # upstream version), and Ubuntu noble's, each laid out for xtask in a directory of its own.
+      - name: Install QEMU and the firmware builds
+        if: steps.cpu.outputs.intel == 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf bzip2
+          lay_out() {
+            local dir=$RUNNER_TEMP/qemu-$1
+            mkdir -p "$dir/share"
+            ln -sf /usr/bin/qemu-system-x86_64 "$dir/"
+            ln -sf "$2" "$dir/share/edk2-x86_64-code.fd"
+            ln -sf "$3" "$dir/share/edk2-i386-vars.fd"
+          }
+          lay_out ubuntu /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd
+          qemu=$(qemu-system-x86_64 --version | grep -o -m1 'version [0-9.]*' | cut -d' ' -f2)
+          mkdir -p "$RUNNER_TEMP/fw"
+          pc_bios=https://raw.githubusercontent.com/qemu/qemu/v$qemu/pc-bios
+          if curl -fsSL -o "$RUNNER_TEMP/fw/code.fd.bz2" "$pc_bios/edk2-x86_64-code.fd.bz2" &&
+            curl -fsSL -o "$RUNNER_TEMP/fw/vars.fd.bz2" "$pc_bios/edk2-i386-vars.fd.bz2"; then
+            bunzip2 -f "$RUNNER_TEMP"/fw/*.bz2
+            lay_out qemu-edk2 "$RUNNER_TEMP/fw/code.fd" "$RUNNER_TEMP/fw/vars.fd"
+          fi
+          pool=http://archive.ubuntu.com/ubuntu/pool/main/e/edk2
+          deb=$( (curl -fsSL "$pool/" || true) | grep -o 'ovmf_2024\.02-2ubuntu0\.[0-9]*_all\.deb' | sort -uV | tail -n 1 || true)
+          if [[ -n $deb ]] && curl -fsSL -o "$RUNNER_TEMP/$deb" "$pool/$deb"; then
+            dpkg-deb -x "$RUNNER_TEMP/$deb" "$RUNNER_TEMP/noble"
+            lay_out noble "$RUNNER_TEMP/noble/usr/share/OVMF/OVMF_CODE_4M.fd" \
+              "$RUNNER_TEMP/noble/usr/share/OVMF/OVMF_VARS_4M.fd"
+          fi
+          edk2=missing
+          if [[ -d $RUNNER_TEMP/qemu-qemu-edk2 ]]; then edk2="v$qemu's pc-bios"; fi
+          echo "- QEMU $qemu ($(dpkg-query --show --showformat='${Version}' qemu-system-x86)); runner's OVMF $(dpkg-query --show --showformat='${Version}' ovmf); QEMU's edk2: $edk2; noble's OVMF: ${deb:-missing}" |
+            tee -a "$RUNNER_TEMP/probe.md"
+
+      - if: steps.cpu.outputs.intel == 'true'
+        uses: ./.github/actions/setup-rust
+
+      # OVMF's hangs under KVM on Intel, by variant: boot-smoke's boots on four CPUs, each counting
+      # as through the firmware once hvloader starts hv, which xtask's watchdog waits 30 s for.
+      # The variant that gets through most often, QEMU's defaults aside, runs the scenarios next.
+      - name: OVMF's hangs by variant
+        if: steps.cpu.outputs.intel == 'true'
+        env:
+          HV_FIRMWARE_WATCHDOG: "30"
+          HV_FIRMWARE_TRIES: "1"
+          HV_QEMU_TIMEOUT: "90"
+        run: |
+          probe=$RUNNER_TEMP/probe.md
+          mkdir -p "$RUNNER_TEMP/logs"
+          best=ubuntu-smm-off best_count=-1
+          variant() {
+            local name=$1 fw=$2 extra=$3 through=0 dir=$RUNNER_TEMP/qemu-$2
+            if [[ ! -d $dir ]]; then
+              echo "- $name: skipped, no $fw firmware" | tee -a "$probe"
+              return
+            fi
+            for i in 1 2 3 4 5; do
+              if HV_QEMU_DIR=$dir HV_QEMU_EXTRA="-smp 4 $extra" \
+                cargo xtask qemu boot-smoke --accel kvm >"$RUNNER_TEMP/logs/$name-$i.out" 2>&1; then
+                through=$((through + 1))
+              elif grep -q 'hvloader: starting hv' target/qemu/boot-smoke/hv.log 2>/dev/null; then
+                through=$((through + 1))
+                cp target/qemu/boot-smoke/hv.log "$RUNNER_TEMP/logs/$name-$i-hv.log"
+              fi
+            done
+            echo "- $name: $through of 5 boots through the firmware" | tee -a "$probe"
+            if [[ $name != ubuntu && $through -gt $best_count ]]; then best=$name best_count=$through; fi
+          }
+          variant ubuntu ubuntu ""
+          variant ubuntu-smm-off ubuntu "-machine smm=off"
+          variant qemu-edk2-smm-off qemu-edk2 "-machine smm=off"
+          variant noble-smm-off noble "-machine smm=off"
+          variant ubuntu-smm-off-novmx ubuntu "-machine smm=off -cpu host,-vmx"
+          echo "$best" >"$RUNNER_TEMP/best"
+
+      # hv's scenarios on that variant, each with the watchdog's three tries: pass, fail after hv
+      # started, or three firmware hangs, with hv's log excerpt. A VMX scenario keeps VMX on.
+      - name: hv's scenarios under KVM
+        if: steps.cpu.outputs.intel == 'true'
+        env:
+          HV_FIRMWARE_WATCHDOG: "30"
+          HV_FIRMWARE_TRIES: "3"
+        run: |
+          probe=$RUNNER_TEMP/probe.md
+          best=$(cat "$RUNNER_TEMP/best" 2>/dev/null || echo ubuntu-smm-off)
+          case $best in
+            qemu-edk2-smm-off) fw=qemu-edk2 ;;
+            noble-smm-off) fw=noble ;;
+            *) fw=ubuntu best=ubuntu-smm-off ;;
+          esac
+          echo "- scenarios on $best:" | tee -a "$probe"
+          for scenario in boot-smoke smp-smoke vmx-smoke child-smoke; do
+            log=target/qemu/$scenario/hv.log
+            if HV_QEMU_DIR=$RUNNER_TEMP/qemu-$fw HV_QEMU_EXTRA="-machine smm=off" \
+              cargo xtask qemu "$scenario" --accel kvm >"$RUNNER_TEMP/logs/$scenario.out" 2>&1; then
+              outcome=passed
+            elif grep -q 'hvloader: starting hv' "$log" 2>/dev/null; then
+              outcome="FAILED after hv started"
+            else
+              outcome="firmware hang, three times"
+            fi
+            cp "$log" "$RUNNER_TEMP/logs/$scenario-hv.log" 2>/dev/null || true
+            retries=$(grep -c 'booting again' "$RUNNER_TEMP/logs/$scenario.out" || true)
+            echo "  - $scenario: $outcome (firmware retries: $retries)" | tee -a "$probe"
+            if [[ $outcome != passed ]]; then
+              tail -n 6 "$log" 2>/dev/null | cut -c1-160 | sed 's/^/    > /' | tee -a "$probe" || true
+            fi
+          done
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          cat "$RUNNER_TEMP/probe.md" >>"$GITHUB_STEP_SUMMARY"
+          mkdir -p probe-out
+          cp -r "$RUNNER_TEMP/probe.md" "$RUNNER_TEMP/logs" probe-out/ 2>/dev/null || true
+      - name: Upload the logs
+        if: ${{ !cancelled() && steps.cpu.outputs.intel == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vtx-probe-logs-${{ matrix.slot }}
+          path: |
+            probe-out/
+            target/qemu/*/*.log
+          retention-days: 3
