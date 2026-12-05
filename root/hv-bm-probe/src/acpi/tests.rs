@@ -1,0 +1,186 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+use super::{TABLES, collect, table};
+use crate::testing::{ctx, file, json, scratch};
+
+/// hv-acpi's QEMU fixtures (crates/hv-acpi/tests/fixtures/README.md).
+fn fixtures(config: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/hv-acpi/tests/fixtures")
+        .join(config)
+}
+
+/// A sysfs tree under `dir/root` with the tables that Linux lists of QEMU's `config`: all but the
+/// RSDP, the RSDT, and the XSDT, which it doesn't list. The fixtures hold no DSDT or FACS.
+fn machine(dir: &Path, config: &str) -> Vec<(String, Vec<u8>)> {
+    let mut tables = Vec::new();
+    for entry in fs::read_dir(fixtures(config)).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        let root = ["RSDP", "RSDT", "XSDT"].contains(&name.as_str());
+        if path.extension().is_some_and(|e| e == "dat") && !root {
+            let bytes = fs::read(&path).unwrap();
+            file(&dir.join("root"), &format!("{TABLES}/{name}"), &bytes);
+            tables.push((name, bytes));
+        }
+    }
+    tables.sort();
+    tables
+}
+
+/// A FACS of 64 bytes, with its flags.
+fn facs(flags: u32) -> Vec<u8> {
+    let mut facs = [&b"FACS"[..], &64u32.to_le_bytes(), &[0; 56]].concat();
+    facs[20..24].copy_from_slice(&flags.to_le_bytes());
+    facs
+}
+
+/// A table with this signature and body, whose header names hv's tests and whose checksum holds.
+fn sdt(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(36 + body.len()).unwrap().to_le_bytes();
+    let header = [
+        &signature[..],
+        &length,
+        &[2, 0],
+        b"HVTESTHVTABLE ",
+        &[0; 12],
+    ];
+    let mut table = [&header.concat()[..], body].concat();
+    table[9] = (table.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))).wrapping_neg();
+    table
+}
+
+/// An SSDT without AML.
+fn ssdt() -> Vec<u8> {
+    sdt(b"SSDT", &[])
+}
+
+/// The record of the table in `file`.
+fn record<'a>(acpi: &'a Value, file: &str) -> &'a Value {
+    let tables = acpi["tables"].as_array().unwrap();
+    tables.iter().find(|t| t["file"] == file).unwrap()
+}
+
+/// Every table goes to acpi/ as Linux gave it, the dynamic ones included, and acpi.json has the
+/// fields that hv's checks read, as hv-acpi decodes them.
+#[test]
+fn records_every_table_and_what_hv_reads() {
+    let dir = scratch("acpi");
+    let mut tables = machine(&dir, "q35-iommu");
+    let root = dir.join("root");
+    file(&root, &format!("{TABLES}/FACS"), facs(1));
+    file(&root, &format!("{TABLES}/dynamic/SSDT1"), ssdt());
+    file(&root, &format!("{TABLES}/data/BERT"), [0; 8]);
+    collect(&ctx(&dir)).unwrap();
+    tables.push(("FACS".to_owned(), facs(1)));
+    tables.push(("dynamic/SSDT1".to_owned(), ssdt()));
+    for (name, bytes) in &tables {
+        let recorded = fs::read(dir.join(format!("out/acpi/{name}.bin"))).unwrap();
+        assert_eq!(&recorded, bytes, "{name}");
+    }
+    assert!(!dir.join("out/acpi/data").exists());
+    let acpi = json(&dir, "acpi.json");
+    let files: Vec<_> = (acpi["tables"].as_array().unwrap().iter())
+        .map(|t| t["file"].as_str().unwrap())
+        .collect();
+    let listed = [
+        "APIC",
+        "BGRT",
+        "DMAR",
+        "FACP",
+        "FACS",
+        "HPET",
+        "MCFG",
+        "WAET",
+        "dynamic/SSDT1",
+    ];
+    assert_eq!(files, listed);
+    let apic = record(&acpi, "APIC");
+    assert_eq!(apic["oem_id"], "BOCHS");
+    assert_eq!(apic["checksum_ok"], true);
+    assert_eq!(record(&acpi, "dynamic/SSDT1")["oem_table_id"], "HVTABLE");
+    assert_eq!(record(&acpi, "FACS")["checksum_ok"], Value::Null);
+    let fadt = &acpi["fadt"];
+    let pm1a = json!({
+        "space_id": 1, "bit_width": 16, "bit_offset": 0, "access_size": 0, "address": "0x604",
+    });
+    assert_eq!(fadt["x_pm1a_cnt_blk"], pm1a);
+    assert_eq!(fadt["pm1a_cnt_blk"], "0x604");
+    assert_eq!(fadt["pm1_cnt_len"], 2);
+    assert_eq!(fadt["smi_cmd"], "0x0");
+    assert_eq!(fadt["hw_reduced"], false);
+    assert_eq!(fadt["sleep_control_reg"], Value::Null);
+    let facs = json!({"length": 64, "flags": "0x1", "s4bios_f": true});
+    assert_eq!(acpi["facs"], facs);
+    let processor = |id: u32| json!({"x2apic": false, "uid": id, "apic_id": id, "enabled": true, "online_capable": false});
+    let processors: Vec<_> = (0..4).map(processor).collect();
+    assert_eq!(acpi["madt"]["processors"], json!(processors));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A table that hv-acpi rejects is still recorded, with its bad checksum, and why.
+#[test]
+fn records_why_hv_acpi_rejects_a_table() {
+    let dir = scratch("acpi-checksum");
+    let tables = machine(&dir, "q35");
+    let (_, fadt) = tables.iter().find(|(name, _)| name == "FACP").unwrap();
+    let mut corrupt = fadt.clone();
+    corrupt[9] = corrupt[9].wrapping_add(1);
+    file(&dir.join("root"), &format!("{TABLES}/FACP"), &corrupt);
+    collect(&ctx(&dir)).unwrap();
+    let acpi = json(&dir, "acpi.json");
+    assert_eq!(record(&acpi, "FACP")["checksum_ok"], false);
+    assert_eq!(acpi["fadt"], json!({"error": "Checksum"}));
+    assert_eq!(acpi["facs"], Value::Null);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The MSDM's file keeps its header but not the product key, and its record says so, with the
+/// checksum of the table that the firmware gave.
+#[test]
+fn keeps_the_product_key_out_of_the_records() {
+    let dir = scratch("acpi-msdm");
+    machine(&dir, "q35");
+    let msdm = sdt(b"MSDM", b"ABCDE-FGHIJ-KLMNO-PQRST-UVWXY");
+    file(&dir.join("root"), &format!("{TABLES}/MSDM"), &msdm);
+    collect(&ctx(&dir)).unwrap();
+    let recorded = fs::read(dir.join("out/acpi/MSDM.bin")).unwrap();
+    assert_eq!((&recorded[..36], recorded.len()), (&msdm[..36], msdm.len()));
+    assert!(recorded[36..].iter().all(|&b| b == 0));
+    let acpi = json(&dir, "acpi.json");
+    let redacted = &record(&acpi, "MSDM")["redacted"];
+    assert_eq!(
+        (redacted, &record(&acpi, "MSDM")["checksum_ok"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(record(&acpi, "FACP")["redacted"], false);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// `table` gives the first table with a signature: the lone one, or instance 1 of several.
+#[test]
+fn finds_the_first_table_with_a_signature() {
+    let dir = scratch("acpi-table");
+    let root = dir.join("root");
+    file(&root, &format!("{TABLES}/DMAR"), [1]);
+    file(&root, &format!("{TABLES}/SSDT1"), [2]);
+    file(&root, &format!("{TABLES}/SSDT2"), [3]);
+    let ctx = ctx(&dir);
+    assert_eq!(table(&ctx, b"DMAR").unwrap(), Some(vec![1]));
+    assert_eq!(table(&ctx, b"SSDT").unwrap(), Some(vec![2]));
+    assert_eq!(table(&ctx, b"HPET").unwrap(), None);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn fails_where_linux_lists_no_tables() {
+    let dir = scratch("acpi-none");
+    assert!(collect(&ctx(&dir)).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
