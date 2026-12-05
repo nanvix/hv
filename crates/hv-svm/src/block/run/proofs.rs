@@ -8,7 +8,6 @@
 
 use hv_hwspec::bits::bit;
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::regs::SegmentReg;
 use hv_hwspec::svm::state::compared;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -17,9 +16,9 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
 use super::spec::{same, settled, settled_segment};
-use crate::block::spec::canonical_save;
 use crate::block::Block;
 use crate::block::entry::spec::{controls_ok, entered, valid};
+use crate::block::spec::canonical_save;
 use crate::view::spec::{form, normalized, segment_reg};
 use crate::vmcb::Save;
 

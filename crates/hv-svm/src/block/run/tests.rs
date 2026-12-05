@@ -108,7 +108,7 @@ fn settle_gives_what_a_run_left_the_forms_that_hv_keeps_it_in() {
     }
     assert!(b.settle(&s, Ghost::assume_new()));
     // SAFETY: as above.
-    let v = unsafe { *page };
+    let v = unsafe { &*page };
     // ES keeps the bits that the processor holds, and takes S, A, and G in the others; its base
     // keeps bits 31:0. FS's base, which the processor holds in full, stays.
     assert_eq!((v.save.es.attributes, v.save.es.base), (0x893, 0x1000));
