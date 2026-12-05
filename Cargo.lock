@@ -270,6 +270,7 @@ name = "hv-bm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hv-bm-format",
  "hv-console",
  "serde",
  "serde_json",
