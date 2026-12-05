@@ -175,6 +175,14 @@ fn knows_every_call() {
 }
 
 #[test]
+fn serves_exactly_the_calls_that_hv_abi_lists() {
+    for code in 0..=u16::MAX {
+        let listed = C::CALLS.iter().any(|call| call.0 == code);
+        assert_eq!(form(code).is_some(), listed, "code {code:#06x}");
+    }
+}
+
+#[test]
 fn continues_from_a_rep_start_index() {
     let rcx = rep(C::MAP_GPA_PAGES, 9, 5) | Control::FAST;
     assert_eq!(code(rcx), C::MAP_GPA_PAGES.0);
