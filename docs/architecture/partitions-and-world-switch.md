@@ -121,7 +121,10 @@ code except in real mode, where no exception pushes one, and its parameter as th
 conditions for a #DB (B0 to B3, BLD, BD, BS, BT, and RTM, active high as in VMX's pending debug exceptions; hv
 ignores a #DB parameter's other bits). The event then reads as not pending, and the pending interruption holds it
 until its delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
-(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs.
+(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs, and one whose first delivery VM entry couldn't
+make (`INVALID_REGISTER_VALUE` too), before it takes the event: an exception that, outside real mode, pushes no error
+code where its vector pushes one, or the reverse, or that pushes one in real mode. Some CPUs (IA32_VMX_BASIC[56])
+take such a delivery, but hv refuses it on every CPU.
 
 A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
 intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
