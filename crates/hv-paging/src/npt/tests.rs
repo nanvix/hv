@@ -70,6 +70,42 @@ fn decoding_an_encoding_gives_the_entry_back() {
 }
 
 #[test]
+fn a_page_selects_the_entry_of_hvs_pat_that_holds_its_type() {
+    let memtypes = [
+        MemType::Uncacheable,
+        MemType::WriteCombining,
+        MemType::WriteThrough,
+        MemType::WriteProtected,
+        MemType::WriteBack,
+    ];
+    for memtype in memtypes {
+        for flags in 0..8 {
+            let rights = Rights {
+                read: true,
+                write: flags & 1 != 0,
+                execute: flags & 2 != 0,
+            };
+            let mark = flags & 4 != 0;
+            let page = Entry::Page {
+                addr: 0x4000_0000,
+                attrs: Npt::make_page(rights, memtype, true, mark),
+            };
+            for level in 1..=3 {
+                let Entry::Page { attrs, .. } = Npt::decode(Npt::encode(page, level), level) else {
+                    panic!("a page's entry decodes to a page");
+                };
+                assert_eq!(
+                    (crate::hv::PAT >> (8 * attrs.pat)) & 0xff,
+                    memtype.code() as u64
+                );
+                assert_eq!(Npt::rights_of(attrs), rights);
+                assert_eq!(Npt::marked(attrs), mark);
+            }
+        }
+    }
+}
+
+#[test]
 fn decode_reads_ps_only_where_pages_may_be() {
     assert_eq!(
         Npt::decode(0x2000_00e7, 4),

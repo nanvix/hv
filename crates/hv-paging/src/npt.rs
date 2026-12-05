@@ -9,6 +9,7 @@
 use vstd::prelude::*;
 
 use crate::format::{Entry, Format};
+use crate::nested::{MemType, Nested, Rights};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -138,6 +139,73 @@ impl Format for Npt {
             proofs::lemma_encoding(e, level as nat);
         }
         entry
+    }
+}
+
+/// The entry of hv's PAT that holds `memtype`.
+fn pat_for(memtype: MemType) -> (pat: u8)
+    ensures
+        pat == spec::pat_of(memtype),
+{
+    match memtype {
+        MemType::WriteBack => 0,
+        MemType::WriteThrough => 1,
+        MemType::Uncacheable => 3,
+        MemType::WriteCombining => 4,
+        MemType::WriteProtected => 5,
+    }
+}
+
+/// NPT as a nested format: a page allows reads when it's present, writes when R/W is set, and
+/// execution unless NX is set. Its PAT index selects the entry of hv's PAT (`hv::PAT`) that holds
+/// its memory type, and the guest's PAT, which the VMCB holds, always combines with that type,
+/// since NPT can't override it. Software's mark is bit 11.
+impl Nested for Npt {
+    open spec fn rights(attrs: Attrs) -> Rights {
+        Rights { read: true, write: attrs.writable, execute: !attrs.no_execute }
+    }
+
+    open spec fn memtype(attrs: Attrs) -> Option<MemType> {
+        MemType::of_code(spec::pat_code(attrs.pat))
+    }
+
+    open spec fn guest_pat(attrs: Attrs) -> bool {
+        true
+    }
+
+    open spec fn mark(attrs: Attrs) -> bool {
+        attrs.mark
+    }
+
+    open spec fn overrides_pat() -> bool {
+        false
+    }
+
+    open spec fn page(rights: Rights, memtype: MemType, guest_pat: bool, mark: bool) -> Attrs {
+        Attrs {
+            writable: rights.write,
+            no_execute: !rights.execute,
+            pat: spec::pat_of(memtype),
+            mark,
+        }
+    }
+
+    proof fn lemma_page(rights: Rights, memtype: MemType, guest_pat: bool, mark: bool) {
+        proofs::lemma_pat_of(memtype);
+    }
+
+    /// The guest's PAT always combines with the type, as `make_page`'s precondition
+    /// (`guest_pat`) asks, so the entry has nothing to say about it.
+    fn make_page(rights: Rights, memtype: MemType, _guest_pat: bool, mark: bool) -> (attrs: Attrs) {
+        Attrs { writable: rights.write, no_execute: !rights.execute, pat: pat_for(memtype), mark }
+    }
+
+    fn rights_of(attrs: Attrs) -> (rights: Rights) {
+        Rights { read: true, write: attrs.writable, execute: !attrs.no_execute }
+    }
+
+    fn marked(attrs: Attrs) -> (mark: bool) {
+        attrs.mark
     }
 }
 

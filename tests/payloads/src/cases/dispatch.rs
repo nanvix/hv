@@ -24,9 +24,11 @@ static POOL: Frames<1> = Frames::new();
 const NOWHERE: u64 = !0xfff;
 /// A partition ID above the most partitions that hv can hold, 16,384.
 const NOBODY: u64 = 0xffff_ffff;
-/// The codes after the last call of each class, and two codes of classes without calls.
+/// The codes after the last call of each class (FinalizePartition, QueryGpaPages, SetVpState,
+/// AssertInterrupt, SetHypercallPolicy and Stats), and two codes of classes without calls. A new
+/// call at the end of a class takes its class's code here.
 const UNKNOWN_CODES: [u16; 8] = [
-    0x0000, 0x0006, 0x0107, 0x0208, 0x0303, 0x0404, 0x0503, 0xffff,
+    0x0000, 0x0006, 0x0107, 0x0208, 0x0303, 0x0405, 0x0503, 0xffff,
 ];
 /// A bit of each of the control word's reserved fields: bits 31:17, 47:44, and 63:60.
 const RESERVED_BITS: [u64; 4] = [1 << 17, 1 << 31, 1 << 44, 1 << 63];

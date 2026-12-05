@@ -20,7 +20,7 @@ line, and hv's settings. Those are the serial port, the log level, the size of h
 its deposit pool, the most partitions that it holds, the root's included, and how long hv shows its panic screen
 before it resets the platform: by default COM1, `info`, 256 MiB, 1/64 of the root's RAM frames, 256 partitions (at
 most 16,384), and 30 seconds. Each partition's slot costs boot-time memory and shootdown state, so hvloader reserves
-21 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
+50 KiB more of hv's memory for each. Unknown keys are errors, like malformed values, so a typo stops the boot instead
 of being ignored. Two more settings are for development platforms only and weaken hv's protections:
 `unsafe_vtd_without_catch_all = true` lets hv start when no VT-d unit is the catch-all ([VT-d first](#vt-d-first)),
 as on QEMU, and `unsafe_unlocked_platform = true` lets it start when it can't tell that firmware closed the
@@ -165,7 +165,7 @@ ABI crate, and carries:
 - where the loader put hv, the root kernel, the initramfs, and the command line;
 - hv's reserved memory, which the loader places below 512 GiB when it can: hv's VT-d structures come from it, and a
   VT-d unit ignores address bits at or above its host address width, which is at least 39 bits on real hardware. Its
-  size is the one that the boot configuration sets, plus 21 KiB for each partition up to the partition cap, which
+  size is the one that the boot configuration sets, plus 50 KiB for each partition up to the partition cap, which
   BootInfo carries too;
 - two more pages for hv, apart from the reserve and below 1 MiB, for starting the APs: the startup trampoline, which
   the SIPI vector names, and the PML4 that hv fills in for the APs to start on, which the trampoline loads into CR3 in
@@ -263,6 +263,8 @@ Before the first root VM entry, hv builds:
 - a **root ACPI view** ([below](#the-roots-acpi-view)): root-owned copies of the RSDP, RSDT, and XSDT without
   DMAR, and of the MADT without the parked SMT siblings, with fixed checksums and every table address validated;
 - the **VT-d root identity domain**, already active since the VT-d step, which leaves out hv's frames;
+- the **partition table**, without children, for the partition identifiers that the boot configuration allows
+  ([hypercall dispatch](hypercall-dispatch.md#construction-at-boot));
 - the **Linux boot parameters**: an e820 map built from the frame ownership table, the command line, the initrd,
   the root RSDP's address, the framebuffer description for efifb, and hv's EFI system table, which leads the root
   to SMBIOS ([below](#the-linux-boot-protocol-contract));
