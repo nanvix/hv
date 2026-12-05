@@ -1078,8 +1078,14 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         false
     }
 
-    fn create(&mut self, frames: &mut Frames, p: u16, i: u32, ept: u64, run_page: [u64; 2]) -> (r:
-        Result<(), NoMemory>) {
+    fn create(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        nested_root: u64,
+        run_page: [u64; 2],
+    ) -> (r: Result<(), NoMemory>) {
         let ghost before = *self;
         let ghost fbefore = frames@;
         proof {
@@ -1105,7 +1111,15 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Vps
         let cpuid_perm = unsafe { M::take::<CpuidTable>(cpuid_at) };
         // SAFETY: as above, for the control block's region.
         let record = unsafe {
-            regs::build::<B, M>(block_at, ept, run_page, xsave_at, xsave_perm, cpuid_at, cpuid_perm)
+            regs::build::<B, M>(
+                block_at,
+                nested_root,
+                run_page,
+                xsave_at,
+                xsave_perm,
+                cpuid_at,
+                cpuid_perm,
+            )
         };
         // SAFETY: as above, for the record.
         let Tracked(mut perm): Tracked<PointsTo<Record<B>>> = unsafe {

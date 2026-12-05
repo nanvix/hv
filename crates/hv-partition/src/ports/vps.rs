@@ -291,11 +291,18 @@ pub trait Vps: Sized {
 
     /// VP `i` of child `p`, which is in setup and has no VP `i`: idle and active, in its reset
     /// state, with nothing pending and an empty CPUID table, with the run page of root frames
-    /// `run_page`, and with `ept`, the physical address of `p`'s EPT root, which its dispatches
-    /// load without the lock. Its records come from the pool: its control block, its registers,
-    /// and its XSAVE area. When it fails, nothing changes, and the frames are as they were.
-    fn create(&mut self, frames: &mut Frames, p: u16, i: u32, ept: u64, run_page: [u64; 2]) -> (r:
-        Result<(), NoMemory>)
+    /// `run_page`, and with `nested_root`, the physical address of the root of `p`'s nested tables
+    /// (VMX: its EPT; SVM: its NPT), which its dispatches load without the lock. Its records come
+    /// from the pool: its control block, its registers, and its XSAVE area. When it fails, nothing
+    /// changes, and the frames are as they were.
+    fn create(
+        &mut self,
+        frames: &mut Frames,
+        p: u16,
+        i: u32,
+        nested_root: u64,
+        run_page: [u64; 2],
+    ) -> (r: Result<(), NoMemory>)
         requires
             old(self).wf(),
             old(frames).wf(),
