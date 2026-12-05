@@ -10,7 +10,8 @@
 //!   instructions;
 //! - `prefixes` reads the prefixes alone, which the check of an IN's or OUT's prefixes needs;
 //! - `lock_allowed` tells whether an instruction may carry LOCK, so that the backend can raise the
-//!   #UD that SVM's intercepts come before.
+//!   #UD that SVM's intercepts come before;
+//! - `operand_size` gives an instruction's operand size, which SMSW's result depends on.
 
 use hv_hwspec::insn::{Insn, Mode};
 #[cfg(verus_only)]
@@ -48,6 +49,8 @@ pub struct Prefixes {
     pub lock: bool,
     pub f2: bool,
     pub f3: bool,
+    /// The operand-size override, 66h, is among the legacy prefixes.
+    pub o16: bool,
     /// The REX prefix, or 0 without one (`insn::rex_of`).
     pub rex: u8,
 }
@@ -83,12 +86,13 @@ pub fn prefixes(mode: &Mode, bytes: &[u8]) -> (p: Prefixes)
         p.lock == legacy(bytes@).contains(0xf0u8),
         p.f2 == legacy(bytes@).contains(0xf2u8),
         p.f3 == legacy(bytes@).contains(0xf3u8),
+        p.o16 == legacy(bytes@).contains(0x66u8),
         p.rex == rex_of(*mode, bytes@),
 {
     let n = bytes.len();
     let mut i: usize = 0;
     let mut seen = [false;5];
-    let (mut ok, mut lock, mut f2, mut f3) = (true, false, false, false);
+    let (mut ok, mut lock, mut f2, mut f3, mut o16) = (true, false, false, false, false);
     while i < n && group(bytes[i]) < 5
         invariant
             i <= n == bytes.len() <= 15,
@@ -100,6 +104,7 @@ pub fn prefixes(mode: &Mode, bytes: &[u8]) -> (p: Prefixes)
             lock == bytes@.take(i as int).contains(0xf0u8),
             f2 == bytes@.take(i as int).contains(0xf2u8),
             f3 == bytes@.take(i as int).contains(0xf3u8),
+            o16 == bytes@.take(i as int).contains(0x66u8),
         decreases n - i,
     {
         let b = bytes[i];
@@ -112,6 +117,7 @@ pub fn prefixes(mode: &Mode, bytes: &[u8]) -> (p: Prefixes)
         lock = lock || b == 0xf0;
         f2 = f2 || b == 0xf2;
         f3 = f3 || b == 0xf3;
+        o16 = o16 || b == 0x66;
         i += 1;
     }
     proof {
@@ -131,7 +137,7 @@ pub fn prefixes(mode: &Mode, bytes: &[u8]) -> (p: Prefixes)
     } else {
         i
     };
-    Prefixes { len: len as u8, ok, lock, f2, f3, rex }
+    Prefixes { len: len as u8, ok, lock, f2, f3, o16, rex }
 }
 
 /// The control register that MOV CRn's ModRM byte `m` names (`insn::cr_of`).
@@ -300,6 +306,31 @@ pub fn lock_allowed(insn: &Insn) -> (r: bool)
     match insn {
         Insn::MovFromCr { cr, .. } | Insn::MovToCr { cr, .. } => *cr == 8,
         _ => false,
+    }
+}
+
+/// The operand size, in bits, of the instruction that `bytes` start with in code `mode`, as the
+/// default and the prefixes choose it (`insn::operand_size`): SMSW's, whose result depends on it.
+pub fn operand_size(mode: &Mode, bytes: &[u8]) -> (s: u8)
+    requires
+        bytes.len() <= 15,
+    ensures
+        s as nat == hv_hwspec::insn::operand_size(*mode, bytes@),
+{
+    let p = prefixes(mode, bytes);
+    match mode {
+        Mode::Long => if p.rex & 8 != 0 {
+            64
+        } else if p.o16 {
+            16
+        } else {
+            32
+        },
+        Mode::Legacy { d } => if *d != p.o16 {
+            32
+        } else {
+            16
+        },
     }
 }
 
