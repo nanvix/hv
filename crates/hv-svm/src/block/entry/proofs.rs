@@ -16,8 +16,8 @@ use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use crate::block::Block;
 use crate::block::spec::frame_ok;
+use crate::block::{Block, SVME};
 use crate::view::spec::{attributes, vmcb_attributes};
 
 use super::spec::*;
@@ -25,14 +25,15 @@ use super::spec::*;
 verus! {
 
 /// What the view of a canonical block `b` reads of its VMCB's state-save area: the registers that
-/// VMRUN's checks read, CS's attributes in the VMCB's form, and SS's DPL as the CPL.
+/// VMRUN's checks read, EFER with SVME set, CS's attributes in the VMCB's form, and SS's DPL as the
+/// CPL.
 proof fn lemma_view(b: Block)
     requires
         b.canonical(),
     ensures
         ({
             let (r, v) = (b.guest().state().reg, b.page().save);
-            &&& r(Reg::Efer) == v.efer && r(Reg::Cr0) == v.cr0 && r(Reg::Cr3) == v.cr3
+            &&& r(Reg::Efer) | SVME == v.efer && r(Reg::Cr0) == v.cr0 && r(Reg::Cr3) == v.cr3
             &&& r(Reg::Cr4) == v.cr4 && r(Reg::Dr6) == v.dr6 && r(Reg::Dr7) == v.dr7
             &&& r(Reg::Rflags) == v.rflags && r(Reg::Pat) == v.g_pat
             &&& r(Reg::GdtrBase) == v.gdtr.base && r(Reg::IdtrBase) == v.idtr.base
@@ -42,6 +43,19 @@ proof fn lemma_view(b: Block)
 {
     let v = b.page().save;
     lemma_regs(Reg::Efer);
+    let (e, own) = (
+        v.efer,
+        if b.svme {
+            0x1000u64
+        } else {
+            0
+        },
+    );
+    assert(((e & !0x1000u64) | own) | 0x1000 == e) by (bit_vector)
+        requires
+            e & 0x1000 != 0,
+            own == 0 || own == 0x1000,
+    ;
     lemma_regs(Reg::Cr0);
     lemma_regs(Reg::Cr3);
     lemma_regs(Reg::Cr4);
