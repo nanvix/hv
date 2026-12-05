@@ -220,6 +220,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     if let Err(refusal) = apic::enable() {
         stop::fatal(|| error!("{refusal}"));
     }
+    sipi::check_ldr(cpu);
     // Every CPU's VMXON region needs this.
     vmx::locate(&boot);
     #[cfg(feature = "test-vmx")]
