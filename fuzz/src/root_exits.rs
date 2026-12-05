@@ -161,8 +161,8 @@ struct Policies {
 }
 
 /// An exit: the RAX, RCX, and RDX that the root sets first, if it sets them, what exits, the
-/// instruction's length, and what the CPU answers: CPUID's results, whether it takes a WRMSR, and
-/// what an IN reads.
+/// instruction's length, and what the CPU answers: CPUID's results, whether it takes a WRMSR or a
+/// RDMSR, which reads CPUID's EDX:EAX, and what an IN reads.
 #[derive(Arbitrary, Debug, Clone, PartialEq)]
 struct Step {
     operands: Option<[u64; 3]>,
@@ -171,6 +171,13 @@ struct Step {
     native: [u32; 4],
     taken: bool,
     input: u32,
+}
+
+impl Step {
+    /// What a RDMSR that the CPU takes reads: CPUID's EDX:EAX.
+    fn read(&self) -> u64 {
+        (u64::from(self.native[3]) << 32) | u64::from(self.native[0])
+    }
 }
 
 /// What exits: CPUID, XSETBV, one of `EVENTS` or of `INSTRUCTIONS`, mod their number, a
@@ -321,6 +328,7 @@ impl Kind {
 enum Call {
     Cpuid(u32, u32),
     WriteMsr(u32, u64),
+    ReadMsr(u32),
     Xsetbv(u64),
     Wbinvd,
     In(u16, u32),
@@ -345,6 +353,11 @@ impl Platform for Cpu<'_> {
     fn write_msr(&mut self, msr: u32, value: u64) -> bool {
         self.calls.push(Call::WriteMsr(msr, value));
         self.step.taken
+    }
+
+    fn read_msr(&mut self, msr: u32) -> Option<u64> {
+        self.calls.push(Call::ReadMsr(msr));
+        self.step.taken.then(|| self.step.read())
     }
 
     fn xsetbv(&mut self, value: u64) {
@@ -667,6 +680,17 @@ fn model_msr(
                 vp.fault(13, true)
             };
             (next, vec![Call::WriteMsr(m, v)])
+        }
+        msr::Outcome::ReadMsr => {
+            let next = if step.taken {
+                vp.set(Reg::Gpr(0), step.read() & 0xffff_ffff);
+                vp.set(Reg::Gpr(2), step.read() >> 32);
+                vp.complete(len);
+                ENTER
+            } else {
+                vp.fault(13, true)
+            };
+            (next, vec![Call::ReadMsr(m)])
         }
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, vec![]),
         // Only a write gets here: the policy leaves the ICR's reads native.

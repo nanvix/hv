@@ -41,7 +41,7 @@ use hv_boot::regions::{self, Region};
 use hv_iommu::dmar::{self, Dmar};
 use hv_mm::frames::{PoolSize, pool_size};
 use hv_mm::table::FrameTable;
-use hv_mm::table::dmar::register_bytes;
+use hv_mm::table::iommu::register_bytes;
 use hv_mm::table::platform;
 use hv_partition::root::mtrr::{self, Mtrrs, variable_count};
 use hv_vmx::caps::{Controls, Raw, discover};
@@ -538,7 +538,7 @@ fn frame_table(
         hv,
         root,
         reserved: frames - hv - root,
-        bound: table.domain_bound(dmar.haw, rmrrs),
+        bound: table.domain_bound(u64::from(dmar.haw) + 1, rmrrs),
         pool: pool_size(root, boot.deposit_limit),
     };
     Ok(((table, census), Some(detail)))

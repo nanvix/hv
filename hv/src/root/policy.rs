@@ -15,7 +15,7 @@ use hv_acpi::sleep::controls;
 use hv_intrinsics::{cpu, msr};
 use hv_partition::root::cpuid::{self, Regs};
 use hv_partition::root::io::{self, Pm1};
-use hv_partition::root::msr::{Config as MsrConfig, Env};
+use hv_partition::root::msr::{Config as MsrConfig, Env, Vendor};
 use hv_virt::caps::Caps;
 use hv_vp::root::Policy;
 
@@ -138,6 +138,7 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
         msr,
         msr_config: MsrConfig {
             spec_ctrl: mitigation::switches_spec_ctrl(),
+            vendor: Vendor::Intel,
         },
         io: facts.io,
         xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
