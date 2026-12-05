@@ -64,7 +64,7 @@ pub fn unpack(packed: &Path, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             *top.get_or_insert_with(|| first.clone()) == first,
             "{shown}: outside the run's directory"
         );
-        bytes = bytes.saturating_add(entry.header().size()?);
+        bytes = bytes.saturating_add(entry.size());
         ensure!(
             bytes <= max_bytes,
             "the bundle unpacks to more than {max_bytes} bytes"

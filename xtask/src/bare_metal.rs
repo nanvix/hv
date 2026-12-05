@@ -44,6 +44,8 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
             let dir = if bundle.is_file() {
                 let name = bundle.file_name().unwrap_or_default().to_string_lossy();
                 let stem = name.strip_suffix(".tar.gz").unwrap_or(&name);
+                // A run's name, which can't climb out of `_bundles`, or be all of it.
+                hv_bm::check_name("bundle", stem)?;
                 let target = workspace.root.join("target").join("bare-metal");
                 // Not a run's name, so that no report's directory is it.
                 unpack::unpack(

@@ -92,6 +92,28 @@ fn keeps_to_its_limits() {
     let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
     let why = format!("more than {MAX_MEMBERS} members");
     assert!(format!("{error:#}").contains(&why), "{error:#}");
+    // A pax header's size overrides the one that the entry's own header gives.
+    let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    let record = b"12 size=100\n";
+    let mut pax = Header::new_ustar();
+    pax.set_path("lab-a-001/plan.toml").unwrap();
+    pax.set_size(u64::try_from(record.len()).unwrap());
+    pax.set_entry_type(EntryType::XHeader);
+    pax.set_cksum();
+    builder.append(&pax, &record[..]).unwrap();
+    let mut header = Header::new_ustar();
+    header.set_path("lab-a-001/plan.toml").unwrap();
+    header.set_size(10);
+    header.set_entry_type(EntryType::Regular);
+    header.set_cksum();
+    builder.append(&header, &[b'x'; 100][..]).unwrap();
+    let packed = dir.join("lab-a-001.tar.gz");
+    fs::write(&packed, builder.into_inner().unwrap().finish().unwrap()).unwrap();
+    let error = unpack(&packed, &dir.join("unpacked"), 50).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("more than 50 bytes"),
+        "{error:#}"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
