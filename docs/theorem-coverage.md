@@ -143,7 +143,11 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   TME); the MTRRs shadowed, so that the root's writes change its EPT's memory types instead; no branch-trace store or
   Processor Trace state; IA32_MISC_ENABLE's bits 18, 22, and 34 kept; CR4.VMXE, SMXE and UINTR owned; CR0.NW kept
   clear on the processor (#1287, spec-model, over #1277's ownership of it, root-vmx); VMX instructions and GETSEC
-  refused; INVD as WBINVD; the ICR emulated; and sleep policed. hv-partition's root policies
+  refused; INVD as WBINVD; the ICR emulated; and sleep policed. The statement is per backend (spec-model,
+  provisionally approved on 2026-12-04): under VMX as above, and under SVM with EFER.SVME kept hv's and the SVM
+  instructions and INVLPGB refused in place of VMX's and SMX's, while the sealed MSRs include AMD's that place SMRAM,
+  decide what is DRAM or MMIO, belong to SVM, SEV, or SNP, or load microcode, and the root changes no bit that hv pins
+  in IA32_MISC_ENABLE, HWCR, or AMD's speculation controls. hv-partition's root policies
   described in those terms, with proofs that the description meets them and that the MSR and port policies answer
   as each handling says (#1104), acpi-root-view. That proof covers every platform that hv starts on: hv refuses to
   start where a sleep register isn't a PM1 control register in I/O space (`pm1_only`, which #608's boot check gives),
@@ -779,7 +783,9 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     the root's MSR policy is to decide each AMD MSR that Linux uses at boot (a cross-line item of the design's
     refresh, #1365). hv-partition's proofs of the root's CR0 and CR4 policy
     use VMX's CR-exit model today; hv-svm reports a CR write as an exit exactly when VMX would, so they carry over
-    once they rest on hv-virt's statement of that condition.
+    once they rest on hv-virt's statement of that condition. T3's statement takes the backend: under SVM, the root's
+    intercepts keep EFER.SVME hv's and refuse the SVM instructions and INVLPGB, and hv-partition's AMD description
+    and its proof are to come with the SVM root policy (acpi-root-view), before `svm-root-smoke`.
   - T5: hv-svm keeps hv-virt's event contracts without virtual NMIs: hv tracks a guest's NMI blocking, through the
     IRET intercept and one step, and opens NMI windows from each state, proved against hv-hwspec's model of GIF and
     event injection, which #1351 starts and #1389 continues with how events reach an SVM guest (drafts).

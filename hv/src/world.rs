@@ -159,8 +159,8 @@ static mut BITMAPS: Bitmaps = Bitmaps {
 
 /// What DispatchVp needs to switch the XSAVE state: the components that the CPUs support in XCR0
 /// (CPUID.(EAX=0DH,ECX=0):EDX:EAX), each CPU's area for the root's state, `size` bytes from
-/// `areas` on, by CPU index, and the bootstrap processor's XSAVE enumeration, from which hv takes
-/// both for every CPU (`xsave_same`).
+/// `areas` on, by CPU index, and the bootstrap processor's enumeration of the state that hv
+/// switches, from which hv takes both for every CPU (`xsave_same`).
 pub struct Xsave {
     pub host: u64,
     pub areas: u64,
@@ -168,36 +168,52 @@ pub struct Xsave {
     pub id: XsaveId,
 }
 
-/// What a CPU's CPUID says of XSAVE: PKU (CPUID.(EAX=07H,ECX=0):ECX[3]), leaf 0DH's subleaf 0 but
-/// EBX, which follows XCR0, subleaf 1's EAX, and each component's size and alignment (subleaves 2
-/// to 62, EAX and ECX).
+/// What a CPU's CPUID says of the state that hv switches in software for children beside the
+/// general registers: whether it has IA32_TSC_AUX (`has_tsc_aux`), PKU (CPUID.(EAX=07H,ECX=0):
+/// ECX[3]), XSAVE's leaf 0DH's subleaf 0 but EBX, which follows XCR0, subleaf 1's EAX, and each
+/// component's size, offset in the standard format, and alignment (subleaves 2 to 62: EAX, EBX,
+/// and ECX).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct XsaveId {
+    tsc_aux: bool,
     pku: bool,
     leaf: [u32; 4],
-    components: [(u32, u32); 61],
+    components: [[u32; 3]; 61],
 }
 
-/// The calling CPU's XSAVE enumeration.
+/// The calling CPU's enumeration of the state that hv switches (`XsaveId`).
 fn xsave_id() -> XsaveId {
     const PKU: u32 = 1 << 3;
     let d0 = cpuid(0xd, 0);
-    let mut components = [(0, 0); 61];
+    let mut components = [[0; 3]; 61];
     for (i, c) in (2..63u32).zip(components.iter_mut()) {
         let sub = cpuid(0xd, i);
-        *c = (sub.eax, sub.ecx);
+        *c = [sub.eax, sub.ebx, sub.ecx];
     }
     XsaveId {
+        tsc_aux: has_tsc_aux(),
         pku: cpuid(0, 0).eax >= 7 && cpuid(7, 0).ecx & PKU != 0,
         leaf: [d0.eax, d0.ecx, d0.edx, cpuid(0xd, 1).eax],
         components,
     }
 }
 
-/// Whether the calling CPU, of index `index`, enumerates XSAVE as the bootstrap processor does
-/// (`Xsave::id`), from which hv takes the components that it switches and the size of every CPU's
-/// area for the root's state: elsewhere XSAVEC could write past that area, or a child read the
-/// root's PKRU. Each CPU finds out at its first dispatch, and keeps the answer.
+/// Whether the calling CPU has IA32_TSC_AUX, one of the MSRs that hv switches for children
+/// (`hv_vp::switch::SWITCHED_MSRS`): the CPUs that have RDTSCP (CPUID.80000001H:EDX[27]) or RDPID
+/// (CPUID.(EAX=07H,ECX=0):ECX[22]) have it.
+fn has_tsc_aux() -> bool {
+    const RDTSCP: u32 = 1 << 27;
+    const RDPID: u32 = 1 << 22;
+    let extended = cpuid(0x8000_0000, 0).eax >= 0x8000_0001;
+    (extended && cpuid(0x8000_0001, 0).edx & RDTSCP != 0)
+        || (cpuid(0, 0).eax >= 7 && cpuid(7, 0).ecx & RDPID != 0)
+}
+
+/// Whether the calling CPU, of index `index`, enumerates the state that hv switches as the
+/// bootstrap processor does (`Xsave::id`), from which hv takes the components that it switches and
+/// the size of every CPU's area for the root's state: elsewhere XSAVEC could write past that area,
+/// a child read the root's PKRU, or hv's switch of IA32_TSC_AUX fault. Each CPU finds out at its
+/// first dispatch, and keeps the answer.
 pub fn xsave_same(xsave: &Xsave, index: usize) -> bool {
     static SAME: [AtomicU8; percpu::MAX_CPUS] = [const { AtomicU8::new(0) }; percpu::MAX_CPUS];
     let Some(same) = SAME.get(index) else {
@@ -299,13 +315,14 @@ fn five_level() -> bool {
 
 /// Each of the `cpus` CPUs' area for the root's XSAVE state while a child runs, from the boot pool,
 /// if the CPU has XSAVEC, which the children's compacted areas need, and XSAVES, without which it
-/// has no IA32_XSS for hv to switch (`hv_vp::switch::SWITCHED_MSRS`), if XSAVE manages PKRU
-/// wherever the CPU has protection keys, since hv switches PKRU only through XSAVE and a child may
-/// set CR4.PKE, and if the components that a child may enable fit a child's area, a pool frame, in
-/// that format. Each area holds every component that the CPU supports in XCR0, in the standard
-/// format (CPUID.(EAX=0DH,ECX=0):ECX) and in the compacted one, so XSAVEC never writes past it,
-/// whichever of them hv saves. The areas start zeroed: XSAVEC writes none of the XSAVE header's
-/// reserved bytes, which XRSTOR requires to be zero. Stops hv if the boot pool can't spare them.
+/// has no IA32_XSS for hv to switch (`hv_vp::switch::SWITCHED_MSRS`), if it has IA32_TSC_AUX,
+/// which hv switches too, if XSAVE manages PKRU wherever the CPU has protection keys, since hv
+/// switches PKRU only through XSAVE and a child may set CR4.PKE, and if the components that a child
+/// may enable fit a child's area, a pool frame, in that format. Each area holds every component
+/// that the CPU supports in XCR0, in the standard format (CPUID.(EAX=0DH,ECX=0):ECX) and in the
+/// compacted one, so XSAVEC never writes past it, whichever of them hv saves. The areas start
+/// zeroed: XSAVEC writes none of the XSAVE header's reserved bytes, which XRSTOR requires to be
+/// zero. Stops hv if the boot pool can't spare them.
 fn xsave_areas(cpus: u64) -> Option<Xsave> {
     const XSAVE: u32 = 1 << 26;
     const XSAVEC: u32 = 1 << 1;
@@ -315,6 +332,10 @@ fn xsave_areas(cpus: u64) -> Option<Xsave> {
     let needed = XSAVEC | XSAVES;
     if cpuid(1, 0).ecx & XSAVE == 0 || cpuid(0xd, 1).eax & needed != needed {
         error!("world: children can't run: the CPU lacks XSAVEC or XSAVES");
+        return None;
+    }
+    if !has_tsc_aux() {
+        error!("world: children can't run: the CPU has no IA32_TSC_AUX, which hv switches");
         return None;
     }
     let leaf = cpuid(0xd, 0);
