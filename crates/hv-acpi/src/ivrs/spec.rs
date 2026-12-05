@@ -2,7 +2,7 @@
 // Licensed under the MIT License.
 
 //! The IVRS layout (AMD IOMMU specification 48882 rev 3.11, §5.2.1 to §5.2.2.2, Tables 86, 89 to
-//! 91, 95, 96, 99, 100, 111, and 112).
+//! 91, 95, 96, 99, 100, 111, and 112); `devices::spec` has the IVHDs' device entries.
 use super::*;
 use crate::bytes::spec::*;
 use crate::entries::spec::{entries, entries_valid};
@@ -33,9 +33,12 @@ pub open spec fn fixed_len(kind: u8) -> int {
     }
 }
 
-/// An IVHD or IVMD holds its type's fields; hv doesn't check the blocks that it doesn't interpret.
+/// An IVHD or IVMD holds its type's fields, and an IVHD's device entries are well formed; hv
+/// doesn't check the blocks that it doesn't interpret.
 pub open spec fn valid_block(t: Seq<u8>, start: int, end: int) -> bool {
-    end - start >= fixed_len(t[start])
+    let fixed = fixed_len(t[start]);
+    &&& end - start >= fixed
+    &&& is_ivhd(t[start]) ==> devices::spec::valid(t, start + fixed, end)
 }
 
 /// The register image at offset `off` of an IVHD of type 11h or 40h at `t[s]`; type 10h has none.
@@ -47,8 +50,9 @@ pub open spec fn image(t: Seq<u8>, s: int, off: int) -> Option<u64> {
     }
 }
 
-/// The block at `t[s]`.
-pub open spec fn block(t: Seq<u8>, s: int) -> Block {
+/// The block `table[s..e]`.
+pub open spec fn block<'a>(table: &'a [u8], s: int, e: int) -> Block<'a> {
+    let t = table@;
     let kind = t[s];
     if is_ivhd(kind) {
         Block::Ivhd(
@@ -63,6 +67,7 @@ pub open spec fn block(t: Seq<u8>, s: int) -> Block {
                 features: spec_u32(t, s + 20),
                 efr: image(t, s, 24),
                 efr2: image(t, s, 32),
+                entries: DeviceEntries::spec_new(table, s + fixed_len(kind), e),
             },
         )
     } else if is_ivmd(kind) {
@@ -87,7 +92,7 @@ pub open spec fn valid_ivrs(t: Seq<u8>) -> bool {
     &&& entries_valid::<BlockKind>(t, FIXED_LEN as int, t.len() as int)
 }
 
-pub open spec fn blocks<'a>(t: &'a [u8]) -> Seq<Block> {
+pub open spec fn blocks<'a>(t: &'a [u8]) -> Seq<Block<'a>> {
     entries::<BlockKind>(t, FIXED_LEN as int, t@.len() as int)
 }
 
