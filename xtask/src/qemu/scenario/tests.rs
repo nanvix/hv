@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use hv_bm::state::{End, Outcome};
 
 use super::{Bus, Exit, Scenario};
@@ -295,4 +297,35 @@ fn native_records_are_bootinfo_files_that_results_lists() {
             "{records}: {error}"
         );
     }
+}
+
+#[test]
+fn a_plan_of_its_own_rehearses_another_stick() {
+    let root = "timeout-secs = 1\nshutdown = true\n[serial]\ncom1 = [\"hvloader\"]\n\
+        [root]\ndisk = \"target/images/root.raw\"\nboot = \"target/images/root-boot\"\n";
+    let ladder = "[usb]\nladder = \"tests/scenarios/rehearsal/plan.toml\"\n\
+        [ladder]\nend = \"plan-done\"\n";
+    let mut scenario = Scenario::parse(&format!("{root}{ladder}")).unwrap();
+    scenario.with_plan(Path::new("iteration.toml")).unwrap();
+    let plan = scenario.usb.unwrap().ladder.unwrap();
+    assert!(Path::new(&plan).is_absolute() && plan.ends_with("iteration.toml"));
+    assert!(scenario.ladder.is_none() && scenario.serial.com1.is_empty());
+    assert_eq!(scenario.serial.com2, ["reboot: Power down"]);
+    let mut plain = Scenario::parse(&format!("{root}[usb]\n")).unwrap();
+    let error = plain.with_plan(Path::new("iteration.toml")).unwrap_err();
+    assert!(error.to_string().contains("[usb] ladder"), "{error}");
+    // A path that isn't UTF-8 is refused rather than rewritten.
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStrExt;
+        std::ffi::OsStr::from_bytes(b"\xff.toml").to_owned()
+    };
+    #[cfg(windows)]
+    let path = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[0xd800, u16::from(b'x')])
+    };
+    let mut scenario = Scenario::parse(&format!("{root}{ladder}")).unwrap();
+    let error = scenario.with_plan(Path::new(&path)).unwrap_err();
+    assert!(error.to_string().contains("isn't UTF-8"), "{error}");
 }
