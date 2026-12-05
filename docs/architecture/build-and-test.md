@@ -282,7 +282,8 @@ flowchart LR
     HV --> LX
     HL -- "the native stage" --> LX
     HL -- "its record of the boot" --> RES
-    LX -- "results, the next one-shot" --> RES
+    LX -- "results" --> RES
+    LX -- "the next boot's one-shot" --> ESP
     RES -- "a bundle, copied or uploaded" --> REP
 ```
 
@@ -290,9 +291,10 @@ flowchart LR
   it hands over, it records the boot: what hv gets, and the persistent log region as it found it, which holds the
   last boot of hv's log. It arms the platform's watchdog too, so that a machine that stops resets.
 - **The runner** (`hv-bm`), in the root or in native Linux, follows the plan: it runs each step's tests, records the
-  results, writes the next boot's one-shot, and reboots. At the run's end, it packs the run into a bundle, uploads it
-  where the stick has an upload URL, and powers the machine off. A stick with an update key can take the next
-  iteration's plan and variants from a signed manifest instead, once its run has ended.
+  results, writes the next boot's one-shot on the ESP, and reboots. At the run's end, it packs the run into a bundle,
+  uploads it where the plan asks for that and the stick has an upload URL, and powers the machine off. A stick with
+  an update key can take the next iteration's plan and variants from a signed manifest instead, once its run has
+  ended.
 - **The probe** (`hv-bm-probe`), a test of a native boot, records the machine and predicts hv's refusals. It runs
   hv's own verified checks, from `hv-boot`, `hv-acpi`, `hv-iommu`, `hv-smp`, and `hv-partition`, over what the
   machine shows, so a prediction is hv's own line. `hv-bm-replay` runs the same checks over a boot's record.
@@ -302,7 +304,8 @@ flowchart LR
 - **`hv-bm-format`** holds the formats that hvloader writes and the runner, the replay, and the report read: the
   boot's record (`bootinfo.bin`) and the log region's copy (`prevlog.bin`).
 
-hvloader's record of what hv gets is still being built, and so are the report's later parts; the rest is on main.
+Still being built: hvloader's record of what hv gets, its arming of the watchdog, which leaves a machine that hangs
+before Linux starts without a reset until it lands, and the report's later parts. The rest is on main.
 
 ## Design rationale
 
