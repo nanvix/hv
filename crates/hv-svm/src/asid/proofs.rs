@@ -119,11 +119,11 @@ pub proof fn lemma_assign(pre: Caches, post: Caches)
     lemma_kept(pre, post);
 }
 
-/// A VMRUN with `r`, which `assign` gave a block with nested root `root`, the VMRUN's N_CR3, keeps
-/// the invariant, with every ASID flushed in the pool's epoch by the VMRUN's end, and only takes
-/// mappings away from what stands for each nested root. The guest runs with an ASID that stands for
-/// its block's nested root, so every mapping that it can use stands for that root
-/// (`svm::tlb::nested_usable`).
+/// A VMRUN with `r` that enters the guest, which `assign` gave a block with nested root `root`, the
+/// VMRUN's N_CR3, keeps the invariant, with every ASID flushed in the pool's epoch by the VMRUN's
+/// flush, and only takes mappings away from what stands for each nested root. The guest runs with
+/// an ASID that stands for its block's nested root, so every mapping that it can use stands for
+/// that root (`svm::tlb::nested_usable`).
 pub proof fn lemma_vmrun(pre: Caches, post: Caches, r: Assigned, root: u64)
     requires
         pre.inv(),
@@ -137,7 +137,7 @@ pub proof fn lemma_vmrun(pre: Caches, post: Caches, r: Assigned, root: u64)
         r.generation == pre.pool.spec_generation(),
         1 <= r.asid < pre.pool.spec_next(),
         pre.pool.slot(r.asid).root == root && !pre.pool.slot(r.asid).retired,
-        vmrun_tlb(pre.tlb, post.tlb, r.tlb_control),
+        vmrun_tlb(pre.tlb, post.tlb, r.tlb_control, true),
     ensures
         post.inv(),
         post.flushed == post.pool.spec_epoch(),
@@ -156,8 +156,9 @@ pub proof fn lemma_vmrun(pre: Caches, post: Caches, r: Assigned, root: u64)
     }
 }
 
-/// An eviction, which a #VMEXIT may make too, keeps the invariant, and only takes mappings away
-/// from what stands for each nested root.
+/// An eviction, which a #VMEXIT may make too, as may a VMRUN that its checks refuse
+/// (`vmrun_tlb` with `entered` false), keeps the invariant, and only takes mappings away from what
+/// stands for each nested root.
 pub proof fn lemma_evict(pre: Caches, post: Caches)
     requires
         pre.inv(),
