@@ -12,6 +12,10 @@
 //!   SKINIT, and INVLPGA: every guest runs with EFER.SVME set, so an SVM instruction that a guest
 //!   ran would act on the host's state;
 //! - SMIs, so that SMM runs in hv's context once hv sets GIF again, rather than in the guest's;
+//! - ICEBP (INT1), whose #DB doesn't check the #DB intercept (§15.12.2), so that a vector-1
+//!   exception whose delivery an exit interrupts, and which isn't hv's own injection, is a hardware
+//!   #DB, as VMX's vectoring types tell them apart: where the block doesn't intercept #DB, the exit
+//!   layer delivers ICEBP's #DB itself, past the instruction (`exits::Handled::Deliver`);
 //! - RDPRU, which reads the CPU's MPERF and APERF counters whatever the MSR policy says;
 //! - INVLPGB, which a guest would otherwise run natively on a CPU that has it (Fn8000_0008_EBX[3]),
 //!   broadcasting invalidations under its ASID to every CPU: the VMCB's INVLPGB and TLBSYNC enable
@@ -62,7 +66,7 @@ pub const PAUSE: u32 = 1 << 23;
 /// Vector 3, bit 24: HLT.
 pub const HLT: u32 = 1 << 24;
 
-/// Vector 4 (010h), bit 8: ICEBP (INT1).
+/// Vector 4 (010h), bit 8: ICEBP (INT1), which every VMCB intercepts (`ALWAYS4`).
 pub const ICEBP: u32 = 1 << 8;
 
 /// Vector 4, bit 9: WBINVD and WBNOINVD.
@@ -80,8 +84,8 @@ pub const MWAIT: u32 = 1 << 11;
 pub const ALWAYS3: u32 = 0x9c44_000c;
 
 /// The intercepts of vector 4 that every VMCB sets: VMRUN (bit 0), VMMCALL (1), VMLOAD (2), VMSAVE
-/// (3), STGI (4), CLGI (5), SKINIT (6), XSETBV (13), and RDPRU (14).
-pub const ALWAYS4: u32 = 0x607f;
+/// (3), STGI (4), CLGI (5), SKINIT (6), ICEBP (8), XSETBV (13), and RDPRU (14).
+pub const ALWAYS4: u32 = 0x617f;
 
 /// Vector 5 (014h), bit 0: INVLPGB, which every VMCB intercepts on a CPU that has it.
 pub const INVLPGB: u32 = 1 << 0;
@@ -103,19 +107,16 @@ impl Vectors {
     /// INVLPGB if `invlpgb` (Fn8000_0008_EBX[3]) and on one that doesn't if not (`spec::vectors`):
     /// - each of hv-virt's intercepts by its own bits (`spec::intercepts`), but exception vector 2,
     ///   since NMIs exit by `x.nmi` alone;
-    /// - ICEBP exactly where #DB exits, so that INT1 exits as the #DB that it raises, as on VMX;
     /// - no DR access, and of vector 5 only INVLPGB, where the CPU has it.
     pub fn of(x: Intercepts, invlpgb: bool) -> (v: Vectors)
         ensures
             v == spec::vectors(x, invlpgb),
             spec::intercepts(v) == (Intercepts { exceptions: x.exceptions & !NMI_VECTOR, ..x }),
             spec::always(v, invlpgb),
-            (v.misc2 & ICEBP != 0) == (x.exceptions & DB != 0),
     {
         proof {
             proofs::lemma_vectors(x, invlpgb);
         }
-        let icebp = x.exceptions & DB != 0;
         let interrupts = when(x.external_interrupt, INTR) | when(x.nmi, NMI);
         let instructions = when(x.rdpmc, RDPMC) | when(x.pause, PAUSE) | when(x.hlt, HLT);
         let idle = when(x.monitor, MONITOR) | when(x.mwait, MWAIT);
@@ -124,7 +125,7 @@ impl Vectors {
             dr: 0,
             exceptions: x.exceptions & !NMI_VECTOR,
             misc1: ALWAYS3 | interrupts | instructions,
-            misc2: ALWAYS4 | when(icebp, ICEBP) | when(x.wbinvd, WBINVD) | idle,
+            misc2: ALWAYS4 | when(x.wbinvd, WBINVD) | idle,
             misc3: when(invlpgb, INVLPGB),
         }
     }
