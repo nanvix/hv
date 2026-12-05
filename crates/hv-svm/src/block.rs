@@ -470,7 +470,7 @@ impl Block {
             Reg::Attributes(n) => (n, Part::Attributes),
             _ => (Name::Es, Part::Base),
         };
-        if part == Part::Attributes {
+        if let Part::Attributes = part {
             let mut reserved = self.reserved;
             reserved[number(n)] = view::reserved(v);
             self.reserved = reserved;
