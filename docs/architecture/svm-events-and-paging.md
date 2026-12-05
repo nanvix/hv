@@ -54,7 +54,20 @@ instructions as on VMX.
 ## Events without virtual NMIs
 
 - **Injection:** EVENTINJ carries the one injection per entry. An interrupted delivery comes back in EXITINTINFO,
-  valid only with its bit 31 (the probe saw a stale value with the bit clear).
+  valid only with its bit 31 (the probe saw a stale value with the bit clear). The backend gives back exactly the
+  event whose delivery the exit cut short:
+  - its own injection, as planned, when EXITINTINFO reports it (the same type, vector, and error code) and the guest
+    didn't take it. An NMI's report, and an interrupt's in a block that intercepts physical interrupts, can only be
+    that untaken injection: every block intercepts NMIs, and such a block sets V_IRQ only with the VINTR intercept,
+    so its guest receives no other. Elsewhere the guest must also still be at the RIP that its entry loaded, KVM's
+    test, whose premise is that the guest didn't take the injection and then raise the same event at the same RIP
+    within the run. Where it fails, the outcome stays within the guest;
+  - otherwise, the event that EXITINTINFO reports. A software event of the guest's own, INT n or INT3's and INTO's
+    exceptions, needs its instruction's length, which EXITINTINFO lacks. A fault during its delivery leaves RIP at
+    the instruction, so the backend fetches and decodes it there, checks that it raises that event and has no LOCK,
+    and gives the event back with its length; a fetch that fails, or another instruction, makes the exit
+    unsupported. ICEBP always exits on its own intercept ([exits](svm-control-blocks.md#exits)), so a #DB there
+    that isn't the backend's own injection is a hardware one, and needs no fetch.
 - **Interrupt window:** a virtual interrupt request (V_IRQ, with TPR ignored) and the VINTR intercept exit as soon as
   the guest can take an interrupt (the probe's check 14).
 - **NMI blocking and the NMI window:** without vNMI, the CPU doesn't track a guest's NMI blocking across exits, so hv
@@ -121,11 +134,21 @@ instructions as on VMX.
     construction.
 - **Software interrupts and exceptions:** without next-RIP, VMRUN can't inject INTn, INT3, or INTO with the right
   return address (APM §15.20). The backend advances RIP past the instruction, injects the event, and moves RIP back
-  if EXITINTINFO shows that its delivery didn't complete. ICEBP's #DB goes in the same way, as a #DB exception: as a
-  software interrupt, it would get INT n's privilege check, which ICEBP skips (§15.20). A CPU that saves next-RIP
-  pushes the VMCB's next-RIP field as such an event's return address, whatever hv uses, so on those CPUs the backend
-  writes the address that it computed there too for every event that it injects past an instruction, as KVM learned
-  to; it never reads the field.
+  if its delivery didn't complete: when EXITINTINFO reports an exception or a software interrupt and the guest is
+  still at the RIP that the entry loaded, which also covers a fault that the delivery itself raised, as KVM's rule
+  does. ICEBP's #DB goes in the same way.
+  - **Types:** INT n goes as a software interrupt (TYPE 4), and the events of INT3, INTO, and ICEBP as exceptions
+    (TYPE 3), as EXITINTINFO reports them. §15.20 makes an injected #BP or #OF behave as INT3's or INTO's trap, so it
+    has those instructions' gate privilege check, and none of INT n's IOPL check or VME redirection in virtual-8086
+    mode. An injected #DB skips that check, as ICEBP does.
+  - **Next-RIP:** a CPU that saves next-RIP pushes the VMCB's next-RIP field as the return address of a software
+    interrupt, #BP, or #OF, whatever hv uses. So on those CPUs the backend sets next-RIP to the RIP that it enters
+    with at every entry that injects, as KVM learned to: past the instruction for an event injected past one, and
+    where the guest is for any other, which covers a VMM's #BP or #OF injected as a hardware exception. The backend
+    never reads the field.
+  - **A v0 deviation:** such a #BP or #OF still gets INT3's or INTO's privilege check, which VMX's hardware
+    exceptions skip, since SVM can't inject either without it. A guest whose #BP and #OF gates allow CPL 3, as
+    Linux's do, can't tell.
 - **Interrupt shadow:** the VMCB's interrupt-shadow bit is the view's STI or MOV SS blocking.
 
 ## Nested paging
