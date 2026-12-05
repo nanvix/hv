@@ -706,7 +706,10 @@ hasn't started.
 - The manifest lists all three files of every variant that the plan names, changed or not, so that the image and
   the manifest name everything that the run boots. The runner checks each one: the files that it keeps on the
   stick, and those that it fetches.
-- The runner refuses a manifest whose `hv.toml` files set any `unsafe_` key, since a test machine never sets them.
+- The runner refuses a manifest whose `hv.toml` files set any `unsafe_` key, since a test machine never sets them,
+  or boot anything but their own variant's `hv.elf` and the stick's kernel and initramfs, which no update changes:
+  each one's `[hv].image` is `\EFI\hv\v\<variant>\hv.elf`, its `[root].kernel` is `\EFI\hv\vmlinuz`, and its
+  `[root].initrd` is `\EFI\hv\initramfs.img`. So the hashes name everything that the run's boots of hv load.
 - The runner checks that the stick has room. It then fetches each file that differs from the stick's to
   `<path>.tmp`, from the directory's URL with `/<path>` appended to its path and the query unchanged, and the
   manifest and its signature to `HVRESULTS\manifest.toml.tmp` and `HVRESULTS\manifest.toml.sig.tmp`. It stops a
