@@ -115,6 +115,17 @@ debug trap, is reflected, and hv re-enters the child at once. A native INIT does
 it and re-enters the child, as it does for the root, since INIT and SIPI are hv-level signals and hv sends no
 physical INIT once its CPUs are up. The drop counts toward the 64 exits.
 
+An exception that the VMM asks for, the VP's pending event 0 (an emulator's #PF or #GP, say), starts the next
+dispatch as a reflected exception would: hv-vp makes it the delivery that the first entry makes, with its error
+code except in real mode, where no exception pushes one, and its parameter as the payload, CR2 for a #PF and DR6's
+conditions for a #DB (B0 to B3, BLD, BD, BS, BT, and RTM, active high as in VMX's pending debug exceptions; hv
+ignores a #DB parameter's other bits). The event then reads as not pending, and the pending interruption holds it
+until its delivery completes, so a VP never holds both. A dispatch refuses a VP that the VMM gave both
+(`INVALID_REGISTER_VALUE`), before it takes the run page's inputs, and one whose first delivery VM entry couldn't
+make (`INVALID_REGISTER_VALUE` too), before it takes the event: an exception that, outside real mode, pushes no error
+code where its vector pushes one, or the reverse, or that pushes one in real mode. Some CPUs (IA32_VMX_BASIC[56])
+take such a delivery, but hv refuses it on every CPU.
+
 A machine check that hits a child, at an exit or during an entry, ends the dispatch differently: every child
 intercepts #MC, and hv stops, through its fatal path ([crash diagnostics](crash-diagnostics.md#machine-checks)).
 
@@ -191,7 +202,9 @@ generated from the same CPUID/MSR allowlist that defines what a child may see:
 VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3, CR4, the segment and
 descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
 them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
-so hv always runs with its own. The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches:
+so hv always runs with its own, wherever the CPUs have the register. Where hv leaves it alone, a child's accesses to it
+exit (`ChildFilter`), so no child's value stays in it for the next partition, even on a nested host that lets the
+register work though CPUID doesn't list it. The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches:
 its `run` loads a child's before each of the child's entries and saves them after the exit, and the root gets its own
 back at its next entry. hv switches the rest that a child can reach in software: the other general registers, XCR0,
 the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`,

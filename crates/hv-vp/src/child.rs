@@ -24,7 +24,7 @@ use hv_virt::exit::{Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
-use hv_virt::reflect::{RFLAGS_RF, Recorded, Reflection, reflection};
+use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 
 use crate::record::Record;
 use crate::root::complete;
@@ -119,9 +119,10 @@ pub trait Host<B: ControlBlock> {
             final(rec).keeps_areas(*old(rec)),
     ;
 
-    /// Ends a dispatch that hv refused once `prepare` ran, before it parks the VP again: what the
-    /// VMM learns of the refusal goes out while the dispatch holds the VP, since a partition call
-    /// may delete a parked VP, and with it what the VP held, such as its VMM's page for the run.
+    /// Ends a dispatch that hv refused once it held the VP, before it parks the VP again (one that
+    /// shut down goes back to the caller instead): what the VMM learns of the refusal goes out
+    /// while the dispatch holds the VP, since a partition call may delete a parked VP, and with it
+    /// what the VP held, such as its VMM's page for the run.
     fn refused(&mut self);
 
     /// Ends a dispatch whose run stopped for `stop`, as `refused` does: before hv parks the VP
@@ -240,6 +241,101 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
     block.set_reg(Reg::Dr6, r.dr6);
     block.set_reg(Reg::Dr7, r.dr7);
     block.set_reg(Reg::Cr2, r.cr2);
+}
+
+/// The VP of record `rec` has both a delivery to redo (the ABI's pending interruption) and a
+/// pending exception event (its pending event 0), which DispatchVp refuses (docs/abi.md).
+pub open spec fn both_pending<B>(rec: Record<B>) -> bool {
+    rec.event0 & 1 == 1 && rec.redo is Some
+}
+
+/// Exception `vector` pushes an error code: #DF, #TS, #NP, #SS, #GP, #PF, or #AC, as hv-vmx's
+/// `exception_has_error_code` and the register policy's `error_code` take it (children have no
+/// CET, so no #CP).
+fn pushes_error_code(vector: u64) -> bool {
+    vector == 8 || (10..=14).contains(&vector) || vector == 17
+}
+
+/// Whether VM entry can make the delivery that a VP with CR0 `cr0`, delivery to redo `redo` (the
+/// ABI's pending interruption), and pending exception event `event0` (its pending event 0) makes
+/// first, as `take_event` would plan it: outside real mode, an exception pushes an error code
+/// exactly where its vector does, and in real mode none. VM entry refuses the others on CPUs
+/// without IA32_VMX_BASIC[56] (SDM Vol. 3C, "Checks on VM-Entry Control Fields"), so DispatchVp
+/// refuses them on every CPU, before it takes the event (docs/abi.md).
+pub fn delivery_ok(cr0: u64, redo: Option<Injection>, event0: u128) -> bool {
+    let protected = cr0 & 1 != 0;
+    match redo {
+        Some(Injection::Exception { vector, error_code }) => if protected {
+            error_code.is_some() == pushes_error_code(vector as u64)
+        } else {
+            error_code.is_none()
+        },
+        Some(_) => true,
+        None => event0 & 1 == 0 || !protected || (event0 & 0x100 != 0) == pushes_error_code(
+            ((event0 >> 16) & 0xff) as u64,
+        ),
+    }
+}
+
+/// Takes the pending exception event of record `rec`, the ABI's pending event 0 in its TLFS format
+/// (hv-abi's `PendingException`), into the delivery that the VP's next entry makes first, as hv
+/// delivers an exception that it reflects (hv-virt's `reflect`): the event's vector, its error code
+/// where the event delivers one, but not in real mode, where no exception pushes one, and its
+/// parameter as the exception's payload, which a #PF records in CR2 and a #DB in DR6. A #DB's
+/// parameter reports debug conditions only, as hv-vmx takes a #DB's exit qualification: hv ignores
+/// its bits outside `DEBUG_CONDITIONS`, which would clear DR6's fixed bits or set its reserved high
+/// half. The event is no longer pending then. False, with nothing changed, if a delivery already
+/// waits: a VP holds at most one of the two (`both_pending`).
+pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
+    requires
+        old(rec).wf(),
+    ensures
+        final(rec).wf(),
+        final(rec).keeps_areas(*old(rec)),
+        final(rec).block.placement() == old(rec).block.placement(),
+        final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+        final(rec).block.guest().activity == old(rec).block.guest().activity,
+        taken == !both_pending(*old(rec)),
+        !taken ==> *final(rec) == *old(rec),
+        taken ==> final(rec).event0 & 1 == 0,
+        old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
+{
+    let event = rec.event0;
+    if event & 1 == 0 {
+        return true;
+    }
+    proof {
+        assert(event & 1 != 0 ==> event & 1 == 1) by (bit_vector);
+    }
+    if rec.redo.is_some() {
+        return false;
+    }
+    let vector = (event >> 16) & 0xff;
+    let error = (event >> 32) & 0xffff_ffff;
+    proof {
+        assert((event >> 16) & 0xff <= 0xff) by (bit_vector);
+        assert((event >> 32) & 0xffff_ffff <= 0xffff_ffff) by (bit_vector);
+        assert(0u128 & 1 == 0) by (bit_vector);
+    }
+    let error_code = if event & 0x100 != 0 && rec.block.reg(Reg::Cr0) & 1 != 0 {
+        Some(error as u32)
+    } else {
+        None
+    };
+    let parameter = (event >> 64) as u64;
+    let payload = if vector == 1 {
+        parameter & DEBUG_CONDITIONS
+    } else if vector == 14 {
+        parameter
+    } else {
+        0
+    };
+    let exception = Exit::Exception { vector: vector as u8, error_code, payload, software: false };
+    let (now, recorded) = reflect(exception, 0, recorded_by(&rec.block));
+    record(&mut rec.block, recorded);
+    rec.redo = Some(now);
+    rec.event0 = 0;
+    true
 }
 
 /// Runs the child's VP of record `rec` on `cpu`, where its control block is current, until hv
