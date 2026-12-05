@@ -102,4 +102,15 @@ fn matches_a_stop_whose_line_the_records_cant_say() {
     assert!(found.mismatches[0].ends_with(&format!("but hv stopped on `{SMT}`")));
     let found = compare(0, &units, Some(&log(&[SMT], None)));
     assert!(found.mismatches[0].ends_with("stops at this check, but hv didn't stop"));
+    // BootInfo's refusal stops hv before its log starts, so a log that survived contradicts it.
+    let mut bootinfo = predictions();
+    bootinfo.checks[0] = check("bootinfo", "refuse", true, None);
+    let panic = "panic at hv/src/main.rs:1:2: oops";
+    let found = compare(0, &bootinfo, Some(&log(&[panic], Some(panic))));
+    let why = format!("stops before its log starts, but hv stopped on `{panic}`");
+    assert!(
+        found.mismatches[0].ends_with(&why),
+        "{:?}",
+        found.mismatches
+    );
 }
