@@ -342,9 +342,10 @@ event 0) together, since it checks each value on its own, but `DispatchVp` fails
 both registers are pending, and no exit leaves both. `DispatchVp` delivers pending event 0 at the VP's next entry,
 as an exception that hv reflects: with its error code, if it has one (none in real mode, where no exception pushes
 one), and with a #PF's parameter in CR2 or a #DB's debug conditions in DR6 (B0 to B3, BLD, BD, BS, BT, and RTM,
-active high as in VMX's pending debug exceptions). hv ignores a #DB parameter's other bits, and the parameter of any
-other exception. The event then reads as not pending, and the pending interruption holds it until its delivery
-completes. The pending debug exceptions (TLFS
+active high as in VMX's pending debug exceptions). hv ignores a #DB parameter's other bits. The event then reads as
+not pending, and the pending interruption holds it until its delivery completes. `SetVpRegisters` takes a parameter
+only for #DB and #PF: any other exception's must be zero, or the call fails with `INVALID_REGISTER_VALUE`.
+The pending debug exceptions (TLFS
 `HvX64RegisterPendingDebugException`, 0001_0007h, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
 breakpoints met; bit 4, a single step) are the debug exceptions that an interrupt shadow or a halt held back at an
 exit, such as a single step over MOV SS, which the VP's next entry delivers. hv sets the single-step bit itself when it
