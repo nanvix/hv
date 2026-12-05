@@ -370,7 +370,15 @@ struct Ran {
 fn go_vp(index: u32, vmx: &mut Cpu, binding: &mut Binding, vp: u64) -> Ran {
     let slot = directory().slot(0, vp);
     let mut host = Smoke::default();
-    let (outcome, shut) = dispatch(vmx, binding, slot, vp, &mut host, Ghost::assume_new());
+    let (outcome, shut) = dispatch(
+        vmx,
+        binding,
+        slot,
+        vp,
+        &mut host,
+        crate::world::msr_rules(),
+        Ghost::assume_new(),
+    );
     if let Some(claim) = shut {
         let _token = slot.park_shut(claim);
         stop::fatal(|| error!("child: CPU {index}: the VP shut down"));
