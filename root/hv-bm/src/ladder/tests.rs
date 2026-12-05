@@ -258,7 +258,8 @@ fn the_runs_limits_end_it() {
         "name = 'r'; stage = 'hv'; variant = 'release'; expect = 'refusal'",
         steps[0],
     ];
-    let plan_2 = plan("budget_minutes = 90\nmax_boots = 2", &refusing);
+    // `plan` is this test's plan here, so the helper takes its path.
+    let plan_2 = self::plan("budget_minutes = 90\nmax_boots = 2", &refusing);
     let (ladder, _) = start(&plan_2, None, native(0, T0));
     let refused = || Lost {
         seq: 1,
