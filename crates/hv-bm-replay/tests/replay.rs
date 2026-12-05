@@ -15,7 +15,7 @@ use hv_mm::frames::PoolSize;
 const BOOT_INFO: u64 = 0x160_0000;
 
 /// The checks, in hv's order.
-const CHECKS: [&str; 10] = [
+const CHECKS: [&str; 13] = [
     "bootinfo",
     "locks-host-bridge",
     "locks-closed",
@@ -26,6 +26,9 @@ const CHECKS: [&str; 10] = [
     "dmar-unit-count",
     "dmar-unit-window",
     "frame-table",
+    "root-mtrrs",
+    "root-maxphyaddr",
+    "root-ept",
 ];
 
 /// What hvloader records of a platform: a native boot records no BootInfo and no command line.
@@ -38,6 +41,7 @@ struct Platform {
     cpuid: Vec<Cpuid>,
     vmx: Vec<Reading>,
     locks: Vec<Reading>,
+    mtrrs: Vec<Reading>,
 }
 
 /// A platform without VMX that hv-boot's validation accepts (its tests' platform, without a
@@ -119,6 +123,11 @@ fn platform() -> Platform {
         ],
         vmx: Vec::new(),
         locks: locks(),
+        mtrrs: vec![Reading {
+            space: Reading::MSR,
+            index: 0xfe,
+            value: 0xd0a,
+        }],
     }
 }
 
@@ -205,7 +214,7 @@ fn rmrr(base: u64, last: u64) -> Vec<u8> {
 
 /// Replays the record that hvloader writes of `platform`.
 fn replayed(platform: &Platform) -> Replay {
-    let mut buffer = vec![0; 0x2000];
+    let mut buffer = vec![0; 0x8000];
     let mut writer = Writer::new(&mut buffer).unwrap();
     if !platform.native {
         writer.boot_info(BOOT_INFO, &platform.boot).unwrap();
@@ -233,6 +242,10 @@ fn replayed(platform: &Platform) -> Replay {
     let locks = &platform.locks;
     writer
         .section(Tag::LOCKS, |p| locks.iter().try_for_each(|e| p.entry(e)))
+        .unwrap();
+    let mtrrs = &platform.mtrrs;
+    writer
+        .section(Tag::MTRRS, |p| mtrrs.iter().try_for_each(|e| p.entry(e)))
         .unwrap();
     if let (Some(cmdline), false) = (&platform.cmdline, platform.native) {
         writer.section(Tag::CMDLINE, |p| p.put(cmdline)).unwrap();
@@ -300,8 +313,45 @@ fn replays_a_platform_that_hv_boots_on_into_its_census() {
 
 #[test]
 fn caps_the_frame_table_at_the_root_epts_width() {
-    // Nested VMX under QEMU/WHPX, as hv-vmx's fixtures have it, with 52-bit physical addresses.
     let mut platform = platform();
+    nested(&mut platform);
+    let replay = replayed(&platform);
+    assert_eq!(replay.census, census(1 << 36));
+    let table = detail(&replay, "frame-table").unwrap();
+    assert!(table.starts_with("root EPT: 48-bit addresses;"), "{table}");
+    // Without a reading of IA32_VMX_BASIC, which the processor enumerates, the width is unknown.
+    platform.vmx.retain(|recorded| recorded.index != 0x480);
+    let replay = replayed(&platform);
+    let table = replay.checks.iter().find(|check| check.id == "frame-table");
+    assert_eq!(table.map(|check| check.verdict), Some(Verdict::Unknown));
+    assert_eq!(replay.census, None);
+}
+
+#[test]
+fn reads_the_root_mtrrs_from_the_record() {
+    // A native boot's record of a processor with VMX and MTRRs: the root's checks read only the
+    // processor's records.
+    let root_mtrrs = |change: Change| {
+        let mut platform = platform();
+        nested(&mut platform);
+        platform.native = true;
+        platform.cpuid[1].edx |= 1 << 12;
+        change(&mut platform);
+        let replay = replayed(&platform);
+        let check = replay.checks.iter().find(|check| check.id == "root-mtrrs");
+        check.map(|check| check.verdict)
+    };
+    // 16 variable ranges, as many as the root has.
+    assert_eq!(
+        root_mtrrs(|p| p.mtrrs[0].value = 0xd10),
+        Some(Verdict::Pass)
+    );
+    assert_eq!(root_mtrrs(|p| p.mtrrs.clear()), Some(Verdict::Unknown));
+}
+
+/// Gives `platform` a processor with nested VMX under QEMU/WHPX, as hv-vmx's fixtures have it,
+/// with 52-bit physical addresses.
+fn nested(platform: &mut Platform) {
     platform.cpuid = vec![
         leaf(0, 0, [0x16, 0, 0, 0]),
         leaf(1, 0, [0, 0, 0xf7fa_3223, 1 << 19]),
@@ -336,16 +386,6 @@ fn caps_the_frame_table_at_the_root_epts_width() {
         value,
     };
     platform.vmx = msrs.into_iter().map(reading).collect();
-    let replay = replayed(&platform);
-    assert_eq!(replay.census, census(1 << 36));
-    let table = detail(&replay, "frame-table").unwrap();
-    assert!(table.starts_with("root EPT: 48-bit addresses;"), "{table}");
-    // Without a reading of IA32_VMX_BASIC, which the processor enumerates, the width is unknown.
-    platform.vmx.retain(|recorded| recorded.index != 0x480);
-    let replay = replayed(&platform);
-    let table = replay.checks.last().unwrap();
-    assert_eq!((table.id, table.verdict), ("frame-table", Verdict::Unknown));
-    assert_eq!(replay.census, None);
 }
 
 /// A change to a platform.
@@ -353,7 +393,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 13] = [
+    let cases: [(Change, &str, &str); 17] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -428,9 +468,23 @@ fn stops_at_the_refusal_that_hv_logs() {
             "hv refuses to start: the firmware lists no DMAR",
         ),
         (
+            |p| p.dmar.as_mut().unwrap()[9] ^= 1,
+            "dmar-table",
+            "hv refuses to start: the DMAR: Checksum",
+        ),
+        (
             |p| p.dmar = Some(dmar(&[drhd(0, 0xfed9_0000)])),
             "dmar-units",
             "hv refuses to start: the DMAR's units: NoCatchAll",
+        ),
+        (
+            // One unit more than the 1024 whose status words fit in hv's frame.
+            |p| {
+                let units = (0..=1024).map(|i| drhd(u8::from(i == 0), 0x8000_0000 + i * 0x1000));
+                p.dmar = Some(dmar(&units.collect::<Vec<_>>()));
+            },
+            "dmar-unit-count",
+            "hv refuses to start: more than 1024 VT-d units",
         ),
         (
             |p| p.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000)])),
@@ -448,6 +502,23 @@ fn stops_at_the_refusal_that_hv_logs() {
             "hv refuses to start: the DMAR's RMRR 0xfed90000..=0xfed90fff shares a frame with the \
              registers of the remapping unit at 0xfed90000",
         ),
+        (
+            |p| {
+                nested(p);
+                p.cpuid[1].edx |= 1 << 12;
+                p.mtrrs[0].value = 0xd11;
+            },
+            "root-mtrrs",
+            "hv refuses to start: 17 variable MTRRs, more than the root's 16",
+        ),
+        (
+            |p| {
+                nested(p);
+                p.cpuid[6].eax = 0x301f;
+            },
+            "root-maxphyaddr",
+            "hv refuses to start: MAXPHYADDR is 31 bits",
+        ),
     ];
     for (change, id, line) in cases {
         let mut platform = platform();
@@ -456,7 +527,8 @@ fn stops_at_the_refusal_that_hv_logs() {
         let refused = replay.checks.last().unwrap();
         let found = (refused.id, refused.verdict, refused.message.as_deref());
         assert_eq!(found, (id, Verdict::Refuse, Some(line)));
-        assert_eq!(replay.census, None);
+        // hv builds its frame table before it checks the root's MTRRs.
+        assert_eq!(replay.census.is_some(), id.starts_with("root-"));
     }
 }
 
@@ -521,4 +593,12 @@ fn decides_what_a_record_shows() {
         let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
         assert_eq!(window.map(|check| check.verdict), Some(verdict));
     }
+    // Units on both sides: hv refuses one with any valid map, but the record can't say which.
+    let mut both = platform();
+    both.native = true;
+    both.dmar = Some(dmar(&[drhd(1, 0x1_0000_0000), drhd(0, 1 << 47)]));
+    let replay = replayed(&both);
+    let window = (replay.checks.iter()).find(|check| check.id == "dmar-unit-window");
+    let window = window.map(|check| (check.verdict, check.message.as_deref()));
+    assert_eq!(window, Some((Verdict::Refuse, None)));
 }
