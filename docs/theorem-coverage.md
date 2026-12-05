@@ -747,10 +747,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   hv's refusals from hv's own checks (T2, T3); and hvloader is to record the boot inputs, and each VT-d unit's state
   at handoff, which the takeover's assumptions are about (T2, T4). On main: the probe's skeleton, its CPUID and ACPI
   records (#1364, #1371, #1378), `bootinfo.bin`'s format, its writer and reader (#1368, #1369), and the start of
-  the stick's runner, hv-bm: its plan's format and parser (#1384). In review: the probe's record of the ACPI regions and root tables
-  (#1394), a replay of hv's BootInfo and DMAR checks over `bootinfo.bin` (#1390), hv-boot's lock checks with the
-  refusal lines that hv, the probe, and the replay share (#1401), hvloader's one-shot (#1395), the stick's partitions
-  (#1396), and the report (#1381).
+  the stick's runner, hv-bm: its plan's format and parser (#1384). In review: the probe's record of the ACPI regions
+  and root tables (#1394), a replay of hv's BootInfo and DMAR checks over `bootinfo.bin` (#1390), hv-boot's lock
+  checks with the refusal lines that hv, the probe, and the replay share (#1401), hvloader's one-shot (#1395), the
+  stick's partitions (#1396), and the report (#1381).
 - **AMD's SVM (M8).** The owner started M8 on 2026-12-04, in parallel with DispatchVp's chain. hv-virt's interface
   stays as it is, so an SVM backend, hv-svm, implements it as hv-vmx does, without next-RIP saves, decode assists,
   flushes by ASID, or virtual NMIs ([the SVM backend](architecture/svm-backend.md), #1329). The theorems rest on
