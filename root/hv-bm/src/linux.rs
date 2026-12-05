@@ -69,12 +69,34 @@ pub fn reason(log: &mut (impl Read + Seek)) -> io::Result<Option<String>> {
         return Ok(None);
     };
     let start = rfind(log, last, |byte| byte == b'\n')?.map_or(0, |at| at + 1);
+    // The line's first byte that isn't blank, however long its indentation.
+    let start = find(log, start, last, |byte| !byte.is_ascii_whitespace())?.unwrap_or(last);
     // A character takes at most 4 bytes in UTF-8.
     let mut line = vec![0; (last + 1 - start).min(4 * REASON_CHARS as u64) as usize];
     log.seek(SeekFrom::Start(start))?;
     log.read_exact(&mut line)?;
     let line = String::from_utf8_lossy(&line);
     Ok(Some(line.trim().chars().take(REASON_CHARS).collect()))
+}
+
+/// Where the first byte of `log` in `start..end` that `matches` is, if there's one.
+fn find(
+    log: &mut (impl Read + Seek),
+    mut start: u64,
+    end: u64,
+    matches: impl Fn(u8) -> bool,
+) -> io::Result<Option<u64>> {
+    let mut chunk = [0; 4096];
+    while start < end {
+        let bytes = &mut chunk[..(end - start).min(4096) as usize];
+        log.seek(SeekFrom::Start(start))?;
+        log.read_exact(bytes)?;
+        if let Some(at) = bytes.iter().position(|&byte| matches(byte)) {
+            return Ok(Some(start + at as u64));
+        }
+        start += bytes.len() as u64;
+    }
+    Ok(None)
 }
 
 /// Where the last byte of `log` before `end` that `matches` is, if there's one.

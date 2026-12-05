@@ -16,7 +16,7 @@ use anyhow::{Context, Result, ensure};
 use hv_bm::evidence;
 use hv_bm::ladder::{Action, Boot, Cause, Ladder, Lost, REBOOT, Tested};
 use hv_bm::linux::{self, Params};
-use hv_bm::plan::{Expect, Plan, Stage, Upload};
+use hv_bm::plan::{Expect, POWEROFF, Plan, Stage, Upload};
 use hv_bm::records::{self, BootOutcome, BootRecord, TestRecord, TestResult, WrittenBy, boot_dir};
 use hv_bm::state::{End, Outcome, State, Status};
 use hv_bm::{FORMAT, time};
@@ -224,6 +224,10 @@ fn run() -> Result<Next> {
         };
         record.reason.clone_from(&result.reason);
     }
+    // The run's last test, which the machine's power-off does.
+    if ladder.powered_off {
+        write_test(&dir, POWEROFF, TestResult::Passed, None, None, None)?;
+    }
     record.end = Some(time::format(now()));
     records::write_json(&dir.join("boot.json"), &record)?;
     export(&dir, "0");
@@ -314,7 +318,8 @@ fn find_lost(results: &Path, plan: &Plan, before: Option<&State>, seq: u32) -> L
     let fresh = step.expect == Expect::PanicThenReplay && before.step_boots.is_empty();
     let prevlog = |seq| fs::read(boot_dir(results, seq).join("prevlog.bin")).ok();
     // After `fresh`, the region that the lost boot found doesn't matter (evidence::cause).
-    let (this, then) = (prevlog(seq), if fresh { None } else { prevlog(lost) });
+    // The boot right after the lost one found its log, which a later boot of hv may have replaced.
+    let (this, then) = (prevlog(lost + 1), if fresh { None } else { prevlog(lost) });
     let (this, then) = (this.as_deref(), then.as_deref());
     let (this, then) = (this.and_then(Prevlog::parse), then.and_then(Prevlog::parse));
     let flags = fs::read_to_string(BOOTSTATUS).ok();
