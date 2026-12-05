@@ -3,7 +3,7 @@
 
 use hv_hwspec::insn::{Insn, Mode};
 
-use super::{decode, lock_allowed, prefixes};
+use super::{decode, lock_allowed, operand_size, prefixes};
 
 const LONG: Mode = Mode::Long;
 const PROTECTED: Mode = Mode::Legacy { d: true };
@@ -174,4 +174,18 @@ fn only_control_register_moves_to_or_from_cr8_take_lock() {
     assert!(lock_allowed(&Insn::MovFromCr { cr: 8, gpr: 0 }));
     assert!(!lock_allowed(&Insn::MovToCr { cr: 0, gpr: 0 }));
     assert!(!lock_allowed(&Insn::Cpuid));
+}
+
+#[test]
+fn smsws_operand_size_follows_the_default_66h_and_rex_w() {
+    const REAL: Mode = Mode::Legacy { d: false };
+    // SMSW EAX, then with 66h and with REX.W, in 64-bit code.
+    assert_eq!(operand_size(&LONG, &[0x0f, 0x01, 0xe0]), 32);
+    assert_eq!(operand_size(&LONG, &[0x66, 0x0f, 0x01, 0xe0]), 16);
+    assert_eq!(operand_size(&LONG, &[0x66, 0x48, 0x0f, 0x01, 0xe0]), 64);
+    // 66h selects the size that isn't the default.
+    assert_eq!(operand_size(&PROTECTED, &[0x0f, 0x01, 0xe0]), 32);
+    assert_eq!(operand_size(&PROTECTED, &[0x66, 0x0f, 0x01, 0xe0]), 16);
+    assert_eq!(operand_size(&REAL, &[0x0f, 0x01, 0xe0]), 16);
+    assert_eq!(operand_size(&REAL, &[0x66, 0x0f, 0x01, 0xe0]), 32);
 }
