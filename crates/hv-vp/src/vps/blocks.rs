@@ -53,8 +53,9 @@ pub trait Blocks<B: ControlBlock> {
     spec fn caps() -> Caps;
 
     /// A new control block in the frame at physical address `region`, for a child's VP: inactive
-    /// and never launched, canonical, without a guest timer, and with the children's shared
-    /// filter, which every CPU can use (hv-vmx's verified `Block::new`).
+    /// and never launched, canonical, and without a guest timer (hv-vmx's verified `Block::new`),
+    /// with the children's shared filter, which every CPU can use, as the glue's placement of its
+    /// bitmaps makes it.
     ///
     /// # Safety
     ///
