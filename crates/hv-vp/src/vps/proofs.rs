@@ -266,7 +266,7 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
 
     /// The invariant holds after a change to the entry and the view of VP `i` of partition `p`
     /// alone that keeps the entry's frames, when the new entry agrees with the new view and the
-    /// lock holder's VP stays valid.
+    /// lock holder's VP stays valid. The other VPs stay parked shut or not.
     pub(super) proof fn lemma_entry_changed(before: Self, after: Self, p: nat, i: nat, vp: Vp)
         requires
             before.inv(),
@@ -288,7 +288,10 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             after.held_wf(),
         ensures
             after.inv(),
+            forall|q: nat, j: nat|
+                (q != p || j != i) ==> #[trigger] after.parked(q, j) == before.parked(q, j),
     {
+        Self::lemma_parked_kept(before, after, p, i);
         assert forall|k: int|
             0 <= k < before.entries@.len() && !(key(p, 0) <= k < key(p, 0)
                 + MAX_VPS) implies #[trigger] after.entries@[k] == before.entries@[k] by {
@@ -625,6 +628,25 @@ impl<B: ControlBlock + 'static, M: Records<Record<B>> + Blocks<B> + 'static> Chi
             }
         }
         Self::lemma_bounds_kept(before, after);
+    }
+
+    /// The VPs but VP `i` of partition `p` stay parked shut or not after a change to its entry
+    /// alone.
+    pub(super) proof fn lemma_parked_kept(before: Self, after: Self, p: nat, i: nat)
+        requires
+            i < MAX_VPS,
+            after.phases@.len() == before.phases@.len(),
+            forall|k: int| k != key(p, i) ==> #[trigger] after.entries@[k] == before.entries@[k],
+        ensures
+            forall|q: nat, j: nat|
+                (q != p || j != i) ==> #[trigger] after.parked(q, j) == before.parked(q, j),
+    {
+        assert forall|q: nat, j: nat| (q != p || j != i) implies #[trigger] after.parked(q, j)
+            == before.parked(q, j) by {
+            if j < MAX_VPS && key(q, j) == key(p, i) {
+                lemma_key(q, j, p, i);
+            }
+        }
     }
 }
 
