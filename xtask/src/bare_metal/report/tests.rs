@@ -396,9 +396,11 @@ fn finds_each_boot_of_hvs_log() {
     let state = STATE.replace("lab-a-002", "lab-a-001");
     let refusal = "hv refuses to start: the firmware lists no DMAR";
     let panic = "panic at hv/src/main.rs:1:2: test-crash";
-    let older = region(1, b"hv: older\n");
+    // A copy whose last record a reset cut short.
+    let older = region(1, b"hv: older\nhv: cut sh");
     let refused = region(2, format!("hv: error: {refusal}\n").as_bytes());
-    let panicked = region(0, format!("hv: error: {panic}\n").as_bytes());
+    let fatal = format!("hv: error: fatal error; hv stops\nhv: error: {panic}\n");
+    let panicked = region(0, fatal.as_bytes());
     let boots = [
         ("native", false, None),
         ("hv", false, Some(&older)),
@@ -418,9 +420,13 @@ fn finds_each_boot_of_hvs_log() {
             fs::write(boot.join("prevlog.bin"), copy).unwrap();
         }
     }
-    let followed = "hv: bootstrap processor: CPU 0, x2APIC ID 8\nhv: the root runs\n";
+    // What the runner followed until a reset cut it in the middle of a record.
+    let followed = "hv: bootstrap processor: CPU 0, x2APIC ID 8\nhv: the root runs\n\
+                    hv: NMI kick round trip on CPU 1, x2APIC ID 2";
     fs::write(dir.join("boot/0005/hv.log"), followed).unwrap();
     let bundle = Bundle::load(&dir).unwrap();
+    let copy = bundle.boots[1].prevlog.as_ref().unwrap();
+    assert_eq!(copy.text, "hv: older\nhv: cut sh");
     let facts = facts(&bundle);
     let logs: Vec<_> = (facts.logs.iter())
         .map(|log| {
@@ -436,7 +442,9 @@ fn finds_each_boot_of_hvs_log() {
         (5, Some(Source::Followed), None),
     ];
     assert_eq!(logs, expected);
-    assert_eq!(facts.logs[4].log.as_ref().unwrap().cpus[&0], 8);
+    // The cut record names x2APIC ID 2, which may have been 20: it's left out.
+    let cpus = &facts.logs[4].log.as_ref().unwrap().cpus;
+    assert_eq!(cpus.iter().collect::<Vec<_>>(), [(&0, &8)]);
     let md = markdown(&facts);
     for line in [
         format!("- Boot 0001 stopped (boot 0002's copy): {refusal}"),

@@ -13,6 +13,12 @@ use super::bundle::Boot;
 /// The mark of the records that log the previous boot's lines again.
 const REPLAY: &str = "previous boot: ";
 
+/// The record that hv logs, at the error level, before every fatal report (crash diagnostics).
+const MARKER: &str = "fatal error; hv stops";
+
+/// The start of each refusal's record.
+const REFUSAL: &str = "hv refuses to start: ";
+
 /// Where a boot of hv's log comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -53,9 +59,9 @@ pub fn of(boots: &[Boot], index: usize) -> Option<(Source, &str)> {
 pub struct HvLog {
     /// The messages of its `error` records, in order, apart from the previous boot's.
     pub errors: Vec<String>,
-    /// What stopped hv, if a fatal error did: the first record of the fatal report that ends the
-    /// log, the run of error records that only the stop path's records follow, such as an
-    /// exception's line before the registers that the report logs after it.
+    /// What stopped hv, if a fatal error did: the first error after hv's marker, such as an
+    /// exception's line rather than the registers after it, or the marker if no error follows it;
+    /// or a refusal's line that hv logged without the marker.
     pub stop: Option<String>,
     /// Whether it logged the previous boot's lines again.
     pub replayed: bool,
@@ -63,12 +69,12 @@ pub struct HvLog {
     pub cpus: BTreeMap<u32, u32>,
 }
 
-/// The facts in the log `text`.
+/// The facts in the log `text`, from its whole records: a last line without its line break, which
+/// a reset or a copy cut short, says too little to read.
 pub fn parse(text: &str) -> HvLog {
     let mut log = HvLog::default();
-    // Whether the record before was an error, which an error goes on with rather than starts.
-    let mut after_error = false;
-    for line in text.lines() {
+    let whole = text.rfind('\n').map_or("", |end| &text[..=end]);
+    for line in whole.lines() {
         let Some(record) = line.strip_prefix("hv: ") else {
             continue;
         };
@@ -92,17 +98,20 @@ pub fn parse(text: &str) -> HvLog {
         if error {
             log.errors.push(message.to_owned());
         }
-        if stop_path(message) {
-            continue;
-        }
-        if error && !after_error {
-            log.stop = Some(message.to_owned());
-        } else if !error {
-            log.stop = None;
-        }
-        after_error = error;
     }
+    log.stop = stop(&log.errors).map(str::to_owned);
     log
+}
+
+/// What stopped hv, from its `errors`, as the runner reads it for `boot.json`'s `reason`: the first
+/// error after hv's fatal-report marker, or the marker itself if no error follows it. Only the
+/// first marker counts, since hv logs it once a stop begins. Without the marker, only a refusal's
+/// own line counts, never an error that hv logs and runs on after, such as a DMA fault.
+fn stop(errors: &[String]) -> Option<&str> {
+    match errors.iter().position(|error| error == MARKER) {
+        Some(at) => Some(errors.get(at + 1).map_or(MARKER, String::as_str)),
+        None => (errors.iter().map(String::as_str)).find(|error| error.starts_with(REFUSAL)),
+    }
 }
 
 /// The CPU index and x2APIC ID that a boot line names: "bootstrap processor: CPU i, x2APIC ID j",
@@ -112,16 +121,6 @@ fn cpu(message: &str) -> Option<(u32, u32)> {
         .or_else(|| message.strip_prefix("NMI kick round trip on CPU "))?;
     let (index, id) = rest.split_once(", x2APIC ID ")?;
     Some((index.parse().ok()?, id.parse().ok()?))
-}
-
-/// Whether `message` is one that hv's stop path logs after a fatal error's report: whether the
-/// other CPUs stopped, and test-crash's check that they no longer answer a kick.
-fn stop_path(message: &str) -> bool {
-    let (starts, ends) = (|p| message.starts_with(p), |s| message.ends_with(s));
-    starts("the other CPUs stopped: ")
-        || starts("CPU ") && ends(" didn't stop")
-        || starts("test-crash: CPU ") && ends(" still answers a kick")
-        || starts("test-crash: none of the ") && ends(" stopped CPUs answers a kick")
 }
 
 #[cfg(test)]
