@@ -131,22 +131,31 @@ impl Prediction {
     }
 }
 
+/// The most enabled processors that the probe lists as hv does. Past its room, hv's list checks
+/// each processor against those before it, which takes time quadratic in them, and firmware lists
+/// a few thousand at most.
+pub const MAX_PROCESSORS: usize = 16384;
+
 /// The CPUs that hv runs on, as hv's boot lists them (`hv_smp::topology::list`), from the MADT and
 /// the bootstrap processor's CPUID: Linux's CPU 0, which firmware booted, as it boots hvloader.
 pub struct Cpus {
     /// The CPUs' x2APIC IDs in hv's order: hv's CPU *i* is `ids[i]`, the bootstrap processor's
-    /// first.
-    pub ids: Vec<u32>,
+    /// first. `None` if the MADT lists more than `MAX_PROCESSORS` enabled processors.
+    pub ids: Option<Vec<u32>>,
+    /// The bootstrap processor's x2APIC ID.
+    pub bsp: u32,
     /// The low ID bits that number a core's threads, if CPUID gives them.
     pub thread_bits: Option<u32>,
-    /// How many more processors the MADT lists than hv runs on.
+    /// How many more processors the MADT lists than hv runs on, once `ids` lists them.
     pub more: usize,
+    /// How many enabled processors the MADT lists.
+    pub processors: usize,
 }
 
 impl Cpus {
     /// Whether the CPU whose x2APIC ID is `id` runs a root vCPU.
     pub fn root(&self, id: u32) -> bool {
-        topology::runs_root_with(id, self.ids[0], self.thread_bits)
+        topology::runs_root_with(id, self.bsp, self.thread_bits)
     }
 }
 
@@ -162,14 +171,20 @@ pub fn cpus_of(ctx: &Ctx, madt: &Madt) -> Result<Cpus> {
     let processors: Vec<u32> = (madt.entries())
         .filter_map(|entry| entry.enabled_processor())
         .collect();
-    let mut ids = vec![0; MAX_CPUS];
-    let (count, more) = topology::list(&processors, bsp, thread_bits, &mut ids);
-    ids.truncate(count);
-    Ok(Cpus {
-        ids,
+    let mut cpus = Cpus {
+        ids: None,
+        bsp,
         thread_bits,
-        more,
-    })
+        more: 0,
+        processors: processors.len(),
+    };
+    if processors.len() <= MAX_PROCESSORS {
+        let mut ids = vec![0; MAX_CPUS];
+        let (count, more) = topology::list(&processors, bsp, thread_bits, &mut ids);
+        ids.truncate(count);
+        (cpus.ids, cpus.more) = (Some(ids), more);
+    }
+    Ok(cpus)
 }
 
 /// predict.json.

@@ -13,6 +13,7 @@
 mod tests;
 
 use anyhow::{Context, Result};
+use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::lookup::{self, Tables};
 use hv_acpi::root_view::reserved::{self, Reserved, ReservedKind};
 use hv_acpi::root_view::{self, AcpiMemory, RootView};
@@ -75,12 +76,11 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
     };
     let mut predictions = vec![Prediction::pass(IDS[0], found(&tables))];
     let cpus = cpus_of(ctx, &tables.madt)?;
-    let roots: Vec<u32> = (cpus.ids.iter().copied())
-        .filter(|&id| cpus.root(id))
-        .collect();
+    let roots: Option<Vec<u32>> =
+        (cpus.ids.as_ref()).map(|ids| ids.iter().copied().filter(|&id| cpus.root(id)).collect());
     let survey = [
         smt(&cpus),
-        processors(&cpus, roots.len()),
+        processors(&cpus, roots.as_deref()),
         calibration(ctx, &tables)?,
     ];
     for prediction in survey.into_iter().chain([sleep(&regions, &tables)]) {
@@ -90,7 +90,10 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
             return Ok(stopped(predictions));
         }
     }
-    predictions.push(view(&regions, rsdp, tables.dmar, &roots));
+    predictions.push(match &roots {
+        Some(roots) => view(&regions, rsdp, tables.dmar, roots),
+        None => Prediction::unknown(IDS[5], unlisted(&cpus)),
+    });
     Ok(predictions)
 }
 
@@ -114,8 +117,11 @@ fn smt(cpus: &Cpus) -> Prediction {
 }
 
 /// `survey-cpus`: the MADT lists no more processors than hv runs on, `roots` of them root vCPUs.
-fn processors(cpus: &Cpus, roots: usize) -> Prediction {
-    let count = cpus.ids.len();
+fn processors(cpus: &Cpus, roots: Option<&[u32]>) -> Prediction {
+    let (Some(ids), Some(roots)) = (&cpus.ids, roots) else {
+        return Prediction::unknown(IDS[2], unlisted(cpus));
+    };
+    let (count, roots) = (ids.len(), roots.len());
     match cpus.more {
         0 => Prediction::pass(IDS[2], format!("hv runs on {count} CPUs, roots on {roots}")),
         more => Prediction::refuse(
@@ -130,8 +136,8 @@ fn processors(cpus: &Cpus, roots: usize) -> Prediction {
 }
 
 /// `survey-tsc`: CPUID gives the TSC's frequency, or hv measures it against the PM timer or the
-/// HPET. The probe can't tell whether a timer counts, nor whether the HPET's registers lie on the
-/// entry identity map, which hvloader's record holds.
+/// HPET. Only hv's boot shows whether a timer counts, and only hvloader's record whether the entry
+/// identity map holds the HPET's registers, so a measurement is `unknown`.
 fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
     let leaf = |leaf: u32| {
         (ctx.cpu.cpuid(0, leaf, 0))
@@ -150,15 +156,22 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
     if let Some(timer) = tables.fadt.as_ref().and_then(|fadt| fadt.pm_timer()) {
         let port = timer.port;
         let measured = format!("hv measures the TSC against the PM timer at port {port:#x}");
-        return Ok(Prediction::pass(IDS[3], measured));
+        return Ok(Prediction::unknown(IDS[3], measured));
     }
     if tables.hpet.is_some() {
-        let hpet = "hv measures the TSC against the HPET if the entry identity map holds its \
-                    registers: the replay decides";
+        let hpet = "hv measures the TSC against the HPET, if the entry identity map holds its \
+                    registers";
         return Ok(Prediction::unknown(IDS[3], hpet));
     }
     Ok(Prediction::refuse(IDS[3], Uncalibrated.to_string()))
 }
+
+/// Why the probe predicts nothing that hv's list of CPUs decides.
+fn unlisted(cpus: &Cpus) -> String {
+    let processors = cpus.processors;
+    format!("the MADT lists {processors} enabled processors, more than the probe lists")
+}
+
 /// `acpi-sleep`: hv can police every sleep register that the FADT names.
 fn sleep(regions: &Regions, tables: &Tables) -> Prediction {
     match tables
@@ -189,14 +202,14 @@ fn view(regions: &Regions, rsdp: u64, dmar: Option<&[u8]>, roots: &[u32]) -> Pre
         }
         root_view::build(regions, rsdp, roots, &mut vec![0; len as usize], VIEW_BASE)
     };
-    // As much room as hv's for the reserved ranges, and more: at most one per RMRR, which takes 24
-    // bytes or more of the DMAR, and the view's.
+    // hv's room for the reserved ranges, `ranges` in `hv/src/linux.rs`: one per RMRR, which takes
+    // 24 bytes of the DMAR or more (hv's `RMRR_LEN`), and two for the view and the EFI tables.
     let empty = Reserved {
         start: 0,
         end: 0,
         kind: ReservedKind::Rmrr,
     };
-    let mut kept = vec![empty; dmar.map_or(0, <[u8]>::len) + 2];
+    let mut kept = vec![empty; dmar.map_or(0, <[u8]>::len) / 24 + 2];
     match build().and_then(|view| reserved::reserved(dmar, &view, &mut kept)) {
         Ok(_) => Prediction::pass(
             IDS[5],
@@ -218,9 +231,11 @@ fn unknown(why: &str) -> Vec<Prediction> {
     IDS.iter().map(|&id| Prediction::unknown(id, why)).collect()
 }
 
-/// How many bytes the tables that the RSDP's root tables list take, by their headers' lengths,
-/// counting those that lie whole in the regions: at most what hv's code checksums for each table
-/// that it seeks, since it checks every table listed before it.
+/// How many bytes of the tables that the RSDP's root tables list, and of the DSDTs that their FADTs
+/// name, hv's code checksums at most for each table that it seeks: it checks every table listed
+/// before the one it seeks, and the root's view checks each FADT's DSDT through both of its fields
+/// (`root_view::fadt::check`). It counts by the headers' lengths, the tables that lie whole in the
+/// regions, and stops past `LISTED_BUDGET`.
 fn listed_bytes(regions: &Regions, rsdp: u64) -> u64 {
     let Some(rsdp) = regions
         .bytes_at(rsdp)
@@ -233,8 +248,34 @@ fn listed_bytes(regions: &Regions, rsdp: u64) -> u64 {
         let length = u64::from(u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?));
         (length <= bytes.len() as u64).then_some(length)
     };
+    let dsdt = |address: u64| {
+        if address == 0 {
+            0
+        } else {
+            length(address).unwrap_or(0)
+        }
+    };
+    let work = |address: u64| {
+        let length = length(address)?;
+        let bytes = &regions.bytes_at(address)?[..length as usize];
+        let targets = match bytes
+            .starts_with(&fadt::SIGNATURE)
+            .then(|| Fadt::parse(bytes))
+        {
+            Some(Ok(f)) => dsdt(u64::from(f.dsdt)) + dsdt(f.x_dsdt.unwrap_or(0)),
+            _ => 0,
+        };
+        Some(length.saturating_add(targets))
+    };
     let sum = |entries: &mut dyn Iterator<Item = u64>| {
-        (entries.filter_map(&length)).fold(0, u64::saturating_add)
+        let mut total = 0u64;
+        for bytes in entries.filter_map(&work) {
+            total = total.saturating_add(bytes);
+            if total > LISTED_BUDGET {
+                break;
+            }
+        }
+        total
     };
     let xsdt = (rsdp.xsdt_address.filter(|&xsdt| xsdt != 0))
         .and_then(|xsdt| root_view::table(regions, xsdt).and_then(Xsdt::parse).ok());
