@@ -145,7 +145,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         .and_then(|()| check_markers(&logs, &scenario.serial))
         .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
     let outcome = match (outcome, extracted) {
-        (Ok(()), extracted) => extracted.and_then(|()| check_results(&scenario, &dir)),
+        (Ok(()), extracted) => extracted.and_then(|()| check_results(&scenario.esp.results, &dir)),
         (Err(error), extracted) => {
             if let Err(lost) = extracted {
                 eprintln!("warning: {lost:#}");
@@ -176,9 +176,9 @@ fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
         .context("failed to copy HVRESULTS out of the run's disk")
 }
 
-/// With `[esp] results`, checks that the copy of HVRESULTS holds the files listed.
-fn check_results(scenario: &Scenario, dir: &Path) -> Result<()> {
-    for file in scenario.esp.results.iter().flatten() {
+/// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them.
+fn check_results(results: &Option<Vec<String>>, dir: &Path) -> Result<()> {
+    for file in results.iter().flatten() {
         let path = dir.join(RESULTS_COPY).join(file);
         ensure!(path.is_file(), "HVRESULTS lacks {file}");
     }
