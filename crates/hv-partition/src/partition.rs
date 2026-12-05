@@ -246,16 +246,18 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// It refines every initial state of hv-spec with hv's frames, that cap, and those
     /// generations, on a platform without the enlightenments' fast paths, which hv doesn't have
     /// yet: its discovery leaf for them reads as zeros. The root's generation begins at its EPT's
-    /// last memory, so its EPT is `settled`, and with no child and nothing quarantined, physical
-    /// memory holds every table once it holds the root's current EPT memory (`mem_ok`). The table
-    /// keeps the shootdown port that it's given, so
+    /// last memory, so its EPT is `settled`, and it has no child and nothing quarantined, so
+    /// physical memory holds every table once it holds the root's current EPT memory
+    /// (`lemma_system_base`). The table keeps the shootdown port that it's given, so
     /// a state of hv-shootdown's protocol agrees with it once it agrees with the port's view
     /// (`agrees`). It refuses an EPT whose root table isn't
     /// one of hv's frames: no partition's EPT may share it, since CPUs tag what they cache with it
     /// (T4). It also refuses an EPT or a domain whose reserve, where its tables come from, the boot
     /// pool in hv, holds a frame that isn't in hv's own memory: no guest or device may write a
     /// table that CPUs or IOMMUs walk (T4's O1). The table keeps `iommu` as the root's identity
-    /// domain (`domain`), so boot's traces of the IOMMUs reach it (`o1::takeover`).
+    /// domain (`domain`), so boot's traces of the IOMMUs reach it (`o1::takeover`). The children's
+    /// address spaces lie below a bound that the VP directory's nested roots may reach: both come
+    /// from the physical-address width that hv's CPUs share.
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
         Option<Self>)
         requires
@@ -277,6 +279,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] vps.phase(p) is None,
             forall|p: nat| #[trigger] vps.vps(p).is_empty(),
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
+            A::bound() <= V::nested_bound(),
         ensures
             table is Some <==> frames@.contains_key(ept.root_table())
                 && frames@[ept.root_table()] is Hv && (forall|f: Frame| #[trigger]
@@ -295,9 +298,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 s.ops == cpus.ops() && s.gens == cpus.gens() && s.last == cpus.last()
                     ==> table->0.agrees(s),
             table is Some ==> table->0.domain() == iommu,
-            table is Some ==> forall|pm: PhysMem|
-                #![trigger table->0.mem_ok(pm)]
-                agrees(pm, ept.history().last()) ==> table->0.mem_ok(pm),
     {
         let root_table = ept.root() / 4096;
         proof {
@@ -391,13 +391,6 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
             // The root's generation begins at its EPT's last memory.
             table.lemma_settled_fresh(ROOT);
-            // No child is live and nothing is quarantined, so memory holds every table once it
-            // holds the root's current EPT memory.
-            assert forall|p: PartitionId| !#[trigger] table.live(p) by {}
-            assert forall|pm: PhysMem|
-                agrees(pm, table.root.ept.history().last()) implies #[trigger] table.mem_ok(pm) by {
-                table.lemma_mem_ok_fresh(pm);
-            }
         }
         Some(table)
     }

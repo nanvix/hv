@@ -17,7 +17,8 @@ fn attrs(writable: bool, no_execute: bool, pat: u8, mark: bool) -> Attrs {
 #[test]
 fn entries_are_user_accessed_and_dirty() {
     assert_eq!(Npt::encode(Entry::Absent, 1), 0);
-    assert_eq!(Npt::encode(Entry::Table { addr: 0x5000 }, 4), 0x5027);
+    assert_eq!(Npt::encode(Entry::Table { addr: 0x5000 }, 4), 0x5067);
+    assert_eq!(Npt::decode(0x5027, 4), Entry::Table { addr: 0x5000 });
     let data = Entry::Page {
         addr: 0x1234_5000,
         attrs: attrs(true, true, 0, false),
@@ -117,4 +118,44 @@ fn decode_reads_ps_only_where_pages_may_be() {
     };
     assert_eq!(Npt::decode(0x2000_00e7, 2), page);
     assert_eq!(Npt::decode(0x2000_00e6, 2), Entry::Absent);
+}
+
+#[test]
+fn memtype_of_reads_hvs_pat() {
+    let expected = [
+        Some(MemType::WriteBack),
+        Some(MemType::WriteThrough),
+        None,
+        Some(MemType::Uncacheable),
+        Some(MemType::WriteCombining),
+        Some(MemType::WriteProtected),
+        None,
+        Some(MemType::Uncacheable),
+    ];
+    for (pat, memtype) in (0u8..).zip(expected) {
+        assert_eq!(
+            Npt::memtype_of(attrs(true, false, pat, false)),
+            memtype,
+            "pat {pat}"
+        );
+    }
+    for memtype in [
+        MemType::Uncacheable,
+        MemType::WriteCombining,
+        MemType::WriteThrough,
+        MemType::WriteProtected,
+        MemType::WriteBack,
+    ] {
+        let page = Npt::make_page(
+            Rights {
+                read: true,
+                write: true,
+                execute: true,
+            },
+            memtype,
+            true,
+            false,
+        );
+        assert_eq!(Npt::memtype_of(page), Some(memtype));
+    }
 }

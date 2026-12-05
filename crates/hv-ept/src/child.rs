@@ -501,10 +501,12 @@ impl<F: Nested, M: TableMem> Child<F, M> {
         }
     }
 
-    /// The physical address of the root table, which the EPT pointer names.
+    /// The physical address of the root table, which the EPT pointer names, below the bound below
+    /// which the tables lie.
     pub fn root(&self) -> (root: u64)
         ensures
             root == self.spec_root(),
+            self.wf() ==> root < self.spec_max_phys(),
     {
         self.table.root()
     }
@@ -1263,6 +1265,48 @@ pub fn allows_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64, access: Right
             Entry::Table { addr } => {
                 if level == 1 {
                     return false;
+                }
+                table = addr;
+                level -= 1;
+            },
+        }
+    }
+}
+
+/// Where the child's tables, of format `F`, whose root table is at `root`, translate `gpa`: the
+/// address that `gpa` maps to in the page that the walk of `gpa` ends in, and the page's
+/// attributes, or `None` if the walk ends without a page. It loads one entry per level from `mem`
+/// and takes no lock, as [`allows_in`] does, and its answer holds for the same reasons, for a
+/// reader that needs the frame and its memory type, such as one that reads a guest's bytes through
+/// hv's direct map.
+pub fn lookup_in<F: Nested, L: Load>(mem: &L, root: u64, gpa: u64) -> Option<(u64, F::Attrs)> {
+    if gpa >= GPA_END {
+        return None;
+    }
+    let mut table = root;
+    let mut level: u64 = 4;
+    loop
+        invariant
+            1 <= level <= 4,
+        decreases level,
+    {
+        match F::decode(mem.load(table, index(gpa, level)), level) {
+            Entry::Page { addr, attrs } => {
+                let offset: u64 = if level == 1 {
+                    0xfff
+                } else if level == 2 {
+                    0x1f_ffff
+                } else if level == 3 {
+                    0x3fff_ffff
+                } else {
+                    0x7f_ffff_ffff
+                };
+                return Some((addr | (gpa & offset), attrs));
+            },
+            Entry::Absent => return None,
+            Entry::Table { addr } => {
+                if level == 1 {
+                    return None;
                 }
                 table = addr;
                 level -= 1;

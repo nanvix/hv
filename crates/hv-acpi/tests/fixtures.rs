@@ -8,6 +8,8 @@ use hv_acpi::dmar::{self, DeviceScope, Dmar, RemappingStructure};
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas::{GenericAddress, SYSTEM_IO, SYSTEM_MEMORY};
 use hv_acpi::hpet::Hpet;
+use hv_acpi::ivrs::devices;
+use hv_acpi::ivrs::{self, Block, Ivrs};
 use hv_acpi::madt::{self, Madt, MadtEntry};
 use hv_acpi::mcfg::{Mcfg, McfgAllocation};
 use hv_acpi::rsdp::Rsdp;
@@ -18,8 +20,9 @@ use hv_acpi::xsdt::Xsdt;
 use std::fs;
 use std::path::PathBuf;
 
-const CONFIGS: [&str; 6] = [
+const CONFIGS: [&str; 7] = [
     "q35",
+    "q35-amd-iommu",
     "q35-iommu",
     "q35-iommu-ir-ats",
     "q35-numa",
@@ -107,6 +110,40 @@ fn dmar_reports_interrupt_remapping_and_ats() {
         panic!("expected a DRHD and an ATSR");
     };
     assert_eq!((atsr.flags, atsr.segment), (dmar::ALL_PORTS, 0));
+}
+
+#[test]
+fn ivrs_describes_the_iommu_in_two_formats() {
+    let bytes = fixture("q35-amd-iommu", "IVRS");
+    let ivrs = Ivrs::parse(&bytes).unwrap();
+    // EFRSup, and 40-bit physical addresses.
+    let info = ivrs::EFR_SUP | 40 << 8;
+    assert_eq!((ivrs.header().revision, ivrs.info()), (1, info));
+    // Both blocks select six functions on bus 0, and name the I/O APIC (handle 0, variety 1) as
+    // DeviceID 00:14.0.
+    let mut entries = [0, 0x08, 0x10, 0xf8, 0xfa, 0xfb]
+        .map(|id| (devices::SELECT, id, 0, 0))
+        .to_vec();
+    entries.push((devices::SPECIAL, 0, 0, 0x0100_a000));
+    let mut ivhds = Vec::new();
+    for block in ivrs.blocks() {
+        let Block::Ivhd(h) = block else {
+            panic!("expected an IVHD, got {block:?}");
+        };
+        let iommu = (h.device_id, h.capability_offset, h.base_address);
+        assert_eq!(
+            (iommu, h.segment, h.info),
+            ((0x10, 0x40, 0xfed8_0000), 0, 0)
+        );
+        let found: Vec<_> = h
+            .entries
+            .map(|e| (e.kind, e.device_id, e.setting, e.extra))
+            .collect();
+        assert_eq!(found, entries);
+        ivhds.push((h.kind, h.flags, h.features, h.efr, h.efr2));
+    }
+    let extended = (ivrs::IVHD_11H, 0x11, 0, Some(0x29d3), Some(0));
+    assert_eq!(ivhds, [(ivrs::IVHD_10H, 0xd1, 0x44, None, None), extended]);
 }
 
 fn local_apics(config: &str) -> Vec<(u32, u8, u32)> {
