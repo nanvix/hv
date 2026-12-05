@@ -399,7 +399,10 @@ pub open spec fn pde_may_cache(
 }
 
 /// Whether cached translation `small` may stand for translation `t` of `addr`: it's `t`, or the
-/// part of it that maps a smaller page containing `addr`, with the same permissions.
+/// part of it that maps a smaller page containing `addr`, with the same permissions. The
+/// specification lets an implementation cache a larger page as 4-KByte pieces (§2.2.3's
+/// implementation note; §2.1.4.11 gives nested translation the smaller page's size); the model
+/// allows pieces of every smaller size, which is the strict side for the other sizes.
 pub open spec fn fractures(t: IoTranslation, addr: DmaAddr, small: IoTranslation) -> bool {
     &&& small.size.shift() <= t.size.shift() && small.perms == t.perms
     &&& small.page == (t.page | t.size.offset(addr)) & mask(63, small.size.shift())
