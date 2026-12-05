@@ -281,6 +281,7 @@ pub(crate) fn hvcall(state: &mut State, arg: &mut uapi::Hvcall) -> io::Result<()
                 }
                 // The hv-wide scopes, which name no partition or VP.
                 StatsScope::EXITS if partition == 0 && vp == 0 => (state.exits.reasons.iter())
+                    .chain([&state.exits.other])
                     .flat_map(|counts| [counts.root, counts.children])
                     .collect(),
                 StatsScope::FRAMES if partition == 0 && vp == 0 => {
