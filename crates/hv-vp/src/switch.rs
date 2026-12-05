@@ -7,7 +7,8 @@
 //!
 //! A child reaches some registers without an exit. Every VM entry and exit switches part of them,
 //! and with hv's child controls, also DR7, IA32_DEBUGCTL, IA32_PAT, and IA32_EFER. The backend
-//! switches IA32_SPEC_CTRL at every entry and exit, and CR2, DR0 to DR3, and DR6, which no VM
+//! switches IA32_SPEC_CTRL at every entry and exit wherever the CPUs have it, and elsewhere the
+//! child's accesses to it exit; it also switches CR2, DR0 to DR3, and DR6, which no VM
 //! transition switches, between the root and a child and between children (hv-vmx's `run`). hv
 //! saves the rest when a run ends and loads the next partition's before it enters it: the general
 //! registers other than RSP, XCR0 and the XSAVE components that a child may use, and the MSRs
@@ -58,9 +59,10 @@ pub const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;
 /// IA32_TSC_AUX: what RDTSCP and RDPID return.
 pub const IA32_TSC_AUX: u32 = 0xc000_0103;
 
-/// IA32_SPEC_CTRL: the speculation controls (IBRS, STIBP, SSBD, BHI_DIS_S, and the like). A child
-/// writes it natively, and the backend switches it at every entry and exit, for every block, so
-/// hv always runs with its own value (hv-vmx: in its entry and exit stub).
+/// IA32_SPEC_CTRL: the speculation controls (IBRS, STIBP, SSBD, BHI_DIS_S, and the like). Where hv
+/// switches it, wherever the CPUs have it (`ChildFilter::spec_ctrl`), a child writes it natively,
+/// and the backend switches it at every entry and exit, for every block, so hv always runs with its
+/// own value (hv-vmx: in its entry and exit stub). Elsewhere, a child's accesses to it exit.
 pub const IA32_SPEC_CTRL: u32 = 0x48;
 
 /// IA32_XSS: the supervisor XSAVE components that XSAVES and XRSTORS manage. A child's accesses
@@ -88,14 +90,21 @@ pub const CHILD_XSTATE: u64 = 0x2e7;
 /// writes natively only the MSRs that VM transitions, the backend, or hv's software switch save
 /// and load (`spec::reachable_msr`), other than IA32_XSS, and reads IA32_DEBUGCTL natively. Every
 /// other MSR access, and every port access, exits.
-pub struct ChildFilter;
+#[derive(Clone, Copy)]
+pub struct ChildFilter {
+    /// Whether hv switches IA32_SPEC_CTRL at every entry and exit, which it does wherever the CPUs
+    /// have it (`mitigation::SpecCtrl::msr`): a child reaches it natively only then. Elsewhere,
+    /// as on a nested host that lets the register work though CPUID doesn't list it, the child's
+    /// accesses exit, so that no child's value stays in it for the next partition.
+    pub spec_ctrl: bool,
+}
 
 impl ChildFilter {
     /// A child accesses MSR `msr`, a write if `write`, without an exit.
-    pub open spec fn native(msr: u32, write: bool) -> bool {
+    pub open spec fn native(self, msr: u32, write: bool) -> bool {
         ||| hv_hwspec::regs::always_loaded_msr(msr)
         ||| msr == hv_hwspec::regs::IA32_PAT || msr == hv_hwspec::regs::IA32_EFER
-        ||| msr == IA32_SPEC_CTRL
+        ||| msr == IA32_SPEC_CTRL && self.spec_ctrl
         ||| spec::software_msr(msr) && msr != IA32_XSS
         ||| msr == hv_hwspec::regs::IA32_DEBUGCTL && !write
     }
@@ -103,7 +112,8 @@ impl ChildFilter {
 
 impl FilterPolicy for ChildFilter {
     open spec fn view(&self) -> Filter {
-        Filter { msr: |msr: u32, write: bool| !Self::native(msr, write), port: |port: u16| true }
+        let f = *self;
+        Filter { msr: |msr: u32, write: bool| !f.native(msr, write), port: |port: u16| true }
     }
 
     fn msr_exits(&self, msr: u32, write: bool) -> (r: bool) {
@@ -111,7 +121,8 @@ impl FilterPolicy for ChildFilter {
             == 0xc000_0101 || msr == 0x277 || msr == 0xc000_0080;
         let switched = msr == IA32_STAR || msr == IA32_LSTAR || msr == IA32_CSTAR || msr
             == IA32_FMASK || msr == IA32_KERNEL_GS_BASE || msr == IA32_TSC_AUX;
-        !(transitions || switched || msr == IA32_SPEC_CTRL || (msr == 0x1d9 && !write))
+        !(transitions || switched || (msr == IA32_SPEC_CTRL && self.spec_ctrl) || (msr == 0x1d9
+            && !write))
     }
 
     fn port_exits(&self, _port: u16) -> (r: bool) {

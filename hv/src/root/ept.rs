@@ -82,6 +82,7 @@ pub struct RootSpace {
 
 impl ports::RootEpt for RootSpace {
     type Mtrrs = Mtrrs;
+    type F = hv_paging::ept::Ept;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.ept
@@ -191,33 +192,7 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
         page_1g: raw.ept_vpid_cap & EPT_1G != 0,
         maxphyaddr: width,
     };
-    let boot = read_mtrrs();
-    let mtrrs = match Mtrrs::new(
-        boot.cap,
-        boot.def_type,
-        boot.fixed,
-        boot.variable,
-        maxphyaddr,
-    ) {
-        Ok(mtrrs) => mtrrs,
-        Err(refusal) => stop::fatal(|| error!("{refusal}")),
-    };
-    let end = (1u64 << width.min(48)).min(GPA_END) / PAGE_SIZE;
-    // The EPT must map every frame that the table lets the root reach (`hv_partition`'s
-    // `root_identity`), which `frames::table` keeps below the EPT's width (`ept_width`).
-    if table.frames() > end {
-        stop::fatal(|| {
-            error!(
-                "hv refuses to start: the frame table reaches frame {:#x}, past the root EPT's {:#x}",
-                table.frames(),
-                end
-            )
-        });
-    }
-    let spans = spans(table, regions, table.frames());
-    let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, |values| {
-        Typed::new(&spans, values).collect()
-    });
+    let Identity { mtrrs, spans, runs } = identity(table, regions, maxphyaddr, width, "EPT");
     // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
     // which its page tables keep at their identity addresses for good.
     let mem = unsafe { DirectMem::new(0) };
@@ -237,6 +212,57 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
         }
         Err(e) => stop::fatal(|| error!("hv refuses to start: the root's EPT: {e:?}")),
     }
+}
+
+/// What the root's identity tables map, the EPT or the NPT (`npt`): the root's MTRRs, which start
+/// out as this processor's, the spans of frames that the root reaches, by what they are, and the
+/// runs of those frames that the MTRRs type.
+pub(super) struct Identity {
+    pub(super) mtrrs: Mtrrs,
+    pub(super) spans: Vec<Region>,
+    pub(super) runs: Vec<Run>,
+}
+
+/// What the root's identity `tables` ("EPT" or "NPT"), whose entries hold addresses of `width`
+/// bits, map of the frames below the frame `table`'s limit, with the memory map's `regions`, on a
+/// processor with MAXPHYADDR `maxphyaddr`, which the MTRRs' masks span. Stops hv where
+/// hv-partition refuses the processor's MTRRs, or where the frame table reaches past what the
+/// tables can map.
+pub(super) fn identity(
+    table: &FrameTable,
+    regions: &[MapRegion],
+    maxphyaddr: u64,
+    width: u64,
+    tables: &str,
+) -> Identity {
+    let boot = read_mtrrs();
+    let mtrrs = match Mtrrs::new(
+        boot.cap,
+        boot.def_type,
+        boot.fixed,
+        boot.variable,
+        maxphyaddr,
+    ) {
+        Ok(mtrrs) => mtrrs,
+        Err(refusal) => stop::fatal(|| error!("{refusal}")),
+    };
+    let end = (1u64 << width.min(48)).min(GPA_END) / PAGE_SIZE;
+    // The tables must map every frame that the frame table lets the root reach (`hv_partition`'s
+    // `root_identity`), which `frames::table` keeps below their width (`ept_width` under VMX).
+    if table.frames() > end {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: the frame table reaches frame {:#x}, past the root {tables}'s {:#x}",
+                table.frames(),
+                end
+            )
+        });
+    }
+    let spans = spans(table, regions, table.frames());
+    let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, |values| {
+        Typed::new(&spans, values).collect()
+    });
+    Identity { mtrrs, spans, runs }
 }
 
 /// Reads this processor's MTRRs: none if CPUID doesn't enumerate them, which leaves them disabled
