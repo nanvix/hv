@@ -225,11 +225,37 @@ fn a_manifest_checks_out_only_with_its_signature_from_the_sticks_key() {
     assert!(verify(&signers, &manifest, &signature).is_err());
 }
 
-/// A plan of the run `run`, with one native step.
+/// A plan of the run `run`: a native step, and then, with `hv`, a step of the variant release.
 #[cfg(unix)]
-fn plan_of(run: &str) -> String {
-    let step = "[[step]]\nname = \"probe\"\nstage = \"native\"\ntimeout_minutes = 10\n";
-    format!("format = 1\nrun = \"{run}\"\nbudget_minutes = 60\nmax_boots = 8\n\n{step}")
+fn plan_of(run: &str, hv: bool) -> String {
+    let mut plan = format!("format = 1\nrun = \"{run}\"\nbudget_minutes = 60\nmax_boots = 8\n");
+    plan += "\n[[step]]\nname = \"probe\"\nstage = \"native\"\ntimeout_minutes = 10\n";
+    if hv {
+        plan += "\n[[step]]\nname = \"hv\"\nstage = \"hv\"\nvariant = \"release\"\ntimeout_minutes = 10\n";
+    }
+    plan
+}
+
+/// The variant release's hv.toml, which boots its own build and the stick's root.
+#[cfg(unix)]
+const HV_TOML: &str = r#"[hv]
+image = '\EFI\hv\v\release\hv.elf'
+
+[root]
+kernel = '\EFI\hv\vmlinuz'
+initrd = '\EFI\hv\initramfs.img'
+cmdline = "ro hv.bm.stage=hv hv.bm.variant=release"
+"#;
+
+/// The manifest's entry for the file at `path` that holds `data`.
+#[cfg(unix)]
+fn listed(path: &str, data: &[u8]) -> String {
+    use std::io::{self, Cursor};
+
+    let (size, sha256) =
+        hv_bm::update::fetch::copy_limited(&mut Cursor::new(data), &mut io::sink(), u64::MAX)
+            .unwrap();
+    format!("\n[[file]]\npath = \"{path}\"\nsha256 = \"{sha256}\"\nsize = {size}\n")
 }
 
 /// The staged files under `dir`.
@@ -247,73 +273,65 @@ fn staged_under(dir: &Path) -> Vec<PathBuf> {
     staged
 }
 
+/// A stick of the test's own whose run lab-a-001 has ended, with the variant release, a key in a
+/// directory beside it, and the update's directory that a test serves.
 #[cfg(unix)]
-#[test]
-fn a_fetch_that_fails_leaves_the_stick_as_it_was() {
-    use std::collections::BTreeMap;
-    use std::io::{self, Cursor};
+struct Lab {
+    results: PathBuf,
+    esp: PathBuf,
+    keys: PathBuf,
+}
 
-    use hv_bm::state::End;
-    use hv_bm::update::fetch::{copy_limited, take_from};
+#[cfg(unix)]
+impl Lab {
+    const BUILD: [(&str, &str); 3] = [
+        ("EFI/hv/v/release/hv.elf", "old build"),
+        ("EFI/hv/v/release/hv.toml", HV_TOML),
+        ("EFI/hv/v/release/build.json", "{}"),
+    ];
 
-    if !has_keygen() {
-        return;
+    fn new(test: &str) -> Self {
+        let (results, esp) = volumes(test);
+        let keys = results.parent().unwrap().join("keys");
+        fs::create_dir_all(&keys).unwrap();
+        key(&keys);
+        let lab = Self { results, esp, keys };
+        fs::write(lab.stick().target("plan.toml"), plan_of("lab-a-001", false)).unwrap();
+        for (path, data) in Self::BUILD {
+            fs::write(lab.stick().target(path), data).unwrap();
+        }
+        lab
     }
-    let (results, esp) = volumes("failed-fetch");
-    let keys = results.parent().unwrap().join("keys");
-    fs::create_dir_all(&keys).unwrap();
-    let signers = key(&keys);
-    let stick = Stick {
-        results: &results,
-        esp: &esp,
-    };
-    // The stick ran lab-a-001 to its end, with the variant release's build.
-    let old = plan_of("lab-a-001");
-    let elf = stick.target("EFI/hv/v/release/hv.elf");
-    fs::write(stick.target("plan.toml"), &old).unwrap();
-    fs::write(&elf, "old build").unwrap();
-    let plan = Plan::parse(&old).unwrap();
-    let mut state = State::new("lab-a-001", 0);
-    state.end = Some(End::PlanDone);
-    let sha256 = |data: &[u8]| {
-        let mut data = Cursor::new(data);
-        copy_limited(&mut data, &mut io::sink(), u64::MAX)
-            .unwrap()
-            .1
-    };
-    let new = plan_of("lab-a-002");
-    let file = |path: &str, sha256: &str, size: u64| {
-        format!("\n[[file]]\npath = \"{path}\"\nsha256 = \"{sha256}\"\nsize = {size}\n")
-    };
-    let listed_plan = file("plan.toml", &sha256(new.as_bytes()), new.len() as u64);
-    // The plan arrives whole, but the build that follows isn't the one that the manifest lists.
-    let mut manifests = vec![format!(
-        "format = 1\nrun = \"lab-a-002\"\n{listed_plan}{}",
-        file("EFI/hv/v/release/hv.elf", &sha256(b"new build"), 9)
-    )];
-    // Files too big to add up, alone or with the margin, fail before any of them arrives.
-    for count in [2, 3] {
-        let builds = (["release", "debug", "test-crash"].iter().take(count))
-            .map(|variant| {
-                file(
-                    &format!("EFI/hv/v/{variant}/hv.elf"),
-                    &"0".repeat(64),
-                    i64::MAX as u64,
-                )
-            })
-            .collect::<String>();
-        manifests.push(format!(
-            "format = 1\nrun = \"lab-a-002\"\n{listed_plan}{builds}"
-        ));
+
+    fn stick(&self) -> Stick<'_> {
+        Stick {
+            results: &self.results,
+            esp: &self.esp,
+        }
     }
-    for (index, manifest) in manifests.iter().enumerate() {
-        let (manifest, signature) = sign(&keys, manifest, "hv-bm-update");
-        let directory = BTreeMap::from([
+
+    /// Takes the update that `manifest`, signed, lists, from a directory with `files`, and returns
+    /// what it took and the paths that it downloaded.
+    fn take(
+        &self,
+        manifest: &str,
+        files: &[(&str, &[u8])],
+    ) -> (Result<Option<String>, String>, Vec<String>) {
+        use std::collections::BTreeMap;
+        use std::io::Cursor;
+
+        use hv_bm::state::End;
+        use hv_bm::update::fetch::{copy_limited, take_from};
+
+        let (manifest, signature) = sign(&self.keys, manifest, "hv-bm-update");
+        let mut directory = BTreeMap::from([
             ("manifest.toml", manifest),
             ("manifest.toml.sig", signature),
-            ("plan.toml", new.clone().into_bytes()),
-            ("EFI/hv/v/release/hv.elf", b"bad build".to_vec()),
         ]);
+        directory.extend(files.iter().map(|(path, data)| (*path, data.to_vec())));
+        let plan = Plan::parse(&plan_of("lab-a-001", false)).unwrap();
+        let mut state = State::new("lab-a-001", 0);
+        state.end = Some(End::PlanDone);
         let mut fetched = Vec::new();
         let mut download = |path: &str, to: &Path, limit: u64| -> anyhow::Result<(u64, String)> {
             fetched.push(path.to_owned());
@@ -326,25 +344,127 @@ fn a_fetch_that_fails_leaves_the_stick_as_it_was() {
                 limit,
             )?)
         };
-        let error = take_from(&stick, &signers, &plan, Some(&state), &mut download).unwrap_err();
-        let expected = if index == 0 {
-            [
-                "manifest.toml",
-                "manifest.toml.sig",
-                "plan.toml",
-                "EFI/hv/v/release/hv.elf",
-            ]
-            .as_slice()
-        } else {
-            ["manifest.toml", "manifest.toml.sig"].as_slice()
-        };
-        assert_eq!(fetched, expected, "{error:#}");
-        // Nothing staged is left, no commit is marked, and the stick's plan and build are its own.
-        assert!(staged_under(&results).is_empty() && staged_under(&esp).is_empty());
-        assert!(!results.join("update.commit").exists());
-        assert_eq!(
-            (read(&stick.target("plan.toml")), read(&elf)),
-            (old.clone(), "old build".to_owned())
-        );
+        let signers = self.keys.join("allowed_signers");
+        let taken = take_from(&self.stick(), &signers, &plan, Some(&state), &mut download);
+        (taken.map_err(|error| format!("{error:#}")), fetched)
     }
+
+    /// Checks that nothing staged is left, and no commit is marked.
+    fn settled(&self) {
+        assert!(staged_under(&self.results).is_empty() && staged_under(&self.esp).is_empty());
+        assert!(!self.results.join("update.commit").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetch_that_fails_leaves_the_stick_as_it_was() {
+    if !has_keygen() {
+        return;
+    }
+    let lab = Lab::new("failed-fetch");
+    let (native, hv) = (plan_of("lab-a-002", false), plan_of("lab-a-002", true));
+    let head = |plan: &str| {
+        format!(
+            "format = 1\nrun = \"lab-a-002\"\n{}",
+            listed("plan.toml", plan.as_bytes())
+        )
+    };
+    let elf = "EFI/hv/v/release/hv.elf";
+    // The plan arrives whole, but the build that follows isn't the one that the manifest lists.
+    let mut cases = vec![(
+        head(&native) + &listed(elf, b"one build"),
+        native.clone(),
+        vec!["plan.toml", elf],
+    )];
+    // Files too big to add up, alone or with the margin, fail before any of them arrives.
+    for count in [2, 3] {
+        let builds = (["release", "debug", "test-crash"].iter().take(count))
+            .map(|variant| {
+                let path = format!("EFI/hv/v/{variant}/hv.elf");
+                format!(
+                    "\n[[file]]\npath = \"{path}\"\nsha256 = \"{}\"\nsize = {}\n",
+                    "0".repeat(64),
+                    i64::MAX
+                )
+            })
+            .collect::<String>();
+        cases.push((head(&native) + &builds, native.clone(), vec![]));
+    }
+    // A variant's hv.toml that the stick wouldn't boot fails once it arrives, before the commit.
+    let bad = HV_TOML.replace("[root]", "unsafe_unlocked_platform = true\n\n[root]");
+    let manifest = head(&hv)
+        + &listed(elf, b"new build")
+        + &listed("EFI/hv/v/release/hv.toml", bad.as_bytes())
+        + &listed("EFI/hv/v/release/build.json", b"{}");
+    cases.push((
+        manifest,
+        hv.clone(),
+        vec!["plan.toml", elf, "EFI/hv/v/release/hv.toml"],
+    ));
+    for (manifest, plan, downloads) in cases {
+        let served: [(&str, &[u8]); 3] = [
+            ("plan.toml", plan.as_bytes()),
+            (elf, b"new build"),
+            ("EFI/hv/v/release/hv.toml", bad.as_bytes()),
+        ];
+        let (taken, fetched) = lab.take(&manifest, &served);
+        let error = taken.unwrap_err();
+        let expected = ["manifest.toml", "manifest.toml.sig"]
+            .into_iter()
+            .chain(downloads);
+        assert_eq!(fetched, expected.collect::<Vec<_>>(), "{error}");
+        // The stick's plan and its build are its own.
+        lab.settled();
+        assert_eq!(
+            read(&lab.stick().target("plan.toml")),
+            plan_of("lab-a-001", false)
+        );
+        for (path, data) in Lab::BUILD {
+            assert_eq!(read(&lab.stick().target(path)), data, "{error}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_taken_update_brings_only_the_files_that_changed() {
+    if !has_keygen() {
+        return;
+    }
+    let lab = Lab::new("taken");
+    let plan = plan_of("lab-a-002", true);
+    let (elf, toml, json) = (
+        "EFI/hv/v/release/hv.elf",
+        "EFI/hv/v/release/hv.toml",
+        "EFI/hv/v/release/build.json",
+    );
+    let manifest = format!(
+        "format = 1\nrun = \"lab-a-002\"\n{}",
+        listed("plan.toml", plan.as_bytes())
+    ) + &listed(elf, b"new build")
+        + &listed(toml, HV_TOML.as_bytes())
+        + &listed(json, b"{\"profile\": \"release\"}");
+    let served: [(&str, &[u8]); 3] = [
+        ("plan.toml", plan.as_bytes()),
+        (elf, b"new build"),
+        (json, b"{\"profile\": \"release\"}"),
+    ];
+    let (taken, fetched) = lab.take(&manifest, &served);
+    assert_eq!(taken, Ok(Some("lab-a-002".to_owned())));
+    // The stick's hv.toml is the manifest's already, so it stays, and only the rest arrive.
+    assert_eq!(
+        fetched,
+        ["manifest.toml", "manifest.toml.sig", "plan.toml", elf, json]
+    );
+    lab.settled();
+    let stick = lab.stick();
+    assert_eq!(read(&stick.target("plan.toml")), plan);
+    assert_eq!(read(&stick.target(elf)), "new build");
+    assert_eq!(read(&stick.target(toml)), HV_TOML);
+    assert_eq!(read(&stick.target(json)), "{\"profile\": \"release\"}");
+    assert!(
+        lab.results.join("manifest.toml").is_file()
+            && lab.results.join("manifest.toml.sig").is_file()
+    );
 }
