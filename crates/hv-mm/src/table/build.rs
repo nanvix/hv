@@ -8,7 +8,7 @@ use core::fmt;
 
 use super::*;
 use crate::region::{Region, RegionKind};
-use crate::table::dmar::{Rmrr, Unit};
+use crate::table::iommu::{Reserved, Unit};
 #[cfg(verus_only)]
 use crate::table::spec::{state_of, valid_code, with_range};
 #[cfg(verus_only)]
@@ -51,12 +51,12 @@ pub enum Refusal {
     /// MMIO that hv keeps from the root lies above the table's span, frames `0..span`: the table
     /// can't make it hv's, and the root would reach it as reserved.
     KeptAboveSpan { range: Range, span: u64 },
-    /// The DMAR's RMRR ends before it begins.
-    Rmrr(Rmrr),
-    /// The DMAR's RMRR shares a frame with a remapping unit's registers, which hv keeps from the
-    /// root and its devices.
-    RmrrUnit { rmrr: Rmrr, unit: Unit },
-    /// The DMAR's remapping unit has registers that run past the end of the address space.
+    /// Memory that devices keep using for DMA ends before it begins.
+    Reserved(Reserved),
+    /// Memory that devices keep using for DMA shares a frame with MMIO that hv keeps from the root
+    /// and its devices for the IOMMU, such as a remapping unit's registers.
+    ReservedUnit { memory: Reserved, unit: Unit },
+    /// MMIO that hv keeps for the IOMMU runs past the end of the address space.
     Unit(Unit),
 }
 
@@ -479,7 +479,8 @@ impl fmt::Display for Range {
     }
 }
 
-/// Says why hv refuses to start, for its log. Verus skips this, as it does `Range`'s.
+/// Says why hv refuses to start, for its log. Verus skips this, as it does `Range`'s. The IOMMU's
+/// records go by VT-d's names, the only IOMMU that hv drives yet.
 #[verifier::external]
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -513,16 +514,16 @@ impl fmt::Display for Refusal {
                     u128::from(*span) << 12
                 )
             },
-            Refusal::Rmrr(rmrr) => {
-                write!(f, "the DMAR's RMRR {:#x}..={:#x} ends before it begins", rmrr.base, rmrr.last)
+            Refusal::Reserved(memory) => {
+                write!(f, "the DMAR's RMRR {:#x}..={:#x} ends before it begins", memory.base, memory.last)
             },
-            Refusal::RmrrUnit { rmrr, unit } => {
+            Refusal::ReservedUnit { memory, unit } => {
                 write!(
                     f,
                     "the DMAR's RMRR {:#x}..={:#x} shares a frame with the registers of the \
                      remapping unit at {:#x}",
-                    rmrr.base,
-                    rmrr.last,
+                    memory.base,
+                    memory.last,
                     unit.base
                 )
             },

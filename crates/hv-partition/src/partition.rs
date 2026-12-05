@@ -255,7 +255,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// (T4). It also refuses an EPT or a domain whose reserve, where its tables come from, the boot
     /// pool in hv, holds a frame that isn't in hv's own memory: no guest or device may write a
     /// table that CPUs or IOMMUs walk (T4's O1). The table keeps `iommu` as the root's identity
-    /// domain (`domain`), so boot's traces of the IOMMUs reach it (`o1::takeover`).
+    /// domain (`domain`), so boot's traces of the IOMMUs reach it (`o1::takeover`). The children's
+    /// address spaces lie below a bound that the VP directory's nested roots may reach: both come
+    /// from the physical-address width that hv's CPUs share.
     pub fn new(frames: Frames, capacity: usize, cpus: S, ept: E, iommu: I, vps: V) -> (table:
         Option<Self>)
         requires
@@ -277,6 +279,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             forall|p: nat| #[trigger] vps.phase(p) is None,
             forall|p: nat| #[trigger] vps.vps(p).is_empty(),
             forall|p: nat| #[trigger] vps.metadata(p).is_empty(),
+            A::bound() <= V::nested_bound(),
         ensures
             table is Some <==> frames@.contains_key(ept.root_table())
                 && frames@[ept.root_table()] is Hv && (forall|f: Frame| #[trigger]

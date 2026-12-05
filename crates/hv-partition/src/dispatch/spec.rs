@@ -12,7 +12,7 @@ use hv_spec::env::runs_settle;
 use hv_spec::hypercall::fast_path::hypercall_policy_valid;
 use hv_spec::hypercall::memory::in_large;
 use hv_spec::hypercall::partition::{handleable_msrs, has_room, in_setup};
-use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, values_valid};
+use hv_spec::hypercall::vp::{cpuid_allowed, max_vps, pkru_saved, values_valid};
 use hv_spec::hypercall::{Call, Output, Rep, StatsScope};
 use hv_spec::prim::{Frame, LARGE_PAGE_FRAMES, VpRef};
 use hv_spec::state::{CpuidKey, State};
@@ -155,8 +155,9 @@ pub open spec fn refused(s: State, call: Call, reason: Reason) -> bool {
             Reason::VpIndex => in_setup(s, v.partition) && !s.has_vp(v),
             Reason::Cpuid => exists|key: CpuidKey| #[trigger]
                 entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && key.leaf != 0xd,
-            Reason::CpuidXsave => exists|key: CpuidKey| #[trigger]
-                entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && key.leaf == 0xd,
+            Reason::CpuidXsave => (exists|key: CpuidKey| #[trigger]
+                entries.contains_key(key) && !cpuid_allowed(key, entries[key]) && key.leaf == 0xd)
+                || (s.has_vp(v) && !pkru_saved(s.vp(v).cpuid.union_prefer_right(entries))),
             _ => false,
         },
         Call::DeleteVp { vp: v } => idle_refused(s, v, reason),

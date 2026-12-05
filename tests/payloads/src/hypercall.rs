@@ -1,11 +1,12 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! hv's hypercalls, which the root makes with VMCALL at CPL 0 (hv-abi's `hypercall` module and
-//! docs/abi.md): the control word in RCX, the physical addresses of the input and output pages, or
-//! a fast call's inputs, in RDX and R8, and the result value in RAX. When hv continues a rep call,
-//! it moves RCX's rep start index on and returns to the same VMCALL, which runs again, so [`call`]
-//! returns once the call completes, with the RCX that hv left.
+//! hv's hypercalls, which the root makes at CPL 0 with VMCALL, or with VMMCALL on AMD's and Hygon's
+//! processors (hv-abi's `hypercall` module and docs/abi.md): the control word in RCX, the physical
+//! addresses of the input and output pages, or a fast call's inputs, in RDX and R8, and the result
+//! value in RAX. When hv continues a rep call, it moves RCX's rep start index on and returns to the
+//! same instruction, which runs again, so [`call`] returns once the call completes, with the RCX
+//! that hv left.
 //!
 //! Only the BSP's cases make calls, one at a time, so they share one input page and one output
 //! page. Every v0 input and output is made of 64-bit words.
@@ -24,7 +25,7 @@ use crate::x86;
 
 /// The 64-bit words of a page.
 pub const WORDS: usize = PAGE_SIZE / size_of::<u64>();
-/// The status of a VMCALL that raised an exception, which hv never returns.
+/// The status of a hypercall whose instruction raised an exception, which hv never returns.
 pub const RAISED: Status = Status(0xffff);
 /// The most WithdrawMemory calls that [`drain`] makes: hv's pool holds 1/64 of the root's RAM by
 /// default, so 512 pages a call empty the pool of a root with 1 TiB of RAM.
@@ -33,7 +34,7 @@ const DRAIN_CALLS: usize = 8192;
 #[repr(C, align(4096))]
 struct Page([u64; WORDS]);
 
-/// What a VMCALL leaves in the registers: the result value in RAX, the control word in RCX, whose
+/// What a hypercall leaves in the registers: the result value in RAX, the control word in RCX, whose
 /// rep start index hv moves on when it continues a rep call, and a fast call's outputs in RDX and
 /// R8.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,7 +84,8 @@ pub fn physical<T>(object: *const T) -> u64 {
 }
 
 /// Whether hv takes the root's calls: its discovery leaves give the root every v0 call class, and
-/// VMCALL doesn't raise #UD, as it does while hv's run loop has no hypercall dispatcher.
+/// the hypercall instruction doesn't raise #UD, as it does while hv's run loop has no hypercall
+/// dispatcher.
 pub fn available() -> bool {
     let vendor = x86::cpuid(LEAF_VENDOR, 0);
     let privileges = x86::cpuid(LEAF_PRIVILEGES, 0).eax;
@@ -107,7 +109,7 @@ pub fn ready(h: &mut Harness, what: &str) -> bool {
 }
 
 /// Makes the call `control` with `rdx` and `r8`, and returns the registers that it leaves, or the
-/// exception that VMCALL raises.
+/// exception that the hypercall instruction raises.
 ///
 /// # Safety
 ///

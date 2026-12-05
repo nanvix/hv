@@ -45,6 +45,7 @@ fn policies() -> Policies {
             user_wait: true,
             hide_cet: false,
             topology: [0; 6],
+            ext_topology: [0; 4],
         },
         msr: NESTED,
         io: Q35,

@@ -13,6 +13,7 @@ use hv_spec::abi::xsave::{XSAVE_REST, mxcsr_byte, mxcsr_init, rest};
 use hv_spec::prim::{RegId, Regs};
 use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
+use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::guest::spec::Guest;
 use hv_virt::guest::{Reg, Segment};
@@ -21,6 +22,7 @@ use super::super::xsave::spec::mxcsr_loaded;
 use super::Loc;
 use crate::exits::OWNED_CR4;
 use crate::record::Record;
+use crate::record::spec::determined;
 
 verus! {
 
@@ -535,8 +537,12 @@ pub open spec fn fits(l: Loc, value: int) -> bool {
 /// intercepts and activity, hv's ownership of the child's CR0 and CR4 bits, CR8's range, its
 /// areas, and the bytes of its XSAVE area that no XMM register holds, but SSE's bit of
 /// XSTATE_BV, which only turns on, and MXCSR's, which keep the value that XSAVE_REST reads; the
-/// control block's VP tag; and the control block's registers that no register name reaches,
-/// IA32_DEBUGCTL and the ones that don't exist.
+/// control block's VP tag and other controls (the root of the nested tables, the guest timer, and
+/// whether its filter is usable), its planned injection, the block's being canonical where it is,
+/// and a guest state that the record's view determines (`record::spec::determined`), which a write
+/// of CR0 or CR4 keeps too; and the control block's registers that no register name reaches,
+/// IA32_DEBUGCTL and the ones that don't exist. So a register write keeps a checkable record
+/// checkable (`inputs::lemma_kept_idle`).
 pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     let (g, h) = (old.block.guest(), new.block.guest());
     &&& new.block.placement() == old.block.placement()
@@ -557,6 +563,12 @@ pub open spec fn kept<B: ControlBlock>(old: Record<B>, new: Record<B>) -> bool {
     &&& forall|k: int|
         24 <= k < 28 ==> #[trigger] mxcsr_loaded(area(new), k) == mxcsr_loaded(area(old), k)
     &&& h.vp_tag == g.vp_tag
+    &&& h.nested_root == g.nested_root
+    &&& h.timer == g.timer
+    &&& forall|c: Caps| #[trigger] new.block.filter_ok(c) == old.block.filter_ok(c)
+    &&& h.injection == g.injection
+    &&& old.block.canonical() ==> new.block.canonical()
+    &&& determined(g, B::spec_fixed()) ==> determined(h, B::spec_fixed())
     &&& h.reg(Reg::DebugCtl) == g.reg(Reg::DebugCtl)
     &&& forall|r: Reg| !r.wf() ==> #[trigger] h.reg(r) == g.reg(r)
 }
