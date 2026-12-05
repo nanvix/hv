@@ -359,8 +359,9 @@ content:
   boot 0, whatever earlier boots left in the region.
 
 hvloader also appends `hv.bm.seq=<seq>` to the command line, the number of the boot's directory, when it made that
-directory. In native mode, it keeps the persistent log region reserved, so that Linux leaves it alone and the next
-boot of hv still finds the last one's log. The runner starts only on a command line with `hv.bm.stage`.
+directory. In native mode, it keeps the persistent log region reserved, by appending `memmap=68K$0x<base>` too, so
+that Linux leaves it alone and the next boot of hv still finds the last one's log. The runner starts only on a
+command line with `hv.bm.stage`.
 
 ### Formats
 
@@ -369,8 +370,9 @@ The runner, hvloader, the probe, and the report share these formats, and this se
 - Integers in binary files are little-endian.
 - Every TOML and JSON file has a `format` key, 1 for the formats below; a reader refuses a format it doesn't know.
 - The names of runs, steps, variants, and tests are 1 to 32 lowercase letters, digits, and `-`, starting with a
-  letter or a digit, and none is one of Windows' reserved device names (`con`, `prn`, `aux`, `nul`, `com1` to
-  `com9`, and `lpt1` to `lpt9`), since they become file names, on the stick and on the hosts that read a bundle.
+  letter or a digit. None is a name that Windows reserves for a device (`con`, `prn`, `aux`, `nul`, `com1` to
+  `com9`, and `lpt1` to `lpt9`), or, to be safe, `com0` or `lpt0`, since they become file names, on the stick and
+  on the hosts that read a bundle.
 - Times are RFC 3339 strings in UTC, from the OS's clock. The machine's clock may be off, so a report compares
   durations, never absolute times.
 - Every file is written as `<name>.tmp`, flushed, and then renamed, so a reset loses at most the file being
