@@ -306,6 +306,8 @@ pub struct Cpu {
     pub current: Option<u64>,
     /// The tags under which the CPU may cache translations.
     pub cached: Vec<u64>,
+    /// The VP tags whose guest-linear translations the CPU dropped (`Flush::Vp`), in order.
+    pub vp_flushes: Vec<u64>,
     /// The flushes that the CPU executed, in order.
     pub flushes: Vec<Flush>,
     script: VecDeque<Run>,
@@ -318,6 +320,7 @@ impl Cpu {
             caps,
             current: None,
             cached: Vec::new(),
+            vp_flushes: Vec::new(),
             flushes: Vec::new(),
             script: VecDeque::new(),
         }
@@ -447,7 +450,7 @@ impl Processor for Cpu {
         self.flushes.push(f);
         match f {
             Flush::Partition(tag) => self.cached.retain(|&t| t != tag),
-            Flush::Vp(_) => {}
+            Flush::Vp(tag) => self.vp_flushes.push(tag),
             Flush::All => self.cached.clear(),
         }
     }
