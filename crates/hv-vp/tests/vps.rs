@@ -1,0 +1,320 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The VP port (`vps::Children`) as the partition table drives it and DispatchVp shares it: VPs on
+//! virt-arch-abstraction's mock control blocks, whose records the port writes in host memory that
+//! stands for physical memory, in frames from hv-mm's pool. The tests go through the port's calls
+//! and the directory's slots, as hv does, and check what a VP's records and slot show at each step.
+
+#[path = "../../hv-virt/tests/mock/mod.rs"]
+#[allow(dead_code)]
+mod mock;
+
+use std::alloc::{GlobalAlloc, Layout, System, alloc_zeroed};
+use std::cell::Cell;
+
+use hv_abi_verus::boot::PARTITION_BYTES;
+use hv_abi_verus::register::register_name as name;
+use hv_hypercall::page::Page;
+use hv_mm::frames::Frames;
+use hv_mm::region::{Region, RegionKind};
+use hv_mm::table::{FrameTable, Owner};
+use hv_paging::mem::DirectMem;
+use hv_partition::ports::vps::Running;
+use hv_partition::ports::{HostRam, NoMemory, Vps};
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::Intercepts;
+use hv_virt::guest::{Activity, Reg};
+use hv_vp::directory::slot::Observed;
+use hv_vp::directory::{Directory, Phase, Records};
+use hv_vp::record::Record;
+use hv_vp::vps::Children;
+use hv_vp::vps::blocks::Blocks;
+use vstd::prelude::Tracked;
+use vstd::raw_ptr::PointsTo;
+
+use mock::Block;
+
+/// The child that the tests give VPs, and the partition identifiers that the port has.
+const P: u16 = 1;
+const IDS: u16 = 2;
+/// The CPUs that may run VPs, the caller's, and the one that dispatches.
+const CPUS: u64 = 4;
+const ME: u32 = 0;
+const CPU: u64 = 2;
+/// The child's EPT root and the VP's run page, which the port only records.
+const EPT: u64 = 0x10_0000;
+const RUN_PAGE: [u64; 2] = [0x80, 0x81];
+/// The RAM frames of the tests' physical memory, from frame 0.
+const FRAMES: u64 = 0x20;
+/// What hv-abi's `PARTITION_BYTES` leaves for each partition beyond its VP slots and port: its
+/// state in the EPT invalidation protocol, with a flushed generation for each of hv's at most 64
+/// CPUs (512 bytes), and its slot in the partition table.
+const REST: u64 = 1 << 10;
+
+thread_local! {
+    /// Where this thread's test keeps its physical memory: physical address `a` is at this plus `a`.
+    static RAM: Cell<u64> = const { Cell::new(0) };
+    /// The bytes that this thread allocated, which hv's heap, which never frees, would hand out.
+    static ALLOCATED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The system's allocator, which counts the bytes that it hands out on each thread.
+struct Counting;
+
+// SAFETY: it forwards every call to the system's allocator.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = ALLOCATED.try_with(|n| n.set(n.get() + layout.size()));
+        // SAFETY: the caller's layout has a nonzero size.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the system's allocator handed out `ptr` for `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// The tests' records, in their physical memory, and their CPUs, which force no exit on and read
+/// none of the root's memory.
+struct Host;
+
+impl Records<Record<Block>> for Host {
+    fn exec_page<T>(frame: u64) -> *mut T {
+        assert!(size_of::<T>() <= 4096, "a record fits its frame");
+        (RAM.with(Cell::get) + frame) as *mut T
+    }
+
+    unsafe fn take<T>(_: u64) -> Tracked<PointsTo<T>> {
+        Tracked::assume_new()
+    }
+}
+
+impl Blocks<Block> for Host {
+    unsafe fn fresh(region: u64) -> Block {
+        Block::for_child(region, Self::forced())
+    }
+
+    fn forced() -> Intercepts {
+        Intercepts {
+            external_interrupt: false,
+            nmi: false,
+            hlt: false,
+            mwait: false,
+            monitor: false,
+            pause: false,
+            wbinvd: false,
+            rdpmc: false,
+            cr8: false,
+            exceptions: 0,
+        }
+    }
+
+    fn read_root(_: u64, _: &mut Page) {
+        unreachable!()
+    }
+
+    unsafe fn write_root(_: u64, _: &[u8]) {
+        unreachable!()
+    }
+
+    fn cpuid(_: u32, _: u32) -> [u32; 4] {
+        [0; 4]
+    }
+
+    fn tsc() -> u64 {
+        0
+    }
+
+    type Ram = NoRam;
+
+    fn ram() -> NoRam {
+        NoRam
+    }
+}
+
+/// Host RAM, which no test reads.
+struct NoRam;
+
+impl HostRam for NoRam {
+    fn load(&self, _: u64) -> u64 {
+        unreachable!()
+    }
+}
+
+type Port = Children<Block, Host>;
+type VpDirectory = Directory<Record<Block>, Host>;
+
+/// The port, with child `P` in setup, over a directory, and hv-mm's pool over this thread's
+/// physical memory, into which the root deposited `deposits`, in order.
+fn port(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirectory, Frames) {
+    let layout = Layout::from_size_align((FRAMES * 4096) as usize, 4096).unwrap();
+    // SAFETY: the layout has a nonzero size.
+    let base = unsafe { alloc_zeroed(layout) };
+    assert!(!base.is_null());
+    RAM.with(|ram| ram.set(base as u64));
+    let regions = [Region {
+        start: 0,
+        pages: FRAMES,
+        kind: RegionKind::Ram,
+    }];
+    // SAFETY: the pool zeroes only frames below `FRAMES`, which the memory at `base` holds at
+    // their address plus `base`, once the port no longer uses them.
+    let memory = unsafe { DirectMem::new(base as u64) };
+    let mut frames = Frames::new(FrameTable::new(&regions, 1 << 24), FRAMES as usize, memory);
+    for frame in deposits {
+        assert_eq!(frames.deposit(frame), Ok(()));
+    }
+    let directory: &'static VpDirectory = Box::leak(Box::new(Directory::new(IDS.into(), CPUS)));
+    let mut port = Children::new(directory, IDS);
+    port.open(P);
+    (port, directory, frames)
+}
+
+/// The frames that hold partition `p`'s records, in order.
+fn pool_of(frames: &Frames, p: u16) -> Vec<u64> {
+    (0..FRAMES)
+        .filter(|&f| frames.table().owner(f) == Owner::Pool { user: Some(p) })
+        .collect()
+}
+
+/// Whether frame `f` of the physical memory holds only zeros. Every byte of it must be initialized,
+/// as once the pool zeroed it: a record's padding may not be.
+fn zeroed(f: u64) -> bool {
+    let start = (RAM.with(Cell::get) + f * 4096) as *const u8;
+    // SAFETY: the frame lies in this thread's physical memory, which nothing writes meanwhile, and
+    // its bytes are initialized.
+    (0..4096).all(|k| unsafe { start.add(k).read_volatile() } == 0)
+}
+
+/// Creates VP 0 of `P`, and has a dispatch run it on `CPU` until a triple fault shuts it down and
+/// hv's glue parks it shut. Returns what `port` gives.
+fn shut_down(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirectory, Frames) {
+    let (mut port, directory, mut frames) = port(deposits);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
+    port.finalize(P);
+    let slot = directory.slot(P.into(), 0);
+    let mut claim = slot.run(slot.hold(CPU).unwrap(), CPU);
+    claim.get_mut().block.set_activity(Activity::Shutdown);
+    // Until the glue parks the VP, a hold finds it running.
+    assert_eq!(port.hold(P, 0, ME), Err(Running { cpu: CPU as u32 }));
+    port.park_shut(P, 0, claim);
+    (port, directory, frames)
+}
+
+#[test]
+fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
+    let (mut port, directory, mut frames) = port(1..=6);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
+    // The VP's four frames come from the pool.
+    let own = pool_of(&frames, P);
+    assert_eq!(own.len(), 4);
+    assert!(port.exists(P, 0) && !port.exists(P, 1));
+    assert_eq!((port.vp_count(P), port.vp_frames(P)), (1, 4));
+    assert!(port.in_run_page(RUN_PAGE[0]) && port.in_run_page(RUN_PAGE[1]));
+    assert!(!port.in_run_page(own[0]));
+    // In setup, the port reads and writes the VP's record in those frames: its reset state, then
+    // what it set.
+    assert_eq!(port.get(P, 0, name::RIP.0), 0xfff0);
+    port.set(P, 0, name::RAX.0, 0x1234);
+    assert_eq!(port.get(P, 0, name::RAX.0), 0x1234);
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    assert!(pool_of(&frames, P).is_empty());
+    // The pool zeroed every byte of them.
+    assert!(own.iter().all(|&f| zeroed(f)));
+    assert!(!port.exists(P, 0) && port.is_empty(P));
+    assert_eq!((port.vp_count(P), port.vp_frames(P)), (0, 0));
+    assert!(!port.in_run_page(RUN_PAGE[0]));
+    let slot = directory.slot(P.into(), 0);
+    assert_eq!(slot.hold(CPU).err(), Some(Observed::Empty));
+    port.close(P);
+    assert_eq!(directory.phase(P.into()), Phase::None);
+}
+
+#[test]
+fn create_takes_nothing_from_a_pool_without_a_vps_frames() {
+    let (mut port, _, mut frames) = port(1..=3);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Err(NoMemory));
+    assert!(pool_of(&frames, P).is_empty() && !port.exists(P, 0));
+    assert_eq!(frames.deposit(4), Ok(()));
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
+}
+
+#[test]
+fn a_dispatch_runs_the_record_that_finalize_parks() {
+    let (mut port, directory, mut frames) = port(1..=4);
+    assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
+    port.set(P, 0, name::RAX.0, 0x1234);
+    port.finalize(P);
+    assert_eq!(directory.phase(P.into()), Phase::Finalized);
+    // A dispatch takes the record, with what the VMM set, and runs it.
+    let slot = directory.slot(P.into(), 0);
+    let claim = slot.hold(CPU).unwrap();
+    assert_eq!(claim.get().block.reg(Reg::Gpr(0)), 0x1234);
+    let mut claim = slot.run(claim, CPU);
+    // While it runs, the calls that need the VP idle change nothing.
+    let running = Err(Running { cpu: CPU as u32 });
+    assert_eq!(port.hold(P, 0, ME), running);
+    assert_eq!(port.delete(&mut frames, P, 0, ME), running);
+    assert!(port.exists(P, 0));
+    assert_eq!(pool_of(&frames, P), [1, 2, 3, 4]);
+    // A hold sees what the run left, once the dispatch parks the record.
+    claim.get_mut().block.set_reg(Reg::Gpr(0), 0x5678);
+    slot.park(claim);
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    assert_eq!(port.get(P, 0, name::RAX.0), 0x5678);
+    port.release();
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    assert!(pool_of(&frames, P).is_empty());
+}
+
+#[test]
+fn a_shut_down_vp_stays_parked_shut_through_holds_until_it_goes() {
+    let (mut port, directory, mut frames) = shut_down(1..=4);
+    // No dispatch takes it, and a call that holds it parks it shut again.
+    let slot = directory.slot(P.into(), 0);
+    assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    port.release();
+    assert_eq!(slot.hold(CPU).err(), Some(Observed::Shutdown));
+    // DeleteVp takes the parked record, and gives its frames back.
+    assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
+    assert!(pool_of(&frames, P).is_empty() && !port.exists(P, 0));
+    assert_eq!(slot.hold(CPU).err(), Some(Observed::Empty));
+}
+
+#[test]
+fn a_call_that_activates_a_shut_down_vp_lets_dispatches_take_it() {
+    let (mut port, directory, _frames) = shut_down(1..=4);
+    assert_eq!(port.hold(P, 0, ME), Ok(()));
+    port.activate(P, 0);
+    port.release();
+    let slot = directory.slot(P.into(), 0);
+    let claim = slot.hold(CPU).unwrap();
+    assert_eq!(claim.get().block.activity(), Activity::Active);
+    slot.park(claim);
+}
+
+/// The bytes that a VP directory and its port allocate for `ids` partition identifiers.
+fn boot_bytes(ids: u16) -> u64 {
+    let before = ALLOCATED.with(Cell::get);
+    let directory: &'static VpDirectory = Box::leak(Box::new(Directory::new(ids.into(), CPUS)));
+    drop(Port::new(directory, ids));
+    (ALLOCATED.with(Cell::get) - before) as u64
+}
+
+#[test]
+fn a_partitions_vp_slots_and_port_entries_fit_its_boot_budget() {
+    // hv allocates them at boot for each partition identifier up to its cap, from the bytes that
+    // the boot pool holds for each, and its heap never frees.
+    let per_partition = boot_bytes(2) - boot_bytes(1);
+    assert!(
+        per_partition + REST <= PARTITION_BYTES,
+        "{per_partition} bytes for each partition's VPs, and {REST} for the rest, exceed \
+         {PARTITION_BYTES}"
+    );
+}

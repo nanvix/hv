@@ -1,0 +1,36 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# hvloader's one-shot (docs/bare-metal.md, "Unattended runs"). The ESP holds `\EFI\hv\oneshot`, which
+# chooses the variant `crash`: hvloader reads it, deletes it, and boots hv with the variant's
+# hv.toml, whose command line and panic delay of 2 seconds hv then logs. hv panics on purpose
+# (test-crash) on the persistent log region's boot 0, and resets the platform. On the next boot
+# the one-shot is gone, so hvloader boots hv with `\EFI\hv\hv.toml`: hv reads the previous boot's
+# report back from the region, logs the default configuration's command line, and ends the run
+# through isa-debug-exit.
+timeout-secs = 180
+debug-exit = 0x10
+smp = 2
+hv-features = ["test-crash"]
+# The reset reboots the machine instead of ending QEMU (xtask passes -no-reboot).
+qemu-args = ["-action", "reboot=reset"]
+
+[esp.files]
+'EFI/hv/oneshot' = "tests/scenarios/oneshot/oneshot"
+'EFI/hv/hv.toml' = "tests/scenarios/oneshot/hv.toml"
+'EFI/hv/v/crash/hv.toml' = "tests/scenarios/oneshot/v/crash/hv.toml"
+'EFI/hv/vmlinuz' = "tests/scenarios/boot-smoke/vmlinuz.placeholder"
+'EFI/hv/initramfs.img' = "tests/scenarios/boot-smoke/initramfs.placeholder"
+
+[serial]
+com1 = [
+    "hvloader: the one-shot chooses hv crash",
+    'hvloader: configuration \EFI\hv\v\crash\hv.toml',
+    "hv: persistent log: boot 0, with no log from a previous boot",
+    'hv: cmdline "console=ttyS1,115200 oneshot-variant"',
+    "hv: error: panic at ",
+    "hv: panic screen shown; the platform resets in 2 seconds",
+    'hvloader: configuration \EFI\hv\hv.toml',
+    "hv: persistent log: boot 1; boot 0 ended with:",
+    'hv: cmdline "console=ttyS1,115200 oneshot-default"',
+]

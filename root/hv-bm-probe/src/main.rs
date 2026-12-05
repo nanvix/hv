@@ -4,24 +4,28 @@
 //! hv-bm-probe records a machine for hv's bare-metal ladder, from the ladder's native Linux boot,
 //! without hv: what hv's boot checks read, so that an agent can tell from the records alone why hv
 //! refuses the machine, or that it shouldn't. It only reads: it never writes an MSR, PCI
-//! configuration space, or MMIO. It runs as root.
+//! configuration space, or MMIO. It runs as root, with Linux's `msr` module loaded.
 //!
 //! Each collector writes its records under `--out`, every file whole or not at all:
 //! - `cpuid/cpu<N>.txt`: logical CPU N's CPUID leaves and subleaves;
+//! - `cpu.json`: each CPU's identity, and what hv's choice of mitigations reads;
+//! - `vmx.json`: each CPU's IA32_FEATURE_CONTROL and VMX capability MSRs;
 //! - `firmware.json`: the firmware's vendor, version, and date, Secure Boot, and the TPM;
-//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, and what hv's
-//!   checks read of them;
+//! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, what hv's checks
+//!   read of them, and the RSDP, the XSDT, and the RSDT from the ACPI regions, with hv's verdicts;
 //! - `summary.json`: each collector's outcome.
 
 mod acpi;
 mod cpu;
 mod firmware;
+mod locks;
 mod out;
 mod sys;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
 mod tests;
+mod vmx;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -51,7 +55,7 @@ pub struct Ctx {
     pub root: PathBuf,
     /// Where the records go.
     pub out: Out,
-    /// CPUID on each CPU.
+    /// CPUID and RDMSR on each CPU.
     pub cpu: Box<dyn Cpu>,
 }
 
@@ -61,6 +65,8 @@ type Collector = fn(&Ctx) -> Result<()>;
 /// The collectors, by name, in the order they run.
 const COLLECTORS: &[(&str, Collector)] = &[
     ("cpu", cpu::collect),
+    ("vmx", vmx::collect),
+    ("locks", locks::collect),
     ("firmware", firmware::collect),
     ("acpi", acpi::collect),
 ];
@@ -82,9 +88,9 @@ struct Outcome<'a> {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let ctx = Ctx {
-        root: cli.root,
+        root: cli.root.clone(),
         out: Out::new(cli.out),
-        cpu: Box::new(Native),
+        cpu: Box::new(Native { root: cli.root }),
     };
     match run(&ctx, COLLECTORS) {
         Ok(true) => ExitCode::SUCCESS,
