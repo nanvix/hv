@@ -192,9 +192,6 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
 - **The hypercall instruction, hv-abi-v0 and hvdrv:** AMD runs VMMCALL; VMCALL raises #UD. `hvdrv`, the root
   kernel's one caller of hv, uses VMMCALL on AMD, and the ABI says so, a clarification within v0. A child's
   hypercall page holds VMMCALL on AMD too, whether hv writes it (M7's fast path 0) or the child's VMM does.
-- **The interface's nested types, virt-arch-abstraction:** `hv-virt`'s rights and memory types, which `hv-vp` and
-  `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
-  nested-paging trait built on the format trait, waited for the chain, which is on main (2026-12-05), so it's next.
 - **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
   AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf
