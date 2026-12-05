@@ -39,9 +39,12 @@ const DE_CFG_MSR: u32 = 0xc001_1029;
 const BP_CFG_MSR: u32 = 0xc001_102e;
 const DE_CFG2_MSR: u32 = 0xc001_10e3;
 
-/// The bits that `settle` sets, each with the field of `choose`'s mitigations that picks it, its
-/// MSR, and its name, as Linux has it.
-const SETTINGS: [(fn(&Chosen) -> bool, u32, u64, &str); 7] = [
+/// A bit that `settle` sets: the field of `choose`'s mitigations that picks it, its MSR, the bit,
+/// and its name, as Linux has it.
+type Setting = (fn(&Chosen) -> bool, u32, u64, &'static str);
+
+/// The bits that `settle` sets.
+const SETTINGS: [Setting; 7] = [
     (
         |m| m.lfence_serialize,
         DE_CFG_MSR,
