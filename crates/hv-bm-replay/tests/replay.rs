@@ -283,6 +283,12 @@ fn caps_the_frame_table_at_the_root_epts_width() {
     assert_eq!(replay.census, census(1 << 36));
     let table = detail(&replay, "frame-table").unwrap();
     assert!(table.starts_with("root EPT: 48-bit addresses;"), "{table}");
+    // Without a reading of IA32_VMX_BASIC, which the processor enumerates, the width is unknown.
+    platform.vmx.retain(|recorded| recorded.index != 0x480);
+    let replay = replayed(&platform);
+    let table = replay.checks.last().unwrap();
+    assert_eq!((table.id, table.verdict), ("frame-table", Verdict::Unknown));
+    assert_eq!(replay.census, None);
 }
 
 /// A change to a platform.

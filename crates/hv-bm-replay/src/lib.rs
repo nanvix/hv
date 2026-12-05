@@ -400,8 +400,9 @@ fn read<'a>(
 
 /// What VMX discovery reads (`hv_vmx::cpu::read_raw`), from the record's CPUID leaves and VMX
 /// readings, under the same conditions: a leaf above the processor's maximum, and an MSR that
-/// nothing enumerates, read as 0. hvloader reads only the enumerated MSRs, so a missing reading
-/// reads as 0 too.
+/// nothing enumerates, read as 0. hvloader reads every MSR that the processor enumerates, so one
+/// that the record lacks is unknown: the record lost its VMX section, or an older hvloader wrote
+/// it.
 fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
     let max_leaf = cpuid(record, 0, 0)?.eax;
     let max_extended = cpuid(record, 0x8000_0000, 0)?.eax;
@@ -417,26 +418,29 @@ fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
     let cpuid_7_1_eax = enumerated(max_leaf >= 7 && leaf7.eax >= 1, 7, 1)?.eax;
     let cpuid_80000001_edx = enumerated(max_extended >= 0x8000_0001, 0x8000_0001, 0)?.edx;
     let cpuid_80000008_eax = enumerated(max_extended >= 0x8000_0008, 0x8000_0008, 0)?.eax;
-    let msr = |present: bool, index: u32| {
-        let reading = record.reading(Tag::VMX, Reading::MSR, index);
-        reading.filter(|_| present).unwrap_or(0)
+    let msr = |present: bool, index: u32| match record.reading(Tag::VMX, Reading::MSR, index) {
+        _ if !present => Ok(0),
+        Some(value) => Ok(value),
+        None => Err(Fail::Unknown(format!(
+            "the record lacks MSR {index:#x}, which the processor enumerates"
+        ))),
     };
     let vmx = cpuid_1_ecx & 0x20 != 0;
-    let basic = msr(vmx, 0x480);
+    let basic = msr(vmx, 0x480)?;
     let controls = Controls {
-        pinbased: msr(vmx, 0x481),
-        procbased: msr(vmx, 0x482),
-        exit: msr(vmx, 0x483),
-        entry: msr(vmx, 0x484),
+        pinbased: msr(vmx, 0x481)?,
+        procbased: msr(vmx, 0x482)?,
+        exit: msr(vmx, 0x483)?,
+        entry: msr(vmx, 0x484)?,
     };
     let has_true = basic & (1 << 55) != 0;
     let true_controls = Controls {
-        pinbased: msr(has_true, 0x48d),
-        procbased: msr(has_true, 0x48e),
-        exit: msr(has_true, 0x48f),
-        entry: msr(has_true, 0x490),
+        pinbased: msr(has_true, 0x48d)?,
+        procbased: msr(has_true, 0x48e)?,
+        exit: msr(has_true, 0x48f)?,
+        entry: msr(has_true, 0x490)?,
     };
-    let procbased2 = msr(controls.procbased & (1 << 63) != 0, 0x48b);
+    let procbased2 = msr(controls.procbased & (1 << 63) != 0, 0x48b)?;
     Ok(Raw {
         cpuid_1_ecx,
         cpuid_7_ebx: leaf7.ebx,
@@ -444,18 +448,18 @@ fn raw(record: &Record<'_>) -> Result<Raw, Fail> {
         cpuid_7_1_eax,
         cpuid_80000001_edx,
         cpuid_80000008_eax,
-        tme_activate: msr(leaf7.ecx & 0x2000 != 0, 0x982),
-        arch_capabilities: msr(leaf7.edx & 0x2000_0000 != 0, 0x10a),
+        tme_activate: msr(leaf7.ecx & 0x2000 != 0, 0x982)?,
+        arch_capabilities: msr(leaf7.edx & 0x2000_0000 != 0, 0x10a)?,
         basic,
         controls,
         true_controls,
         procbased2,
-        ept_vpid_cap: msr(procbased2 & 0x22_0000_0000 != 0, 0x48c),
-        misc: msr(vmx, 0x485),
-        cr0_fixed0: msr(vmx, 0x486),
-        cr0_fixed1: msr(vmx, 0x487),
-        cr4_fixed0: msr(vmx, 0x488),
-        cr4_fixed1: msr(vmx, 0x489),
+        ept_vpid_cap: msr(procbased2 & 0x22_0000_0000 != 0, 0x48c)?,
+        misc: msr(vmx, 0x485)?,
+        cr0_fixed0: msr(vmx, 0x486)?,
+        cr0_fixed1: msr(vmx, 0x487)?,
+        cr4_fixed0: msr(vmx, 0x488)?,
+        cr4_fixed1: msr(vmx, 0x489)?,
     })
 }
 
