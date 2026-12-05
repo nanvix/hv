@@ -382,8 +382,9 @@ Nothing checks:
 `hv/src/world.rs` ([partitions and the world switch](architecture/partitions-and-world-switch.md)): hv's directory
 of the children's VPs over its pool's frames (#1299) and DispatchVp (#774), with hv-vp's dispatcher (#632 to #682,
 with the shut-down token and the entry and exit hooks, #1196 and #1197, the dispatch hooks, #748, and the pending
-event's delivery, #881), the records' state (#1298), and the exits that reach past a child's registers (#1296,
-#1304), all on main. The rest of DispatchVp's chain is in review (T7).
+event's delivery, #881), the records' state (#1298), the exits that reach past a child's registers (#1296,
+#1304), and the rest of DispatchVp's chain (#929, #943, #959, #976, #980, #1025, #1083, #1224, #1249), all on main.
+Its refinement's third stage is in review (T7).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -424,7 +425,7 @@ event's delivery, #881), the records' state (#1298), and the exits that reach pa
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
 | An NMI exit is reflected to the root before anything unblocks NMIs | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
-| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified, for #881's early refusals only: its both-pending refusal comes before `Host::prepare` takes anything, and its refusal of a first delivery that VM entry would reject comes before `take_event` takes the pending event, though after `prepare` has taken the dirty fields. In review: that a later refusal at the entry checks puts back what was taken (`inputs::take` and `restore`, #943), and that a refused DispatchVp leaves the VP's view unchanged (#980) |
+| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified: the both-pending refusal (#881) comes before `Host::inputs` reads the run page; the refusals of 32-bit PAE paging, of the entry checks, and of a first delivery that VM entry would reject come before `take_event` takes the pending event, and `restore` puts back what `inputs::take` replaced (#943); and a refused DispatchVp leaves the VP's view unchanged (#980) |
 | The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, and creation clears only an empty slot; a slot's events are the model VP's pending events | TRUSTED: the DispatchVp glue's row, on main (#774), with the premise on clearing the event bits in review (#1202), and the link to the model VP's events open (the snapshot's call site in `child::run`, world-switch); review |
 
 Nothing checks:
@@ -455,7 +456,7 @@ register layers (#865 to #907), TranslateGva's walk over the child's memory, wit
 implementation (#1310 to #1314), and the blocks glue, hv's side of its `Blocks`, which builds a child VP's control
 block on hv-vmx's verified `Block::new` (`world::Frames`, #1358), and the glue's side of Stats' exits and frames
 scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679), which #749
-implements over `Partitions::census`. In review: DispatchVp (#774).
+implements over `Partitions::census`. So is DispatchVp (#774).
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
