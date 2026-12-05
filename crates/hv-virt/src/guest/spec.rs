@@ -42,7 +42,8 @@ pub struct Guest {
     /// The physical address of the root of the partition's nested tables, which is also the tag
     /// under which CPUs cache the partition's translations (VMX: the EPT root; SVM: nCR3).
     pub nested_root: u64,
-    /// The VP's tag for its guest-linear translations (VMX: its VPID; SVM: its ASID).
+    /// The VP's tag for its guest-linear translations (VMX: its VPID; SVM: the backend tags them
+    /// with ASIDs, each of which stands for one VP tag and one nested root on its CPU).
     pub vp_tag: u64,
 }
 
