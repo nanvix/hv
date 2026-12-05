@@ -1162,7 +1162,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     child.space.root_table() == before.child(p).space.root_table(),
                     child.space.max_phys() == before.child(p).space.max_phys(),
                     k == 0 ==> child.space.history() == h0,
-                    0 < k ==> super::o1::table::extends::<hv_paging::ept::Ept>(
+                    0 < k ==> super::o1::table::extends::<A::F>(
                         h0,
                         child.space.history(),
                         (child.space.root_table() * 4096) as u64,
@@ -1238,7 +1238,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             view_k,
                             child.space.view(),
                         );
-                        super::o1::table::lemma_extends::<hv_paging::ept::Ept>(
+                        super::o1::table::lemma_extends::<A::F>(
                             h0,
                             hist_k,
                             child.space.history(),
