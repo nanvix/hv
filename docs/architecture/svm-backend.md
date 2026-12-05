@@ -219,8 +219,9 @@ recorded, not waited for.
    - the proofs that must cover SVM before the root runs under it ([open points](#open-points)): T3's statement
      (abstract-spec), and T4's cache model with ASID tags (paging-ept), over the NPT walk's link and the leaf types
      (#1427, #1519; root-vmx);
-   - `hvdrv`'s `check.sh` under the SVM root, under TCG, with its stress test's fake mode, and the stress run against
-     hv itself, which dispatches VPs, under nested WHPX (hvdrv-module).
+   - `hvdrv`'s runs against hv under the SVM root (hvdrv-module): those that run no child under TCG, and the stress
+     run, which dispatches VPs, under nested WHPX. `check.sh` tests `hvdrv` without hv, with a fake hv, so it
+     doesn't depend on the backend.
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
