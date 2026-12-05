@@ -11,7 +11,7 @@ use hv_vp::mitigation::{IBRS_IBPB, SSBD, STIBP};
 use super::{checks, without_children};
 use crate::acpi::tests::{NVS_REGION, TABLES_REGION};
 use crate::predict::{Prediction, STOPPED, Verdict};
-use crate::testing::{FakeCpu, ctx, file, scratch};
+use crate::testing::{FakeCpu, ctx, file, qemu_cpus, scratch};
 use crate::{Ctx, acpi};
 
 /// CPUs 0 to 2, whose leaves go up to 0BH: CPU `n`'s x2APIC ID is `2n`, and each has
@@ -175,6 +175,24 @@ fn stops_before_comparing_an_smrr_that_hv_doesnt_record() {
     let uncovered = "SMRR doesn't cover TSEG, 0x7b000000 to 0x7b800000: IA32_SMRR_PHYSBASE reads \
                      0x7a000006, IA32_SMRR_PHYSMASK reads 0xff800800";
     assert_eq!(detail(below, KNOWN), format!("{refused} {uncovered}"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// On QEMU's CPUs as the probe recorded them there, with q35's tables and host bridge, the area
+/// predicts what it predicted on QEMU: hv's x2APIC check passes, every CPU runs children, and hv's
+/// lock checks stop it before it compares the CPUs' SMRR.
+#[test]
+fn predicts_qemus_cpus_as_on_qemu() {
+    let dir = scratch("predict-qemu");
+    let ctx = smrr_machine(&dir, "0-3\n", qemu_cpus(4), Q35);
+    let x2apic = Prediction::pass(
+        "x2apic",
+        "the bootstrap processor's CPUID.01H:ECX[21] is set",
+    );
+    let unknown = "hv refuses to start: hv doesn't know the lock bits of host bridge 8086:29c0";
+    let smrr = Prediction::unknown("locks-smrr-cpus", format!("{STOPPED}: {unknown}"));
+    assert_eq!(checks(&ctx).unwrap(), [x2apic, smrr]);
+    assert!(without_children(&ctx).unwrap().is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
 

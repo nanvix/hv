@@ -20,6 +20,7 @@ hv-features = ["test-hang"]
 com1 = [
     "hv: 2 of 2 CPUs online",
     "hv: NMI kick round trip on CPU 1,",
+    "hv: error: fatal error; hv stops",
     "hv: error: watchdog: CPU 1 has been in hv for ",
     "hv: error: watchdog: it was at RIP 0xffffffff8",
     "hv: the other CPUs stopped: 1 of 1",
