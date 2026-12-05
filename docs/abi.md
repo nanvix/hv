@@ -210,8 +210,9 @@ pending for the next dispatch, and after 64 exits in a row that it handled itsel
 finalization and for a running or shut-down VP, and with `FEATURE_UNAVAILABLE` where children can't run: on a host
 where hv has no switch of a child's XSAVE state, since its CPUs share no VMX capabilities for children, lack `XSAVEC`
 or `XSAVES`, have protection keys without XSAVE's `PKRU` component, or can't hold the XSAVE components that a child
-may enable in a page in the compacted format, and on a CPU whose controls of `IA32_SPEC_CTRL` aren't the boot CPU's,
-since a child's value of the register moves with its VP (real CPUs enumerate the same controls on every core). The
+may enable in a page in the compacted format, and on a CPU whose XSAVE features or controls of `IA32_SPEC_CTRL` aren't
+the boot CPU's, since a child's XSAVE state and its value of the register move with its VP (real CPUs enumerate the
+same on every core). The
 register and state calls need an idle VP. `SetVpRegisters`
 sets all its values or none. The set calls check each value on its own (reserved bits, the VP's CPUID features);
 the checks that tie registers together, as VM entry's do, wait for `DispatchVp`, which fails with
