@@ -350,7 +350,9 @@ fn esp_files(
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
     if let Some(root) = &scenario.root {
-        files.extend(root_files(workspace, root)?);
+        // A root on a USB stick boots with the stick's command line.
+        let stick = (scenario.usb.as_ref()).is_some_and(|usb| usb.bus == Bus::Usb);
+        files.extend(root_files(workspace, root, stick)?);
     }
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
     for (path, source) in &scenario.esp.files {
@@ -371,18 +373,29 @@ fn esp_files(
             .with_context(|| format!("failed to flatten {}", image.display()))?;
         files.push((esp_path(path), flat));
     }
+    for (path, package) in &scenario.esp.apps {
+        let image = images
+            .get(package)
+            .with_context(|| format!("{package} isn't a bare-metal package"))?;
+        let data =
+            fs::read(image).with_context(|| format!("failed to read {}", image.display()))?;
+        files.push((esp_path(path), data));
+    }
     Ok(files)
 }
 
 /// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
-/// passes them the root's command line in a scenario (`root_boot_files`).
-fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
+/// passes them the root's command line in a scenario, with the stick's arguments if `stick`
+/// (`root_boot_files`).
+fn root_files(workspace: &Workspace, root: &Root, stick: bool) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
-    root_boot_files(boot, root.cmdline.as_deref())
+    root_boot_files(boot, stick, root.cmdline.as_deref())
 }
 
 /// The ESP files that boot `boot`'s kernel and initramfs, with an hv.toml whose command line is the
-/// disk's, then `no_timer_check`, then the scenario's arguments, if any, one space apart.
+/// disk's, then the arguments of the USB image's command line if `stick` (`image::STICK_ARGS`, which
+/// keep the machine's internal disks down), then `no_timer_check`, then the scenario's arguments, if
+/// any, one space apart.
 ///
 /// At boot, Linux checks that the PIT's ticks reach it through the I/O APIC: more than 4 must arrive
 /// within 40,000,000,000/HZ TSC cycles, which it waits before it knows the TSC's frequency. Under
@@ -390,9 +403,14 @@ fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>
 /// with "IO-APIC + timer doesn't work!", although the route works. Only the scenarios skip the
 /// check: the disk's own command line, which the bare-metal image boots with (`cargo xtask image
 /// usb`), keeps it.
-fn root_boot_files(boot: RootBoot, args: Option<&str>) -> Result<Vec<(String, Vec<u8>)>> {
+fn root_boot_files(
+    boot: RootBoot,
+    stick: bool,
+    args: Option<&str>,
+) -> Result<Vec<(String, Vec<u8>)>> {
     let parts: Vec<&str> = [
         boot.cmdline.as_str(),
+        if stick { image::STICK_ARGS } else { "" },
         "no_timer_check",
         args.unwrap_or_default(),
     ]
