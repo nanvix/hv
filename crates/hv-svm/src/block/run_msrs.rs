@@ -1,0 +1,141 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! The registers that hv switches in software around each VMRUN (V10; docs/architecture/
+//! svm-control-blocks.md, "Entry and exit"): the VP's IA32_SPEC_CTRL, where the processor doesn't
+//! virtualize it, and its IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR
+//! virtualization, which hv leaves off. hv-intrinsics' trampoline moves them, as its `Switch`
+//! says: a block fills the switch before the run (`Block::prepare_switch`), and takes the VP's
+//! IA32_SPEC_CTRL back after it (`Block::conclude_switch`).
+//!
+//! IA32_DEBUGCTL needs no read-back after the run, since every block intercepts the guest's writes
+//! to it (MSR 1D9h): the root's AMD table completes BTF alone into the block, and a child's writes
+//! go through hv-vp's `write_debugctl`, which ignores LBR and BTF. Reads run natively, and see the
+//! value that the trampoline loaded: the block's, but with BTF clear while a single step is armed,
+//! which the step's one instruction can't read, since a step never runs RDMSR or WRMSR
+//! (`hv_hwspec::insn::step_skip`). A policy that let writes to 1D9h run natively would need the
+//! exit to read the MSR back.
+
+use hv_hwspec::svm::caps::SvmCaps;
+use hv_intrinsics::svm::Switch;
+use hv_virt::block::ControlBlock;
+#[cfg(verus_only)]
+use hv_virt::caps as virt;
+use hv_virt::guest::Reg;
+use vstd::prelude::*;
+
+#[cfg(verus_only)]
+use super::entry::spec::{spec_ctrl_ok, valid};
+use super::{Block, DEBUGCTL_BTF};
+
+#[cfg(verus_keep_ghost)]
+pub mod spec;
+#[cfg(test)]
+mod tests;
+
+verus! {
+
+/// IA32_DEBUGCTL as the trampoline loads it for block `b`'s run, with a single step `armed` or not
+/// (`spec::debugctl`).
+pub fn debugctl(b: &Block, armed: bool) -> (v: u64)
+    ensures
+        v == spec::debugctl(*b, armed),
+{
+    let d = b.reg(Reg::DebugCtl);
+    if armed {
+        d & !DEBUGCTL_BTF
+    } else {
+        d
+    }
+}
+
+impl Block {
+    /// Fills `s`, the run's trampoline switch, which the CPU's mitigations made, with the VP's
+    /// values (`spec::guest_spec_ctrl`, `spec::debugctl`): its IA32_SPEC_CTRL for the trampoline's
+    /// WRMSR, or hv's own where the processor virtualizes the MSR, since the VMCB's SPEC_CTRL field
+    /// then holds the VP's, which VMRUN loads; and its IA32_DEBUGCTL, with BTF clear while a single
+    /// step is `armed`, which the trampoline switches where it isn't hv's, 0. The entry checks on a
+    /// processor with capabilities `caps` passed, so the value sets no bit but BTF, which a WRMSR
+    /// takes on every processor (`entry::spec::holds`).
+    #[cfg_attr(not(verus_keep_ghost), allow(unused_variables))]
+    pub fn prepare_switch(&self, caps: &SvmCaps, armed: bool, s: &mut Switch)
+        requires
+            valid(*caps, *self),
+        ensures
+            *final(s) == (Switch {
+                guest_spec_ctrl: spec::guest_spec_ctrl(*self, old(s).host_spec_ctrl),
+                guest_debugctl: spec::debugctl(*self, armed),
+                debugctl: spec::debugctl(*self, armed) != 0,
+                ..*old(s)
+            }),
+            final(s).guest_debugctl & !DEBUGCTL_BTF == 0,
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        let spec_ctrl = if self.controls.spec_ctrl_virtualized {
+            s.host_spec_ctrl
+        } else {
+            self.controls.spec_ctrl
+        };
+        let d = debugctl(self, armed);
+        proof {
+            let r = self.guest().reg(Reg::DebugCtl);
+            assert(r & !DEBUGCTL_BTF == 0);
+            assert(r & !0x2u64 == 0 ==> (r & !0x2u64) & !0x2u64 == 0) by (bit_vector);
+        }
+        s.guest_spec_ctrl = spec_ctrl;
+        s.guest_debugctl = d;
+        s.debugctl = d != 0;
+    }
+
+    /// After a #VMEXIT that defined the VMCB's state-save area, so never after SHUTDOWN or a VMRUN
+    /// that failed its checks (VMEXIT_INVALID), which the run loop reads in EXITCODE first, and for
+    /// which it puts back the state from before the entry instead, through switch `s`: takes the
+    /// VP's IA32_SPEC_CTRL back from where the run left it (`spec::taken`), and checks that it sets
+    /// only the block's bits, as the guest's WRMSR, which faults on any other, should have left it.
+    /// Returns false, changing nothing, where it sets another, for the caller to put back the state
+    /// from before the entry and to report the exit as unsupported. It changes nothing else of the
+    /// block.
+    pub fn conclude_switch(&mut self, s: &Switch) -> (ok: bool)
+        ensures
+            ok == (spec::taken(*old(self), *s) & !old(self).spec_ctrl_bits() == 0),
+            ok ==> final(self).spec_ctrl_view() == spec::taken(*old(self), *s),
+            !ok ==> final(self).spec_ctrl_view() == old(self).spec_ctrl_view(),
+            ok ==> spec_ctrl_ok(*final(self)),
+            final(self).page() == old(self).page(),
+            final(self).guest() == old(self).guest(),
+            final(self).placement() == old(self).placement(),
+            final(self).virtualizes_spec_ctrl() == old(self).virtualizes_spec_ctrl(),
+            final(self).spec_ctrl_bits() == old(self).spec_ctrl_bits(),
+            final(self).asid_flush_requested() == old(self).asid_flush_requested(),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).rewind_rip() == old(self).rewind_rip(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            forall|c: virt::Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let bits = self.controls.spec_ctrl_bits;
+        if self.controls.spec_ctrl_virtualized {
+            self.spec_ctrl() & !bits == 0
+        } else if s.spec_ctrl {
+            let v = s.guest_spec_ctrl;
+            if v & !bits == 0 {
+                self.controls.spec_ctrl = v;
+                proof {
+                    assert(self.guest().regs =~= old(self).guest().regs);
+                }
+                true
+            } else {
+                false
+            }
+        } else {
+            self.controls.spec_ctrl & !bits == 0
+        }
+    }
+}
+
+} // verus!
