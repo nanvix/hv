@@ -427,7 +427,8 @@ fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
 }
 
 /// Sets CR4 of the VP whose record is `rec` to `v`, which sets none of the bits that hv owns:
-/// the child runs with the bits that the backend keeps set (VMX: VMXE), and reads them clear.
+/// the child runs with the bits that the backend keeps set (VMX: VMXE; SVM: none), and reads them
+/// clear.
 fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     requires
         v & OWNED_CR4 == 0,
