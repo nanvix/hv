@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use hv_bm_format::bootinfo::{Record, Tag};
+use hv_bm_format::bootinfo::{Cpuid, Record, Tag};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -191,9 +191,10 @@ fn check_results(results: &Option<Vec<String>>, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Checks a `bootinfo.bin`: it has a memory map of whole descriptors and, on a boot of hv, this
-/// build's BootInfo, which locates a map of that size and format, and the command line, which
-/// BootInfo locates too, with its NUL.
+/// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
+/// 80000000H, and no leaf past the last of its range, which they give; a DMAR, if any, as long as
+/// its header says; and, on a boot of hv, this build's BootInfo, which locates a map of that size
+/// and format, and the command line, which BootInfo locates too, with its NUL.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -202,6 +203,31 @@ fn check_record(file: &[u8]) -> Result<()> {
         size > 0 && map.descriptors.len().is_multiple_of(size),
         "its memory map isn't whole descriptors"
     );
+    let last = record.cpuid(0, 0).context("it lacks CPUID's leaf 0")?.eax;
+    let last_extended = (record.cpuid(0x8000_0000, 0))
+        .context("it lacks CPUID's leaf 80000000H")?
+        .eax;
+    for entry in record.entries::<Cpuid>(Tag::CPUID).into_iter().flatten() {
+        let last = if entry.leaf >= 0x8000_0000 {
+            last_extended
+        } else {
+            last
+        };
+        ensure!(
+            entry.leaf <= last,
+            "it has CPUID's leaf {:#x}, past the last of its range",
+            entry.leaf
+        );
+    }
+    if let Some(dmar) = record.section(Tag::DMAR) {
+        let length = (dmar.get(4..8))
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u32::from_le_bytes);
+        ensure!(
+            dmar.starts_with(b"DMAR") && length == Some(dmar.len() as u32),
+            "its DMAR isn't a whole table"
+        );
+    }
     let Some((_, info)) = record.boot_info() else {
         ensure!(
             record.section(Tag::BOOT_INFO).is_none(),
