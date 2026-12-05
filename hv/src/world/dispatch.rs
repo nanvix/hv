@@ -392,7 +392,7 @@ impl Child<'_> {
             Exit::NestedFault {
                 gpa,
                 access: rights,
-                ..
+                linear,
             } => message(
                 // A mapped page whose rights deny the access, or none (docs/abi.md).
                 if self.mapped {
@@ -404,10 +404,13 @@ impl Child<'_> {
                     header: self.header(0, access_of(rights), interrupted),
                     cache_type: 0,
                     instruction_byte_count: 0,
-                    access_info: 0,
+                    // The guest-linear address behind the fault, where the processor reports one:
+                    // bit 0 says that `gva` is valid, and bit 1 that `gpa` is its translation
+                    // rather than a paging-structure entry that translating it read.
+                    access_info: linear.map_or(0, |l| 1 | (u8::from(l.translated) << 1)),
                     tpr_priority: 0,
                     reserved: 0,
-                    gva: 0,
+                    gva: linear.map_or(0, |l| l.addr),
                     gpa,
                     instruction_bytes: [0; 16],
                 },
