@@ -6,7 +6,7 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Tag, Writer};
 use super::scenario::{Exit, Serial};
 use super::{
     check_boot, check_exit, check_markers, check_outcome, check_record, check_results,
-    first_missing, hv_toml, printable, root_boot_files, version,
+    first_missing, hv_toml, printable, root_boot_files, systemd_timed_out, version,
 };
 use crate::esp::RootBoot;
 use crate::image::STICK_ARGS;
@@ -330,4 +330,17 @@ fn printable_drops_escape_sequences_and_controls() {
     for (line, text) in cases {
         assert_eq!(printable(line), text, "{line:?}");
     }
+}
+
+#[test]
+fn systemd_timing_out_in_the_guest_shows_in_its_console() {
+    // systemd colors its status, not its message.
+    let device = "[\u{1b}[0;1;31m TIME \u{1b}[0m] Timed out waiting for device dev-sda1.device.";
+    assert!(systemd_timed_out(device));
+    assert!(systemd_timed_out(
+        "[ TIME ] Timed out mounting boot-efi.mount - /boot/efi."
+    ));
+    assert!(!systemd_timed_out(
+        "[  OK  ] Reached target multi-user.target."
+    ));
 }
