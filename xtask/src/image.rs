@@ -15,6 +15,8 @@ use crate::esp::RootBoot;
 use crate::workspace::Workspace;
 use crate::{build, docker, esp, gpt};
 
+mod ladder;
+
 #[derive(clap::Args)]
 pub struct Args {
     #[command(subcommand)]
@@ -46,6 +48,11 @@ struct Usb {
     #[arg(long, value_name = "GIB", default_value_t = 4)]
     #[arg(value_parser = clap::value_parser!(u64).range(1..=64))]
     results_gib: u64,
+    /// Make the image the unattended ladder's stick, whose default plan is the plan.toml in FILE:
+    /// hvloader's [ladder], and a build of hv for each variant that the plan names
+    /// (docs/bare-metal.md, "Unattended runs")
+    #[arg(long, value_name = "FILE")]
+    ladder: Option<PathBuf>,
 }
 
 /// The names of the partitions that a USB image adds after the root disk's: the Azure Linux
@@ -105,8 +112,16 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
         }
         None => None,
     };
+    let plan = match &args.ladder {
+        Some(path) => Some(ladder::Plan::read(workspace, path, args.build.release)?),
+        None => None,
+    };
     let boot = RootBoot::read(&dir.join("root-boot"))?;
-    let toml = hv_toml(&format!("{} {STICK_ARGS}", boot.cmdline))?;
+    let cmdline = format!("{} {STICK_ARGS}", boot.cmdline);
+    let toml = match &plan {
+        Some(plan) => plan.hv_toml(&cmdline)?,
+        None => hv_toml(&cmdline)?,
+    };
     let images = build::build(workspace, args.build.release, &[])?;
     let mut files = esp::hv_files(&images, "hvloader")?;
     // hvloader also gets the path that a firmware boot entry names.
@@ -114,6 +129,9 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
     files.push(("EFI/hv/hvloader.efi".to_owned(), loader));
     files.extend(boot.files(toml));
     files.extend(minimal_files(&dir.join("minimal"))?);
+    if let Some(plan) = &plan {
+        files.extend(plan.files(workspace, &cmdline)?);
+    }
     let path = dir.join("usb.raw");
     let stick = Stick {
         child: Some(child.as_path()),
@@ -307,11 +325,7 @@ fn ssh_strings(mut blob: &[u8]) -> Option<Vec<&[u8]>> {
 /// and command line. Unlike the one that QEMU scenarios get (`qemu::hv_toml`), it never has a
 /// development-only setting: the image boots real hardware.
 fn hv_toml(cmdline: &str) -> Result<String> {
-    ensure!(
-        !cmdline.chars().any(|c| c.is_ascii_control() && c != '\t'),
-        "the root's command line has a control character, which hv.toml can't hold"
-    );
-    let cmdline = cmdline.replace('\\', r"\\").replace('"', r#"\""#);
+    let cmdline = toml_string(cmdline)?;
     Ok(format!(
         r#"# hvloader's configuration on the bare-metal USB image (docs/bare-metal.md). It has no
 # development-only settings. To debug a boot, add `log = "debug"` (or "trace") under [hv]. hv's
@@ -325,6 +339,15 @@ initrd = '\EFI\hv\initramfs.img'
 cmdline = "{cmdline}"
 "#
     ))
+}
+
+/// `text` as the inside of a TOML basic string, which hvloader's parser reads back.
+fn toml_string(text: &str) -> Result<String> {
+    ensure!(
+        !text.chars().any(|c| c.is_ascii_control() && c != '\t'),
+        "the root's command line has a control character, which hv.toml can't hold"
+    );
+    Ok(text.replace('\\', r"\\").replace('"', r#"\""#))
 }
 
 /// Writes a USB image to `path`: the disk image `root`, with the ESP image `esp` in place of the

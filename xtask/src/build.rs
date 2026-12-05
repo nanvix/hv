@@ -34,24 +34,41 @@ pub fn build(
     release: bool,
     hv_features: &[String],
 ) -> Result<BTreeMap<String, PathBuf>> {
-    let profile = if release { "release" } else { "dev" };
     let mut images = BTreeMap::new();
     for (package, target) in workspace.bare_metal() {
-        let mut cargo = workspace.cargo();
-        cargo.args(["build", "--package", &package.name, "--target", target]);
-        cargo.args([
-            "--profile",
-            profile,
-            "--message-format=json-render-diagnostics",
-        ]);
-        if package.name == "hv" && !hv_features.is_empty() {
-            cargo.args(["--features", &hv_features.join(",")]);
-        }
-        let image = executable(&process::stdout(&mut cargo)?)
-            .with_context(|| format!("cargo built no executable for {}", package.name))?;
+        let features = if package.name == "hv" {
+            hv_features
+        } else {
+            &[]
+        };
+        let image = build_package(workspace, &package.name, target, release, features)?;
         images.insert(package.name.clone(), image);
     }
     Ok(images)
+}
+
+/// Builds the bare-metal package `name` for `target`, with the cargo features `features`, and
+/// returns its image. Builds of one package share the image's path, whatever their features.
+pub fn build_package(
+    workspace: &Workspace,
+    name: &str,
+    target: &str,
+    release: bool,
+    features: &[String],
+) -> Result<PathBuf> {
+    let profile = if release { "release" } else { "dev" };
+    let mut cargo = workspace.cargo();
+    cargo.args(["build", "--package", name, "--target", target]);
+    cargo.args([
+        "--profile",
+        profile,
+        "--message-format=json-render-diagnostics",
+    ]);
+    if !features.is_empty() {
+        cargo.args(["--features", &features.join(",")]);
+    }
+    executable(&process::stdout(&mut cargo)?)
+        .with_context(|| format!("cargo built no executable for {name}"))
 }
 
 /// Builds the bare-metal crate whose manifest is `manifest`, a workspace of its own such as a
