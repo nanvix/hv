@@ -305,7 +305,7 @@ flowchart TD
 
 Nothing hangs for good:
 
-- each step has a timeout, after which the runner reboots into native Linux;
+- each step has a timeout, after which the runner stops its test and reboots for a retry or the next step;
 - the platform's watchdog resets a machine that stops: hvloader arms it right before it hands over, and the OS
   feeds it. An unattended stick never boots without it: hvloader powers the machine off if it can't arm it;
 - the plan's limits on boots and minutes end any loop that the runner sees, and hvloader's own limit ends one that
@@ -362,8 +362,9 @@ content:
   boot 0, whatever earlier boots left in the region.
 
 hvloader also appends `hv.bm.seq=<seq>` to the command line, the number of the boot's directory, when it made that
-directory. In native mode, it keeps the persistent log region reserved, so that Linux leaves it alone and the next
-boot of hv still finds the last one's log. The runner starts only on a command line with `hv.bm.stage`.
+directory. In native mode, it keeps the persistent log region reserved, by appending `memmap=68K$0x<base>` too, so
+that Linux leaves it alone and the next boot of hv still finds the last one's log. The runner starts only on a
+command line with `hv.bm.stage`.
 
 ### Formats
 
@@ -372,12 +373,15 @@ The runner, hvloader, the probe, and the report share these formats, and this se
 - Integers in binary files are little-endian.
 - Every TOML and JSON file has a `format` key, 1 for the formats below; a reader refuses a format it doesn't know.
 - The names of runs, steps, variants, and tests are 1 to 32 lowercase letters, digits, and `-`, starting with a
-  letter or a digit, and none is one of Windows' reserved device names (`con`, `prn`, `aux`, `nul`, `com1` to
-  `com9`, and `lpt1` to `lpt9`), since they become file names, on the stick and on the hosts that read a bundle.
+  letter or a digit. None is a name that Windows reserves for a device (`con`, `prn`, `aux`, `nul`, `com1` to
+  `com9`, and `lpt1` to `lpt9`), or, to be safe, `com0` or `lpt0`, since they become file names, on the stick and
+  on the hosts that read a bundle.
 - Times are RFC 3339 strings in UTC, from the OS's clock. The machine's clock may be off, so a report compares
   durations, never absolute times.
 - Every file is written as `<name>.tmp`, flushed, and then renamed, so a reset loses at most the file being
-  written.
+  written. Two files grow during a boot instead, and are written in place, since a boot that hangs would otherwise
+  lose them: `hv.log` and `tests/<test>.log`. A reset can cut either one short; hv's own log survives in the next
+  boot's `prevlog.bin`.
 
 #### The plan: `HVRESULTS\plan.toml`
 
@@ -420,7 +424,7 @@ timeout_minutes = 10
 | `step.stage` | `"native"` or `"hv"` |
 | `step.variant` | For `"hv"`: the variant, in `\EFI\hv\v\<variant>\` |
 | `step.tests` | The tests to run once the OS is up, in order, each at most once; none by default. A test that reboots, such as `reboot`, splits the step across boots: the runner boots the same stage and variant again, and goes on with the next test. `poweroff` ends the run, so it comes last |
-| `step.timeout_minutes` | From the step's first boot to its end. When it runs out, the runner records `timeout` and reboots into native Linux |
+| `step.timeout_minutes` | From the step's first boot to its end. When it runs out during a test, the runner stops the test (SIGTERM, then SIGKILL 10 seconds later), records `timeout`, and reboots for the retry or the next step. A boot that hangs where no runner runs is the platform watchdog's, and its step is `hung` |
 | `step.on_failure` | `"continue"` with the next step (the default), or `"stop"`: pack the bundle and power off |
 | `step.retries` | How many more times a failed step runs; 0 by default |
 | `step.expect` | What passes: `"up"` (the default), the OS comes up and the step's tests pass; `"refusal"`, hv refuses to start; `"panic-then-replay"`, the variant stops on purpose on its first boot of the attempt, which the runner makes with `fresh`, and its second boot, without it, replays that stop's report from the persistent log region |
@@ -457,7 +461,8 @@ The runner's own record, which it rewrites at each milestone and before each reb
 
 When a boot finds the current step `launched` but not `up`, the step's last boot failed before its OS came up, as
 when hv refuses to start, and the runner records that boot from the evidence that hvloader saved. A step whose boot
-the platform watchdog reset is `hung`.
+the platform watchdog reset is `hung`, as the next boot's record shows ([section 11](#bootinfobin)). Where the record
+has no section 11, the runner can't tell, and the step is `failed`.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\`, all but the current boot's, which becomes `boot\0000`, and then starts a new state.
@@ -467,6 +472,14 @@ When the plan names a new run, the runner first moves the previous run's boot di
 Each boot gets a directory, named by four decimal digits from `0000`. hvloader makes it on every boot, native or hv,
 before it hands over: the number after the highest directory there, or `0000`. It passes the number on as
 `hv.bm.seq=<seq>`. Without that parameter, the runner makes the next directory itself.
+
+A boot hosts at most one step attempt: the one that launched it, or, for a boot that the runner didn't launch, such
+as the run's first or the default boot after a lost one, the first attempt that it begins. Once a test fails or
+times out, or the step passes, the runner records it and reboots for the retry or the next step: hv with the step's
+variant, with `fresh` for a `panic-then-replay` attempt, or native. Two things split an attempt across boots: a
+`reboot` test, after which the attempt's next tests land in the next boot's directory, and a `panic-then-replay`
+attempt's stop, after which its second boot replays the stop's report. So `boot.json` names one step attempt or
+none, and `tests/<test>.json` holds that attempt's only run of the test.
 
 | File | Written by | Contents |
 |---|---|---|
@@ -507,7 +520,7 @@ before it hands over: the number after the highest directory there, or `0000`. I
 - `start` and `end` are null where they aren't known.
 - `outcome` is `done` (the boot did its part), `failed` (a test failed), `timeout` (the step's timeout ran out),
   `hv-stopped` (hv refused to start, or stopped on a fatal error, before the root came up), `hung` (the platform
-  watchdog reset the machine), or `unknown`.
+  watchdog reset the machine, as the next boot's record shows), or `unknown`.
 - `reason` is the first error line, such as hv's `hv refuses to start: …`, or null.
 - `fresh` says whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
 - `written_by` is `this-boot`, or `next-boot` for a boot that never reached the runner, such as a boot of hv that
@@ -599,9 +612,10 @@ hvloader's record of what hv gets at hand-over, so that a host can replay hv's b
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
 the record; a record without it was cut short, and only its whole sections count.
 
-Sections 5, 6 and 9 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
-configuration space, at 00:00.0, through the legacy configuration ports, and 2 for the MSRs), its index there
-(`u32`: a doubleword's offset, or the MSR's number), and its value (`u64`).
+Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
+configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; and 3 for the platform
+watchdog's I/O registers, from TCOBASE), its index there (`u32`: a doubleword's offset, the MSR's number, or the
+offset from TCOBASE), and its value (`u64`).
 
 | Tag | Section | Contents |
 |---|---|---|
@@ -615,8 +629,9 @@ configuration space, at 00:00.0, through the legacy configuration ports, and 2 f
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
 | 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs |
 | 10 | VT-d queues | 32-byte records, one per DRHD: the register base, then IQH, IQT, and IQA (`u64` each), read where ECAP reports queued invalidation, and 0 otherwise |
+| 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the watchdog reset the machine right before this boot |
 
-A native boot writes sections 2 to 6 and 8 to 10, and a boot of hv writes them all. hv's link address and image
+A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless
 ExitBootServices failed once because the map changed after the record was written: hvloader then retries with a new
 map, which the record can't show.
