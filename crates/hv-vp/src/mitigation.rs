@@ -20,8 +20,10 @@
 //! - The RSB fill, after every exit from a child, before hv's first return.
 //! - BHI, which affects only Intel CPUs: with BHI_DIS_S in hv's IA32_SPEC_CTRL where every CPU
 //!   has it, or else a clear of the branch history after every exit from a child.
-//! - IBRS, in hv's IA32_SPEC_CTRL where every CPU has enhanced IBRS: a guest's branch training
-//!   then can't steer hv's indirect branches.
+//! - IBRS, in hv's IA32_SPEC_CTRL where every CPU can hold it: Intel's enhanced IBRS, or AMD's
+//!   IBRS, which hv's write of the value after every exit arms. A guest's branch training then
+//!   can't steer hv's indirect branches. On AMD's CPUs, it stays where Automatic IBRS protects hv
+//!   too, so that a CPU without Automatic IBRS that comes online later is protected as well.
 //! - Automatic IBRS, in EFER on the AMD CPUs that have it, for the same reason.
 //! - IBPB after every exit from a child, before hv's first return, on AMD CPUs that Branch Type
 //!   Confusion (AMD's Retbleed) affects, or SRSO where BP_CFG can't reduce speculation instead:
@@ -146,7 +148,8 @@ pub const RFDS_NO: u64 = 1 << 27;
 /// IA32_ARCH_CAPABILITIES's RFDS_CLEAR: VERW clears the register files too.
 pub const RFDS_CLEAR: u64 = 1 << 28;
 
-/// IA32_SPEC_CTRL's IBRS: with enhanced IBRS, a guest's branch training can't steer hv.
+/// IA32_SPEC_CTRL's IBRS: with Intel's enhanced IBRS, or AMD's IBRS written after a guest ran, a
+/// guest's branch training can't steer hv.
 pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
 
 /// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
@@ -198,9 +201,9 @@ pub struct Mitigations {
 }
 
 /// What hv's IA32_SPEC_CTRL can hold, given the CPUs seen so far: it's one value on every CPU, so
-/// that hv's NMI handler can restore it anywhere. It exists if every CPU has the MSR, and sets IBRS
-/// if every CPU has enhanced IBRS, and BHI_DIS_S if every CPU has BHI_CTRL. hv's value is what the
-/// CPUs that have the MSR can hold (`shared`).
+/// that hv's NMI handler can restore it anywhere. It exists if every CPU has the MSR, sets IBRS if
+/// every CPU can hold it (`Enumerated::ibrs_holds`), and BHI_DIS_S if every CPU has BHI_CTRL. hv's
+/// value is what the CPUs that have the MSR can hold (`shared`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpecCtrl {
     pub msr: bool,
@@ -287,6 +290,35 @@ impl Enumerated {
         &&& self.amd()
         &&& 0x19 <= self.family() <= 0x1a
         &&& self.leaf8000_0021_ecx & no != no
+    }
+
+    /// IA32_SPEC_CTRL can hold IBRS where hv's value sets it: on Intel's CPUs, with enhanced IBRS,
+    /// under which hv runs with IBRS set, and on AMD's, with AMD's IBRS, which hv's write of the
+    /// value after every exit arms.
+    pub open spec fn spec_ibrs_holds(self) -> bool {
+        if self.amd() {
+            self.leaf8000_0008_ebx & AMD_IBRS != 0
+        } else {
+            self.caps() & IBRS_ALL != 0
+        }
+    }
+
+    /// Whether IA32_SPEC_CTRL can hold IBRS, as `spec_ibrs_holds` says.
+    #[verifier::when_used_as_spec(spec_ibrs_holds)]
+    pub fn ibrs_holds(self) -> (r: bool)
+        ensures
+            r == self.ibrs_holds(),
+    {
+        if self.amd() {
+            self.leaf8000_0008_ebx & AMD_IBRS != 0
+        } else {
+            let caps = if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
+                self.arch_capabilities
+            } else {
+                0
+            };
+            caps & IBRS_ALL != 0
+        }
     }
 
     /// IA32_ARCH_CAPABILITIES as hv reads it: 0 where CPUID says it doesn't exist.
@@ -430,11 +462,11 @@ impl SpecCtrl {
     /// Before any CPU is seen: every feature, as far as anything says.
     pub const ANY: SpecCtrl = SpecCtrl { msr: true, ibrs: true, bhi_dis_s: true };
 
-    /// CPU `e` has every control that the value sets: the MSR, enhanced IBRS for IBRS, and
-    /// BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
+    /// CPU `e` has every control that the value sets: the MSR, IBRS where it can hold it
+    /// (`Enumerated::ibrs_holds`), and BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
     pub open spec fn admits(self, e: Enumerated) -> bool {
         &&& self.msr ==> e.has_spec_ctrl()
-        &&& self.ibrs ==> e.caps() & IBRS_ALL != 0
+        &&& self.ibrs ==> e.ibrs_holds()
         &&& self.bhi_dis_s ==> e.leaf7_2_edx & BHI_CTRL != 0
     }
 
@@ -451,19 +483,14 @@ impl SpecCtrl {
     pub fn with(self, e: Enumerated) -> (r: SpecCtrl)
         ensures
             r.msr == (self.msr && e.has_spec_ctrl()),
-            r.ibrs == (self.ibrs && e.caps() & IBRS_ALL != 0),
+            r.ibrs == (self.ibrs && e.ibrs_holds()),
             r.bhi_dis_s == (self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0),
             r.admits(e),
             forall|f: Enumerated| self.admits(f) ==> #[trigger] r.admits(f),
     {
-        let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
-            e.arch_capabilities
-        } else {
-            0
-        };
         SpecCtrl {
             msr: self.msr && e.has_spec_ctrl(),
-            ibrs: self.ibrs && caps & IBRS_ALL != 0,
+            ibrs: self.ibrs && e.ibrs_holds(),
             bhi_dis_s: self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0,
         }
     }
@@ -525,14 +552,9 @@ impl SpecCtrl {
         ensures
             r == self.fits(e),
     {
-        let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
-            e.arch_capabilities
-        } else {
-            0
-        };
         let msr = e.has_spec_ctrl();
-        (!self.msr || msr) && (!self.ibrs || caps & IBRS_ALL != 0) && (!self.bhi_dis_s
-            || e.leaf7_2_edx & BHI_CTRL != 0) && (self.msr || !msr)
+        (!self.msr || msr) && (!self.ibrs || e.ibrs_holds()) && (!self.bhi_dis_s || e.leaf7_2_edx
+            & BHI_CTRL != 0) && (self.msr || !msr)
     }
 
     /// hv's IA32_SPEC_CTRL, or `None` where the CPUs lack the MSR (`shared`: where none has it), so
