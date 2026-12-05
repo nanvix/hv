@@ -19,8 +19,8 @@ fn block() -> (Block, *mut Vmcb) {
     (Block::new(page as u64, page, Tracked::assume_new()), page)
 }
 
-/// Every register but the segment registers' parts, each with a distinct value that fills its
-/// width.
+/// Every register, each with a distinct value that fills its width: the segments' attributes with
+/// DPL 3 and bits 11:8 set.
 fn registers() -> Vec<(Reg, u64)> {
     let mut regs = Vec::new();
     for n in 0..16 {
@@ -55,6 +55,24 @@ fn registers() -> Vec<(Reg, u64)> {
         (Reg::GdtrLimit, 0xfffe),
         (Reg::IdtrLimit, 0x1234),
     ]);
+    let names = [
+        Name::Es,
+        Name::Cs,
+        Name::Ss,
+        Name::Ds,
+        Name::Fs,
+        Name::Gs,
+        Name::Ldtr,
+        Name::Tr,
+    ];
+    for (i, n) in (0..).zip(names) {
+        regs.extend([
+            (Reg::Selector(n), 0xff00 | i),
+            (Reg::Base(n), 0x1_0000_0000 * (i + 1)),
+            (Reg::Limit(n), 0xffff_f000 | i),
+            (Reg::Attributes(n), 0xc0f3 | (i << 8)),
+        ]);
+    }
     regs
 }
 
@@ -79,12 +97,16 @@ fn the_vmcb_holds_what_the_processor_reads() {
     b.write(Reg::SysenterCs, 0xabcd_0010);
     b.write(Reg::SysenterEsp, 0x1234_5678_9abc_def0);
     b.write(Reg::GdtrLimit, 0x1234);
+    b.write(Reg::Attributes(Name::Ss), 0xcaf3);
+    b.write(Reg::Attributes(Name::Cs), 0xa09b);
     // SAFETY: the test owns the page, and no block method runs meanwhile.
     let s = unsafe { &(*page).save };
     assert_eq!((s.rax, s.rsp), (1, 2));
     // VMLOAD and VMSAVE move SYSENTER_CS's bits 15:0 and SYSENTER_ESP's bits 31:0.
     assert_eq!((s.sysenter_cs, s.sysenter_esp), (0x10, 0x9abc_def0));
     assert_eq!(s.gdtr.limit, 0x1234);
+    // Bits 15:12 move to bits 11:8, and bits 11:8 stay beside the VMCB; SS's DPL is the CPL.
+    assert_eq!((s.ss.attributes, s.cpl, s.cs.attributes), (0xcf3, 3, 0xa9b));
 }
 
 #[test]

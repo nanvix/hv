@@ -7,10 +7,10 @@
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use crate::view::spec::attributes;
+use crate::view::spec::{attributes, vmcb_attributes};
 use crate::vmcb::{Save, Segment, Vmcb};
 
-use super::Block;
+use super::{Block, Part};
 
 verus! {
 
@@ -142,6 +142,42 @@ pub open spec fn segment_attributes(s: Save, n: Name, r: u64) -> u64 {
         with_dpl(attributes(s.ss.attributes as u64, r), s.cpl as u64)
     } else {
         attributes(segment(s, n).attributes as u64, r)
+    }
+}
+
+/// Segment register `d` with part `p` set to `v`, the attributes in the VMCB's form.
+pub open spec fn with_part(d: Segment, p: Part, v: u64) -> Segment {
+    match p {
+        Part::Selector => Segment { selector: v as u16, ..d },
+        Part::Base => Segment { base: v, ..d },
+        Part::Limit => Segment { limit: v as u32, ..d },
+        Part::Attributes => Segment { attributes: vmcb_attributes(v) as u16, ..d },
+    }
+}
+
+/// State-save area `s` without its segment registers.
+pub open spec fn without_segments(s: Save) -> Save {
+    let z = Segment { selector: 0, attributes: 0, limit: 0, base: 0 };
+    Save { es: z, cs: z, ss: z, ds: z, fs: z, gs: z, ldtr: z, tr: z, ..s }
+}
+
+/// State-save area `s` with the CPL that SS's attributes `v` give, if part `p` of segment register
+/// `n` is SS's attributes, and as it is otherwise.
+pub open spec fn with_cpl(s: Save, n: Name, p: Part, v: u64) -> Save {
+    if p == Part::Attributes && n == Name::Ss {
+        Save { cpl: ((v >> 5) & 3) as u8, ..s }
+    } else {
+        s
+    }
+}
+
+/// The register that part `p` of segment register `n` is.
+pub open spec fn part_reg(n: Name, p: Part) -> Reg {
+    match p {
+        Part::Selector => Reg::Selector(n),
+        Part::Base => Reg::Base(n),
+        Part::Limit => Reg::Limit(n),
+        Part::Attributes => Reg::Attributes(n),
     }
 }
 

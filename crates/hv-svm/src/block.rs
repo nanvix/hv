@@ -8,11 +8,11 @@
 //! hv-virt's view of the block's registers decodes the VMCB's fields with the block's own
 //! (`spec`, with `view::spec`), and `Block::read` reads each register so. `Block::write` changes
 //! exactly the register that it writes in the view, and keeps the VMCB's fields that hold
-//! registers in the forms that the view decodes (`spec::assigned`). The segment registers' parts
-//! come next. Writing doesn't keep the block valid for an entry: VMRUN's checks (V7) decide that
-//! before each entry. The block reaches its VMCB through a permission, which its type invariant
-//! ties to the VMCB's address, so no block method needs a precondition to reach it; a setter that
-//! hands the permission to a call is `no_unwind`, as Verus asks of such a call.
+//! registers in the forms that the view decodes (`spec::assigned`). Writing doesn't keep the block
+//! valid for an entry: VMRUN's checks (V7) decide that before each entry. The block reaches its
+//! VMCB through a permission, which its type invariant ties to the VMCB's address, so no block
+//! method needs a precondition to reach it; a setter that hands the permission to a call is
+//! `no_unwind`, as Verus asks of such a call.
 //!
 //! Beside the VMCB, the block holds the general registers but RAX and RSP; DR0 to DR3;
 //! IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR virtualization, which hv leaves off;
@@ -59,6 +59,15 @@ pub struct Block {
     sysenter_eip_high: u32,
     /// Each segment's attribute bits 11:8 in hv-virt's view, by `spec::number`.
     reserved: [u8; 8],
+}
+
+/// A part of a segment register, as hv-virt names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Selector,
+    Base,
+    Limit,
+    Attributes,
 }
 
 /// The VMCB that `perm` reaches at `vmcb`, for changing it.
@@ -111,6 +120,53 @@ fn segment(s: &Save, n: Name) -> (d: &Segment)
         Name::Gs => &s.gs,
         Name::Ldtr => &s.ldtr,
         Name::Tr => &s.tr,
+    }
+}
+
+/// Sets part `p` of segment register `d` to `v`, which fits it, the attributes in the VMCB's form.
+fn set_part(d: &mut Segment, p: Part, v: u64)
+    requires
+        p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
+        p == Part::Limit ==> v <= 0xffff_ffff,
+    ensures
+        *final(d) == spec::with_part(*old(d), p, v),
+    no_unwind
+{
+    match p {
+        Part::Selector => d.selector = v as u16,
+        Part::Base => d.base = v,
+        Part::Limit => d.limit = v as u32,
+        Part::Attributes => d.attributes = view::vmcb_attributes(v),
+    }
+}
+
+/// Sets part `p` of segment register `n` of `s` to `v`, which fits it, and the CPL with SS's
+/// attributes: the processor reads the CPL instead of SS's DPL.
+fn set_segment_part(s: &mut Save, n: Name, p: Part, v: u64)
+    requires
+        p == Part::Selector || p == Part::Attributes ==> v <= 0xffff,
+        p == Part::Limit ==> v <= 0xffff_ffff,
+    ensures
+        spec::without_segments(*final(s)) == spec::without_segments(
+            spec::with_cpl(*old(s), n, p, v),
+        ),
+        forall|t: Name|
+            t != n ==> #[trigger] spec::segment(*final(s), t) == spec::segment(*old(s), t),
+        spec::segment(*final(s), n) == spec::with_part(spec::segment(*old(s), n), p, v),
+    no_unwind
+{
+    match n {
+        Name::Es => set_part(&mut s.es, p, v),
+        Name::Cs => set_part(&mut s.cs, p, v),
+        Name::Ss => set_part(&mut s.ss, p, v),
+        Name::Ds => set_part(&mut s.ds, p, v),
+        Name::Fs => set_part(&mut s.fs, p, v),
+        Name::Gs => set_part(&mut s.gs, p, v),
+        Name::Ldtr => set_part(&mut s.ldtr, p, v),
+        Name::Tr => set_part(&mut s.tr, p, v),
+    }
+    if let (Part::Attributes, Name::Ss) = (p, n) {
+        s.cpl = ((v >> 5) & 3) as u8;
     }
 }
 
@@ -205,13 +261,11 @@ impl Block {
         }
     }
 
-    /// Sets guest register `r`, which isn't a part of a segment register, to `v`, which fits it
-    /// (`spec::assigned`).
+    /// Sets guest register `r` to `v`, which fits it (`spec::assigned`).
     pub fn write(&mut self, r: Reg, v: u64)
         requires
             r.wf(),
             r.fits(v),
-            !(r is Selector || r is Base || r is Limit || r is Attributes),
         ensures
             spec::assigned(*old(self), *final(self), r, v),
     {
@@ -220,6 +274,9 @@ impl Block {
             Reg::SysenterCs => self.set_sysenter_cs(v),
             Reg::SysenterEsp => self.set_sysenter_stack(false, v),
             Reg::SysenterEip => self.set_sysenter_stack(true, v),
+            Reg::Selector(_) | Reg::Base(_) | Reg::Limit(_) | Reg::Attributes(_) => {
+                self.set_segment(r, v)
+            },
             Reg::GdtrLimit => self.set_table_limit(false, v),
             Reg::IdtrLimit => self.set_table_limit(true, v),
             _ => self.set_field(r, v),
@@ -397,6 +454,39 @@ impl Block {
                     v <= 0xffff,
             ;
             reveal(spec::assigned);
+        }
+    }
+
+    /// Sets register `r`, a part of a segment register. A segment's attributes go into the VMCB in
+    /// its form, with bits 11:8 beside it, and SS's DPL is the CPL too.
+    fn set_segment(&mut self, r: Reg, v: u64)
+        requires
+            r.fits(v),
+            r is Selector || r is Base || r is Limit || r is Attributes,
+        ensures
+            spec::assigned(*old(self), *final(self), r, v),
+        no_unwind
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let (n, part) = match r {
+            Reg::Selector(n) => (n, Part::Selector),
+            Reg::Base(n) => (n, Part::Base),
+            Reg::Limit(n) => (n, Part::Limit),
+            Reg::Attributes(n) => (n, Part::Attributes),
+            _ => (Name::Es, Part::Base),
+        };
+        let ghost before = *self;
+        if let Part::Attributes = part {
+            let mut reserved = self.reserved;
+            reserved[number(n)] = view::reserved(v);
+            self.reserved = reserved;
+        }
+        let p = page_mut(self.vmcb, &mut self.perm);
+        set_segment_part(&mut p.save, n, part, v);
+        proof {
+            proofs::lemma_set_segment(before, *self, r, n, part, v);
         }
     }
 }
