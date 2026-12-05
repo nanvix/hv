@@ -28,13 +28,14 @@ verus! {
 
 /// hv-spec's state `st` with each of its CPUs that protocol state `s` has inside a partition taken
 /// to be the protocol's (`abs_cpu`, over history `h`), in the mode that `st` gives it, and the
-/// other CPUs as `st` has them.
+/// other CPUs, those that `s` doesn't have inside a partition or doesn't have at all, as `st` has
+/// them.
 pub open spec fn settle(st: State, s: ShootdownProtocol::State, h: History) -> State {
     State {
         cpus: Map::new(
             st.cpus.dom(),
             |c: CpuId|
-                if s.local[c].phase is Inside {
+                if s.local.contains_key(c) && s.local[c].phase is Inside {
                     abs_cpu(s, h, c, st.cpus[c].mode)
                 } else {
                     st.cpus[c]
@@ -183,13 +184,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         self.lemma_t4(st, s, reads);
     }
 
-    /// When a call returns, the table that refines `st` refines it with the CPUs that protocol
-    /// state `s` has inside a partition taken to be the protocol's (`settle`), which hv-spec allows
-    /// then (`caches_settle`), so its invariant holds. Each such CPU, inside the partition that `st`
-    /// has it run, meets hv-spec's invariant for its cache by the protocol's (`lemma_cpu_tlbs`), and
-    /// the others keep theirs. That gives `system_ok`'s running clause at a hold's end, for those
-    /// CPUs' caches, whatever the hold's call and the other CPUs' protocol steps did to the
-    /// generations and the history.
+    /// When a call returns, the table that refines `st` also refines the state that `settle` gives,
+    /// in which each CPU that protocol state `s` has inside a partition is the protocol's: hv-spec
+    /// allows that state then (`caches_settle`), and its invariant holds. Each such CPU, inside the
+    /// partition that `st` has it run, meets hv-spec's invariant for its cache by the protocol's
+    /// (`lemma_cpu_tlbs`), and the others keep theirs. That gives `system_ok`'s running clause at a
+    /// hold's end, for those CPUs' caches, whatever the hold's call and the other CPUs' protocol
+    /// steps did to the generations and the history.
     pub proof fn lemma_settle(&self, st: State, s: ShootdownProtocol::State)
         requires
             self.refines(st),
@@ -238,6 +239,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         // and the others keep `st`'s, which settling doesn't touch.
         lemma_inv_tlbs_cpus(st);
         assert forall|c: CpuId| #[trigger] st2.cpus.contains_key(c) implies cpu_tlbs_ok(st2, c) by {
+            assert(st.cpus.contains_key(c));
             assert(st2.cpus[c].mode == st.cpus[c].mode);
             assert(st2.running(c) == st.running(c));
             if s.local[c].phase is Inside {
@@ -255,6 +257,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             &&& st2.cpus[c] == abs_cpu(s, h, c, st2.cpus[c].mode)
             &&& s.local[c].phase == (Phase::Inside { p: st2.running(c).partition })
         } by {
+            assert(st.cpus.contains_key(c));
             assert(st2.running(c) == st.running(c));
         }
     }
