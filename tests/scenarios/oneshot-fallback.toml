@@ -18,7 +18,7 @@ debug-exit = 0x10
 com1 = [
     "hvloader: the one-shot chooses hv missing",
     'hvloader: configuration \EFI\hv\v\missing\hv.toml',
-    "hvloader: the variant failed before hand-over, so hvloader boots the default",
+    "hvloader: the one-shot's boot failed before hand-over, so hvloader boots the default",
     'hvloader: configuration \EFI\hv\hv.toml',
     "hvloader: starting hv",
     'hv: cmdline "console=ttyS1,115200 oneshot-default"',
