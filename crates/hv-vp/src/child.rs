@@ -77,17 +77,57 @@ pub enum Handled {
     /// hv completed the exit: the VP continues.
     Done,
     /// hv raises this fault at the instruction, as for a VMX instruction (#UD), with RFLAGS.RF set
-    /// as delivering a fault sets it.
+    /// as delivering a fault sets it. Its error code is the one that it pushes in protected mode;
+    /// in real mode, the run drops it.
     Raise { vector: u8, error_code: Option<u32> },
     /// The exit needs the VMM after all.
     Vmm,
 }
 
-/// What a child's run needs from hv besides the processor: the VP's asserted events and the
-/// windows that its VMM asked for, the CPU's translations of its partition, hv's cross-CPU
-/// requests, the handlers of the exits that hv handles itself, which follow the partition's and
-/// the VP's policies, and where hv's exit statistics and watchdog learn of each entry and exit.
+/// What a child's run needs from hv besides the processor: the VMM's inputs for the dispatch, the
+/// state that hv switches in software, the VP's asserted events and the windows that its VMM
+/// asked for, the CPU's translations of its partition, hv's cross-CPU requests, the handlers of
+/// the exits that hv handles itself, which follow the partition's and the VP's policies, and where
+/// hv's exit statistics and watchdog learn of each entry and exit.
 pub trait Host<B: ControlBlock> {
+    /// Takes the VMM's inputs for this dispatch of the VP of record `rec`, which the dispatch
+    /// holds: the registers that the VMM changed, and the event that it asks hv to inject. False
+    /// if an input is invalid, and then nothing changes.
+    fn prepare(&mut self, rec: &mut Record<B>) -> (ok: bool)
+        requires
+            old(rec).wf(),
+        ensures
+            final(rec).wf(),
+            final(rec).block.placement() == old(rec).block.placement(),
+            final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
+            final(rec).keeps_areas(*old(rec)),
+            !ok ==> *final(rec) == *old(rec),
+    ;
+
+    /// Switches the CPU to the state of the VP of record `rec` that hv switches in software,
+    /// saving the root's, before the VP's first entry of the dispatch.
+    fn enter(&mut self, rec: &Record<B>);
+
+    /// Saves the state of the VP of record `rec` that hv switches in software, and switches the
+    /// CPU back to the root's, after the VP's last exit of the dispatch.
+    fn leave(&mut self, rec: &mut Record<B>)
+        ensures
+            final(rec).block == old(rec).block,
+            final(rec).redo == old(rec).redo,
+            final(rec).cr8 == old(rec).cr8,
+            final(rec).last_cpu == old(rec).last_cpu,
+            final(rec).keeps_areas(*old(rec)),
+    ;
+
+    /// Ends a dispatch that hv refused once `prepare` ran, before it parks the VP again: what the
+    /// VMM learns of the refusal goes out while the dispatch holds the VP, since a partition call
+    /// may delete a parked VP, and with it what the VP held, such as its VMM's page for the run.
+    fn refused(&mut self);
+
+    /// Ends a dispatch whose run stopped for `stop`, as `refused` does: before hv parks the VP
+    /// again, or hands it back shut down.
+    fn ended(&mut self, stop: Stop);
+
     /// The events asserted for the VP that wait for it.
     fn events(&mut self) -> Events;
 
@@ -342,6 +382,13 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                         rec.block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
                         reassert::<P::Block, H>(host, info.interrupted);
                         reassert::<P::Block, H>(host, held);
+                        // In real mode no exception pushes an error code, and VM entry refuses
+                        // to deliver one there (SDM Vol. 3C §27.2.1.3).
+                        let error_code = if rec.block.reg(Reg::Cr0) & 1 != 0 {
+                            error_code
+                        } else {
+                            None
+                        };
                         rec.redo = Some(Injection::Exception { vector, error_code });
                     },
                     Handled::Vmm => {
