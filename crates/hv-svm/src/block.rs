@@ -41,6 +41,8 @@ pub struct Block {
     pa: u64,
     /// The VMCB where hv reaches it, and the permission to reach it.
     vmcb: *mut Vmcb,
+    // Only ghost code reads it, and plain builds erase ghost code.
+    #[allow(dead_code)]
     perm: Tracked<PointsTo<Vmcb>>,
     /// The general registers by number, but RAX (0) and RSP (4), which the VMCB holds.
     gprs: [u64; 16],
