@@ -10,8 +10,9 @@
 //! nested paging, for a guest without SEV, and with the VMCB's other optional features off
 //! (`vmcb_modeled`). It assumes that the VMCB's bytes that `vmcb::Control` and `vmcb::Save` leave
 //! out are zero. Where the APM leaves the extent of a check open, the model asks for at least what
-//! the processor may check, so that a VMCB that passes the model's checks passes the processor's;
-//! each such reading is marked as conservative.
+//! the processor may check, so that a VMCB that passes the model's checks passes the processor's
+//! as far as the APM lists them; each such reading is marked as conservative. §15.20 names the
+//! events that are impossible in the guest's mode only by example (`event::injection_ok`).
 
 use vstd::prelude::*;
 
