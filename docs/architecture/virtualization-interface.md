@@ -234,7 +234,10 @@ INIT and SIPI are hv-level signals on every platform (owner decision, 2026-12-01
 ICR writes and delivers INIT and SIPI to the target CPU's root VP itself. It never relies on the wait-for-SIPI
 activity state, which nested VMX lacks, nor on native INIT, which nested VMX drops for a CPU that runs a guest. An
 INIT for root VP 0, which runs on the bootstrap processor, resets the platform instead, as the root's triple fault
-does; the diagram shows the other root VPs.
+does; the diagram shows the other root VPs. INIT gives a root VP the CR4 bits that its backend fixes
+(`ControlBlock::fixed`: VMXE under VMX, none under SVM), and INIT and SIPI leave CS's attributes at 93H under VMX,
+as INIT does, and at 9BH under SVM, whose backend's entry checks refuse a data-type CS in real mode
+([SVM control blocks](svm-control-blocks.md)). `hv_vp::signal::Init` carries both.
 
 ```mermaid
 stateDiagram-v2

@@ -8,7 +8,6 @@ use hv_abi_verus::register::pending_interruption as pending;
 use hv_abi_verus::register::register_name as name;
 use hv_hypercall::page::spec::le_bytes;
 use hv_partition::ports::vps::TSC;
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::decode::{le_u16, le_u32, le_u64, le_u128};
 use hv_spec::abi::registers::{
@@ -18,10 +17,12 @@ use hv_spec::abi::xsave::{XSAVE_REST, area_size, mxcsr_byte};
 use hv_spec::abi::{reg_value, register_value_valid, reset_value, segment, table};
 use hv_spec::prim::Regs;
 use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::controls_wf;
+use hv_virt::caps::Caps;
 use hv_virt::guest::spec::{Guest, real_mode};
-use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg, Segment};
 
-use super::super::blocks::{RESET_CR0, vmx_fixed};
+use super::super::blocks::RESET_CR0;
 use super::super::policy::value_valid;
 use super::super::xsave::RESET_FEATURES;
 use super::super::xsave::proofs::{lemma_reset_rest, lemma_rest_kept};
@@ -30,6 +31,7 @@ use super::Loc;
 use super::spec::*;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::record::Record;
+use crate::record::spec::ready;
 
 verus! {
 
@@ -206,35 +208,41 @@ pub proof fn lemma_xmm_moved<B: ControlBlock>(old: Record<B>, new: Record<B>, k:
     }
 }
 
-/// Writing `v` to CR0, as `regs::write` does, makes CR0 read as `v`, and hv still owns the bits
-/// that a child must not change.
-pub proof fn lemma_cr0_written(v: u64)
+/// Writing `v` to CR0, as `regs::write` does, with the backend's fixed bits `f`, at most NE, makes
+/// CR0 read as `v`, and hv still owns the bits that a child must not change.
+pub proof fn lemma_cr0_written(v: u64, f: u64)
+    requires
+        f & !0x20u64 == 0,
     ensures
-        (Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }).visible((v & !CHILD_CR0) | CR0_NE) == v,
+        (Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }).visible((v & !CHILD_CR0) | f) == v,
         OWNED_CR0 & CHILD_CR0 == CHILD_CR0,
 {
-    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20 && OWNED_CR0 == 0xe000_0020)
-        by (compute_only);
-    assert((((v & !0x6000_0000u64) | 0x20u64) & !0xe000_0020u64) | ((v & 0xe000_0020u64)
-        & 0xe000_0020u64) == v) by (bit_vector);
+    assert(CHILD_CR0 == 0x6000_0000 && OWNED_CR0 == 0xe000_0020) by (compute_only);
+    assert((((v & !0x6000_0000u64) | f) & !0xe000_0020u64) | ((v & 0xe000_0020u64) & 0xe000_0020u64)
+        == v) by (bit_vector)
+        requires
+            f & !0x20u64 == 0,
+    ;
     assert(0xe000_0020u64 & 0x6000_0000u64 == 0x6000_0000u64) by (bit_vector);
 }
 
-/// Writing `v`, which sets no bit that hv owns, to CR4, as `regs::write` does, makes CR4 read as
-/// `v`, and hv still owns the bits that a child must not change.
-pub proof fn lemma_cr4_written(v: u64)
+/// Writing `v`, which sets no bit that hv owns, to CR4, as `regs::write` does, with the backend's
+/// fixed bits `f`, at most VMXE, makes CR4 read as `v`, and hv still owns the bits that a child
+/// must not change.
+pub proof fn lemma_cr4_written(v: u64, f: u64)
     requires
         v & OWNED_CR4 == 0,
+        f & !0x2000u64 == 0,
     ensures
-        (Owned { mask: OWNED_CR4, shadow: 0 }).visible((v & !OWNED_CR4) | CR4_VMXE) == v,
+        (Owned { mask: OWNED_CR4, shadow: 0 }).visible((v & !OWNED_CR4) | f) == v,
         OWNED_CR4 & CHILD_CR4 == CHILD_CR4,
 {
-    assert(CR4_VMXE == 0x2000 && OWNED_CR4 == 0x1_0388_6000 && CHILD_CR4 == 0x1_0388_0000)
-        by (compute_only);
-    assert((((v & !0x1_0388_6000u64) | 0x2000u64) & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)
-        == v) by (bit_vector)
+    assert(OWNED_CR4 == 0x1_0388_6000 && CHILD_CR4 == 0x1_0388_0000) by (compute_only);
+    assert((((v & !0x1_0388_6000u64) | f) & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64) == v)
+        by (bit_vector)
         requires
             v & 0x1_0388_6000u64 == 0,
+            f & !0x2000u64 == 0,
     ;
     assert(0x1_0388_6000u64 & 0x1_0388_0000u64 == 0x1_0388_0000u64) by (bit_vector);
 }
@@ -669,14 +677,14 @@ pub proof fn lemma_segments_reset(g: Guest)
 }
 
 /// What a new VP's record holds, as `regs::build` makes it: among the rest, CR0 and CR4 hold their
-/// reset values with the bits that VMX operation fixes (`blocks::vmx_fixed`), and the VP is active
-/// with nothing to inject.
+/// reset values with the bits that the backend keeps set (`ControlBlock::fixed`), and the VP is
+/// active with nothing to inject.
 pub open spec fn reset_record<B: ControlBlock>(r: Record<B>) -> bool {
     let g = r.block.guest();
     &&& forall|x: Reg| #[trigger] resettable(x) ==> g.reg(x) == reset_reg(x)
     &&& g.cr0_owned.visible(g.reg(Reg::Cr0)) == RESET_CR0
     &&& g.cr4_owned.visible(g.reg(Reg::Cr4)) == 0
-    &&& g.reg(Reg::Cr0) == 0x30 && g.reg(Reg::Cr4) == 0x2000
+    &&& g.reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0 && g.reg(Reg::Cr4) == B::spec_fixed().cr4
     &&& g.activity == hv_virt::guest::Activity::Active && g.injection is None
     &&& !g.shadow && !g.nmi_blocked
     &&& r.redo is None && r.event0 == 0 && r.cr8 == 0 && r.xcr0 == 1
@@ -804,7 +812,7 @@ proof fn lemma_reset_segment<B: ControlBlock>(r: Record<B>, s: Segment)
 }
 
 /// A new VP's control block is in real mode as RESET leaves a processor (hv-virt's `real_mode`),
-/// with the bits that VMX operation keeps set. That's only the producer's premise: before VM entry
+/// with the bits that the backend keeps set. That's only the producer's premise: before VM entry
 /// accepts the block, hv-vmx's bridge (`block::proofs::lemma_view_passes`) also needs valid
 /// IA32_PAT, SYSENTER MSRs, and IA32_DEBUGCTL, the block's state beyond the view, and the entry's
 /// controls.
@@ -812,7 +820,7 @@ pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
     requires
         reset_record(r),
     ensures
-        real_mode(r.block.guest(), vmx_fixed()),
+        real_mode(r.block.guest(), B::spec_fixed()),
 {
     assert(resettable(Reg::Rip) && resettable(Reg::Rflags) && resettable(Reg::Cr3));
     assert(resettable(Reg::Dr7) && resettable(Reg::Efer) && resettable(Reg::PendingDebug));
@@ -826,7 +834,56 @@ pub proof fn lemma_reset_real_mode<B: ControlBlock>(r: Record<B>)
     lemma_reset_segment(r, Segment::Gs);
     lemma_reset_segment(r, Segment::Ldtr);
     lemma_reset_segment(r, Segment::Tr);
-    assert(0x30u64 & !0x6000_0000u64 == 0x10u64 | CR0_NE && CR4_VMXE == 0x2000) by (compute);
+    let f = B::spec_fixed().cr0;
+    B::lemma_fixed();
+    assert((0x10u64 | f) & !0x6000_0000u64 == 0x10u64 | f) by (bit_vector)
+        requires
+            f & !0x20u64 == 0,
+    ;
+}
+
+/// A new VP's control block as `build` makes it (`block`), from `child_block`'s (`made`), then
+/// the reset state and IA32_DEBUGCTL clear: canonical, with controls that every CPU with
+/// capabilities `caps` accepts, CR0's and CR4's bits that hv owns as hv sets them, and nothing to
+/// inject, so DispatchVp can check it (`record::spec::ready`, T7).
+pub proof fn lemma_built_ready<B: ControlBlock>(made: B, block: B, caps: Caps)
+    requires
+        made.canonical(),
+        controls_wf(&made, caps),
+        made.guest().cr0_owned == (Owned { mask: OWNED_CR0, shadow: RESET_CR0 & OWNED_CR0 }),
+        made.guest().cr4_owned == (Owned { mask: OWNED_CR4, shadow: 0 }),
+        made.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
+        made.guest().reg(Reg::Cr4) == B::spec_fixed().cr4,
+        made.guest().injection is None,
+        block.canonical(),
+        block.filter_ok(caps) == made.filter_ok(caps),
+        block.guest() == (Guest {
+            regs: block.guest().regs,
+            activity: Activity::Active,
+            shadow: false,
+            nmi_blocked: false,
+            ..made.guest()
+        }),
+        block.guest().reg(Reg::Cr0) == made.guest().reg(Reg::Cr0),
+        block.guest().reg(Reg::Cr4) == made.guest().reg(Reg::Cr4),
+        block.guest().reg(Reg::DebugCtl) == 0,
+    ensures
+        ready(block, caps),
+{
+    let (f0, f4) = (B::spec_fixed().cr0, B::spec_fixed().cr4);
+    B::lemma_fixed();
+    assert(OWNED_CR0 == 0xe000_0020 && OWNED_CR4 == 0x1_0388_6000) by (compute_only);
+    assert(RESET_CR0 == 0x6000_0010 && CHILD_CR0 == 0x6000_0000) by (compute_only);
+    assert(((((0x10u64 | f0) & !0xe000_0020u64) | ((0x6000_0010u64 & 0xe000_0020u64)
+        & 0xe000_0020u64)) & !0x6000_0000u64) | f0 == 0x10u64 | f0) by (bit_vector)
+        requires
+            f0 & !0x20u64 == 0,
+    ;
+    assert((((f4 & !0x1_0388_6000u64) | (0u64 & 0x1_0388_6000u64)) & !0x1_0388_6000u64) | f4 == f4)
+        by (bit_vector)
+        requires
+            f4 & !0x2000u64 == 0,
+    ;
 }
 
 } // verus!
