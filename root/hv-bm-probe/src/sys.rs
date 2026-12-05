@@ -49,6 +49,22 @@ pub fn exists(root: &Path, path: &str) -> Result<bool> {
         .is_some())
 }
 
+/// The names in the directory at `path` under `root`, sorted, or `None` if there's no such
+/// directory.
+pub fn list(root: &Path, path: &str) -> Result<Option<Vec<String>>> {
+    let entries = absent(fs::read_dir(self::path(root, path)));
+    let Some(entries) = entries.with_context(|| format!("failed to list {path}"))? else {
+        return Ok(None);
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("failed to list {path}"))?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    Ok(Some(names))
+}
+
 /// `result`, with a missing file as `None`.
 fn absent<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
