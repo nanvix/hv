@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-04, main at `48e7b4bd`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-05, main at `d9493b5c`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -746,8 +746,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   hv runs, a probe is to record the platform's locks, each CPU's SMRR, and each VT-d unit's capabilities, and predict
   hv's refusals from hv's own checks (T2, T3); and hvloader is to record the boot inputs, and each VT-d unit's state
   at handoff, which the takeover's assumptions are about (T2, T4). On main: the probe's skeleton, its CPUID and ACPI
-  records (#1364, #1371, #1378), `bootinfo.bin`'s format, its writer and reader (#1368, #1369), and the stick's
-  runner, hv-bm, with its plan's format (#1384). In review: the probe's record of the ACPI regions and root tables
+  records (#1364, #1371, #1378), `bootinfo.bin`'s format, its writer and reader (#1368, #1369), and the start of
+  the stick's runner, hv-bm: its plan's format and parser (#1384). In review: the probe's record of the ACPI regions and root tables
   (#1394), a replay of hv's BootInfo and DMAR checks over `bootinfo.bin` (#1390), hv-boot's lock checks with the
   refusal lines that hv, the probe, and the replay share (#1401), hvloader's one-shot (#1395), the stick's partitions
   (#1396), and the report (#1381).
