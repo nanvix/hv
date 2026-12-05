@@ -45,7 +45,7 @@ zero.
 | `4000_0001h` | EAX: the ABI version, 0 |
 | `4000_0002h` | EAX: features. Bit 0: hv's own APIC for children (stage B), clear in v0 |
 | `4000_0003h` | EAX: the call classes this partition may use, bit `n` for class `n`: `3Fh` for the root |
-| `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it), so at most ECX − 1 children |
+| `4000_0004h` | EAX: the most VPs a partition can have (256 in v0). EBX: the width of a child's guest-physical addresses, in bits (48 in v0). ECX: the most partitions hv hosts, the root's included (256 unless `hv.toml` sets it, or 1 where children can't run on the platform), so at most ECX − 1 children |
 | `4000_0005h` | EAX, EBX: the low and high halves of the TSC frequency, in Hz |
 
 ## Calling convention
@@ -165,7 +165,9 @@ Rep limits in parentheses are what one page holds, or the control word's limit.
 and its VPs; `FinalizePartition` ends setup, fixes the properties and the policy, stops VP creation, and lets the
 VPs run (teardown still deletes them). hv hosts at most the partitions that the limits leaf's ECX reports, the
 root's included: beyond that, `CreatePartition` fails with `NO_RESOURCES`, never with `INSUFFICIENT_MEMORY`, until a
-deletion frees a slot.
+deletion frees a slot. A cap of 1 means that hv hosts the root alone, so no child runs on this platform: `hv.toml` set
+it so, or hv's CPUs lack what a child's VPs need, such as the exits that hv forces for a child, or `XSAVEC` and
+`XSAVES`. Every `CreatePartition` then fails with `NO_RESOURCES`.
 `DeletePartition` deletes only an empty child, with no mapped guest pages and no VPs, and returns its metadata to
 the pool. It fails with `INVALID_PARTITION_ID` if RDX isn't a child, and with `OBJECT_IN_USE` if the child isn't
 empty. So every call does bounded work, and hv has no "deleting" state: hvdrv tears a child down with
