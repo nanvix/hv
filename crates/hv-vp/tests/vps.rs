@@ -182,10 +182,12 @@ fn pool_of(frames: &Frames, p: u16) -> Vec<u64> {
         .collect()
 }
 
-/// Whether frame `f` of the physical memory holds only zeros.
+/// Whether frame `f` of the physical memory holds only zeros. Every byte of it must be initialized,
+/// as once the pool zeroed it: a record's padding may not be.
 fn zeroed(f: u64) -> bool {
     let start = (RAM.with(Cell::get) + f * 4096) as *const u8;
-    // SAFETY: the frame lies in this thread's physical memory, which nothing writes meanwhile.
+    // SAFETY: the frame lies in this thread's physical memory, which nothing writes meanwhile, and
+    // its bytes are initialized.
     (0..4096).all(|k| unsafe { start.add(k).read_volatile() } == 0)
 }
 
@@ -208,20 +210,21 @@ fn shut_down(deposits: impl IntoIterator<Item = u64>) -> (Port, &'static VpDirec
 fn create_takes_a_vps_frames_and_delete_gives_them_back_zeroed() {
     let (mut port, directory, mut frames) = port(1..=6);
     assert_eq!(port.create(&mut frames, P, 0, EPT, RUN_PAGE), Ok(()));
-    // The VP's four frames come from the pool, and its records are in them.
+    // The VP's four frames come from the pool.
     let own = pool_of(&frames, P);
     assert_eq!(own.len(), 4);
-    assert!(own.iter().any(|&f| !zeroed(f)));
     assert!(port.exists(P, 0) && !port.exists(P, 1));
     assert_eq!((port.vp_count(P), port.vp_frames(P)), (1, 4));
     assert!(port.in_run_page(RUN_PAGE[0]) && port.in_run_page(RUN_PAGE[1]));
     assert!(!port.in_run_page(own[0]));
-    // In setup, the port reads and writes the VP's record: its reset state, then what it set.
+    // In setup, the port reads and writes the VP's record in those frames: its reset state, then
+    // what it set.
     assert_eq!(port.get(P, 0, name::RIP.0), 0xfff0);
     port.set(P, 0, name::RAX.0, 0x1234);
     assert_eq!(port.get(P, 0, name::RAX.0), 0x1234);
     assert_eq!(port.delete(&mut frames, P, 0, ME), Ok(()));
     assert!(pool_of(&frames, P).is_empty());
+    // The pool zeroed every byte of them.
     assert!(own.iter().all(|&f| zeroed(f)));
     assert!(!port.exists(P, 0) && port.is_empty(P));
     assert_eq!((port.vp_count(P), port.vp_frames(P)), (0, 0));
