@@ -17,9 +17,9 @@ use hv_virt::caps::CHILD_EXCEPTIONS;
 use hv_virt::caps::Caps;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::Plan;
-use hv_virt::guest::{CHILD_CR0, Owned, Reg};
 #[cfg(verus_only)]
 use hv_virt::guest::CHILD_CR4;
+use hv_virt::guest::{CHILD_CR0, Owned, Reg};
 
 use crate::dispatch::CHILD_VPID;
 use crate::exits::{OWNED_CR0, OWNED_CR4};

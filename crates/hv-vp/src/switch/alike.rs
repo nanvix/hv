@@ -26,8 +26,8 @@ use hv_spec::prim::Regs;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
 use hv_virt::event::{Injection, Interruptibility};
-use hv_virt::guest::{Fixed, Reg};
 use hv_virt::guest::spec::Guest;
+use hv_virt::guest::{Fixed, Reg};
 
 use super::spec::reachable;
 use super::view::{
