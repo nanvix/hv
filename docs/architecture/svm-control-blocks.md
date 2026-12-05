@@ -96,11 +96,13 @@ sequenceDiagram
         H->>G: VMRUN (GIF = 1 in the guest)
         G-->>H: #VMEXIT (GIF = 0)
         H->>H: VMSAVE the guest's state, VMLOAD hv's own, disable interrupts
-        H->>H: the speculation mitigations (a gate, below), before any interrupt can arrive
+        H->>H: the speculation mitigations (a gate), before any interrupt can arrive
         H->>H: STGI: a kick that waited reaches hv's NMI handler
     end
 ```
 
+- The speculation mitigations run after #VMEXIT and before STGI. Until they land, they're a gate on what runs under
+  SVM ([open points](svm-backend.md#open-points)).
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.
