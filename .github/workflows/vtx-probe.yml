@@ -33,7 +33,7 @@ jobs:
       matrix:
         slot: [1, 2, 3, 4]
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    timeout-minutes: 100
     steps:
       # The answers go to $RUNNER_TEMP, since the checkout cleans the workspace.
       - name: The runner's CPU
@@ -133,8 +133,6 @@ jobs:
           variant ubuntu ubuntu ""
           variant ubuntu-smm-off ubuntu "-machine smm=off"
           variant qemu-edk2-smm-off qemu-edk2 "-machine smm=off"
-          variant noble-smm-off noble "-machine smm=off"
-          variant ubuntu-smm-off-novmx ubuntu "-machine smm=off -cpu host,-vmx"
           echo "$best" >"$RUNNER_TEMP/best"
 
       # hv's scenarios on that variant, each with the watchdog's three tries: pass, fail after hv
@@ -153,7 +151,9 @@ jobs:
             *) fw=ubuntu best=ubuntu-smm-off ;;
           esac
           echo "- scenarios on $best:" | tee -a "$probe"
-          for scenario in boot-smoke smp-smoke vmx-smoke child-smoke; do
+          for scenario in boot-smoke smp-smoke vmx-smoke child-smoke root-smoke vmx-root-payloads \
+            shootdown-smoke root-dma-isolation vmx-root-payloads-smt; do
+            start=$SECONDS
             log=target/qemu/$scenario/hv.log
             if HV_QEMU_DIR=$RUNNER_TEMP/qemu-$fw HV_QEMU_EXTRA="-machine smm=off" \
               cargo xtask qemu "$scenario" --accel kvm >"$RUNNER_TEMP/logs/$scenario.out" 2>&1; then
@@ -164,10 +164,15 @@ jobs:
               outcome="firmware hang, three times"
             fi
             cp "$log" "$RUNNER_TEMP/logs/$scenario-hv.log" 2>/dev/null || true
+            cp "target/qemu/$scenario/root.log" "$RUNNER_TEMP/logs/$scenario-root.log" 2>/dev/null || true
             retries=$(grep -c 'booting again' "$RUNNER_TEMP/logs/$scenario.out" || true)
-            echo "  - $scenario: $outcome (firmware retries: $retries)" | tee -a "$probe"
+            echo "  - $scenario: $outcome in $((SECONDS - start)) s (firmware retries: $retries)" | tee -a "$probe"
             if [[ $outcome != passed ]]; then
-              tail -n 6 "$log" 2>/dev/null | cut -c1-160 | sed 's/^/    > /' | tee -a "$probe" || true
+              {
+                grep -m 3 -E '^error|missing|timed out' "$RUNNER_TEMP/logs/$scenario.out" | cut -c1-200 | sed 's/^/    xtask> /'
+                tail -n 6 "$log" 2>/dev/null | cut -c1-160 | sed 's/^/    hv> /'
+                tail -n 4 "target/qemu/$scenario/root.log" 2>/dev/null | cut -c1-160 | sed 's/^/    root> /'
+              } | tee -a "$probe" || true
             fi
           done
 
