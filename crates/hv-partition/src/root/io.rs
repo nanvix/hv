@@ -3,8 +3,9 @@
 
 //! The root's port I/O policy (docs/architecture/root-partition.md): the root drives every device
 //! natively, except at the ports that hv owns or polices.
-//! - COM1, while hv's console uses it (docs/architecture/consoles-and-logging.md): the root finds
-//!   no UART there, since reads return all ones and writes are dropped.
+//! - The UART of hv's serial console, at whichever COM port hv.toml's `serial` puts it
+//!   (docs/architecture/consoles-and-logging.md): the root finds no UART there, since reads return
+//!   all ones and writes are dropped.
 //! - The ACPI PM1 control registers: hv drops the root's sleep requests, except power-off (S5).
 //!   Suspend (S3) and hibernation (S4) would resume the platform without hv.
 //! - The SMI command port: hv drops the root's S4BIOS requests, with which the firmware would
@@ -17,10 +18,8 @@ pub mod spec;
 
 verus! {
 
-/// COM1's ports, 3F8H to 3FFH.
-pub const COM1: u16 = 0x3f8;
-
-pub const COM1_LEN: u16 = 8;
+/// The ports of a UART, from its base: the 8 registers of a 16550, such as COM1's, 3F8H to 3FFH.
+pub const UART_LEN: u16 = 8;
 
 /// A PM1 control register's SLP_TYP (bits 12:10) and SLP_EN (bit 13), in its second byte.
 pub const SLP_TYP_SHIFT: u32 = 2;
@@ -46,8 +45,9 @@ pub struct Smi {
 /// What the root's I/O view depends on.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
-    /// hv's console owns COM1 (hv.toml's `serial`).
-    pub com1: bool,
+    /// The base port of the UART of hv's serial console, whose `UART_LEN` ports hv owns (hv.toml's
+    /// `serial`: COM1, 3F8H, by default), or `None` if hv has no serial console.
+    pub console: Option<u16>,
     /// The PM1a and PM1b control registers.
     pub pm1a: Option<Pm1>,
     pub pm1b: Option<Pm1>,
@@ -83,14 +83,15 @@ pub fn exits(port: u16, config: &Config) -> (r: bool)
     ensures
         r == spec::exits(port, *config),
 {
-    (config.com1 && overlaps(port as u32, 1, COM1, COM1_LEN)) || in_pm1(config.pm1a, port as u32, 1)
-        || in_pm1(config.pm1b, port as u32, 1) || in_smi(config.smi, port as u32, 1)
+    let port = port as u32;
+    in_uart(config.console, port, 1) || in_pm1(config.pm1a, port, 1) || in_pm1(config.pm1b, port, 1)
+        || in_smi(config.smi, port, 1)
 }
 
 /// What hv does with the root's access of `size` bytes at `port`, an IN if `write` is `None` and
-/// an OUT of `write` otherwise: for an access that touches a port hv owns or polices, which exits,
-/// what the policy says; for an access that wraps past FFFFh, which exits too, `Gp`; for any
-/// other, `Forward`.
+/// an OUT of `write` otherwise: for an access that wraps past FFFFh, which exits, `Gp`; for one
+/// that touches a port hv owns or polices, which exits too, what the policy says; for any other,
+/// `Forward`.
 pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &Config) -> (o:
     Outcome)
     requires
@@ -98,7 +99,10 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
     ensures
         o == spec::handle(port, size, write, string, *config),
 {
-    if config.com1 && overlaps(port as u32, size, COM1, COM1_LEN) {
+    if port as u32 + size > PORTS {
+        return Outcome::Gp;
+    }
+    if in_uart(config.console, port as u32, size) {
         if string {
             return Outcome::Gp;
         }
@@ -106,9 +110,6 @@ pub fn handle(port: u16, size: u32, write: Option<u32>, string: bool, config: &C
             None => Outcome::Value(ones(size)),
             Some(_) => Outcome::Dropped,
         };
-    }
-    if port as u32 + size > PORTS {
-        return Outcome::Gp;
     }
     if string {
         return if in_pm1(config.pm1a, port as u32, size) || in_pm1(config.pm1b, port as u32, size)
@@ -158,6 +159,19 @@ fn overlaps(port: u32, size: u32, first: u16, len: u16) -> (r: bool)
         r == spec::overlaps(port as int, size as int, first as int, len as int),
 {
     port < first as u32 + len as u32 && (first as u32) < port + size
+}
+
+/// Whether the access of `size` bytes at `port` touches the UART at base port `console`.
+fn in_uart(console: Option<u16>, port: u32, size: u32) -> (r: bool)
+    requires
+        1 <= size <= 4,
+    ensures
+        r == spec::in_uart(console, port as int, size as int),
+{
+    match console {
+        Some(base) => overlaps(port, size, base, UART_LEN),
+        None => false,
+    }
 }
 
 /// Whether the access of `size` bytes at `port` touches PM1 control register `pm1`.

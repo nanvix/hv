@@ -8,6 +8,8 @@ extern crate alloc;
 mod acpi;
 mod ap;
 mod apic;
+#[cfg(feature = "test-child")]
+mod child_smoke;
 mod entry;
 mod exception;
 mod frames;
@@ -27,6 +29,7 @@ mod hypercall;
 mod idt;
 #[cfg(not(feature = "test-root"))]
 mod linux;
+mod locks;
 mod log;
 mod mce;
 mod memory;
@@ -59,10 +62,12 @@ use core::sync::atomic::Ordering;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
+use hv_acpi::lookup::{self, Tables};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_intrinsics::{cpu, cr};
 use hv_mm::frames::Frames;
+use hv_smp::tsc::Uncalibrated;
 
 use crate::log::{error, info};
 use crate::percpu::Role;
@@ -78,6 +83,10 @@ const CPUID_MCE: u32 = 1 << 7;
 /// where CPUID.01H:ECX\[26\] enumerates XSAVE.
 const CR4_OSXSAVE: u64 = 1 << 18;
 const CPUID_XSAVE: u32 = 1 << 26;
+
+/// CR0.CD and CR0.NW: hv runs with both clear, the processor's normal cache mode.
+const CR0_CD: u64 = 1 << 30;
+const CR0_NW: u64 = 1 << 29;
 
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
@@ -116,6 +125,17 @@ extern "C" fn main(boot_info: u64) -> ! {
     // no extended state of its own, so XCR0 holds only the root's: neither bit changes hv's running
     // state. The APs take this CR4 over, and each CPU's VMCSs return to it.
     unsafe { cr::write_cr4(cr::read_cr4() | mce | xsave) };
+    // Caches on and coherent, before the APs take this CR0 over (`trampoline`) and before any VM
+    // entry, which never loads CD or NW: firmware may leave either set, and with CD, NW stops the
+    // caches' coherency (SDM Vol. 3A, table 12-5), on which the state that hv's CPUs share relies.
+    // WBINVD first writes back what the caches held apart from memory.
+    let cr0 = cr::read_cr0();
+    if cr0 & (CR0_CD | CR0_NW) != 0 {
+        cpu::wbinvd();
+        // SAFETY: only CD and NW change, to the normal cache mode, and nothing in hv relies on its
+        // caches being off.
+        unsafe { cr::write_cr0(cr0 & !(CR0_CD | CR0_NW)) };
+    }
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
         stop::fatal(|| {});
@@ -127,6 +147,10 @@ extern "C" fn main(boot_info: u64) -> ! {
         "bootstrap processor: CPU {}, x2APIC ID {}",
         cpu.index, cpu.apic_id
     );
+    if cr::read_cr0() & (CR0_CD | CR0_NW) != 0 {
+        stop::fatal(|| error!("CR0.CD or CR0.NW stays set"));
+    }
+    info!("caches on: CR0.CD and CR0.NW clear");
     if !machine_checks {
         log::write(
             LogLevel::WARN,
@@ -138,13 +162,16 @@ extern "C" fn main(boot_info: u64) -> ! {
     let _boot = log::start_persistent(layout.persistent_log);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
+    // Firmware must have locked the registers that place memory and closed SMRAM, or the root
+    // could remap memory around hv or write SMM code (docs/architecture/boot.md, "VT-d first").
+    locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
     let (dmar, io) = {
         let memory = acpi::Memory::new(&boot);
-        let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
+        let tables = match lookup::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
-            Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
+            Err(error) => stop::fatal(|| error!("{}", lookup::Refusal(error))),
         };
         survey(&tables, boot.entry.identity_end);
         let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
@@ -205,12 +232,19 @@ extern "C" fn main(boot_info: u64) -> ! {
     unsafe {
         vmx_smoke::run(cpu)
     };
+    #[cfg(feature = "test-child")]
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe {
+        child_smoke::run(cpu)
+    };
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
     mitigation::enumerate(cpu);
+    mitigation::settle(cpu);
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
+    locks::check_cpus(boot.unsafe_settings);
     mitigation::share();
     // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
     // comes after this: none holds its VMX state yet.
@@ -219,6 +253,13 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
     unsafe {
         vmx_smoke::adopt(cpu)
+    };
+    #[cfg(feature = "test-child")]
+    // SAFETY: this is the bootstrap processor's data, and no root vCPU holds its VMX state yet.
+    unsafe {
+        child_smoke::migrate(cpu);
+        child_smoke::delivery_loop(cpu);
+        child_smoke::interrupt(cpu);
     };
     for cpu in percpu::cpus()
         .iter()
@@ -248,6 +289,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
+            partition_cap: boot.hv.partition_cap(),
         },
     );
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
@@ -288,7 +330,7 @@ fn partitions(_: Frames, _: Option<root::RootSpace>, _: RootDomain, _: u32) {
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
 /// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
 /// place.
-fn survey(tables: &acpi::Tables, identity_end: u64) {
+fn survey(tables: &Tables, identity_end: u64) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -311,10 +353,8 @@ fn survey(tables: &acpi::Tables, identity_end: u64) {
     // SAFETY: no AP runs yet.
     let more = unsafe { percpu::list(&tables.madt) };
     if more != 0 {
-        error!(
-            "{more} more processors than the {} that hv runs on",
-            percpu::MAX_CPUS
-        );
+        let max = percpu::MAX_CPUS;
+        error!("{}", hv_smp::topology::More { more, max });
     }
     let cpus = percpu::cpus();
     let siblings = cpus.iter().filter(|cpu| cpu.role == Role::Sibling);
@@ -326,7 +366,7 @@ fn survey(tables: &acpi::Tables, identity_end: u64) {
     let Some((tsc_hz, source)) =
         tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
     else {
-        stop::fatal(|| error!("no way to calibrate the TSC"));
+        stop::fatal(|| error!("{Uncalibrated}"));
     };
     info!(
         "TSC: {}.{:03} MHz, from {source:?}",

@@ -74,6 +74,8 @@ mod proofs;
 pub mod regs;
 #[cfg(verus_keep_ghost)]
 mod spec;
+#[cfg(test)]
+mod tests;
 mod translate;
 pub mod xsave;
 
@@ -168,7 +170,9 @@ fn release_one(frames: &mut Frames, p: u16, f: u64)
 }
 
 /// Takes a free frame of the pool for partition `p`, whose physical address a slot word can hold,
-/// or nothing, changing nothing.
+/// or nothing, changing nothing. Frame 0 is the only free frame that a slot word can't hold. A take
+/// that finds such a frame on top of the pool's free frames takes the next one instead, and puts
+/// the first back on top, so a frame 0 that the root deposits keeps no other frame from its VPs.
 fn take_one(frames: &mut Frames, p: u16) -> (r: Option<u64>)
     requires
         old(frames).wf(),
@@ -189,19 +193,46 @@ fn take_one(frames: &mut Frames, p: u16) -> (r: Option<u64>)
             None => final(frames)@ == old(frames)@,
         },
 {
-    match frames.take(p) {
-        Ok(f) => {
-            if f == 0 || f >= 0x100_0000_0000 {
-                release_one(frames, p, f);
+    let f = match frames.take(p) {
+        Ok(f) => f,
+        Err(_) => return None,
+    };
+    if 0 < f && f < 0x100_0000_0000 {
+        return Some(f);
+    }
+    let ghost mid = frames@;
+    let next = frames.take(p);
+    proof {
+        if let Ok(g) = next {
+            assert(mid[g as nat] == (FrameState::HvPool { user: None }));
+            assert(g != f);
+        }
+    }
+    release_one(frames, p, f);
+    match next {
+        Ok(g) => {
+            if 0 < g && g < 0x100_0000_0000 {
+                proof {
+                    assert(frames@ =~= old(frames)@.insert(
+                        g as nat,
+                        FrameState::HvPool { user: Some(p as nat) },
+                    ));
+                }
+                Some(g)
+            } else {
+                release_one(frames, p, g);
                 proof {
                     assert(frames@ =~= old(frames)@);
                 }
                 None
-            } else {
-                Some(f)
             }
         },
-        Err(_) => None,
+        Err(_) => {
+            proof {
+                assert(frames@ =~= old(frames)@);
+            }
+            None
+        },
     }
 }
 

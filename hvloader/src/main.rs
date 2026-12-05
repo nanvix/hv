@@ -1,5 +1,7 @@
 //! hvloader: the UEFI application that loads hv and the root partition's payloads, and then hands
-//! the machine over to hv. The boot protocol is in `hv_abi::boot`.
+//! the machine over to hv. The boot protocol is in `hv_abi::boot`. For the bare-metal ladder, it
+//! also follows a one-shot choice of the boot, and starts the root's kernel without hv in native
+//! mode (docs/bare-metal.md, "Unattended runs").
 
 #![no_std]
 #![no_main]
@@ -9,6 +11,7 @@ extern crate alloc;
 mod error;
 mod handoff;
 mod memory;
+mod native;
 mod persist;
 mod platform;
 mod volume;
@@ -22,13 +25,14 @@ use hv_abi::boot::{
 };
 use hvloader_core::config::{self, Config};
 use hvloader_core::elf::Image;
+use hvloader_core::oneshot::{self, Choice};
 use uefi::{Status, entry, println};
 
 use crate::error::{Error, Result};
-use crate::memory::{Handover, Pages};
+use crate::memory::{Allocation, Handover, Pages};
 use crate::volume::Volume;
 
-/// hvloader's configuration, on the boot volume.
+/// hvloader's configuration, on the boot volume, unless the one-shot names a variant's.
 const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
 
 /// The highest address that the AP startup pages may include: below the top 1 KiB of the 640 KiB
@@ -49,13 +53,61 @@ fn main() -> Status {
 }
 
 fn run() -> Result<Infallible> {
-    // First: every later allocation could take, and zero, the previous boot's log.
+    // First: every later allocation could take, and zero, the previous boot's log. The region
+    // stays claimed through every boot that hvloader tries, until it hands it over to hv.
     let log_region = persist::claim();
+    let persistent_log = log_region
+        .as_ref()
+        .map_or_else(PhysRange::default, Allocation::range);
     let mut volume = Volume::open()?;
-    let config = read_config(&mut volume)?;
+    let Err(error) = match take_oneshot(&mut volume) {
+        Some(Choice::Hv(variant)) => {
+            println!("hvloader: the one-shot chooses hv {variant}");
+            boot_hv(volume, &oneshot::config(&variant), persistent_log)
+        }
+        Some(Choice::Native) => {
+            println!("hvloader: the one-shot chooses native");
+            boot_native(volume, persistent_log)
+        }
+        None => return boot_hv(volume, CONFIG_PATH, persistent_log),
+    };
+    // Returning to the firmware could boot the machine's own OS, and stall the ladder.
+    println!("hvloader: {error}");
+    println!(
+        "hvloader: the one-shot's boot failed before hand-over, so hvloader boots the default"
+    );
+    boot_hv(Volume::open()?, CONFIG_PATH, persistent_log)
+}
+
+/// Reads and deletes the one-shot, if there is one. hvloader follows it only once it's gone from
+/// the disk, so that a boot that fails doesn't come back to the same choice.
+fn take_oneshot(volume: &mut Volume) -> Option<Choice> {
+    let contents = volume
+        .take(oneshot::PATH, oneshot::MAX_LEN + 1)
+        .inspect_err(|error| println!("hvloader: {error}; hvloader ignores the one-shot"))
+        .ok()??;
+    let choice = Choice::parse(&contents);
+    if choice.is_none() {
+        println!(
+            "hvloader: the one-shot is neither `native` nor `hv <variant>`; hvloader ignores it"
+        );
+    }
+    choice
+}
+
+/// Starts the root's kernel without hv, as `\EFI\hv\hv.toml`'s `[root]` says, with the persistent
+/// log region that `run` claimed kept from it.
+fn boot_native(mut volume: Volume, persistent_log: PhysRange) -> Result<Infallible> {
+    let config = read_config(&mut volume, CONFIG_PATH)?;
+    native::boot(&mut volume, &config.root, persistent_log)
+}
+
+/// Boots hv as the configuration at `path` says, with the persistent log region that `run`
+/// claimed.
+fn boot_hv(mut volume: Volume, path: &str, persistent_log: PhysRange) -> Result<Infallible> {
+    let config = read_config(&mut volume, path)?;
     // What hvloader allocates for hv; returning to the firmware frees it.
     let mut handover = Handover::default();
-    let persistent_log = log_region.map_or_else(PhysRange::default, |region| handover.add(region));
     let mut file = volume.read(&config.hv.image)?;
     let image = Image::parse(file.bytes())
         .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
@@ -133,6 +185,10 @@ fn run() -> Result<Infallible> {
                 UnsafeSettings::VTD_WITHOUT_CATCH_ALL
             } else {
                 0
+            } | if config.hv.unsafe_unlocked_platform {
+                UnsafeSettings::UNLOCKED_PLATFORM
+            } else {
+                0
             },
             reserved: 0,
         },
@@ -141,11 +197,12 @@ fn run() -> Result<Infallible> {
     handoff::enter(info, entry_point, handover)
 }
 
-fn read_config(volume: &mut Volume) -> Result<Config> {
-    let mut file = volume.read(CONFIG_PATH)?;
-    let text = str::from_utf8(file.bytes())
-        .map_err(|_| Error::new(format_args!("{CONFIG_PATH}: not UTF-8")))?;
-    config::parse(text).map_err(|error| Error::new(format_args!("{CONFIG_PATH}: {error}")))
+fn read_config(volume: &mut Volume, path: &str) -> Result<Config> {
+    println!("hvloader: configuration {path}");
+    let mut file = volume.read(path)?;
+    let text =
+        str::from_utf8(file.bytes()).map_err(|_| Error::new(format_args!("{path}: not UTF-8")))?;
+    config::parse(text).map_err(|error| Error::new(format_args!("{path}: {error}")))
 }
 
 /// Reads one of the root's payloads, for hv.

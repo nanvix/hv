@@ -182,6 +182,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "efi-stub"
+version = "0.1.0"
+dependencies = [
+ "uefi",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -259,6 +266,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-bm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "hv-bm-format"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+ "hv-console",
+]
+
+[[package]]
+name = "hv-bm-probe"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hv-acpi",
+ "hv-boot",
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "hv-bm-replay"
+version = "0.1.0"
+dependencies = [
+ "hv-abi",
+ "hv-acpi",
+ "hv-bm-format",
+ "hv-boot",
+ "hv-iommu",
+ "hv-mm",
+]
+
+[[package]]
 name = "hv-boot"
 version = "0.1.0"
 dependencies = [
@@ -318,8 +368,10 @@ dependencies = [
 name = "hv-iommu"
 version = "0.1.0"
 dependencies = [
+ "hv-acpi",
  "hv-hwspec",
  "hv-intrinsics",
+ "hv-mm",
  "hv-paging",
  "vstd",
 ]
@@ -385,6 +437,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-svm"
+version = "0.1.0"
+dependencies = [
+ "hv-hwspec",
+ "hv-virt",
+ "vstd",
+]
+
+[[package]]
 name = "hv-testvmm"
 version = "0.1.0"
 dependencies = [
@@ -434,6 +495,7 @@ dependencies = [
  "hv-hypercall",
  "hv-intrinsics",
  "hv-mm",
+ "hv-paging",
  "hv-partition",
  "hv-shootdown",
  "hv-spec",
@@ -466,6 +528,7 @@ dependencies = [
  "hv-abi",
  "hvloader-core",
  "uefi",
+ "uefi-raw",
 ]
 
 [[package]]

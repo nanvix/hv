@@ -10,6 +10,7 @@ mod boot;
 mod control;
 mod cpuid;
 mod dispatch;
+mod dma;
 mod exceptions;
 mod ipi;
 mod isolation;
@@ -23,6 +24,7 @@ mod sipi;
 mod sleep;
 mod smp;
 mod supported;
+mod translate;
 mod world;
 mod zeroing;
 
@@ -41,8 +43,8 @@ pub const EVERY_CPU: &[Case] = &[
 ];
 
 /// The BSP's cases: the boot checks, every CPU's cases, then the APs, which run them too, INIT and
-/// SIPI on the APs, fixed IPIs between all the CPUs, the hypercalls, and last the sleep requests,
-/// which suspend the machine if they get through.
+/// SIPI on the APs, fixed IPIs between all the CPUs, the hypercalls, a device's DMA, and last the
+/// sleep requests, which suspend the machine if they get through.
 pub const BSP: [&[Case]; 3] = [
     &[("boot", boot::run)],
     EVERY_CPU,
@@ -54,9 +56,11 @@ pub const BSP: [&[Case]; 3] = [
         ("supported", supported::run),
         ("memory", memory::run),
         ("dispatch", dispatch::run),
+        ("translate", translate::run),
         ("zeroing", zeroing::run),
         ("isolation", isolation::run),
         ("world", world::run),
+        ("dma", dma::run),
         ("sleep", sleep::run),
     ],
 ];

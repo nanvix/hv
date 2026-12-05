@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 use core::{fmt, ptr, slice};
 
 use hv_abi::boot::{BootInfo, PAGE_SIZE, PhysRange};
+use hv_acpi::lookup;
 use hv_acpi::root_view;
 use hv_acpi::root_view::reserved::{self, Reserved, ReservedKind};
 use hv_boot::linux::block::{self, Root};
@@ -27,7 +28,7 @@ use hv_boot::linux::efi::{self, Tables};
 use hv_boot::linux::entry::Entry;
 use hv_boot::linux::layout::{self, Loaded};
 use hv_boot::linux::place::Span;
-use hv_boot::linux::{header, memmap, overlay};
+use hv_boot::linux::{NoRoot, header, memmap, overlay};
 use hv_boot::regions::Region as MapRegion;
 use hv_mm::table::{FrameTable, Owner};
 use hv_partition::root::cr::{actual_cr0, actual_cr4};
@@ -53,6 +54,9 @@ enum Error {
     Acpi(hv_acpi::Error),
     /// The e820 map could be longer than an EFI memory map that Linux maps early.
     Map(usize),
+    /// The boot pool can't spare the storage for overlaying the reserved ranges on the map: room
+    /// for this many entries, twice.
+    Memory(usize),
     /// The root's RAM has no room for an object.
     Layout(layout::Error),
     /// The boot block can't be written: hv refuses the command line.
@@ -63,8 +67,12 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Kernel(error) => write!(f, "it isn't a bzImage that hv boots: {error:?}"),
-            Self::Acpi(error) => write!(f, "the root's ACPI view: {error:?}"),
+            Self::Acpi(error) => write!(f, "{}", root_view::Refusal(*error)),
             Self::Map(entries) => write!(f, "its e820 map could have {entries} entries"),
+            Self::Memory(entries) => write!(
+                f,
+                "the boot pool can't spare two maps of {entries} entries for its e820 map"
+            ),
             Self::Layout(object) => write!(f, "the root's RAM has no room for: {object:?}"),
             Self::Block(error) => write!(f, "the boot block: {error:?}"),
         }
@@ -82,7 +90,7 @@ pub fn load(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Optio
     match prepare(boot, regions, table) {
         Ok(entry) => Some(entry),
         Err(reason) => {
-            error!("the root kernel can't boot: {reason}; hv runs no root");
+            error!("{}", NoRoot(reason));
             None
         }
     }
@@ -107,7 +115,7 @@ fn prepare(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Result
     let base = e820::build(&memmap::restrict(&memmap::from_regions(regions), &own));
     let memory = acpi::Memory::new(boot);
     let rsdp = boot.firmware.acpi_rsdp;
-    let dmar = acpi::tables(&memory, rsdp).map_err(Error::Acpi)?.dmar;
+    let dmar = lookup::tables(&memory, rsdp).map_err(Error::Acpi)?.dmar;
     let view_len = root_view::max_len(&memory, rsdp).map_err(Error::Acpi)?;
     if view_len > u64::from(u32::MAX) {
         return Err(Error::Acpi(hv_acpi::Error::Space));
@@ -188,7 +196,16 @@ fn prepare(boot: &BootInfo, regions: &[MapRegion], table: &FrameTable) -> Result
         end: layout.firmware.end,
         kind: Kind::Reserved,
     });
-    let map = e820::build(&overlay::overlay_all(&base, &overlays));
+    // The overlays' storage, taken up front: each step's map has 2 entries more than the last at
+    // most, and the heap never takes back what a step leaves behind.
+    let room = base.len() + 2 * overlays.len();
+    let (mut overlaid, mut scratch) = (Vec::new(), Vec::new());
+    overlaid
+        .try_reserve_exact(room)
+        .and_then(|()| scratch.try_reserve_exact(room))
+        .map_err(|_| Error::Memory(room))?;
+    overlay::overlay_all(&base, &overlays, &mut overlaid, &mut scratch);
+    let map = e820::build(&overlaid);
     if map.len() > most {
         return Err(Error::Map(map.len()));
     }
