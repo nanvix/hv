@@ -16,7 +16,7 @@ use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 
-use crate::block::events::spec::virtual_interrupt;
+use crate::block::events::spec::{virtual_interrupt, window_intercepts};
 use crate::block::spec::frame_ok;
 use crate::block::{Block, SVME};
 use crate::view::spec::{attributes, vmcb_attributes};
@@ -180,6 +180,8 @@ pub proof fn lemma_controls_ok(caps: SvmCaps, shared: Shared, b: Block)
     let (m, root, w, pw) = (c.intercept_misc2, c.nested_cr3, shared.phys_width, caps.phys_width);
     lemma_map_ok(caps, c.iopm_base_pa, 0x3000, w);
     lemma_map_ok(caps, c.msrpm_base_pa, 0x2000, w);
+    // The windows add nothing at 010h, so VMRUN's intercept is the one that each entry sets.
+    assert(window_intercepts(b.guest()).1 == 0u32);
     assert((((m | 1) | 0u32) as u64) & (1u64 << 0u64) != 0 && 0u64 & (1u64 << 31u64) == 0)
         by (bit_vector);
     assert(0u64 & !1u64 == 0 && 1u64 & !1u64 == 0) by (bit_vector);
