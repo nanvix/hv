@@ -252,7 +252,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv
         // checks that XRSTORS takes its header and MXCSR for the VP's components. No processor
         // writes one that it doesn't; if one did, the run ends as a shutdown, with the area in its
-        // initial configuration, so that no parked VP holds an area that hv can't load.
+        // initial configuration, so that no parked VP holds an area that hv can't load. The
+        // register page, which the host rewrote as it left, then keeps the run's XMM registers,
+        // which a VP parked shut doesn't load before its VMM sets its state again.
         let ghost run_left = rec.block;
         let e = rec.limits.features;
         let area: &XsaveArea = ptr_ref(
