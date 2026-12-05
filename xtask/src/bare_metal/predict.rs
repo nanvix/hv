@@ -93,8 +93,12 @@ pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Co
                     (None, _) => Some("hv stopped before its persistent log started".to_owned()),
                     (Some(_), Some(stop)) if Some(stop) == message => None,
                     // A check whose line the records can't say matches a stop that no other check
-                    // names.
-                    (Some(_), Some(stop)) if message.is_none() && !named(stop, id) => None,
+                    // names, but BootInfo's stops hv before any log of it survives.
+                    (Some(_), Some(stop))
+                        if message.is_none() && id != BEFORE_LOG && !named(stop, id) =>
+                    {
+                        None
+                    }
                     (Some(_), Some(stop)) => Some(format!("hv stopped on `{stop}`")),
                     (Some(_), None) => Some("hv didn't stop".to_owned()),
                 };
