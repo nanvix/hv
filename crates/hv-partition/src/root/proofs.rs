@@ -91,8 +91,8 @@ pub open spec fn smi(c: io::Config) -> Option<intercepts::Smi> {
     }
 }
 
-/// The root's intercepts as hv-spec describes them, under VMX: the MSR table, the CR4 bits that hv
-/// owns, CR0.NW, which hv never sets for the root (`cr::proofs::lemma_cr0_write_exits` and
+/// The root's intercepts as hv-spec describes them, under VMX: Intel's MSR table, the CR4 bits that
+/// hv owns, CR0.NW, which hv never sets for the root (`cr::proofs::lemma_cr0_write_exits` and
 /// `lemma_cr0_nw`), so the processor's stays as clear as boot left it, the exit decisions
 /// (`lemma_answers`), and port policy `c`, with what boot found about the platform's sleep
 /// registers: whether the PM1 control registers are its only ones (`pm1_only`), and the FADT's SMI
