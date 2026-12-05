@@ -44,7 +44,7 @@ fn facs(flags: u32) -> Vec<u8> {
 }
 
 /// A table with this signature and body, whose header names hv's tests and whose checksum holds.
-fn sdt(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
+pub fn sdt(signature: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let length = u32::try_from(36 + body.len()).unwrap().to_le_bytes();
     let header = [
         &signature[..],
@@ -341,7 +341,7 @@ fn records_why_it_cant_read_the_regions() {
 }
 
 /// The fixture's RSDP, pointing at an XSDT at `xsdt`.
-fn rsdp_to(xsdt: u64) -> Vec<u8> {
+pub fn rsdp_to(xsdt: u64) -> Vec<u8> {
     let mut rsdp = fs::read(fixtures("q35").join("RSDP.dat")).unwrap();
     rsdp[24..32].copy_from_slice(&xsdt.to_le_bytes());
     rsdp[32] = 0;
