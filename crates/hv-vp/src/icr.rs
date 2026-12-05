@@ -8,7 +8,9 @@
 //! each root vCPU that it addresses, in physical destination mode, so shorthands, broadcasts, and
 //! logical destinations are expanded over the root's vCPUs. The root's IPIs thus never reach a
 //! CPU without a root vCPU, such as a parked SMT sibling, and the root never sends INIT or SIPI to
-//! a CPU itself.
+//! a CPU itself. A logical destination names the logical x2APIC IDs that x2APIC mode derives from
+//! the x2APIC IDs (`ldr_of`). hv checks each root CPU's LDR against them at boot, and where one
+//! differs, it refuses the root's IPIs to logical IDs (`logical_ids`) with #GP instead.
 
 use vstd::prelude::*;
 
@@ -140,13 +142,11 @@ fn addresses(cpus: &[Option<u32>], sender: u32, icr: u64, cpu: usize) -> (r: boo
     };
     proof {
         proofs::lemma_fields(icr);
-        proofs::lemma_logical_id(target);
     }
     let dest = icr >> 32u64;
     match (icr >> 18u64) & 3 {
         0 => {
-            let id = target as u64;
-            let ldr = (((id >> 4u64) & 0xffff) << 16u64) | (1u64 << (id & 0xf));
+            let (id, ldr) = (target as u64, ldr_of(target));
             if dest == 0xffff_ffff {
                 true
             } else if icr & 0x800 == 0 {
@@ -159,6 +159,33 @@ fn addresses(cpus: &[Option<u32>], sender: u32, icr: u64, cpu: usize) -> (r: boo
         2 => true,
         _ => target != sender,
     }
+}
+
+/// Whether the IPI of ICR value `icr` addresses logical x2APIC IDs: a logical-mode destination
+/// without a shorthand, other than the broadcast FFFF_FFFFH, which addresses every local APIC in
+/// either mode (hv-hwspec's `apic::ipi_addresses`).
+pub fn logical_ids(icr: u64) -> (r: bool)
+    ensures
+        r == (icr_shorthand(icr) == 0 && icr_logical(icr) && icr_destination(icr) != 0xffff_ffff),
+{
+    proof {
+        proofs::lemma_fields(icr);
+    }
+    (icr >> 18u64) & 3 == 0 && icr & 0x800 != 0 && icr >> 32u64 != 0xffff_ffff
+}
+
+/// The logical x2APIC ID that x2APIC mode derives from x2APIC ID `id`, as its LDR reads
+/// (hv-hwspec's `apic::logical_id`): the one by which the emulation decodes logical destinations.
+/// hv checks at boot that each root CPU's LDR reads it.
+pub fn ldr_of(id: u32) -> (r: u64)
+    ensures
+        r == logical_id(id),
+{
+    proof {
+        proofs::lemma_logical_id(id);
+    }
+    let id = id as u64;
+    (((id >> 4u64) & 0xffff) << 16u64) | (1u64 << (id & 0xf))
 }
 
 } // verus!
