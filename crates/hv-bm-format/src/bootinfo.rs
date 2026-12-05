@@ -268,6 +268,13 @@ impl<'a> Writer<'a> {
         &buffer[..len + HEADER]
     }
 
+    /// Returns the record without the end marker, for a writer that doesn't write every section
+    /// yet: readers then take a section that it lacks as unknown, not as the machine's lack of it.
+    pub fn unfinished(self) -> &'a [u8] {
+        let Self { buffer, len, .. } = self;
+        &buffer[..len]
+    }
+
     /// Takes the next `size` bytes of the buffer for the record, short of the end marker's.
     fn reserve(&mut self, size: usize) -> Result<&mut [u8], Rejected> {
         let room = self.buffer.len() - HEADER;
