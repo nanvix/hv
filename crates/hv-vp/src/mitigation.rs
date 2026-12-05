@@ -40,7 +40,9 @@
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
 //! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
 //! does between CPUs, so only the CPUs that enumerate the boot CPU's controls of the MSR run
-//! children (`Enumerated::same_controls`).
+//! children (`Enumerated::same_controls`). Nor do the AMD CPUs below v0's floor, Zen 2, whose only
+//! control of speculative store bypass is outside the MSR (`Enumerated::below_floor`): the root
+//! still runs there (`Enumerated::runs_children`).
 //!
 //! Some mitigations need what only the CPU's microcode gives, such as IBPB, or VERW that clears
 //! the buffers. Where a CPU lacks it, hv still runs children there, and warns of each gap that
@@ -395,6 +397,32 @@ impl Enumerated {
         &&& (0x10 <= self.model() <= 0x1f || 0x60 <= self.model() <= 0xaf)
     }
 
+    /// The CPU is below v0's floor for AMD's CPUs, Zen 2: it's AMD's and of a family before 17h,
+    /// a Zen 1, or Hygon's family 18h, which is Zen 1's design, on bare metal. Their only control
+    /// of speculative store bypass is the family-specific LS_CFG's, not IA32_SPEC_CTRL's SSBD,
+    /// which moves with a VP, so they run no children. The floor goes by family and model, not by
+    /// what CPUID enumerates, since a hypervisor may hide IA32_SPEC_CTRL's controls on any CPU.
+    /// Under a hypervisor, which may report any family, as QEMU's TCG reports AMD's family 6, the
+    /// outer hypervisor's offer decides instead, under the rule for missing microcode.
+    pub open spec fn spec_below_floor(self) -> bool {
+        &&& self.amd()
+        &&& !self.hypervisor()
+        &&& (self.family() < 0x17 || self.family() == 0x18 || self.zen1())
+    }
+
+    /// Whether the CPU is below v0's floor for AMD's CPUs, as `spec_below_floor` says.
+    #[verifier::when_used_as_spec(spec_below_floor)]
+    pub fn below_floor(self) -> (r: bool)
+        ensures
+            r == self.below_floor(),
+    {
+        let family = self.family();
+        let model = self.model();
+        let outer = self.leaf1_ecx & HYPERVISOR != 0;
+        let zen1 = family == 0x17 && (model <= 0x2f || (0x50..=0x5f).contains(&model));
+        self.amd() && !outer && (family < 0x17 || family == 0x18 || zen1)
+    }
+
     /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.
     pub open spec fn hypervisor(self) -> bool {
         self.leaf1_ecx & HYPERVISOR != 0
@@ -534,6 +562,16 @@ impl Enumerated {
         self.leaf7_edx & SPEC_CTRL_MSR == e.leaf7_edx & SPEC_CTRL_MSR && self.leaf7_2_edx
             & SPEC_CTRL_CONTROLS == e.leaf7_2_edx & SPEC_CTRL_CONTROLS && self.leaf8000_0008_ebx
             & AMD_SPEC_CTRL_CONTROLS == e.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS
+    }
+
+    /// Whether this CPU may run children, where `boot` is the bootstrap processor's record: it
+    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and it isn't below
+    /// v0's floor for AMD's CPUs (`below_floor`).
+    pub fn runs_children(self, boot: Enumerated) -> (r: bool)
+        ensures
+            r == (self.controls() == boot.controls() && !self.below_floor()),
+    {
+        boot.same_controls(self) && !self.below_floor()
     }
 
     /// The mitigations for this CPU: IBPB where the CPU has it; on Intel's CPUs, the L1D flush where

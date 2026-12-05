@@ -655,6 +655,80 @@ fn zen_1_and_zen_2_take_their_fixes_by_model() {
 }
 
 #[test]
+fn amd_cpus_below_zen_2_run_the_root_but_no_children() {
+    let cpu = |family: u32, model: u32| Enumerated {
+        leaf1_eax: leaf1(family, model),
+        ..amd_cpu(family)
+    };
+    for (family, model) in [
+        (0x10, 0x02),
+        (0x15, 0x02),
+        (0x16, 0x30),
+        (0x17, 0x01),
+        (0x17, 0x08),
+        (0x17, 0x18),
+        (0x17, 0x2f),
+        (0x17, 0x50),
+        (0x17, 0x5f),
+    ] {
+        let e = cpu(family, model);
+        assert!(e.below_floor(), "family {family:#x}, model {model:#x}");
+        assert!(!e.runs_children(e), "family {family:#x}, model {model:#x}");
+        assert!(
+            SpecCtrl::shared(&[e]).covers(e),
+            "the root still runs there"
+        );
+    }
+    let hygon = Enumerated {
+        vendor: vendor(b"HygonGenuine"),
+        ..cpu(0x18, 0x01)
+    };
+    assert!(
+        hygon.below_floor() && !hygon.runs_children(hygon),
+        "Hygon's family 18h is Zen 1's design"
+    );
+    for (family, model) in [
+        (0x17, 0x30),
+        (0x17, 0x71),
+        (0x17, 0xa0),
+        (0x19, 0x01),
+        (0x19, 0x61),
+        (0x1a, 0x02),
+    ] {
+        let e = cpu(family, model);
+        assert!(!e.below_floor(), "family {family:#x}, model {model:#x}");
+        assert!(e.runs_children(e), "family {family:#x}, model {model:#x}");
+    }
+    let zen2 = cpu(0x17, 0x31);
+    let with_psfd = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_PSFD,
+        ..zen2
+    };
+    assert!(
+        !with_psfd.runs_children(zen2),
+        "above the floor, the controls must still be the boot CPU's"
+    );
+    let nested = |e: Enumerated| Enumerated {
+        leaf1_ecx: HYPERVISOR,
+        ..e
+    };
+    for e in [cpu(0x17, 0x01), cpu(0x6, 0x6), hygon] {
+        assert!(
+            !nested(e).below_floor() && nested(e).runs_children(nested(e)),
+            "under a hypervisor, such as QEMU's TCG with AMD's family 6, the offer decides"
+        );
+    }
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0xf, 0x04),
+        ..INTEL
+    };
+    assert!(
+        !intel.below_floor() && intel.runs_children(intel),
+        "the floor is AMD's"
+    );
+}
+
+#[test]
 fn lfence_is_made_serializing_on_amd_unless_it_always_is() {
     assert!(amd_cpu(0x17).choose().lfence_serialize);
     let always = Enumerated {

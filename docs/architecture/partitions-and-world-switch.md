@@ -250,8 +250,15 @@ IBPB at every partition change and the RSB fill apply on AMD's CPUs too, and the
 a child also keeps the child's branch training from reaching the root's VMM (VMSCAPE). hv can't use Linux's safe RET
 against SRSO and Branch Type Confusion, whose return thunks stable Rust can't build, so it takes IBPB after a child's
 exits instead, as Linux's `spec_rstack_overflow=ibpb-vmexit` does. A guest disables speculative store bypass through
-`IA32_SPEC_CTRL`'s SSBD, which moves with its VP like the rest of the register. hv doesn't offer `VIRT_SSBD` in v0, so
-on the older CPUs whose only control is the family-specific `LS_CFG`, a guest can't.
+`IA32_SPEC_CTRL`'s SSBD, which moves with its VP like the rest of the register. hv doesn't offer `VIRT_SSBD` in v0, and
+the older CPUs whose only control is the family-specific `LS_CFG` are below v0's floor for AMD's CPUs, Zen 2 (the
+[SVM backend](svm-backend.md)'s provisional choice): AMD's families before 17h, Zen 1 (family 17h, models 00h to 2Fh
+and 50h to 5Fh), and Hygon's family 18h, which is Zen 1's design. They run the root but no children (hv-vp's verified
+`Enumerated::below_floor`), and each warns so as it starts. The root's Linux finds no control there that it can use,
+since the root's MSR policy denies `LS_CFG`, and reports the CPU vulnerable to speculative store bypass. The floor goes
+by family and model, since a nested host may hide `IA32_SPEC_CTRL`'s controls from CPUID on any CPU, and holds on bare
+metal only: under a hypervisor, which may report any family, as QEMU's TCG reports AMD's family 6, the outer
+hypervisor's offer decides, under the rule for missing microcode below.
 
 The fixes for Zen 1 and Zen 2 follow Linux's lists of models. Zen 2's fix against Zenbleed is set on every Zen 2,
 although the microcode fixes Zenbleed too on recent revisions; skipping it there is a later refinement for performance.
