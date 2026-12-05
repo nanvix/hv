@@ -14,6 +14,7 @@ mod tests;
 
 use anyhow::{Context, Result};
 use hv_acpi::fadt::{self, Fadt};
+use hv_acpi::hpet::Hpet;
 use hv_acpi::lookup::{self, Tables};
 use hv_acpi::root_view::reserved::{self, Reserved, ReservedKind};
 use hv_acpi::root_view::{self, AcpiMemory, RootView};
@@ -136,8 +137,9 @@ fn processors(cpus: &Cpus, roots: Option<&[u32]>) -> Prediction {
 }
 
 /// `survey-tsc`: CPUID gives the TSC's frequency, or hv measures it against the PM timer or the
-/// HPET. Only hv's boot shows whether a timer counts, and only hvloader's record whether the entry
-/// identity map holds the HPET's registers, so a measurement is `unknown`.
+/// HPET, whose registers must be where `Hpet::registers` takes them. Only hv's boot shows whether a
+/// timer counts, and only hvloader's record whether the entry identity map holds the HPET's
+/// registers, so a measurement is `unknown`.
 fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
     let leaf = |leaf: u32| {
         (ctx.cpu.cpuid(0, leaf, 0))
@@ -158,9 +160,11 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
         let measured = format!("hv measures the TSC against the PM timer at port {port:#x}");
         return Ok(Prediction::unknown(IDS[3], measured));
     }
-    if tables.hpet.is_some() {
-        let hpet = "hv measures the TSC against the HPET, if the entry identity map holds its \
-                    registers";
+    if let Some(registers) = tables.hpet.as_ref().and_then(Hpet::registers) {
+        let hpet = format!(
+            "hv measures the TSC against the HPET at {registers:#x}, if the entry identity map \
+             holds its registers"
+        );
         return Ok(Prediction::unknown(IDS[3], hpet));
     }
     Ok(Prediction::refuse(IDS[3], Uncalibrated.to_string()))

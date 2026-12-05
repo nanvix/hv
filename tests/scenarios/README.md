@@ -47,7 +47,7 @@ true` under `[hv]` (docs/architecture/boot.md, "VT-d first"). Nor does QEMU's q3
 that hv checks, so hv also refuses unless hv.toml sets `unsafe_unlocked_platform = true`. Every scenario's hv.toml
 must set both.
 The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do crash-reboot's, oneshot's two (the
-default one, which oneshot-fallback shares, and its variant's), native's, vtd-unsafe-quiet's
+default one, which oneshot-fallback shares, and its variant's), native's, ladder's, vtd-unsafe-quiet's
 (which logs errors only, to check that hv still warns about each setting), and the hv.toml that `[root] boot`
 generates. Only vtd-catch-all leaves out the first, and platform-locks the second, to check each refusal.
 
