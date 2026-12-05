@@ -233,6 +233,8 @@ pub open spec fn may_access(
 /// paging walk's update of accessed and dirty flags (`guest_walk_writes`). Each is a write to a
 /// guest-physical address, which EPT translates and checks as a write (§31.3.3.2). A sequence of
 /// writes takes them one at a time, each against the memory and the cached mappings of its time.
+/// A VM exit's save of the guest's state into the VMCS belongs to the exit, not to the guest, and
+/// `controls_modeled` rules out the exit's MSR-store list.
 /// *Premise:* Intel PT doesn't trace while the guest runs, since with "Intel PT uses guest
 /// physical addresses" 0, which `controls_modeled` requires, its output goes to the physical
 /// addresses that its MSRs name, outside EPT.
@@ -257,9 +259,10 @@ pub spec const GUEST_ACCESSED_DIRTY: u64 = 0x60_0000_0060;
 /// processor in context `ctx`, caching `tlb`: the walk only sets accessed and dirty flags in guest
 /// paging-structure entries, and never clears them (Vol. 3A §5.8). EPT checks each such write as a
 /// data write (§31.3.3.2, as `EptTranslation`'s permissions say), so it lands only where
-/// `guest_writes` lets a write land. The walks never write EPT's own entries, since `ept`'s model
-/// has EPT's accessed and dirty flags off (EPTP bit 6), "so that the processor never writes EPT
-/// entries".
+/// `guest_writes` lets a write land. EPT's own walks never update EPT entries, since `ept`'s model
+/// has EPT's accessed and dirty flags off (EPTP bit 6). A guest walk's write reaches a frame that
+/// holds EPT tables only where the guest's translations let it write that frame, which the
+/// caller's isolation of its tables must exclude.
 pub open spec fn guest_walk_writes(
     pre: PhysMem,
     post: PhysMem,
