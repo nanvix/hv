@@ -12,7 +12,7 @@ use crate::sys;
 use crate::testing::{ctx, file, json, scratch};
 
 /// hv-acpi's QEMU fixtures (crates/hv-acpi/tests/fixtures/README.md).
-fn fixtures(config: &str) -> PathBuf {
+pub fn fixtures(config: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../crates/hv-acpi/tests/fixtures")
         .join(config)
@@ -20,7 +20,7 @@ fn fixtures(config: &str) -> PathBuf {
 
 /// A sysfs tree under `dir/root` with the tables that Linux lists of QEMU's `config`: all but the
 /// RSDP, the RSDT, and the XSDT, which it doesn't list. The fixtures hold no DSDT or FACS.
-fn machine(dir: &Path, config: &str) -> Vec<(String, Vec<u8>)> {
+pub fn machine(dir: &Path, config: &str) -> Vec<(String, Vec<u8>)> {
     let mut tables = Vec::new();
     for entry in fs::read_dir(fixtures(config)).unwrap() {
         let path = entry.unwrap().path();
@@ -189,13 +189,13 @@ fn fails_where_linux_lists_no_tables() {
 
 /// q35's ACPI regions under OVMF: one with the tables, and the non-volatile storage that holds the
 /// FACS.
-const TABLES_REGION: (u64, u64, &str) = (0x7fb7_4000, 0x7fb7_f000, "ACPI Tables");
-const NVS_REGION: (u64, u64, &str) = (0x7fbd_d000, 0x7fbe_0000, "ACPI Non-volatile Storage");
+pub const TABLES_REGION: (u64, u64, &str) = (0x7fb7_4000, 0x7fb7_f000, "ACPI Tables");
+pub const NVS_REGION: (u64, u64, &str) = (0x7fbd_d000, 0x7fbe_0000, "ACPI Non-volatile Storage");
 
 /// QEMU's `config` under `dir/root`, beyond the tables that Linux lists: UEFI's configuration table
 /// with the RSDP, a memory map with RAM, `regions`, and MMIO, and physical memory with every
 /// captured table at its address, and stand-ins for the DSDT and the FACS where the FADT points.
-fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
+pub fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
     let root = dir.join("root");
     let addresses = fs::read_to_string(fixtures(config).join("addresses.txt")).unwrap();
     let mut placed = vec![(0x7fb7_a000, sdt(b"DSDT", &[])), (0x7fbd_d000, facs(0))];
@@ -231,7 +231,7 @@ fn firmware(dir: &Path, config: &str, regions: &[(u64, u64, &str)]) {
 }
 
 /// Writes `bytes` at `address` in the physical memory under `dir/root`.
-fn poke(dir: &Path, address: u64, bytes: &[u8]) {
+pub fn poke(dir: &Path, address: u64, bytes: &[u8]) {
     let mem = OpenOptions::new()
         .write(true)
         .open(sys::path(&dir.join("root"), "/dev/mem"));

@@ -17,7 +17,7 @@
 
 mod regions;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use std::fs;
 use std::io::ErrorKind;
@@ -35,7 +35,8 @@ use serde::Serialize;
 
 use crate::Ctx;
 use crate::sys;
-use regions::{Region, Regions};
+use regions::Region;
+pub use regions::Regions;
 
 /// Where Linux lists the tables, each in a file named by its signature, with an instance number
 /// if more than one table has the signature.
@@ -226,7 +227,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
 
 /// The RSDP's address that hvloader hands hv, from Linux's copy of UEFI's configuration table:
 /// `None` without one.
-fn rsdp_address(ctx: &Ctx) -> Result<Option<u64>> {
+pub fn rsdp_address(ctx: &Ctx) -> Result<Option<u64>> {
     let Some(systab) = sys::text(&ctx.root, SYSTAB)? else {
         return Ok(None);
     };
