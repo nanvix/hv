@@ -79,6 +79,8 @@ fn from_ept(rights: child::Rights) -> Rights {
 }
 
 impl AddressSpace for Space {
+    type F = hv_paging::ept::Ept;
+
     fn new(frames: &mut Frames, p: u16) -> Result<Self, NoMemory> {
         // SAFETY: the memory adopts only the child's tables, which come from the deposit pool:
         // RAM that hv uses for nothing else while the EPT holds it, and that hv's direct map

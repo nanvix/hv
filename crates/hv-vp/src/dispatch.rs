@@ -33,6 +33,8 @@ use crate::directory::slot::{Claim, Observed, Slot};
 use crate::inputs::lemma_kept_idle;
 use crate::inputs::{restore, take};
 use crate::record::Record;
+#[cfg(verus_only)]
+use crate::record::spec::{checkable, ready};
 
 #[cfg(test)]
 mod tests;
@@ -222,14 +224,29 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let mut claim = slot.run(claim, binding.cpu);
     let stop = {
         let rec = claim.get_mut();
+        // A checkable record stays checkable through the run: loading and clearing the block keep
+        // its guest state, canonical form, and filter, the host's switch keeps the block, and the
+        // run keeps it checkable (`child::run`).
+        let ghost ok = checkable(*rec, caps);
         cpu.load(&mut rec.block);
+        proof {
+            assert(ok ==> checkable(*rec, caps));
+        }
         if binding.stale(key, rec.last_cpu) {
             cpu.flush(Flush::Vp(CHILD_VPID));
         }
         host.enter(rec);
         let (stop, handled, entered) = run(cpu, rec, host);
         host.leave(rec);
+        let ghost left = rec.block;
         cpu.clear(&mut rec.block);
+        proof {
+            assert(ok ==> checkable(*rec, caps)) by {
+                if ok {
+                    assert(ready(left, caps));
+                }
+            }
+        }
         rec.last_cpu = Some(binding.cpu);
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);

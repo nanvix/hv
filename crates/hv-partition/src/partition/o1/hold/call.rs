@@ -32,7 +32,13 @@ use super::{CpuTrace, Timeline, lemma_hold_tags, runs_paired};
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// Between calls the quarantine is empty: no invalidation is pending, and a quarantined frame
     /// waits for the pending one.
     pub(in crate::partition) proof fn lemma_quiet_dead(&self, st: State, p: PartitionId, t: u64)

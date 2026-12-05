@@ -82,6 +82,7 @@ pub struct RootSpace {
 
 impl ports::RootEpt for RootSpace {
     type Mtrrs = Mtrrs;
+    type F = hv_paging::ept::Ept;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.ept
