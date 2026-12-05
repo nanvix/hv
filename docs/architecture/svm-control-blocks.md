@@ -150,8 +150,10 @@ sequenceDiagram
   that waited is taken right after VMRUN, in the guest. Every block intercepts machine checks, which the capabilities
   report as a forced exit: a CPU with HOST_MCE_OVERRIDE makes the machine checks that it can contain exit anyway,
   and some CPUs shut down on one that a guest with CR4.MCE clear takes (§15.12.18). So the backend reports machine
-  checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root
-  ([open points](svm-backend.md#open-points)).
+  checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root as a #MC.
+  hv's root loop reflects it through `hv-virt`'s `reflect::reflection`, as it does on VMX for a machine check that
+  failed the entry: the #MC goes first, an interrupt or NMI whose delivery it cut short waits, and an exception is
+  discarded, since its instruction runs again (#1542).
 - The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
   VM-entry checks, and also refuse what the backend couldn't load or give back as written: the view's bits that the
   VMCB can't hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and VMLOAD would
