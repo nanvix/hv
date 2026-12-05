@@ -1,6 +1,7 @@
 //! `cargo xtask qemu <scenario>`: boots a scenario in QEMU and checks its outcome (docs/PLAN.md
 //! sections 7.4 and 8.2).
 
+mod ladder;
 mod scenario;
 mod screen;
 
@@ -109,7 +110,13 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     command.args(["-nic", "none"]);
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
-    command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    // A ladder's stick runs as on the test machine, which has no isa-debug-exit: hv's fatal errors
+    // show the panic screen and reset, which reboots it through its plan's steps, and only its
+    // power-off ends the run.
+    let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
+    if !ladder {
+        command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    }
     // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump.
     let mut screen = match &scenario.screen {
         Some(screen) => Some(screen::Check::start(screen, &dir)?),
@@ -118,7 +125,10 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let monitor = screen
         .as_ref()
         .map_or("none", |(_, monitor)| monitor.as_str());
-    command.args(["-display", "none", "-monitor", monitor, "-no-reboot"]);
+    command.args(["-display", "none", "-monitor", monitor]);
+    if !ladder {
+        command.arg("-no-reboot");
+    }
     command.args(&scenario.qemu_args);
     for log in LOGS {
         // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
@@ -147,10 +157,15 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         .and_then(|()| check_markers(&logs, &scenario.serial))
         .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
     let outcome = match (outcome, extracted) {
-        (Ok(()), extracted) => extracted.and_then(|()| {
-            let native = scenario.esp.native_records.as_deref().unwrap_or_default();
-            check_results(&scenario.esp.results, native, &dir)
-        }),
+        (Ok(()), extracted) => extracted
+            .and_then(|()| {
+                let native = scenario.esp.native_records.as_deref().unwrap_or_default();
+                check_results(&scenario.esp.results, native, &dir)
+            })
+            .and_then(|()| match ladder {
+                true => ladder::check(&scenario, &dir),
+                false => Ok(()),
+            }),
         (Err(error), extracted) => {
             if let Err(lost) = extracted {
                 eprintln!("warning: {lost:#}");
@@ -166,10 +181,11 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// With `[esp] results`, copies HVRESULTS's files out of the scenario's disk, to [`RESULTS_COPY`]
-/// in `dir`, whatever became of the run.
+/// With `[esp] results`, or for a ladder's run, copies HVRESULTS's files out of the scenario's
+/// disk, to [`RESULTS_COPY`] in `dir`, whatever became of the run.
 fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
-    if scenario.esp.results.is_none() {
+    let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
+    if scenario.esp.results.is_none() && !ladder {
         return Ok(());
     }
     let disk = if scenario.usb.is_some() {
@@ -410,7 +426,11 @@ fn boot_esp(
     qemu: &Path,
     dir: &Path,
 ) -> Result<()> {
-    let esp = esp::build(&esp_files(workspace, scenario, release)?)?;
+    let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
+        Some(plan) => ladder_files(workspace, scenario, plan, release)?,
+        None => esp_files(workspace, scenario, release)?,
+    };
+    let esp = esp::build(&files)?;
     let firmware = qemu.join("share");
     fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
         .context("failed to copy the OVMF variables")?;
@@ -477,6 +497,22 @@ fn root_disk(workspace: &Workspace, root: &Root) -> Result<PathBuf> {
         disk.display()
     );
     Ok(disk)
+}
+
+/// The ESP files of the ladder's stick whose default plan is the plan.toml at `plan`, relative to
+/// the repository root, as `cargo xtask image usb --ladder` makes them: from the `[root]` disk's
+/// kernel and initramfs, and target/images' minimal child.
+fn ladder_files(
+    workspace: &Workspace,
+    scenario: &Scenario,
+    plan: &str,
+    release: bool,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let root = (scenario.root.as_ref()).context("a [usb] scenario needs a [root] disk")?;
+    let plan = image::ladder::Plan::read(workspace, &workspace.root.join(plan), release)?;
+    let boot = workspace.root.join(&root.boot);
+    let minimal = workspace.root.join("target").join("images").join("minimal");
+    image::stick_files(workspace, &boot, &minimal, release, Some(&plan))
 }
 
 /// The files of the scenario's ESP.
