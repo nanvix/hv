@@ -394,17 +394,23 @@ fn failures(md: &mut String, facts: &Facts) {
     }
 }
 
-/// The last lines of a log, `text`, under `title`, in a code block whose fence no line closes.
+/// The last lines of a log, `text`, under `title`.
 fn excerpt(md: &mut String, title: &str, text: &str) {
     *md += "\n";
     block(md, &format!("{title}, its last lines:"), text);
 }
 
-/// `text` after the line `intro`, in a code block whose fence no line of `text` closes.
+/// `text` after the line `intro`, in a code block whose fence no line of `text` closes, and which
+/// a last line that a reset cut short ends all the same.
 fn block(md: &mut String, intro: &str, text: &str) {
     let ticks = (text.split(|c| c != '`').map(str::len)).max().unwrap_or(0);
     let fence = "`".repeat(ticks.max(2) + 1);
-    let _ = write!(md, "{intro}\n\n{fence}text\n{text}{fence}\n");
+    let cut = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let _ = write!(md, "{intro}\n\n{fence}text\n{text}{cut}{fence}\n");
 }
 
 /// Where a boot of hv's log comes from: `hv.log`, or the next boot's copy of the region.
