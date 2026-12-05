@@ -314,7 +314,7 @@ Nothing hangs for good:
 | Partition | Label | Contents |
 |---|---|---|
 | ESP (FAT32) | `HV-ESP` | As in the [USB image](#the-usb-image), plus the variants (`\EFI\hv\v\<variant>\`: `hv.elf`, `hv.toml`, and `build.json`), the image's `\EFI\hv\image.json`, the default plan (`\EFI\hv\plan.toml`), and the one-shot (`\EFI\hv\oneshot`) |
-| Linux root (ext4) | | Azure Linux, with the runner, the probe, and a persistent journal |
+| Linux root (ext4) | | Azure Linux, with the runner, the probe, and a persistent journal; and, on a stick that updates itself, its update key ([self-update](#self-update-hvresultsupdateconf-and-the-manifest)) |
 | Linux data | `HVCHILD` | The Azure Linux child's disk image |
 | Microsoft basic data (FAT32) | `HVRESULTS`, its GPT name and its volume label | The plan, the run's state, a directory per boot, and the bundles; any OS reads it |
 
@@ -413,6 +413,7 @@ timeout_minutes = 10
 | `run` | The run's name, which names its bundle |
 | `budget_minutes`, `max_boots` | The run's limits: once either is spent, the runner packs the bundle and powers off, and the steps left are `skipped` |
 | `upload` | `"none"`, or `"https"` ([below](#the-bundle)) |
+| `wake_on_lan`, `rtc_wake_minutes` | Off by default: they wake a stick that updates itself ([below](#self-update-hvresultsupdateconf-and-the-manifest)) |
 | `step.name` | The step's name, unique in the plan |
 | `step.stage` | `"native"` or `"hv"` |
 | `step.variant` | For `"hv"`: the variant, in `\EFI\hv\v\<variant>\` |
@@ -639,9 +640,11 @@ At the end of a run, the runner packs it into `HVRESULTS\bundles\<run>.tar.gz`, 
 
 ```text
 <run>/
-  plan.toml        the plan, as run
-  state.json       the final state
-  boot/<seq>/      each boot's directory
+  plan.toml           the plan, as run
+  manifest.toml       the self-update's manifest, if the run came from one (below)
+  manifest.toml.sig   its signature
+  state.json          the final state
+  boot/<seq>/         each boot's directory
 ```
 
 With `upload = "https"`, `HVRESULTS\upload.conf` holds one line: a directory URL with its query, write-only and
@@ -653,12 +656,77 @@ stays on the stick either way.
 A raw bundle carries the machine's serial numbers, so it stays outside every repository until the report has
 scrubbed it.
 
+#### Self-update: `HVRESULTS\update.conf` and the manifest
+
+Off by default: only a stick built with an update key updates itself, and nobody makes that key until the owner
+settles who holds it. Such a stick fetches its next iteration from a URL, instead of being written again, and each
+manifest that it applies is one iteration that the owner approved ([rule 1](#safety-rules)).
+
+`cargo xtask image usb --update-key <file.pub>` takes one OpenSSH `ssh-ed25519` public key, and writes it into the
+root filesystem, never the ESP, as `/etc/hv/bm/allowed_signers`:
+
+```text
+hv-bm-update namespaces="hv-bm-update" ssh-ed25519 AAAA…
+```
+
+`HVRESULTS\update.conf` holds one line, as `upload.conf` does: a directory URL with an optional query. It never
+goes into a repository or a bundle. The directory holds `manifest.toml` and its signature, `manifest.toml.sig`:
+
+```toml
+format = 1
+run = "lab-a-002"                  # the plan's run, new to the stick
+
+[[file]]
+path = "EFI/hv/v/release/hv.elf"   # under EFI/hv/, or "plan.toml" for HVRESULTS's plan
+sha256 = "<64 hex digits>"
+size = 1234567
+```
+
+The key's holder signs the manifest, and the runner checks the signature against the stick's key:
+
+```sh
+ssh-keygen -Y sign -n hv-bm-update -f <key> manifest.toml
+ssh-keygen -Y verify -f /etc/hv/bm/allowed_signers -I hv-bm-update -n hv-bm-update -s manifest.toml.sig < manifest.toml
+```
+
+On a native boot, before it reads the plan, and only when the state has ended or there's none, the runner fetches
+the manifest and its signature, and checks them. An update is due only when the manifest's run is new to the stick:
+it isn't the plan's run, the state's, or one under `runs\`. So the stick never runs an iteration twice, and once an
+update is in place, the next boot starts its run instead of updating again.
+
+- `run` follows the names' rule, and the manifest lists `plan.toml`, whose `run` is the manifest's.
+- Each `path` uses `/` only, has no empty, `.`, or `..` component, and no component that's a reserved name, and it
+  lies under `EFI/hv/` or is `plan.toml`, compared without regard to case, as FAT does. `EFI/hv/hvloader.efi` isn't
+  allowed: hvloader, which firmware starts as `\EFI\BOOT\BOOTX64.EFI`, needs a new stick, and so does the root
+  filesystem.
+- The runner refuses a manifest whose `hv.toml` files set any `unsafe_` key, since a test machine never sets them.
+- The runner first deletes the `.tmp` files that an interrupted update left, and checks that the stick has room. It
+  then fetches each file that differs from the stick's to `<path>.tmp`, from the directory's URL with `/<path>`
+  appended to its path and the query unchanged. It stops a download that goes past `size`, retries for 5 minutes,
+  as the upload does, and checks each file's size and SHA-256.
+- Only once every file checks out does it rename them into place, then the manifest and its signature, as
+  `HVRESULTS\manifest.toml` and `HVRESULTS\manifest.toml.sig`, and the plan last. If an ESP file changed, it
+  reboots natively once, so that the run starts on the new files.
+- Any failure changes nothing, and goes in the boot's `boot.json` as its `reason`. The old plan, which has ended,
+  stays, so the machine powers off.
+
+Two of the plan's keys wake the machine again after the run's power-off, so that it looks for the next update.
+Both are off by default, and the runner honors them only on a stick with an update key:
+
+| Key | Meaning |
+|---|---|
+| `wake_on_lan` | `true` to leave Wake-on-LAN armed for a magic packet on every wired NIC |
+| `rtc_wake_minutes` | Powers the machine on again after this many minutes, through the RTC |
+
+Each wake is a native boot, which makes a boot directory, so hvloader's `max_boots` ends the waking for good.
+
 ### Reports
 
 `cargo xtask bare-metal report <bundle>` reads a bundle, packed or unpacked, and writes `report.md` and
 `facts.json`:
 
 - each step's result, with its boots, its time, and its first error;
+- for a run that came from a self-update, its manifest's SHA-256, which the owner's approval names;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
 - for each failure, the decoded logs around it, and the facts that the failing check reads;
