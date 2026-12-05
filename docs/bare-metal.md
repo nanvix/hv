@@ -485,11 +485,13 @@ The runner finds why hv stopped in the lost boot's own records, the next boot's 
 starts every fatal report with `hv: error: fatal error; hv stops`, which nothing else logs, and the report's first
 error line after it is the cause, such as `hv refuses to start: …`, or the marker itself when hv logged nothing after
 it. The runner skips the lines that hv replays from the boot before (`previous boot: `), and reads no other error
-line as a stop. hv adopts the persistent log region only once BootInfo is valid, so a boot that stopped before then
-leaves nothing of its own there: the region still holds the log of the boot before it, marker and all, and only the
-region's boot number and count, unchanged since the lost boot's own copy, show that it's stale
-([`prevlog.bin`](#prevlogbin)). A lost boot without a marker of its own stopped that early or hung, which section 11
-tells. A `hv refuses to start: ` line without the marker still counts as a refusal.
+line as a stop, but a `hv refuses to start: ` line without the marker still counts as a refusal. hv adopts the
+persistent log region only once BootInfo is valid, so a boot that stopped before then leaves nothing of its own
+there: the region still holds the log of the boot before it, marker and all, and only the boot number in the region's
+header, unchanged since the lost boot's own copy, shows that it's stale ([`prevlog.bin`](#prevlogbin)). After a
+`fresh` start, whose header hvloader clears first, such a boot leaves no copy at all. A lost boot without a marker of
+its own stopped that early or hung: section 11 shows a watchdog reset, and without one the runner leaves the cause
+unknown.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\`, all but the current boot's, which becomes `boot\0000`, and then starts a new state.
@@ -549,8 +551,8 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
   `hv-stopped` (hv refused to start, or stopped on a fatal error, before the root came up), `hung` (the platform
   watchdog reset the machine, as the next boot's record shows), or `unknown`.
 - `reason` is the first error line, or null. For a boot that hv stopped, it's the first error line of hv's fatal
-  report, after the report's marker (above), such as `hv refuses to start: …`, or a refusal's own line where hv
-  logged no marker.
+  report, after the report's marker (above), such as `hv refuses to start: …`, or the marker itself when nothing
+  follows it, or a refusal's own line where hv logged no marker.
 - `fresh` says whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
 - `written_by` is `this-boot`, or `next-boot` for a boot that never reached the runner, such as a boot of hv that
   refused to start: the next boot's runner writes it from the state and `prevlog.bin`.
