@@ -18,7 +18,7 @@ use hv_virt::guest::{Activity, Reg};
 use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
-use hv_vp::child::{Events, Handled, Host, Stop, Windows, run, take_event};
+use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, run, take_event};
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
@@ -1028,6 +1028,37 @@ fn a_vp_holds_a_delivery_or_an_exception_event_but_not_both() {
         held(&event, |rec| (rec.event0, rec.block.injected.clone())),
         (0, vec![pf])
     );
+}
+
+#[test]
+fn a_dispatch_refuses_a_first_delivery_that_vm_entry_cant_make() {
+    let pf = |error_code| {
+        Some(Injection::Exception {
+            vector: 14,
+            error_code,
+        })
+    };
+    assert!(delivery_ok(0x11, pf(Some(2)), 0) && delivery_ok(0x10, pf(None), 0));
+    assert!(
+        !delivery_ok(0x11, pf(None), 0),
+        "a #PF pushes an error code outside real mode"
+    );
+    assert!(
+        !delivery_ok(0x10, pf(Some(2)), 0),
+        "nothing pushes one in real mode"
+    );
+    let no_error_code = 1 | (14 << 16);
+    assert!(delivery_ok(0x11, None, PF_EVENT) && delivery_ok(0x10, None, no_error_code));
+    assert!(!delivery_ok(0x11, None, no_error_code));
+    let event = idle(|rec| {
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        rec.event0 = no_error_code;
+    });
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    assert_eq!(go(&mut cpu, &mut binding, &event), Err(Refusal::Invalid));
+    let kept = held(&event, |rec| (rec.redo, rec.event0));
+    assert_eq!(kept, (None, no_error_code), "the event stays pending");
 }
 
 #[test]
