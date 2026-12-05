@@ -20,8 +20,10 @@ among them, which must start nothing.
 Last, the `ipi` case sends fixed IPIs between every CPU, with each destination mode and shorthand.
 
 The BSP then makes the root's hypercalls (docs/abi.md), under hv only, and only once hv takes
-them: until then VMCALL raises #UD, and the cases report a skip. `src/hypercall.rs` makes the
-calls with hv-abi's encodings, through one input and one output page. The `partitions` case
+them: until then the hypercall instruction raises #UD, and the cases report a skip. The hypercall
+instruction is VMCALL, or VMMCALL on AMD's and Hygon's processors, which the payload picks from
+CPUID's vendor as it starts. `src/hypercall.rs` makes the calls with hv-abi's encodings, through one
+input and one output page. The `partitions` case
 creates a child from a page that it deposits in hv's pool, sets and reads the child's properties,
 finalizes and deletes it, and withdraws the page again, and checks the calls' failures on the way.
 Then it fills hv's partition table up to the cap that discovery leaf 4000_0004h reports: one more

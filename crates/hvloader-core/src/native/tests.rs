@@ -9,34 +9,40 @@ const LOG: PhysRange = PhysRange {
 };
 
 #[test]
-fn appends_the_region_and_the_stage() {
-    let line = cmdline("console=ttyS0 ro", LOG).unwrap();
+fn appends_the_region_the_stage_and_the_boot() {
+    let line = cmdline("console=ttyS0 ro", LOG, None).unwrap();
     assert_eq!(
         line,
         "console=ttyS0 ro memmap=68K$0x4000000 hv.bm.stage=native"
     );
-    assert_eq!(cmdline("", PhysRange::default()).unwrap(), STAGE);
+    let line = cmdline("ro", LOG, Some(7)).unwrap();
+    assert_eq!(
+        line,
+        "ro memmap=68K$0x4000000 hv.bm.stage=native hv.bm.seq=0007"
+    );
+    assert_eq!(cmdline("", PhysRange::default(), None).unwrap(), STAGE);
 }
 
 #[test]
 fn refuses_what_would_lose_hvloaders_parameters() {
+    let line = |user| cmdline(user, LOG, None);
     for user in ["ro --", "ro -- single", "\"--\" init=/bin/sh", "x\u{a0}--"] {
-        assert_eq!(cmdline(user, LOG), Err(Error::InitArgs), "{user:?}");
+        assert_eq!(line(user), Err(Error::InitArgs), "{user:?}");
     }
     for user in ["ro --x", "--- x", "x-- y", "a=\"--\"", "a=\"b c\""] {
-        assert!(cmdline(user, LOG).is_ok(), "{user:?}");
+        assert!(line(user).is_ok(), "{user:?}");
     }
-    assert_eq!(cmdline("a=\"b c", LOG), Err(Error::Quote));
-    assert_eq!(cmdline("ro\nsingle", LOG), Err(Error::End));
-    assert_eq!(cmdline("ro\0single", LOG), Err(Error::End));
+    assert_eq!(line("a=\"b c"), Err(Error::Quote));
+    assert_eq!(line("ro\nsingle"), Err(Error::End));
+    assert_eq!(line("ro\0single"), Err(Error::End));
 }
 
 #[test]
 fn refuses_what_the_stub_would_cut() {
     let ours = " memmap=68K$0x4000000 hv.bm.stage=native".len();
     let longest = "x".repeat(MAX_LEN - ours);
-    assert_eq!(cmdline(&longest, LOG).unwrap().len(), MAX_LEN);
-    let error = cmdline(&format!("{longest}x"), LOG).unwrap_err();
+    assert_eq!(cmdline(&longest, LOG, None).unwrap().len(), MAX_LEN);
+    let error = cmdline(&format!("{longest}x"), LOG, None).unwrap_err();
     assert_eq!(error, Error::TooLong(MAX_LEN + 1));
     assert_eq!(
         error.to_string(),

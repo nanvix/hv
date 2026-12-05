@@ -66,7 +66,13 @@ pub open spec fn guests_wrote(
             )
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// Between calls, every table of partition `p`'s current EPT memory is in one of hv's frames:
     /// a child's in its pool frames, which hold its metadata, and the root's in its reserve, which
     /// the table's invariant keeps in hv's own memory.
@@ -115,9 +121,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             self.agrees(s),
             s.local.contains_key(c),
             s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
-            self.eptps_ok(eptp, caps),
-            self.mem_ok(pm),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.mem_ok::<EptCache>(pm),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
             st.cpus.contains_key(c),
             ctx.eptp == eptp(st.running(c).partition),
             may_access(pm, caps, tlbs(c), ctx, a, AccessKind::Write),
@@ -238,9 +244,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             s.local.contains_key(c),
             st.cpus[c] == abs_cpu(s, self.history(), c, st.cpus[c].mode),
             s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
-            self.eptps_ok(eptp, caps),
-            self.mem_ok(pm),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.mem_ok::<EptCache>(pm),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
             ctx.eptp == eptp(st.running(c).partition),
             may_access(pm, caps, tlbs(c), ctx, a, AccessKind::Write),
         ensures
@@ -359,12 +365,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
                     &&& ctxs(c).eptp == eptp(st.running(c).partition)
                 },
-            self.eptps_ok(eptp, caps),
-            self.mem_ok(pm),
-            self.cpus_ok(s, tlbs, caps, eptp),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.mem_ok::<EptCache>(pm),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
             guests_wrote(st, pm, pm2, caps, tlbs, ctxs),
         ensures
-            self.mem_ok(pm2),
+            self.mem_ok::<EptCache>(pm2),
     {
         let written = |f: u64| !st.hv_owned(f as nat);
         assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies written(frame_number(a)) by {

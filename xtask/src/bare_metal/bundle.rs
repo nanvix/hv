@@ -6,6 +6,7 @@
 //! file that's missing or doesn't parse becomes a problem that the report lists. Every text that
 //! a report may quote is scrubbed as it's read.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -15,6 +16,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::predict::Predictions;
 use super::scrub;
 
 /// The version of the formats that this reads.
@@ -75,6 +77,20 @@ pub struct Boot {
     pub tests: Vec<TestResult>,
     /// The boot's copy of hv's persistent log region, if hvloader made one.
     pub prevlog: Option<LogCopy>,
+    /// What the runner followed of hv's log while the root ran, `hv.log`, scrubbed.
+    #[serde(skip)]
+    pub followed: Option<String>,
+    /// The last lines of the OS's journal of this boot, `journal.txt`, scrubbed.
+    #[serde(skip)]
+    pub journal: Option<String>,
+    /// Whether the probe ran in this boot, as its `probe/` directory shows.
+    pub probe: bool,
+    /// Whether this boot found a state that didn't parse, which the runner keeps as its
+    /// `state.json.bad`.
+    pub bad_state: bool,
+    /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
+    #[serde(skip)]
+    pub predictions: Option<Predictions>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -108,6 +124,9 @@ pub struct Summary {
     pub end: Option<String>,
     pub outcome: String,
     pub reason: Option<String>,
+    /// Whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
+    #[serde(default)]
+    pub fresh: bool,
     pub written_by: String,
 }
 
@@ -125,12 +144,26 @@ pub struct Build {
 #[derive(Deserialize, Serialize)]
 pub struct TestResult {
     pub test: String,
+    /// The runner's result, or [`NO_RESULT`] for a test that left only its output.
     pub result: String,
     pub reason: Option<String>,
+    /// The last lines of the test's output, `tests/<test>.log`, scrubbed.
+    #[serde(skip)]
+    pub output: Option<String>,
 }
 
+/// The result of a test whose output is there but whose result isn't, or doesn't read, as when a
+/// reset stopped the test.
+pub const NO_RESULT: &str = "no result";
+
 pub struct Bundle {
-    pub plan: Plan,
+    /// The plan, or none for a run that ended because it didn't parse (`bad-plan`).
+    pub plan: Option<Plan>,
+    /// Why the runner refused the plan, then: why it doesn't parse, or else the reason that the
+    /// runner recorded.
+    pub plan_error: Option<String>,
+    /// The run's name: the plan's, or else the state's.
+    pub run: String,
     pub state: Option<State>,
     /// The boots, by sequence number.
     pub boots: Vec<Boot>,
@@ -139,50 +172,92 @@ pub struct Bundle {
 }
 
 impl Bundle {
-    /// Reads the unpacked bundle in `dir`.
+    /// Reads the unpacked bundle in `dir`. It needs a plan of the formats' version, unless the run
+    /// ended because its plan didn't parse (`bad-plan`): the runner keeps that plan as evidence, and
+    /// the report then names the run as the state does.
     pub fn load(dir: &Path) -> Result<Self> {
-        let text = fs::read_to_string(dir.join("plan.toml"))
+        // Read as the runner reads it, with hv-bm's own parser, so that the report refuses the
+        // plans that the runner refuses; a plan that can't be read at all stays fatal.
+        let bytes = fs::read(dir.join("plan.toml"))
             .with_context(|| format!("{} holds no plan.toml", dir.display()))?;
-        let plan: Plan = toml::from_str(&text).context("plan.toml")?;
-        ensure!(
-            plan.format == FORMAT,
-            "plan.toml has format {}, not {FORMAT}",
-            plan.format
-        );
-        // The run's name names the report's directory.
-        ensure!(
-            name(&plan.run),
-            "plan.toml: the run's name breaks the formats' rule for names"
-        );
+        let parsed = String::from_utf8(bytes)
+            .context("plan.toml")
+            .and_then(|text| {
+                hv_bm::plan::Plan::parse(&text).context("plan.toml")?;
+                plan(&text)
+            });
         let mut problems = Vec::new();
         let mut state: Option<State> = json(dir, "state.json", &mut problems);
+        let ended = |s: &&State| s.end.as_deref() == Some("bad-plan") && name(&s.run);
+        // A run that ended on its plan keeps it as evidence, whatever the report makes of it.
+        let (plan, mut plan_error, run) = match (parsed, state.as_ref().filter(ended)) {
+            (parsed, Some(state)) => {
+                let why = parsed.err().map(|error| {
+                    let why: Vec<_> = format!("{error:#}").lines().map(scrub::line).collect();
+                    why.join("\n") + "\n"
+                });
+                (None, why, state.run.clone())
+            }
+            (Ok(plan), None) => {
+                let run = plan.run.clone();
+                (Some(plan), None, run)
+            }
+            (Err(error), None) => return Err(error),
+        };
         if let Some(state) = &mut state {
             for result in &mut state.results {
                 scrub(&mut result.reason);
             }
-            if state.run != plan.run {
-                let why = format!("state.json: its run is {}, not {}", state.run, plan.run);
+            if state.run != run {
+                let why = format!("state.json: its run is {}, not {run}", state.run);
                 problems.push(why);
             }
         }
         let mut boots = Vec::new();
         for (name, is_dir) in entries(dir, "boot", &mut problems) {
             match seq(&name) {
-                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &plan.run, &mut problems)),
+                Some(seq) if is_dir => boots.push(boot(dir, seq, &name, &run, &mut problems)),
                 _ => problems.push(format!("boot/{name}: not a boot's directory")),
             }
         }
         if boots.is_empty() {
             problems.push("boot/: no boot's directory".into());
         }
+        // A plan that parses here, though the run ended on it, as under another runner's parser,
+        // has the reason that the runner recorded in the boot that it stopped.
+        if plan.is_none() && plan_error.is_none() {
+            let recorded = (boots.iter().rev())
+                .filter_map(|boot| boot.summary.as_ref()?.reason.as_deref())
+                .find(|reason| reason.starts_with("plan.toml: "));
+            let why = recorded.unwrap_or("the runner refused it, though it parses here");
+            plan_error = Some(format!("{why}\n"));
+        }
         let problems = problems.iter().map(|p| scrub::line(p)).collect();
         Ok(Self {
             plan,
+            plan_error,
+            run,
             state,
             boots,
             problems,
         })
     }
+}
+
+/// `plan.toml`'s `text`, if it parses, in the formats' version, with a run's name that keeps the
+/// formats' rule for names, since it names the report's directory.
+fn plan(text: &str) -> Result<Plan> {
+    let plan: Plan = toml::from_str(text).context("plan.toml")?;
+    ensure!(
+        plan.format == FORMAT,
+        "plan.toml has format {}, not {FORMAT}",
+        plan.format
+    );
+    ensure!(
+        name(&plan.run),
+        "plan.toml: the run's name breaks the formats' rule for names"
+    );
+    Ok(plan)
 }
 
 /// The sequence number that a boot's directory name gives, if `name` is one: four decimal digits.
@@ -206,21 +281,96 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         }
     }
     let files = entries(dir, &format!("boot/{name}/tests"), problems);
-    let mut tests: Vec<TestResult> = (files.iter())
-        .filter(|(file, _)| file.ends_with(".json"))
-        .filter_map(|(file, _)| json(dir, &format!("boot/{name}/tests/{file}"), problems))
+    // Each test that left a result or output: a reset may stop a test before its result.
+    let stems: BTreeSet<_> = (files.iter())
+        .filter_map(|(file, _)| file.strip_suffix(".json").or(file.strip_suffix(".log")))
         .collect();
-    for test in &mut tests {
+    let mut tests = Vec::new();
+    for stem in stems {
+        let path = format!("boot/{name}/tests/{stem}.json");
+        let result = (files
+            .iter()
+            .any(|(file, _)| *file == format!("{stem}.json")))
+        .then(|| json::<TestResult>(dir, &path, problems))
+        .flatten();
+        let output = text(
+            dir,
+            &format!("boot/{name}/tests/{stem}.log"),
+            true,
+            problems,
+        );
+        let mut test = match result {
+            Some(test) => test,
+            None if output.is_some() => TestResult {
+                test: stem.to_owned(),
+                result: NO_RESULT.to_owned(),
+                reason: None,
+                output: None,
+            },
+            None => continue,
+        };
         scrub(&mut test.reason);
+        test.output = output;
+        tests.push(test);
     }
     let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
+    // The runner writes hv.log as hv's log comes, so a reset may cut it short anywhere.
+    let followed = text(dir, &format!("boot/{name}/hv.log"), false, problems);
+    let journal = text(dir, &format!("boot/{name}/journal.txt"), true, problems);
+    let probe = dir.join(format!("boot/{name}/probe")).is_dir();
+    let bad_state = dir.join(format!("boot/{name}/state.json.bad")).is_file();
+    let path = format!("boot/{name}/probe/predict.json");
+    let mut predictions: Option<Predictions> = probe.then(|| json(dir, &path, problems)).flatten();
+    for check in predictions.iter_mut().flat_map(|p| &mut p.checks) {
+        scrub(&mut check.message);
+        scrub(&mut check.detail);
+    }
     Boot {
         seq,
         summary,
         tests,
         prevlog,
+        followed,
+        journal,
+        probe,
+        bad_state,
+        predictions,
     }
 }
+
+/// How many of a log's last lines the report keeps, for a failure: of hv's log, of the journal,
+/// and of each test's output.
+pub const TAIL: usize = 30;
+
+/// The text file at `path` in `dir`, if there's one: every line, or with `tail` only the last
+/// `TAIL`, each scrubbed. A file that a reset cut short, or that isn't UTF-8, reads as far as it
+/// goes.
+fn text(dir: &Path, path: &str, tail: bool, problems: &mut Vec<String>) -> Option<String> {
+    let bytes = match fs::read(dir.join(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            problems.push(format!("{path}: {error}"));
+            return None;
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let start = if tail {
+        // After the line break before the last `TAIL` lines, if there are that many, blank ones
+        // included.
+        let breaks = text
+            .strip_suffix('\n')
+            .unwrap_or(&text)
+            .rmatch_indices('\n');
+        breaks.map(|(at, _)| at + 1).nth(TAIL - 1).unwrap_or(0)
+    } else {
+        0
+    };
+    Some(lines(&text[start..], scrub::line))
+}
+
+/// The start of the line that the report puts atop a copy whose ring wrapped.
+pub const OVERWROTE: &str = "[report: hv overwrote ";
 
 /// The copy of the persistent log region at `path` in `dir`, if hvloader made one. hvloader makes
 /// one only of a region whose header checks out, so a copy that isn't one is a problem.
@@ -245,27 +395,40 @@ fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCop
     };
     let (older, newer) = log.text();
     let mut bytes = older.iter().chain(newer).copied();
+    let mut text = String::new();
     // A ring that wrapped starts in the middle of a line, whose start is gone with any label in
-    // it, so the report leaves that line out rather than show a value without its label.
-    let wrapped =
-        !matches!(usize::try_from(log.written), Ok(written) if written <= prevlog::CAPACITY);
-    if wrapped {
+    // it, so the report leaves that line out rather than show a value without its label. It marks
+    // what hv overwrote instead, as `hvctl log` does.
+    let lost = log.written.saturating_sub(prevlog::CAPACITY as u64);
+    if lost > 0 {
         let _ = bytes.by_ref().find(|&byte| byte == b'\n');
+        text = format!("{OVERWROTE}the first {lost} bytes of its log]\n");
     }
     // hv's rule shows a tab as `?`, which would hide a label's separator from the scrubbing, so
     // the tabs stay until each line is scrubbed.
-    let text: String = bytes
+    let decoded: String = bytes
         .map(|byte| match byte {
             b'\t' => '\t',
             byte => char::from(prevlog::printable(byte)),
         })
         .collect();
-    let shown = |line: &str| scrub::line(line).replace('\t', "?") + "\n";
+    let shown = |line: &str| scrub::line(line).replace('\t', "?");
+    text += &lines(&decoded, shown);
     Some(LogCopy {
         boot: log.boot,
         written: log.written,
-        text: text.lines().map(shown).collect(),
+        text,
     })
+}
+
+/// Each line of `text` through `show`, each with a line break but a last one that has none: a
+/// record that a reset or a copy cut short stays unterminated, so that no reader takes it as whole.
+fn lines(text: &str, show: impl Fn(&str) -> String) -> String {
+    let mut shown: String = text.lines().map(|line| show(line) + "\n").collect();
+    if !text.ends_with('\n') {
+        shown.pop();
+    }
+    shown
 }
 
 /// The names of the entries of the directory `path` in `dir`, sorted, each with whether it's a

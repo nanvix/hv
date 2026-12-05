@@ -35,9 +35,12 @@ pub mod view;
 
 use vstd::prelude::*;
 
+use hv_hypercall::page::{read_u32, read_u64};
 use hv_virt::filter::FilterPolicy;
 #[cfg(verus_only)]
 use hv_virt::filter::spec::Filter;
+
+use crate::record::XsaveArea;
 
 verus! {
 
@@ -62,7 +65,8 @@ pub const IA32_TSC_AUX: u32 = 0xc000_0103;
 /// IA32_SPEC_CTRL: the speculation controls (IBRS, STIBP, SSBD, BHI_DIS_S, and the like). Where hv
 /// switches it, wherever the CPUs have it (`ChildFilter::spec_ctrl`), a child writes it natively,
 /// and the backend switches it at every entry and exit, for every block, so hv always runs with its
-/// own value (hv-vmx: in its entry and exit stub). Elsewhere, a child's accesses to it exit.
+/// own value (hv-vmx: in its entry and exit stub). Elsewhere, a child's accesses to it exit, and
+/// raise #GP, as on a CPU without it, where the partition's MSR policy holds it (`child::run`).
 pub const IA32_SPEC_CTRL: u32 = 0x48;
 
 /// IA32_XSS: the supervisor XSAVE components that XSAVES and XRSTORS manage. A child's accesses
@@ -86,6 +90,32 @@ pub const SWITCHED_MSRS: [u32; 7] = [
 /// and hv switches these with XSAVE and XRSTOR, intersected with what the CPU supports.
 pub const CHILD_XSTATE: u64 = 0x2e7;
 
+/// Whether XSAVE area `area`, of components `e`, has a header and MXCSR that XRSTORS takes
+/// (`spec::header_ok`). hv checks a VP's area after each run: the area that the run's XSAVEC wrote
+/// is the one that the VP's next run loads.
+pub fn area_header_ok(area: &XsaveArea, e: u64) -> (ok: bool)
+    ensures
+        ok == spec::header_ok(e, area@),
+{
+    let mut k: usize = 528;
+    while k < 576
+        invariant
+            528 <= k <= 576,
+            area@.len() == 4096,
+            forall|j: int| 528 <= j < k ==> area@[j] == 0,
+        decreases 576 - k,
+    {
+        if area[k] != 0 {
+            return false;
+        }
+        k += 1;
+    }
+    read_u64(area, 520) == (e | 0x8000_0000_0000_0000) && read_u64(area, 512) & !e == 0 && read_u32(
+        area,
+        24,
+    ) & 0xffff_0000 == 0
+}
+
 /// The children's intercept filter, which every child's control block shares: a child reads and
 /// writes natively only the MSRs that VM transitions, the backend, or hv's software switch save
 /// and load (`spec::reachable_msr`), other than IA32_XSS, and reads IA32_DEBUGCTL natively. Every
@@ -95,7 +125,8 @@ pub struct ChildFilter {
     /// Whether hv switches IA32_SPEC_CTRL at every entry and exit, which it does wherever the CPUs
     /// have it (`mitigation::SpecCtrl::msr`): a child reaches it natively only then. Elsewhere,
     /// as on a nested host that lets the register work though CPUID doesn't list it, the child's
-    /// accesses exit, so that no child's value stays in it for the next partition.
+    /// accesses exit, so that no child's value stays in it for the next partition, and hv raises
+    /// #GP for them where the partition's MSR policy holds the register.
     pub spec_ctrl: bool,
 }
 
@@ -107,6 +138,23 @@ impl ChildFilter {
         ||| msr == IA32_SPEC_CTRL && self.spec_ctrl
         ||| spec::software_msr(msr) && msr != IA32_XSS
         ||| msr == hv_hwspec::regs::IA32_DEBUGCTL && !write
+    }
+
+    /// Some access of a child's to MSR `msr` exits, so that the partition's MSR policy decides
+    /// whether hv handles it or the VMM (hv-virt's `route`): of the MSRs that a policy can hold,
+    /// IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, and IA32_SPEC_CTRL where hv doesn't
+    /// switch it (`proofs::lemma_policy_exits`).
+    pub open spec fn exits(self, msr: u32) -> bool {
+        !self.native(msr, false) || !self.native(msr, true)
+    }
+
+    /// Whether some access of a child's to MSR `msr` exits (`exits`), which the glue's
+    /// `child::Host::covered` asks of the filter that the children's bitmaps hold.
+    pub fn any_exits(&self, msr: u32) -> (r: bool)
+        ensures
+            r == self.exits(msr),
+    {
+        self.msr_exits(msr, false) || self.msr_exits(msr, true)
     }
 }
 

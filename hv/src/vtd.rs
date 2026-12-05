@@ -15,9 +15,10 @@ use hv_iommu::dmar;
 use hv_iommu::domain::Domain;
 use hv_iommu::iommu::{DmaFault, Iommu};
 use hv_iommu::mem::VtdMem;
+use hv_iommu::refusal::{self, Queue, Refusal};
 use hv_iommu::regs::{Mmio, Status};
 use hv_iommu::unit;
-use hv_mm::table::dmar::{Unit, register_bytes};
+use hv_mm::table::iommu::{Unit, register_bytes};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::{Access, Cache, Segment};
 use hv_paging::mem::FrameAlloc;
@@ -30,14 +31,6 @@ pub use hv_iommu::dmar::Dmar;
 /// The most fault reports that `log_faults` takes at a time: a device that keeps faulting keeps
 /// the units reporting.
 const MAX_REPORTS: usize = 64;
-
-/// CPUID.01H:EDX\[19\]: the processor has CLFLUSH, which VT-d's table memory flushes its writes
-/// with.
-const CPUID_CLFLUSH: u32 = 1 << 19;
-
-/// The invalidation wait descriptor's type (VT-d §6.5.2.8), which `firmware_queue` reads from the
-/// last descriptor of firmware's queue.
-const WAIT_DESCRIPTOR: u64 = 0x5;
 
 /// hv's VT-d units, translating with the root identity domain.
 pub type Vtd = Iommu<Mmio, VtdMem, PoolFrames>;
@@ -98,7 +91,7 @@ pub fn segments(dmar: &Dmar) -> Vec<Segment> {
 /// address width and RMRRs: the domain maps every frame below it except hv's, and no frame past
 /// it.
 pub fn bound(dmar: &Dmar, table: &FrameTable) -> u64 {
-    table.domain_bound(dmar.haw, &dmar.rmrrs)
+    table.domain_bound(u64::from(dmar.haw) + 1, &dmar.rmrrs)
 }
 
 /// Brings up every unit that `dmar` describes, translating with the root identity domain over
@@ -111,14 +104,11 @@ pub fn start(
     regions: &[Region],
     pool: hv_boot::info::Frames,
 ) -> Vtd {
-    let haw = u64::from(dmar.haw) + 1;
-    if haw < 12 || pool.end > 1 << (haw.min(52) - 12) {
-        stop::fatal(|| error!("hv refuses to start: the boot pool lies beyond VT-d's reach"));
+    if let Err(refusal) = refusal::check_pool_reach(dmar.haw, pool.end) {
+        stop::fatal(|| error!("{refusal}"));
     }
-    if hv_intrinsics::cpu::cpuid(1, 0).edx & CPUID_CLFLUSH == 0 {
-        stop::fatal(|| {
-            error!("hv refuses to start: the processor has no CLFLUSH for VT-d's tables")
-        });
+    if let Err(refusal) = refusal::check_clflush(hv_intrinsics::cpu::cpuid(1, 0).edx) {
+        stop::fatal(|| error!("{refusal}"));
     }
     // One frame, by its physical address, for the units' status words: unit `i`'s is its `i`-th,
     // and `dmar::take` takes at most `dmar::MAX_UNITS`, as many as the frame holds.
@@ -181,62 +171,34 @@ pub fn start(
             iommu
         }
         Err(boot::Error::Unit(index, unit::Error::FirmwareQueue { iqa, head, tail })) => {
-            stop::fatal(|| firmware_queue(index, iqa, head, tail, dmar.identity_end, regions))
+            let queue = firmware_queue(iqa, head, tail, dmar.identity_end, regions);
+            stop::fatal(|| error!("{}", Refusal::FirmwareQueue { index, queue }))
         }
-        Err(error) => stop::fatal(|| error!("hv refuses to start: VT-d: {error:?}")),
+        Err(error) => stop::fatal(|| error!("{}", Refusal::Start(error))),
     }
 }
 
-/// Logs why hv refuses to start when VT-d unit `index` keeps firmware's invalidation queue on,
-/// from the queue's IQA_REG `iqa`, IQH_REG `head`, and IQT_REG `tail`: the unit hasn't fetched
-/// every descriptor, or it keeps the queue on although it has, as QEMU's does unless the last
-/// descriptor was a wait. hv then names that descriptor's type, which it reads from the queue on
-/// the entry identity map, which ends at `identity_end`, only if the memory map's `regions` list
-/// it as memory that a read can't disturb (`plain_memory`); otherwise it logs only the address,
-/// since IQA_REG may point anywhere. hv doesn't add a wait of its own to firmware's queue
-/// (confirmed by the owner, 2026-12-03; revisited on the test machine).
-fn firmware_queue(
-    index: usize,
-    iqa: u64,
-    head: u64,
-    tail: u64,
-    identity_end: u64,
-    regions: &[Region],
-) {
+/// What hv finds of the invalidation queue that a unit keeps on, from its IQA_REG `iqa`,
+/// IQH_REG `head`, and IQT_REG `tail`: the unit hasn't fetched every descriptor, or it keeps the
+/// queue on although it has, as QEMU's does unless the last descriptor was a wait. hv then reads
+/// that descriptor's type from the queue on the entry identity map, which ends at
+/// `identity_end`, only if the memory map's `regions` list it as memory that a read can't disturb
+/// (`plain_memory`), since IQA_REG may point anywhere. hv doesn't add a wait of its own to
+/// firmware's queue (confirmed by the owner, 2026-12-03; revisited on the test machine).
+fn firmware_queue(iqa: u64, head: u64, tail: u64, identity_end: u64, regions: &[Region]) -> Queue {
     if head != tail {
-        error!(
-            "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on; it \
-             hasn't fetched the descriptors from {head:#x} up to {tail:#x}"
-        );
-        return;
+        return Queue::Unfetched { head, tail };
     }
-    // IQA_REG's DW (bit 11) sets 256-bit descriptors, and its QS (bits 2:0) a queue of 2^QS
-    // pages; IQH_REG holds the next descriptor's byte offset (VT-d §11.4.9).
-    let width = 16 << ((iqa >> 11) & 1);
-    let size = PAGE_SIZE << (iqa & 7);
-    let offset = ((head & (size - 1) & !(width - 1)) + size - width) % size;
-    let last = (iqa & !0xfff).wrapping_add(offset);
-    if last.checked_add(8).is_none_or(|end| end > identity_end) || !plain_memory(regions, last, 8) {
-        error!(
-            "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on; its \
-             last descriptor, at {last:#x}, isn't in RAM that the entry identity map reaches"
-        );
-        return;
+    let at = refusal::last_descriptor(iqa, head);
+    if at.checked_add(8).is_none_or(|end| end > identity_end) || !plain_memory(regions, at, 8) {
+        return Queue::Unread { at };
     }
     // SAFETY: the entry identity map reaches the descriptor, in memory that the memory map lists
     // as RAM, so the read has no side effect, and the unit fetched the descriptor already.
-    let lo = unsafe { core::ptr::read_volatile(last as *const u64) };
-    let kind = (lo & 0xf) | (((lo >> 9) & 7) << 4);
-    if kind == WAIT_DESCRIPTOR {
-        error!(
-            "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on, \
-             although its last descriptor, at {last:#x}, is a wait ({WAIT_DESCRIPTOR:#x})"
-        );
-    } else {
-        error!(
-            "hv refuses to start: VT-d unit {index} keeps firmware's invalidation queue on; its \
-             last descriptor, at {last:#x}, has type {kind:#x}, not a wait ({WAIT_DESCRIPTOR:#x})"
-        );
+    let lo = unsafe { core::ptr::read_volatile(at as *const u64) };
+    Queue::Last {
+        at,
+        kind: refusal::descriptor_kind(lo),
     }
 }
 

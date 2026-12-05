@@ -4,11 +4,14 @@
 //! AMD's Secure Virtual Machine (SVM) architecture (APM Vol. 2 Chapter 15), for hv's SVM backend.
 //!
 //! `caps` holds what CPUID and the processor's supported features say about SVM, which the other
-//! models check against, `enable` what enabling SVM on a processor takes, and `vmcb` the fields of
-//! the VMCB that the models read and write. The models describe a processor that hv runs on in
-//! 64-bit mode at CPL 0, with guests that use neither SEV, SEV-ES, nor SEV-SNP, and without relying
-//! on the optional features that hv's SVM backend does without: next-RIP saving, decode assists,
-//! flush by ASID, and NMI virtualization, which QEMU's TCG lacks.
+//! models check against, `enable` what enabling SVM on a processor takes, `vmcb` the fields of the
+//! VMCB that the models read and write, `event` the format of the events that VMRUN injects,
+//! `vmrun` the conditions under which VMRUN enters the guest, `npt` nested paging's translation
+//! of guest-physical addresses, and `memtype` the memory types of guest accesses under nested
+//! paging. The models describe a processor that hv runs on in 64-bit mode at CPL 0, with guests
+//! that use neither SEV, SEV-ES, nor SEV-SNP, and without relying on the optional features that
+//! hv's SVM backend does without: next-RIP saving, decode assists, flush by ASID, and NMI
+//! virtualization, which QEMU's TCG lacks.
 //!
 //! Section numbers in these modules refer to the AMD64 Architecture Programmer's Manual (APM):
 //! Volume 2, System Programming, publication 24593, revision 3.46 (October 2026), and Volume 3,
@@ -16,4 +19,8 @@
 
 pub mod caps;
 pub mod enable;
+pub mod event;
+pub mod memtype;
+pub mod npt;
 pub mod vmcb;
+pub mod vmrun;
