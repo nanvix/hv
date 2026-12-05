@@ -34,14 +34,47 @@ pub open spec fn sorted(t: Seq<(u32, u32, Kind, Kind)>) -> bool
     ))
 }
 
-/// What hv does with the root's read (or write, if `write`) of MSR `msr`.
-pub open spec fn kind(msr: u32, write: bool) -> Kind {
+/// What Intel's table says about the root's read (or write, if `write`) of MSR `msr`.
+pub open spec fn table(msr: u32, write: bool) -> Kind {
     lookup(TABLE@, msr, write)
 }
 
-/// The root's MSR accesses that exit to hv: all but the native ones.
-pub open spec fn exits(msr: u32, write: bool) -> bool {
-    kind(msr, write) != Kind::Native
+/// What AMD's table says about the root's read (or write, if `write`) of MSR `msr`.
+pub open spec fn amd_table(msr: u32, write: bool) -> Kind {
+    lookup(AMD@, msr, write)
+}
+
+/// What vendor `vendor`'s table says about the root's read (or write, if `write`) of MSR `msr`.
+pub open spec fn vendor_table(msr: u32, write: bool, vendor: Vendor) -> Kind {
+    match vendor {
+        Vendor::Intel => table(msr, write),
+        Vendor::Amd => amd_table(msr, write),
+    }
+}
+
+/// What hv does with an access of the kind `k` that the table gives, under `config`: the table's
+/// IA32_SPEC_CTRL is native where hv switches it, and #GP elsewhere.
+pub open spec fn resolve(k: Kind, config: Config) -> Kind {
+    if k == Kind::SpecCtrl {
+        if config.spec_ctrl {
+            Kind::Native
+        } else {
+            Kind::Gp
+        }
+    } else {
+        k
+    }
+}
+
+/// What hv does with the root's read (or write, if `write`) of MSR `msr`, under `config`: what its
+/// vendor's table says.
+pub open spec fn kind(msr: u32, write: bool, config: Config) -> Kind {
+    resolve(vendor_table(msr, write, config.vendor), config)
+}
+
+/// The root's MSR accesses that exit to hv under `config`: all but the native ones.
+pub open spec fn exits(msr: u32, write: bool, config: Config) -> bool {
+    kind(msr, write, config) != Kind::Native
 }
 
 /// What hv does with the root's read (`value` is `None`) or write of `value` to MSR `msr`, which
@@ -56,13 +89,16 @@ pub open spec fn exits(msr: u32, write: bool) -> bool {
 /// - an IA32_APIC_BASE write is accepted, and changes nothing, only if it keeps everything but the
 ///   BSP flag: leaving x2APIC mode raises #GP, as on a locked x2APIC, and so does moving the APIC;
 /// - microcode loads are dropped;
-/// - IA32_DEBUGCTL takes LBR and BTF only, in the guest's IA32_DEBUGCTL;
+/// - IA32_DEBUGCTL takes LBR and BTF only, in the guest's IA32_DEBUGCTL; on AMD, BTF only;
 /// - IA32_MISC_ENABLE takes writes that keep its bits that hv depends on, and hv writes it;
 /// - IA32_XSS takes the states that the root's CPUID reports only, and hv writes it; if the view
 ///   reports no XSAVES, the root has no IA32_XSS, and writes raise #GP;
-/// - the MTRRs and the ICR go to their handlers, and any other access raises #GP.
-pub open spec fn handle(msr: u32, value: Option<u64>, env: Env) -> Outcome {
-    match (kind(msr, value is Some), value) {
+/// - AMD's forwarded MSRs are read and written by hv, and so are its event selects, except a write
+///   that sets HostOnly; writes to AMD's MSRs that hv owns or seals but Linux writes are dropped;
+/// - the MTRRs and the ICR go to their handlers, and any other access raises #GP, IA32_SPEC_CTRL's
+///   included, where hv doesn't switch it (`resolve`).
+pub open spec fn handle(msr: u32, value: Option<u64>, env: Env, config: Config) -> Outcome {
+    match (kind(msr, value is Some, config), value) {
         (Kind::FeatureControl, _) => Outcome::Value(
             (env.feature_control & !FEATURE_CONTROL_HIDDEN) | FEATURE_CONTROL_LOCK,
         ),
@@ -78,9 +114,14 @@ pub open spec fn handle(msr: u32, value: Option<u64>, env: Env) -> Outcome {
         (Kind::ApicBase, Some(v)) if (env.apic_base ^ v) & !APIC_BASE_BSP == 0 => Outcome::Done,
         (Kind::MicrocodeUpdate, _) => Outcome::Done,
         (Kind::DebugCtl, Some(v)) if v & !DEBUGCTL_ALLOWED == 0 => Outcome::DebugCtl(v),
+        (Kind::DebugCtlBtf, Some(v)) if v & !DEBUGCTL_BTF == 0 => Outcome::DebugCtl(v),
         (Kind::MiscEnable, Some(v)) if ((env.misc_enable ^ v) & MISC_ENABLE_FIXED)
             == 0 => Outcome::WriteMsr(v),
         (Kind::Xss, Some(v)) if env.xss is Some && v & !env.xss->0 == 0 => Outcome::WriteMsr(v),
+        (Kind::Forward, None) => Outcome::ReadMsr,
+        (Kind::Forward, Some(v)) => Outcome::WriteMsr(v),
+        (Kind::PerfEvtSel, Some(v)) if v & HOST_ONLY == 0 => Outcome::WriteMsr(v),
+        (Kind::Dropped, Some(_)) => Outcome::Done,
         (Kind::Mtrr, _) => Outcome::Mtrr,
         (Kind::Icr, _) => Outcome::Icr,
         _ => Outcome::Gp,

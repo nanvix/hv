@@ -16,6 +16,8 @@ use hv_virt::event::Injection;
 use crate::vps::policy::{Limits, RESET_LIMITS};
 
 #[cfg(verus_keep_ghost)]
+pub mod proofs;
+#[cfg(verus_keep_ghost)]
 pub mod spec;
 
 verus! {
@@ -32,7 +34,8 @@ pub type CpuidTable = [CpuidEntry; CPUID_ENTRIES];
 
 /// A child's VP's record.
 pub struct Record<B> {
-    /// The VP's control block (VMX: its VMCS shadow, with the registers that the VMCS lacks).
+    /// The VP's control block (VMX: its VMCS shadow, with the registers that the VMCS lacks; SVM:
+    /// its VMCB, with the view's registers and bits that the VMCB lacks).
     pub block: B,
     /// The delivery that the VP's next entry makes first: one that an exit interrupted, or an
     /// exception that hv reflects or raises (the ABI's pending-interruption register).
@@ -52,8 +55,10 @@ pub struct Record<B> {
     pub run_page: [u64; 2],
     /// The VP's XCR0 (the ABI's XFEM).
     pub xcr0: u64,
-    /// The VP's values of the MSRs that hv switches in software, in `switch::SWITCHED_MSRS`'s
-    /// order.
+    /// The VP's values of the MSRs that its control block doesn't hold, which hv switches in
+    /// software, in `switch::SWITCHED_MSRS`'s order. Under SVM, hv's glue copies the SYSCALL MSRs
+    /// and KernelGsBase between this array and the VMCB, which VMLOAD and VMSAVE move, rather than
+    /// switching them with WRMSR and RDMSR.
     pub msrs: [u64; 7],
     /// The VP's MTRRs, which its VMM emulates, so hv only keeps their values: IA32_MTRR_DEF_TYPE,
     /// the variable ranges' 8 bases, then their 8 masks, and the 11 fixed ranges, in the ABI's

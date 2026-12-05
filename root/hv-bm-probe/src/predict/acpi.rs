@@ -26,7 +26,7 @@ use hv_boot::linux::NoRoot;
 use hv_smp::topology::{MAX_CPUS, More, NoSmtLevel};
 use hv_smp::tsc::{self, Uncalibrated};
 
-use super::{Cpus, Prediction, cpus_of};
+use super::{Cpus, Prediction, STOPPED, cpus_of};
 use crate::Ctx;
 use crate::acpi::{self, Regions};
 
@@ -40,9 +40,6 @@ pub const IDS: [&str; 6] = [
     "acpi-root-view",
 ];
 
-/// Why a check after a predicted stop has no prediction.
-const STOPPED: &str = "hv stops before this check";
-
 /// The most bytes of the tables that the root tables list that the probe lets hv's code check. Each
 /// lookup checks every table that the root table lists before the one it seeks, so a root table
 /// that lists a large table many times, or itself, could keep the probe busy for hours.
@@ -54,20 +51,10 @@ const VIEW_BASE: u64 = 0x1000_0000;
 
 /// The predictions of `IDS`.
 pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
-    let regions = Regions::read(ctx)?;
-    let rsdp = match (&regions.error, acpi::rsdp_address(ctx)?) {
-        (None, Some(rsdp)) => rsdp,
-        (Some(error), _) => {
-            return Ok(unknown(&format!("the probe read no ACPI regions: {error}")));
-        }
-        (None, None) => return Ok(unknown("UEFI's configuration table has no ACPI 2.0 RSDP")),
+    let (regions, rsdp) = match lookup_inputs(ctx)? {
+        Ok(inputs) => inputs,
+        Err(why) => return Ok(unknown(&why)),
     };
-    let listed = listed_bytes(&regions, rsdp);
-    if listed > LISTED_BUDGET {
-        let why =
-            format!("the root table lists {listed} bytes of tables, more than the probe checks");
-        return Ok(unknown(&why));
-    }
     let tables = match lookup::tables(&regions, rsdp) {
         Ok(tables) => tables,
         Err(error) => {
@@ -93,9 +80,32 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
     }
     predictions.push(match &roots {
         Some(roots) => view(&regions, rsdp, tables.dmar, roots),
-        None => Prediction::unknown(IDS[5], unlisted(&cpus)),
+        None => Prediction::unknown(IDS[5], cpus.unlisted()),
     });
     Ok(predictions)
+}
+
+/// The ACPI regions and the RSDP's address over which the probe runs hv's boot lookup, or why it
+/// doesn't: it read no regions, UEFI gives no RSDP, or the root tables list more bytes of tables
+/// than `LISTED_BUDGET`.
+pub fn lookup_inputs(ctx: &Ctx) -> Result<std::result::Result<(Regions, u64), String>> {
+    let regions = Regions::read(ctx)?;
+    let rsdp = match (&regions.error, acpi::rsdp_address(ctx)?) {
+        (None, Some(rsdp)) => rsdp,
+        (Some(error), _) => return Ok(Err(format!("the probe read no ACPI regions: {error}"))),
+        (None, None) => {
+            return Ok(Err(
+                "UEFI's configuration table has no ACPI 2.0 RSDP".to_owned()
+            ));
+        }
+    };
+    let listed = listed_bytes(&regions, rsdp);
+    if listed > LISTED_BUDGET {
+        let why =
+            format!("the root table lists {listed} bytes of tables, more than the probe checks");
+        return Ok(Err(why));
+    }
+    Ok(Ok((regions, rsdp)))
 }
 
 /// Which of the tables that hv looks up the firmware lists.
@@ -120,7 +130,7 @@ fn smt(cpus: &Cpus) -> Prediction {
 /// `survey-cpus`: the MADT lists no more processors than hv runs on, `roots` of them root vCPUs.
 fn processors(cpus: &Cpus, roots: Option<&[u32]>) -> Prediction {
     let (Some(ids), Some(roots)) = (&cpus.ids, roots) else {
-        return Prediction::unknown(IDS[2], unlisted(cpus));
+        return Prediction::unknown(IDS[2], cpus.unlisted());
     };
     let (count, roots) = (ids.len(), roots.len());
     match cpus.more {
@@ -168,12 +178,6 @@ fn calibration(ctx: &Ctx, tables: &Tables) -> Result<Prediction> {
         return Ok(Prediction::unknown(IDS[3], hpet));
     }
     Ok(Prediction::refuse(IDS[3], Uncalibrated.to_string()))
-}
-
-/// Why the probe predicts nothing that hv's list of CPUs decides.
-fn unlisted(cpus: &Cpus) -> String {
-    let processors = cpus.processors;
-    format!("the MADT lists {processors} enabled processors, more than the probe lists")
 }
 
 /// `acpi-sleep`: hv can police every sleep register that the FADT names.

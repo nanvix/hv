@@ -11,7 +11,7 @@ use super::*;
 use crate::ports::spec::cpuid_of;
 use crate::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
-use hv_spec::hypercall::vp::{cpuid_allowed, set_cpuid};
+use hv_spec::hypercall::vp::{cpuid_allowed, pkru_saved, set_cpuid};
 #[cfg(verus_only)]
 use hv_spec::state::CpuidKey;
 
@@ -66,7 +66,9 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// SetVpCpuid: merges `entries`, whose keys are distinct, into the CPUID table of VP `index` of
     /// child `p`, which is in setup; an entry replaces the table's for its key. hv must accept each
     /// entry: any results in the hypervisor leaves, which the VMM emulates, and elsewhere only
-    /// features that hv can virtualize. The table is in pool frames, so the call may fail with
+    /// features that hv can virtualize. The merged table must also keep the VP's PKRU: it may report
+    /// protection keys only with XSAVE's PKRU component (`pkru_saved`), and otherwise the call fails
+    /// as an XSAVE entry would. The table is in pool frames, so the call may fail with
     /// InsufficientMemory, and the root then deposits more and calls again.
     pub fn set_vp_cpuid(
         &mut self,
@@ -107,9 +109,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                             Reason::Cpuid => exists|key: CpuidKey| #[trigger]
                                 table.contains_key(key) && !cpuid_allowed(key, table[key])
                                     && key.leaf != 0xd,
-                            Reason::CpuidXsave => exists|key: CpuidKey| #[trigger]
+                            Reason::CpuidXsave => (exists|key: CpuidKey| #[trigger]
                                 table.contains_key(key) && !cpuid_allowed(key, table[key])
-                                    && key.leaf == 0xd,
+                                    && key.leaf == 0xd) || (pre@.has_vp(v) && !pkru_saved(
+                                pre@.vp(v).cpuid.union_prefer_right(table),
+                            )),
                             _ => false,
                         }
                         &&& reason is Cpuid || reason is CpuidXsave ==> {
@@ -182,6 +186,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             ) by {
                 let j = proofs::lemma_cpuid_of_key(entries@, key);
             }
+            assert(pre@.vp(v) == self.vps.vps(i as nat)[index as nat]);
+        }
+        if !self.vps.keeps_pkru(i as u16, index, entries) {
+            proof {
+                proofs::lemma_cpuid_reason(entries@, entries@.len());
+            }
+            return (Err(Error::Invalid(Reason::CpuidXsave)), pre);
         }
         let ghost before = *self;
         match self.vps.set_cpuid(&mut self.frames, i as u16, index, entries) {

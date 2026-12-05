@@ -16,6 +16,7 @@ hv-features = ["test-pf"]
 [serial]
 com1 = [
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
+    "hv: error: fatal error; hv stops",
     "hv: error: exception 14 (#PF), error code 0x0, at 0xffffffff8",
     "hv: error: page-fault address 0x",
     "hv: error: rax ",
