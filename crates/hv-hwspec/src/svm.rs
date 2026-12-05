@@ -4,7 +4,14 @@
 //! AMD's Secure Virtual Machine (SVM) architecture (APM Vol. 2 Chapter 15), for hv's SVM backend.
 //!
 //! `caps` holds what CPUID and the processor's supported features say about SVM, which the other
-//! models check against, and `vmcb` the fields of the VMCB that the models read and write. The
+//! models check against, `enable` what enabling SVM on a processor takes, `vmcb` the fields of the
+//! VMCB that the models read and write, `event` the format of the events that VMRUN injects,
+//! `delivery` how events reach a guest, `vmrun` the conditions under which VMRUN enters the guest,
+//! `exit` what #VMEXIT reports of its cause, `intercepts` what the VMCB's intercepts catch, `regs`
+//! which registers VMRUN, #VMEXIT, VMLOAD, and VMSAVE switch, `state` the values that they move,
+//! `npt` nested paging's translation of guest-physical addresses, `guest_paging` a guest's own
+//! paging under nested paging, `memtype` the memory types of guest accesses under nested paging,
+//! and `tlb` the translations that a processor caches under ASIDs and what TLB_CONTROL flushes. The
 //! models describe a processor that hv runs on in 64-bit mode at CPL 0, with guests that use
 //! neither SEV, SEV-ES, nor SEV-SNP, and without relying on the optional features that hv's SVM
 //! backend does without: next-RIP saving, decode assists, flush by ASID, and NMI virtualization,
@@ -15,4 +22,16 @@
 //! General-Purpose and System Instructions, publication 24594, revision 3.39 (October 2026).
 
 pub mod caps;
+pub mod delivery;
+pub mod enable;
+pub mod event;
+pub mod exit;
+pub mod guest_paging;
+pub mod intercepts;
+pub mod memtype;
+pub mod npt;
+pub mod regs;
+pub mod state;
+pub mod tlb;
 pub mod vmcb;
+pub mod vmrun;
