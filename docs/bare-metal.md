@@ -545,7 +545,23 @@ The runner's own record, which it rewrites at each milestone and before each reb
 When a boot finds the current step `launched` but not `up`, the step's last boot failed before its OS came up, as
 when hv refuses to start, and the runner records that boot from the evidence that hvloader saved. A step whose boot
 the platform watchdog reset is `hung`, as the next boot's record shows ([section 11](#bootinfobin)). Where the record
-has no section 11, the runner can't tell, and the step is `failed`.
+has no section 11, the runner asks the watchdog's driver for its flags about the last reset (`bootstatus`), which
+tell only on the boot right after the lost one, and only where the driver can tell. Otherwise it can't tell, and
+the step is `failed`.
+
+The runner finds why hv stopped in the lost boot's own records, the next boot's `prevlog.bin`, by one exact line. hv
+starts every fatal report with `hv: error: fatal error; hv stops`, which nothing else logs, and the report's first
+error line after it is the cause, such as `hv refuses to start: …`, or the marker itself when hv logged nothing after
+it. The runner skips the lines that hv replays from the boot before (`previous boot: `), and reads no other error
+line as a stop, but a `hv refuses to start: ` line without the marker still counts as a refusal. hv adopts the
+persistent log region only once BootInfo is valid, so a boot that stopped before then leaves nothing of its own
+there: the region still holds the log of the boot before it, marker and all, and only the boot number in the region's
+header, unchanged since the lost boot's own copy, shows that it's stale ([`prevlog.bin`](#prevlogbin)). After a
+`fresh` start, whose header hvloader clears first, such a boot leaves no copy at all. A lost boot without a marker of
+its own stopped that early, hung, or left no log that survived, as when hv ran without the region or hvloader
+couldn't keep it in place ([persistent log region](architecture/crash-diagnostics.md#the-persistent-log-region)):
+section 11 shows a watchdog reset, or else the driver's flags (above), and without either the runner leaves the
+cause unknown.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\` (`runs\<previous run>-2\`, `-3`... if a finished archive has that name), all but the
@@ -608,7 +624,9 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
 - `outcome` is `done` (the boot did its part), `failed` (a test failed), `timeout` (the step's timeout ran out),
   `hv-stopped` (hv refused to start, or stopped on a fatal error, before the root came up), `hung` (the platform
   watchdog reset the machine, as the next boot's record shows), or `unknown`.
-- `reason` is the first error line, such as hv's `hv refuses to start: …`, or null.
+- `reason` is the first error line, or null. For a boot that hv stopped, it's the first error line of hv's fatal
+  report, after the report's marker (above), such as `hv refuses to start: …`, or the marker itself when nothing
+  follows it, or a refusal's own line where hv logged no marker.
 - `fresh` says whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
 - `written_by` is `this-boot`, or `next-boot` for a boot that never reached the runner, such as a boot of hv that
   refused to start: the next boot's runner writes it from the state and `prevlog.bin`.
@@ -707,7 +725,8 @@ hvloader's record of what hv gets at hand-over, so that a host can replay hv's b
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
 the record once it holds every section that hvloader meant to write. A record without it was cut short, or hvloader
 couldn't write one of its sections: only its whole sections count, and a section that it lacks says nothing about
-the machine.
+the machine. hvloader doesn't write every section in the table below yet (it writes sections 1, 2 and 7), so for
+now its records end without it.
 
 Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
 configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; and 3 for the platform
@@ -729,9 +748,12 @@ offset from TCOBASE), and its value (`u64`).
 | 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the watchdog reset the machine right before this boot |
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
-size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless
-ExitBootServices failed once because the map changed after the record was written: hvloader then retries with a new
-map, which the record can't show.
+size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
+BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
+hvloader then retries with a new map, which neither section shows. On a native boot, section 2 is the map as
+hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which
+hvloader frees before it starts the kernel, and not what the record's write allocates. The kernel's EFI stub reads
+its own map when it exits boot services.
 
 #### `prevlog.bin`
 

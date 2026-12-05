@@ -22,7 +22,9 @@ use hv_hwspec::cr::CrState;
 use hv_virt::block::ControlBlock;
 #[cfg(verus_keep_ghost)]
 use hv_virt::caps::Caps;
-use hv_virt::event::{Injection, Plan, plan};
+#[cfg(verus_keep_ghost)]
+use hv_virt::event::spec::{agrees, chosen};
+use hv_virt::event::{Injection, Interruptibility, Plan, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::flush::Flush;
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
@@ -32,7 +34,11 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 
-use crate::dispatch::{CHILD_VPID, pae_paging};
+use crate::directory::events::Entry;
+use crate::directory::events::protocol::Words;
+#[cfg(verus_keep_ghost)]
+use crate::directory::events::spec::{after, quiet, shows, standing};
+use crate::dispatch::{CHILD_VP_TAG, pae_paging};
 #[cfg(verus_keep_ghost)]
 use crate::exits::debugctl_ok;
 use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
@@ -43,6 +49,9 @@ use crate::record::spec::{checkable, ready, settled};
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of};
 use crate::root::{complete, edx_eax};
+use crate::switch::IA32_SPEC_CTRL;
+#[cfg(verus_keep_ghost)]
+use crate::switch::inject::lemma_record_agrees;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -90,6 +99,46 @@ pub struct Windows {
     pub interrupt: bool,
     pub class: u8,
     pub nmi: bool,
+}
+
+/// What a child's run planned an entry from (T5), for the proofs: the slot's event words at the
+/// time that the snapshot of the VP's asserted events stands for (`Host::events`), and whether no
+/// write cleared bits while the snapshot read them (`quiet`); what the snapshot reported (`nmi`,
+/// `interrupt`); the blocking that `plan` read (`state`), the record's; the VP's record as the run
+/// planned the entry; and the delivery to redo (`redo`), the record's, and the injection that
+/// `plan` chose (`inject`).
+pub struct Planned<B> {
+    pub words: Words,
+    pub quiet: bool,
+    pub nmi: bool,
+    pub interrupt: Option<u8>,
+    pub state: Interruptibility,
+    pub rec: Record<B>,
+    pub redo: Option<Injection>,
+    pub inject: Option<Injection>,
+}
+
+impl<B: ControlBlock> Planned<B> {
+    /// The plan's facts that hv-virt's `lemma_plan_injects_first` takes, at the VP's level (T5):
+    /// the words stand for the slot's ghost events; if the snapshot was quiet, it shows them as
+    /// `plan` takes them, the NMI and the vectors standing for those events and `interrupt` the
+    /// highest vector (`shows`); the blocking and the delivery to redo are the record's, and the
+    /// blocking agrees with hv-spec's of the record's view with those events as its pending ones;
+    /// and the injection is `plan`'s choice from them. With no delivery to redo, and the glue's
+    /// links (the snapshot quiet, and the slot's ghost events the model VP's), the injection is the
+    /// model's injection of the VP's first pending event that it can take. Since `shows` fixes
+    /// `nmi` and `interrupt` from the ghost events, and the record fixes the blocking and the
+    /// delivery to redo, the plan is a function of the record and its view, which T6's planning
+    /// argument takes (#1014).
+    pub open spec fn ok(self) -> bool {
+        let vp = self.rec.view(self.words.events);
+        &&& standing(self.words)
+        &&& self.quiet ==> shows(self.words, self.nmi, self.interrupt)
+        &&& self.state == self.rec.block.guest().interruptibility()
+        &&& self.redo == self.rec.redo
+        &&& agrees(self.state, vp.regs, vp.activity)
+        &&& self.inject == chosen(self.redo, self.nmi, self.interrupt, self.state)
+    }
 }
 
 /// What hv did with an exit that it handles itself.
@@ -150,8 +199,18 @@ pub trait Host<B: ControlBlock> {
     /// again, or hands it back shut down.
     fn ended(&mut self, stop: Stop);
 
-    /// The events asserted for the VP that wait for it.
-    fn events(&mut self) -> Events;
+    /// The events asserted for the VP that wait for it, as they all were at one time during the
+    /// call (`directory::slot::Slot::snapshot`): whether an NMI was, and the highest vector of the
+    /// external interrupts that were, with the history's entries for the call's first read, for
+    /// that time, and for its last read. The words at that time stand for the slot's ghost events,
+    /// and if no write cleared bits during the call, the events show them (`shows`).
+    fn events(&mut self) -> (r: (Events, Tracked<(Entry, Entry, Entry)>))
+        ensures
+            after(r.1@.0, r.1@.1),
+            after(r.1@.1, r.1@.2),
+            standing(r.1@.1.value()),
+            quiet(r.1@.0, r.1@.2) ==> shows(r.1@.1.value(), r.0.nmi, r.0.interrupt),
+    ;
 
     /// The windows that the VP's VMM asked for.
     fn windows(&self) -> Windows;
@@ -174,6 +233,15 @@ pub trait Host<B: ControlBlock> {
     /// Right before each entry, as the CPU goes back to the partition: for hv's watchdog.
     fn entering(&mut self);
 
+    /// Right before each entry, for the proofs (T5): the run planned the entry from `planned`,
+    /// which meets hv-virt's `lemma_plan_injects_first`'s premises at the VP's level
+    /// (`Planned::ok`). It states what the run proves at each entry, and does nothing.
+    proof fn planned(&self, planned: Planned<B>)
+        requires
+            planned.ok(),
+    {
+    }
+
     /// After each exit that reached the processor, with its raw reason (`ExitInfo::reason`), as
     /// the CPU comes back to hv for the partition: for hv's exit statistics and its watchdog. An
     /// entry that the gate held back (`Exit::Gated`) never left hv.
@@ -192,9 +260,9 @@ pub trait Host<B: ControlBlock> {
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
     /// Handles exit `info`, which hv handles itself, other than an exception, a write to
-    /// IA32_DEBUGCTL, and a control-register access, which the run handles. It changes only the
-    /// VP's general registers, and its XCR0 and IA32_XSS in its record, and completes the
-    /// instruction where it returns `Handled::Done` (`spec::handled`).
+    /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
+    /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
+    /// record, and completes the instruction where it returns `Handled::Done` (`spec::handled`).
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
             old(rec).wf(),
@@ -332,7 +400,12 @@ fn source<B: ControlBlock>(block: &B, gpr: u8) -> (v: u64)
 /// that hv owns, as `exits::mov_to_cr0` decides it (`spec::write_cr0`).
 fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled)
     ensures
-        (final(block).guest(), h) == spec::write_cr0(old(block).guest(), value, len),
+        (final(block).guest(), h) == spec::write_cr0(
+            old(block).guest(),
+            value,
+            len,
+            B::spec_fixed(),
+        ),
         final(block).placement() == old(block).placement(),
         old(block).canonical() ==> final(block).canonical(),
         forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
@@ -346,7 +419,11 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
         cs_l: block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
         tr_16bit: tr == 1 || tr == 3,
     };
-    match exits::mov_to_cr0(&s, value) {
+    let fixed = B::fixed();
+    proof {
+        B::lemma_fixed();
+    }
+    match exits::mov_to_cr0(&s, value, fixed.cr0) {
         Cr0Write::Gp => Handled::Raise { vector: 13, error_code: Some(0) },
         Cr0Write::Set { shadow, actual, efer, paging } => {
             complete(block, len);
@@ -381,6 +458,7 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
             cr,
             op,
             len,
+            B::spec_fixed(),
         ),
         *final(rec) == (Record { block: final(rec).block, cr8: final(rec).cr8, ..*old(rec) }),
         final(rec).wf(),
@@ -625,15 +703,19 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 },
             }
         } else {
-            // hv handles a covered write to IA32_DEBUGCTL and the control-register accesses
-            // itself; the host, the others.
-            let debugctl = match info.exit {
-                Exit::Msr { msr, write } => write && msr == IA32_DEBUGCTL,
-                _ => false,
+            // hv handles a covered write to IA32_DEBUGCTL, a covered access to IA32_SPEC_CTRL, and
+            // the control-register accesses itself; the host, the others. IA32_SPEC_CTRL's accesses
+            // exit only where hv doesn't switch it (`switch::ChildFilter::spec_ctrl`), whose CPUs
+            // don't list it, so they raise #GP, as on a CPU without it.
+            let (debugctl, spec_ctrl) = match info.exit {
+                Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
+                _ => (false, false),
             };
             let ghost before = *rec;
             let h = if debugctl {
                 write_debugctl(&mut rec.block, info.insn_len)
+            } else if spec_ctrl {
+                Handled::Raise { vector: 13, error_code: Some(0) }
             } else if let Exit::CrAccess { cr, op } = info.exit {
                 cr_access(rec, cr, op, info.insn_len)
             } else {
@@ -650,7 +732,7 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
             match h {
                 Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
                 Handled::Paging => {
-                    cpu.flush(Flush::Vp(CHILD_VPID));
+                    cpu.flush(Flush::Vp(CHILD_VP_TAG));
                     rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
                 },
                 Handled::Raise { vector, error_code } => {
@@ -815,9 +897,25 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         if !rec.block.activity().enterable(cpu.capabilities()) {
             return (Stop::Idle, handled, entered);
         }
-        let events = host.events();
+        let (events, Tracked(seen)) = host.events();
         let windows = host.windows();
-        let mine = plan(rec.redo, events.nmi, events.interrupt, rec.block.interruptibility());
+        let state = rec.block.interruptibility();
+        let mine = plan(rec.redo, events.nmi, events.interrupt, state);
+        // What the run plans this entry from, for the proofs (T5, `Host::planned`): the snapshot,
+        // the blocking, and the record as they stand at the plan.
+        let ghost planned = Planned {
+            words: seen.1.value(),
+            quiet: quiet(seen.0, seen.2),
+            nmi: events.nmi,
+            interrupt: events.interrupt,
+            state,
+            rec: *rec,
+            redo: rec.redo,
+            inject: mine.inject,
+        };
+        proof {
+            lemma_record_agrees(*rec, seen.1.value().events);
+        }
         if let (None, Some(e)) = (rec.redo, mine.inject) {
             host.take(e);
         }
@@ -857,6 +955,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             return (Stop::Invalid, handled, entered);
         }
         host.entering();
+        proof {
+            host.planned(planned);
+        }
         let ghost pre = rec.block;
         proof {
             if ok {
