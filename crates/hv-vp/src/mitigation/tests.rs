@@ -84,6 +84,12 @@ fn a_cpu_without_arch_capabilities_takes_every_mitigation_that_it_has() {
         auto_ibrs: false,
         ibpb_on_exit: false,
         bp_spec_reduce: false,
+        lfence_serialize: false,
+        zenbleed: false,
+        suppress_nobr_pred: false,
+        op_cache_fix: false,
+        fp_denorm_fix: false,
+        clear_divider: false,
     };
     assert_eq!(
         m, all,
@@ -388,11 +394,17 @@ fn a_zen_4_cpu_takes_automatic_ibrs_verw_and_ibpb_after_a_childs_exits() {
         auto_ibrs: true,
         ibpb_on_exit: true,
         bp_spec_reduce: false,
+        lfence_serialize: true,
+        zenbleed: false,
+        suppress_nobr_pred: false,
+        op_cache_fix: false,
+        fp_denorm_fix: false,
+        clear_divider: false,
     };
     assert_eq!(
         zen4.choose(),
         expected,
-        "TSA asks for VERW, and SRSO for IBPB after exits"
+        "TSA asks for VERW, SRSO for IBPB after exits, and LFENCE for DE_CFG's bit"
     );
     let fixed = Enumerated {
         leaf8000_0021_eax: AMD_AUTO_IBRS | AMD_SRSO_NO,
@@ -553,5 +565,101 @@ fn hvs_value_sets_amds_ibrs_wherever_every_cpu_has_it() {
         SpecCtrl::shared(&[zen3, no_ibrs]).value(),
         Some(0),
         "IBRS goes in only where every CPU can hold it"
+    );
+}
+
+#[test]
+fn the_model_reads_as_amd_encodes_it() {
+    for (family, model) in [
+        (0x17, 0x01),
+        (0x17, 0x31),
+        (0x17, 0xa0),
+        (0x19, 0x61),
+        (0xf, 0x6b),
+    ] {
+        let e = Enumerated {
+            leaf1_eax: leaf1(family, model),
+            ..amd_cpu(family)
+        };
+        assert_eq!(e.model(), model, "family {family:#x}");
+    }
+    let six = Enumerated {
+        leaf1_eax: (1 << 16) | (6 << 8) | (0xa << 4),
+        ..INTEL
+    };
+    assert_eq!(
+        six.model(),
+        0xa,
+        "below base family 0Fh, the extended model doesn't count"
+    );
+}
+
+#[test]
+fn zen_1_and_zen_2_take_their_fixes_by_model() {
+    let cpu = |model: u32| Enumerated {
+        leaf1_eax: leaf1(0x17, model),
+        ..amd_cpu(0x17)
+    };
+    for model in [0x01, 0x08, 0x11, 0x18, 0x20, 0x2f, 0x50, 0x5f] {
+        let m = cpu(model).choose();
+        assert!(
+            m.fp_denorm_fix && m.clear_divider,
+            "Zen 1, model {model:#x}"
+        );
+        assert!(
+            !m.zenbleed && !m.suppress_nobr_pred && !m.op_cache_fix,
+            "Zen 1, model {model:#x}"
+        );
+    }
+    for model in [
+        0x30, 0x31, 0x47, 0x4f, 0x60, 0x68, 0x71, 0x7f, 0x90, 0x91, 0xa0, 0xaf,
+    ] {
+        let m = cpu(model).choose();
+        assert!(
+            m.zenbleed && m.suppress_nobr_pred && m.op_cache_fix,
+            "Zen 2, model {model:#x}"
+        );
+        assert!(
+            !m.fp_denorm_fix && !m.clear_divider,
+            "Zen 2, model {model:#x}"
+        );
+    }
+    for model in [0x80, 0x8f, 0x92, 0x9f, 0xb0] {
+        let m = cpu(model).choose();
+        assert!(
+            !m.zenbleed && !m.fp_denorm_fix && !m.clear_divider,
+            "family 17h, model {model:#x}, is neither"
+        );
+    }
+    let zen3 = amd_cpu(0x19).choose();
+    assert!(!zen3.zenbleed && !zen3.fp_denorm_fix && !zen3.clear_divider);
+    let hygon = Enumerated {
+        vendor: vendor(b"HygonGenuine"),
+        leaf1_eax: leaf1(0x18, 0x01),
+        ..amd_cpu(0x18)
+    }
+    .choose();
+    assert!(
+        !hygon.fp_denorm_fix && !hygon.clear_divider,
+        "Linux's lists are AMD's family 17h"
+    );
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x01),
+        ..INTEL
+    };
+    assert!(!intel.choose().clear_divider, "the fixes are AMD's");
+}
+
+#[test]
+fn lfence_is_made_serializing_on_amd_unless_it_always_is() {
+    assert!(amd_cpu(0x17).choose().lfence_serialize);
+    let always = Enumerated {
+        leaf8000_0021_eax: AMD_LFENCE_SERIALIZING,
+        ..amd_cpu(0x19)
+    };
+    assert!(!always.choose().lfence_serialize);
+    assert!(
+        !INTEL.choose().lfence_serialize,
+        "LFENCE is serializing on Intel's CPUs"
     );
 }

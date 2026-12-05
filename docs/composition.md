@@ -83,8 +83,8 @@ that stays unproven; see each path's "Nothing checks".
   3. each child exit that hv handles, with its injection, up to the next entry;
   4. the exit that returns the CPU to the root, with the exit message.
 
-  No T7 refinement of this sequence exists yet. #912, which maps a parked VP's record to hv-spec's model of the VP,
-  is a prerequisite for it.
+  No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the
+  VP, which it needs.
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -309,8 +309,8 @@ which reads the exit and the guest state back.
 
 `hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608, and #610, on main, with INIT
 and SIPI from the #398 line, the re-INIT round (#624), the latch's taker (#759), CR0's mode switches (#684, #685),
-and the root kernel's entry (#742), all on main. In review: the MTRR arm (#758). The root APs that run guests run
-the loop, and the bootstrap processor enters the root at its kernel's entry.
+the root kernel's entry (#742), and the MTRR arm (#758), all on main. The root APs that run guests run the loop, and
+the bootstrap processor enters the root at its kernel's entry.
 
 - **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT over the frame table, typed by
   the root's MTRRs, which it keeps for the partition table (#607, #758). It takes the table as `frames::table` built
@@ -415,7 +415,7 @@ main.
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
-  #1013 (in review, on #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
+  #1013 (in review, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
   must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
   holds, given hv's ownership of CR0's and CR4's bits. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't
   hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter` that it
@@ -425,12 +425,11 @@ Nothing checks:
   main to reach the integration branch. The child loop's `Stop::MachineCheck` and its `entering` and `exited` hooks
   are there (#1035, merged into the integration branch), and #774's glue sends #MC to the fatal path and counts
   exits;
-- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, for which #912's mapping is also a
-  prerequisite.
+- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, which builds on #912's mapping too.
 
-## Hypercall entry (in review)
+## Hypercall entry
 
-`hv/src/hypercall.rs`: the glue is #679, on main and unused until the hookup (#749). Of the pieces it composes, the
+`hv/src/hypercall.rs`: the glue (#679) and the hookup (#749), both on main. Of the pieces it composes, the
 dispatcher (#375 to #589, and #755), the partition and memory calls' forwarders (#609, #611), and the VP calls'
 adapters (#675 to #793: #676, #683, #700, #709, #715, #791 and #792 decode the calls, and #793 implements `VpCalls`),
 with #1028 and #1085 above them, are on main, and so are the adapters for the root's EPT (#680), children's EPTs, and
@@ -442,9 +441,8 @@ register layers (#865 to #907), TranslateGva's walk over the child's memory, wit
 #1300, #1301), the rest of the VP port: its register page, state, frame helpers, entry readers, proofs, and
 implementation (#1310 to #1314), and the blocks glue, hv's side of its `Blocks`, which builds a child VP's control
 block on hv-vmx's verified `Block::new` (`world::Frames`, #1358), and the glue's side of Stats' exits and frames
-scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679). In review:
-- DispatchVp (#774) and the MTRR arm (#758);
-- #749, which implements `Table::census` over `Partitions::census`.
+scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679), which #749
+implements over `Partitions::census`. In review: DispatchVp (#774).
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
@@ -475,7 +473,7 @@ scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census
 | The DMA drain after LogRead or Stats runs under the same hold, through `next_fault` | Review; vtd-dma, vtd-takeover |
 
 TRUSTED.md's "hv's hypercall glue" row, on main with #679, covers the lock, the root-page copies, and the VMCALL's
-result; #749 widens it with the table's start and the DMA-fault drain after LogRead and Stats. Nothing checks:
+result; #749 widened it with the table's start and the DMA-fault drain after LogRead and Stats. Nothing checks:
 - that the glue's ghost `pre` is the state that the table refines with the invariant, an induction from
   `Partitions::new` through the verified calls that holds only if nothing else touches the table. It's review only,
   and no proof composes T7 over the run loop yet;
