@@ -788,7 +788,8 @@ limits.
 ### Reports
 
 `cargo xtask bare-metal report <bundle>` reads a bundle, packed or unpacked, and writes `report.md` and
-`facts.json`:
+`facts.json`. A packed bundle unpacks only if it matches the `.sha256` beside it, when there's one, and only the
+run's own files and directories unpack. The report holds:
 
 - each step's result, with its boots, its time, and its first error;
 - for a run that came from a self-update, its manifest's SHA-256, which the owner's approval names;
