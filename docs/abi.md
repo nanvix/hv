@@ -252,12 +252,14 @@ then the highest vector, once the VP can take it, opening the interrupt or NMI w
 answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
 (hv-abi's `child_features`) that leaves out what hv doesn't virtualize yet; leaf 0Dh's XSAVE layout for the
 components that a child may enable, with the CPU's largest XSAVE area in subleaf 0's ECX, which covers them; and
-leaf 8000_0008h's address widths. Every other field reads zero, since the VMM sets it: the vendor, the signature, the
-topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, so a VMM builds its tables from
-`GetSupportedCpuid`. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An entry has KVM's
-subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its own. hv
-answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that follow
-the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
+leaf 8000_0008h's address widths. The allowlist holds the controls of IA32_SPEC_CTRL and IA32_PRED_CMD wherever the
+CPU enumerates them, leaf 7's on Intel's CPUs and leaf 8000_0008h's EBX on AMD's, with AMD's hints and the CPU's
+immunity facts there, but not VIRT_SSBD. Every other field reads zero, since the VMM sets it: the vendor, the
+signature, the topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, so a VMM builds its
+tables from `GetSupportedCpuid`. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An entry
+has KVM's subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its
+own. hv answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that
+follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
 CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features follow XCR0 and IA32_XSS: EBX of subleaf 0, and EBX of
 subleaf 1 if its EAX reports XSAVEC or XSAVES (bits 1 and 3), as KVM does; else it stays as the table has it.
 Outside the hypervisor range, an entry may set only the features that `GetSupportedCpuid` reports for the entry's
@@ -428,8 +430,8 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 
 | Type | Value | Exit | Payload | VMM completes |
 |---|---|---|---|---|
-| `X64_IO_PORT_INTERCEPT` | `8001_0000h` | Port I/O | Port, size, string and REP flags, RAX, a string instruction's bytes, DS, ES, RCX, RSI, RDI | `IN`: RAX. `INS`: the guest memory and RDI; `OUTS`: RSI; with REP, also RCX. RIP moves past the instruction once it's complete; a REP form that stops early keeps RIP on it |
-| `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO) | Access type, GPA, GVA if valid and whether it translates to the GPA, up to 16 instruction bytes | The registers the instruction changes |
+| `X64_IO_PORT_INTERCEPT` | `8001_0000h` | Port I/O | Port, size, string and REP flags, RAX, DS, ES, RCX, RSI, RDI; no instruction bytes yet (the count is 0), so the VMM reads a string instruction at RIP | `IN`: RAX. `INS`: the guest memory and RDI; `OUTS`: RSI; with REP, also RCX. RIP moves past the instruction once it's complete; a REP form that stops early keeps RIP on it |
+| `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO) | Access type, GPA, GVA if valid and whether it translates to the GPA; no instruction bytes yet (the count is 0), so the VMM reads the instruction at RIP | The registers the instruction changes |
 | `GPA_INTERCEPT` | `8000_0001h` | Access that the page's rights deny | As `UNMAPPED_GPA` | The same |
 | `MSR_INTERCEPT` | `8001_0001h` | `RDMSR` or `WRMSR` outside the MSR policy | MSR, RDX, RAX | RAX and RDX for `RDMSR`; RIP |
 | `HYPERCALL_INTERCEPT` | `8000_0050h` | A child's `VMCALL` | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0 to XMM5 | The result; RIP |

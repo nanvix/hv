@@ -418,8 +418,13 @@ pub const LEAF_8000_0001_OFFERED: [u32; 4] = [0, 0, 0x121, 0x2c10_0800];
 /// Leaf 8000_0007h's features that hv offers a child: the invariant TSC.
 pub const LEAF_8000_0007_OFFERED: [u32; 4] = [0, 0, 0, 0x100];
 
-/// Leaf 8000_0008h's features that hv offers a child: WBNOINVD.
-pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x200, 0, 0];
+/// Leaf 8000_0008h's features that hv offers a child, in EBX: WBNOINVD; AMD's controls of
+/// `IA32_SPEC_CTRL` (IBRS, STIBP, SSBD, and PSFD), with the hints of IBRS's and STIBP's always-on
+/// modes, of IBRS's preference, and of its same-mode protection; IBPB, which hv runs for a child's
+/// `IA32_PRED_CMD`, and that IBPB also drops the return predictions (IBPB_RET); and that
+/// speculative store bypass and Branch Type Confusion don't affect the CPU (SSB_NO, BTC_NO), as
+/// leaf 7 offers Intel's. Not VIRT_SSBD, INVLPGB and TLBSYNC, RDPRU, IRPERF, PPIN, or the rest.
+pub const LEAF_8000_0008_OFFERED: [u32; 4] = [0, 0x750f_d200, 0, 0];
 
 /// The features of CPUID leaf `leaf` and subleaf `subleaf` that hv offers a child, by register:
 /// an allowlist among [`feature_bits`], since a feature stays hidden until hv supports its state.

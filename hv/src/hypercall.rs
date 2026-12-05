@@ -82,7 +82,7 @@ const FAULTS_PER_CALL: usize = 64;
 /// The partition table over hv's ports: the children's EPTs, the EPT invalidation protocol's
 /// generations, the root's EPT and identity domain, and the VP directory.
 pub type PartitionTable =
-    Partitions<Space, Generations, RootSpace<Ept>, RootDomain, Children<Block, world::Frames>>;
+    Partitions<Space<Ept>, Generations, RootSpace<Ept>, RootDomain, Children<Block, world::Frames>>;
 
 /// The partition table, once the bootstrap processor has started it, behind v0's one lock for the
 /// partition, memory, and VP calls.

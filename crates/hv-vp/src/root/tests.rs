@@ -13,7 +13,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 
 use super::{Next, Platform, Policy, complete, handle};
 
@@ -27,6 +27,14 @@ struct Block {
 
 impl ControlBlock for Block {
     type Filter = ();
+
+    fn fixed() -> Fixed {
+        Fixed {
+            cr0: 0x20,
+            cr4: 0x2000,
+            efer: 0,
+        }
+    }
 
     fn reg(&self, r: Reg) -> u64 {
         self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)
@@ -109,6 +117,11 @@ impl Platform for Cpu {
         !self.refuse_msrs
     }
 
+    fn read_msr(&mut self, _: u32) -> Option<u64> {
+        self.log.push("rdmsr");
+        (!self.refuse_msrs).then_some(MSR_VALUE)
+    }
+
     fn xsetbv(&mut self, value: u64) {
         self.xcr0 = Some(value);
     }
@@ -141,6 +154,9 @@ const UD: Next = Next::Enter {
 };
 
 const ENTER: Next = Next::Enter { raise: None };
+
+/// What the CPU's RDMSR reads, where it takes one.
+const MSR_VALUE: u64 = 0x0123_4567_89ab_cdef;
 
 const RIP: u64 = 0xffff_ffff_8100_0000;
 
@@ -224,13 +240,17 @@ fn policy() -> Policy {
 }
 
 fn run(block: &mut Block, exit: Exit, len: u8, cpu: &mut Cpu) -> Next {
+    run_with(block, exit, len, &policy(), cpu)
+}
+
+fn run_with(block: &mut Block, exit: Exit, len: u8, policy: &Policy, cpu: &mut Cpu) -> Next {
     let info = ExitInfo {
         exit,
         insn_len: len,
         interrupted: None,
         reason: 0,
     };
-    handle(block, info, &policy(), cpu).0
+    handle(block, info, policy, cpu).0
 }
 
 #[test]
@@ -365,6 +385,32 @@ fn the_roots_ia32_spec_ctrl_raises_gp_where_hv_doesnt_switch_it() {
             "IA32_PRED_CMD stays native"
         );
     }
+}
+
+#[test]
+fn amd_msrs_that_hv_forwards() {
+    let mut policy = policy();
+    policy.msr_config.vendor = msr::Vendor::Amd;
+    let mut cpu = Cpu::default();
+    // RDMSR of HWCR: hv reads it on the CPU, and the root gets the value in EDX:EAX.
+    let mut block = root();
+    let hwcr = msr_exit(0xc001_0015, false);
+    assert_eq!(run_with(&mut block, hwcr, 2, &policy, &mut cpu), ENTER);
+    assert_eq!(
+        (block.reg(Reg::Gpr(0)), block.reg(Reg::Gpr(2))),
+        (0x89ab_cdef, 0x0123_4567)
+    );
+    assert_eq!(block.reg(Reg::Rip), RIP + 2);
+    // HWCR's writes complete without reaching the CPU.
+    block.set_reg(Reg::Gpr(0), 1 << 30);
+    let write = msr_exit(0xc001_0015, true);
+    assert_eq!(run_with(&mut block, write, 2, &policy, &mut cpu), ENTER);
+    assert_eq!(cpu.log, ["rdmsr"]);
+    // A read that the CPU refuses raises #GP in the root.
+    cpu.refuse_msrs = true;
+    let mut block = root();
+    assert_eq!(run_with(&mut block, hwcr, 2, &policy, &mut cpu), GP);
+    assert_eq!(block.reg(Reg::Rip), RIP);
 }
 
 fn msr_exit(msr: u32, write: bool) -> Exit {
