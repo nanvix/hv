@@ -389,20 +389,22 @@ The XSAVE state starts in its initial configuration.
 its register, sets no reserved bit, and uses only features that the VP's CPUID table reports; otherwise the call
 fails with `INVALID_REGISTER_VALUE` (hv-spec's `abi::registers` states each register's rule). CR4's UMIP, LA57,
 FSGSBASE, PCIDE, OSXSAVE, SMEP, SMAP, PKE, LASS, and LAM_SUP, and EFER's SCE, LME and LMA, and NXE need their
-features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. XCR0 holds x87 and only components that the
-table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has no supervisor XSAVE
-component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear, which Intel 64
-processors reserve; the MTRRs are zero without the MTRR feature. The
-table's address widths, CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses:
-the MSRs that hold linear addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments
-are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay
-below MAXPHYADDR. A pending interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that
-fits its type, an error code below 2^16 and only for an exception that pushes one, an instruction length from 1 to
-15 for the software types, the nested bit clear (hv never reports a nested event), and in pending event 0 an
-exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table. Whether an
-exception's error code fits the VP's mode waits for `DispatchVp`, which fails with `INVALID_REGISTER_VALUE` for a
-first delivery that VM entry couldn't make: an exception that, outside real mode, pushes no error code where its
-vector pushes one, or that pushes one in real mode.
+features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. A VP's table narrows what CPUID reports and what
+these calls take, not what the child's own MOV to CR4 may set: hv owns only the enables whose features its offer hides,
+and the CPU bounds the rest
+([state-switch obligations](architecture/partitions-and-world-switch.md#state-switch-obligations)). XCR0 holds x87 and
+only components that the table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has
+no supervisor XSAVE component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear,
+which Intel 64 processors reserve; the MTRRs are zero without the MTRR feature. The table's address widths,
+CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses: the MSRs that hold linear
+addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments are canonical, present ES,
+CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay below MAXPHYADDR. A pending
+interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that fits its type, an error code below
+2^16 and only for an exception that pushes one, an instruction length from 1 to 15 for the software types, the nested
+bit clear (hv never reports a nested event), and in pending event 0 an exception, with a parameter only for #DB and #PF.
+Every reset value passes under the empty table. Whether an exception's error code fits the VP's mode waits for
+`DispatchVp`, which fails with `INVALID_REGISTER_VALUE` for a first delivery that VM entry couldn't make: an exception
+that, outside real mode, pushes no error code where its vector pushes one, or that pushes one in real mode.
 
 ## The run page
 

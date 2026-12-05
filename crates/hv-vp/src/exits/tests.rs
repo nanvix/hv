@@ -211,6 +211,19 @@ fn a_child_enables_only_the_xsave_components_that_its_area_holds() {
 
 #[test]
 fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
+    let (cr0, cr4) = (PE | ET | NE | PG, 0x2020);
+    assert!(loadable(1, cr0, cr4, 0x3, 0x7));
+    assert!(!loadable(0x7, cr0, cr4, 0x3, 0x7), "XCR0 beyond the CPUID");
+    assert!(!loadable(1, cr0 | CD, cr4, 0x3, 0x7), "CD");
+    assert!(!loadable(1, cr0, cr4 | (1 << 23), 0x3, 0x7), "CET");
+}
+
+#[test]
+fn hv_loads_only_msr_values_that_wrmsr_takes() {
+    let intel = MsrRules {
+        la57: false,
+        star_low_reserved: true,
+    };
     let msrs = [
         0,
         0xffff_8000_0000_0000,
@@ -220,58 +233,45 @@ fn hv_loads_only_state_that_the_cpu_takes_and_that_keeps_a_childs_bounds() {
         1,
         0,
     ];
-    let (cr0, cr4) = (PE | ET | NE | PG, 0x2020);
-    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7, false));
-    assert!(
-        !loadable(0x7, &msrs, cr0, cr4, 0x3, 0x7, false),
-        "XCR0 beyond the CPUID"
-    );
-    assert!(!loadable(1, &msrs, cr0 | CD, cr4, 0x3, 0x7, false), "CD");
-    assert!(
-        !loadable(1, &msrs, cr0, cr4 | (1 << 23), 0x3, 0x7, false),
-        "CET"
-    );
+    assert!(msrs_loadable(&msrs, intel));
     let mut bad = msrs;
     bad[0] = 0x0023_0010_0000_0000;
-    assert!(
-        loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "STAR's selectors"
-    );
+    assert!(msrs_loadable(&bad, intel), "STAR's selectors");
     bad[0] = 0x0023_0010_0000_0004;
-    assert!(
-        !loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "STAR's reserved bits 31:0"
-    );
+    assert!(!msrs_loadable(&bad, intel), "STAR's reserved bits 31:0");
+    let amd = MsrRules {
+        star_low_reserved: false,
+        ..intel
+    };
+    assert!(msrs_loadable(&bad, amd), "AMD's legacy SYSCALL EIP");
     bad = msrs;
     bad[1] = 0x0000_8000_0000_0000;
-    assert!(
-        !loadable(1, &bad, cr0, cr4, 0x3, 0x7, false),
-        "LSTAR not canonical"
-    );
+    assert!(!msrs_loadable(&bad, intel), "LSTAR not canonical");
+    bad = msrs;
+    bad[3] = 1 << 32;
+    assert!(!msrs_loadable(&bad, intel), "FMASK");
     bad = msrs;
     bad[5] = 1 << 32;
-    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7, false), "TSC_AUX");
+    assert!(!msrs_loadable(&bad, intel), "TSC_AUX");
     bad = msrs;
     bad[6] = 1 << 11;
-    assert!(!loadable(1, &bad, cr0, cr4, 0x3, 0x7, false), "XSS");
+    assert!(!msrs_loadable(&bad, intel), "XSS");
 }
 
 #[test]
 fn hv_loads_addresses_canonical_for_the_cpus_linear_address_width() {
     let mut msrs = [0, 0x0000_8000_0000_0000, 0, 0, 0, 0, 0];
-    let (cr0, cr4) = (PE | ET | NE | PG, 0x1020);
-    assert!(!loadable(1, &msrs, cr0, cr4, 0x3, 0x7, false), "48 bits");
-    assert!(loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true), "57 bits");
+    let four = MsrRules {
+        la57: false,
+        star_low_reserved: true,
+    };
+    let five = MsrRules { la57: true, ..four };
+    assert!(!msrs_loadable(&msrs, four), "48 bits");
+    assert!(msrs_loadable(&msrs, five), "57 bits");
     msrs[4] = 0xff11_0000_0000_0000;
-    assert!(
-        loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true),
-        "5-level paging's upper half"
-    );
+    assert!(msrs_loadable(&msrs, five), "5-level paging's upper half");
     msrs[2] = 0x0100_0000_0000_0000;
-    assert!(
-        !loadable(1, &msrs, cr0, cr4, 0x3, 0x7, true),
-        "CSTAR beyond 57 bits"
-    );
+    assert!(!msrs_loadable(&msrs, five), "CSTAR beyond 57 bits");
 }
 
 #[test]
