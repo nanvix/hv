@@ -2,7 +2,8 @@
 // Licensed under the MIT License.
 
 //! Lemmas about instruction encodings: an encoded instruction is as long as its prefixes and its
-//! body, so that a decoder that knows the instruction knows its length.
+//! body, so that a decoder that knows the instruction knows its length; and the instructions that
+//! raise software interrupts or access MSRs are ones that a single step skips.
 
 use vstd::prelude::*;
 
@@ -20,6 +21,31 @@ pub proof fn lemma_len(mode: Mode, bytes: Seq<u8>, insn: Insn, len: nat, lock: b
 {
     let op = bytes.subrange(prefix_len(mode, bytes) as int, len as int);
     assert(op.len() == len - prefix_len(mode, bytes));
+}
+
+/// An instruction that `bytes` encode as INT n, INT3, INTO, ICEBP, RDMSR, or WRMSR is one that a
+/// single step skips (`step_skip`), whatever the code and RFLAGS.NT.
+pub proof fn lemma_decoded_skip(
+    mode: Mode,
+    bytes: Seq<u8>,
+    insn: Insn,
+    len: nat,
+    lock: bool,
+    nt: bool,
+)
+    requires
+        encodes(mode, bytes, insn, len, lock),
+        insn is IntN || insn is Int3 || insn is Into || insn is Icebp || insn is Rdmsr
+            || insn is Wrmsr,
+    ensures
+        step_skip(mode, bytes, nt),
+{
+    let start = prefix_len(mode, bytes);
+    let op = bytes.subrange(start as int, len as int);
+    assert(op[0] == bytes[start as int]);
+    if insn is Rdmsr || insn is Wrmsr {
+        assert(op[1] == bytes[start + 1]);
+    }
 }
 
 } // verus!
