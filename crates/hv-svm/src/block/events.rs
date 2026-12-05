@@ -21,7 +21,6 @@ use hv_hwspec::svm::caps::SvmCaps;
 #[cfg(verus_only)]
 use hv_hwspec::svm::delivery::interrupt_shadow;
 use hv_hwspec::svm::exit::VMEXIT_VINTR;
-#[cfg(verus_only)]
 use hv_virt::block::ControlBlock;
 #[cfg(verus_only)]
 use hv_virt::caps::Caps;
@@ -288,13 +287,17 @@ impl Block {
         let before = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip;
         let rip = self.entered_rip();
         let injecting = self.controls.plan.inject.is_some();
-        if matches!(self.controls.plan.inject, Some(Injection::Software { .. })) {
+        let software = matches!(self.controls.plan.inject, Some(Injection::Software { .. }));
+        self.controls.rewind_rip = before;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+        if software {
             self.set_state_field(Reg::Rip, rip);
         }
         if injecting && bit(caps.features as u64, 3) {
             self.set_next_rip(rip);
         }
-        self.controls.rewind_rip = before;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::Rip, rip));
         }
