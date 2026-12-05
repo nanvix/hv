@@ -9,11 +9,11 @@
 //! hv-hwspec's model of its instruction and keeps what isolation needs: a child's XCR0 enables only
 //! XSAVE components that its area holds (`switch::CHILD_XSTATE`), the CR0 that it runs with never
 //! sets CD or NW, which could leave the caches incoherent for the CPU's next partition, and its
-//! IA32_DEBUGCTL stays 0, so it never turns on the LBR stack, which hv doesn't switch. hv's glue
-//! reads the operands from the VP, applies the results, and completes the instruction or raises
-//! #GP, but for IA32_DEBUGCTL's writes, which the run handles itself (`child::run`). Before a
-//! dispatch loads a VP's software-switched state, which the VMM may have set, `loadable` and
-//! `area_loadable` check that the CPU takes it and that it keeps the same bounds.
+//! IA32_DEBUGCTL stays 0, so it never turns on the LBR stack, which hv doesn't switch. The run
+//! applies the results for the control registers and IA32_DEBUGCTL itself (`child::run`), and hv's
+//! glue XSETBV's, each completing the instruction or raising #GP. Before a dispatch loads a VP's
+//! software-switched state, which the VMM may have set, `loadable` and `area_loadable` check that
+//! the CPU takes it and that it keeps the same bounds.
 
 use vstd::prelude::*;
 
