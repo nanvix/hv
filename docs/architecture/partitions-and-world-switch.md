@@ -219,7 +219,9 @@ every other component that hv switches, so none of the root's values reach the c
 boot: XSAVEC writes none of the XSAVE header's reserved bytes, and XRSTOR faults unless they're zero. Children run
 only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch. Before it loads
 anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
-takes, a CR0 and CR4 without the bits that hv owns, and an area that XRSTOR takes.
+takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
+of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, but keeps them set, as
+VMX operation requires), and an area that XRSTOR takes.
 
 ## Speculation mitigations
 
@@ -285,9 +287,9 @@ children: elsewhere, hv's entry could fault loading a child's value with a contr
 hybrid ones included, enumerate the same controls on every core, so this costs no CPU in practice.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
-VMM can't: the MSR holds no state to switch. Other writes, reads, and any access on a CPU without IBPB raise #GP,
-as on the CPU, which hv-vp's proofs check. A child's `IA32_SPEC_CTRL` is its own, which every entry and exit
-switches.
+VMM can't: the MSR holds no state to switch. A write of 0 commands nothing, and hv completes it; a write that
+sets a reserved bit, a read, and any access on a CPU without IBPB raise #GP, as on the CPU, which hv-vp's proofs
+check. A child's `IA32_SPEC_CTRL` is its own, which every entry and exit switches.
 
 SMT is off by default: partitions run on one hardware thread per core, and hv parks each sibling after starting it
 once ([boot](boot.md)), so no sibling thread runs another partition. Enabling SMT is an explicit opt-in, and then

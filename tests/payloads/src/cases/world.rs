@@ -665,10 +665,11 @@ fn set_register(child: u64, name: RegisterName, value: u64) -> Status {
     status(unsafe { hypercall::paged(Control::simple(CallCode::SET_VP_REGISTERS), input) })
 }
 
-/// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its other
-/// writes and its reads of the MSR raise #GP, as on the CPU. On a CPU without IBPB
-/// (CPUID.(EAX=07H,ECX=0):EDX[26]), every access raises #GP, so only the IBPB is checked: the #GP
-/// handler spins after its OUT, which leaves nothing for the sequence's later dispatches to run.
+/// A VP's IBPB, a write of 1 to IA32_PRED_CMD, runs in hv without an exit to the VMM, and its
+/// writes that set a reserved bit and its reads of the MSR raise #GP, as on the CPU (a write of 0
+/// commands nothing, which hv completes). On a CPU without IBPB (CPUID.(EAX=07H,ECX=0):EDX[26]),
+/// every access raises #GP, so only the IBPB is checked: the #GP handler spins after its OUT, which
+/// leaves nothing for the sequence's later dispatches to run.
 fn pred_cmd(h: &mut Harness, child: u64) {
     const IBRS_IBPB: u32 = 1 << 26;
     set_rsp(STACK);
