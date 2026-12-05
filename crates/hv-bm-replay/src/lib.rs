@@ -77,7 +77,8 @@ pub struct Check {
     /// under hv.toml's unsafe_unlocked_platform, where hv only warns.
     pub stops: bool,
     /// The error line that hv logs when the check refuses, after its log's prefix: none when the
-    /// check passes, or when hv stops before its log starts.
+    /// check passes, when hv stops before its log starts, or when the record doesn't say which
+    /// line hv logs.
     pub message: Option<String>,
     /// What the check found, or why the replay can't tell.
     pub detail: Option<String>,
@@ -245,6 +246,14 @@ impl Replay {
         let refused = widest.as_ref().err().copied();
         for (i, id) in DMAR_CHECKS.into_iter().enumerate() {
             let result = match (refused, &narrowest) {
+                // hv refuses a unit with any valid map, but which one depends on where it ends.
+                (Some(refusal), Err(first)) if i == step(refusal) && *first != refusal => {
+                    let why = format!(
+                        "which unit hv refuses depends on where the entry identity map ends, which \
+                         the record doesn't say; with the narrowest, hv logs: {first}"
+                    );
+                    Err(Fail::Refuse(None, Some(why)))
+                }
                 (Some(refusal), _) if i == step(refusal) => {
                     Err(Fail::Refuse(Some(refusal.to_string()), None))
                 }
