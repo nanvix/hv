@@ -282,12 +282,12 @@ proof fn lemma_hw_entry(e: u64, level: nat, caps: NptCaps, max_leaf: nat, max_ph
     match interp(e, level) {
         Entry::Absent => {},
         Entry::Table { addr } => {
-            assert(0x27u64 & 0x7fff_ffff_ffff_e000 == 0) by (bit_vector);
+            assert(0x67u64 & 0x7fff_ffff_ffff_e000 == 0) by (bit_vector);
             assert(addr & 0xfff == 0) by (bit_vector)
                 requires
                     addr % 0x1000 == 0,
             ;
-            lemma_no_reserved(addr, 0x27, m, 0xfff);
+            lemma_no_reserved(addr, 0x67, m, 0xfff);
             assert({
                 &&& e & 0x1 != 0
                 &&& e & 0x2 != 0
@@ -299,7 +299,7 @@ proof fn lemma_hw_entry(e: u64, level: nat, caps: NptCaps, max_leaf: nat, max_ph
                 &&& e & 0x000f_ffff_ffff_f000 == addr
             }) by (bit_vector)
                 requires
-                    e == addr | 0x27,
+                    e == addr | 0x67,
                     addr % 0x1000 == 0,
                     addr < 0x10_0000_0000_0000,
             ;
@@ -449,6 +449,7 @@ pub proof fn lemma_walk<M: TableMem>(
         t.spec_max_phys() <= 1u64 << caps.phys_width,
         t.spec_max_leaf() <= 2 || caps.page_1g,
         caps.nxe,
+        gpa >> 48 == 0,
     ensures
         npt_walk(pm, caps, ncr3, gpa) == walk_result(t@(gpa)),
 {
@@ -487,6 +488,7 @@ pub proof fn lemma_walks_write_nothing<M: TableMem>(
         t.spec_max_phys() <= 1u64 << caps.phys_width,
         t.spec_max_leaf() <= 2 || caps.page_1g,
         caps.nxe,
+        gpa >> 48 == 0,
         npt_walk_writes(before, after, caps, ncr3, gpa),
     ensures
         forall|a: u64| #![trigger after(a)] after(a) == before(a),
