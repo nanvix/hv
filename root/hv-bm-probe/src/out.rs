@@ -92,6 +92,21 @@ impl Out {
         };
         clear().with_context(|| format!("failed to remove {}", path.display()))
     }
+
+    /// Removes the record `name` under the output directory, if there is one, for a collector that
+    /// may fail before it writes the record again: an earlier run's record can't pass for this
+    /// run's.
+    pub fn remove(&self, name: &str) -> Result<()> {
+        let path = self.dir.join(name);
+        let remove = || -> io::Result<()> {
+            match fs::remove_file(&path) {
+                Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+                result => result?,
+            }
+            sync_dir(path.parent().unwrap_or(&self.dir))
+        };
+        remove().with_context(|| format!("failed to remove {}", path.display()))
+    }
 }
 
 /// Makes the directory `dir` and its missing ancestors, and syncs each new one's parent, so that a
