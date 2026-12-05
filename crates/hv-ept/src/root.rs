@@ -295,10 +295,12 @@ impl<F: Nested, M: TableMem> Root<F, M> {
         Ok(ept)
     }
 
-    /// The address of the root table, which the EPT pointer (VMX) or the nested CR3 (SVM) names.
+    /// The address of the root table, which the EPT pointer (VMX) or the nested CR3 (SVM) names,
+    /// below the bound below which the tables lie.
     pub fn root(&self) -> (root: u64)
         ensures
             root == self.table().spec_root(),
+            self.wf() ==> root < self.table().spec_max_phys(),
     {
         self.table.root()
     }

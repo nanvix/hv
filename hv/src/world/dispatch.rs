@@ -37,6 +37,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
+use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
@@ -47,7 +48,7 @@ use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, ChildFilter, IA32_XSS, SWITCHED_MSRS};
 use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
-use vstd::prelude::Ghost;
+use vstd::prelude::{Ghost, Tracked};
 
 use super::{Frames, Vps, Xsave, capacity, children, directory, la57, xsave, xsave_same};
 use crate::backend::{Backend, Vmx};
@@ -114,8 +115,9 @@ fn run<K: Backend>(
     // capabilities for children, XSAVEC and XSAVES, IA32_TSC_AUX, XSAVE's PKRU where the CPU has
     // protection keys, or a frame that holds a child's components: `xsave_areas`), and, since a
     // child's state and IA32_SPEC_CTRL value move with its VP, only on the CPUs that enumerate
-    // that state as the boot CPU does (`xsave_same`) and its controls of the MSR, and that aren't
-    // below v0's floor for AMD's CPUs (hv-vp's verified `Enumerated::runs_children`).
+    // that state as the boot CPU does (`xsave_same`), and its controls of the MSR and the facts
+    // about speculation that a child's CPUID offers, and that aren't below v0's floor for AMD's
+    // CPUs (hv-vp's verified `Enumerated::runs_children`).
     let Some(xsave) = xsave() else {
         return Err(Status::FEATURE_UNAVAILABLE);
     };
@@ -675,8 +677,8 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         self.outcome = self.end(stop);
     }
 
-    fn events(&mut self) -> Events {
-        self.slot.events()
+    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
+        self.slot.snapshot()
     }
 
     fn windows(&self) -> Windows {
