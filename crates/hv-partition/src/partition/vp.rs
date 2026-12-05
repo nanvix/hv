@@ -164,6 +164,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             assert(model::run_page_valid(pre@, pages));
         }
         let nested_root = self.child_at(i).space.root();
+        proof {
+            // The root table lies below its space's bound, which every child's space shares, and
+            // which the VP directory's nested roots may reach (the table's `wf`).
+            self.child(i as nat).space.lemma_bound();
+            let table = self.child(i as nat).space.root_table();
+            assert((table * 4096) % 4096 == 0) by (nonlinear_arith);
+        }
         let ghost before = *self;
         match self.vps.create(&mut self.frames, i as u16, index, nested_root, run_page) {
             Ok(()) => {
