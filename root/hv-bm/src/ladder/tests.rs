@@ -416,3 +416,20 @@ fn late_boots_and_step_timeouts_keep_their_causes() {
         [(Outcome::Passed, vec![0]), (Outcome::Timeout, vec![1])]
     );
 }
+
+#[test]
+fn poweroff_passes_the_last_step_and_ends_the_run() {
+    let plan = plan(
+        "budget_minutes = 60\nmax_boots = 4",
+        &["name = 's1'; stage = 'native'; tests = ['x', 'poweroff']"],
+    );
+    let (mut ladder, action) = start(&plan, None, native(0, T0));
+    assert_eq!(action, run("x", T0 + 600));
+    assert!(!ladder.powered_off);
+    assert_eq!(
+        ladder.tested(Tested::Passed, T0 + 60),
+        Action::End(End::PlanDone)
+    );
+    assert!(ladder.powered_off);
+    assert_eq!(ladder.state.results[0].result, Outcome::Passed);
+}

@@ -22,10 +22,11 @@
 //! In guest mode, the processor reads and checks legacy PAE paging's PDPT entries only as it
 //! translates, raising #PF, so these writes raise no #GP for the entries' reserved bits (§5.5.3).
 //!
-//! XSETBV's intercept comes before all of its exceptions (Table 15-7), so it can also exit at
-//! CPL > 0 or with a LOCK prefix (`intercepts::privilege_may_exit`, `lock_may_exit`), and with
-//! CR4.OSXSAVE clear. A VMM that completes it raises those exceptions itself, and `xsetbv_faults`
-//! gives the rest.
+//! XSETBV's intercept comes before its #GP checks (Table 15-7: "Checks intercept before exceptions
+//! (#GP)"), so it can also exit at CPL > 0 (`intercepts::privilege_may_exit`). *Reading:* it comes
+//! before its #UD checks too, so that it can also exit with a LOCK prefix
+//! (`intercepts::lock_may_exit`) or with CR4.OSXSAVE clear; that's the safe side, since a VMM that
+//! completes it raises those exceptions itself, and `xsetbv_faults` gives the rest.
 
 use vstd::prelude::*;
 
@@ -90,9 +91,9 @@ pub open spec fn mov_to_cr0_faults(s: CrState, value: u64) -> Option<bool> {
 ///   processor doesn't support, which the model reads as reserved on it, as the APM says of UMIP's
 ///   bit (Chapter 6) and of EFER's enable bits (§3.1.7) (*reading*);
 /// - clear PAE (bit 5) while EFER.LMA (bit 10) is 1;
-/// - set PCIDE (bit 17) while EFER.LMA is 0 or CR3 bits 11:0 aren't 0, where "set" is a change
-///   from 0 to 1, as Linux's writes of CR4 with PCIDE set and a nonzero PCID in CR3 need
-///   (*reading*);
+/// - set PCIDE (bit 17) while EFER.LMA is 0 or CR3 bits 11:0 aren't 0 (Vol. 3; §5.5.1), where
+///   "set" is a change from 0 to 1, as Linux's writes of CR4 with PCIDE set and a nonzero PCID in
+///   CR3 need (*reading*);
 /// - set CET (bit 23) while CR0.WP (bit 16) is 0.
 ///
 /// Where none of these holds, it's open when it would change LA57 (bit 12) while EFER.LMA is 1:

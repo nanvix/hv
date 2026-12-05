@@ -18,6 +18,8 @@ use hv_virt::caps::Caps;
 use crate::directory::Records;
 use crate::record::Record;
 #[cfg(verus_only)]
+use crate::record::spec::checkable;
+#[cfg(verus_only)]
 use crate::vps::regs::Loc;
 #[cfg(verus_only)]
 use crate::vps::regs::spec::{
@@ -210,13 +212,15 @@ proof fn lemma_kept_trans<B: ControlBlock>(a: Record<B>, b: Record<B>, c: Record
     }
 }
 
-/// A record that keeps another's other parts (`kept`) is as well formed as it, and as idle.
+/// A record that keeps another's other parts (`kept`) is as well formed as it, as idle, and as
+/// checkable: `kept` carries what `record::spec::ready` reads of the control block.
 pub proof fn lemma_kept_idle<B: ControlBlock>(a: Record<B>, b: Record<B>, caps: Caps)
     requires
         kept(a, b),
     ensures
         a.wf() ==> b.wf(),
         a.idle(caps) ==> b.idle(caps),
+        checkable(a, caps) ==> checkable(b, caps),
 {
 }
 

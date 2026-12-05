@@ -48,6 +48,16 @@ fn the_example_plan_parses_with_its_defaults() {
     assert_eq!(defaults, (OnFailure::Continue, 0, Expect::Up));
     assert_eq!(crash.expect, Expect::PanicThenReplay);
     assert!(crash.tests.is_empty());
+    assert_eq!((plan.wake_on_lan, plan.rtc_wake_minutes), (false, None));
+    let wakes = self::plan(
+        "wake_on_lan = true; rtc_wake_minutes = 60",
+        &["name = 's'; stage = 'native'"],
+    );
+    let wakes = Plan::parse(&wakes).unwrap();
+    assert_eq!(
+        (wakes.wake_on_lan, wakes.rtc_wake_minutes),
+        (true, Some(60))
+    );
 }
 
 /// A plan of `steps`, each a step's keys `;` apart, with `top`'s top-level keys, `;` apart, in place
@@ -86,6 +96,7 @@ fn plans_that_the_runner_cant_follow_are_refused() {
         ("format = 2", vec![native], "format"),
         ("run = 'a b'", vec![native], "invalid run name"),
         ("max_boots = 0", vec![native], "above 0"),
+        ("rtc_wake_minutes = 0", vec![native], "above 0"),
         ("upload = 'ftp'", vec![native], "unknown variant"),
         ("color = 1", vec![native], "unknown field"),
         ("step = []", vec![], "no step"),

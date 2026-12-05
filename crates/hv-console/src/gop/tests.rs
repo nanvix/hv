@@ -110,6 +110,22 @@ fn ends_a_full_line_at_a_line_feed_without_a_blank_line() {
 }
 
 #[test]
+fn says_that_a_line_ends_only_at_a_line_feed_or_a_restart() {
+    let mut screen = Screen::new(2, 2);
+    assert!(screen.gop.ends_line());
+    // A full row's line goes on on the next row.
+    screen.gop.write(b"AB");
+    assert!(!screen.gop.ends_line());
+    screen.gop.write(b"\n");
+    assert!(screen.gop.ends_line());
+    // A clipped line feed ends the text, not the line.
+    screen.gop.write_clipped(b"C\n");
+    assert!(!screen.gop.ends_line());
+    screen.gop.restart(0);
+    assert!(screen.gop.ends_line());
+}
+
+#[test]
 fn clips_text_at_the_right_edge_without_wrapping_or_scrolling() {
     let mut screen = Screen::new(2, 1);
     screen.gop.write_clipped(b"ABC");

@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use super::*;
 use crate::descriptor::{context_global, iotlb_global, wait};
-use crate::regs::sim::{IP, Pages, QEMU_HAW_FIELD, Sim, Word};
+use crate::regs::sim::{IP, Pages, QEMU_CAP, QEMU_ECAP, QEMU_HAW_FIELD, QEMU_VER, Sim, Word};
 use crate::regs::{EPM, IM, PRS, SRTP, TE};
 
 /// Takes over the simulated unit `sim`, with a queue whose waits write `word` and hv's root
@@ -197,6 +197,19 @@ fn refuses_what_lies_beyond_the_host_address_width() {
     assert_eq!(far.err(), Some(Error::AddressWidth));
     assert!(sim.commands.borrow().is_empty());
     assert_eq!(sim.fectl.get(), 0);
+}
+
+#[test]
+fn checks_capabilities_in_starts_order() {
+    let caps = |cap| Caps::new(QEMU_HAW_FIELD, QEMU_VER, cap, QEMU_ECAP);
+    assert!(check(&caps(QEMU_CAP)).is_ok());
+    // Caching mode (CAP_REG.CM).
+    let caching = Some(Error::Unsupported(Unsupported::CachingMode));
+    assert_eq!(check(&caps(QEMU_CAP | 1 << 7)).err(), caching);
+    // Fault-recording registers from byte 0x3ff0 (CAP_REG.FRO), beyond the page that hv maps.
+    let far = QEMU_CAP | 0x3ff << 24;
+    assert_eq!(check(&caps(far)).err(), Some(Error::FaultRecords));
+    assert_eq!(check(&caps(far | 1 << 7)).err(), caching);
 }
 
 #[test]
