@@ -742,7 +742,10 @@ offset from TCOBASE), and its value (`u64`).
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
 BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
-hvloader then retries with a new map, which neither section shows.
+hvloader then retries with a new map, which neither section shows. On a native boot, section 2 is the map as
+hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which
+hvloader frees before it starts the kernel, and not what the record's write allocates. The kernel's EFI stub reads
+its own map when it exits boot services.
 
 #### `prevlog.bin`
 

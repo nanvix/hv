@@ -56,7 +56,9 @@ pub fn write(results: &mut Results, buffer: &mut [u8], map: &MemoryMap<'_>, hv: 
 }
 
 /// Writes `bootinfo.bin` for a native boot, whose kernel exits boot services itself: the memory map
-/// as it is right before the kernel starts.
+/// as hvloader reads it here, after loading the kernel and right before writing the record. It
+/// lists the map's own buffer, which this frees before the kernel starts, and not what the
+/// record's write allocates, so it's a snapshot, not the kernel's map (docs/bare-metal.md).
 pub fn write_native(results: &mut Results) {
     let written = boot::memory_map(MemoryType::LOADER_DATA)
         .context("reading the memory map")
