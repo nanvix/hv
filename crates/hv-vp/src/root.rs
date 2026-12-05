@@ -68,7 +68,8 @@ pub trait Platform {
 pub struct Policy {
     pub cpuid: cpuid::Config,
     pub msr: msr::Env,
-    /// What the root's MSR filter depends on besides the MSR: whether hv switches IA32_SPEC_CTRL.
+    /// What the root's MSR filter depends on besides the MSR: the vendor, whose table the policy
+    /// follows, and whether hv switches IA32_SPEC_CTRL.
     pub msr_config: msr::Config,
     pub io: io::Config,
     /// The XCR0 states that the root's CPUID view reports: its CPUID.(EAX=0DH,ECX=0):EDX:EAX.

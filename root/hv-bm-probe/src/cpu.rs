@@ -21,12 +21,12 @@ use crate::out::hex;
 use crate::sys::{self, Cpu, Failures};
 
 /// CPUID's records, by leaf and subleaf: EAX, EBX, ECX, and EDX.
-type Leaves = BTreeMap<(u32, u32), [u32; 4]>;
+pub(crate) type Leaves = BTreeMap<(u32, u32), [u32; 4]>;
 
-const EAX: usize = 0;
-const EBX: usize = 1;
-const ECX: usize = 2;
-const EDX: usize = 3;
+pub(crate) const EAX: usize = 0;
+pub(crate) const EBX: usize = 1;
+pub(crate) const ECX: usize = 2;
+pub(crate) const EDX: usize = 3;
 
 /// The first leaves of CPUID's ranges, the basic, the hypervisor's, and the extended leaves, whose
 /// EAX gives their range's last leaf.
@@ -160,10 +160,45 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     failures.check()
 }
 
+/// What vmx.json and locks.json say of each CPU: each MSR's value by its index, or null where
+/// RDMSR faults.
+#[derive(Serialize)]
+pub struct Msrs {
+    cpus: Vec<CpuMsrs>,
+}
+
+#[derive(Serialize)]
+struct CpuMsrs {
+    cpu: u32,
+    msrs: BTreeMap<String, Option<String>>,
+}
+
+/// Reads MSRs `indices` on every online CPU. A CPU whose MSRs can't be read keeps those read before;
+/// `failures` says which, for the collector to report once it has written its records.
+pub fn msrs(ctx: &Ctx, indices: &[u32], failures: &mut Failures) -> Result<Msrs> {
+    let mut cpus = Vec::new();
+    for n in sys::cpus(&ctx.root)? {
+        let mut msrs = BTreeMap::new();
+        for &index in indices {
+            match ctx.cpu.rdmsr(n, index) {
+                Ok(value) => {
+                    msrs.insert(hex(index), value.map(hex));
+                }
+                Err(error) => {
+                    failures.add(n, &format!("MSR {index:#x}"), error);
+                    break;
+                }
+            }
+        }
+        cpus.push(CpuMsrs { cpu: n, msrs });
+    }
+    Ok(Msrs { cpus })
+}
+
 /// CPU `n`'s leaves: each range's up to its last leaf, and at most its first `RANGE` leaves, and the
 /// hypervisor's only if CPUID.1 says that one runs the CPU. A range whose last leaf comes before its
 /// first has only that first leaf.
-fn read(cpu: &dyn Cpu, n: u32) -> io::Result<Leaves> {
+pub(crate) fn read(cpu: &dyn Cpu, n: u32) -> io::Result<Leaves> {
     let mut leaves = Leaves::new();
     for first in [BASIC, HYPERVISOR, EXTENDED] {
         if first == HYPERVISOR && register(&leaves, 1, 0, ECX) & HYPERVISOR_PRESENT == 0 {
@@ -202,7 +237,7 @@ fn read_leaf(cpu: &dyn Cpu, n: u32, leaf: u32, leaves: &mut Leaves) -> io::Resul
 
 /// Register `index` of leaf `leaf`'s subleaf `subleaf`, or 0 if the CPU doesn't have it: CPUID
 /// reads as 0 for a subleaf past a leaf's last.
-fn register(leaves: &Leaves, leaf: u32, subleaf: u32, index: usize) -> u32 {
+pub(crate) fn register(leaves: &Leaves, leaf: u32, subleaf: u32, index: usize) -> u32 {
     leaves
         .get(&(leaf, subleaf))
         .map_or(0, |registers| registers[index])

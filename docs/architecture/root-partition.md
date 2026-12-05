@@ -200,12 +200,28 @@ sequenceDiagram
     fields, and only their dedicated leaves read as zero (DCA's 09H, RDT's 0FH and 10H, the architectural LBRs' 1CH,
     and HRESET's 20H, as do SGX's 12H, Processor Trace's 14H, and PCONFIG's 1BH): the leaves they share with other
     features keep the rest of their enumeration;
-  - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model.
+  - MSRLIST and the immediate forms of RDMSR and WRMSR, whose exits hv doesn't model;
+  - AMD's (M8):
+    - SVM and SKINIT, as VMX and SMX, with SVM's leaf 8000_000AH;
+    - MONITORX, INVLPGB and TLBSYNC, and RDPRU, which no control block of hv's lets a guest run;
+    - memory encryption (leaf 8000_001FH), which v0 doesn't give guests;
+    - the AMD features that work only through MSRs, or MSR bits, that the root's MSR policy denies: OSVW, IBS (with
+      its leaf 8000_001BH), the watchdog timer, LWP (with its leaf 8000_001CH), NodeId, the data-fabric, LLC, and
+      memory-controller counters, the breakpoint address masks, PerfTsc, ProcFeedbackInterface and
+      ProcPowerReporting, IRPERF, QoS's bandwidth enforcement (with QoS's leaf 8000_0020H), PPIN, SSBD through
+      `VIRT_SPEC_CTRL`, branch sampling and the LBR stack, the prefetch control, CPUID faulting and the FP512
+      downgrade (`HWCR` bits), workload classification, and the SRSO fix (a `BP_CFG` bit).
+
+    Intel's processors leave all of these bits clear, and lack these leaves, so the view hides them whatever the
+    vendor;
+  - CET, its bits in leaf 07H's subleaves 0 and 1 with its `IA32_XSS` states, where the backend doesn't switch CET's
+    state: under SVM in v0 (M8, 2026-12-05).
 - XSAVE states come from an allowlist (owner decision, 2026-12-02), because hv's model of XSETBV's checks goes only
   up to AMX. XCR0 offers x87, SSE, AVX, AVX-512, PKRU, and AMX; `IA32_XSS` offers the CET states, user and
-  supervisor, and HWP, and only when XSAVES is enabled. Every other state is hidden, and its CPUID subleaf reads as
-  zero: Processor Trace, whose output EPT wouldn't confine; MPX, PASID, user interrupts, architectural LBRs, and
-  HDC, whose MSRs the MSR policy denies; and any later one, such as APX, whose feature bit is hidden too.
+  supervisor, where CET is visible, and HWP, and only when XSAVES is enabled. Every other state is hidden, and its
+  CPUID subleaf reads as zero: Processor Trace, whose output EPT wouldn't confine; MPX, PASID, user interrupts,
+  architectural LBRs, and HDC, whose MSRs the MSR policy denies; and any later one, such as APX, whose feature bit
+  is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
 - The topology leaves count only the root's logical processors, so the parked SMT siblings don't appear, but they

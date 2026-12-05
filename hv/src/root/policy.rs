@@ -85,6 +85,8 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
         invpcid: caps.native.invpcid,
         xsaves: caps.native.xsaves,
         user_wait: caps.native.user_wait,
+        // VMX's root keeps its CET; under SVM, v0 hides it (M8).
+        hide_cet: false,
         topology: topology(cpu),
     };
     let max = cpu::cpuid(0, 0).eax;
