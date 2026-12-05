@@ -71,8 +71,10 @@ struct Registers {
 }
 
 /// Writes dmar.json. If Linux lists a unit without its registers, the collector writes the record
-/// without Linux's units, and then fails.
+/// without Linux's units, and then fails. It removes an earlier run's record first, so that it can't
+/// pass for this run's if this run fails before writing it.
 pub fn collect(ctx: &Ctx) -> Result<()> {
+    ctx.out.remove("dmar.json")?;
     let (linux, failed) = match sysfs(&ctx.root) {
         Ok(units) => (units, None),
         Err(error) => (Vec::new(), Some(error)),
