@@ -232,7 +232,7 @@ How each case is handled:
   IA32_MCi_MISC when the status says that they hold values. It reads them only if CPUID reports the machine-check
   architecture. A scenario checks the report: a test hook runs the #MC handler as a machine check would, though no
   bank holds an error.
-- **In a child** (in review, in the virt-arch and world-switch lines): the child's exception bitmap includes #MC.
+- **In a child:** the child's exception bitmap includes #MC.
   hv-virt decodes an exception exit for vector 18, and exit reason 41 ("VM-entry failure due to machine-check
   event"), as a machine-check exit, which goes neither to the child nor to its VMM: the child's run stops hv
   through the fatal path, with the partition and the VP in the report, followed by the machine-check registers.
