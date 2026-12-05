@@ -6,7 +6,7 @@
 //! reboots into the next boot, or packs the run's bundle and powers the machine off at the run's end.
 
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
@@ -416,8 +416,7 @@ fn record_lost(results: &Path, plan: &Plan, before: &State, lost: LostBoot) -> R
     (record.outcome, record.reason) = (lost.outcome, lost.reason);
     record.written_by = WrittenBy::NextBoot;
     // A boot whose OS came up kept its journal on the root's disk, under the ID that it saved.
-    let id = fs::read_to_string(dir.join("boot-id"));
-    if let (Status::Up, Ok(id)) = (before.status, id) {
+    if let Ok(id) = fs::read_to_string(dir.join("boot-id")) {
         export(&dir, id.trim());
     }
     records::write_json(&dir.join("boot.json"), &record)?;
@@ -530,19 +529,21 @@ fn export(dir: &Path, boot: &str) {
         ("journal.txt", &["-o", "short-iso-precise"][..]),
         ("dmesg.txt", &["-k", "-o", "short-monotonic"]),
     ] {
-        let output = Command::new("journalctl")
-            .args(["--no-pager", "-b", boot])
-            .args(format)
-            .output();
-        let saved = match output {
-            Ok(output) if output.status.success() => {
-                records::write(&dir.join(file), &output.stdout).map_err(anyhow::Error::from)
+        // journalctl writes into the file itself, so that a long journal needn't fit in memory.
+        let saved = records::write_from(&dir.join(file), |out| {
+            let status = Command::new("journalctl")
+                .args(["--no-pager", "-b", boot])
+                .args(format)
+                .stdout(out)
+                .status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("journalctl: {status}")))
             }
-            Ok(output) => Err(anyhow::anyhow!("journalctl: {}", output.status)),
-            Err(error) => Err(error.into()),
-        };
+        });
         if let Err(error) = saved {
-            eprintln!("hv-bm: {file}: {error:#}");
+            eprintln!("hv-bm: {file}: {error}");
         }
     }
 }

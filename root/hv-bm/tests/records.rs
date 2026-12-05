@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use hv_bm::plan::Stage;
 use hv_bm::records::{
     BootOutcome, BootRecord, WrittenBy, boot_dir, boots, finish_runs, start_run, this_boot, write,
-    write_json,
+    write_from, write_json,
 };
 
 /// An empty results volume of the test's own.
@@ -161,4 +161,22 @@ fn records_replace_their_files_whole() {
         let record = BootRecord::new("lab-a", 5, Stage::Hv, Some("release"), &efi_hv);
         assert!(record.hv.is_none() && record.image.is_some(), "{build}");
     }
+}
+
+#[test]
+fn records_can_stream_into_their_files() {
+    use std::io::{self, Write};
+
+    let results = results("streamed");
+    let path = results.join("journal.txt");
+    write_from(&path, |mut file| file.write_all(b"streamed")).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "streamed");
+    // A fill that fails leaves the file as it was, and nothing staged.
+    let failed = write_from(&path, |mut file| {
+        file.write_all(b"half")?;
+        Err(io::Error::other("cut"))
+    });
+    assert!(failed.is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "streamed");
+    assert!(!results.join("journal.txt.tmp").exists());
 }
