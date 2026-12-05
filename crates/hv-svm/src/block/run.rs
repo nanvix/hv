@@ -66,11 +66,8 @@ impl Block {
     ///
     /// # Safety
     ///
-    /// As `vmrun`'s, for the block's VMCB at its physical address: SVM is on with this processor's
-    /// host save area, GIF is set, and RFLAGS.IF is clear; the VMCB's controls and state keep the
-    /// guest within what it may use, and no other processor uses the VMCB until this returns, with
-    /// NMIs intercepted for `kick`; `host` is the physical address of this processor's host VMCB,
-    /// which holds hv's state; and the processor supports what `switch` turns on.
+    /// As `vmrun`'s, for the block's VMCB at its physical address, with `host` this processor's
+    /// host VMCB.
     #[verifier::external_body]
     unsafe fn run_raw(
         &mut self,
