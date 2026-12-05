@@ -108,8 +108,9 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
     // capabilities for children, XSAVEC and XSAVES, IA32_TSC_AUX, XSAVE's PKRU where the CPU has
     // protection keys, or a frame that holds a child's components: `xsave_areas`), and, since a
     // child's state and IA32_SPEC_CTRL value move with its VP, only on the CPUs that enumerate
-    // that state as the boot CPU does (`xsave_same`) and its controls of the MSR, and that aren't
-    // below v0's floor for AMD's CPUs (hv-vp's verified `Enumerated::runs_children`).
+    // that state as the boot CPU does (`xsave_same`), and its controls of the MSR and the facts
+    // about speculation that a child's CPUID offers, and that aren't below v0's floor for AMD's
+    // CPUs (hv-vp's verified `Enumerated::runs_children`).
     let Some(xsave) = xsave() else {
         return Err(Status::FEATURE_UNAVAILABLE);
     };

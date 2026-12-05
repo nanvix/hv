@@ -471,7 +471,7 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
 /// Whether the CPU that runs this may run children, as hv-vp's verified `Enumerated::runs_children`
 /// decided when `apply` checked it: the CPU enumerates the bootstrap processor's controls of
 /// IA32_SPEC_CTRL, so that a child's value, which its VP carries between CPUs, is one that the MSR
-/// takes here too, and, on AMD's CPUs, the facts about speculation that a child's CPUID offers, and
+/// takes here too, and the other facts about speculation that a child's CPUID offers, and
 /// it isn't below v0's floor for AMD's CPUs. False before the CPU applied its mitigations.
 pub fn runs_children() -> bool {
     ENUMERATIONS[percpu::current().index as usize]
