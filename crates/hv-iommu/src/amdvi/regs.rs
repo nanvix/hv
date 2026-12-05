@@ -52,9 +52,10 @@ pub const MAPPED: u64 = 0x4000;
 pub const WINDOW_ALIGN: u64 = 0x8_0000;
 
 /// The control register's bits that hv sets to turn an IOMMU on (MMIO 0018h): IommuEn (bit 0);
-/// HtTunEn (bit 1), so that a HyperTransport tunnel's upstream traffic is translated too;
-/// EventLogEn (bit 2); Coherent (bit 10), so that the IOMMU's device-table reads snoop the CPU
-/// caches; and CmdBufEn (bit 12).
+/// HtTunEn (bit 1), so that a HyperTransport tunnel's upstream traffic is translated too, whatever
+/// IVHD's flag says, where Linux follows the flag, since with it clear that traffic isn't
+/// translated at all; EventLogEn (bit 2); Coherent (bit 10), so that the IOMMU's device-table
+/// reads snoop the CPU caches; and CmdBufEn (bit 12).
 pub const CONTROL_ON: u64 = 0x1407;
 
 /// The control register's bits that hv keeps clear, the features that it doesn't use (MMIO 0018h):
@@ -132,8 +133,10 @@ pub fn window(f: &Features) -> (w: u64)
 /// The control register with which hv turns an IOMMU on, from the value `read` that it read
 /// there: the reset value, since hv refuses an IOMMU that firmware left enabled. hv sets
 /// `CONTROL_ON`, clears `CONTROL_OFF`, and keeps the rest as read: among them Coherent's and
-/// BlkStopMrkEn's (bit 41) resets to 1, the invalidation time-out, the SMI filter's enables, and
-/// the bits that the specification reserves.
+/// BlkStopMrkEn's (bit 41) resets to 1; PassPW, ResPassPW, and Isoc (bits 8, 9, and 11), whose
+/// resets to 0 are the strict ordering, and which firmware sets as its platform needs; the
+/// invalidation time-out; the SMI filter's enables, firmware's protection of SMM; and the bits
+/// that the specification reserves.
 pub fn control_on(read: u64) -> (c: u64)
     ensures
         c == spec::control_on(read),
