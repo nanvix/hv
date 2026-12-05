@@ -54,8 +54,11 @@ These apply to every step on the bare-metal test machine.
 
 ## Machine record
 
-Record what bring-up needs, at the level of detail that reproduces an issue. The repository is public: leave out
-serial numbers, asset tags, and anything else that identifies the machine.
+Record what bring-up needs, at the level of detail that reproduces an issue, in private storage. The machine's
+records, its runs' bundles, and the reports on them never go into this repository, which is public, since even
+their model-level IDs, such as the CPU's signature and the host bridge's IDs, reveal the machine's generation.
+Fixtures and tests committed here use IDs that don't come from the test machine: made-up ones, or, where a test needs
+a host bridge that hv knows, an entry of hv's lock table other than the test machine's.
 
 | Item | Value |
 |---|---|
@@ -81,9 +84,10 @@ serial numbers, asset tags, and anything else that identifies the machine.
       machine has one, shows hv's log on COM1 and the root's console on COM2.
 - [ ] A network that the root can reach over Ethernet with DHCP, or a USB Ethernet adapter (RTL8152 or CDC
       Ethernet), to log in over SSH.
-- [ ] The root image mounts nothing from internal disks: its `/etc/fstab` names only the stick's partitions.
-- [ ] The machine's ACPI tables are captured for fixtures, then scrubbed of identifying strings before they're
-      committed ([testing](testing.md#fixtures)).
+- [ ] The root image mounts nothing from internal disks: its `/etc/fstab` names only the stick's partitions, and its
+      command line keeps the drivers of internal disks from loading ([the USB image](#the-usb-image)).
+- [ ] The machine's ACPI tables are captured for fixtures, then scrubbed before they're committed: identifying
+      strings and IDs replaced with made-up ones ([testing](testing.md#fixtures)).
 
 ## The USB image
 
@@ -122,6 +126,18 @@ Unlike the QEMU scenarios' `hv.toml`, the image's has no development-only settin
 `unsafe_vtd_without_catch_all` or `unsafe_unlocked_platform`, so hv refuses a DMAR without a catch-all VT-d unit,
 and it refuses a platform whose lock bits it can't check, as it must on real hardware ([what hv
 refuses](#what-hv-refuses-on-bare-metal)).
+
+The root never brings an internal disk up (rule 6):
+
+- The image's root command line, in its boots with hv and without, keeps Linux's drivers for client machines'
+  storage from loading: NVMe, AHCI (SATA), Intel VMD, legacy IDE, eMMC, and UFS. `module_blacklist=` makes the
+  kernel refuse those that are modules, and `initcall_blacklist=` skips those built into `kernel-hv`, as NVMe and
+  legacy IDE are. A machine with another storage controller needs its driver added first.
+- `hv-stick.service` mounts `HVRESULTS` at `/run/hv-stick/results`, after `fsck.fat` repairs what a reset left
+  behind, and links `HVCHILD` as `/run/hv-stick/child`. It takes both only from the disk that holds the root
+  filesystem, the stick that the command line names by its root partition's GUID, whatever other disks hold.
+
+The root's journal persists across boots, and the root has `curl` and the OpenSSH clients.
 `cargo xtask qemu usb-boot` boots the same layout from a USB stick in QEMU, with QEMU's `hv.toml`, which is the
 check to run before writing a stick.
 
@@ -266,7 +282,8 @@ The refusals that real firmware may trip:
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 
-A refusal is a finding: record the log in the table below, and ask the owner before trying a workaround.
+A refusal is a finding: record it in the table below without the machine's IDs, keep its log in private storage
+([machine record](#machine-record)), and ask the owner before trying a workaround.
 
 ## Bring-up
 
@@ -685,8 +702,8 @@ expiring, such as a storage container's shared-access URL. It never goes into a 
 the header `x-ms-blob-type: BlockBlob`, which Azure Blob Storage requires. It retries for 5 minutes, and the bundle
 stays on the stick either way.
 
-A raw bundle carries the machine's serial numbers, so it stays outside every repository until the report has
-scrubbed it.
+A raw bundle carries the machine's serial numbers, so it stays outside every repository, and the report on it goes
+only to private storage ([machine record](#machine-record)).
 
 #### Self-update: `HVRESULTS\update.conf` and the manifest
 
@@ -784,8 +801,9 @@ limits.
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
-addresses, and devices' serial-number capabilities. Fixtures from a bundle follow [testing](testing.md#fixtures)'s
-rules before they're committed.
+addresses, and devices' serial-number capabilities, so it stays in private storage. A fixture or test made from a
+bundle replaces the machine's IDs with made-up ones before it's committed ([machine record](#machine-record),
+[testing](testing.md#fixtures)).
 
 ## Platform hazards
 
