@@ -242,10 +242,10 @@ pub trait Host<B: ControlBlock> {
     {
     }
 
-    /// After each exit that reached the processor, with its raw reason (`ExitInfo::reason`), as
-    /// the CPU comes back to hv for the partition: for hv's exit statistics and its watchdog. An
-    /// entry that the gate held back (`Exit::Gated`) never left hv.
-    fn exited(&mut self, reason: u32);
+    /// After each exit `info` that reached the processor, as the CPU comes back to hv for the
+    /// partition: for hv's exit statistics, which count it at the index that the backend gives it,
+    /// and for its watchdog. An entry that the gate held back (`Exit::Gated`) never left hv.
+    fn exited(&mut self, info: &ExitInfo);
 
     /// After an NMI exit, serves hv's cross-CPU requests, and pends an NMI that no request explains
     /// for the root.
@@ -978,7 +978,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
             return (Stop::Interrupted, handled, entered);
         }
-        host.exited(info.reason);
+        host.exited(&info);
         if let Exit::MachineCheck { entry: true } = info.exit {
             // A machine check that failed the entry ran nothing either, and it stops hv.
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
