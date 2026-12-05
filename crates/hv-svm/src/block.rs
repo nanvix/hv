@@ -115,8 +115,8 @@ struct Controls {
     /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
     /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
     /// field, and #VMEXIT saves it there. Otherwise the VP's value is `spec_ctrl`, which the
-    /// trampoline switches, and each entry writes the field as 0, since such a processor doesn't
-    /// define it (§15.15.1).
+    /// trampoline switches, and the field must be 0 at each VMRUN, since such a processor doesn't
+    /// define it (§15.15.1; hv-hwspec's `vmcb_modeled`): the run path (V10) writes it so.
     spec_ctrl_virtualized: bool,
     spec_ctrl: u64,
 }
