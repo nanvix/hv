@@ -34,6 +34,9 @@ fn each_boot_gets_a_directory_of_its_own() {
     write(&results.join("boot").join("0005"), b"not a boot").unwrap();
     assert_eq!(boots(&results).unwrap(), [0, 7, 8]);
     assert!(boot_dir(&results, 7).ends_with("boot/0007"));
+    // A file where the next directory goes isn't one.
+    write(&results.join("boot").join("0009"), b"not a boot").unwrap();
+    assert!(this_boot(&results, None).is_err());
     // Four digits hold the directories' numbers, so 9999 is the last.
     assert_eq!(this_boot(&results, Some(9999)).unwrap(), 9999);
     assert!(this_boot(&results, None).is_err());
@@ -114,6 +117,13 @@ fn a_start_that_a_reset_cut_short_resumes_its_archive() {
     assert_eq!(log, b"boot 6");
     assert_eq!(boots(&results).unwrap(), [0]);
     assert!(!results.join("runs").join("lab-a-2").exists());
+    // Past the archive's last number, a cut-short boot stays where it is.
+    let partial = results.join("runs").join("lab-b.partial");
+    fs::create_dir_all(boot_dir(&partial, 0)).unwrap();
+    fs::create_dir_all(boot_dir(&partial, 9999)).unwrap();
+    this_boot(&results, Some(1)).unwrap();
+    assert!(start_run(&results, "lab-b", 1).is_err());
+    assert_eq!(boots(&results).unwrap(), [0, 1]);
 }
 
 #[test]
