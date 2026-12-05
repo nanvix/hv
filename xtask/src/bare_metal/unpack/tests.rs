@@ -10,7 +10,7 @@ use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 use tar::{Builder, EntryType, Header};
 
-use super::{MAX_BYTES, MAX_MEMBERS, MAX_NAME, unpack};
+use super::{MAX_BYTES, MAX_MEMBERS, MAX_PATH, Spellings, unpack};
 
 /// A scratch directory of the test's own.
 fn scratch(test: &str) -> PathBuf {
@@ -146,17 +146,21 @@ fn keeps_to_its_limits() {
         "{error:#}"
     );
     assert!(!dir.join("unpacked").exists());
-    // A GNU long name, which the unpacker reads itself, has a bound.
-    let long = vec![b'a'; usize::try_from(MAX_NAME + 1).unwrap()];
+    // A GNU long name, which the unpacker reads itself, has a bound: a path's, with a NUL.
+    let long = vec![b'a'; MAX_PATH + 2];
     let packed = forged(
         &dir,
         &[
-            (EntryType::GNULongName, MAX_NAME + 1, &long),
+            (
+                EntryType::GNULongName,
+                u64::try_from(long.len()).unwrap(),
+                &long,
+            ),
             (EntryType::Regular, 1, b"x"),
         ],
     );
     let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
-    let why = format!("a long name of more than {MAX_NAME} bytes");
+    let why = format!("a long name of more than {MAX_PATH} bytes");
     assert!(format!("{error:#}").contains(&why), "{error:#}");
     // Nor can long names repeat, empty ones included, for none would count as a member.
     let long_names = [(EntryType::GNULongName, 0, &b""[..]); 3];
@@ -297,4 +301,15 @@ fn unpacks_only_the_runs_own_files() {
         assert!(!dir.join("evil").exists());
     }
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn counts_each_directory_that_unpacking_makes() {
+    // Implicit directories count, as each is one more on the host's filesystem.
+    let mut spellings = Spellings::new(3);
+    spellings.add(&["lab-a-001", "boot", "0000"]).unwrap();
+    spellings.add(&["lab-a-001", "boot"]).unwrap();
+    let error = spellings.add(&["lab-a-001", "boot", "0001"]).unwrap_err();
+    let why = "more than 3 files and directories";
+    assert!(format!("{error:#}").contains(why), "{error:#}");
 }

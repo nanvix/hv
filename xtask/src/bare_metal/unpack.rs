@@ -23,8 +23,9 @@ pub const MAX_BYTES: u64 = MAX_RESULTS_GIB << 30;
 /// The most members that a bundle may hold, far more than a run's boots and their files.
 const MAX_MEMBERS: usize = 65_536;
 
-/// The longest name that a GNU long-name member may give: Linux's `PATH_MAX`.
-const MAX_NAME: u64 = 4096;
+/// The longest path that a member may have, which bounds what the unpacker keeps of each: far more
+/// than a bundle's paths, of some 50 bytes.
+const MAX_PATH: usize = 255;
 
 /// The most that the gzip stream may hold after the archive's end: its zero blocks and the padding
 /// of its last record.
@@ -75,8 +76,7 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
     // Every gzip member, as concatenated gzip files hold.
     let mut archive = Archive::new(MultiGzDecoder::new(file));
     let (mut top, mut members, mut bytes, mut long_name) = (None, 0, 0u64, None);
-    // Each path unpacked so far, and each of its directories, by its case-folded spelling.
-    let mut spellings = HashMap::new();
+    let mut spellings = Spellings::new(MAX_MEMBERS);
     for entry in archive.entries().context("reading the bundle")?.raw(true) {
         let mut entry = entry.context("reading the bundle")?;
         let size = entry.header().size()?;
@@ -92,9 +92,10 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
                 long_name.is_none(),
                 "the bundle has a long name of no member"
             );
+            // With the NUL that GNU tar ends the name with.
             ensure!(
-                size <= MAX_NAME,
-                "the bundle has a long name of more than {MAX_NAME} bytes"
+                usize::try_from(size).is_ok_and(|size| size <= MAX_PATH + 1),
+                "the bundle has a long name of more than {MAX_PATH} bytes"
             );
             let mut name = Vec::new();
             entry.read_to_end(&mut name).context("reading the bundle")?;
@@ -114,6 +115,10 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             None => entry.path()?.into_owned(),
         };
         let shown = path.display();
+        ensure!(
+            path.as_os_str().len() <= MAX_PATH,
+            "{shown}: a path of more than {MAX_PATH} bytes"
+        );
         ensure!(
             matches!(kind, EntryType::Regular | EntryType::Directory),
             "{shown}: the bundle holds only files and directories"
@@ -135,17 +140,7 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             *top.get_or_insert_with(|| first.clone()) == first,
             "{shown}: outside the run's directory"
         );
-        // Windows doesn't tell names apart by case, so no path, nor any of its directories, may
-        // differ from another only in case.
-        for end in 1..=names.len() {
-            let spelled = names[..end].join("/");
-            let known =
-                (spellings.entry(spelled.to_ascii_lowercase())).or_insert_with(|| spelled.clone());
-            ensure!(
-                *known == spelled,
-                "{shown}: differs from {known} only in case, which Windows doesn't tell apart"
-            );
-        }
+        spellings.add(&names).with_context(|| shown.to_string())?;
         let dest = into.join(&path);
         let unpacked = match kind {
             EntryType::Directory => fs::create_dir_all(&dest),
@@ -167,6 +162,42 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
     );
     let top = top.context("the bundle is empty")?;
     Ok(into.join(top))
+}
+
+/// The files and directories that unpacking makes, implicit directories included, each by its
+/// path's case-folded spelling: at most `limit` of them.
+struct Spellings {
+    known: HashMap<String, String>,
+    limit: usize,
+}
+
+impl Spellings {
+    fn new(limit: usize) -> Self {
+        Self {
+            known: HashMap::new(),
+            limit,
+        }
+    }
+
+    /// Adds the path of `names` and each of its directories. Windows doesn't tell names apart by
+    /// case, so none may differ from another only in case.
+    fn add(&mut self, names: &[&str]) -> Result<()> {
+        for end in 1..=names.len() {
+            let spelled = names[..end].join("/");
+            let known =
+                (self.known.entry(spelled.to_ascii_lowercase())).or_insert_with(|| spelled.clone());
+            ensure!(
+                *known == spelled,
+                "it differs from {known} only in case, which Windows doesn't tell apart"
+            );
+        }
+        ensure!(
+            self.known.len() <= self.limit,
+            "the bundle makes more than {} files and directories",
+            self.limit
+        );
+        Ok(())
+    }
 }
 
 /// Whether `name` names the same plain file on Windows as on Linux: only POSIX's portable filename
