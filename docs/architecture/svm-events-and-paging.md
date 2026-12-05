@@ -234,8 +234,9 @@ format, which they are (#1536, #1537, #1553, #1556), in this shape:
   as a translation's tag ([tags](#tags-and-invalidation)). One model covers all of a CPU's partitions, the root and
   the children, so that's where their formats must be one, as they are with one backend per machine. The root runs
   under SVM only once the cache model covers it ([open points](svm-backend.md#open-points)).
-- **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's two
-  adapters name EPT, and forward the software statement where they forwarded the link to the processor.
+- **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's adapters
+  forward the software statement where they forwarded the link to the processor. The root's is generic over the
+  format, so the root's EPT and NPT share it (`RootSpace<F>`), and the children's names EPT until its NPT twin comes.
 
 Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
 [virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).
