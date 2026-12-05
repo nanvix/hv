@@ -51,8 +51,12 @@ pub enum Call {
     DeleteVp { vp: VpRef },
     /// Hands the root VP's CPU to VP `vp`, with the inputs that the VMM left in its run page: the
     /// register-page fields that it changed, `dirty`, and the vector of an event to inject, if
-    /// any.
-    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat> },
+    /// any. `inputs_wf` says whether those inputs are well formed: a valid injection, windows of
+    /// 0 or 1, a priority class up to 15, and no reserved dirty bit. hv reads them only once the
+    /// partition, the VP, and the calling CPU pass its checks, so ill-formed inputs fail the call
+    /// with INVALID_PARAMETER beside its other refusals (`abi::explain::vp_explains`), not before
+    /// them.
+    DispatchVp { vp: VpRef, dirty: Regs, event: Option<nat>, inputs_wf: bool },
     /// Reads registers `ids` of VP `vp` as its register page shows them, with the fields that the
     /// VMM changed there, `dirty`.
     GetVpState { vp: VpRef, ids: Set<RegId>, dirty: Regs },
@@ -330,7 +334,8 @@ pub open spec fn valid(s: State, call: Call) -> bool {
             &&& vp::run_page_valid(s, run_page)
         },
         Call::DeleteVp { vp } => vp::idle_child_vp(s, vp),
-        Call::DispatchVp { vp, dirty, event } => {
+        Call::DispatchVp { vp, dirty, event, inputs_wf } => {
+            &&& inputs_wf
             &&& vp::idle_child_vp(s, vp)
             &&& s.partitions[vp.partition].phase is Finalized
             &&& !(s.vp(vp).activity is Shutdown)
@@ -396,7 +401,7 @@ pub open spec fn effect(s: State, cpu: CpuId, call: Call, out: Output, len: nat)
         Call::FinalizePartition { partition } => partition::finalize(s, partition),
         Call::CreateVp { vp, run_page } => vp::create(s, vp, run_page),
         Call::DeleteVp { vp } => vp::delete(s, vp),
-        Call::DispatchVp { vp, dirty, event } => vp::dispatch(
+        Call::DispatchVp { vp, dirty, event, .. } => vp::dispatch(
             vp::take_inputs(s, vp, dirty, event),
             cpu,
             vp,

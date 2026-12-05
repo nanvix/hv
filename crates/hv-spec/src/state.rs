@@ -249,8 +249,10 @@ pub struct Platform {
     /// any one virtualization architecture. Acceptance is a function of the registers and the
     /// activity because the backend keeps every other input of the checks in a canonical form
     /// (an orchestrator decision); in v0 it also refuses 32-bit PAE paging mode, whose page-
-    /// directory pointers no register holds. It's an `ISet`, since registers hold unbounded values
-    /// and the checks leave most of them free, so infinitely many states pass.
+    /// directory pointers no register holds, a pending interruption together with a pending event
+    /// 0, which no exit leaves, and a first delivery that VM entry couldn't make (docs/abi.md).
+    /// It's an `ISet`, since registers hold unbounded values and the checks leave most of them
+    /// free, so infinitely many states pass.
     pub enterable: ISet<(Regs, Activity)>,
     /// The CPUs that can run children: DispatchVp runs a VP only on them, and refuses on the
     /// others (`hypercall::unavailable`). A VP's state and IA32_SPEC_CTRL value move with it from

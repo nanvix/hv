@@ -160,9 +160,11 @@ proof fn lemma_vp(s: State, call: Call) -> (code: nat)
             lemma_frame(s, f);
             frame_code(s, f)
         },
-        Call::DispatchVp { vp: v, dirty: _, event } => if !idle_child_vp(s, v) {
+        Call::DispatchVp { vp: v, dirty: _, event, inputs_wf } => if !idle_child_vp(s, v) {
             lemma_idle(s, v);
             idle_code(s, v)
+        } else if !inputs_wf {
+            status::INVALID_PARAMETER.0 as nat
         } else if !(s.partitions[v.partition].phase is Finalized) {
             status::INVALID_PARTITION_STATE.0 as nat
         } else if s.vp(v).activity is Shutdown {
