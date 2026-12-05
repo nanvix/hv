@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use fatfs::{FatType, FormatVolumeOptions};
 use sha2::{Digest, Sha256};
 
@@ -53,6 +53,11 @@ struct Usb {
     /// (docs/bare-metal.md, "Unattended runs")
     #[arg(long, value_name = "FILE")]
     ladder: Option<PathBuf>,
+    /// The ladder's stick updates itself, with updates signed by the key whose OpenSSH ssh-ed25519
+    /// public key is in FILE (a .pub file), which goes into the root filesystem. Off by default
+    /// (docs/bare-metal.md, "Self-update")
+    #[arg(long, value_name = "FILE", requires = "ladder")]
+    update_key: Option<PathBuf>,
 }
 
 /// The names of the partitions that a USB image adds after the root disk's: the Azure Linux
@@ -85,6 +90,9 @@ pub struct Stick<'a> {
 /// The name, in target/images, under which the build container gets `--ssh-key`'s keys.
 const STAGED_KEYS: &str = "usb.authorized_keys";
 
+/// The name, in target/images, under which the build container gets `--update-key`'s key.
+const STAGED_UPDATE_KEY: &str = "usb.update_key";
+
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     match &args.image {
         Image::Usb(args) => usb(workspace, args),
@@ -104,6 +112,14 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
             disk.display()
         );
     }
+    let update_key = match &args.update_key {
+        Some(path) => {
+            let text = fs::read_to_string(path)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            Some(update_key(&text).with_context(|| format!("{}", path.display()))?)
+        }
+        None => None,
+    };
     let keys = match &args.ssh_key {
         Some(path) => {
             let text = fs::read_to_string(path)
@@ -138,7 +154,8 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
         results: args.results_gib << 30,
     };
     write_usb(&path, &esp::build(&files)?, &root, &stick, |image| {
-        test_lab(workspace, image, args.autologin_tty1, keys.as_deref())
+        test_lab(workspace, image, args.autologin_tty1, keys.as_deref())?;
+        sign_updates(workspace, image, update_key.as_deref())
     })?;
     println!("{}", path.display());
     Ok(())
@@ -190,6 +207,38 @@ fn test_lab(
     let edited = docker::run_locked(workspace, "usb", &args);
     fs::remove_file(&staged).ok();
     edited
+}
+
+/// Gives the stick at `image` the update key `key`, if there's one: docker/scripts/usb.sh writes it
+/// into the root filesystem as `/etc/hv/bm/allowed_signers`. The caller holds the checkout's lock.
+fn sign_updates(workspace: &Workspace, image: &Path, key: Option<&str>) -> Result<()> {
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let name = image
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("the image's name isn't UTF-8")?;
+    let staged = image.with_file_name(STAGED_UPDATE_KEY);
+    fs::write(&staged, key).with_context(|| format!("failed to write {}", staged.display()))?;
+    let edited = docker::run_locked(workspace, "usb", &[name, "--update-key", STAGED_UPDATE_KEY]);
+    fs::remove_file(&staged).ok();
+    edited
+}
+
+/// The update key in `text`, a `.pub` file's: one OpenSSH public key, of type ssh-ed25519, as
+/// `ssh-keygen -Y verify` takes it.
+fn update_key(text: &str) -> Result<String> {
+    let keys = public_keys(text)?;
+    let mut lines = keys.lines();
+    let (Some(key), None) = (lines.next(), lines.next()) else {
+        bail!("an update key is one public key");
+    };
+    ensure!(
+        key.starts_with("ssh-ed25519 "),
+        "an update key is an ssh-ed25519 key"
+    );
+    Ok(format!("{key}\n"))
 }
 
 /// The smallest RSA modulus that sshd takes, in bits (OpenSSH's `RequiredRSASize`).

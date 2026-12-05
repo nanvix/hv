@@ -838,7 +838,9 @@ So the stick never runs an iteration twice, and never replaces a run that it has
   which has ended, stays, so the machine powers off.
 
 Two of the plan's keys wake the machine again after the run's power-off, so that it looks for the next update.
-Both are off by default, and the runner honors them only on a stick with an update key:
+Both are off by default, and the runner honors them only on a stick with an update key. It arms them right before
+the power-off, with `ethtool -s <nic> wol g` on each wired NIC and `rtcwake -m no`, and a wake that it can't arm
+doesn't stop the power-off:
 
 | Key | Meaning |
 |---|---|
