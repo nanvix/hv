@@ -502,7 +502,10 @@ impl<K: Backend> Child<'_, K> {
     /// Checks the state of the VP of record `rec` that hv loads into the CPU itself, which the VMM
     /// may have set, but the software-switched MSRs, which hv-vp's dispatch checks
     /// (`exits::msrs_loadable`): its XSAVE area's header and MXCSR, its XCR0, and its CR0 and CR4
-    /// (`hv_vp::exits`). Records the area's components.
+    /// (`hv_vp::exits`). Records the area's components. hv-spec's model says that XCR0 and the
+    /// XSAVE state stay loadable, and CR0 and CR4 always pass for a checkable record; until hv-vp
+    /// proves the first (record invariants, with a premise on the run's XSAVEC), these checks are
+    /// what refuses anything else.
     fn loadable(&mut self, rec: &Record<K::Block>) -> bool {
         let area = memory::virt(rec.xsave);
         // SAFETY: the area is the VP's pool frame, which hv's direct map reaches, and which only
