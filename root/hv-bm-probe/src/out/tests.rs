@@ -52,3 +52,15 @@ fn fails_where_a_file_takes_a_directorys_place() {
     );
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn clears_a_directory_of_records() {
+    let dir = scratch("out-clear");
+    let out = Out::new(dir.clone());
+    out.text("a/b/c.txt", "c").unwrap();
+    out.text("d.txt", "d").unwrap();
+    out.clear("a").unwrap();
+    out.clear("e").unwrap();
+    assert!(!dir.join("a").exists() && dir.join("d.txt").exists());
+    fs::remove_dir_all(dir).unwrap();
+}

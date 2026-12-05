@@ -288,11 +288,18 @@ fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
     let cmdline = info.root.cmdline;
     let recorded = record.section(Tag::CMDLINE);
     let length = cmdline.size.saturating_add(1);
-    let cmdline = read(cmdline.base, length, readable, recorded, "command line")?;
+    let cmdline = read(cmdline.base, length, readable, recorded, "command line");
     let limit = platform::frame_limit(address_sizes);
     let image = (info.entry.image_virt, info.hv.image.size);
-    let layout = info::validate(&info, address, map_bytes, cmdline, limit, image.0, image.1)
-        .map_err(invalid)?;
+    // Validation reads the command line last, and refuses an empty one: without the record's, the
+    // checks before it still decide.
+    let bytes = cmdline.as_ref().map_or(&[][..], |bytes| *bytes);
+    let validated = info::validate(&info, address, map_bytes, bytes, limit, image.0, image.1);
+    let layout = match (validated, cmdline) {
+        (Ok(layout), Ok(_)) => layout,
+        (Err(info::Error::Cmdline) | Ok(_), Err(unknown)) => return Err(unknown),
+        (Err(reason), _) => return Err(invalid(reason)),
+    };
     let size = map.descriptor_size;
     let empty = Region {
         start: 0,
