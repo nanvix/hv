@@ -2,13 +2,15 @@
 // Licensed under the MIT License.
 
 //! Self-update (docs/bare-metal.md, "Self-update: HVRESULTS\update.conf and the manifest"): what a
-//! manifest may hold, and when the stick takes one. It's off unless the stick has an update key,
-//! and nothing here fetches or checks a signature.
+//! manifest may hold, when the stick takes one, and the commit that puts its checked files in
+//! place, in stages that a reset can't leave half done. It's off unless the stick has an update
+//! key, and nothing here fetches or checks a signature.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use hv_boot::linux::cmdline;
@@ -19,7 +21,7 @@ use serde::Deserialize;
 use crate::linux::Params;
 use crate::plan::{Plan, Stage};
 use crate::state::State;
-use crate::{FORMAT, check_name};
+use crate::{FORMAT, check_name, records};
 
 /// The most bytes of a manifest, and of its signature, which the runner enforces as it receives
 /// them.
@@ -37,6 +39,12 @@ const INITRD: &str = r"\EFI\hv\initramfs.img";
 /// The most bytes of the command line of the stick's kernel, as of any x86 Linux: its setup
 /// header's `cmdline_size`, `COMMAND_LINE_SIZE - 1`.
 const CMDLINE_SIZE: u64 = 2047;
+
+/// HVRESULTS's mark of a commit in progress, which names the run.
+const COMMIT: &str = "update.commit";
+
+/// HVRESULTS's files that an update stages, the plan last.
+const RESULTS_FILES: [&str; 3] = ["manifest.toml", "manifest.toml.sig", "plan.toml"];
 
 /// A manifest, `manifest.toml`: the run that it brings, and its files.
 #[derive(Debug, Deserialize)]
@@ -214,6 +222,94 @@ pub fn new_run(run: &str, plan: &Plan, state: Option<&State>, results: &Path) ->
         }
     }
     Ok(true)
+}
+
+/// The stick's two volumes, where an update's files go: HVRESULTS, with the plan, and the ESP,
+/// with the variants.
+pub struct Stick<'a> {
+    pub results: &'a Path,
+    pub esp: &'a Path,
+}
+
+impl Stick<'_> {
+    /// Where the manifest's file at `path` goes.
+    pub fn target(&self, path: &str) -> PathBuf {
+        match path {
+            "plan.toml" => self.results.join(path),
+            _ => self.esp.join(path),
+        }
+    }
+
+    /// The staged files on the stick, each `<target>.tmp`: the variants', HVRESULTS's, and the
+    /// plan's last.
+    fn staged(&self) -> io::Result<Vec<PathBuf>> {
+        let mut staged = Vec::new();
+        let variants = self.esp.join("EFI").join("hv").join("v");
+        let entries = match fs::read_dir(variants) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+            entries => entries?.collect::<io::Result<_>>()?,
+        };
+        let files = (entries.iter())
+            .flat_map(|entry| VARIANT_FILES.map(|name| entry.path().join(name)))
+            .chain(RESULTS_FILES.map(|name| self.results.join(name)));
+        for file in files {
+            let file = staging(&file);
+            if file.is_file() {
+                staged.push(file);
+            }
+        }
+        Ok(staged)
+    }
+}
+
+/// Where an update stages the file at `path`: `<path>.tmp`.
+pub fn staging(path: &Path) -> PathBuf {
+    let mut path = OsString::from(path);
+    path.push(".tmp");
+    path.into()
+}
+
+/// Commits an update to the run `run`, whose files are staged on `stick`, each checked, and flushed
+/// with its directory: marks the commit, renames each staged file into place, and then the plan,
+/// and removes the mark. Each stage reaches both volumes before the next begins.
+pub fn commit(stick: &Stick, run: &str) -> io::Result<()> {
+    records::write(&stick.results.join(COMMIT), format!("{run}\n").as_bytes())?;
+    finish(stick)
+}
+
+/// Finishes an update that a reset interrupted, on a native boot, before the runner reads the
+/// plan. Once the commit is marked, the staged files left go into place, as a commit puts them,
+/// since each checked out before it. Before then, they're a download's that didn't finish, and go.
+pub fn recover(stick: &Stick) -> io::Result<()> {
+    if stick.results.join(COMMIT).exists() {
+        return finish(stick);
+    }
+    let mut dirs = BTreeSet::new();
+    for file in stick.staged()? {
+        fs::remove_file(&file)?;
+        dirs.extend(file.parent().map(Path::to_path_buf));
+    }
+    dirs.iter().try_for_each(|dir| records::sync_dir(dir))
+}
+
+/// Renames the staged files on `stick` into place, the plan last, and removes the commit's mark.
+fn finish(stick: &Stick) -> io::Result<()> {
+    let plan = staging(&stick.results.join("plan.toml"));
+    let mut dirs = BTreeSet::new();
+    for file in stick.staged()?.into_iter().filter(|file| *file != plan) {
+        fs::rename(&file, file.with_extension(""))?;
+        dirs.extend(file.parent().map(Path::to_path_buf));
+    }
+    dirs.iter().try_for_each(|dir| records::sync_dir(dir))?;
+    if plan.is_file() {
+        fs::rename(&plan, stick.results.join("plan.toml"))?;
+        records::sync_dir(stick.results)?;
+    }
+    match fs::remove_file(stick.results.join(COMMIT)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        result => result?,
+    }
+    records::sync_dir(stick.results)
 }
 
 #[cfg(test)]

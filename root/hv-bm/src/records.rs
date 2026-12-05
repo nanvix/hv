@@ -184,7 +184,7 @@ fn make_dirs(dir: &Path) -> io::Result<()> {
 
 /// Flushes the directory `dir`, the current one if `dir` is empty, so that its entries reach the
 /// disk, where the OS can.
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     let dir = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
