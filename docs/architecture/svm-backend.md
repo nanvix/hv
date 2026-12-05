@@ -287,7 +287,8 @@ Within the backend:
   child's, and the root is trusted for availability, so the cost is a panic screen instead of a clean reset, never
   isolation. For VMX's parity, hv's #SX handler could instead log an INIT (error code 1) without the log's lock, as
   the NMI handler does, and return: the trampoline then returns the INIT exit, which the backend drops. TCG ignores
-  writes to VM_CR, so it can't check R_INIT, and WHPX can only if it keeps the bit; bare-metal runs check it.
+  writes to VM_CR, so it can't check R_INIT. Under WHPX the bit reads back set, even with VM_CR.LOCK set, but no run
+  sends hv an INIT there, so bare-metal runs check the redirection.
 
 Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
 [instruction lengths, events, and nested paging](svm-events-and-paging.md),
