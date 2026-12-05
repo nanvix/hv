@@ -89,13 +89,25 @@ fn says_whether_hvs_lock_table_knows_the_host_bridge() {
 #[test]
 fn fails_on_a_configuration_space_too_short_for_the_locks() {
     let dir = scratch("locks-short");
+    // An earlier run's records of the host bridge.
+    run(&dir, &config(Q35), cpus()).unwrap();
     let error = format!("{:#}", run(&dir, &config(Q35)[..64], cpus()).unwrap_err());
     assert!(
         error.ends_with("has 64 bytes, which end before 0xb8"),
         "{error}"
     );
-    // The CPUs' record comes first.
+    // The CPUs' record comes first, and no earlier record of the host bridge passes for this run's.
     assert_eq!(json(&dir, "locks.json")["cpus"][0]["cpu"], json!(0));
+    assert!(!dir.join("out/hostbridge.json").exists());
+    let bytes = fs::read(dir.join("out/pci-00-00-0.bin")).unwrap();
+    assert_eq!(bytes, &config(Q35)[..64]);
+    fs::remove_file(dir.join(format!("root{HOST_BRIDGE}"))).unwrap();
+    let ctx = Ctx {
+        cpu: Box::new(cpus()),
+        ..ctx(&dir)
+    };
+    collect(&ctx).unwrap_err();
+    assert!(!dir.join("out/pci-00-00-0.bin").exists());
     fs::remove_dir_all(dir).unwrap();
 }
 

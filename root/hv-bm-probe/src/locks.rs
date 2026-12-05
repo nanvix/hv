@@ -62,8 +62,12 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     }
 }
 
-/// Writes the host bridge's configuration space to pci-00-00-0.bin, and hostbridge.json.
+/// Writes the host bridge's configuration space to pci-00-00-0.bin, and hostbridge.json. It removes
+/// an earlier run's first, so that neither can pass for this run's if this run fails before writing
+/// it.
 fn host_bridge(ctx: &Ctx) -> Result<()> {
+    ctx.out.remove("pci-00-00-0.bin")?;
+    ctx.out.remove("hostbridge.json")?;
     let config = sys::read(&ctx.root, HOST_BRIDGE)?;
     let config = config.with_context(|| format!("there's no {HOST_BRIDGE}"))?;
     ctx.out.bytes("pci-00-00-0.bin", &config)?;
