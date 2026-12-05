@@ -42,7 +42,7 @@ use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
-use hv_vp::exits::{self, Cr0Write, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd};
+use hv_vp::exits::{self, Cr0Write, IA32_DEBUGCTL, IA32_PRED_CMD, OWNED_CR0, OWNED_CR4, PredCmd};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
@@ -702,9 +702,9 @@ impl Host<Block> for Child<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        // Of the MSRs that a policy can hold, only IA32_XSS and IA32_PRED_CMD exit: a child
-        // reaches the others natively, and IA32_DEBUGCTL's writes stay the VMM's.
-        (msr == IA32_XSS || msr == IA32_PRED_CMD)
+        // Of the MSRs that a policy can hold, only IA32_XSS, IA32_PRED_CMD, and IA32_DEBUGCTL's
+        // writes exit: a child reaches the others, and IA32_DEBUGCTL's reads, natively.
+        (msr == IA32_XSS || msr == IA32_PRED_CMD || msr == IA32_DEBUGCTL)
             && HANDLEABLE_MSRS
                 .iter()
                 .position(|&m| m == msr)

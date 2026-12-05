@@ -28,9 +28,14 @@ use hv_virt::processor::Processor;
 use hv_virt::reflect::{DEBUG_CONDITIONS, RFLAGS_RF, Recorded, Reflection, reflect, reflection};
 
 use crate::dispatch::{CHILD_VPID, pae_paging};
+#[cfg(verus_keep_ghost)]
+use crate::exits::debugctl_ok;
+use crate::exits::{self, IA32_DEBUGCTL};
 use crate::inputs::Inputs;
 use crate::record::Record;
-use crate::root::complete;
+#[cfg(verus_keep_ghost)]
+use crate::root::spec::{completed, edx_eax as edx_eax_of};
+use crate::root::{complete, edx_eax};
 
 verus! {
 
@@ -174,7 +179,8 @@ pub trait Host<B: ControlBlock> {
     /// entry. The VP then just runs again.
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
-    /// Handles exit `info`, which hv handles itself, other than an exception.
+    /// Handles exit `info`, which hv handles itself, other than an exception and a write to
+    /// IA32_DEBUGCTL, which the run handles.
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
             old(rec).wf(),
@@ -245,6 +251,32 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
     block.set_reg(Reg::Dr6, r.dr6);
     block.set_reg(Reg::Dr7, r.dr7);
     block.set_reg(Reg::Cr2, r.cr2);
+}
+
+/// Handles a child's WRMSR of EDX:EAX to IA32_DEBUGCTL, which the partition's MSR policy covers:
+/// if `exits::debugctl_ok` accepts the value, the VP's IA32_DEBUGCTL stays 0 and the WRMSR of
+/// `len` bytes completes; otherwise the WRMSR raises #GP, and nothing changes.
+fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
+    ensures
+        final(block).placement() == old(block).placement(),
+        if debugctl_ok(edx_eax_of(old(block).guest())) {
+            h == Handled::Done && final(block).guest() == completed(
+                old(block).guest().with_reg(Reg::DebugCtl, 0),
+                len,
+            )
+        } else {
+            h == (Handled::Raise { vector: 13, error_code: Some(0) }) && *final(block) == *old(
+                block,
+            )
+        },
+{
+    if exits::write_debugctl(edx_eax(block)) {
+        block.set_reg(Reg::DebugCtl, 0);
+        complete(block, len);
+        Handled::Done
+    } else {
+        Handled::Raise { vector: 13, error_code: Some(0) }
+    }
 }
 
 /// The VP of record `rec` has both a delivery to redo (the ABI's pending interruption) and a
@@ -472,7 +504,17 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     },
                 }
             } else {
-                match host.handle(rec, info) {
+                // hv handles a covered write to IA32_DEBUGCTL itself; the host, the others.
+                let debugctl = match info.exit {
+                    Exit::Msr { msr, write } => write && msr == IA32_DEBUGCTL,
+                    _ => false,
+                };
+                let h = if debugctl {
+                    write_debugctl(&mut rec.block, info.insn_len)
+                } else {
+                    host.handle(rec, info)
+                };
+                match h {
                     Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
                     Handled::Paging => {
                         cpu.flush(Flush::Vp(CHILD_VPID));

@@ -279,3 +279,13 @@ fn a_childs_ibpb_runs_in_hv_and_anything_else_at_pred_cmd_faults() {
     assert_eq!(pred_cmd(false, 0, true), PredCmd::Gp, "write-only");
     assert_eq!(pred_cmd(true, 1, false), PredCmd::Gp, "no IBPB");
 }
+
+#[test]
+fn a_childs_debugctl_write_ignores_lbr_and_btf_and_faults_on_any_other_bit() {
+    for value in [0, DEBUGCTL_LBR, DEBUGCTL_BTF, DEBUGCTL_LBR | DEBUGCTL_BTF] {
+        assert!(write_debugctl(value), "{value:#x} completes");
+    }
+    assert!(!write_debugctl(1 << 2), "bus-lock detection");
+    assert!(!write_debugctl(1 << 7), "the branch trace store");
+    assert!(!write_debugctl(DEBUGCTL_BTF | (1 << 63)), "a reserved bit");
+}
