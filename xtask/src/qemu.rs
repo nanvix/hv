@@ -463,16 +463,16 @@ fn check_boot(file: &[u8], native: bool) -> Result<()> {
 }
 
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
-/// 80000000H, and no leaf past the last of its range, which they give, and leaf 1 if leaf 0 reaches
-/// it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each of its DRHDs, in
-/// its order, or none without it, and neither VT-d section where hv refuses a DRHD's register base;
-/// the VMX, lock, and MTRR readings, each in a space of its section's and none twice, the host
-/// bridge's 64 configuration doublewords among the locks', and, where CPUID reports MTRRs,
-/// IA32_MTRRCAP among the locks' and the MTRRs', read alike, and each MTRR that it reports among
-/// the MTRRs'; the TCO as hvloader found it and as it armed it, with the timer running and
-/// NO_REBOOT clear, if hvloader found a TCO; on a boot of hv, this build's BootInfo,
-/// whose header hv takes, which locates a map of that size and format, and the command line, which
-/// BootInfo locates too, with its NUL; and the end marker.
+/// 80000000H, and no leaf past the last of its range, which they give, nor twice, and leaf 1 if
+/// leaf 0 reaches it; a DMAR, if any, that parses, and a VT-d unit's registers and queue for each
+/// of its DRHDs, in its order, or none without it, and neither VT-d section where hv refuses a
+/// DRHD's register base; the VMX, lock, and MTRR readings, each in a space of its section's and
+/// none twice, the host bridge's 64 configuration doublewords among the locks', and, where CPUID
+/// reports MTRRs, IA32_MTRRCAP among the locks' and the MTRRs', read alike, and exactly the MTRRs
+/// that it reports among the MTRRs', or no MTRR where CPUID reports none; the TCO as hvloader found
+/// it and as it armed it, with the timer running and NO_REBOOT clear, if hvloader found a TCO; on a
+/// boot of hv, this build's BootInfo, whose header hv takes, which locates a map of that size and
+/// format, and the command line, which BootInfo locates too, with its NUL; and the end marker.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -491,6 +491,8 @@ fn check_record(file: &[u8]) -> Result<()> {
         last < 1 || leaf1.is_some(),
         "it lacks CPUID's leaf 1, which leaf 0 reaches"
     );
+    // One entry for each leaf and subleaf, so that the checks below read the only one.
+    let mut leaves = BTreeSet::new();
     for entry in record.entries::<Cpuid>(Tag::CPUID).into_iter().flatten() {
         let last = if entry.leaf >= 0x8000_0000 {
             last_extended
@@ -501,6 +503,12 @@ fn check_record(file: &[u8]) -> Result<()> {
             entry.leaf <= last,
             "it has CPUID's leaf {:#x}, past the last of its range",
             entry.leaf
+        );
+        ensure!(
+            leaves.insert((entry.leaf, entry.subleaf)),
+            "it has CPUID's leaf {:#x}, subleaf {:#x}, twice",
+            entry.leaf,
+            entry.subleaf
         );
     }
     // One unit's registers and queue for each DRHD of the DMAR, in its order, and none without one;
@@ -572,25 +580,34 @@ fn check_record(file: &[u8]) -> Result<()> {
         "it lacks the host bridge's 64 configuration doublewords"
     );
     // Where CPUID reports MTRRs, the locks' section reads IA32_MTRRCAP, and the MTRRs' section reads
-    // it, with the same value, and each MTRR that it reports.
+    // it, with the same value, and exactly the MTRRs that it reports; else neither reads any.
+    let msr = |tag, index| {
+        (record.entries::<Reading>(tag).into_iter().flatten())
+            .find(|reading| reading.space == Reading::MSR && reading.index == index)
+    };
+    let locks_cap = msr(Tag::LOCKS, IA32_MTRRCAP);
+    let read: BTreeSet<u32> = (record.entries::<Reading>(Tag::MTRRS).into_iter().flatten())
+        .map(|reading| reading.index)
+        .collect();
     if leaf1.is_some_and(|leaf| leaf.edx & 1 << 12 != 0) {
-        let msr = |tag, index| {
-            (record.entries::<Reading>(tag).into_iter().flatten())
-                .find(|reading| reading.space == Reading::MSR && reading.index == index)
-        };
-        let (locks_cap, cap) = (msr(Tag::LOCKS, IA32_MTRRCAP))
-            .zip(msr(Tag::MTRRS, IA32_MTRRCAP))
+        let (locks_cap, cap) = (locks_cap.zip(msr(Tag::MTRRS, IA32_MTRRCAP)))
             .context("it lacks IA32_MTRRCAP, though CPUID reports MTRRs")?;
         ensure!(
             locks_cap.value == cap.value,
             "its two readings of IA32_MTRRCAP differ"
         );
-        for index in mtrrs(cap.value) {
-            ensure!(
-                msr(Tag::MTRRS, index).is_some(),
-                "it lacks MTRR {index:#x}, though CPUID and IA32_MTRRCAP report it"
-            );
+        let reported: BTreeSet<u32> = [IA32_MTRRCAP].into_iter().chain(mtrrs(cap.value)).collect();
+        if let Some(index) = reported.difference(&read).next() {
+            bail!("it lacks MTRR {index:#x}, though CPUID and IA32_MTRRCAP report it");
         }
+        if let Some(index) = read.difference(&reported).next() {
+            bail!("its MTRRs' section reads MSR {index:#x}, which IA32_MTRRCAP doesn't report");
+        }
+    } else {
+        ensure!(
+            locks_cap.is_none() && read.is_empty(),
+            "it reads MTRRs, though CPUID reports none"
+        );
     }
     // The watchdog's sections, where hvloader found a TCO: TCO1_STS, TCO2_STS, TCO1_CNT, and GCS
     // as it found them, then TCO1_CNT, TCO_TMR, and GCS as it left them once it armed the TCO,

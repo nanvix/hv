@@ -119,6 +119,17 @@ fn readings_record<'a>(
 /// locks' readings and `mtrrs` as the MTRRs', IA32_MTRRCAP's readings with the values `caps`, the
 /// locks' and the MTRRs'.
 fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &[u32]) -> &'a [u8] {
+    msr_record(buffer, 1 << 12, caps, locks, mtrrs)
+}
+
+/// [`mtrr_record`]'s record, but whose CPUID leaf 1 has EDX `edx`.
+fn msr_record<'a>(
+    buffer: &'a mut [u8],
+    edx: u32,
+    caps: [u64; 2],
+    locks: &[u32],
+    mtrrs: &[u32],
+) -> &'a [u8] {
     let msr = |cap: u64| {
         move |&index: &u32| Reading {
             space: Reading::MSR,
@@ -128,7 +139,7 @@ fn mtrr_record<'a>(buffer: &'a mut [u8], caps: [u64; 2], locks: &[u32], mtrrs: &
     };
     let mut writer = Writer::new(buffer).unwrap();
     writer.memory_map(&MAP).unwrap();
-    let leaves = [(0, 7, 0), (1, 0, 1 << 12), (0x8000_0000, 0x8000_0008, 0)];
+    let leaves = [(0, 7, 0), (1, 0, edx), (0x8000_0000, 0x8000_0008, 0)];
     let leaves = leaves.map(|(leaf, eax, edx)| Cpuid {
         leaf,
         eax,
@@ -254,6 +265,8 @@ fn bootinfo_records_hold_cpuids_ranges() {
     readings(&mut writer, &[], 64, true);
     vtd(&mut writer, &[], &[]);
     assert!(check_record(writer.unfinished()).is_err());
+    // Two entries for leaf 1, which the checks of the readings would take apart.
+    assert!(check_record(native_record(&mut [0; 2048], &MAP, &[1], |_| {})).is_err());
     // Leaf 0 reaches leaf 1, which the record lacks.
     let mut buffer = [0; 2048];
     let mut writer = Writer::new(&mut buffer).unwrap();
@@ -427,6 +440,23 @@ fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
     }
     // Past the 16 variable ranges that hv takes, IA32_MTRRCAP alone tells that hv refuses.
     check_record(mtrr_record(&mut [0; 2048], [0x529; 2], &[0xfe], &[0xfe])).unwrap();
+    // Nor may the MTRRs' section read what IA32_MTRRCAP doesn't report: a pair past its count, or past
+    // the variable ranges that hv takes, anything but IA32_MTRRCAP.
+    let extra: Vec<u32> = all.iter().copied().chain([0x204]).collect();
+    assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe], &extra)).is_err());
+    assert!(
+        check_record(mtrr_record(
+            &mut [0; 2048],
+            [0x529; 2],
+            &[0xfe],
+            &[0xfe, 0x2ff]
+        ))
+        .is_err()
+    );
+    // Where CPUID reports no MTRRs, neither section reads any.
+    check_record(msr_record(&mut [0; 2048], 0, [0; 2], &[], &[])).unwrap();
+    assert!(check_record(msr_record(&mut [0; 2048], 0, [0; 2], &[0xfe], &[])).is_err());
+    assert!(check_record(msr_record(&mut [0; 2048], 0, [0; 2], &[], &[0xfe])).is_err());
     // Nor may a section read a register twice, even alike.
     let twice: Vec<u32> = all.iter().copied().chain([0xfe]).collect();
     assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe, 0xfe], &all)).is_err());
