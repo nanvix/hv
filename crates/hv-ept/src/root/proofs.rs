@@ -1187,4 +1187,105 @@ pub proof fn lemma_steps_from<F: Nested, M: TableMem>(
     );
 }
 
+/// Retyping keeps all of `ept` before it changes anything.
+pub proof fn lemma_retype_kept_start<F: Nested, M: TableMem>(ept: Root<F, M>)
+    requires
+        ept.wf(),
+        ept.table().synced(),
+    ensures
+        ept.retype_kept(&ept),
+{
+    reveal(Root::retype_kept);
+    ept.table().lemma_disciplined_start();
+}
+
+/// A protect of the page at `gpa` with attributes `attrs`, which retypes it, keeps what retyping
+/// kept of `old`: it moves no page and keeps the pages, and its memory translates as they do.
+pub proof fn lemma_retype_kept_page<F: Nested, M: TableMem>(
+    old: Root<F, M>,
+    pre: Root<F, M>,
+    post: Root<F, M>,
+    gpa: u64,
+    attrs: F::Attrs,
+)
+    requires
+        pre.retype_kept(&old),
+        pre.wf(),
+        post.wf(),
+        gpa < GPA_END,
+        pre.table()@(gpa) is Some,
+        forall|v: u64| #[trigger]
+            post.table()@(v) == if same_page(v, gpa, pre.table()@(gpa)->0.level as nat, 4) {
+                Some(
+                    Leaf {
+                        addr: pre.table()@(gpa)->0.addr,
+                        level: pre.table()@(gpa)->0.level,
+                        attrs,
+                    },
+                )
+            } else {
+                pre.table()@(v)
+            },
+        post.hidden() == pre.hidden(),
+        forall|f: u64| #[trigger] post.types().contains_key(f) == pre.types().contains_key(f),
+        post.table().same_shape(&pre.table()),
+        post.frames() == pre.frames(),
+        post.history() == pre.history().push(post.table().contents()),
+        disciplined::<F>(
+            post.history(),
+            pre.history().len() - 1,
+            pre.table().spec_root(),
+            4,
+            pre.table().spec_max_leaf() as nat,
+            pre.table().spec_max_phys(),
+        ),
+        growing(post.history(), pre.history().len() - 1),
+    ensures
+        post.retype_kept(&old),
+{
+    reveal(Root::retype_kept);
+    lemma_retyped_pages(pre, post);
+    lemma_write_history(pre, post, old);
+    assert forall|c: u64| clean(old.table()@, c) implies #[trigger] clean(post.table()@, c) by {
+        lemma_protect_clean(pre, post, gpa, attrs, c);
+    }
+    lemma_steps_from(old, pre, post);
+}
+
+/// Retyping a hidden frame changes no table, so it keeps what retyping kept of `old`.
+pub proof fn lemma_retype_kept_hidden<F: Nested, M: TableMem>(
+    old: Root<F, M>,
+    pre: Root<F, M>,
+    post: Root<F, M>,
+)
+    requires
+        pre.retype_kept(&old),
+        post.table() == pre.table(),
+        post.hidden() == pre.hidden(),
+        forall|f: u64| #[trigger] post.types().contains_key(f) == pre.types().contains_key(f),
+    ensures
+        post.retype_kept(&old),
+{
+    reveal(Root::retype_kept);
+    lemma_retyped_pages(pre, post);
+}
+
+/// What retyping kept of `old` is what `Root::retype_within` promises of the tables and their
+/// history.
+pub proof fn lemma_retype_kept_end<F: Nested, M: TableMem>(old: Root<F, M>, new: Root<F, M>)
+    requires
+        new.retype_kept(&old),
+    ensures
+        new.hidden() == old.hidden(),
+        new.table().spec_root() == old.table().spec_root(),
+        new.table().same_shape(&old.table()),
+        new.frames() == old.frames(),
+        forall|c: u64| clean(old.table()@, c) ==> #[trigger] clean(new.table()@, c),
+        old_or_new_pages(old.memories(), new.memories(), old.pages(), new.pages()),
+        new.steps_from(&old),
+{
+    reveal(Root::retype_kept);
+    lemma_old_or_new_pages(old, new);
+}
+
 } // verus!
