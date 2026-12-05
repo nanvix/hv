@@ -231,9 +231,25 @@ fn stops_at_the_refusal_that_hv_logs() {
 fn decides_what_a_record_shows() {
     let mut older = platform();
     older.boot.version = BOOT_INFO_VERSION - 1;
-    let replay = replayed(&older);
-    assert_eq!(verdicts(&replay), [("bootinfo", Verdict::Refuse)]);
-    assert_eq!(replay.checks[0].message, None);
+    let stopped = replayed(&older);
+    assert_eq!(verdicts(&stopped), [("bootinfo", Verdict::Refuse)]);
+    assert_eq!(stopped.checks[0].message, None);
+    // A BootInfo of another size, as from another hvloader: hv reads its magic and version first,
+    // and stops unless they're its own.
+    let cases = [
+        (BOOT_INFO_VERSION + 1, Verdict::Refuse),
+        (BOOT_INFO_VERSION, Verdict::Unknown),
+    ];
+    for (version, verdict) in cases {
+        let head = [BOOT_INFO.to_le_bytes(), BOOT_INFO_MAGIC.to_le_bytes()].concat();
+        let mut info = [head, version.to_le_bytes().to_vec()].concat();
+        info.resize(8 + 320, 0);
+        let mut buffer = vec![0; 0x400];
+        let mut writer = Writer::new(&mut buffer).unwrap();
+        writer.section(Tag::BOOT_INFO, |p| p.put(&info)).unwrap();
+        let checks = replay(&Record::parse(writer.finish()).unwrap()).checks;
+        assert_eq!((checks[0].id, checks[0].verdict), ("bootinfo", verdict));
+    }
     // A native boot's record, and one without the command line, decide only the DMAR's checks.
     let mut native = platform();
     native.native = true;

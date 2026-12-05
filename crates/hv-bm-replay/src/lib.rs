@@ -193,21 +193,30 @@ impl Replay {
 /// record holds where hv reads them, and sorts the map's regions (`validation::regions`).
 fn boot(record: &Record<'_>) -> Result<((), Option<String>), Fail> {
     let Some((address, info)) = record.boot_info() else {
-        // After the address: the magic, a `u64`, then the version, a `u32`.
-        let version = (record.section(Tag::BOOT_INFO))
-            .and_then(|bytes| bytes.get(16..20))
+        // A BootInfo of another size: hv reads this build's layout from its start, where the
+        // magic, a `u64`, and the version, a `u32`, follow the record's address.
+        let bytes = record.section(Tag::BOOT_INFO);
+        let magic = (bytes.and_then(|bytes| bytes.get(8..16)))
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u64::from_le_bytes);
+        let version = (bytes.and_then(|bytes| bytes.get(16..20)))
             .and_then(|bytes| bytes.try_into().ok())
             .map(u32::from_le_bytes);
-        return Err(Fail::Unknown(match version {
-            Some(version) => {
-                format!("the record's BootInfo, of version {version}, isn't this size")
+        return Err(match (magic, version) {
+            (Some(magic), Some(version))
+                if (magic, version) != (BOOT_INFO_MAGIC, BOOT_INFO_VERSION) =>
+            {
+                stops_unlogged(magic, version)
             }
-            None => "the record has no BootInfo, as on a native boot".into(),
-        }));
+            (Some(_), Some(_)) => {
+                Fail::Unknown("the record's BootInfo isn't its version's size".into())
+            }
+            _ if bytes.is_some() => Fail::Unknown("the record's BootInfo is cut short".into()),
+            _ => Fail::Unknown("the record has no BootInfo, as on a native boot".into()),
+        });
     };
     if info.magic != BOOT_INFO_MAGIC || info.version != BOOT_INFO_VERSION {
-        let why = "hv stops before its log starts: BootInfo's magic or version isn't this build's";
-        return Err(Fail::Refuse(None, Some(why.into())));
+        return Err(stops_unlogged(info.magic, info.version));
     }
     let address_sizes = cpuid(record, 0x8000_0008, 0)?.eax;
     let readable = info.entry.identity_end.min(LOWER_HALF_END);
@@ -306,6 +315,20 @@ fn described(dmar: &Remapping) -> String {
         format!("DMAR reserves {base:#x}..={last:#x}")
     });
     units.chain(rmrrs).collect::<Vec<_>>().join("; ")
+}
+
+/// hv's stop before its log starts, when BootInfo has `magic` and `version`, which aren't this
+/// build's.
+fn stops_unlogged(magic: u64, version: u32) -> Fail {
+    let why = if magic != BOOT_INFO_MAGIC {
+        format!("hv stops before its log starts: BootInfo's magic is {magic:#x}")
+    } else {
+        format!(
+            "hv stops before its log starts: BootInfo is version {version}, and hv reads version \
+             {BOOT_INFO_VERSION}"
+        )
+    };
+    Fail::Refuse(None, Some(why))
 }
 
 /// hv's refusal to start, for `why`.
