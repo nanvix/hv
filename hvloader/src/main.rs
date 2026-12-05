@@ -20,6 +20,7 @@ mod platform;
 mod results;
 mod volume;
 
+use alloc::vec;
 use core::convert::Infallible;
 use core::str;
 
@@ -27,6 +28,7 @@ use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, HvMemory, MemoryMap, PAGE_SIZE,
     PhysRange, RootPayloads, UnsafeSettings,
 };
+use hv_bm_format::prevlog::{self, Prevlog};
 use hvloader_core::config::{self, Config, Stage};
 use hvloader_core::elf::Image;
 use hvloader_core::oneshot::{self, Choice};
@@ -90,11 +92,14 @@ fn run() -> Result<Infallible> {
         println!("hvloader: the ladder's default stage is {name}");
         // Without its directory, a boot would leave no record, and a loop of boots that the
         // runner never sees, such as native Linux hanging into the watchdog, would never end.
-        let opened = Results::open(ladder.max_boots).unwrap_or_else(|error| {
+        let mut opened = Results::open(ladder.max_boots).unwrap_or_else(|error| {
             power_off(&error, "hvloader can't make the boot's directory", None)
         });
         let seq = hvloader_core::results::name(opened.seq);
         println!(r"hvloader: this boot's directory is HVRESULTS\boot\{seq}");
+        if let Some(region) = &log_region {
+            write_prevlog(region, &mut opened);
+        }
         results = Some(opened);
     }
     // A one-shot `native` with a native default gets one try, as the default.
@@ -130,6 +135,28 @@ fn power_off(error: &Error, why: &str, results: Option<&mut Results>) -> ! {
         results.write_log();
     }
     runtime::reset(ResetType::SHUTDOWN, Status::LOAD_ERROR, None)
+}
+
+/// Writes the persistent log region, as hvloader found it, to `prevlog.bin` in the boot's
+/// directory, if its header checks out as hv checks it: the log of the last boot of hv, which a
+/// reset may have ended (docs/bare-metal.md). The copy has zeros for the ring's bytes that no boot
+/// of hv wrote. A copy that hvloader can't write is lost; the boot goes on.
+fn write_prevlog(region: &Allocation, results: &mut Results) {
+    let mut copy = vec![0; prevlog::SIZE];
+    let Some(log) = prevlog::copy(region.bytes(), &mut copy)
+        .then(|| Prevlog::parse(&copy))
+        .flatten()
+    else {
+        println!("hvloader: the persistent log region holds no log of hv's, so no prevlog.bin");
+        return;
+    };
+    println!(
+        "hvloader: prevlog.bin: the region's boot {}, with {} bytes of log",
+        log.boot, log.written
+    );
+    if let Err(error) = results.write("prevlog.bin", &copy) {
+        println!("hvloader: {error}");
+    }
 }
 
 /// Reads and deletes the one-shot, if there is one. hvloader follows it only once it's gone from
