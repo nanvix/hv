@@ -66,6 +66,8 @@ impl Space {
 }
 
 impl AddressSpace for Space {
+    type F = hv_paging::ept::Ept;
+
     fn new(frames: &mut Frames, p: u16) -> Result<Self, NoMemory> {
         let root = frames.take(p).map_err(|_| NoMemory)?;
         Ok(Space {
@@ -240,6 +242,7 @@ impl RootMap {
 impl RootEpt for RootMap {
     /// The memory types, one value for all of them.
     type Mtrrs = u64;
+    type F = hv_paging::ept::Ept;
 
     fn hide(&mut self, frame: u64) -> Result<(), NoMemory> {
         self.hide_frame(frame)
