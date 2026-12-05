@@ -58,7 +58,13 @@ that stays unproven; see each path's "Nothing checks".
   - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
     conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, and the SVM instructions and INVLPGB
     raise #UD, beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers VMX's
-    (`lemma_confines`).
+    (`lemma_confines`);
+  - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
+    those whose IA32_SPEC_CTRL controls hv-vp's verified `Enumerated::same_controls` finds the boot CPU's when the
+    CPU applies its mitigations (`mitigation::runs_children`), and that enumerate the state that hv switches for
+    children as the boot CPU does, which each CPU checks at its first DispatchVp (`world::xsave_same`). Both answers
+    follow from CPUID, so they're fixed. Nothing ties them to the model's set but review yet: that's part of
+    DispatchVp's refinement.
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -371,13 +377,13 @@ Nothing checks:
 - that the glue picks the right platform facts (FADT PM1 ports, `\_S5`), though they're parsed by verified code;
 - liveness: parked vCPUs and gate spins.
 
-## The child run loop: DispatchVp (in review)
+## The child run loop: DispatchVp
 
 `hv/src/world.rs` ([partitions and the world switch](architecture/partitions-and-world-switch.md)): hv's directory
-of the children's VPs over its pool's frames (#1299, on main) and DispatchVp (#774, in review), with hv-vp's
-dispatcher (#632 to #682, with the shut-down token and the entry and exit hooks, #1196 and #1197, on main; #748 and
-#881 in review), the records' state (#1298), and the exits that reach past a child's registers (#1296, #1304), on
-main.
+of the children's VPs over its pool's frames (#1299) and DispatchVp (#774), with hv-vp's dispatcher (#632 to #682,
+with the shut-down token and the entry and exit hooks, #1196 and #1197, the dispatch hooks, #748, and the pending
+event's delivery, #881), the records' state (#1298), and the exits that reach past a child's registers (#1296,
+#1304), all on main. The rest of DispatchVp's chain is in review (T7).
 
 - **Boot, on the bootstrap processor, inside `hypercall::start`.** All three steps use the same partition cap:
   1. the shootdown generations (#701);
@@ -389,7 +395,8 @@ main.
   #728), from what the CPU enumerates in Intel's leaves and in AMD's CPUID 80000008H:EBX (#1341).
 - **Per call.** The VMCALL's dispatcher returns DispatchVp. The glue then:
   1. releases the table lock;
-  2. checks the partition and the VP;
+  2. checks the partition and the VP's index, then that this CPU can run children (`mitigation::runs_children`,
+     `world::xsave_same`);
   3. runs `hv_vp::dispatch::dispatch`;
   4. parks a VP that the dispatch hands back shut down, under the table lock (`park_shut`);
   5. writes the exit message;
@@ -401,7 +408,9 @@ main.
     was.
   - Inside it: the slot protocol (hold, run, park), `hv_vp::child::run` (the entry checks before every entry, T8),
     the exit loaders, the VP policy and register calls, the shootdown, and the mitigation choice.
-  - The glue's `child::Host` keeps what the dispatcher's contract names across `prepare`, `handle` and `leave`.
+  - The glue's `child::Host` keeps what the dispatcher's contract names across `handle` and `leave`. The
+    register-page fields that its `inputs` reads go into the record only through hv-vp's verified
+    `inputs::take`.
 
 | Obligation | Checked by |
 |---|---|
@@ -414,21 +423,20 @@ main.
 | The shootdown's `enter` runs before every entry | The protocol is verified (#691); shootdown-smoke |
 | An NMI exit is reflected to the root before anything unblocks NMIs | Review |
 | The CPUID table is recorded before the directory starts, and `world::start` runs once | Review; boot-smoke |
-| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified, in review: hv-vp's `inputs::take` and `restore` put back what they took when the checks refuse (#943), the pending event is refused before anything is taken (#881), and a refused DispatchVp leaves the VP's view unchanged (#980) |
-| The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, and creation clears only an empty slot; a slot's events are the model VP's pending events | TRUSTED, in review: the DispatchVp glue's row (#1202, and the call site in `child::run`); review |
+| A dispatch refused at the entry checks leaves the dirty fields and the pending event alone | Verified, for #881's early refusals only: its both-pending refusal comes before `Host::prepare` takes anything, and its refusal of a first delivery that VM entry would reject comes before `take_event` takes the pending event, though after `prepare` has taken the dirty fields. In review: that a later refusal at the entry checks puts back what was taken (`inputs::take` and `restore`, #943), and that a refused DispatchVp leaves the VP's view unchanged (#980) |
+| The dispatching CPU clears a slot's event bits only in `take`, never while it reads them, and creation clears only an empty slot; a slot's events are the model VP's pending events | TRUSTED: the DispatchVp glue's row, on main (#774), with the premise on clearing the event bits in review (#1202), and the link to the model VP's events open (the snapshot's call site in `child::run`, world-switch); review |
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
-  #1013 (in review, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
+  #1013 (on main, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
   must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
   holds, given hv's ownership of CR0's and CR4's bits. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't
   hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter` that it
   loads `loaded` would close that, with those two MSRs' values as a separate part of it;
 - the capabilities assumption above;
-- the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `nmi` hooks, which wait for
-  main to reach the integration branch. The child loop's `Stop::MachineCheck` and its `entering` and `exited` hooks
-  are there (#1035, merged into the integration branch), and #774's glue sends #MC to the fatal path and counts
-  exits;
+- the watchdog's calls and `park_if_stopping` (#1093) in the child loop's `entering` and `exited` hooks, and hv's
+  NMI handler that its `nmi` hook runs, which #774's glue makes, with the child loop's `Stop::MachineCheck` sending
+  #MC to the fatal path (#1035) and the exits counted: review only;
 - a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, which builds on #912's mapping too.
 
 ## Hypercall entry
