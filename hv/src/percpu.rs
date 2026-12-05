@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use hv_acpi::madt::{self, Madt, MadtEntry};
 use hv_intrinsics::{cpu, msr};
 use hv_smp::mailbox::Mailbox;
-use hv_smp::topology;
+use hv_smp::topology::{self, NoSmtLevel};
 use hv_smp::x2apic::BROADCAST;
 
 use crate::gdt::{self, CpuTables};
@@ -243,7 +243,7 @@ pub unsafe fn adopt_stacks() {
 pub unsafe fn list(madt: &Madt) -> usize {
     let (bsp, bits) = (apic_id(), thread_bits());
     if bits.is_none() {
-        error!("CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU");
+        error!("{NoSmtLevel}");
     }
     let cpus = &raw mut CPUS;
     let (mut count, mut more) = (1, 0);
