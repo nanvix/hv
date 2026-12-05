@@ -128,10 +128,11 @@ pub proof fn lemma_assign(pre: Caches, post: Caches)
     lemma_kept(pre, post);
 }
 
-/// A VMRUN with `r`, which `assign` gave a block with nested root `root`, keeps the invariant,
-/// with every ASID flushed in the pool's epoch by the VMRUN's end, and only takes mappings away
-/// from what stands for each nested root. The guest runs with an ASID that stands for its block's
-/// nested root, so every mapping that it can use stands for that root (`svm::tlb::nested_usable`).
+/// A VMRUN with `r`, which `assign` gave a block with nested root `root`, the VMRUN's N_CR3, keeps
+/// the invariant, with every ASID flushed in the pool's epoch by the VMRUN's end, and only takes
+/// mappings away from what stands for each nested root. The guest runs with an ASID that stands for
+/// its block's nested root, so every mapping that it can use stands for that root
+/// (`svm::tlb::nested_usable`).
 pub proof fn lemma_vmrun(pre: Caches, post: Caches, r: Assigned, root: u64)
     requires
         pre.inv(),
