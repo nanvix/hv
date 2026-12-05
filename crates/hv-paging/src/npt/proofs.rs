@@ -47,7 +47,7 @@ pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)
             let x = encoding(e, level);
             assert(x & 1 != 0 && x & 0x80 == 0 && x & 0x000f_ffff_ffff_f000 == addr) by (bit_vector)
                 requires
-                    x == addr | 0x27,
+                    x == addr | 0x67,
                     addr % 0x1000 == 0,
                     addr < 0x10_0000_0000_0000,
             ;
