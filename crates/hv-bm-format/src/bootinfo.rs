@@ -8,9 +8,11 @@
 //!
 //! A record is [`MAGIC`], then sections, back to back. A section is a `u32` tag, a `u32` length,
 //! and that many bytes, its payload; every integer is little-endian. A record has each tag at most
-//! once, in any order, and ends with the empty section of [`Tag::END`]. Without it, the record was
-//! cut short, and readers use the whole sections before the cut. Readers skip the tags that they
-//! don't know, so a section's layout never changes: new contents get a new tag.
+//! once, in any order, and ends with the empty section of [`Tag::END`] if it holds every section
+//! that its writer meant to write. Without it, the record was cut short, or its writer left a
+//! section out, and readers use the whole sections, but can't take a missing one as the machine's
+//! lack of it. Readers skip the tags that they don't know, so a section's layout never changes:
+//! new contents get a new tag.
 //!
 //! | Tag | Section | Payload |
 //! |---|---|---|
@@ -23,10 +25,14 @@
 //! | 6 | [`Tag::LOCKS`] | [`Reading`]s of the host bridge's configuration space, and of the MSRs that hv's lock check reads |
 //! | 7 | [`Tag::CMDLINE`] | The root's command line with its NUL: the bytes that BootInfo's `root.cmdline` locates |
 //! | 8 | [`Tag::VTD`] | A [`VtdUnit`] for each of the DMAR's hardware units, read right before the hand-over |
+//! | 9 | [`Tag::MTRRS`] | [`Reading`]s of the MTRRs: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed ranges where MTRRCAP lists them, and each variable range that it counts |
+//! | 10 | [`Tag::VTD_QUEUES`] | A [`VtdQueue`] for each of the DMAR's hardware units |
+//! | 11 | [`Tag::WATCHDOG`] | [`Reading`]s of the platform watchdog's (the TCO's) registers, read before hvloader clears their status bits and arms it: TCO1_STS, TCO2_STS, and TCO1_CNT |
 //!
-//! A native boot, which starts the root's kernel without hv, has no sections 1 and 7. hvloader
-//! runs on the firmware's exception handlers, so it reads only the MSRs that the processor
-//! enumerates: a register without a reading wasn't read.
+//! A native boot, which starts the root's kernel without hv, has no sections 1 and 7, and a boot
+//! without a TCO that hvloader finds has no section 11. hvloader runs on the firmware's exception
+//! handlers, so it reads only the MSRs that the processor enumerates: a register without a reading
+//! wasn't read.
 
 use core::marker::PhantomData;
 use core::slice::ChunksExact;
@@ -55,6 +61,9 @@ impl Tag {
     pub const LOCKS: Self = Self(6);
     pub const CMDLINE: Self = Self(7);
     pub const VTD: Self = Self(8);
+    pub const MTRRS: Self = Self(9);
+    pub const VTD_QUEUES: Self = Self(10);
+    pub const WATCHDOG: Self = Self(11);
 }
 
 /// An entry of a section that holds an array of them, each encoded in [`Entry::SIZE`] bytes.
@@ -99,8 +108,8 @@ entry! {
 }
 
 entry! {
-    /// A register's value: where the register is, [`Reading::HOST_BRIDGE`] or [`Reading::MSR`],
-    /// and its index there, each a `u32`, then the value, a `u64`.
+    /// A register's value: where the register is, [`Reading::HOST_BRIDGE`], [`Reading::MSR`], or
+    /// [`Reading::TCO`], and its index there, each a `u32`, then the value, a `u64`.
     Reading { space: u32, index: u32, value: u64 }
 }
 
@@ -110,6 +119,9 @@ impl Reading {
     pub const HOST_BRIDGE: u32 = 1;
     /// The model-specific register `index`.
     pub const MSR: u32 = 2;
+    /// The TCO's I/O register at the offset `index` from its base, TCOBASE: TCO1_STS at 04h,
+    /// TCO2_STS at 06h, and TCO1_CNT at 08h, each 16 bits wide.
+    pub const TCO: u32 = 3;
 }
 
 entry! {
@@ -122,6 +134,13 @@ entry! {
         base: u64, cap: u64, ecap: u64, ver: u32, gsts: u32, pmen: u32, reserved: u32,
         rtaddr: u64, plmbase: u32, plmlimit: u32, phmbase: u64, phmlimit: u64,
     }
+}
+
+entry! {
+    /// A VT-d hardware unit's invalidation queue, as the firmware left it: the unit's register
+    /// base, then IQH, IQT, and IQA, each a `u64`, which are 0 where ECAP doesn't report queued
+    /// invalidation.
+    VtdQueue { base: u64, iqh: u64, iqt: u64, iqa: u64 }
 }
 
 /// The payload of [`Tag::MEMORY_MAP`]'s section.
@@ -145,12 +164,15 @@ pub enum Rejected {
 }
 
 /// Writes a record into a buffer, a whole section at a time. It keeps the buffer's last bytes for
-/// the end marker, so that a record whose sections fill the buffer still ends complete.
+/// the end marker, so that a record whose sections fill the buffer still ends complete. Once it
+/// rejects a section, it leaves the end marker out, so that the record shows that it lacks one.
 pub struct Writer<'a> {
     buffer: &'a mut [u8],
     len: usize,
     /// The tags of the sections in the record, as bits.
     tags: u64,
+    /// Whether the writer rejected a section.
+    rejected: bool,
 }
 
 /// The payload of the section that a [`Writer`] is writing.
@@ -167,14 +189,25 @@ impl<'a> Writer<'a> {
             buffer,
             len: 0,
             tags: 0,
+            rejected: false,
         };
         writer.reserve(MAGIC.len())?.copy_from_slice(&MAGIC);
         Ok(writer)
     }
 
     /// Appends the section of `tag`, with what `write` puts in its payload. If the writer rejects
-    /// the section, the record stays as it was.
+    /// the section, the record stays as it was, but for its end marker.
     pub fn section(
+        &mut self,
+        tag: Tag,
+        write: impl FnOnce(&mut Payload<'_, 'a>) -> Result<(), Rejected>,
+    ) -> Result<(), Rejected> {
+        let section = self.try_section(tag, write);
+        self.rejected |= section.is_err();
+        section
+    }
+
+    fn try_section(
         &mut self,
         tag: Tag,
         write: impl FnOnce(&mut Payload<'_, 'a>) -> Result<(), Rejected>,
@@ -217,9 +250,18 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// Ends the record with [`Tag::END`]'s empty section, and returns it.
+    /// Ends the record with [`Tag::END`]'s empty section, unless the writer rejected a section, and
+    /// returns it.
     pub fn finish(self) -> &'a [u8] {
-        let Self { buffer, len, .. } = self;
+        let Self {
+            buffer,
+            len,
+            rejected,
+            ..
+        } = self;
+        if rejected {
+            return &buffer[..len];
+        }
         let mut end = Out(&mut buffer[len..len + HEADER]);
         end.put(&Tag::END.0.to_le_bytes());
         end.put(&0u32.to_le_bytes());
