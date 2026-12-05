@@ -383,9 +383,13 @@ fn an_nmi_that_the_guest_took_blocks_nmis_and_one_cut_short_comes_back() {
     b.note_entry(true);
     assert!(b.kicked());
     // The exit cut the delivery short: the NMI comes back, NMIs stay unblocked, the injection is
-    // spent, and the shadow is the VMCB's.
+    // spent, and the shadow is the VMCB's. Every NMI exits before its delivery, so it's the
+    // injection even where RIP moved, as a task gate's switch moves it.
     // SAFETY: the test owns the page, and no block method runs meanwhile.
-    unsafe { (*page).control.interrupt_state = 1 };
+    unsafe {
+        (*page).control.interrupt_state = 1;
+        (*page).save.rip = 0x3000;
+    }
     assert_eq!(b.note_exit(0x8000_0202, 0x400, None), Some(Injection::Nmi));
     let i = b.interruptibility();
     assert!(!i.nmi_blocked && i.shadow);

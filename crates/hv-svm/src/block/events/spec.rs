@@ -32,18 +32,23 @@ pub open spec fn soft(info: u64) -> bool {
 
 /// The exit with EXITINTINFO `info` interrupted the delivery of the injection of guest `g`, which
 /// entered at RIP `entry_rip` and exited at RIP `rip`: EXITINTINFO reports the injection
-/// (`delivery::reports`), and the guest is still where the entry left it.
+/// (`delivery::reports`), and either the block intercepts every event of the injection's kind
+/// before its delivery starts, or the guest is still where the entry left it.
 ///
-/// That the guest then didn't take the injection is the premise of what the exit reports
-/// (`exit_interrupted`), as KVM's is. A delivery that EXITINTINFO reports and that the guest took
-/// would have moved it to its handler, unless the handler raised the same event at the same RIP
-/// before the exit. hv-hwspec's `delivery::proofs::lemma_untaken_injection` makes it a fact for the
-/// kinds of events that the block intercepts before their delivery starts: NMIs in every block,
-/// and interrupts in a child's.
+/// The block intercepts every NMI, and with the INTR intercept, a child's, every interrupt, since
+/// it sets VINTR whenever it sets V_IRQ (`window_intercepts`). Only the injection can then be
+/// delivered, and that the guest didn't take it is a fact (hv-hwspec's
+/// `delivery::proofs::lemma_untaken_injection`, `delivery_exits`), in any mode, even where a task
+/// gate moved RIP before the delivery failed. For the root's interrupts and for software events
+/// and exceptions, which the guest can raise itself, it's the premise of what the exit reports
+/// (`exit_interrupted`), as KVM's is: a delivery that the guest took would have moved it to its
+/// handler, unless the handler raised the same event at the same RIP before the exit.
 pub open spec fn own(g: Guest, entry_rip: u64, rip: u64, info: u64) -> bool {
+    let intercepted = event_type(info) == EVENT_NMI || (event_type(info) == EVENT_INTR
+        && g.intercepts.external_interrupt);
     &&& g.injection is Some
     &&& reports(info, eventinj(g.injection))
-    &&& rip == entry_rip
+    &&& intercepted || rip == entry_rip
 }
 
 /// The exit with EXITINTINFO `info` interrupted the delivery of a software event of guest `g`'s

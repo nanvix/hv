@@ -207,10 +207,15 @@ impl Block {
     {
         proof {
             use_type_invariant(self);
+            proofs::lemma_fields(info);
         }
         let rip = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip;
         let injection = self.controls.plan.inject;
-        injection.is_some() && reports(info, eventinj(injection)) && rip == self.controls.entry_rip
+        let kind = (info >> 8) & 7;
+        let intercepted = kind == TYPE_NMI || (kind == TYPE_INTR
+            && self.controls.intercepts.external_interrupt);
+        let moved = !intercepted && rip != self.controls.entry_rip;
+        injection.is_some() && reports(info, eventinj(injection)) && !moved
     }
 
     /// Whether the event whose delivery the exit with EXITINTINFO `info` interrupted needs the
