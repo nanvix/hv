@@ -59,6 +59,9 @@ os:
     # /usr/share/openvmm/MSVM.fd (docs/openvmm-integration.md).
     - openvmm-hv
     - openssh-server
+    # The bare-metal stick's runner packs each unattended run's bundle with tar
+    # (docs/bare-metal.md), which the base image lacks.
+    - tar
     # Firmware and the regulatory database for the Intel Wi-Fi that kernel-hv
     # enables; linux-firmware's weak dependencies leave them out.
     - iwlwifi-dvm-firmware
