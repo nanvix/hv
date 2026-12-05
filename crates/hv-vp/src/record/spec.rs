@@ -16,14 +16,14 @@ use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
-use hv_virt::guest::spec::GuestState;
+use hv_virt::guest::spec::{Guest, GuestState};
 use hv_virt::guest::{Activity as Run, CHILD_CR0, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::*;
 use crate::directory::Records;
 use crate::dispatch::CHILD_VPID;
-use crate::exits::OWNED_CR4;
+use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     agrees, held, lemma_agrees, name_of, names, plain, segment_index, value,
@@ -207,26 +207,37 @@ pub open spec fn enterable<P: Processor>(caps: P::EntryCaps) -> ISet<(Regs, Acti
 
 /// What DispatchVp's check of a record needs of it to decide exactly what hv-spec's `state_valid`
 /// decides of the record's view (`proofs::lemma_refused`), on CPUs with capabilities `caps`: its
-/// control block is canonical, with no injection planned and controls that every such CPU
-/// accepts, NMI exits among them (`Processor::lemma_valid_splits`, `lemma_controls_ok`), and its
-/// view determines its guest state (`determined`).
+/// control block is `ready`, which is all that it reads.
 pub open spec fn checkable<B: ControlBlock>(rec: Record<B>, caps: Caps) -> bool {
-    &&& rec.block.canonical()
-    &&& rec.block.guest().injection is None
-    &&& controls_wf(&rec.block, caps)
-    &&& determined(rec)
+    ready(rec.block, caps)
 }
 
-/// A record's view determines its guest state (`proofs::lemma_state_of`): CR0's and CR4's bits
-/// that hv owns are as hv sets them, IA32_DEBUGCTL is 0, the VP isn't halted, and the registers
-/// that don't exist read 0.
-pub open spec fn determined<B: ControlBlock>(rec: Record<B>) -> bool {
-    let g = rec.block.guest();
+/// The control block of a checkable record: `settled`, with no injection planned.
+pub open spec fn ready<B: ControlBlock>(block: B, caps: Caps) -> bool {
+    &&& settled(block, caps)
+    &&& block.guest().injection is None
+}
+
+/// A control block is canonical, with controls that every CPU with capabilities `caps` accepts,
+/// NMI exits among them (`Processor::lemma_valid_splits`, `lemma_controls_ok`), and a guest state
+/// that its record's view determines (`determined`): what a child's run keeps of a ready block
+/// while it plans an entry's injection (`child::run`).
+pub open spec fn settled<B: ControlBlock>(block: B, caps: Caps) -> bool {
+    &&& block.canonical()
+    &&& controls_wf(&block, caps)
+    &&& determined(block.guest())
+}
+
+/// A record's view determines its guest state `g` (`proofs::lemma_state_of`): hv owns CR0's and
+/// CR4's bits as every child's block has it (`exits::OWNED_CR0`, `OWNED_CR4`), those bits are as
+/// hv sets them, IA32_DEBUGCTL is 0, and the VP isn't halted. The registers that don't exist read
+/// 0 in every block (`ControlBlock::lemma_absent`).
+pub open spec fn determined(g: Guest) -> bool {
+    &&& g.cr0_owned.mask == OWNED_CR0 && g.cr4_owned.mask == OWNED_CR4
     &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | CR0_NE
     &&& g.reg(Reg::Cr4) == (g.cr4_owned.visible(g.reg(Reg::Cr4)) & !OWNED_CR4) | CR4_VMXE
     &&& g.reg(Reg::DebugCtl) == 0
     &&& g.activity != Run::Halted
-    &&& forall|r: Reg| !r.wf() ==> #[trigger] g.reg(r) == 0
 }
 
 } // verus!

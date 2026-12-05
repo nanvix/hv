@@ -20,6 +20,8 @@ use vstd::prelude::*;
 
 use hv_hwspec::cr::CrState;
 use hv_virt::block::ControlBlock;
+#[cfg(verus_keep_ghost)]
+use hv_virt::caps::Caps;
 use hv_virt::event::{Injection, Plan, plan};
 use hv_virt::exit::{CrOp, Disposition, Exit, ExitInfo, HANDLED_LIMIT, route};
 use hv_virt::flush::Flush;
@@ -37,9 +39,13 @@ use crate::exits::{self, Cr0Write, IA32_DEBUGCTL, OWNED_CR0, OWNED_CR4};
 use crate::inputs::Inputs;
 use crate::record::Record;
 #[cfg(verus_keep_ghost)]
+use crate::record::spec::{checkable, ready, settled};
+#[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of};
 use crate::root::{complete, edx_eax};
 
+#[cfg(verus_keep_ghost)]
+mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 
@@ -246,7 +252,7 @@ fn recorded_by<B: ControlBlock>(block: &B) -> Recorded {
     }
 }
 
-/// Records `r` in `block`, as delivering an exception does.
+/// Records `r` in `block`, as delivering an exception does. A ready block stays ready.
 fn record<B: ControlBlock>(block: &mut B, r: Recorded)
     ensures
         final(block).placement() == old(block).placement(),
@@ -255,16 +261,24 @@ fn record<B: ControlBlock>(block: &mut B, r: Recorded)
         final(block).guest().cr4_owned == old(block).guest().cr4_owned,
         final(block).guest().activity == old(block).guest().activity,
         final(block).guest().vp_tag == old(block).guest().vp_tag,
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
+    let ghost before = *block;
     block.set_reg(Reg::Rflags, r.rflags);
     block.set_reg(Reg::Dr6, r.dr6);
     block.set_reg(Reg::Dr7, r.dr7);
     block.set_reg(Reg::Cr2, r.cr2);
+    proof {
+        assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(*block, caps) by {
+            proofs::lemma_kept(before, *block, caps);
+        }
+    }
 }
 
 /// Handles a child's WRMSR of EDX:EAX to IA32_DEBUGCTL, which the partition's MSR policy covers:
 /// if `exits::debugctl_ok` accepts the value, the VP's IA32_DEBUGCTL stays 0 and the WRMSR of
-/// `len` bytes completes; otherwise the WRMSR raises #GP, and nothing changes.
+/// `len` bytes completes; otherwise the WRMSR raises #GP, and nothing changes. A ready block stays
+/// ready.
 fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
     ensures
         final(block).placement() == old(block).placement(),
@@ -278,10 +292,20 @@ fn write_debugctl<B: ControlBlock>(block: &mut B, len: u8) -> (h: Handled)
                 block,
             )
         },
+        forall|caps: Caps| ready(*old(block), caps) ==> #[trigger] ready(*final(block), caps),
 {
+    let ghost before = *block;
     if exits::write_debugctl(edx_eax(block)) {
         block.set_reg(Reg::DebugCtl, 0);
         complete(block, len);
+        proof {
+            assert forall|caps: Caps| ready(before, caps) implies #[trigger] ready(
+                *block,
+                caps,
+            ) by {
+                proofs::lemma_kept(before, *block, caps);
+            }
+        }
         Handled::Done
     } else {
         Handled::Raise { vector: 13, error_code: Some(0) }
@@ -310,6 +334,8 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
     ensures
         (final(block).guest(), h) == spec::write_cr0(old(block).guest(), value, len),
         final(block).placement() == old(block).placement(),
+        old(block).canonical() ==> final(block).canonical(),
+        forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
 {
     let tr = block.reg(Reg::Attributes(Segment::Tr)) & 0xf;
     let s = CrState {
@@ -341,7 +367,8 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
 
 /// Handles a child's MOV to or from control register `cr` (`op`), of `len` bytes, which exited
 /// (`spec::cr_access`): a read or a write of CR8, the task priority that the VP's record holds, and
-/// a write of CR0 or CR4 that changes a bit that hv owns. The others go to the VMM.
+/// a write of CR0 or CR4 that changes a bit that hv owns. The others go to the VMM. A ready block
+/// stays ready.
 fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) -> (h: Handled)
     requires
         old(rec).wf(),
@@ -360,15 +387,16 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
         final(rec).block.placement() == old(rec).block.placement(),
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
+        forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
 {
-    match op {
-        CrOp::Read { gpr } => {
-            if cr != 8 {
-                return Handled::Vmm;
-            }
+    let ghost before = *rec;
+    let h = match op {
+        CrOp::Read { gpr } => if cr == 8 {
             rec.block.set_reg(Reg::Gpr(gpr), rec.cr8 as u64);
             complete(&mut rec.block, len);
             Handled::Done
+        } else {
+            Handled::Vmm
         },
         CrOp::Write { gpr } => {
             let value = source(&rec.block, gpr);
@@ -394,7 +422,25 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
             }
         },
         _ => Handled::Vmm,
+    };
+    proof {
+        assert forall|caps: Caps| ready(before.block, caps) implies #[trigger] ready(
+            rec.block,
+            caps,
+        ) by {
+            proofs::lemma_cr_access(
+                before.block,
+                rec.block,
+                caps,
+                (before.cr8, rec.cr8),
+                cr,
+                op,
+                len,
+                h,
+            );
+        }
     }
+    h
 }
 
 /// The VP of record `rec` has both a delivery to redo (the ABI's pending interruption) and a
@@ -498,7 +544,9 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
 /// checks, a VP that can't be entered, or a first entry that's gated or that a machine check fails
 /// prevents. It enters the VP at most `HANDLED_LIMIT` times, each time after the block passes the
 /// entry checks (T8) and only outside 32-bit PAE paging mode, whose page-directory pointers v0
-/// doesn't load.
+/// doesn't load. It keeps a checkable record checkable (T7, `record::spec::checkable`), so it plans
+/// no injection in a block that it leaves without entering it.
+#[verifier::spinoff_prover]
 pub fn run<P: Processor, H: Host<P::Block>>(
     cpu: &mut P,
     rec: &mut Record<P::Block>,
@@ -518,9 +566,16 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         final(rec).block.placement().cpu == old(rec).block.placement().cpu,
         final(rec).block.guest().intercepts == old(rec).block.guest().intercepts,
         final(rec).keeps_areas(*old(rec)),
+        checkable(*old(rec), old(cpu).caps()) ==> checkable(*final(rec), old(cpu).caps()),
 {
+    // `ready` stays opaque here, so that each path proves only what its steps change
+    // (`proofs`).
+    hide(ready);
+    hide(settled);
     let ghost placement = rec.block.placement();
     let ghost intercepts = rec.block.guest().intercepts;
+    let ghost caps = cpu.caps();
+    let ghost ok = ready(rec.block, caps);
     let mut handled: u32 = 0;
     let mut entered = false;
     loop
@@ -540,6 +595,9 @@ pub fn run<P: Processor, H: Host<P::Block>>(
             placement == old(rec).block.placement(),
             placement.cpu == Some(old(cpu).cpu()),
             intercepts == old(rec).block.guest().intercepts,
+            caps == old(cpu).caps(),
+            ok == ready(old(rec).block, caps),
+            ok ==> ready(rec.block, caps),
         decreases HANDLED_LIMIT - handled,
     {
         if !host.refresh() {
@@ -563,6 +621,7 @@ pub fn run<P: Processor, H: Host<P::Block>>(
         // and `plan` opens only the window that the held delivery needs.
         let interrupt_window = held.is_none() && vmm_interrupt(windows, rec.cr8);
         let nmi_window = held.is_none() && windows.nmi;
+        let ghost top = rec.block;
         rec.block.set_plan(
             Plan {
                 inject: mine.inject,
@@ -576,10 +635,35 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                 Some(e) => Some(e),
                 None => held,
             };
+            // The VP parks with no injection planned, so that DispatchVp's next check reads only
+            // its view (`record::spec::checkable`).
+            rec.block.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
+            proof {
+                if ok {
+                    assert(ready(rec.block, caps)) by {
+                        proofs::lemma_planned(top, rec.block, caps);
+                    }
+                }
+            }
             return (Stop::Invalid, handled, entered);
         }
         host.entering();
+        let ghost pre = rec.block;
+        proof {
+            if ok {
+                assert(settled(pre, caps)) by {
+                    proofs::lemma_planned(top, pre, caps);
+                }
+            }
+        }
         let info = cpu.enter(&mut rec.block);
+        proof {
+            if ok {
+                assert(ready(rec.block, caps)) by {
+                    proofs::lemma_ran(pre, rec.block, caps);
+                }
+            }
+        }
         if let Exit::Gated = info.exit {
             rec.redo = keep::<P::Block, H>(host, info.interrupted, held);
             return (Stop::Interrupted, handled, entered);
@@ -617,7 +701,15 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     Reflection::Shutdown => {
                         reassert::<P::Block, H>(host, held);
                         rec.redo = None;
+                        let ghost b = rec.block;
                         rec.block.set_activity(Activity::Shutdown);
+                        proof {
+                            if ok {
+                                assert(ready(rec.block, caps)) by {
+                                    proofs::lemma_shut(b, rec.block, caps);
+                                }
+                            }
+                        }
                         return (Stop::Shutdown, handled, true);
                     },
                 }
@@ -628,12 +720,21 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                     Exit::Msr { msr, write } => write && msr == IA32_DEBUGCTL,
                     _ => false,
                 };
+                let ghost before = *rec;
                 let h = if debugctl {
                     write_debugctl(&mut rec.block, info.insn_len)
                 } else if let Exit::CrAccess { cr, op } = info.exit {
                     cr_access(rec, cr, op, info.insn_len)
                 } else {
-                    host.handle(rec, info)
+                    let h = host.handle(rec, info);
+                    proof {
+                        if ok {
+                            assert(ready(rec.block, caps)) by {
+                                proofs::lemma_handled(before, *rec, caps, h is Done, info.insn_len);
+                            }
+                        }
+                    }
+                    h
                 };
                 match h {
                     Handled::Done => rec.redo = keep::<P::Block, H>(host, info.interrupted, held),
@@ -647,7 +748,21 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                         // RFLAGS as it is (SDM Vol. 3A §6.12.1), so hv sets RF, as `reflection`
                         // records it for the faults that hv reflects.
                         let rflags = rec.block.reg(Reg::Rflags);
+                        let ghost b = rec.block;
                         rec.block.set_reg(Reg::Rflags, rflags | RFLAGS_RF);
+                        proof {
+                            if ok {
+                                assert(ready(rec.block, caps)) by {
+                                    proofs::lemma_set(
+                                        b,
+                                        rec.block,
+                                        caps,
+                                        Reg::Rflags,
+                                        rflags | RFLAGS_RF,
+                                    );
+                                }
+                            }
+                        }
                         reassert::<P::Block, H>(host, info.interrupted);
                         reassert::<P::Block, H>(host, held);
                         // In real mode no exception pushes an error code, and VM entry refuses
@@ -682,11 +797,27 @@ pub fn run<P: Processor, H: Host<P::Block>>(
                         }
                     },
                     Exit::Hlt => {
+                        let ghost b = rec.block;
                         complete(&mut rec.block, info.insn_len);
+                        proof {
+                            if ok {
+                                assert(ready(rec.block, caps)) by {
+                                    proofs::lemma_completed(b, rec.block, caps, info.insn_len);
+                                }
+                            }
+                        }
                         return (Stop::Exit(info), handled, true);
                     },
                     Exit::TripleFault | Exit::Unsupported { .. } => {
+                        let ghost b = rec.block;
                         rec.block.set_activity(Activity::Shutdown);
+                        proof {
+                            if ok {
+                                assert(ready(rec.block, caps)) by {
+                                    proofs::lemma_shut(b, rec.block, caps);
+                                }
+                            }
+                        }
                         return (Stop::Shutdown, handled, true);
                     },
                     _ => {
