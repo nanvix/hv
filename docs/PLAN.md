@@ -1270,7 +1270,7 @@ serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of 2026-12-05 06:00 UTC, checked against `main` at a4ca0b0d and against the Intel host's VT-x runs of
+Status as of 2026-12-05 05:45 UTC, checked against `main` at a4ca0b0d and against the Intel host's VT-x runs of
 2026-12-04 and 2026-12-05: **done** (merged, and every "Done when" item met), **in review** (the work is in open
 PRs), **in progress** (being worked on), or **pending** (not started).
 
