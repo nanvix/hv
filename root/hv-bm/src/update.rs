@@ -11,6 +11,7 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, ensure};
+use hv_boot::linux::cmdline;
 use hvloader_core::config;
 use hvloader_core::toml::{Line, parse_line};
 use serde::Deserialize;
@@ -32,6 +33,10 @@ const VARIANT_FILES: [&str; 3] = ["hv.elf", "hv.toml", "build.json"];
 /// which no update changes.
 const KERNEL: &str = r"\EFI\hv\vmlinuz";
 const INITRD: &str = r"\EFI\hv\initramfs.img";
+
+/// The most bytes of the command line of the stick's kernel, as of any x86 Linux: its setup
+/// header's `cmdline_size`, `COMMAND_LINE_SIZE - 1`.
+const CMDLINE_SIZE: u64 = 2047;
 
 /// A manifest, `manifest.toml`: the run that it brings, and its files.
 #[derive(Debug, Deserialize)]
@@ -136,9 +141,9 @@ impl Manifest {
 }
 
 /// Checks the `hv.toml` of the variant `variant`, `text`, that an update would put in place: it
-/// boots nothing but the variant's own `hv.elf` and the stick's kernel and initramfs, its root's
-/// command line starts the runner as the variant's boot, and it sets no development-only key
-/// (`unsafe_`), which a test machine never sets.
+/// boots nothing but the variant's own `hv.elf` and the stick's kernel and initramfs, hv would take
+/// its root's command line, which starts the runner as the variant's boot, and it sets no
+/// development-only key (`unsafe_`), which a test machine never sets.
 pub fn check_hv_toml(variant: &str, text: &str) -> Result<()> {
     let config = config::parse(text).map_err(|error| anyhow!("{variant}'s hv.toml: {error}"))?;
     let image = format!(r"\EFI\hv\v\{variant}\hv.elf");
@@ -156,13 +161,22 @@ pub fn check_hv_toml(variant: &str, text: &str) -> Result<()> {
             "{variant}'s hv.toml boots {found}, not {expected}"
         );
     }
-    // Without the runner's parameters, hv-bm.service doesn't start in the variant's boots, and the
-    // run can't go on.
-    let params = Params::parse(&config.root.cmdline)
-        .with_context(|| format!("{variant}'s hv.toml's root command line"))?;
+    // hv starts the root only with a command line that its own parameters end (hv-boot's
+    // `linux::cmdline::write`). Without quotes, Params::parse reads it as Linux does, and without
+    // the runner's parameters, hv-bm.service doesn't start in the variant's boots: either way, the
+    // run couldn't go on.
+    let line = &config.root.cmdline;
+    let mut written = vec![0; CMDLINE_SIZE as usize + 1];
+    cmdline::write(&mut written, 0, line.as_bytes(), CMDLINE_SIZE)
+        .map_err(|error| anyhow!("hv would refuse {variant}'s root command line: {error:?}"))?;
+    ensure!(
+        !line.contains('"'),
+        "{variant}'s root command line has a quote"
+    );
+    let params = Params::parse(line).with_context(|| format!("{variant}'s root command line"))?;
     ensure!(
         params.stage == Stage::Hv && params.variant.as_deref() == Some(variant),
-        "{variant}'s hv.toml's root command line doesn't have hv.bm.stage=hv hv.bm.variant={variant}"
+        "{variant}'s root command line doesn't have hv.bm.stage=hv hv.bm.variant={variant}"
     );
     let unsafe_key = text.lines().find_map(|line| match parse_line(line) {
         Ok(Line::Pair(key, _)) if key.starts_with("unsafe_") => Some(key),

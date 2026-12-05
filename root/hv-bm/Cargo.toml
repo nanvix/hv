@@ -14,6 +14,8 @@ publish.workspace = true
 [dependencies]
 anyhow = "1.0.100"
 hv-bm-format = { path = "../../crates/hv-bm-format" }
+# hv's own check of the root's command line, which an update's variants must pass.
+hv-boot = { path = "../../crates/hv-boot" }
 # hvloader's reading of hv.toml, which an update's variants must pass, and of the one-shot, which
 # the tests check the runner's against.
 hvloader-core = { path = "../../crates/hvloader-core" }

@@ -114,10 +114,20 @@ cmdline = "ro hv.bm.stage=hv hv.bm.variant=release"
             "cmdline = \"ro hv.bm.stage=hv hv.bm.variant=release\"\n",
             "",
         ),
+        // What hv refuses, and quotes, which the runner's parser doesn't read as Linux does.
+        ("\"ro ", "\"ro -- "),
+        (
+            "cmdline = \"ro hv.bm.stage=hv hv.bm.variant=release\"",
+            "cmdline = 'ro x=\"a hv.bm.stage=hv hv.bm.variant=release b\"'",
+        ),
     ] {
         let bad = good.replace(from, to);
         assert!(check_hv_toml("release", &bad).is_err(), "{bad}");
     }
+    // hv's own parameters must fit after the command line, in x86 Linux's 2047 bytes.
+    let padded = |count| good.replace("\"ro ", &format!("\"ro {} ", "a".repeat(count)));
+    check_hv_toml("release", &padded(1900)).unwrap();
+    assert!(check_hv_toml("release", &padded(2000)).is_err());
 }
 
 #[test]

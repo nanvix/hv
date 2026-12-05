@@ -819,7 +819,8 @@ never replaces a run that it hasn't started.
   each one's `[hv].image` is `\EFI\hv\v\<variant>\hv.elf`, its `[root].kernel` is `\EFI\hv\vmlinuz`, and its
   `[root].initrd` is `\EFI\hv\initramfs.img`. So the hashes name everything that the run's boots of hv load. Each
   one's `[root].cmdline` also has `hv.bm.stage=hv` and `hv.bm.variant=<variant>`, without which the runner wouldn't
-  start in the variant's boots.
+  start in the variant's boots, and no double quote, which could hide them in another parameter's value. hv must
+  take it too: no `--` token and no NUL, and room for hv's own parameters in the kernel's 2047 bytes.
 - The runner checks that the stick has room. It then fetches each file that differs from the stick's to
   `<path>.tmp`, from the directory's URL with `/<path>` appended to its path and the query unchanged, and the
   manifest and its signature to `HVRESULTS\manifest.toml.tmp` and `HVRESULTS\manifest.toml.sig.tmp`. It stops a
