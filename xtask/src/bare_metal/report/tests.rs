@@ -304,7 +304,9 @@ fn region(boot: u64, log: &[u8]) -> Vec<u8> {
 fn decodes_each_boots_copy_of_the_log() {
     let state = STATE.replace("lab-a-002", "lab-a-001");
     let dir = bundle("prevlog", &[("plan.toml", PLAN), ("state.json", &state)]);
-    let log = b"hv: version\x07 0.1.0\nhv: eth0 02:00:00:aa:bb:cc\xff\nhv: error: hv refuses to start: \x1b\n";
+    let log =
+        b"hv: version\x07 0.1.0\nhv: eth0 02:00:00:aa:bb:cc\xff\nhv: SerialNumber\tSNX987654\n\
+                hv: error: hv refuses to start: \x1b\n";
     let mut cut = region(3, log);
     cut.pop();
     let mut bad = region(4, log);
@@ -329,7 +331,8 @@ fn decodes_each_boots_copy_of_the_log() {
     let out = dir.join("report");
     write(&bundle, &out).unwrap();
     let text = fs::read_to_string(out.join("boot/0001/prevlog.txt")).unwrap();
-    let shown = "hv: version? 0.1.0\nhv: eth0 <mac>?\nhv: error: hv refuses to start: ?\n";
+    let shown = "hv: version? 0.1.0\nhv: eth0 <mac>?\nhv: SerialNumber?<serial>\n\
+                 hv: error: hv refuses to start: ?\n";
     assert_eq!(text, shown);
     assert!(!out.join("boot/0002").exists());
     let md = fs::read_to_string(out.join("report.md")).unwrap();
