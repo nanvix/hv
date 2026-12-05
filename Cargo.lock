@@ -283,6 +283,7 @@ dependencies = [
  "anyhow",
  "clap",
  "hv-acpi",
+ "hv-boot",
  "libc",
  "serde",
  "serde_json",
