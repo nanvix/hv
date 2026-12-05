@@ -78,9 +78,12 @@ pub open spec fn vmrun_loads(vintr_masking: bool, spec_ctrl: bool, r: Reg) -> bo
 /// branches that occurred prior to setting IBRS are prevented from influencing future indirect
 /// branches", so "if IBRS were already set on a transition to a more privileged mode from a lesser
 /// privileged mode, software at the more privileged mode must write a 1 to IBRS" (§3.2.9). The
-/// exceptions are IBRS always on (Fn8000_0008_EBX[16]), where IBRS set once suffices, and
-/// Automatic IBRS (EFER.AIBRSE, §3.1.7), under which CPL 0 has "IBRS protection even when
-/// SPEC_CTRL[IBRS] is not set".
+/// exceptions, where the write is harmless but not needed, are IBRS always on
+/// (Fn8000_0008_EBX[16]), where IBRS set once suffices; Same Mode IBRS (Fn8000_0008_EBX[19]),
+/// under which IBRS keeps out prior indirect branches "regardless of whether the prior indirect
+/// branches occurred before or after the setting of IBRS" (§3.2.9); and Automatic IBRS
+/// (EFER.AIBRSE, §3.1.7), under which CPL 0 has "IBRS protection even when SPEC_CTRL[IBRS] is not
+/// set".
 pub open spec fn vmexit_overwrites(vintr_masking: bool, spec_ctrl: bool, r: Reg) -> bool {
     match r {
         Reg::Cr2 | Reg::Dr(_) | Reg::Dr7 => false,
