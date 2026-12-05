@@ -2,15 +2,16 @@
 // Licensed under the MIT License.
 
 //! The root partition (docs/architecture/root-partition.md; PLAN §4.3, §9.4 `root-vmx`). At boot,
-//! the bootstrap processor builds the root's identity EPT and its MTRRs (`ept`), and once the APs
-//! are online, it publishes what the root's vCPUs share (`share`): the EPT, the root's intercept
-//! filter, and the platform's part of the root's policies (`policy`). Then every CPU with the root
-//! role runs its root vCPU for good (`run`): a VMCS of its own with the root's policies, entered
-//! until it exits, and each exit handled by hv-vp's verified dispatcher with the CPU's own
-//! operations (`platform`), by the root's INIT/SIPI emulation (`sipi`), or by hv's NMI policy.
-//! A machine check that fails an entry goes to the root's own handler as #MC (`machine_check`),
-//! hv counts each exit (`stats`), and the watchdog times each stay in hv between an exit and the
-//! next entry, except while a vCPU waits for its SIPI (`watchdog`).
+//! the bootstrap processor builds the root's identity EPT, typed by the root's MTRRs (`ept`), which
+//! the partition table then holds, and once the APs are online, it publishes what the root's vCPUs
+//! share (`share`): the EPT, the root's intercept filter, and the platform's part of the root's
+//! policies (`policy`). Then every CPU with the root role runs its root vCPU for good (`run`): a
+//! VMCS of its own with the root's policies, entered until it exits, and each exit handled by
+//! hv-vp's verified dispatcher with the CPU's own operations (`platform`), by the root's INIT/SIPI
+//! emulation (`sipi`), by hv's NMI policy, or, for a VMCALL or an MTRR access, by the partition
+//! table (`hypercall`). A machine check that fails an entry goes to the root's own handler as #MC
+//! (`machine_check`), hv counts each exit (`stats`), and the watchdog times each stay in hv between
+//! an exit and the next entry, except while a vCPU waits for its SIPI (`watchdog`).
 //! Root APs start as INIT leaves them, parked until the root's SIPI starts them. hv owns CR0.PE
 //! and CR0.PG, so the root's mode switches exit and the dispatcher applies them; the read shadow
 //! of those bits follows the vCPU's own, and a change of PG flushes the vCPU's translations, as
@@ -39,9 +40,8 @@ use hv_boot::regions::Region as MapRegion;
 use hv_intrinsics::cr;
 use hv_mm::table::FrameTable;
 use hv_partition::root::cr::{CR0_NW, CR0_OWNED, CR4_OWNED, CR4_SHADOW, cr0_shadow};
-use hv_partition::root::mtrr::{Mtrrs, Write};
+use hv_partition::root::mtrr::Write;
 use hv_partition::root::{io, msr};
-use hv_smp::lock::{TicketLock, Unconstrained};
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Caps, Intercepts};
 use hv_virt::event::{self, Injection};
@@ -57,13 +57,14 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::icr;
 use hv_vp::root::{self as exits, Next};
 use hv_vp::signal::{self, Pending, latch};
+use vstd::prelude::Ghost;
 
 pub use ept::{RootSpace, ept_width};
 pub use policy::{Facts, io as io_policy};
 
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{apic, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
+use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
 
 /// The root vCPUs' tag for their translations (VPID): the same on every CPU, whose TLB is its
 /// own, and never a child's.
@@ -71,9 +72,6 @@ const VPID: u64 = 1;
 
 /// CPUID.01H:ECX's hypervisor bit: another hypervisor runs hv.
 const HYPERVISOR: u32 = 1 << 31;
-
-/// The root's MTRRs, from boot on (`build`), which the root's MTRR accesses read and write.
-static MTRRS: TicketLock<Option<Mtrrs>, Unconstrained> = TicketLock::new(None);
 
 /// The CPUs' gates, and the NMIs that the root is owed on them, by CPU index.
 static GATES: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
@@ -131,16 +129,12 @@ impl FilterPolicy for Intercepted {
     }
 }
 
-/// Builds the root's identity EPT and its MTRRs from hv's frame `table` and the memory map's
-/// `regions`, at boot, before the table moves into run time's frames. Returns the EPT, for the
-/// partition table to hold, or `None` if the processor lacks what hv needs from VMX, which leaves
-/// hv no root to run.
+/// Builds the root's identity EPT, typed by the root's MTRRs, from hv's frame `table` and the
+/// memory map's `regions`, at boot, before the table moves into run time's frames. Returns the
+/// EPT, which keeps the MTRRs, for the partition table to hold, or `None` if the processor lacks
+/// what hv needs from VMX, which leaves hv no root to run.
 pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
-    let (space, mtrrs) = ept::build(table, regions)?;
-    let mut guard = MTRRS.lock();
-    *guard.get_mut() = Some(mtrrs);
-    guard.unlock();
-    Some(space)
+    ept::build(table, regions)
 }
 
 /// Publishes what the root's vCPUs share once the APs are online, after `vmx::share`: the EPT
@@ -462,10 +456,12 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
                 }
             }
             Next::Flush => vmx.flush(Flush::Vp(VPID)),
-            // No dispatcher serves the root's VMCALL yet: #UD, as on a processor without hv.
             Next::Hypercall => {
-                let fault = exits::raise_ud(&mut block);
-                first(&mut interrupted, fault, &mut local, &mut held);
+                if let Some(fault) =
+                    hypercall::vmcall(&hypercall::PARTITIONS, cpu, vmx, &mut block, info.insn_len)
+                {
+                    first(&mut interrupted, fault, &mut local, &mut held);
+                }
             }
             Next::Icr(value) => {
                 match icr::write(root.ids(), index, value, &mut sipi::Icr { sender: index }) {
@@ -564,13 +560,17 @@ fn cr4_owned() -> Owned {
     }
 }
 
-/// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, against the root's MTRR
-/// shadow, for the vCPU of `block`: a read returns the shadow's value in EDX:EAX. Returns whether
-/// the access completes, rather than raising #GP.
+/// The root's read (`value` is `None`) or write of `value` to MTRR `msr`, for the vCPU of
+/// `block`, under the partition table's lock, since the table holds the root's MTRRs with its EPT:
+/// a read returns the MTRR's value in EDX:EAX. A write retypes the root's memory to the new
+/// values (`Partitions::retype_root`), which invalidates the root on every CPU twice, even for a
+/// write that changes nothing or that the MTRRs refuse, as hv-spec's step for it does. Returns
+/// whether the access completes, rather than raising #GP: the MTRRs refuse the value, or hv's
+/// memory can't hold the tables that the new types split.
 fn mtrr(block: &mut Block, msr: u32, value: Option<u64>) -> bool {
-    let mut guard = MTRRS.lock();
+    let mut guard = hypercall::PARTITIONS.lock();
     let done = match (guard.get_mut().as_mut(), value) {
-        (Some(mtrrs), None) => match mtrrs.read(msr) {
+        (Some(table), None) => match table.root_mtrrs().read(msr) {
             Some(v) => {
                 block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
                 block.set_reg(Reg::Gpr(2), v >> 32);
@@ -578,7 +578,13 @@ fn mtrr(block: &mut Block, msr: u32, value: Option<u64>) -> bool {
             }
             None => false,
         },
-        (Some(mtrrs), Some(v)) => mtrrs.write(msr, v) != Write::Gp,
+        (Some(table), Some(v)) => {
+            // A refused write leaves the copy as it was.
+            let mut mtrrs = *table.root_mtrrs();
+            let valid = mtrrs.write(msr, v) != Write::Gp;
+            let (retyped, _) = table.retype_root(&mtrrs, Ghost::assume_new());
+            valid && retyped.is_ok()
+        }
         (None, _) => false,
     };
     guard.unlock();
