@@ -4,8 +4,8 @@
 //! The root's control registers: the values it runs with, and the ones it sees.
 
 use hv_partition::root::cr::{
-    CR4_CET, CR4_FRED, CR4_OWNED, CR4_SMXE, CR4_UINTR, CR4_VMXE, actual_cr0, actual_cr4, cr0_runs,
-    cr0_shadow, cr4_mask, cr4_owned, visible_cr4,
+    CR0_NE, CR4_CET, CR4_FRED, CR4_OWNED, CR4_SMXE, CR4_UINTR, CR4_VMXE, actual_cr0, actual_cr4,
+    cr0_owned, cr0_runs, cr0_shadow, cr4_mask, cr4_owned, visible_cr4,
 };
 
 #[test]
@@ -39,9 +39,20 @@ fn under_svm_the_root_runs_without_vmxe() {
 #[test]
 fn the_roots_nw_stays_in_the_read_shadow() {
     assert_eq!(cr0_runs(0x6000_0031), 0x4000_0031);
-    assert_eq!(cr0_shadow(0x4000_0031, 0x2000_0000), 0x2000_0001);
-    assert_eq!(cr0_shadow(0x8005_0033, 0x2000_0001), 0xa000_0001);
-    assert_eq!(cr0_shadow(0x6000_0030, 0), 0);
+    assert_eq!(cr0_shadow(0x4000_0031, 0x2000_0000), 0x2000_0021);
+    assert_eq!(cr0_shadow(0x8005_0033, 0x2000_0001), 0xa000_0021);
+    assert_eq!(cr0_shadow(0x6000_0030, 0), 0x20);
+}
+
+/// hv owns NE on both backends, with a read shadow that keeps it set: the root reads NE set, a
+/// write that keeps NE changes no owned bit, and one that clears it changes one, so it exits to
+/// hv, which raises #GP, rather than running natively or being completed by an SVM backend.
+#[test]
+fn clearing_the_roots_ne_exits() {
+    let owned = cr0_owned(cr0_shadow(0x30, 0));
+    assert_eq!(owned.visible(0x30), 0x30);
+    assert_eq!((0x30 ^ owned.shadow) & owned.mask, 0);
+    assert_eq!((0x10 ^ owned.shadow) & owned.mask, CR0_NE);
 }
 
 /// Of the CR4 bits that hv owns, only VMXE, which VMX operation needs, reaches the hardware, and only

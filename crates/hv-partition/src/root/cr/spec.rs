@@ -39,7 +39,7 @@ pub open spec fn cr4_write_exits(value: u64, hide_cet: bool) -> bool {
 }
 
 pub open spec fn cr0_shadow(actual: u64, shadow: u64) -> u64 {
-    (actual & (CR0_PE | CR0_PG)) | (shadow & CR0_NW)
+    (actual & (CR0_PE | CR0_NE | CR0_PG)) | (shadow & CR0_NW)
 }
 
 pub open spec fn cr0_runs(cr0: u64) -> u64 {

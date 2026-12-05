@@ -11,10 +11,12 @@
 //! hides. The root runs with the CR4 bits that its backend fixes (`actual_cr4`): VMXE under VMX,
 //! which VMX operation fixes to 1, and none under SVM, where bit 13 is reserved.
 //!
-//! VMX operation fixes CR0.NE to 1, even for an unrestricted guest, and the root sees it set. SVM
-//! fixes no CR0 bit, but the root runs with NE set there too, and a write that clears it raises
-//! #GP on both backends: one policy, with one proof. Under SVM that's a v0 deviation from the
-//! processor, which Linux never meets, since it never clears NE (virt-arch, 2026-12-05).
+//! VMX operation fixes CR0.NE to 1, even for an unrestricted guest; SVM fixes no CR0 bit. hv owns
+//! NE on both backends, with a read shadow that keeps it set, and the root runs with it set: the
+//! root reads it set, and a write that clears it exits and raises #GP (`cr0_write`), as VMX's
+//! fixed bit does, rather than running natively or being completed by the backend: one policy,
+//! with one proof. Under SVM that's a v0 deviation from the processor, which Linux never meets,
+//! since it never clears NE (virt-arch, 2026-12-05).
 //!
 //! hv also owns CR0.PE and CR0.PG, which switch the root between real mode, protected mode, and
 //! paging, IA-32e mode included. Their read shadow is the root's own value (`cr0_shadow`), so the
@@ -49,8 +51,9 @@ pub const CR0_NW: u64 = 1 << 29;
 
 pub const CR0_PG: u64 = 1 << 31;
 
-/// The CR0 bits that hv owns (the guest/host mask), whose read shadow is the root's own value.
-pub const CR0_OWNED: u64 = CR0_PE | CR0_NW | CR0_PG;
+/// The CR0 bits that hv owns (the guest/host mask), whose read shadow is the root's own value, NE's
+/// always set (`cr0_shadow`).
+pub const CR0_OWNED: u64 = CR0_PE | CR0_NE | CR0_NW | CR0_PG;
 
 /// CR4.VMXE, CR4.SMXE, CR4.CET, CR4.UINTR, and CR4.FRED.
 pub const CR4_VMXE: u64 = 1 << 13;
@@ -83,7 +86,7 @@ pub fn cr4_mask(hide_cet: bool) -> (m: u64)
     }
 }
 
-/// hv's CR0 bits in the root, PE, NW, and PG, with read shadow `shadow`, the root's own
+/// hv's CR0 bits in the root, PE, NE, NW, and PG, with read shadow `shadow`, the root's own
 /// (`cr0_shadow`), so that only its writes that change one exit (`proofs::lemma_cr0_write_exits`).
 pub fn cr0_owned(shadow: u64) -> (o: Owned)
     ensures
@@ -139,12 +142,12 @@ pub fn visible_cr4(actual: u64) -> (r: u64)
 }
 
 /// The CR0 read shadow of the root that runs with CR0 `actual` and whose read shadow is `shadow`:
-/// its own PE and PG, which it runs with, and its own NW, which only the shadow keeps.
+/// its own PE and PG, and NE, which it runs with, and its own NW, which only the shadow keeps.
 pub fn cr0_shadow(actual: u64, shadow: u64) -> (r: u64)
     ensures
         r == spec::cr0_shadow(actual, shadow),
 {
-    (actual & (CR0_PE | CR0_PG)) | (shadow & CR0_NW)
+    (actual & (CR0_PE | CR0_NE | CR0_PG)) | (shadow & CR0_NW)
 }
 
 /// The CR0 that the root runs with when its own is `cr0`: NW clear, which its read shadow keeps
