@@ -93,30 +93,30 @@ fn predicts_whether_each_cpu_has_the_bootstrap_processors_smrr() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// hv compares no CPU's SMRR if it recorded none: on a host bridge that its lock table doesn't
-/// know, or if the bootstrap processor's SMRR doesn't cover TSEG.
+/// hv records no SMRR to compare on a host bridge that its lock table doesn't know, or if the
+/// bootstrap processor's SMRR doesn't cover TSEG: it stops at an earlier lock check instead.
 #[test]
-fn compares_no_smrr_that_hv_doesnt_record() {
+fn stops_before_comparing_an_smrr_that_hv_doesnt_record() {
     let dir = scratch("predict-smrr-none");
     let differ = || {
         let mut cpu = smrr_cpus();
         cpu.msrs.insert((1, 0x1f3), 0xff00_0800);
         cpu
     };
-    let unknown = "hv compares no CPU's SMRR: its lock table doesn't know the host bridge";
+    let unknown = format!("{STOPPED}: its lock table doesn't know the host bridge");
     let ctx = smrr_machine(&dir, "0-3\n", differ(), Q35);
     assert_eq!(
         checks(&ctx).unwrap()[1],
-        Prediction::pass("locks-smrr-cpus", unknown)
+        Prediction::unknown("locks-smrr-cpus", unknown)
     );
     // The bootstrap processor's IA32_SMRR_PHYSMASK without its valid bit.
     let mut invalid = differ();
     invalid.msrs.insert((0, 0x1f3), 0xff80_0000);
-    let uncovered = "hv compares no CPU's SMRR: the bootstrap processor's doesn't cover TSEG";
+    let uncovered = format!("{STOPPED}: the bootstrap processor's SMRR doesn't cover TSEG");
     let ctx = smrr_machine(&dir, "0-3\n", invalid, KNOWN);
     assert_eq!(
         checks(&ctx).unwrap()[1],
-        Prediction::pass("locks-smrr-cpus", uncovered)
+        Prediction::unknown("locks-smrr-cpus", uncovered)
     );
     fs::remove_dir_all(dir).unwrap();
 }

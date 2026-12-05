@@ -55,21 +55,21 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
 
 /// `locks-smrr-cpus`: each AP that hv starts, in hv's order, has the SMRR that hv recorded on the
 /// bootstrap processor, base and mask alike, and hv refuses to start over the first that doesn't.
-/// hv records it on a host bridge that its lock table knows, once it covers TSEG.
+/// hv records it on a host bridge that its lock table knows, once it covers TSEG; otherwise hv
+/// stops at an earlier lock check, unless hv.toml's development-only override lets it go on.
 fn smrr(ctx: &Ctx) -> Result<Prediction> {
     let config = crate::locks::config(ctx)?;
     let ids = crate::locks::doubleword(&config, 0)?;
     if locks::check_known(ids as u16, (ids >> 16) as u16).is_err() {
-        let unknown_bridge =
-            "hv compares no CPU's SMRR: its lock table doesn't know the host bridge";
-        return Ok(Prediction::pass(IDS[1], unknown_bridge));
+        let unknown_bridge = format!("{STOPPED}: its lock table doesn't know the host bridge");
+        return Ok(Prediction::unknown(IDS[1], unknown_bridge));
     }
     let tsegmb = crate::locks::doubleword(&config, TSEGMB)?;
     let bgsm = crate::locks::doubleword(&config, BGSM)?;
     let (base, mask) = smrr_of(ctx, BSP)?;
     let Ok((base, mask)) = locks::check_smrr(base, mask, tsegmb, bgsm) else {
-        let uncovered = "hv compares no CPU's SMRR: the bootstrap processor's doesn't cover TSEG";
-        return Ok(Prediction::pass(IDS[1], uncovered));
+        let uncovered = format!("{STOPPED}: the bootstrap processor's SMRR doesn't cover TSEG");
+        return Ok(Prediction::unknown(IDS[1], uncovered));
     };
     let madt = acpi::table(ctx, b"APIC")?.context("Linux lists no MADT")?;
     let madt =
@@ -99,6 +99,7 @@ fn smrr(ctx: &Ctx) -> Result<Prediction> {
     }
     let same = match ids.len() - 1 {
         0 => "hv starts no other CPU".to_owned(),
+        1 => "the other CPU that hv starts has the bootstrap processor's SMRR".to_owned(),
         others => {
             format!("the {others} other CPUs that hv starts have the bootstrap processor's SMRR")
         }
