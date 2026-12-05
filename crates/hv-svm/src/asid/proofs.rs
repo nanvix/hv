@@ -128,11 +128,11 @@ pub proof fn lemma_assign(pre: Caches, post: Caches)
     lemma_kept(pre, post);
 }
 
-/// A VMRUN with `r`, which `assign` gave a block with nested root `root`, the VMRUN's N_CR3, keeps
-/// the invariant, with every ASID flushed in the pool's epoch by the VMRUN's end, and only takes
-/// mappings away from what stands for each nested root. The guest runs with an ASID that stands for
-/// its block's nested root, so every mapping that it can use stands for that root
-/// (`svm::tlb::nested_usable`).
+/// A VMRUN with `r` that enters the guest, which `assign` gave a block with nested root `root`, the
+/// VMRUN's N_CR3, keeps the invariant, with every ASID flushed in the pool's epoch by the VMRUN's
+/// flush, and only takes mappings away from what stands for each nested root. The guest runs with
+/// an ASID that stands for its block's nested root, so every mapping that it can use stands for
+/// that root (`svm::tlb::nested_usable`).
 pub proof fn lemma_vmrun(pre: Caches, post: Caches, r: Assigned, root: u64)
     requires
         pre.inv(),
@@ -146,7 +146,7 @@ pub proof fn lemma_vmrun(pre: Caches, post: Caches, r: Assigned, root: u64)
         r.generation == pre.pool.spec_generation(),
         1 <= r.asid < pre.pool.spec_next(),
         pre.pool.slot(r.asid).root == root && !pre.pool.slot(r.asid).retired,
-        vmrun_tlb(pre.tlb, post.tlb, r.tlb_control),
+        vmrun_tlb(pre.tlb, post.tlb, r.tlb_control, true),
     ensures
         post.inv(),
         post.flushed == post.pool.spec_epoch(),
@@ -199,8 +199,9 @@ pub proof fn lemma_fill(
     lemma_fill_asid(mem, caps, ctx, pre.tlb, post.tlb);
 }
 
-/// An eviction, which a #VMEXIT may make too, keeps the invariant, and only takes mappings away
-/// from what stands for each nested root.
+/// An eviction, which a #VMEXIT may make too, as may a VMRUN that its checks refuse
+/// (`vmrun_tlb` with `entered` false), keeps the invariant, and only takes mappings away from what
+/// stands for each nested root.
 pub proof fn lemma_evict(pre: Caches, post: Caches)
     requires
         pre.inv(),
@@ -496,21 +497,25 @@ proof fn lemma_may_cache_within(
     ensures
         npt_may_cache(mem, caps, within, ctx, c),
 {
-    // By contraposition: were `c` not cacheable from `within`, no walk from N_CR3 would reach it,
-    // and no cached entry under the guest's ASID would either, since `within` has them all.
+    // By contraposition: were `c` not cacheable from `within`, no walk from N_CR3 for an address
+    // within the walk's reach would reach it, and no cached entry under the guest's ASID would
+    // either, since `within` has them all.
     if !npt_may_cache(mem, caps, within, ctx, c) {
         assert forall|gpa: GuestPhysAddr, d: NestedCached|
             #![trigger cache.contains(d), nested_usable(d, ctx.asid, gpa)]
-            !(cache.contains(d) && nested_usable(d, ctx.asid, gpa) && !npt_is_leaf(d.entry, d.level)
-                && npt_walk_reaches(
-                mem,
-                caps,
-                gpa,
-                (d.level - 1) as nat,
-                d.entry & mask(51, 12),
-                d.perms,
-                c,
-            )) by {
+            gpa >> npt_reach(caps) == 0 implies !(cache.contains(d) && nested_usable(
+            d,
+            ctx.asid,
+            gpa,
+        ) && !npt_is_leaf(d.entry, d.level) && npt_walk_reaches(
+            mem,
+            caps,
+            gpa,
+            (d.level - 1) as nat,
+            d.entry & mask(51, 12),
+            d.perms,
+            c,
+        )) by {
             // The term that a walk from N_CR3 for `gpa` triggers on.
             let _walk = npt_walk_reaches(
                 mem,
