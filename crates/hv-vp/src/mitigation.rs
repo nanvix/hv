@@ -40,8 +40,8 @@
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
 //! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
 //! does between CPUs, so only the CPUs that enumerate the boot CPU's controls of the MSR run
-//! children (`Enumerated::same_controls`), and, on AMD's CPUs, the boot CPU's other facts about
-//! speculation that a child's CPUID offers (`AMD_OFFERED_SPECULATION`). Nor do the AMD CPUs below
+//! children (`Enumerated::same_controls`), and the boot CPU's other facts about speculation that a
+//! child's CPUID offers (`Enumerated::offered_facts`). Nor do the AMD CPUs below
 //! v0's floor, Zen 2, whose only control of speculative store bypass is outside the MSR
 //! (`Enumerated::below_floor`): the root still runs there (`Enumerated::runs_children`).
 //!
@@ -84,6 +84,10 @@ pub const BHI_CTRL: u32 = 1 << 4;
 /// CPUID.(EAX=7,ECX=2):EDX's bits that enumerate controls of IA32_SPEC_CTRL: PSFD, IPRED_CTRL,
 /// RRSBA_CTRL, DDPD_U, and BHI_CTRL.
 pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
+
+/// CPUID.(EAX=7,ECX=2):EDX's MCDT_NO: MXCSR Configuration Dependent Timing doesn't affect the CPU,
+/// so no instruction's timing depends on MXCSR's configuration.
+pub const MCDT_NO: u32 = 1 << 5;
 
 /// CPUID.1:ECX's bit 31, which processors leave clear and hypervisors set: the CPU runs under a
 /// hypervisor.
@@ -709,19 +713,31 @@ impl Enumerated {
             & AMD_SPEC_CTRL_CONTROLS == e.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS
     }
 
+    /// The facts about speculation, beside the controls of IA32_SPEC_CTRL, that a child's CPUID
+    /// offers from the CPU, which the child relies on wherever its VP runs: Intel's MD_CLEAR in leaf
+    /// 7 and MCDT_NO in leaf 7.2, and AMD's in leaf 80000008H (`AMD_OFFERED_SPECULATION`).
+    pub open spec fn offered_facts(self) -> (u32, u32, u32) {
+        (
+            self.leaf7_edx & MD_CLEAR,
+            self.leaf7_2_edx & MCDT_NO,
+            self.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION,
+        )
+    }
+
     /// Whether this CPU may run children, where `boot` is the bootstrap processor's record: it
-    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and AMD's other
-    /// facts about speculation that a child's CPUID offers (`AMD_OFFERED_SPECULATION`), so that what
-    /// the child's CPUID promises holds on every CPU that its VP moves to, and it isn't below v0's
-    /// floor for AMD's CPUs (`below_floor`).
+    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and the other facts
+    /// about speculation that a child's CPUID offers (`offered_facts`), so that what the child's
+    /// CPUID promises holds on every CPU that its VP moves to, and it isn't below v0's floor for
+    /// AMD's CPUs (`below_floor`).
     pub fn runs_children(self, boot: Enumerated) -> (r: bool)
         ensures
-            r == (self.controls() == boot.controls() && self.leaf8000_0008_ebx
-                & AMD_OFFERED_SPECULATION == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
+            r == (self.controls() == boot.controls() && self.offered_facts() == boot.offered_facts()
                 && !self.below_floor()),
     {
-        boot.same_controls(self) && self.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
-            == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION && !self.below_floor()
+        boot.same_controls(self) && self.leaf7_edx & MD_CLEAR == boot.leaf7_edx & MD_CLEAR
+            && self.leaf7_2_edx & MCDT_NO == boot.leaf7_2_edx & MCDT_NO && self.leaf8000_0008_ebx
+            & AMD_OFFERED_SPECULATION == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
+            && !self.below_floor()
     }
 
     /// The mitigations for this CPU: IBPB where the CPU has it; on Intel's CPUs, the L1D flush where
@@ -1069,3 +1085,15 @@ const _: () = assert!(
     hv_abi_verus::policy::LEAF_8000_0008_OFFERED[1]
         == 1 << 9 | AMD_SPEC_CTRL_CONTROLS | AMD_OFFERED_SPECULATION
 );
+
+// Intel's likewise: of the bits about speculation that hv reads in leaf 7's EDX, a child's CPUID
+// offers the controls of IA32_SPEC_CTRL and MD_CLEAR, and in leaf 7.2's EDX the controls and
+// MCDT_NO, all of which Enumerated::runs_children compares. These checks can't see a fact about
+// speculation that hv doesn't read: one that a later offer adds, in leaf 7's EDX or another leaf,
+// joins offered_facts and the checks here, and Enumerated too for another leaf.
+const _: () = assert!(
+    hv_abi_verus::policy::LEAF_7_0_OFFERED[3]
+        & (SPEC_CTRL_MSR | MD_CLEAR | L1D_FLUSH | ARCH_CAPABILITIES)
+        == SPEC_CTRL_MSR | MD_CLEAR
+);
+const _: () = assert!(hv_abi_verus::policy::LEAF_7_2_OFFERED[3] == SPEC_CTRL_CONTROLS | MCDT_NO);
