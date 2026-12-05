@@ -16,7 +16,8 @@ use super::eventinj;
 use crate::block::events::{V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::{Block, GuestBits};
 use crate::filter::{EferExits, Filter, Maps};
-use crate::intercepts::{DB, HLT, INTR, INVLPGB, IRET, VINTR};
+use crate::intercepts::{HLT, INTR, INVLPGB, IRET, NMI_VECTOR, VINTR};
+use crate::step::vectors;
 use crate::view::CR0_SELECTIVE;
 use crate::vmcb::Vmcb;
 
@@ -147,15 +148,17 @@ fn compose_writes_what_each_entry_writes_in_full() {
     let want = CR0_SELECTIVE | VINTR | IRET | INTR | HLT;
     assert_eq!(x.misc1 & want, want);
     assert_eq!(x.misc2 & 1, 1);
-    // A step's #DB and INTR, INVLPGB's intercept, and an ASID with a flush.
-    b.compose(&caps(), true, (DB, INTR), 5, 1);
+    // An armed step's intercepts, INVLPGB's, and an ASID with a flush.
+    let step = vectors(true);
+    b.compose(&caps(), true, step, 5, 1);
     // SAFETY: as above.
     let (c, s) = unsafe { ((*page).control, (*page).save) };
     assert_eq!((c.intercept_cr, c.intercept_dr), (x.cr, x.dr));
-    assert_eq!(c.intercept_exceptions, x.exceptions | DB);
+    assert_eq!(c.intercept_exceptions, x.exceptions | step.0);
+    assert_eq!(c.intercept_exceptions & NMI_VECTOR, 0);
     assert_eq!(
         (c.intercept_misc1, c.intercept_misc2),
-        (x.misc1 | INTR, x.misc2)
+        (x.misc1 | step.1, x.misc2)
     );
     assert_eq!(c.intercept_misc3, INVLPGB);
     assert_eq!((c.guest_asid, c.tlb_control), (5, 1));

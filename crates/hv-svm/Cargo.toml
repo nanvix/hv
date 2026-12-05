@@ -12,6 +12,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+hv-guest = { path = "../hv-guest" }
 hv-hwspec = { path = "../hv-hwspec" }
 hv-intrinsics = { path = "../hv-intrinsics" }
 hv-virt = { path = "../hv-virt" }
