@@ -8,8 +8,10 @@
 //! parts that every child's block shares, and its own statics; the root's glue is to extend the
 //! trait for the root.
 
+use hv_abi::diag::EXIT_REASONS;
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::{Intercepts, Native};
+use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vmx::cpu::Cpu;
@@ -65,6 +67,13 @@ pub trait Backend: Sized + 'static {
     /// what the dispatch that found it shut down, or that it shut down in, kept of it
     /// (`hv_partition`'s `Partitions::park_shut`).
     fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Self::Block>, Frames<Self>>);
+
+    /// The index at which hv's exit statistics count exit `info` (`stats::exit`, Stats' exits
+    /// scope), from `info` alone: the VMX basic exit reason, or under SVM the one that VMX gives
+    /// the same kind of exit, or `EXIT_OTHER` for a kind that VMX has none for (hv-vp's
+    /// `stats::svm_reason`); None for an exit that hv doesn't count, such as an entry that the
+    /// gate held back (`Exit::Gated`).
+    fn stats_reason(info: &ExitInfo) -> Option<usize>;
 }
 
 /// Intel's VMX (hv-vmx), the backend that hv runs every guest with today.
@@ -106,5 +115,12 @@ impl Backend for Vmx {
 
     fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Self>>) {
         world::vmx_park_shut(partition, vp, claim);
+    }
+
+    /// The basic exit reason, bits 15:0 of the exit-reason field, so that a VM-entry failure
+    /// counts under its own.
+    fn stats_reason(info: &ExitInfo) -> Option<usize> {
+        let basic = (info.reason & 0xffff) as usize;
+        (info.exit != Exit::Gated && basic < EXIT_REASONS).then_some(basic)
     }
 }

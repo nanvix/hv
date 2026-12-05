@@ -42,7 +42,8 @@ verus! {
 pub const OWNED_CR0: u64 = CHILD_CR0 | CR0_NE | CR0_PG;
 
 /// The CR4 bits that hv owns for children: the children's own (`CHILD_CR4`), and VMXE and SMXE.
-/// Their shadow is always 0, and the children's CPUID hides each one's feature.
+/// Their shadow is always 0, and the children's CPUID hides each one's feature: they're exactly the
+/// enables whose features hv-abi's offer leaves out (`CR4_FEATURES`, checked at build time).
 pub const OWNED_CR4: u64 = CHILD_CR4 | CR4_VMXE | CR4_SMXE;
 
 /// What hv does with a child's MOV to CR0 that exits.
@@ -329,3 +330,57 @@ pub fn write_debugctl(value: u64) -> (ok: bool)
 }
 
 } // verus!
+
+/// Each CR4 enable but PCE, whose RDPMC every processor has, with the feature that it turns on: the
+/// enable's bit, the children's CPUID offer of the feature's leaf and register (hv-abi's
+/// `LEAF_*_OFFERED`), and the feature's bit there. CET has two features, shadow stacks and indirect
+/// branch tracking.
+const CR4_FEATURES: [(u32, u32, u32); 28] = {
+    use hv_abi_verus::policy::{LEAF_1_OFFERED, LEAF_7_0_OFFERED, LEAF_7_1_OFFERED};
+    let (eax, ebx, ecx, edx) = (0, 1, 2, 3);
+    [
+        (0, LEAF_1_OFFERED[edx], 1),     // VME: VME
+        (1, LEAF_1_OFFERED[edx], 1),     // PVI: VME
+        (2, LEAF_1_OFFERED[edx], 4),     // TSD: TSC
+        (3, LEAF_1_OFFERED[edx], 2),     // DE: DE
+        (4, LEAF_1_OFFERED[edx], 3),     // PSE: PSE
+        (5, LEAF_1_OFFERED[edx], 6),     // PAE: PAE
+        (6, LEAF_1_OFFERED[edx], 7),     // MCE: MCE
+        (7, LEAF_1_OFFERED[edx], 13),    // PGE: PGE
+        (9, LEAF_1_OFFERED[edx], 24),    // OSFXSR: FXSR
+        (10, LEAF_1_OFFERED[edx], 25),   // OSXMMEXCPT: SSE
+        (11, LEAF_7_0_OFFERED[ecx], 2),  // UMIP: UMIP
+        (12, LEAF_7_0_OFFERED[ecx], 16), // LA57: LA57
+        (13, LEAF_1_OFFERED[ecx], 5),    // VMXE: VMX
+        (14, LEAF_1_OFFERED[ecx], 6),    // SMXE: SMX
+        (16, LEAF_7_0_OFFERED[ebx], 0),  // FSGSBASE: FSGSBASE
+        (17, LEAF_1_OFFERED[ecx], 17),   // PCIDE: PCID
+        (18, LEAF_1_OFFERED[ecx], 26),   // OSXSAVE: XSAVE
+        (19, LEAF_7_0_OFFERED[ecx], 23), // KL: Key Locker
+        (20, LEAF_7_0_OFFERED[ebx], 7),  // SMEP: SMEP
+        (21, LEAF_7_0_OFFERED[ebx], 20), // SMAP: SMAP
+        (22, LEAF_7_0_OFFERED[ecx], 3),  // PKE: PKU
+        (23, LEAF_7_0_OFFERED[ecx], 7),  // CET: CET_SS
+        (23, LEAF_7_0_OFFERED[edx], 20), // CET: CET_IBT
+        (24, LEAF_7_0_OFFERED[ecx], 31), // PKS: PKS
+        (25, LEAF_7_0_OFFERED[edx], 5),  // UINTR: user interrupts
+        (27, LEAF_7_1_OFFERED[eax], 6),  // LASS: LASS
+        (28, LEAF_7_1_OFFERED[eax], 26), // LAM_SUP: LAM
+        (32, LEAF_7_1_OFFERED[eax], 17), // FRED: FRED
+    ]
+};
+
+// hv owns exactly the CR4 enables whose features the children's CPUID offer leaves out: owning one
+// whose feature it offers would refuse a child that uses the feature, and leaving one unowned whose
+// feature it hides would let a child turn on what its CPUID says it lacks.
+const _: () = {
+    let mut covered = 0u64;
+    let mut i = 0;
+    while i < CR4_FEATURES.len() {
+        let (enable, offer, feature) = CR4_FEATURES[i];
+        assert!((offer & (1 << feature) != 0) == (OWNED_CR4 & (1 << enable) == 0));
+        covered |= 1 << enable;
+        i += 1;
+    }
+    assert!(OWNED_CR4 & !covered == 0);
+};

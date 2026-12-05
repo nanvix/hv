@@ -441,6 +441,74 @@ fn amd_cpu(family: u32) -> Enumerated {
 }
 
 #[test]
+fn ia32_spec_ctrl_takes_the_bits_of_the_controls_that_the_cpu_enumerates() {
+    assert_eq!(INTEL.spec_ctrl_bits(), 0, "no MSR, no bit");
+    let intel = Enumerated {
+        leaf7_edx: LEAF7,
+        ..INTEL
+    };
+    // Intel's CPUs with the MSR take STIBP's bit without the control: WRMSR ignores it.
+    assert_eq!(
+        intel.spec_ctrl_bits(),
+        SPEC_CTRL_IBRS | SPEC_CTRL_STIBP,
+        "IBRS_IBPB alone"
+    );
+    let ssbd = Enumerated {
+        leaf7_edx: SSBD,
+        ..INTEL
+    };
+    assert_eq!(
+        ssbd.spec_ctrl_bits(),
+        SPEC_CTRL_STIBP | SPEC_CTRL_SSBD,
+        "SSBD alone"
+    );
+    let every = Enumerated {
+        leaf7_edx: IBRS_IBPB | STIBP | SSBD,
+        leaf7_2_edx: SPEC_CTRL_CONTROLS | MCDT_NO,
+        ..INTEL
+    };
+    assert_eq!(
+        every.spec_ctrl_bits(),
+        0x5ff,
+        "IBRS, STIBP, SSBD, IPRED, RRSBA, PSFD, DDPD_U, and BHI_DIS_S, but not MCDT_NO's bit"
+    );
+    let amd = amd_cpu(0x19);
+    assert_eq!(
+        amd.spec_ctrl_bits(),
+        SPEC_CTRL_IBRS | SPEC_CTRL_STIBP | SPEC_CTRL_SSBD,
+        "IBPB is no control"
+    );
+    // AMD's CPUs with IBRS or STIBP take both bits; with neither, SSBD's alone.
+    for ebx in [AMD_IBRS, AMD_STIBP] {
+        let one = Enumerated {
+            leaf8000_0008_ebx: ebx,
+            ..amd
+        };
+        assert_eq!(
+            one.spec_ctrl_bits(),
+            SPEC_CTRL_IBRS | SPEC_CTRL_STIBP,
+            "EBX {ebx:#x}"
+        );
+    }
+    let amd_ssbd = Enumerated {
+        leaf8000_0008_ebx: AMD_SSBD,
+        ..amd
+    };
+    assert_eq!(amd_ssbd.spec_ctrl_bits(), SPEC_CTRL_SSBD);
+    let with_psfd = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_PSFD,
+        ..amd
+    };
+    assert_eq!(with_psfd.spec_ctrl_bits(), 0x87);
+    let other_facts = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX | AMD_BTC_NO,
+        ..amd
+    };
+    assert!(other_facts.same_controls(amd));
+    assert_eq!(other_facts.spec_ctrl_bits(), amd.spec_ctrl_bits());
+}
+
+#[test]
 fn a_zen_4_cpu_takes_automatic_ibrs_verw_and_ibpb_after_a_childs_exits() {
     let zen4 = Enumerated {
         leaf8000_0021_eax: AMD_AUTO_IBRS,
