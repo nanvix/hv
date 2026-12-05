@@ -91,63 +91,46 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
 
-      # OVMF's hangs under KVM, by variant: svm-smoke's boots with extra QEMU arguments, each of
-      # which counts as through the firmware once hvloader starts hv, whatever the scenario's
-      # lines; one CPU fails svm-smoke's "4 of 4" line, so only the firmware's outcome counts.
-      - name: OVMF's hangs under KVM, by variant
-        if: steps.cpu.outputs.vendor == 'AuthenticAMD'
+      # OVMF's hangs under KVM, on either vendor: boot-smoke's boots on four CPUs, QEMU's defaults
+      # against SMM off, interleaved so that both see the same runner over time, each counting as
+      # through the firmware once hvloader starts hv. Then the vendor's own smoke scenario with SMM
+      # off, which shows whether hv runs its guests under nested KVM once the firmware is through.
+      - name: OVMF's hangs under KVM, and the vendor's smoke with SMM off
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
           HV_QEMU_TIMEOUT: "60"
+          VENDOR: ${{ steps.cpu.outputs.vendor }}
         run: |
           mkdir -p logs
           declare -A through hangs passed
           boot() {
-            local name=$1 extra=$2 i=$3 start=$SECONDS hv=target/qemu/svm-smoke/hv.log
-            if HV_QEMU_EXTRA=$extra cargo xtask qemu svm-smoke --accel kvm >"logs/$name-$i.out" 2>&1; then
+            local scenario=$1 name=$2 extra=$3 i=$4 start=$SECONDS hv=target/qemu/$1/hv.log
+            if HV_QEMU_EXTRA=$extra cargo xtask qemu "$scenario" --accel kvm >"logs/$name-$i.out" 2>&1; then
               passed[$name]=$((${passed[$name]:-0} + 1))
+            else
+              cp "$hv" "logs/$name-$i-hv.log" 2>/dev/null || true
             fi
             if grep -q 'hvloader: starting hv' "$hv" 2>/dev/null; then
               through[$name]=$((${through[$name]:-0} + 1))
             else
               hangs[$name]=$((${hangs[$name]:-0} + 1))
-              cp "$hv" "logs/$name-$i-hv.log" 2>/dev/null || true
               echo "  - $name boot $i: firmware hang after $((SECONDS - start)) s"
             fi
           }
+          if [[ $VENDOR == AuthenticAMD ]]; then smoke=svm-smoke; else smoke=vmx-smoke; fi
           {
-            # Interleaved, so that both variants see the same runner over time.
-            for i in $(seq 16); do
-              boot baseline "" "$i"
-              boot smm-off "-machine smm=off" "$i"
+            for i in $(seq 14); do
+              boot boot-smoke baseline "-smp 4" "$i"
+              boot boot-smoke smm-off "-smp 4 -machine smm=off" "$i"
+            done
+            for i in $(seq 4); do
+              boot "$smoke" smoke-smm-off "-machine smm=off" "$i"
             done
             for name in baseline smm-off; do
-              echo "- $name, 4 CPUs: ${through[$name]:-0} of 16 boots reached hv, ${hangs[$name]:-0} firmware hangs, svm-smoke passed ${passed[$name]:-0} times"
+              echo "- boot-smoke on 4 CPUs, $name: ${through[$name]:-0} of 14 boots reached hv, ${hangs[$name]:-0} firmware hangs, passed ${passed[$name]:-0} times"
             done
+            echo "- $smoke with SMM off: ${through[smoke-smm-off]:-0} of 4 boots reached hv, passed ${passed[smoke-smm-off]:-0} times"
           } | tee -a probe.md
-
-      # Where the runner is Intel's: whether KVM nests VMX, and OVMF's hangs, through boot-smoke.
-      - name: vmx-smoke and boot-smoke under KVM
-        if: steps.cpu.outputs.vendor == 'GenuineIntel'
-        env:
-          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
-        run: |
-          mkdir -p logs
-          runs() {
-            local scenario=$1 count=$2 passed=0
-            for i in $(seq "$count"); do
-              if cargo xtask qemu "$scenario" --accel kvm >"logs/$scenario-$i.out" 2>&1; then
-                passed=$((passed + 1))
-              else
-                for log in target/qemu/"$scenario"/*.log; do
-                  if [[ -e $log ]]; then cp "$log" "logs/$scenario-$i-$(basename "$log")"; fi
-                done
-                echo "  - $scenario run $i failed: $(tail -n 3 "logs/$scenario-$i.out" | tr '\n' ' ' | cut -c1-300)"
-              fi
-            done
-            echo "- $scenario under KVM: $passed of $count passed"
-          }
-          { runs vmx-smoke 3; runs boot-smoke 10; } | tee -a probe.md
 
       - name: Summary
         if: ${{ !cancelled() }}
