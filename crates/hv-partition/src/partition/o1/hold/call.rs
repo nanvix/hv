@@ -25,7 +25,7 @@ use hv_spec::state::State;
 use vstd::prelude::*;
 
 use super::super::call::kept;
-use super::super::cpu::{lemma_prefix, lemma_unpaired, live_pair, paired, tags_paired, tlb_clean};
+use super::super::cpu::{lemma_unpaired, live_pair, paired, tags_paired, tlb_clean};
 use super::super::*;
 use super::pair::lemma_hold_pair;
 use super::{CpuTrace, Timeline, lemma_hold_tags, runs_paired};
@@ -291,7 +291,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             assert(t2.start(p, t) == self.start(p, t));
             assert(0 <= self.start(p, t) < h.len());
             assert forall|k: int| 0 <= k <= h.len() - 1 implies #[trigger] h2[k] == h[k] by {}
-            lemma_prefix(
+            EptCache::lemma_ok_prefix(
                 (tr.tlbs)(0),
                 h,
                 h2,
