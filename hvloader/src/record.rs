@@ -15,6 +15,7 @@ use hv_bm_format::bootinfo::{Cpuid, MemoryMap, Payload, Reading, Rejected, Tag, 
 use hv_boot::locks::table::MSR_BIOS_DONE;
 use hv_boot::locks::{self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK};
 use hv_intrinsics::{msr, port};
+use hvloader_core::record::smrr_elsewhere;
 use uefi::boot::{self, Tpl};
 use uefi::mem::memory_map::MemoryMap as _;
 
@@ -31,8 +32,9 @@ const ROOM: usize = 64 << 10;
 /// `world::MAX_COMPONENT`).
 const MAX_COMPONENT: u32 = 62;
 
-/// CPUID.01H:ECX's VMX and EDX's MTRR.
+/// CPUID.01H:ECX's VMX and hypervisor-present bits, and EDX's MTRR.
 const CPUID_VMX: u32 = 1 << 5;
+const CPUID_HYPERVISOR: u32 = 1 << 31;
 const CPUID_MTRR: u32 = 1 << 12;
 
 /// The MSRs that hv-vmx's capability discovery reads besides the VMX capability MSRs.
@@ -219,8 +221,11 @@ fn vmx(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
 /// Puts in `payload` readings of what hv's lock check reads (hv's `locks::check`): the host
 /// bridge's 64 configuration doublewords, its IDs at offset 0 among them; IA32_MTRRCAP where CPUID
 /// reports MTRRs; SMRR's MSRs where IA32_MTRRCAP reports SMRR; and MSR_BIOS_DONE where hv-boot's
-/// table knows the host bridge. On a known host bridge without SMRR, hv's reads of SMRR's MSRs
-/// fault, which hvloader's wouldn't survive, and which the replay takes as hv's check does.
+/// table knows the host bridge. hv reads the MSRs so that it survives their faults, which hvloader
+/// can't before ExitBootServices, so hvloader leaves out SMRR's MSRs on the processors whose SMRR
+/// is elsewhere or absent ([`smrr_elsewhere`]), and MSR_BIOS_DONE under a hypervisor, which may
+/// report a known host bridge without it. On a known host bridge without SMRR, hv's reads of
+/// SMRR's MSRs fault, which the replay takes as hv's check does.
 fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     for offset in (0..=0xfc).step_by(4) {
         let value = u64::from(config(offset));
@@ -234,15 +239,19 @@ fn platform_locks(payload: &mut Payload<'_, '_>) -> Result<(), Rejected> {
     }
     let ids = config(0);
     let known = locks::check_known(ids as u16, (ids >> 16) as u16).is_ok();
-    let mtrr = __cpuid_count(1, 0).edx & CPUID_MTRR != 0;
+    let leaf1 = __cpuid_count(1, 0);
+    let mtrr = leaf1.edx & CPUID_MTRR != 0;
+    let hypervisor = leaf1.ecx & CPUID_HYPERVISOR != 0;
     // SAFETY: each MSR is read only where it's enumerated: IA32_MTRRCAP by CPUID.01H:EDX[12], SMRR's
-    // MSRs by IA32_MTRRCAP[11], and MSR_BIOS_DONE by the host bridges of hv-boot's table, whose
-    // families have it. Reading them has no side effect.
+    // MSRs by IA32_MTRRCAP[11] on the processors that have them there, and MSR_BIOS_DONE by the
+    // host bridges of hv-boot's table, whose families have it, outside a hypervisor. Reading them
+    // has no side effect.
     unsafe {
         let cap = read_msr(payload, mtrr, MTRRCAP)?;
-        read_msr(payload, cap & CAP_SMRR != 0, IA32_SMRR_PHYSBASE)?;
-        read_msr(payload, cap & CAP_SMRR != 0, IA32_SMRR_PHYSMASK)?;
-        read_msr(payload, known, MSR_BIOS_DONE)?;
+        let smrr = cap & CAP_SMRR != 0 && !smrr_elsewhere(leaf1.eax);
+        read_msr(payload, smrr, IA32_SMRR_PHYSBASE)?;
+        read_msr(payload, smrr, IA32_SMRR_PHYSMASK)?;
+        read_msr(payload, known && !hypervisor, MSR_BIOS_DONE)?;
     }
     Ok(())
 }
@@ -294,11 +303,12 @@ unsafe fn read_msr(
 /// The doubleword at `offset` of the host bridge's configuration space, through the legacy
 /// configuration ports, as hv's lock check reads it.
 fn config(offset: u8) -> u32 {
-    // SAFETY: no event's notification runs at TPL_HIGH_LEVEL, so none uses the ports between the
-    // write and the read; the guard restores the TPL. CONFIG_ADDRESS selects a register of the host
-    // bridge, which a read of CONFIG_DATA doesn't change.
+    // SAFETY: no event's notification runs at TPL_NOTIFY, the highest level that UEFI leaves to
+    // applications, so none uses the ports between the write and the read; the guard restores the
+    // TPL. CONFIG_ADDRESS selects a register of the host bridge, which a read of CONFIG_DATA
+    // doesn't change.
     unsafe {
-        let _tpl = boot::raise_tpl(Tpl::HIGH_LEVEL);
+        let _tpl = boot::raise_tpl(Tpl::NOTIFY);
         port::write_u32(CONFIG_ADDRESS, locks::config_address(offset));
         port::read_u32(CONFIG_DATA)
     }

@@ -276,6 +276,21 @@ fn check_record(file: &[u8]) -> Result<()> {
         dwords.eq((0..64).map(|dword| dword * 4)),
         "it lacks the host bridge's 64 configuration doublewords"
     );
+    // Where CPUID reports MTRRs, the locks' section reads IA32_MTRRCAP, and the MTRRs' section it
+    // and IA32_MTRR_DEF_TYPE.
+    if record
+        .cpuid(1, 0)
+        .is_some_and(|leaf| leaf.edx & 1 << 12 != 0)
+    {
+        let has = |tag, index| {
+            (record.entries::<Reading>(tag).into_iter().flatten())
+                .any(|reading| reading.space == Reading::MSR && reading.index == index)
+        };
+        ensure!(
+            has(Tag::LOCKS, 0xfe) && has(Tag::MTRRS, 0xfe) && has(Tag::MTRRS, 0x2ff),
+            "it lacks IA32_MTRRCAP or IA32_MTRR_DEF_TYPE, though CPUID reports MTRRs"
+        );
+    }
     let Some((_, info)) = record.boot_info() else {
         ensure!(
             record.section(Tag::BOOT_INFO).is_none(),

@@ -111,6 +111,46 @@ fn readings_record<'a>(
     writer.unfinished()
 }
 
+/// A native boot's record, in `buffer`, whose CPUID reports MTRRs, with the MSRs `locks` among the
+/// locks' readings and `mtrrs` as the MTRRs'.
+fn mtrr_record<'a>(buffer: &'a mut [u8], locks: &[u32], mtrrs: &[u32]) -> &'a [u8] {
+    let msr = |&index: &u32| Reading {
+        space: Reading::MSR,
+        index,
+        value: 0,
+    };
+    let mut writer = Writer::new(buffer).unwrap();
+    writer.memory_map(&MAP).unwrap();
+    let leaves = [(0, 7, 0), (1, 0, 1 << 12), (0x8000_0000, 0x8000_0008, 0)];
+    let leaves = leaves.map(|(leaf, eax, edx)| Cpuid {
+        leaf,
+        eax,
+        edx,
+        ..Cpuid::default()
+    });
+    let cpuid = writer.section(Tag::CPUID, |p| leaves.iter().try_for_each(|e| p.entry(e)));
+    cpuid.unwrap();
+    writer.section(Tag::VMX, |_| Ok(())).unwrap();
+    let config = (0..64).map(|dword| Reading {
+        space: Reading::HOST_BRIDGE,
+        index: dword * 4,
+        value: 0,
+    });
+    let locks = config.chain(locks.iter().map(msr));
+    writer
+        .section(Tag::LOCKS, |p| {
+            locks.into_iter().try_for_each(|r| p.entry(&r))
+        })
+        .unwrap();
+    let mtrrs = mtrrs.iter().map(msr);
+    writer
+        .section(Tag::MTRRS, |p| {
+            mtrrs.into_iter().try_for_each(|r| p.entry(&r))
+        })
+        .unwrap();
+    writer.unfinished()
+}
+
 /// A DMAR of `size` bytes whose header says that it has `length`.
 fn dmar(size: usize, length: u32) -> Vec<u8> {
     let mut table = b"DMAR".to_vec();
@@ -229,6 +269,19 @@ fn bootinfo_records_hold_each_reading_in_its_sections_space() {
     assert!(check_record(readings_record(&mut [0; 2048], &[config], 64, true)).is_err());
     assert!(check_record(readings_record(&mut [0; 2048], &[], 63, true)).is_err());
     assert!(check_record(readings_record(&mut [0; 2048], &[], 64, false)).is_err());
+}
+
+#[test]
+fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
+    check_record(mtrr_record(&mut [0; 2048], &[0xfe], &[0xfe, 0x2ff])).unwrap();
+    let lacking: [(&[u32], &[u32]); 3] = [
+        (&[], &[0xfe, 0x2ff]),
+        (&[0xfe], &[0x2ff]),
+        (&[0xfe], &[0xfe]),
+    ];
+    for (locks, mtrrs) in lacking {
+        assert!(check_record(mtrr_record(&mut [0; 2048], locks, mtrrs)).is_err());
+    }
 }
 
 #[test]
