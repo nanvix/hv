@@ -182,6 +182,7 @@ dependencies = [
  "hv-paging",
  "hv-shootdown",
  "hv-spec",
+ "hv-virt",
  "vstd",
 ]
 

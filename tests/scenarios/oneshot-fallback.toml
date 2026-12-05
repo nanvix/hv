@@ -4,9 +4,13 @@
 # hvloader's fallback from a one-shot (docs/bare-metal.md, "Unattended runs"). The one-shot chooses
 # the variant `missing`, which has no hv.toml: hvloader reads and deletes the one-shot, fails to
 # read the variant's configuration, and boots hv with `\EFI\hv\hv.toml` instead, rather than
-# returning to the firmware. hv then runs as in boot-smoke.
+# returning to the firmware. hv then runs as in boot-smoke. That configuration's `[ladder]` has
+# hvloader make the boot's directory in HVRESULTS first, and keep its log there.
 timeout-secs = 120
 debug-exit = 0x10
+
+[esp]
+results = ["boot/0000/hvloader.log"]
 
 [esp.files]
 'EFI/hv/oneshot' = "tests/scenarios/oneshot-fallback/oneshot"
@@ -17,9 +21,11 @@ debug-exit = 0x10
 [serial]
 com1 = [
     "hvloader: the one-shot chooses hv missing",
+    'hvloader: configuration \EFI\hv\hv.toml',
+    "hvloader: the ladder's default stage is hv",
+    "hvloader: this boot's directory is HVRESULTS\\boot\\0000",
     'hvloader: configuration \EFI\hv\v\missing\hv.toml',
     "hvloader: the one-shot's boot failed before hand-over, so hvloader boots the default",
-    'hvloader: configuration \EFI\hv\hv.toml',
     "hvloader: starting hv",
-    'hv: cmdline "console=ttyS1,115200 oneshot-default"',
+    'hv: cmdline "console=ttyS1,115200 oneshot-default hv.bm.seq=0000"',
 ]

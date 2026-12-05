@@ -6,9 +6,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{RANGE, collect, family_model, read};
+use super::{RANGE, collect, dump, family_model, read};
 use crate::Ctx;
-use crate::testing::{FakeCpu, ctx, file, json, scratch};
+use crate::testing::{FakeCpu, ctx, file, json, qemu_cpus, qemu_dump, qemu_leaves, scratch};
 
 /// Two CPUs of a hybrid part with no hypervisor: a P-core with x2APIC ID 0 and an E-core with 8.
 /// Both enumerate IA32_ARCH_CAPABILITIES, which only the P-core's RDMSR reads.
@@ -123,6 +123,15 @@ fn reads_the_first_leaves_of_a_range_longer_than_the_probe_reads() {
     let extended: Vec<_> = leaves.into_keys().map(|(leaf, _)| leaf).collect();
     assert_eq!(extended.last(), Some(&(0x8000_0000 + RANGE - 1)));
     assert!(extended.contains(&0x8000_0008));
+}
+
+/// The walk reads QEMU's CPU leaf for leaf as the probe read it on QEMU, and dumps it alike
+/// (fixtures/qemu-tcg-max).
+#[test]
+fn reads_qemus_cpu_as_on_qemu() {
+    let leaves = read(&qemu_cpus(1), 0).unwrap();
+    assert_eq!(leaves, qemu_leaves());
+    assert_eq!(dump(&leaves), qemu_dump());
 }
 
 #[test]
