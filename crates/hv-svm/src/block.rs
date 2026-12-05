@@ -115,8 +115,8 @@ struct Controls {
     /// The processor virtualizes IA32_SPEC_CTRL (GuestSpecCtrl, Fn8000_000A_EDX[20]), as every CPU
     /// that runs guests does or none does: VMRUN loads the VP's value from the VMCB's SPEC_CTRL
     /// field, and #VMEXIT saves it there. Otherwise the VP's value is `spec_ctrl`, which the
-    /// trampoline switches, and each entry writes the field as 0, since such a processor doesn't
-    /// define it (§15.15.1).
+    /// trampoline switches, and the field must be 0 at each VMRUN, since such a processor doesn't
+    /// define it (§15.15.1; hv-hwspec's `vmcb_modeled`): the run path (V10) writes it so.
     spec_ctrl_virtualized: bool,
     spec_ctrl: u64,
 }
@@ -459,7 +459,9 @@ impl Block {
     }
 
     /// Sets register `r`, a control or debug register that a 64-bit field of the VMCB's state-save
-    /// area holds whole.
+    /// area holds whole. Its proof runs in a prover of its own, whose context holds nothing of the
+    /// block's other functions, so that it stays well within the resource limit as the block grows.
+    #[verifier::spinoff_prover]
     fn set_field(&mut self, r: Reg, v: u64)
         requires
             r is Cr0 || r is Cr2 || r is Cr3 || r is Cr4 || r is Dr6 || r is Dr7,
@@ -486,7 +488,9 @@ impl Block {
     }
 
     /// Sets register `r`, RIP, RFLAGS, IA32_EFER, IA32_PAT, or a descriptor table's base, which a
-    /// 64-bit field of the VMCB's state-save area holds whole.
+    /// 64-bit field of the VMCB's state-save area holds whole. Its proof runs in a prover of its
+    /// own, as `set_field`'s does.
+    #[verifier::spinoff_prover]
     fn set_state_field(&mut self, r: Reg, v: u64)
         requires
             r is Rip || r is Rflags || r is Efer || r is Pat || r is GdtrBase || r is IdtrBase,

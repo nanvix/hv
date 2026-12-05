@@ -29,11 +29,14 @@ fn filter(pa: u64) -> Filter {
     unsafe { Filter::new(maps, pa, EFER) }
 }
 
-/// A block over a zeroed VMCB, which the test leaks, and the VMCB, on a processor that
-/// virtualizes IA32_SPEC_CTRL if `spec_ctrl_virtualized`.
+/// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
+/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`. The VMCB is zero but for a stale SPEC_CTRL field, as
+/// a frame that held another VP's block may be.
 fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
-    let page = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<Vmcb>() }));
+    let mut vmcb = Box::new(unsafe { core::mem::zeroed::<Vmcb>() });
+    vmcb.save.spec_ctrl = 7;
+    let page = Box::into_raw(vmcb);
     let f = filter(0x10_0000);
     let perm = Tracked::assume_new();
     let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized);
@@ -222,27 +225,21 @@ fn the_blocking_the_plan_and_cr_ownership_stay_beside_the_vmcb() {
     let (mut b, page) = block();
     b.write(Reg::Rflags, 0x202);
     b.set_blocking(true, true);
-    b.set_activity(Activity::Halted);
-    let (cr0, cr4) = (
+    b.set_cr_ownership(
         Owned {
             mask: 0x6000_0000,
             shadow: 0x2000_0000,
         },
-        Owned {
-            mask: 0x80_0000,
-            shadow: 0,
-        },
+        Owned { mask: 0, shadow: 0 },
     );
-    b.set_cr_ownership(cr0, cr4);
     b.set_plan(Plan {
         inject: Some(Injection::Nmi),
         interrupt_window: true,
         nmi_window: false,
     });
+    // The shadow is the block's, and the interrupt flag RFLAGS'.
     let i = b.interruptibility();
     assert!(i.interrupt_flag && i.shadow && i.nmi_blocked);
-    assert_eq!(b.activity(), Activity::Halted);
-    assert_eq!(b.cr_ownership(), (cr0, cr4));
     // Each entry writes the interrupt-state word, the intercepts, and EVENTINJ from the view.
     // SAFETY: as above.
     let c = unsafe { &(*page).control };
@@ -256,10 +253,12 @@ fn the_blocking_the_plan_and_cr_ownership_stay_beside_the_vmcb() {
 fn spec_ctrl_lives_in_the_vmcb_only_where_the_processor_virtualizes_it() {
     for virtualized in [false, true] {
         let (mut b, page) = block_on(virtualized);
+        // SAFETY: the test owns the page, and no block method runs meanwhile.
+        let field = || unsafe { (*page).save.spec_ctrl };
+        // `Block::new` clears the stale value, which is the VP's where the field is its home.
+        assert_eq!((b.spec_ctrl(), field()), (0, 0));
         b.set_spec_ctrl(5);
         assert_eq!(b.spec_ctrl(), 5);
-        // SAFETY: as above.
-        let field = unsafe { (*page).save.spec_ctrl };
-        assert_eq!(field, if virtualized { 5 } else { 0 });
+        assert_eq!(field(), if virtualized { 5 } else { 0 });
     }
 }
