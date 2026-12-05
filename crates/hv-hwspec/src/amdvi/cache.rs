@@ -301,8 +301,9 @@ pub open spec fn pde_faults(
 }
 
 /// The translation that an entry at which a walk faults, `c.entry` at `c.level`, gives if the
-/// IOMMU caches it as a page entry: its address bits for the level's page size, here up to
-/// 1 GByte, with permissions `c.perms`.
+/// IOMMU caches it as a page entry at a level of 3 or below: its address bits for the level's page
+/// size, with permissions `c.perms`. Above level 3 the page would be larger than the model's page
+/// sizes, so `translation_may_cache` lets any page and size stand for it, with `c.perms`.
 pub open spec fn faulting_translation(c: PdeCached) -> IoTranslation {
     let size = PageSize::from_level(c.level);
     IoTranslation { page: c.entry & mask(51, size.shift()), size, perms: c.perms }
@@ -408,8 +409,9 @@ pub open spec fn fractures(t: IoTranslation, addr: DmaAddr, small: IoTranslation
 /// what `may_walk_tables` finds for some address in `e`'s page is a translation that `e.t` may
 /// stand for, and `e` carries that entry's DomainID and the device table entry permissions that go
 /// with the translation; or the walk of some address in `e`'s page faults at an entry that `e.t`
-/// may stand for as a page entry (`faulting_translation`, §2.1.3); or that walk is one that the
-/// model leaves open, and `e` carries that entry's DomainID. A fill may happen at any time.
+/// may stand for as a page entry, with that entry's permissions (`faulting_translation`,
+/// §2.1.3); or that walk is one that the model leaves open, and `e` carries that entry's DomainID.
+/// A fill may happen at any time.
 pub open spec fn translation_may_cache(
     mem: PhysMem,
     regs: AmdViRegs,
@@ -439,8 +441,8 @@ pub open spec fn translation_may_cache(
             c,
         ) && {
             &&& e.domain == dte_domain(d) && e.entry_perms == c.entry_perms
-            &&& e.prefix == addr >> e.t.size.shift()
-            &&& fractures(faulting_translation(c), addr, e.t)
+            &&& e.prefix == addr >> e.t.size.shift() && e.t.perms == c.perms
+            &&& c.level <= 3 ==> fractures(faulting_translation(c), addr, e.t)
         }
     ||| exists|device_id: u16, d: Dte, addr: DmaAddr| #[trigger]
         dte_may_use(mem, regs, cache, device_id, d) && #[trigger] may_walk_open(
