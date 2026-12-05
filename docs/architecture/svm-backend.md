@@ -136,10 +136,11 @@ new model, so each goes to the owner for approval, and they go as one item (orch
 - **The models:** `hv-hwspec`'s SVM models, which the layers prove against.
 - **The entry trampoline and the SVM instruction wrappers:** trusted assembly in `hv-intrinsics`, each with a
   TRUSTED.md row that the orchestrator approves, as VMX's are.
-- **hv's wiring:** choosing the backend at boot from the vendor and CPUID, and handing the processor its memory
-  port. hv's glue reaches the backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first:
-  the children's glue (the VP directory and DispatchVp) is generic over it, and the root's glue extends it with SVM's
-  instance.
+- **hv's wiring:** choosing the backend at boot, and handing the processor its memory port. SVM runs where CPUID.0's
+  vendor is AuthenticAMD or HygonGenuine (hv-vp's `Enumerated::amd()`, the vendors on which Linux uses VMMCALL), and
+  VMX where it's GenuineIntel, each after its own feature checks; v0 refuses other vendors. hv's glue reaches the
+  backend through one trait, `Backend` (`hv/src/backend.rs`), with VMX's instance first: the children's glue (the VP
+  directory and DispatchVp) is generic over it, and the root's glue extends it with SVM's instance.
 
 ## Scenarios and CI
 
@@ -202,14 +203,18 @@ which are recorded, not waited for.
      (#1411);
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
      extends (smp-bringup);
-   - VMMCALL: the ABI's clarification (hypercall-dispatch) and `hvdrv`'s (hvdrv-module);
+   - VMMCALL, by the same vendor test that picks SVM: the ABI's clarification (#1641, hypercall-dispatch), `hvdrv`'s
+     (#1644, hvdrv-module), the root test payloads' (hvdrv-module), and `svm-smoke`'s vendor byte (root-vmx);
+   - Stats' exit counters under SVM: each exit at the VMX basic reason of its kind, and the exits without one at index
+     128 (hypercall-dispatch, with `hvctl`'s line by hvdrv-module);
    - XSETBV's AMD reading and the AP signals' model under SVM (hwspec), with VM_CR.R_INIT set on every CPU before its
      first STGI, so that an INIT still pending after an intercept becomes #SX rather than resetting the CPU
      (smp-bringup), and the root's ICR writes checked by AMD's reserved bits, bit 12 among them, with logical
      destinations decoded against the LDRs that hv reads (hypercall-dispatch);
    - the proofs that must cover SVM before the root runs under it ([open points](#open-points)): T3's statement
      (abstract-spec), and T4's cache model with ASID tags (paging-ept), over the NPT walk's link and the leaf types
-     (#1427, #1519; root-vmx).
+     (#1427, #1519; root-vmx);
+   - `hvdrv`'s `check.sh` and stress run under the SVM root, under TCG and then nested WHPX (hvdrv-module).
 4. **A child's VP over SVM** (`svm-child-smoke`, then the child scenarios' SVM variants; hv-early):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
@@ -219,7 +224,10 @@ which are recorded, not waited for.
    - the children's NPTs (root-vmx);
    - a child's AMD view: AMD's speculation controls in the offer (vp-regs, approved provisionally) and the XSAVES
      hook (world-switch);
-   - VMMCALL in the VMM's hypercall path (hv-abi-v0 and openvmm-virt-hv).
+   - the VMM's side (openvmm-virt-hv): OpenVMM's hypercall page already holds VMMCALL for a child with an AMD vendor,
+     so the fork tests it and keeps every child at the host's vendor; `virt_hv` handles memory intercepts without a
+     guest-linear address, which SVM's nested page faults don't report; and the CPUID table that it builds for an
+     AMD child is checked against OpenVMM's other backends.
 
 Beside the path, AMD-Vi follows the root ([below](#amd-vi)), and the bare-metal AMD run, for TLB behavior, the
 mitigations, and firmware's TOP_MEM2 override (#1540, #1543), waits for an AMD machine.
@@ -254,9 +262,11 @@ each names its owners here:
   owner, and then `hv-ept`'s verified MTRR map gain AMD's write-back default between 4 GiB and TOP_MEM2. That lifts
   the root NPT's refusal where firmware uses the override over another default type
   ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)), before the manual run on AMD hardware.
-- **The hypercall instruction, hv-abi-v0 and hvdrv:** AMD runs VMMCALL; VMCALL raises #UD. `hvdrv`, the root
-  kernel's one caller of hv, uses VMMCALL on AMD, and the ABI says so, a clarification within v0. A child's
-  hypercall page holds VMMCALL on AMD too, whether hv writes it (M7's fast path 0) or the child's VMM does.
+- **The hypercall instruction, hypercall-dispatch (the ABI) and hvdrv-module:** AMD runs VMMCALL; VMCALL raises #UD.
+  `hvdrv`, the root kernel's one caller of hv, uses VMMCALL where CPUID.0's vendor is AuthenticAMD or HygonGenuine,
+  the test by which hv picks SVM, and the ABI says so, a clarification within v0. A child's hypercall page holds
+  VMMCALL on AMD too, whether hv writes it (M7's fast path 0) or the child's VMM does, by the child's vendor, which
+  is the host's.
 - **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
   AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf

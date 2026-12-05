@@ -21,7 +21,7 @@ use hv_virt::event::Plan;
 use hv_virt::guest::CHILD_CR4;
 use hv_virt::guest::{CHILD_CR0, Owned, Reg};
 
-use crate::dispatch::CHILD_VPID;
+use crate::dispatch::CHILD_VP_TAG;
 use crate::exits::{OWNED_CR0, OWNED_CR4};
 
 verus! {
@@ -113,7 +113,7 @@ pub trait Blocks<B: ControlBlock> {
 }
 
 /// A child VP's control block in the frame at physical address `region`, inactive and never
-/// launched, for the partition whose nested tables' root is at physical address `ept`: with the
+/// launched, for the partition whose nested tables' root is at physical address `nested_root`: with the
 /// intercepts that a child can't turn off, which hv's CPUs allow, hv owning the child's bits of CR0
 /// and CR4, CR0 and CR4 as a VP reads them at reset, with the bits that the backend keeps set
 /// (`ControlBlock::fixed`), nothing to inject, and the children's shared filter and VP tag, on top
@@ -123,7 +123,7 @@ pub trait Blocks<B: ControlBlock> {
 /// # Safety
 ///
 /// `region` is a frame that the caller just took from hv's pool for the block.
-pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) -> (b: B)
+pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, nested_root: u64) -> (b: B)
     ensures
         b.placement().id == region,
         b.placement().cpu is None,
@@ -132,8 +132,8 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) 
         b.guest().intercepts.child_safe(),
         K::caps().allows(b.guest().intercepts),
         b.guest().child_owned(),
-        b.guest().nested_root == ept,
-        b.guest().vp_tag == CHILD_VPID,
+        b.guest().nested_root == nested_root,
+        b.guest().vp_tag == CHILD_VP_TAG,
         b.guest().cr0_owned.visible(b.guest().reg(Reg::Cr0)) == RESET_CR0,
         b.guest().cr4_owned.visible(b.guest().reg(Reg::Cr4)) == 0,
         b.guest().reg(Reg::Cr0) == 0x10 | B::spec_fixed().cr0,
@@ -142,7 +142,7 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) 
 {
     // SAFETY: as the caller guarantees.
     let mut b = unsafe { K::fresh(region) };
-    b.set_translation(ept, CHILD_VPID);
+    b.set_translation(nested_root, CHILD_VP_TAG);
     b.set_intercepts(Intercepts { nmi: true, ..K::forced() }.for_child());
     b.set_plan(Plan { inject: None, interrupt_window: false, nmi_window: false });
     b.set_cr_ownership(

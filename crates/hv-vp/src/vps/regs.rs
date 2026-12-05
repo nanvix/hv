@@ -427,7 +427,8 @@ fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
 }
 
 /// Sets CR4 of the VP whose record is `rec` to `v`, which sets none of the bits that hv owns:
-/// the child runs with the bits that the backend keeps set (VMX: VMXE), and reads them clear.
+/// the child runs with the bits that the backend keeps set (VMX: VMXE; SVM: none), and reads them
+/// clear.
 fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     requires
         v & OWNED_CR4 == 0,
@@ -759,8 +760,8 @@ fn reset<B: ControlBlock>(b: &mut B)
 }
 
 /// The record of a new VP of the partition whose nested tables' root is at physical address
-/// `ept`: its control block in the frame at physical address `region`, from `child_block`, in
-/// the reset state; its run page `run_page`; and its XSAVE area and CPUID table at physical
+/// `nested_root`: its control block in the frame at physical address `region`, from `child_block`,
+/// in the reset state; its run page `run_page`; and its XSAVE area and CPUID table at physical
 /// addresses `xsave` and `cpuid`, which `xsave_perm` and `cpuid_perm` reach: the area in its
 /// reset state for x87 and SSE, and the table empty.
 ///
@@ -769,7 +770,7 @@ fn reset<B: ControlBlock>(b: &mut B)
 /// `region` is a frame that the caller just took from hv's pool for the block.
 pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
     region: u64,
-    ept: u64,
+    nested_root: u64,
     run_page: [u64; 2],
     xsave: u64,
     xsave_perm: Tracked<PointsTo<XsaveArea>>,
@@ -803,7 +804,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         [none;CPUID_ENTRIES],
     );
     // SAFETY: the caller took `region` from hv's pool for the block.
-    let mut block = unsafe { child_block::<B, M>(region, ept) };
+    let mut block = unsafe { child_block::<B, M>(region, nested_root) };
     reset(&mut block);
     let r = Record::new(block, run_page, xsave, Tracked(xsave_perm), cpuid, Tracked(cpuid_perm));
     proof {

@@ -59,13 +59,16 @@ pub open spec fn init_control(g: Guest) -> Guest {
     g.with_reg(Reg::Rip, 0xfff0).with_reg(Reg::Rflags, 2).with_reg(
         Reg::Cr0,
         actual_cr0(0x10 | (g.reg(Reg::Cr0) & CR0_CACHE)),
-    ).with_reg(Reg::Cr2, 0).with_reg(Reg::Cr3, 0).with_reg(Reg::Cr4, actual_cr4(0)).with_reg(
-        Reg::Dr(0),
+    ).with_reg(Reg::Cr2, 0).with_reg(Reg::Cr3, 0).with_reg(
+        Reg::Cr4,
+        actual_cr4(0, CR4_VMXE),
+    ).with_reg(Reg::Dr(0), 0).with_reg(Reg::Dr(1), 0).with_reg(Reg::Dr(2), 0).with_reg(
+        Reg::Dr(3),
         0,
-    ).with_reg(Reg::Dr(1), 0).with_reg(Reg::Dr(2), 0).with_reg(Reg::Dr(3), 0).with_reg(
-        Reg::Dr6,
-        0xffff_0ff0,
-    ).with_reg(Reg::Dr7, 0x400).with_reg(Reg::PendingDebug, 0).with_reg(Reg::Efer, 0)
+    ).with_reg(Reg::Dr6, 0xffff_0ff0).with_reg(Reg::Dr7, 0x400).with_reg(
+        Reg::PendingDebug,
+        0,
+    ).with_reg(Reg::Efer, 0)
 }
 
 /// The segment and descriptor-table registers after INIT: CS F000H with base FFFF_0000H, the

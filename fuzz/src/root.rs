@@ -446,7 +446,7 @@ fn check_cpuid(leaf: u32, subleaf: u32, native: Regs, cr4: u64, config: cpuid::C
 /// that it reads back.
 fn check_cr(cr0: u64, cr4: u64) {
     assert_eq!(actual_cr0(cr0), cr0 | CR0_NE);
-    let actual = actual_cr4(cr4);
+    let actual = actual_cr4(cr4, CR4_VMXE);
     assert_eq!(actual, (cr4 & !CR4_OWNED) | CR4_VMXE);
     assert_eq!(visible_cr4(actual), cr4 & !CR4_OWNED);
 }

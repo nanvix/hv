@@ -428,7 +428,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         let (cr0, _) = block.cr_ownership();
         let owned = cr0_shadow(block.reg(Reg::Cr0), cr0.shadow);
         if owned != cr0.shadow {
-            block.set_cr_ownership(cr0_owned(owned), cr4_owned());
+            block.set_cr_ownership(cr0_owned(owned), cr4_owned(policy::HIDE_CET));
         }
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
         // bumps before it reads the CPUs' words (`shootdown`).
@@ -534,7 +534,7 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
         pause: caps.forced.pause || (record.nested && caps.available.pause),
         ..caps.forced
     });
-    block.set_cr_ownership(cr0_owned(0), cr4_owned());
+    block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::HIDE_CET));
     block.set_translation(record.ept, VPID);
     block
 }
