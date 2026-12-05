@@ -110,20 +110,24 @@ pub fn build(table: &FrameTable, regions: &[MapRegion], caps: Caps) -> RootNpt {
 
 /// SYSCFG and TOP_MEM2, if firmware asks, with the MTRRs `mtrrs` enabled, for the memory between
 /// 4 GiB and TOP_MEM2 to be write-back by default (SYSCFG's Tom2ForceMemTypeWB) in a way that
-/// would change a type that the MTRRs give: with TOP_MEM2 enabled (MtrrTom2En), above 4 GiB, and
-/// over a default type other than WB, where the frames that no variable MTRR covers would differ
-/// in type from bare metal's; or with TOP_MEM2 disabled, which leaves their type undefined.
+/// would change a type that the MTRRs give: with TOP_MEM2 enabled (MtrrTom2En) and over a default
+/// type other than WB, where TOP_MEM2 is above 4 GiB or hv can't read it, so that the frames that
+/// no variable MTRR covers would differ in type from bare metal's; or with TOP_MEM2 disabled,
+/// which leaves their type undefined.
 fn tom2_override(mtrrs: &Mtrrs) -> Option<(u64, u64)> {
     // SAFETY: reading SYSCFG and TOP_MEM2 changes nothing, and hv's #GP handler resumes after a
     // read that the processor refuses, as one without them does.
     let (syscfg, top) = unsafe { (msr::try_read(SYSCFG), msr::try_read(TOP_MEM2)) };
-    let (syscfg, top) = (syscfg?, top.unwrap_or(0) & TOP_MEM2_ADDR);
+    let syscfg = syscfg?;
     let def_type = mtrrs.read(DEF_TYPE).unwrap_or(0);
     let enabled = def_type & DEF_TYPE_E != 0;
     let changes = if syscfg & MTRR_TOM2_EN != 0 {
-        top > 1 << 32 && def_type & 0xff != WB
+        // Over a WB default the override changes nothing. Over another, it changes the memory
+        // above 4 GiB up to TOP_MEM2, which hv can't bound where it can't read TOP_MEM2.
+        def_type & 0xff != WB && top.is_none_or(|top| top & TOP_MEM2_ADDR > 1 << 32)
     } else {
         true
     };
+    let top = top.unwrap_or(0) & TOP_MEM2_ADDR;
     (syscfg & TOM2_FORCE_WB != 0 && enabled && changes).then_some((syscfg, top))
 }
