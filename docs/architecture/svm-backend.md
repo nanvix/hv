@@ -22,7 +22,9 @@ shape it:
   Zen 1 (family 17h, models 00h–2Fh and 50h–5Fh, Zen+ included), or of Hygon's family 18h, which Zen 1 underlies,
   would need LS_CFG for SSBD, which the root's MSR policy denies. On one, hv runs no children, as for its other
   per-CPU refusals, while the root still boots. The check goes by family and model, since a nested host may hide
-  IA32_SPEC_CTRL's bits on later CPUs, and it's the gate's ([open points](#open-points)).
+  IA32_SPEC_CTRL's bits on later CPUs, and only on bare metal: under a hypervisor, which may report any family
+  (QEMU's TCG reports AMD's family 6), the outer hypervisor's offer decides, as for the bits that the gate leaves to
+  it. The check is the gate's ([open points](#open-points)).
 
 ## Components
 
