@@ -520,7 +520,10 @@ the platform watchdog reset is `hung`, as the next boot's record shows ([section
 has no section 11, the runner can't tell, and the step is `failed`.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
-`runs\<previous run>\boot\`, all but the current boot's, which becomes `boot\0000`, and then starts a new state.
+`runs\<previous run>\boot\` (`runs\<previous run>-2\`, `-3`... if a finished archive has that name), all but the
+current boot's, which becomes `boot\0000`, and then starts a new state. Until that state is written, the archive is
+`runs\<name>.partial\`, so a reset in between leaves it partial, and the next boot resumes it rather than start
+another: a run's boots never split. A boot that such a reset cut short joins the archive after its last boot.
 
 #### A boot's directory: `HVRESULTS\boot\<seq>\`
 
