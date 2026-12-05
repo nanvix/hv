@@ -2107,10 +2107,10 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     path): `svm-smoke`'s stage 1 and `svm-guest`, which wait only on the first three models; `hv-svm`'s control
     blocks and exit layer; `svm-root-smoke`, after hv's speculation mitigations for AMD (no guest but hv's own test
     guests runs under SVM before them, 2026-12-04), with the root's NPT and shootdown flush, its SVM policies, hv's
-    wiring by backend, and `hvdrv`'s VMMCALL, since VMCALL raises #UD on AMD (a clarification of ABI v0); then a
-    child's VP over SVM, with the child glue generic over the backend, T6's register split per backend, the
-    children's NPTs, and a child's AMD view. `docs/architecture/svm-backend.md` ("Order and owners") names each
-    piece's owner.
+    wiring by backend, `hvdrv`'s VMMCALL, since VMCALL raises #UD on AMD (a clarification of ABI v0), and T3's and
+    T4's proofs over SVM; then a child's VP over SVM, with the child glue generic over the backend, T6's register
+    split per backend, the children's NPTs, and a child's AMD view. `docs/architecture/svm-backend.md` ("Order and
+    owners") names each piece's owner.
   - The bare-metal AMD run, for TLB behavior, the mitigations, and firmware's TOP_MEM2 override (#1540, #1543),
     waits for an AMD machine; the VT-x runs that M8's changes to shared code owe are recorded, not waited for.
 - **Done when:**

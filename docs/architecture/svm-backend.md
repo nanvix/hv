@@ -198,7 +198,10 @@ for.
    - hv's wiring by backend: a `Backend` trait that the children's wiring starts (world-switch) and the root's path
      extends (smp-bringup);
    - VMMCALL: the ABI's clarification (hypercall-dispatch) and `hvdrv`'s (hvdrv-module);
-   - XSETBV's AMD reading and the AP signals' facts under SVM (hwspec).
+   - XSETBV's AMD reading and the AP signals' facts under SVM (hwspec);
+   - the proofs that must cover SVM before the root runs under it ([open points](#open-points)): T3's statement
+     (abstract-spec), and T4's cache model with ASID tags (paging-ept), over the NPT walk's link and the leaf types
+     (#1427, #1519; root-vmx).
 4. **A child's VP over SVM** (`svm-child-smoke`, then the child scenarios' SVM variants; hv-early):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
@@ -210,10 +213,8 @@ for.
      hook (world-switch);
    - VMMCALL in the VMM's hypercall path (hv-abi-v0 and openvmm-virt-hv).
 
-Beside the path: T4's cache model with ASID tags (paging-ept) and T3's statement (abstract-spec) complete the proofs,
-with the NPT walk's link and leaf types (#1427, #1519; root-vmx); AMD-Vi follows the root ([below](#amd-vi)); and the
-bare-metal AMD run, for TLB behavior, the mitigations, and firmware's TOP_MEM2 override (#1540, #1543), waits for an
-AMD machine.
+Beside the path, AMD-Vi follows the root ([below](#amd-vi)), and the bare-metal AMD run, for TLB behavior, the
+mitigations, and firmware's TOP_MEM2 override (#1540, #1543), waits for an AMD machine.
 
 ## AMD-Vi
 
