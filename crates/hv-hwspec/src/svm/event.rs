@@ -71,7 +71,8 @@ pub open spec fn exception_error_code(vector: u64) -> bool {
 /// 64-bit mode. The model reads that conservatively, as #BR and #OF in 64-bit mode, where their
 /// instructions BOUND and INTO don't exist, and as an error code that doesn't match the event: an
 /// exception pushes one exactly if it's one of those that push one and the guest is in protected
-/// mode, and no other event does. Bits 30:12, which should be zero, are zero.
+/// mode (real mode pushes none, §8.6), and no other event does. Bits 30:12, which should be zero,
+/// are zero.
 pub open spec fn injection_ok(e: u64, protected: bool, mode64: bool) -> bool {
     let kind = event_type(e);
     let vector = event_vector(e);
