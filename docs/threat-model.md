@@ -146,6 +146,10 @@ flowchart LR
   the root can observe a child's activity, and hv's. That's accepted, since the root is trusted by its children.
   Children reach neither: CPUID hides the PMU, RDPMC raises #GP, and their accesses to the PMU's and RAPL's MSRs exit to
   their VMM, which mustn't forward them to the real registers, where they would show other partitions' activity.
+- **An IA32_SPEC_CTRL that CPUID doesn't list:** some nested hosts, such as WHPX on AMD, let the register work
+  without listing it. hv decides from CPUID, so it leaves the register alone there, while the root and children
+  still reach it natively, and a guest's value stays in it for the next partition. hv warns at boot where it finds the
+  register working but unlisted. Real CPUs list it wherever they have it.
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
   `/dev/hv` handle reaches only its own partition.
 - **Unproven mitigations:** new CPU vulnerabilities need new mitigations, chosen per CPU model.
