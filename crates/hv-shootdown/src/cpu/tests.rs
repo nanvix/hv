@@ -5,7 +5,7 @@ use core::cell::{Cell, RefCell};
 
 use super::*;
 use crate::Parts;
-use crate::partition::Kick;
+use crate::partition::{Kick, Slot};
 
 /// Counts its flushes of one partition, and of everything.
 #[derive(Default)]
@@ -137,4 +137,30 @@ fn the_protocol_starts_with_vectors_of_their_final_size() {
     for cpu in &dispatchers {
         assert_eq!(cpu.flushed.capacity(), 5);
     }
+}
+
+/// hv runs on at most 64 CPUs (hv's `MAX_CPUS`).
+const MAX_CPUS: usize = 64;
+
+/// Each partition identifier costs hv's heap a slot, a generation word, and a flushed generation
+/// on each CPU: at most 768 bytes on hv's most CPUs, which leaves the VP directory and port the
+/// rest of the boot memory that hvloader reserves for each partition (hv-abi's `PARTITION_BYTES`,
+/// against which hv-vp's tests measure them).
+#[test]
+fn an_identifier_takes_at_most_768_bytes_on_hvs_most_cpus() {
+    let ids = 5;
+    let Parts {
+        dispatchers,
+        slots,
+        generations,
+        ..
+    } = crate::new(MAX_CPUS, ids as u16);
+    let flushed: usize = dispatchers
+        .iter()
+        .map(|cpu| cpu.flushed.capacity() * size_of::<u64>())
+        .sum();
+    let bytes = flushed
+        + slots.capacity() * size_of::<Slot>()
+        + generations.capacity() * size_of::<Generation>();
+    assert!(bytes <= ids * 768, "{bytes} bytes for {ids} identifiers");
 }
