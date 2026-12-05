@@ -296,7 +296,7 @@ impl Block {
         let mut perm = perm;
         let p = page_mut(vmcb, &mut perm);
         p.save.spec_ctrl = 0;
-        p.save.efer = p.save.efer | SVME;
+        p.save.efer |= SVME;
         p.control.iopm_base_pa = io;
         p.control.msrpm_base_pa = msr;
         p.control.tsc_offset = 0;
