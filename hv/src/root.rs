@@ -69,6 +69,7 @@ use vstd::prelude::Ghost;
 pub use ept::{RootSpace, ept_width};
 pub use policy::{Facts, io as io_policy};
 
+use crate::backend::{Backend, Vmx};
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::{apic, hypercall, mitigation, shootdown, sipi, stats, stop, vmx, watchdog};
@@ -360,7 +361,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         init: true,
         sipi: None,
     };
-    signal::apply(&mut block, &mut local, false, init, signature);
+    signal::apply(
+        &mut block,
+        &mut local,
+        false,
+        init,
+        signature,
+        signal::SEGMENT_ATTRIBUTES,
+    );
     if let Some(start) = start {
         start(&mut block);
         block.set_activity(Activity::Active);
@@ -380,8 +388,15 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             watchdog::leave();
             let parked = Parked { index };
             latch::Wait::wait(&parked, sipi::latch(cpu));
-            if latch::park(&mut taker, &mut block, &mut local, bsp, signature, &parked)
-                == signal::Next::Reset
+            if latch::park(
+                &mut taker,
+                &mut block,
+                &mut local,
+                bsp,
+                signature,
+                signal::SEGMENT_ATTRIBUTES,
+                &parked,
+            ) == signal::Next::Reset
             {
                 reset(index, "INIT at the bootstrap processor's vCPU");
             }
@@ -397,7 +412,14 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
             vmx.flush(Flush::Vp(VPID));
             held = None;
         }
-        match signal::apply(&mut block, &mut local, bsp, pending, signature) {
+        match signal::apply(
+            &mut block,
+            &mut local,
+            bsp,
+            pending,
+            signature,
+            signal::SEGMENT_ATTRIBUTES,
+        ) {
             signal::Next::Enter => {
                 if pending.sipi.is_some() && pending.init {
                     started(index, &block);
@@ -428,7 +450,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         let (cr0, _) = block.cr_ownership();
         let owned = cr0_shadow(block.reg(Reg::Cr0), cr0.shadow);
         if owned != cr0.shadow {
-            block.set_cr_ownership(cr0_owned(owned), cr4_owned());
+            block.set_cr_ownership(cr0_owned(owned), cr4_owned(policy::HIDE_CET));
         }
         // The CPU publishes the root before it checks the root's EPT generation, which an unmap
         // bumps before it reads the CPUs' words (`shootdown`).
@@ -449,7 +471,7 @@ pub fn run(cpu: &'static PerCpu, start: Option<&dyn Fn(&mut Block)>) {
         if info.exit == Exit::Gated {
             continue;
         }
-        stats::exit(true, info.reason);
+        stats::exit(true, Vmx::stats_reason(&info));
         if matches!(info.exit, Exit::MachineCheck { .. }) {
             let info = ExitInfo {
                 interrupted,
@@ -534,7 +556,7 @@ fn block(index: usize, vmx: &mut Cpu, record: &Record) -> Block {
         pause: caps.forced.pause || (record.nested && caps.available.pause),
         ..caps.forced
     });
-    block.set_cr_ownership(cr0_owned(0), cr4_owned());
+    block.set_cr_ownership(cr0_owned(0), cr4_owned(policy::HIDE_CET));
     block.set_translation(record.ept, VPID);
     block
 }

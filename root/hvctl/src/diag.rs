@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use libhv::hv_abi::diag::{ExitCounts, ExitStats, FrameStats, HvStats};
+use libhv::hv_abi::diag::{EXIT_OTHER, ExitCounts, ExitStats, FrameStats, HvStats};
 use libhv::{Hv, LogChunk};
 
 /// How long `hvctl log --follow` waits at the log's end before it reads again.
@@ -127,18 +127,23 @@ pub fn frame_stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
 }
 
 /// Writes hv's VM exits to `out`: a line for each basic exit reason that the root's or the
-/// children's VPs exited for, with its number, its name, and the two counts, after a header.
+/// children's VPs exited for, with its number, its name, and the two counts, after a header, then
+/// one for the exits of a kind that VMX has no basic reason for (`other`), if there were any. An
+/// hv from before that count leaves it out of its output, which reads as zero there.
 pub fn exit_stats(hv: &Hv, out: &mut impl Write) -> Result<()> {
-    let ExitStats { reasons } = hv.exit_stats()?;
+    let ExitStats { reasons, other } = hv.exit_stats()?;
     let header = ("reason", "name", "root", "children");
     writeln!(
         out,
         "{:<6} {:<20} {:>20} {:>20}",
         header.0, header.1, header.2, header.3
     )?;
-    for (reason, counts) in reasons.iter().enumerate() {
+    let named = reasons.iter().enumerate().map(|(reason, counts)| {
+        let name = EXIT_REASON_NAMES.get(reason).copied().unwrap_or_default();
+        (reason, name, counts)
+    });
+    for (reason, name, counts) in named.chain([(EXIT_OTHER, "other", &other)]) {
         if counts.root != 0 || counts.children != 0 {
-            let name = EXIT_REASON_NAMES.get(reason).copied().unwrap_or_default();
             let ExitCounts { root, children } = counts;
             writeln!(out, "{reason:<6} {name:<20} {root:>20} {children:>20}")?;
         }
