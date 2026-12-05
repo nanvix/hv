@@ -125,13 +125,13 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         requires
             self.refines(st),
             inv(st),
-            self.mem_ok(pm),
+            self.mem_ok::<EptCache>(pm),
             agrees(pm, self.domain().memory()),
             forall|i: nat|
                 i < self.domain().units() ==> #[trigger] self.domain().dma_ok(pm, i, caches(i)),
             devices_wrote(self.domain(), pm, pm2, caches),
         ensures
-            self.mem_ok(pm2),
+            self.mem_ok::<EptCache>(pm2),
             agrees(pm2, self.domain().memory()),
     {
         assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !st.hv_owned(

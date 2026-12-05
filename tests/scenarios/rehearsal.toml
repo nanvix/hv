@@ -15,8 +15,13 @@ timeout-secs = 2400
 shutdown = true
 smp = 4
 memory-mib = 4096
-# The probe records a NIC.
-qemu-args = ["-netdev", "user,id=lab", "-device", "e1000e,netdev=lab"]
+# The probe records a NIC, which must get an address by DHCP for the root's checks. The NVMe disk stands
+# for the machine's own, which the stick's command lines keep down: the root's checks fail if it comes up.
+qemu-args = [
+    "-netdev", "user,id=lab", "-device", "e1000e,netdev=lab",
+    "-drive", "if=none,id=internal,driver=null-co,read-zeroes=on",
+    "-device", "nvme,drive=internal,serial=internal",
+]
 
 [root]
 disk = "target/images/root.raw"
