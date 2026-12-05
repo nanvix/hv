@@ -38,7 +38,7 @@ use crate::inputs::{restore, take};
 use crate::record::spec::{checkable, ready};
 use crate::record::{Record, XsaveArea};
 use crate::switch::area_header_ok;
-use crate::vps::xsave::reset_area;
+use crate::vps::xsave::reset_keeping_xmms;
 
 #[cfg(test)]
 mod tests;
@@ -140,7 +140,8 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
 /// running on `cpu`, and refused before anything in its record changes if it was shut down before;
 /// so does one whose XSAVE area, after the run, has a header or MXCSR that XRSTORS wouldn't take
-/// (`switch::area_header_ok`), which no processor's XSAVEC writes, with its area reset:
+/// (`switch::area_header_ok`), which no processor's XSAVEC writes, with its area reset but for its
+/// XMM registers, unless the run ended in hv's fatal path:
 /// the caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a partition
 /// call finds it running rather than waiting for it. A slot whose VP is parked shut refuses the
 /// dispatch with nothing to return. It counts the runs that entered the VP in the slot. The
@@ -252,9 +253,9 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv
         // checks that XRSTORS takes its header and MXCSR for the VP's components. No processor
         // writes one that it doesn't; if one did, the run ends as a shutdown, with the area in its
-        // initial configuration, so that no parked VP holds an area that hv can't load. The
-        // register page, which the host rewrote as it left, then keeps the run's XMM registers,
-        // which a VP parked shut doesn't load before its VMM sets its state again.
+        // initial configuration but for the XMM registers, which keep the values that the host's
+        // register page published as it left, so that no parked VP holds an area that hv can't
+        // load. A machine check or malformed nested tables still take hv's fatal path.
         let ghost run_left = rec.block;
         let e = rec.limits.features;
         let area: &XsaveArea = ptr_ref(
@@ -267,7 +268,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                 M::exec_page::<XsaveArea>(rec.xsave),
                 Tracked(rec.xsave_perm.borrow_mut()),
             );
-            *bytes = reset_area(e);
+            reset_keeping_xmms(bytes, e);
             rec.block.set_activity(Activity::Shutdown);
         }
         let ghost left = rec.block;
@@ -281,10 +282,13 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
             }
         }
         rec.last_cpu = Some(binding.cpu);
-        let stop = if lost {
-            Stop::Shutdown
-        } else {
-            stop
+        let stop = match stop {
+            Stop::MachineCheck | Stop::Reset => stop,
+            _ => if lost {
+                Stop::Shutdown
+            } else {
+                stop
+            },
         };
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);

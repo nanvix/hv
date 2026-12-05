@@ -1001,7 +1001,12 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
 
 #[test]
 fn a_run_that_leaves_an_area_that_xrstors_would_not_take_ends_as_a_shutdown() {
-    let dir = idle(|_| {});
+    // XMM0's first byte, which the register page publishes, and which the reset keeps.
+    let xmm0 = |rec: &mut Record<Block>| {
+        // SAFETY: the record's area is a frame that only the holder of the VP reaches.
+        unsafe { (*(rec.xsave as *mut XsaveArea))[160] = 0x5a };
+    };
+    let dir = idle(xmm0);
     let area = held(&dir, |rec| rec.xsave as *const XsaveArea);
     let mut cpu = Cpu::new(0, caps());
     let mut binding = Binding { cpu: 0, last: None };
@@ -1015,10 +1020,12 @@ fn a_run_that_leaves_an_area_that_xrstors_would_not_take_ends_as_a_shutdown() {
         Ok(Stop::Shutdown)
     );
     // SAFETY: the test leaks the area, and the VP is parked shut, so nothing writes it.
-    let after = unsafe { *area };
+    let mut after = unsafe { *area };
+    assert_eq!(after[160], 0x5a, "the XMM registers keep their values");
+    after[160] = 0;
     assert!(
         after == reset_area(RESET_FEATURES),
-        "the area is back in its initial configuration"
+        "the rest of the area is back in its initial configuration"
     );
     assert_eq!(
         dir.slot(0, 0).hold(0).err(),
@@ -1031,6 +1038,17 @@ fn a_run_that_leaves_an_area_that_xrstors_would_not_take_ends_as_a_shutdown() {
         go(&mut cpu, &mut binding, &kept),
         Ok(Stop::Interrupted),
         "a run that keeps the area ends as it would"
+    );
+    let checked = idle(|_| {});
+    cpu.script([Run::exit(Exit::MachineCheck { entry: false }, 0)]);
+    let mut hv = Hv {
+        garbles: true,
+        ..Hv::default()
+    };
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &checked, &mut hv),
+        Ok(Stop::MachineCheck),
+        "a machine check still takes hv's fatal path"
     );
 }
 
