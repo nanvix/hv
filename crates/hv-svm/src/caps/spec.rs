@@ -21,11 +21,13 @@ impl View for Caps {
 }
 
 impl Caps {
-    pub closed spec fn spec_native(&self) -> Native {
+    /// The instructions that guests can run natively, which `discover` read (`native`).
+    pub open(crate) spec fn spec_native(&self) -> Native {
         self.native
     }
 
-    pub closed spec fn spec_invlpgb(&self) -> bool {
+    /// Whether the processor has INVLPGB, which `discover` read (`invlpgb`).
+    pub open(crate) spec fn spec_invlpgb(&self) -> bool {
         self.invlpgb
     }
 }
