@@ -8,8 +8,8 @@ use std::path::PathBuf;
 
 use hv_bm::plan::Stage;
 use hv_bm::records::{
-    BootOutcome, BootRecord, WrittenBy, boot_dir, boots, finish_runs, lost_boot, start_run,
-    this_boot, write, write_json,
+    BootOutcome, BootRecord, WrittenBy, boot_dir, boots, finish_runs, start_run, this_boot, write,
+    write_json,
 };
 
 /// An empty results volume of the test's own.
@@ -41,21 +41,6 @@ fn each_boot_gets_a_directory_of_its_own() {
     assert_eq!(this_boot(&results, Some(9999)).unwrap(), 9999);
     assert!(this_boot(&results, None).is_err());
     assert!(!results.join("boot").join("10000").exists());
-}
-
-#[test]
-fn the_lost_boot_is_the_newest_without_its_record() {
-    let results = results("lost");
-    for seq in 0..4 {
-        this_boot(&results, Some(seq)).unwrap();
-    }
-    for seq in [0, 1] {
-        write(&boot_dir(&results, seq).join("boot.json"), b"{}").unwrap();
-    }
-    // Boot 2 never reached its runner; boot 3 is this one.
-    assert_eq!(lost_boot(&results, 3).unwrap(), 2);
-    write(&boot_dir(&results, 2).join("boot.json"), b"{}").unwrap();
-    assert_eq!(lost_boot(&results, 3).unwrap(), 2);
 }
 
 #[test]
