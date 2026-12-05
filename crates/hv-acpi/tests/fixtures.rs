@@ -8,7 +8,8 @@ use hv_acpi::dmar::{self, DeviceScope, Dmar, RemappingStructure};
 use hv_acpi::fadt::{self, Fadt};
 use hv_acpi::gas::{GenericAddress, SYSTEM_IO, SYSTEM_MEMORY};
 use hv_acpi::hpet::Hpet;
-use hv_acpi::ivrs::{self, Block, Ivhd, Ivrs};
+use hv_acpi::ivrs::devices;
+use hv_acpi::ivrs::{self, Block, Ivrs};
 use hv_acpi::madt::{self, Madt, MadtEntry};
 use hv_acpi::mcfg::{Mcfg, McfgAllocation};
 use hv_acpi::rsdp::Rsdp;
@@ -116,31 +117,33 @@ fn ivrs_describes_the_iommu_in_two_formats() {
     let bytes = fixture("q35-amd-iommu", "IVRS");
     let ivrs = Ivrs::parse(&bytes).unwrap();
     // EFRSup, and 40-bit physical addresses.
-    assert_eq!(
-        (ivrs.header().revision, ivrs.info()),
-        (1, ivrs::EFR_SUP | 40 << 8)
-    );
-    let iommu = |kind, flags, features, efr, efr2| {
-        Block::Ivhd(Ivhd {
-            kind,
-            flags,
-            device_id: 0x10,
-            capability_offset: 0x40,
-            base_address: 0xfed8_0000,
-            segment: 0,
-            info: 0,
-            features,
-            efr,
-            efr2,
-        })
-    };
-    assert_eq!(
-        ivrs.blocks().collect::<Vec<_>>(),
-        [
-            iommu(ivrs::IVHD_10H, 0xd1, 0x44, None, None),
-            iommu(ivrs::IVHD_11H, 0x11, 0, Some(0x29d3), Some(0)),
-        ]
-    );
+    let info = ivrs::EFR_SUP | 40 << 8;
+    assert_eq!((ivrs.header().revision, ivrs.info()), (1, info));
+    // Both blocks select six functions on bus 0, and name the I/O APIC (handle 0, variety 1) as
+    // DeviceID 00:14.0.
+    let mut entries = [0, 0x08, 0x10, 0xf8, 0xfa, 0xfb]
+        .map(|id| (devices::SELECT, id, 0, 0))
+        .to_vec();
+    entries.push((devices::SPECIAL, 0, 0, 0x0100_a000));
+    let mut ivhds = Vec::new();
+    for block in ivrs.blocks() {
+        let Block::Ivhd(h) = block else {
+            panic!("expected an IVHD, got {block:?}");
+        };
+        let iommu = (h.device_id, h.capability_offset, h.base_address);
+        assert_eq!(
+            (iommu, h.segment, h.info),
+            ((0x10, 0x40, 0xfed8_0000), 0, 0)
+        );
+        let found: Vec<_> = h
+            .entries
+            .map(|e| (e.kind, e.device_id, e.setting, e.extra))
+            .collect();
+        assert_eq!(found, entries);
+        ivhds.push((h.kind, h.flags, h.features, h.efr, h.efr2));
+    }
+    let extended = (ivrs::IVHD_11H, 0x11, 0, Some(0x29d3), Some(0));
+    assert_eq!(ivhds, [(ivrs::IVHD_10H, 0xd1, 0x44, None, None), extended]);
 }
 
 fn local_apics(config: &str) -> Vec<(u32, u8, u32)> {

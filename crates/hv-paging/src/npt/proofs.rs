@@ -1,14 +1,16 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about the NPT format, and its refinement: hardware's nested walk (hv-hwspec's
+//! Lemmas about the NPT format: its refinement, in which hardware's nested walk (hv-hwspec's
 //! `svm::npt::npt_walk`) through hv's 4-level NPT tables finds what their view says, and writes
-//! nothing to them.
+//! nothing to them; and the memory types of its leaves in hv-hwspec's model of nested paging
+//! (`svm::memtype`).
 
 use vstd::prelude::*;
 
 use hv_hwspec::addr::{PageSize, Perms, PhysMem};
 use hv_hwspec::bits::{bit, bits, mask};
+use hv_hwspec::svm::memtype::{NestedMemType, nested_memory_type, pat_index_type};
 use hv_hwspec::svm::npt::{
     NptCaps, NptTranslation, npt_entry_perms, npt_is_leaf, npt_levels, npt_present, npt_reserved,
     npt_walk, npt_walk_from, npt_walk_reads, npt_walk_writes,
@@ -25,6 +27,40 @@ use crate::table::spec::{agrees, page_ok, walk, walk_wf};
 use crate::table::{Leaf, PageTable};
 
 verus! {
+
+/// The host type that an NPT leaf made for `m` selects, the type of its entry of hv's PAT, which
+/// every CPU runs with (§15.25.9), is `m`: a nested translation's host type is the one that hv's
+/// NPT asked for.
+pub proof fn lemma_host_type(m: MemType)
+    ensures
+        pat_of(m) < 8,
+        pat_index_type(PAT, pat_of(m) as u64) == Some(nested_type(m)),
+{
+    assert(pat_index_type(PAT, 0) == Some(NestedMemType::Wb)) by (compute);
+    assert(pat_index_type(PAT, 1) == Some(NestedMemType::Wt)) by (compute);
+    assert(pat_index_type(PAT, 3) == Some(NestedMemType::Uc)) by (compute);
+    assert(pat_index_type(PAT, 4) == Some(NestedMemType::Wc)) by (compute);
+    assert(pat_index_type(PAT, 5) == Some(NestedMemType::Wp)) by (compute);
+}
+
+/// A guest access through a WB mapping of the guest's, under an NPT leaf whose type is `m`, the
+/// MTRRs' type of the address, gets `m`, as it would without nested paging: the root's leaves
+/// take the MTRRs' types, which start out as the physical MTRRs'. Through the guest's other types
+/// the result is bare metal's too, but for WC over WP, WT, or WB memory, which gives WC+, write
+/// combining that also probes the caches, where bare metal gives WC; both are uncacheable. Like
+/// hv-hwspec's model, this covers accesses with the guest's paging on and caching enabled.
+pub proof fn lemma_mtrr_typed(m: MemType)
+    ensures
+        nested_memory_type(NestedMemType::Wb, nested_type(m), nested_type(m)) == nested_type(m),
+{
+    match m {
+        MemType::Uncacheable => {},
+        MemType::WriteCombining => {},
+        MemType::WriteThrough => {},
+        MemType::WriteProtected => {},
+        MemType::WriteBack => {},
+    }
+}
 
 /// The entry of hv's PAT that `pat_of` picks for `m` is one of its eight, and holds `m`.
 pub(super) proof fn lemma_pat_of(m: MemType)
