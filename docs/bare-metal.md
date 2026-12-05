@@ -787,8 +787,14 @@ offset from TCOBASE), and its value (`u64`).
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
 size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
-BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
-hvloader then retries with a new map, which neither section shows. On a native boot, section 2 is the map as
+BootInfo locates it: writing the record may change the map, as the firmware's file system allocates, so hvloader
+reads the map again after each write, and writes the record again while the descriptors changed, three times at
+most. A write that moves only the map's key, as when the file system frees what it allocated, leaves the record
+as it is, and ExitBootServices takes the new key. If the descriptors still changed after the last write, the
+record shows the map before it, which hvloader logs on the console; if the firmware changes the map before
+ExitBootServices, ExitBootServices fails once, and hvloader retries with a new map, which neither section shows.
+`cargo xtask qemu` fails a boot of hv whose map has another count of descriptors than hv's `BootInfo` line
+reports. On a native boot, section 2 is the map as
 hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which
 hvloader frees before it starts the kernel, and not what the record's write allocates. The kernel's EFI stub reads
 its own map when it exits boot services.
