@@ -78,6 +78,55 @@ pub proof fn lemma_settled(s: Save)
     assert((efer | 0x1000) & 0x1000 != 0) by (bit_vector);
 }
 
+/// The CPL that the run path settles on (`spec::settled`) is the CPL field's two bits, or
+/// virtual-8086 mode's 3, never SS's DPL as the processor holds it: AMD's SYSRET sets the CPL to 3
+/// and leaves SS's attributes as they were, so the processor can hold DPL 0 at CPL 3, and SS's DPL
+/// is among the bits that the backend gives its form (`state::compared`).
+pub proof fn lemma_settled_cpl(s: Save)
+    ensures
+        settled(s).cpl == if bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10) {
+            3u8
+        } else {
+            s.cpl & 3
+        },
+{
+    let v86 = bit(s.cr0, 0) && bit(s.rflags, 17) && !bit(s.efer, 10);
+    let (x, a, limit) = (s.cpl, s.ss.attributes, s.ss.limit);
+    let c = x & 3;
+    assert(x & 3 <= 3 && (x & 3) & 3 == x & 3) by (bit_vector);
+    let c16 = c as u16;
+    let sr = segment_reg(Name::Ss);
+    let (m, f) = (compared(sr, a), form(sr, a, limit, c, v86));
+    let n = normalized(sr, a, limit, c, v86);
+    let d = c16 << 5u16;
+    let g: u16 = if limit > 0xf_ffff {
+        0x800
+    } else {
+        0
+    };
+    assert(m == 0x80 || m == 0x48e);
+    if v86 {
+        assert(f == 0xf3);
+        assert((n >> 5u16) & 3 == 3) by (bit_vector)
+            requires
+                m == 0x80 || m == 0x48e,
+                f == 0xf3,
+                n == (a & m) | (f & !m),
+        ;
+    } else {
+        assert(f == d || f == 0x11 | d | g);
+        assert((n >> 5u16) & 3 == c16) by (bit_vector)
+            requires
+                m == 0x80 || m == 0x48e,
+                c16 <= 3,
+                d == c16 << 5u16,
+                g == 0 || g == 0x800,
+                f == d || f == 0x11 | d | g,
+                n == (a & m) | (f & !m),
+        ;
+    }
+}
+
 /// Attributes that the run path gives segment register `n` (`view::spec::normalized`) fit the
 /// VMCB's 12 bits.
 proof fn lemma_normalized(n: Name, a: u16, limit: u32, cpl: u8, v86: bool)
