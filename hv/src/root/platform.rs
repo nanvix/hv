@@ -2,9 +2,9 @@
 // Licensed under the MIT License.
 
 //! The CPU's own operations on the root's behalf (`hv_vp::root::Platform`), which the root's
-//! exits need: CPUID with the root's XCR0 and IA32_XSS in place, the writes of the MSRs that the
-//! root's MSR policy passes on, XSETBV, WBINVD, and the port I/O that its port policy forwards.
-//! hv says on its console when a forwarded write powers the platform off.
+//! exits need: CPUID with the root's XCR0 and IA32_XSS in place, the reads and writes of the MSRs
+//! that the root's MSR policy passes on, XSETBV, WBINVD, and the port I/O that its port policy
+//! forwards. hv says on its console when a forwarded write powers the platform off.
 
 use hv_intrinsics::{cpu, msr, port};
 use hv_partition::root::cpuid::Regs;
@@ -32,10 +32,18 @@ impl Platform for Native {
 
     fn write_msr(&mut self, msr: u32, value: u64) -> bool {
         // SAFETY: the root's MSR policy passes on writes to IA32_MISC_ENABLE, with the bits that
-        // hv relies on kept, and to IA32_XSS, whose states hv doesn't use, so a write that the CPU
-        // takes changes nothing that hv relies on. hv runs on its IDT, whose #GP handler resumes
-        // after a write that the CPU refuses.
+        // hv relies on kept, to IA32_XSS, whose states hv doesn't use, and, on AMD, to the MSRs of
+        // its table's forwarded writes, none of which hv owns (`lemma_amd_owned`), with an event
+        // select's HostOnly clear. So a write that the CPU takes changes nothing that hv relies
+        // on. hv runs on its IDT, whose #GP handler resumes after a write that the CPU refuses.
         unsafe { msr::try_write(msr, value) }
+    }
+
+    fn read_msr(&mut self, msr: u32) -> Option<u64> {
+        // SAFETY: the root's MSR policy passes on reads only on AMD, of the MSRs of its table's
+        // forwarded reads, which change nothing. hv runs on its IDT, whose #GP handler resumes
+        // after a read that the CPU refuses.
+        unsafe { msr::try_read(msr) }
     }
 
     fn xsetbv(&mut self, value: u64) {
