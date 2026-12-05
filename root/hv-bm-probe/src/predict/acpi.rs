@@ -80,7 +80,7 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Prediction>> {
         .collect();
     let survey = [
         smt(&cpus),
-        listed(&cpus, roots.len()),
+        processors(&cpus, roots.len()),
         calibration(ctx, &tables)?,
     ];
     for prediction in survey.into_iter().chain([sleep(&regions, &tables)]) {
@@ -114,7 +114,7 @@ fn smt(cpus: &Cpus) -> Prediction {
 }
 
 /// `survey-cpus`: the MADT lists no more processors than hv runs on, `roots` of them root vCPUs.
-fn listed(cpus: &Cpus, roots: usize) -> Prediction {
+fn processors(cpus: &Cpus, roots: usize) -> Prediction {
     let count = cpus.ids.len();
     match cpus.more {
         0 => Prediction::pass(IDS[2], format!("hv runs on {count} CPUs, roots on {roots}")),
