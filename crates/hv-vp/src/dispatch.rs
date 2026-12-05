@@ -9,11 +9,12 @@
 //! the VP's around the run, and parks it again once its control block is clear. A dispatch that
 //! fails changes nothing: the VMM's register-page fields go into the VP's record only for the
 //! entry checks, which see them, and come out again if the checks fail (`inputs`), and the host
-//! clears their dirty bits and asserts the VMM's event only for a run (`Host::took`). So a control
-//! block moves to another CPU only after its old CPU cleared it, and the next dispatch starts it
-//! with a launch. All of the children's VPs share one VP tag (VMX: their VPID), and a CPU uses
-//! only the translations that it cached itself: a dispatch flushes the tag on its CPU unless that
-//! CPU last ran this VP, and the VP's translations there are still current.
+//! clears their dirty bits and asserts the VMM's event only for a dispatch that succeeds
+//! (`Host::took`), whether or not its run enters the VP. So a control block moves to another CPU
+//! only after its old CPU cleared it, and the next dispatch starts it with a launch. All of the
+//! children's VPs share one VP tag (VMX: their VPID), and a CPU uses only the translations that it
+//! cached itself: a dispatch flushes the tag on its CPU unless that CPU last ran this VP, and the
+//! VP's translations there are still current.
 
 use vstd::prelude::*;
 
@@ -88,18 +89,22 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
 /// the VP: not shut down, and its control block, with the VMM's register-page fields in it,
 /// passes the entry checks. It runs the VP only if the inputs are valid and the checks pass, with
-/// the state that hv switches in software switched to the VP's for the run; if it refuses the VP,
-/// every register of its record holds what it held before. Either way it parks the VP again with
-/// its control block clear, so that any CPU may load it next, unless the VP shut down. The host
-/// ends the dispatch before then, while the VP is still held (`Host::refused`, `Host::ended`). A VP
-/// that a triple fault shut down, in the run or before it, comes back to the caller instead,
-/// claimed as running on `cpu`, and refused before anything in its record changes if it was shut
-/// down before: the caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a
-/// partition call finds it running rather than waiting for it. A slot whose VP is parked shut
-/// refuses the dispatch with nothing to return. It counts the runs that entered the VP in the slot.
-/// The directory keeps every parked record idle for CPUs with capabilities `caps`, with the areas
-/// that it reaches. Since the slot's key names its VP in the directory, `binding`, the CPU's only
-/// one, keeps telling apart the VPs that ran on the CPU.
+/// the state that hv switches in software switched to the VP's for the run; if it refuses the VP
+/// once it took the VMM's fields, `inputs::restore` puts back what they replaced, so that every
+/// register of its record holds what it held before. It checks the block before it takes the VP's
+/// pending exception event into it (`child::take_event`), whose writes `restore` doesn't undo; the
+/// VMM's fields don't reach the pending events, which it checked first, so `take_event` doesn't
+/// refuse there. Either way it parks the VP again with its control block clear, so that any CPU
+/// may load it next, unless the VP shut down. The host ends the dispatch before then, while the VP
+/// is still held (`Host::refused`, `Host::ended`). A VP that a triple fault shut down, in the run
+/// or before it, comes back to the caller instead, claimed as running on `cpu`, and refused before
+/// anything in its record changes if it was shut down before: the caller parks it shut
+/// (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running
+/// rather than waiting for it. A slot whose VP is parked shut refuses the dispatch with nothing to
+/// return. It counts the runs that entered the VP in the slot. The directory keeps every parked
+/// record idle for CPUs with capabilities `caps`, with the areas that it reaches. Since the slot's
+/// key names its VP in the directory, `binding`, the CPU's only one, keeps telling apart the VPs
+/// that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
