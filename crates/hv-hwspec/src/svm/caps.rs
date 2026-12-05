@@ -84,6 +84,13 @@ pub open spec fn vnmi(caps: SvmCaps) -> bool {
     bit(caps.features as u64, 25)
 }
 
+/// Fn8000_000A_EDX[HOST_MCE_OVERRIDE] (bit 23): while the host's CR4.MCE is 1, a machine check
+/// that the processor can contain in a guest whose CR4.MCE is 0 results in #VMEXIT(MC). Without
+/// it, some processors shut down on every machine check in such a guest (APM Vol. 2 §15.12.18).
+pub open spec fn host_mce_override(caps: SvmCaps) -> bool {
+    bit(caps.features as u64, 23)
+}
+
 /// CR4's reserved bits, which must be zero: 63:24, 19, and 15:13 (APM Vol. 2 §3.1.3, Figure
 /// 3-7).
 pub open spec fn cr4_reserved() -> u64 {
