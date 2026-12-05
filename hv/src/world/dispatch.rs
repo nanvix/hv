@@ -37,6 +37,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_vmx::block::Block;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
+use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Claim, Observed, Slot};
 use hv_vp::directory::{MAX_VPS, Phase};
 use hv_vp::dispatch::{Binding, Refusal, dispatch};
@@ -47,7 +48,7 @@ use hv_vp::root::complete;
 use hv_vp::switch::{CHILD_XSTATE, ChildFilter, IA32_XSS, SWITCHED_MSRS};
 use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
-use vstd::prelude::Ghost;
+use vstd::prelude::{Ghost, Tracked};
 
 use super::{Frames, Vps, Xsave, capacity, children, directory, la57, xsave, xsave_same};
 use crate::backend::{Backend, Vmx};
@@ -676,8 +677,8 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         self.outcome = self.end(stop);
     }
 
-    fn events(&mut self) -> Events {
-        self.slot.events()
+    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
+        self.slot.snapshot()
     }
 
     fn windows(&self) -> Windows {
