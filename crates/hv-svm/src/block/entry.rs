@@ -17,7 +17,7 @@ use hv_virt::guest::{Reg, Segment as Name};
 use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
-use super::{Block, SVME};
+use super::{Block, DEBUGCTL_BTF, SVME};
 use crate::bits::bit;
 use crate::{checks, view};
 
@@ -151,7 +151,8 @@ impl Block {
         } else {
             cpl
         };
-        segments && sysenter && tables && cpl == forced && efer & SVME == 0
+        let debugctl = self.reg(Reg::DebugCtl) & !DEBUGCTL_BTF == 0;
+        segments && sysenter && tables && cpl == forced && efer & SVME == 0 && debugctl
     }
 
     /// Whether an entry of the block on a processor with capabilities `caps` passes the entry

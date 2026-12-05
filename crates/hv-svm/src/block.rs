@@ -28,7 +28,9 @@
 //! told the VP may set, the controls that the CPUs that run the VP enumerate.
 //!
 //! Beside the VMCB, the block holds the general registers but RAX and RSP; DR0 to DR3;
-//! IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR virtualization, which hv leaves off;
+//! IA32_DEBUGCTL, whose VMCB field VMRUN loads only under LBR virtualization, which hv leaves off,
+//! so that the trampoline loads it around each run instead (`run_msrs`), and whose bits but BTF the
+//! entry checks refuse;
 //! the pending debug exceptions, which hv delivers itself at entry (V9); the bits of the SYSENTER
 //! MSRs that VMLOAD and VMSAVE don't move, SYSENTER_CS's bits 31:16 and SYSENTER_ESP's and
 //! SYSENTER_EIP's bits 63:32; each segment's attribute bits 11:8 in hv-virt's view, which VMX
@@ -64,6 +66,7 @@ pub mod entry;
 pub mod events;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod run_msrs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
@@ -157,6 +160,10 @@ pub const NP_ENABLE: u64 = 1;
 /// EFER.SVME (bit 12), which every VMCB's EFER sets, as VMRUN requires (§15.4), and no guest's own
 /// EFER does, since no guest is offered SVM.
 pub const SVME: u64 = 0x1000;
+
+/// IA32_DEBUGCTL.BTF (bit 1), branch single step: the only bit of the MSR that a VP's value may set
+/// (`entry::spec::holds`), since no block virtualizes the LBR records (§13.1.1.6).
+pub const DEBUGCTL_BTF: u64 = 0x2;
 
 /// The bits of the MSRs that a VP's guest may set, which the glue picks for its block:
 /// IA32_SPEC_CTRL's controls that the CPUs that run the VP enumerate, and IA32_EFER's bits whose
