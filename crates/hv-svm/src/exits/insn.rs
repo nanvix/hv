@@ -164,7 +164,12 @@ fn kind(code: u64, info1: u64, insn: &Insn) -> (r: bool)
 fn local(block: &Block, insn: &Insn, len: u8) -> (h: Handled)
     ensures
         h == spec::local(block.guest(), *insn, len),
+        h matches Handled::Exit(e) ==> e.wf(),
 {
+    proof {
+        // A software #DB's payload, 0, holds no condition outside hv-virt's (`DEBUG_CONDITIONS`).
+        assert(0u64 & !0x1_e80fu64 == 0) by (bit_vector);
+    }
     match insn {
         Insn::Cpuid => Handled::Exit(Exit::Cpuid),
         Insn::Hlt => Handled::Exit(Exit::Hlt),
