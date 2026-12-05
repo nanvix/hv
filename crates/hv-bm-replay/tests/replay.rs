@@ -160,7 +160,7 @@ fn locks() -> Vec<Reading> {
 
 /// Sets `platform`'s reading of the register at `index` in `space`.
 fn set(platform: &mut Platform, space: u32, index: u32, value: u64) {
-    let readings = platform.locks.iter_mut();
+    let mut readings = platform.locks.iter_mut();
     let found = readings.find(|reading| (reading.space, reading.index) == (space, index));
     found.unwrap().value = value;
 }
@@ -353,7 +353,7 @@ type Change = fn(&mut Platform);
 
 #[test]
 fn stops_at_the_refusal_that_hv_logs() {
-    let cases: [(Change, &str, &str); 12] = [
+    let cases: [(Change, &str, &str); 13] = [
         (
             |p| p.boot.entry.stack.base = 0x9_f000,
             "bootinfo",
@@ -396,6 +396,18 @@ fn stops_at_the_refusal_that_hv_logs() {
             "locks-closed",
             "hv refuses to start: firmware left GGC.GGCLCK open on host bridge 8086:4610: \
              configuration offset 0x50 reads 0x0",
+        ),
+        (
+            // The table's first lock is open, so a later reading that the record lacks can't
+            // change hv's refusal.
+            |p| {
+                set(p, Reading::MSR, 0x151, 0);
+                p.locks
+                    .retain(|r| (r.space, r.index) != (Reading::MSR, 0xfe));
+            },
+            "locks-closed",
+            "hv refuses to start: firmware left MSR_BIOS_DONE's IA_UNTRUSTED on every thread open \
+             on host bridge 8086:4610: MSR 0x151 reads 0x0",
         ),
         (
             // Without SMRR, which IA32_MTRRCAP reports, hv's RDMSR of SMRR's MSRs faults.
