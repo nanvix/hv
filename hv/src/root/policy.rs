@@ -36,6 +36,10 @@ const ARCH_CAPABILITIES: u32 = 1 << 29;
 const CORE_CAPABILITIES: u32 = 1 << 30;
 const XSAVES: u32 = 1 << 3;
 
+/// Whether the root's CPUID view hides CET (`cpuid::Config::hide_cet`), whose CR4 bit hv then owns
+/// (`hv_partition::root::cr::cr4_mask`): VMX's root keeps its CET; under SVM, v0 hides it (M8).
+pub(super) const HIDE_CET: bool = false;
+
 /// What the root's policies need of the platform, which the bootstrap processor finds at boot.
 #[derive(Clone, Copy)]
 pub struct Facts {
@@ -85,8 +89,7 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
         invpcid: caps.native.invpcid,
         xsaves: caps.native.xsaves,
         user_wait: caps.native.user_wait,
-        // VMX's root keeps its CET; under SVM, v0 hides it (M8).
-        hide_cet: false,
+        hide_cet: HIDE_CET,
         topology: topology(cpu),
         ext_topology: ext_topology(cpu),
     };
