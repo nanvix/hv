@@ -147,7 +147,7 @@ pub fn start(
             end: run.start + run.pages,
         })
         .collect();
-    let max_leaf = boot::largest_pages(&units, dmar.haw);
+    let max_leaf = boot::largest_pages(&boot::read_caps(&units, dmar.haw));
     // SAFETY: as for the queues.
     let mem = unsafe { VtdMem::new(0, true) };
     let Ok(domain) = Domain::new(mem, PoolFrames, max_leaf, bound * PAGE_SIZE) else {
