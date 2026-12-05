@@ -25,8 +25,11 @@ struct Facts<'a> {
     run: &'a str,
     /// Why the run ended, as the state says, or null if it says nothing.
     end: Option<&'a str>,
-    budget_minutes: u64,
-    max_boots: u64,
+    /// Why the runner refused the plan, for a run that ended on it, or null; the plan's fields are
+    /// then null, and the run has no steps.
+    plan_error: Option<&'a str>,
+    budget_minutes: Option<u64>,
+    max_boots: Option<u64>,
     steps: Vec<StepFacts<'a>>,
     boots: &'a [Boot],
     /// What each boot of hv logged, in order.
@@ -147,7 +150,9 @@ fn scrub_strings(value: &mut Value) {
 
 fn facts(bundle: &Bundle) -> Facts<'_> {
     let state = bundle.state.as_ref();
-    let steps = bundle.plan.steps.iter().enumerate().map(|(index, step)| {
+    let plan = bundle.plan.as_ref();
+    let steps = plan.iter().flat_map(|plan| &plan.steps).enumerate();
+    let steps = steps.map(|(index, step)| {
         let result = state.and_then(|state| state.results.iter().rfind(|r| r.step == step.name));
         let (result, boots, reason) = match (result, state) {
             (Some(r), _) => (r.result.as_str(), r.boots.as_slice(), r.reason.as_deref()),
@@ -165,10 +170,11 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
     });
     Facts {
         format: 1,
-        run: &bundle.plan.run,
+        run: &bundle.run,
         end: state.and_then(|state| state.end.as_deref()),
-        budget_minutes: bundle.plan.budget_minutes,
-        max_boots: bundle.plan.max_boots,
+        plan_error: bundle.plan_error.as_deref(),
+        budget_minutes: plan.map(|plan| plan.budget_minutes),
+        max_boots: plan.map(|plan| plan.max_boots),
         steps: steps.collect(),
         boots: &bundle.boots,
         logs: logs(&bundle.boots),
@@ -206,17 +212,35 @@ fn logs(boots: &[Boot]) -> Vec<LogFacts> {
 fn markdown(facts: &Facts) -> String {
     let mut md = format!("# Bare-metal run `{}`\n\n", facts.run);
     let end = facts.end.unwrap_or("none recorded");
-    let (boots, max, budget) = (facts.boots.len(), facts.max_boots, facts.budget_minutes);
-    let _ = writeln!(
-        md,
-        "- End: {end}\n- Boots: {boots}, of at most {max}, in {budget} minutes"
-    );
+    let boots = facts.boots.len();
+    let _ = match (facts.max_boots, facts.budget_minutes) {
+        (Some(max), Some(budget)) => writeln!(
+            md,
+            "- End: {end}\n- Boots: {boots}, of at most {max}, in {budget} minutes"
+        ),
+        _ => writeln!(md, "- End: {end}\n- Boots: {boots}"),
+    };
+    for boot in facts.boots.iter().filter(|boot| boot.bad_state) {
+        let seq = boot.seq;
+        let _ = writeln!(
+            md,
+            "- The state didn't parse: boot {seq:04} keeps it as `state.json.bad`"
+        );
+    }
     let found = facts.logs.iter().filter_map(|log| log.predictions.as_ref());
     let mismatches: usize = found.map(|found| found.mismatches.len()).sum();
     let _ = writeln!(
         md,
         "- Mismatches with the probe's predictions: {mismatches}\n"
     );
+    if let Some(error) = facts.plan_error {
+        block(
+            &mut md,
+            "The runner refused the plan, so the run has no steps:",
+            error,
+        );
+        md += "\n";
+    }
     md += "## Steps\n\n| Step | Stage | Variant | Expect | Result | Boots | First error |\n";
     md += "|---|---|---|---|---|---|---|\n";
     for StepFacts {
@@ -390,9 +414,15 @@ fn failures(md: &mut String, facts: &Facts) {
     }
 }
 
-/// The last lines of a log, `text`, under `title`, in a code block whose fence no line closes.
-/// A last line that a reset cut short ends the block all the same.
+/// The last lines of a log, `text`, under `title`.
 fn excerpt(md: &mut String, title: &str, text: &str) {
+    *md += "\n";
+    block(md, &format!("{title}, its last lines:"), text);
+}
+
+/// `text` after the line `intro`, in a code block whose fence no line of `text` closes, and which
+/// a last line that a reset cut short ends all the same.
+fn block(md: &mut String, intro: &str, text: &str) {
     let ticks = (text.split(|c| c != '`').map(str::len)).max().unwrap_or(0);
     let fence = "`".repeat(ticks.max(2) + 1);
     let cut = if text.is_empty() || text.ends_with('\n') {
@@ -400,10 +430,7 @@ fn excerpt(md: &mut String, title: &str, text: &str) {
     } else {
         "\n"
     };
-    let _ = write!(
-        md,
-        "\n{title}, its last lines:\n\n{fence}text\n{text}{cut}{fence}\n"
-    );
+    let _ = write!(md, "{intro}\n\n{fence}text\n{text}{cut}{fence}\n");
 }
 
 /// Where a boot of hv's log comes from: `hv.log`, or the next boot's copy of the region.

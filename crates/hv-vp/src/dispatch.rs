@@ -17,6 +17,7 @@
 //! VP's translations there are still current.
 
 use vstd::prelude::*;
+use vstd::raw_ptr::{ptr_mut_ref, ptr_ref};
 
 use hv_virt::block::ControlBlock;
 use hv_virt::caps::Caps;
@@ -33,9 +34,11 @@ use crate::exits::{MsrRules, msrs_loadable};
 #[cfg(verus_only)]
 use crate::inputs::lemma_kept_idle;
 use crate::inputs::{restore, take};
-use crate::record::Record;
 #[cfg(verus_only)]
 use crate::record::spec::{checkable, ready};
+use crate::record::{Record, XsaveArea};
+use crate::switch::area_header_ok;
+use crate::vps::xsave::reset_keeping_xmms;
 
 #[cfg(test)]
 mod tests;
@@ -135,13 +138,17 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// block clear, so that any CPU may load it next, unless the VP shut down. The host ends the
 /// dispatch before then, while the VP is still held (`Host::refused`, `Host::ended`). A VP that a
 /// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
-/// running on `cpu`, and refused before anything in its record changes if it was shut down before:
-/// the caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a partition
-/// call finds it running rather than waiting for it. A slot whose VP is parked shut refuses the
-/// dispatch with nothing to return. It counts the runs that entered the VP in the slot. The
-/// directory keeps every parked record idle for CPUs with capabilities `caps`, with the areas that
-/// it reaches. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
-/// keeps telling apart the VPs that ran on the CPU.
+/// running on `cpu`, and refused before anything in its record changes if it was shut down before;
+/// so does one whose XSAVE area, after the run, has a header or MXCSR that XRSTORS wouldn't take
+/// (`switch::area_header_ok`), which no processor's XSAVEC writes. Its area is then always reset
+/// but for its XMM registers, and the run ends as a shutdown, unless its stop is one that hv's
+/// fatal path takes (a machine check or a reset), which stays. The caller parks either VP shut
+/// (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running
+/// rather than waiting for it. A slot whose VP is parked shut refuses the dispatch with nothing to
+/// return. It counts the runs that entered the VP in the slot. The directory keeps every parked
+/// record idle for CPUs with capabilities `caps`, with the areas that it reaches. Since the slot's
+/// key names its VP in the directory, `binding`, the CPU's only one, keeps telling apart the VPs
+/// that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
@@ -244,16 +251,46 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
         host.enter(rec);
         let (stop, handled, entered) = run(cpu, rec, host);
         host.leave(rec);
+        // The area that the run's XSAVEC wrote is the one that the VP's next run loads, so hv
+        // checks that XRSTORS takes its header and MXCSR for the VP's components. No processor
+        // writes one that it doesn't; if one did, the run ends as a shutdown, with the area in its
+        // initial configuration but for the XMM registers, which keep the values that the host's
+        // register page published as it left, so that no parked VP holds an area that hv can't
+        // load. A machine check or malformed nested tables still take hv's fatal path.
+        let ghost run_left = rec.block;
+        let e = rec.limits.features;
+        let area: &XsaveArea = ptr_ref(
+            M::exec_page::<XsaveArea>(rec.xsave),
+            Tracked(rec.xsave_perm.borrow()),
+        );
+        let lost = !area_header_ok(area, e);
+        if lost {
+            let bytes: &mut XsaveArea = ptr_mut_ref(
+                M::exec_page::<XsaveArea>(rec.xsave),
+                Tracked(rec.xsave_perm.borrow_mut()),
+            );
+            reset_keeping_xmms(bytes, e);
+            rec.block.set_activity(Activity::Shutdown);
+        }
         let ghost left = rec.block;
         cpu.clear(&mut rec.block);
         proof {
             assert(ok ==> checkable(*rec, caps)) by {
                 if ok {
+                    assert(ready(run_left, caps));
                     assert(ready(left, caps));
                 }
             }
         }
         rec.last_cpu = Some(binding.cpu);
+        let stop = match stop {
+            Stop::MachineCheck | Stop::Reset => stop,
+            _ => if lost {
+                Stop::Shutdown
+            } else {
+                stop
+            },
+        };
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);
         }
