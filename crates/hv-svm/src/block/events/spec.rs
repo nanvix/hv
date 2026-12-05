@@ -106,8 +106,9 @@ pub open spec fn interrupted(info: u64, insn: Option<Decoded>) -> Option<Injecti
 /// The event whose delivery the exit of guest `g` interrupted (`Block::note_exit`), which entered
 /// at RIP `entry_rip` and exited at RIP `rip` with EXITINTINFO `info`, given the instruction at RIP
 /// if the event `needs_insn`: the guest's injection, exactly as planned, if it's the injection's
-/// (`untaken`), and otherwise the event that EXITINTINFO reports (`interrupted`). Some exactly when V
-/// is set, as hv-virt's `ExitInfo::interrupted` asks (`proofs::lemma_interrupted_iff_valid`).
+/// (`untaken`), and otherwise the event that EXITINTINFO reports (`interrupted`). Some exactly
+/// when V is set, as hv-virt's `ExitInfo::interrupted` asks
+/// (`proofs::lemma_interrupted_iff_valid`).
 pub open spec fn exit_interrupted(
     g: Guest,
     entry_rip: u64,
