@@ -117,6 +117,11 @@ new model, so each goes to the owner for approval, and they go as one item (orch
    write; whether a guest #PF or a nested fault comes first; and the guest-physical width, a reading for the owner.
 9. **Instruction encodings** (APM Vol. 3), generic x86 in `hv_hwspec::insn`: the opcodes, prefixes, and lengths of
    the instructions that the decoder completes.
+10. **Control-register writes** (§3.1, §5.5.3, §14.6, §15.16, and Vol. 3's MOV CRn and CLTS): which of a guest's
+    MOVs to CR0 and CR4 fault on AMD, what CLTS leaves in CR0, and which writes flush the TLB natively or oblige a VMM
+    that completes them to flush, so that `hv-svm` completes the writes that don't exit as the processor would. The
+    APM leaves some outcomes open, such as writes to CR0's reserved bits, and hv refuses those, a reading for the
+    owner.
 
 ## Layers and their interfaces
 
@@ -181,8 +186,8 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   policy use VMX's CR-exit model. They move to the interface's statement of when a CR write exits: `hv-virt`'s
   `Owned::write_exits`, `lmsw_exits`, and `clts_exits` (#1545), which `Processor::enter` promises and `hv-vmx` proves
   from VMX's model. The SVM backend meets it by completing, itself, every MOV to CR0 or CR4, LMSW, and CLTS that
-  doesn't exit, with the processor's checks and TLB flushes, against hv-hwspec's model of AMD's control registers
-  (hwspec, for the owner).
+  doesn't exit, with the processor's checks and TLB flushes, against hv-hwspec's model of control-register writes
+  ([models](#hardware-models), item 10).
 - **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
   the nested format after the chain, and the root's identity NPT is built against them
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache

@@ -96,9 +96,18 @@ than a VMCB field:
   - **Reads:** the CR0 read intercept, which also catches SMSW, and the CR4 read intercept are on only while an owned
     bit's shadow differs from the VMCB's register, as KVM does; otherwise the register holds what a read returns.
   - The backend completes, itself, exactly the accesses that VMX would run natively: reads, which return the
-    shadow's bits where hv owns them, and writes that leave every owned bit as its shadow has it. It reports every
-    other write as the interface's CR-access exit, which hv's handlers take as on VMX. This costs exits that VMX
-    avoids, only for the registers where hv owns bits.
+    shadow's bits where hv owns them, and writes that leave every owned bit as its shadow has it, which are the
+    writes that the interface says don't exit (`Owned::write_exits`, `lmsw_exits`, and `clts_exits`). It reports
+    every other write as the interface's CR-access exit, which hv's handlers take as on VMX. This costs exits that
+    VMX avoids, only for the registers where hv owns bits.
+  - A completed write does what the processor would have, by hv-hwspec's model of control-register writes
+    ([models](svm-backend.md#hardware-models), item 10). The processor checks a write's faults before the intercept
+    (Table 15-7), so the backend raises #GP itself only for the CR4 bits of features that hv hides from the guest,
+    and refuses as unsupported the writes whose outcome the APM leaves open. CR0 takes ET, and EFER.LMA follows PG
+    under LME. The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's
+    software rule makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's
+    PGE, PAE, and PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE
+    paging's PDPT entries are checked as the processor translates, so a completed write reads none.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
   the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX.
 - **Activity:** the VMCB has no activity state, so every entry starts the guest active. A guest that halts
