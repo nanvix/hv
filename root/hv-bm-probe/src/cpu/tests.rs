@@ -1,0 +1,156 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use std::fs;
+use std::path::Path;
+
+use super::{RANGE, collect, read};
+use crate::Ctx;
+use crate::testing::{FakeCpu, ctx, file, scratch};
+
+/// Two CPUs of a hybrid part with no hypervisor: a P-core with x2APIC ID 0 and an E-core with 8.
+fn hybrid() -> FakeCpu {
+    let mut cpu = FakeCpu::default();
+    for (n, core_type, x2apic_id) in [(0, 0x40, 0), (1, 0x20, 8)] {
+        let leaves = [
+            // The last basic leaf is 1FH, and the vendor "GenuineIntel".
+            ((0x0, 0), [0x1f, 0x756e_6547, 0x6c65_746e, 0x4965_6e69]),
+            // Family 6, model 9AH, stepping 3.
+            ((0x1, 0), [0x0009_06a3, 0, 0, 0]),
+            // Two caches; then subleaf 2, of cache type 0, ends them.
+            ((0x4, 0), [0x121, 0, 0, 0]),
+            ((0x4, 1), [0x122, 0, 0, 0]),
+            ((0x4, 3), [0x143, 0, 0, 0]),
+            // Leaf 7's last subleaf is 2: hybrid, IBRS_IBPB, and ARCH_CAPABILITIES.
+            ((0x7, 0), [2, 0, 0, (1 << 15) | (1 << 26) | (1 << 29)]),
+            ((0x7, 2), [0, 0, 0, 0x1f]),
+            ((0x7, 3), [0, 0, 0, 0xff]),
+            // The SMT and core levels; then subleaf 2, of level type 0, ends them.
+            ((0xb, 0), [1, 1, 0x100, x2apic_id]),
+            ((0xb, 1), [4, 8, 0x201, x2apic_id]),
+            ((0xb, 2), [0, 0, 0x2, x2apic_id]),
+            // The XSAVE components 0, 1, and 9.
+            ((0xd, 0), [0x2e7, 0xa88, 0xa88, 0]),
+            ((0xd, 1), [0xf, 0, 0x1900, 0]),
+            ((0xd, 9), [8, 0xa80, 0, 0]),
+            ((0x1a, 0), [core_type << 24, 0, 0, 0]),
+            // The TMUL leaf's subleaf 1, with AMX-FP8.
+            ((0x1e, 1), [0x10, 0, 0, 0]),
+            ((0x8000_0000, 0), [0x8000_0008, 0, 0, 0]),
+            ((0x8000_0008, 0), [0x3027, 0x1234, 0, 0]),
+        ];
+        for ((leaf, subleaf), registers) in leaves {
+            cpu.leaves.insert((n, leaf, subleaf), registers);
+        }
+    }
+    cpu
+}
+
+/// A context on `cpu`, whose CPUs 0 and 1 are online.
+fn machine(dir: &Path, cpu: FakeCpu) -> Ctx {
+    file(dir, "/root/sys/devices/system/cpu/online", "0-1\n");
+    Ctx {
+        cpu: Box::new(cpu),
+        ..ctx(dir)
+    }
+}
+
+#[test]
+fn reads_each_leafs_subleaves_as_the_leaf_says() {
+    let leaves = read(&hybrid(), 1).unwrap();
+    for read in [
+        (4, 1),
+        (7, 1),
+        (7, 2),
+        (0xb, 1),
+        (0xd, 9),
+        (0x1e, 1),
+        (0x1f, 0),
+    ] {
+        assert!(leaves.contains_key(&read), "{read:x?}");
+    }
+    for skipped in [(4, 2), (4, 3), (7, 3), (0xb, 2), (0xd, 2), (0x4000_0000, 0)] {
+        assert!(!leaves.contains_key(&skipped), "{skipped:x?}");
+    }
+    assert!(leaves.contains_key(&(0x8000_0008, 0)) && !leaves.contains_key(&(0x8000_0009, 0)));
+}
+
+#[test]
+fn reads_a_hypervisors_leaves_only_under_one() {
+    let mut cpu = hybrid();
+    cpu.leaves.insert((0, 0x1, 0), [0x0009_06a3, 0, 1 << 31, 0]);
+    cpu.leaves
+        .insert((0, 0x4000_0000, 0), [0x4000_0001, 0, 0, 0]);
+    cpu.leaves
+        .insert((1, 0x4000_0000, 0), [0x4000_0001, 0, 0, 0]);
+    let hypervisor = |n| {
+        read(&cpu, n)
+            .unwrap()
+            .into_keys()
+            .filter(|(leaf, _)| leaf >> 28 == 4)
+    };
+    let leaves: Vec<_> = hypervisor(0).collect();
+    assert_eq!(leaves, [(0x4000_0000, 0), (0x4000_0001, 0)]);
+    assert_eq!(hypervisor(1).count(), 0);
+}
+
+#[test]
+fn reads_only_the_first_leaf_of_a_range_whose_last_is_outside_it() {
+    let mut cpu = hybrid();
+    cpu.leaves.insert((0, 0x8000_0000, 0), [0x1f, 0, 0, 0]);
+    let leaves = read(&cpu, 0).unwrap();
+    let extended: Vec<_> = leaves
+        .into_keys()
+        .filter(|(leaf, _)| leaf >> 31 == 1)
+        .collect();
+    assert_eq!(extended, [(0x8000_0000, 0)]);
+}
+
+#[test]
+fn reads_the_first_leaves_of_a_range_longer_than_the_probe_reads() {
+    let mut cpu = hybrid();
+    cpu.leaves.insert((0, 0x8000_0000, 0), [u32::MAX, 0, 0, 0]);
+    let leaves = read(&cpu, 0).unwrap();
+    let extended: Vec<_> = leaves.into_keys().map(|(leaf, _)| leaf).collect();
+    assert_eq!(extended.last(), Some(&(0x8000_0000 + RANGE - 1)));
+    assert!(extended.contains(&0x8000_0008));
+}
+
+#[test]
+fn records_each_cpus_leaves() {
+    let dir = scratch("cpu-records");
+    collect(&machine(&dir, hybrid())).unwrap();
+    for n in 0..2 {
+        let dump = fs::read_to_string(dir.join(format!("out/cpuid/cpu{n}.txt"))).unwrap();
+        let line =
+            "   0x00000004 0x01: eax=0x00000122 ebx=0x00000000 ecx=0x00000000 edx=0x00000000";
+        assert!(dump.lines().any(|l| l == line), "{dump}");
+        assert_eq!(dump.lines().count(), read(&hybrid(), n).unwrap().len());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn leaves_out_a_cpu_whose_cpuid_fails() {
+    let dir = scratch("cpu-broken");
+    let mut cpu = hybrid();
+    cpu.broken.push(1);
+    let error = format!("{:#}", collect(&machine(&dir, cpu)).unwrap_err());
+    assert!(error.starts_with("CPUID failed on CPU 1 ("), "{error}");
+    assert!(dir.join("out/cpuid/cpu0.txt").exists() && !dir.join("out/cpuid/cpu1.txt").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn drops_the_dumps_of_an_earlier_run() {
+    let dir = scratch("cpu-earlier");
+    file(&dir, "/out/cpuid/cpu7.txt", "a CPU that is now offline\n");
+    collect(&machine(&dir, hybrid())).unwrap();
+    let mut dumps: Vec<_> = fs::read_dir(dir.join("out/cpuid"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    dumps.sort();
+    assert_eq!(dumps, ["cpu0.txt", "cpu1.txt"]);
+    fs::remove_dir_all(dir).unwrap();
+}
