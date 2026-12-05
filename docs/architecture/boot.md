@@ -211,10 +211,16 @@ Each IOMMU goes through the same steps:
 Only then does hv treat its own memory as DMA-protected, as once VT-d's units are up.
 
 **At run time,** hv invalidates after every change to the device table or the domain's tables, including an entry
-going from not present to present, which the IOMMU may hold as a fault. A changed entry gets INVALIDATE_DEVTAB_ENTRY,
-and a table change INVALIDATE_IOMMU_PAGES for the domain. hv then waits for the sequence's own COMPLETION_WAIT, which
-also drains the DMA that relied on what was invalidated (§2.4.11.2). Until `amdvi` models their order (§2.4.11.1), a
-COMPLETION_WAIT sits between an INVALIDATE_DEVTAB_ENTRY and a later INVALIDATE_IOMMU_PAGES.
+going from not present to present, which the IOMMU may hold as a fault.
+- A table change gets INVALIDATE_IOMMU_PAGES for the domain.
+- A changed device-table entry gets INVALIDATE_DEVTAB_ENTRY. That command leaves cached translations alone (§2.4.2),
+  and `amdvi`'s cache model lets them keep the IR and IW that they were filled with. So an entry whose translation
+  fields, permissions, or DomainID change also gets INVALIDATE_IOMMU_PAGES for its old domain.
+
+hv then waits for the sequence's own COMPLETION_WAIT, which also drains the DMA that relied on what was invalidated
+(§2.4.11.2). Until `amdvi` models their order (§2.4.11.1), a COMPLETION_WAIT sits between an INVALIDATE_DEVTAB_ENTRY
+and a later INVALIDATE_IOMMU_PAGES. In v0, the entries change only at boot, and the domain's tables only as deposits
+and withdrawals move pages between the root and hv.
 
 ## The BootInfo hand-off
 
