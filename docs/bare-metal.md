@@ -486,8 +486,10 @@ starts every fatal report with `hv: error: fatal error; hv stops`, which nothing
 error line after it is the cause, such as `hv refuses to start: …`, or the marker itself when hv logged nothing after
 it. The runner skips the lines that hv replays from the boot before (`previous boot: `), and reads no other error
 line as a stop. hv adopts the persistent log region only once BootInfo is valid, so a boot that stopped before then
-leaves nothing there: a lost boot without the marker stopped that early or hung, which section 11 tells. A
-`hv refuses to start: ` line without the marker still counts as a refusal.
+leaves nothing of its own there: the region still holds the log of the boot before it, marker and all, and only the
+region's count, unchanged since the lost boot's own copy, shows that it's stale ([`prevlog.bin`](#prevlogbin)). A
+lost boot without a marker of its own stopped that early or hung, which section 11 tells. A `hv refuses to start: `
+line without the marker still counts as a refusal.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\`, all but the current boot's, which becomes `boot\0000`, and then starts a new state.
