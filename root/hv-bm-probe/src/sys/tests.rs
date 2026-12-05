@@ -3,7 +3,9 @@
 
 use std::fs;
 
-use super::{Cpu, Failures, Native, ONLINE, cpus, exists, list, parse_cpus, path, read, text};
+use super::{
+    Cpu, Failures, Native, ONLINE, cpus, exists, kmsg, list, parse_cpus, path, read, text,
+};
 use crate::testing::{file, scratch};
 
 #[test]
