@@ -117,11 +117,6 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         unsafe { vmx::start(cpu) };
         // SAFETY: as for `vmx::start`.
         unsafe { svm::start(cpu) };
-        #[cfg(feature = "test-svm")]
-        // SAFETY: this is the CPU's own data, after `svm::start`, and it isn't online yet.
-        unsafe {
-            svm_guest::run(cpu)
-        };
         #[cfg(feature = "test-vmx")]
         // SAFETY: this is the CPU's own data, and it isn't online yet.
         unsafe {
@@ -129,6 +124,11 @@ extern "C" fn ap_main(cpu: &'static PerCpu, root: u64) -> ! {
         };
         mitigation::enumerate(cpu);
         mitigation::settle(cpu);
+        #[cfg(feature = "test-svm")]
+        // SAFETY: this is the CPU's own data, after `svm::start`, and it isn't online yet.
+        unsafe {
+            svm_guest::run(cpu)
+        };
         #[cfg(feature = "test-child")]
         // SAFETY: this is the CPU's own data, and it isn't online yet, so nothing else holds its
         // VMX state.

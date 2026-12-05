@@ -7,10 +7,12 @@
 //! the APs. Each CPU first stores its own state in its host VMCB, which the trampoline loads back
 //! after each exit. Then its guest is gated once, kicked once, which makes it exit with an NMI
 //! before its first instruction, and run to its CPUID and, past it, to its VMMCALL, with every
-//! mitigation that the CPU supports. Its VMCB sets the intercepts that every VMCB of hv's does
+//! mitigation that the CPU supports. Where the CPU takes a guest value of IA32_SPEC_CTRL other than
+//! hv's, the guest then reads the value that its entry loaded, writes another, which its exit
+//! saves while hv gets its own back, and reads that one after the next entry. Its VMCB sets the intercepts that every VMCB of hv's does
 //! (hv-svm's `Vectors`), and runs it on nested page tables that map only its code page, at a low
 //! guest-physical address. The CPUs share the code page, the nested tables, and permission maps
-//! that intercept every port and MSR, all in hv's image, which the bootstrap processor builds
+//! that intercept every port and every MSR but IA32_SPEC_CTRL, all in hv's image, which the bootstrap processor builds
 //! before any CPU runs the guest. Each CPU records how its runs went, and the bootstrap processor
 //! logs it once the APs are online, so that an AP's start doesn't wait for the console.
 
@@ -62,6 +64,17 @@ const GUEST_CODE: [u8; 10] = [0x66, 0x01, 0xcb, 0x0f, 0xa2, 0x0f, 0x01, 0xd9, 0x
 const CPUID_RIP: u64 = 3;
 const VMMCALL_RIP: u64 = 5;
 
+/// The guest's IA32_SPEC_CTRL code, at `SPEC_RIP` in its page: RDMSR, VMMCALL, WRMSR, VMMCALL,
+/// RDMSR, VMMCALL, then a loop.
+const SPEC_CODE: [u8; 17] = [
+    0x0f, 0x32, 0x0f, 0x01, 0xd9, 0x0f, 0x30, 0x0f, 0x01, 0xd9, 0x0f, 0x32, 0x0f, 0x01, 0xd9, 0xeb,
+    0xfe,
+];
+const SPEC_RIP: u64 = 0x10;
+
+/// The length of VMMCALL.
+const VMMCALL_LEN: u64 = 3;
+
 /// The guest-physical address of the guest's code page, which is its CS base.
 const CODE_GPA: u64 = 0x1000;
 
@@ -70,8 +83,9 @@ const EXIT_NMI: u64 = 0x61;
 const EXIT_CPUID: u64 = 0x72;
 const EXIT_VMMCALL: u64 = 0x81;
 
-/// The registers that the guest adds, by number.
+/// The registers that the guest adds, and that RDMSR and WRMSR read, by number.
 const RCX: usize = 1;
+const RDX: usize = 2;
 const RBX: usize = 3;
 
 /// The MSRs that the mitigations use.
@@ -84,12 +98,13 @@ fn page(i: usize) -> u64 {
     physical(unsafe { &raw const PAGES[i] } as u64)
 }
 
-/// A filter policy under which every MSR access and every port exits.
+/// A filter policy under which every port exits, and every MSR access but IA32_SPEC_CTRL's, which
+/// the guest reads and writes natively.
 struct Exits;
 
 impl FilterPolicy for Exits {
-    fn msr_exits(&self, _msr: u32, _write: bool) -> bool {
-        true
+    fn msr_exits(&self, msr: u32, _write: bool) -> bool {
+        msr != IA32_SPEC_CTRL
     }
 
     fn port_exits(&self, _port: u16) -> bool {
@@ -115,7 +130,11 @@ pub fn build() {
     }
     // SAFETY: as above; the code page is the shared page `CODE`.
     let code = unsafe { &mut (*pages)[CODE].0 };
-    for (i, byte) in GUEST_CODE.iter().enumerate() {
+    let spec = SPEC_CODE
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (SPEC_RIP as usize + i, b));
+    for (i, byte) in GUEST_CODE.iter().enumerate().chain(spec) {
         code[i / 8] |= u64::from(*byte) << (8 * (i % 8));
     }
     let maps = &raw mut MAPS;
@@ -218,6 +237,40 @@ fn mitigations() -> Switch {
     }
 }
 
+/// Another value of IA32_SPEC_CTRL than `first` that the CPU takes, for the guest to write: hv's,
+/// `host`, with STIBP (bit 1) or SSBD (bit 2) flipped where the MSR holds that, or hv's itself.
+fn second_spec_ctrl(host: u64, first: u64) -> u64 {
+    for control in [2, 4] {
+        let value = host ^ control;
+        if value == first {
+            continue;
+        }
+        // SAFETY: as in `mitigations`; STIBP and SSBD only restrict speculation, and hv's value
+        // goes back below.
+        let written = unsafe { msr::try_write(IA32_SPEC_CTRL, value) };
+        // SAFETY: as above.
+        let read = unsafe { msr::try_read(IA32_SPEC_CTRL) };
+        // SAFETY: as above, with the value that the CPU held.
+        let _ = unsafe { msr::try_write(IA32_SPEC_CTRL, host) };
+        if written && read == Some(value) {
+            return value;
+        }
+    }
+    host
+}
+
+/// What the guest saw of its IA32_SPEC_CTRL (`run`): the value that its first entry loaded, the
+/// one that it wrote, `second`, as its exit saved it, and the one that its next entry loaded; and
+/// whether each of its three runs exited for its VMMCALL with hv's value back.
+#[derive(Clone, Copy)]
+struct Spec {
+    second: u64,
+    loaded: u64,
+    saved: u64,
+    reloaded: u64,
+    exits: bool,
+}
+
 /// How the guest's runs went on a CPU, which the CPU records before it comes online (`run`), and
 /// the bootstrap processor logs once the APs are online (`report`).
 #[derive(Clone, Copy)]
@@ -229,10 +282,11 @@ struct Outcome {
     sum: bool,
     spec_ctrl: bool,
     /// The CPU switched IA32_SPEC_CTRL itself, through the VMCB (GuestSpecCtrl); the guest's value
-    /// that the hook chose, and read back after the runs; and the MSR after the runs.
+    /// that the hook chose; what the guest saw of it, where the CPU took a value other than hv's;
+    /// and the MSR after the runs.
     hardware: bool,
     chosen: u64,
-    read_back: u64,
+    spec: Option<Spec>,
     after: Option<u64>,
     kick_taken: bool,
     switch: Switch,
@@ -260,8 +314,9 @@ static mut OUTCOMES: [Option<Outcome>; MAX_CPUS] = [None; MAX_CPUS];
 ///
 /// # Safety
 ///
-/// `cpu` is the data of the CPU that runs this, which calls it once, after `svm::start` and before
-/// it comes online, and after the bootstrap processor's `build`.
+/// `cpu` is the data of the CPU that runs this, which calls it once, after `svm::start` and
+/// `mitigation::settle`, which establishes what the trampoline's barriers need, before it comes
+/// online, and after the bootstrap processor's `build`.
 pub unsafe fn run(cpu: &PerCpu) {
     // SAFETY: this is the CPU's own data, and it isn't online yet.
     if unsafe { cpu.svm() }.is_none() {
@@ -313,16 +368,49 @@ pub unsafe fn run(cpu: &PerCpu) {
     let second = enter(None, None);
     let vmmcall = (vmcb().control.exit_code, vmcb().save.rip);
     let sum = gprs.regs[RBX] as u32 == 0x1335_5779 && gprs.regs[RCX] == 0x1234_5678;
-    // SAFETY: as in `mitigations`. The guest never reaches IA32_SPEC_CTRL, whose accesses exit, so
-    // the exits read back the value that the entries gave it.
-    let after = unsafe { msr::try_read(IA32_SPEC_CTRL) };
-    let read_back = if hardware {
-        vmcb().save.spec_ctrl
-    } else {
-        switch.guest_spec_ctrl
+    let host_spec_ctrl = switch.host_spec_ctrl;
+    // One run of the guest's IA32_SPEC_CTRL code to its next VMMCALL, past which it moves the
+    // guest: whether it exited there with hv's value back.
+    let mut spec_entry = |gprs: &mut Gprs, switch: &mut Switch| {
+        // SAFETY: as for `enter`'s entries; the guest's code also reads and writes
+        // IA32_SPEC_CTRL, with values that the CPU takes.
+        let e = unsafe { svm::vmrun(gprs, guest_pa, host_pa, None, switch, None) };
+        // SAFETY: as in `mitigations`.
+        let now = unsafe { msr::try_read(IA32_SPEC_CTRL) };
+        let exited = e == Entry::Exited && vmcb().control.exit_code == EXIT_VMMCALL;
+        vmcb().save.rip += VMMCALL_LEN;
+        exited && now == Some(host_spec_ctrl)
     };
-    let spec_ctrl =
-        !switch.spec_ctrl || (read_back == chosen && after == Some(switch.host_spec_ctrl));
+    let spec = (switch.spec_ctrl && chosen != host_spec_ctrl).then(|| {
+        let second = second_spec_ctrl(host_spec_ctrl, chosen);
+        vmcb().save.rip = SPEC_RIP;
+        // RDMSR and WRMSR take the MSR in ECX and the value in EDX:EAX, and the VMCB holds RAX.
+        (gprs.regs[RCX], gprs.regs[RDX]) = (u64::from(IA32_SPEC_CTRL), 0);
+        let read = spec_entry(&mut gprs, &mut switch);
+        let loaded = vmcb().save.rax & 0xffff_ffff;
+        (vmcb().save.rax, gprs.regs[RDX]) = (second, 0);
+        let written = spec_entry(&mut gprs, &mut switch);
+        let saved = if hardware {
+            vmcb().save.spec_ctrl
+        } else {
+            switch.guest_spec_ctrl
+        };
+        let reread = spec_entry(&mut gprs, &mut switch);
+        let reloaded = vmcb().save.rax & 0xffff_ffff;
+        Spec {
+            second,
+            loaded,
+            saved,
+            reloaded,
+            exits: read && written && reread,
+        }
+    });
+    // SAFETY: as in `mitigations`.
+    let after = unsafe { msr::try_read(IA32_SPEC_CTRL) };
+    let seen = spec.is_none_or(|s| {
+        s.exits && s.loaded == chosen && s.saved == s.second && s.reloaded == s.second
+    });
+    let spec_ctrl = !switch.spec_ctrl || (seen && after == Some(host_spec_ctrl));
     let outcome = Outcome {
         entries: [gated, kicked, first, second],
         nmi,
@@ -332,7 +420,7 @@ pub unsafe fn run(cpu: &PerCpu) {
         spec_ctrl,
         hardware,
         chosen,
-        read_back,
+        spec,
         after,
         kick_taken: !cpu.kick.load(Ordering::Acquire),
         switch,
@@ -376,10 +464,14 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 cpu.index, o.switch.ibpb
             );
         } else {
+            let (second, loaded, saved, reloaded, exits) = o.spec.map_or((0, 0, 0, 0, true), |s| {
+                (s.second, s.loaded, s.saved, s.reloaded, s.exits)
+            });
             error!(
                 "SVM: CPU {}: the guest's runs went wrong: {:?}, exits {:x?}, {:x?}, {:x?}, \
-                 registers added {}, IA32_SPEC_CTRL switched {} (by the CPU {}, the guest's {:#x}, \
-                 read back {:#x}, hv's {:#x}, then {:x?}), kick taken {}",
+                 registers added {}, IA32_SPEC_CTRL switched {} (by the CPU {}, the guest's {:#x} \
+                 then {:#x}: it read {:#x}, its exit saved {:#x}, it read {:#x} again, its exits \
+                 gave hv's back {}; hv's {:#x}, then {:x?}), kick taken {}",
                 cpu.index,
                 o.entries,
                 o.nmi,
@@ -389,7 +481,11 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 o.spec_ctrl,
                 o.hardware,
                 o.chosen,
-                o.read_back,
+                second,
+                loaded,
+                saved,
+                reloaded,
+                exits,
                 o.switch.host_spec_ctrl,
                 o.after,
                 o.kick_taken

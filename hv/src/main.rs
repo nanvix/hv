@@ -235,11 +235,6 @@ extern "C" fn main(boot_info: u64) -> ! {
     // SVM in its place, on a processor that has it.
     // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
     unsafe { svm::start(cpu) };
-    #[cfg(feature = "test-svm")]
-    // SAFETY: this is the bootstrap processor's data, after `svm::start`, and it isn't online yet.
-    unsafe {
-        svm_guest::run(cpu)
-    };
     #[cfg(feature = "test-vmx")]
     // SAFETY: this is the bootstrap processor's data.
     unsafe {
@@ -255,6 +250,11 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::recover_general_protection();
     mitigation::enumerate(cpu);
     mitigation::settle(cpu);
+    #[cfg(feature = "test-svm")]
+    // SAFETY: this is the bootstrap processor's data, after `svm::start`, and it isn't online yet.
+    unsafe {
+        svm_guest::run(cpu)
+    };
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
     locks::check_cpus(boot.unsafe_settings);
