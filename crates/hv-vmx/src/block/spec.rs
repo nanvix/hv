@@ -163,6 +163,18 @@ pub proof fn lemma_regs(r: Reg)
     set_int_range(0, 71).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
 }
 
+/// The view maps only well-formed registers: `regs` holds the registers numbered 0 to 70, each of
+/// which is well-formed.
+pub proof fn lemma_regs_wf(r: Reg)
+    requires
+        regs().contains(r),
+    ensures
+        r.wf(),
+{
+    lemma_int_range(0, 71);
+    set_int_range(0, 71).lemma_map_by_contains(|i: int| numbered_reg(i), |r: Reg| reg_number(r), r);
+}
+
 /// Block `new` is `old` with register `r` set to `v`: `r` reads `v`, the other registers read as
 /// before, and the rest of the shadow that hv-virt sees is unchanged; only the interrupt shadow's
 /// kind may change (`same_blocking`). Opaque, so that callers frame a register by name rather

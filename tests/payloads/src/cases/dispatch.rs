@@ -6,7 +6,8 @@
 //! reserved bit, and one whose pages are misaligned, the same page, or not the root's RAM, before
 //! it reads any input: the call fails with a status that says why and has no effect, and a refused
 //! rep call reports the rep that it would have started from. The diagnostics calls are the
-//! dispatcher's own: LogRead reads hv's log ring, and Stats reads hv's counters and a child's.
+//! dispatcher's own: LogRead reads hv's log ring, and Stats reads hv's counters, its VM exits by
+//! reason, its frame table's census, and a child's counters.
 
 use hv_abi::diag::{LOG_READ_MAX, StatsScope};
 use hv_abi::hypercall::{CallCode, CallResult, Control, Status};
@@ -23,10 +24,6 @@ static POOL: Frames<1> = Frames::new();
 const NOWHERE: u64 = !0xfff;
 /// A partition ID above the most partitions that hv can hold, 16,384.
 const NOBODY: u64 = 0xffff_ffff;
-/// The codes after the last call of each class, and two codes of classes without calls.
-const UNKNOWN_CODES: [u16; 8] = [
-    0x0000, 0x0006, 0x0107, 0x0208, 0x0303, 0x0404, 0x0503, 0xffff,
-];
 /// A bit of each of the control word's reserved fields: bits 31:17, 47:44, and 63:60.
 const RESERVED_BITS: [u64; 4] = [1 << 17, 1 << 31, 1 << 44, 1 << 63];
 /// How many LogRead calls the case makes to reach the end of the log: the ring holds 64 KiB, and a
@@ -34,6 +31,8 @@ const RESERVED_BITS: [u64; 4] = [1 << 17, 1 << 31, 1 << 44, 1 << 63];
 const LOG_READS: usize = 32;
 /// The offset of the log bytes in LogRead's output, after its header.
 const LOG_BYTES: usize = 24;
+/// VMCALL's basic exit reason (Intel SDM Vol. 3C, Appendix C): its index in Stats' exits scope.
+const VMCALL_EXIT: usize = 18;
 
 pub fn run(h: &mut Harness) {
     if !hypercall::ready(h, "the dispatcher's checks") {
@@ -53,7 +52,7 @@ pub fn run(h: &mut Harness) {
 fn control_words(h: &mut Harness) {
     let log_read = Control::simple(CallCode::LOG_READ);
     let (input, output) = (hypercall::write_input([0]), hypercall::output_page());
-    let codes_fail = UNKNOWN_CODES.iter().all(|&code| {
+    let codes_fail = unknown_codes().all(|code| {
         refused(Control(code.into()), input, output) == Some((Status::INVALID_HYPERCALL_CODE, 0))
     });
     h.check(
@@ -118,6 +117,21 @@ fn control_words(h: &mut Harness) {
             refused(c, input, output) == Some((Status::INVALID_HYPERCALL_INPUT, start))
         }),
     );
+}
+
+/// Codes that name no call: 0 and 0xffff, and the code after the last call of each class that has
+/// calls, by hv-abi's list of the calls (`CallCode::CALLS`), which hv-hypercall's tests check
+/// against the dispatcher's.
+fn unknown_codes() -> impl Iterator<Item = u16> {
+    let past_last = (0..=u8::MAX).filter_map(|class| {
+        CallCode::CALLS
+            .iter()
+            .filter(|call| call.class() == class)
+            .map(|call| call.0)
+            .max()?
+            .checked_add(1)
+    });
+    [0x0000, 0xffff].into_iter().chain(past_last)
 }
 
 /// Pages that are misaligned, the same page, or not the root's RAM.
@@ -226,13 +240,16 @@ fn log_read(h: &mut Harness) {
     );
 }
 
-/// Stats: hv's counters as the pool and the children change, and a child's.
+/// Stats: hv's counters as the pool and the children change, its VM exits and frame census, and a
+/// child's.
 fn stats(h: &mut Harness) {
-    let malformed: [(u64, u32, u32); 4] = [
-        (0, 0, 3),
+    let malformed: [(u64, u32, u32); 6] = [
+        (0, 0, StatsScope::FRAMES.0 + 1),
         (1, 0, StatsScope::HV.0),
         (0, 1, StatsScope::HV.0),
         (NOBODY, 1, StatsScope::PARTITION.0),
+        (1, 0, StatsScope::EXITS.0),
+        (0, 1, StatsScope::FRAMES.0),
     ];
     h.check(
         "Stats fails with INVALID_PARAMETER for an unknown scope, or an ID that the scope doesn't \
@@ -248,6 +265,11 @@ fn stats(h: &mut Harness) {
             && stats_call(NOBODY, 0, StatsScope::PARTITION.0) == Err(Status::INVALID_PARTITION_ID)
             && stats_call(NOBODY, 0, StatsScope::VP.0) == Err(Status::INVALID_PARTITION_ID),
     );
+    let (first, second) = (root_vmcalls(), root_vmcalls());
+    h.check(
+        "Stats' exits scope counts the root's VMCALLs, the first Stats call's among them",
+        matches!((first, second), (Ok(a), Ok(b)) if a < b),
+    );
     let drained = hypercall::drain();
     let empty = hv_stats();
     h.check(
@@ -260,6 +282,10 @@ fn stats(h: &mut Harness) {
     h.check(
         "Stats counts a deposited page in the pool, free",
         deposited == (Status::SUCCESS, 1) && pooled.is_ok_and(|s| s[1] == 1 && s[2] == 1),
+    );
+    h.check(
+        "Stats' frames scope puts each frame in one class, with the deposited page free in the pool",
+        frame_stats().is_ok_and(|f| f[1..].iter().sum::<u64>() == f[0] && f[4] == 1 && f[5] == 0),
     );
     let Ok(child) = hypercall::create(0) else {
         h.check(
@@ -343,4 +369,27 @@ fn stats_call(partition: u64, vp: u32, scope: u32) -> Result<[u64; 4], Status> {
 /// hv's counters: the children, the pool's frames, its free ones, and the log's bytes.
 fn hv_stats() -> Result<[u64; 4], Status> {
     stats_call(0, 0, StatsScope::HV.0)
+}
+
+/// Stats of hv-wide `scope`, for no partition or VP: the output page then holds its counters.
+fn hv_scope(scope: StatsScope) -> Result<(), Status> {
+    let input = [0, u64::from(scope.0) << 32];
+    // SAFETY: Stats writes only the output page.
+    let regs = unsafe { hypercall::paged(Control::simple(CallCode::STATS), input) };
+    match hypercall::outcome(regs) {
+        (Status::SUCCESS, 0) => Ok(()),
+        (status, _) => Err(status),
+    }
+}
+
+/// The VMCALLs of the root's VPs that Stats' exits scope counts: the root's count of VMCALL's exit
+/// reason, the first of the reason's two words.
+fn root_vmcalls() -> Result<u64, Status> {
+    hv_scope(StatsScope::EXITS).map(|()| hypercall::output(2 * VMCALL_EXIT))
+}
+
+/// Stats' frames scope: the frames, then those of hv, the root alone, the root shared with a child,
+/// the pool free and with metadata, and the reserved ones.
+fn frame_stats() -> Result<[u64; 7], Status> {
+    hv_scope(StatsScope::FRAMES).map(|()| core::array::from_fn(hypercall::output))
 }

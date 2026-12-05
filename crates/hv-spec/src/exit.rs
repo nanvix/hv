@@ -64,15 +64,16 @@ pub enum Exit {
     /// An access to an MSR that the partition's policy covers: a WRMSR, of EDX:EAX, if `write`,
     /// else a RDMSR.
     Msr { msr: nat, write: bool },
-    /// A VMX instruction: hv injects #UD.
+    /// A VMX instruction, or under SVM one of INVLPGB, RDPRU, and the SVM instructions other than
+    /// VMMCALL: hv injects #UD.
     VmxInstruction,
     /// The VMX preemption timer.
     PreemptionTimer,
     /// One of the root's other intercepts (§4.3, §4.7): MTRR accesses, microcode loads
-    /// (blocked), ACPI sleep requests (refused), GETSEC, INVD, the hidden COM1 ports, ICR writes,
-    /// which hv emulates, accesses to frames that hv keeps, and the HLT, MWAIT, and MONITOR exits
-    /// that nested VMX forces (hv resumes the root halted, and hides MONITOR and MWAIT), plus PAUSE
-    /// and WBINVD where enabled.
+    /// (blocked), ACPI sleep requests (refused), GETSEC, INVD, the hidden ports of hv's serial
+    /// console, ICR writes, which hv emulates, accesses to frames that hv keeps, and the HLT,
+    /// MWAIT, and MONITOR exits that nested VMX forces (hv resumes the root halted, and hides
+    /// MONITOR and MWAIT), plus PAUSE and WBINVD where enabled.
     RootIntercept,
     /// Any other exit that hv handles itself. At a child: MONITOR, MWAIT, and GETSEC, which CPUID
     /// hides, so they get #UD; RDPMC, which gets #GP, since children have no PMU; and INVD,
@@ -112,6 +113,7 @@ pub enum Exit {
     /// mode, which gets #UD. Only the root's kernel calls hv (`hypercall::hypercall`). For a child
     /// whose hypercall page hv keeps, the calls that the TLFS refuses exit as `VmcallRefused`, and
     /// the calls in the child's hypercall policy exit as `FastCall`, so neither reaches the VMM.
+    /// Under SVM, VMMCALL takes VMCALL's place, here and in the hypercalls.
     Vmcall,
     /// A child's VMCALL that the TLFS refuses, while hv keeps the child's hypercall page
     /// (`keeps_page`): outside protected mode, above CPL 0, or with the page disabled

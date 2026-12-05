@@ -174,9 +174,11 @@ pub unsafe fn run(cpu: &PerCpu) {
     // guests, so hv's NMI handler never runs with a guest's IA32_SPEC_CTRL here: the bootstrap
     // processor sends its NMI kicks only once every CPU has run them.
     unsafe { vmx.set_mitigations(mitigations) };
-    // The CPU's NMI handler runs with the CPU's own value, which its guests run with, until the
-    // CPU takes hv's shared one (`mitigation::apply`).
+    // The CPU's NMI handler runs with the CPU's own value, which its guests run with, and clears
+    // the branch history as their exits do, until the CPU takes hv's shared mitigations
+    // (`mitigation::apply`).
     nmi::protect_spec_ctrl(cpu, mitigations.spec_ctrl);
+    nmi::protect_bhb(cpu, mitigations.clear_bhb);
     info!("vmx: CPU {}: mitigations {mitigations:?}", cpu.index);
     run_vmcs(cpu.index, vmx);
     run_virt(cpu.index, vmx);

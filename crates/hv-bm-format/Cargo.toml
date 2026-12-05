@@ -1,0 +1,22 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+[package]
+name = "hv-bm-format"
+description = "The formats of the bare-metal ladder's records: hvloader's bootinfo.bin and prevlog.bin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hv-abi = { path = "../hv-abi" }
+
+# The tests check prevlog.bin's layout against hv-console's.
+[dev-dependencies]
+hv-console = { path = "../hv-console" }
+
+[lints]
+workspace = true

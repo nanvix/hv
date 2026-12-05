@@ -5,13 +5,15 @@
 //!
 //! - The run loop's protocol steps on a CPU: its publish of the partition that it dispatches next
 //!   (`lemma_system_publish`), its check of that partition's generation (`lemma_system_check`),
-//!   its flush of it (`lemma_system_flush`), and its enter (`lemma_system_enter`). Each changes
-//!   only that CPU's protocol state and cache (`lemma_system_cpu`).
+//!   its flush of it (`lemma_system_flush`), its enter (`lemma_system_enter`), and the two halves
+//!   of a purge (`lemma_system_begin_purge`, `lemma_system_purge`). Each changes only that CPU's
+//!   protocol state and cache (`lemma_system_cpu`).
 //! - Between its publish and its enter, and during the refresh before each re-entry, a CPU runs
 //!   hv: `system_ok` asks only its protocol state. hv-spec switches the CPU's VP, with the catch-up
 //!   for the new partition, at the enter, which takes hv-spec's new state as given: the
 //!   linearization of DispatchVp and of a child's exit to the root, or hv-spec's state as it was at
 //!   a re-entry.
+//! - hv's calls that change no EPT (`lemma_system_same`).
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::EptCaps;
@@ -316,6 +318,173 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             c,
             l2,
         );
+    }
+
+    /// CPU `c` reads the last purge round, `r`, before it purges its TLB. Its pairs and its
+    /// flushes stay, so `system_ok` does.
+    pub proof fn lemma_system_begin_purge(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        c: CpuId,
+        r: nat,
+        s2: ShootdownProtocol::State,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            s.local.contains_key(c),
+            s2.local == s.local.insert(c, Local { purging: Some(r), ..s.local[c] }),
+            s2.gens == s.gens,
+            protocol_ok(s2),
+            self.agrees(s2),
+        ensures
+            self.system_ok(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
+    {
+        let l = s.local[c];
+        let l2 = Local { purging: Some(r), ..l };
+        assert(self.cpu_ok(l, s.gens, tlbs(c), self.dead(), caps, eptp));
+        cpu::lemma_paired_more(l, l2, tlbs(c), eptp);
+        assert forall|p: PartitionId| #[trigger] l2.clean(p) implies l.clean(p) by {
+            assert forall|t: nat| !#[trigger] l.tlb.contains((p, t)) by {
+                assert(!l2.tlb.contains((p, t)));
+            }
+        }
+        assert(self.cpu_ok(l2, s.gens, tlbs(c), self.dead(), caps, eptp));
+        if st.cpus.contains_key(c) && l.phase is Inside {
+            assert(abs_cpu(s2, self.history(), c, st.cpus[c].mode) == abs_cpu(
+                s,
+                self.history(),
+                c,
+                st.cpus[c].mode,
+            ));
+        }
+        self.lemma_system_cpu(st, st, s, s2, tlbs, tlbs, ctxs, ctxs, pm, caches, caps, eptp, c, l2);
+    }
+
+    /// CPU `c` purges its TLB, after an all-context INVEPT that left its cache with nothing that an
+    /// EPT translates (`lemma_cpu_empty`): it keeps only its pair for the partition that it runs,
+    /// if any. hv-spec's view of it is `st2`, with the other CPUs as they were, as for an enter.
+    pub proof fn lemma_system_purge(
+        &self,
+        st: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        c: CpuId,
+        s2: ShootdownProtocol::State,
+        st2: State,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            s.local.contains_key(c),
+            tlbs(c).guest_phys.is_empty(),
+            tlbs(c).combined.is_empty(),
+            s2.local == s.local.insert(
+                c,
+                Local { tlb: s.local[c].purged(), purging: None, ..s.local[c] },
+            ),
+            s2.gens == s.gens,
+            protocol_ok(s2),
+            self.agrees(s2),
+            self.refines(st2),
+            inv(st2),
+            st2.cpus.dom() == st.cpus.dom(),
+            forall|d: CpuId| #[trigger]
+                st2.cpus.contains_key(d) && d != c ==> st2.cpus[d] == st.cpus[d],
+            st2.cpus.contains_key(c) && s.local[c].phase is Inside ==> {
+                &&& st2.cpus[c] == abs_cpu(s2, self.history(), c, st2.cpus[c].mode)
+                &&& st2.running(c) == st.running(c)
+            },
+        ensures
+            self.system_ok(st2, s2, tlbs, ctxs, pm, caches, caps, eptp),
+    {
+        let l2 = Local { tlb: s.local[c].purged(), purging: None, ..s.local[c] };
+        self.lemma_cpu_empty(l2, s.gens, tlbs(c), self.dead(), caps, eptp);
+        self.lemma_system_cpu(
+            st,
+            st2,
+            s,
+            s2,
+            tlbs,
+            tlbs,
+            ctxs,
+            ctxs,
+            pm,
+            caches,
+            caps,
+            eptp,
+            c,
+            l2,
+        );
+    }
+
+    /// A call that changes no EPT, from table `self` to `t2` and from hv-spec's `st` to `st2`, with
+    /// the same CPUs, keeps `system_ok`: every partition with an EPT keeps it, with its root, its
+    /// history, its bounds and each generation's start, and the quarantine's tables, the coverage
+    /// history and the root's domain stay. Calls on properties, VPs and stats are such calls.
+    pub proof fn lemma_system_same(
+        &self,
+        t2: &Self,
+        st: State,
+        st2: State,
+        s: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            t2.refines(st2),
+            inv(st2),
+            t2.agrees(s),
+            st2.cpus == st.cpus,
+            t2.history() == self.history(),
+            t2.dead() == self.dead(),
+            t2.domain() == self.domain(),
+            forall|p: PartitionId| #[trigger] t2.ept_partition(p) == self.ept_partition(p),
+            forall|p: PartitionId| #[trigger] t2.ept_history(p) == self.ept_history(p),
+            forall|p: PartitionId| #[trigger] t2.ept_root(p) == self.ept_root(p),
+            forall|p: PartitionId| #[trigger] t2.ept_max_leaf(p) == self.ept_max_leaf(p),
+            forall|p: PartitionId| #[trigger] t2.ept_max_phys(p) == self.ept_max_phys(p),
+            forall|p: PartitionId, g: nat| #[trigger] t2.start(p, g) == self.start(p, g),
+        ensures
+            t2.system_ok(st2, s, tlbs, ctxs, pm, caches, caps, eptp),
+    {
+        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies t2.cpu_ok(
+            s.local[c],
+            s.gens,
+            tlbs(c),
+            t2.dead(),
+            caps,
+            eptp,
+        ) by {
+            assert(self.cpu_ok(s.local[c], s.gens, tlbs(c), self.dead(), caps, eptp));
+        }
+        assert(t2.mem_ok(pm));
+        assert(t2.eptps_ok(eptp, caps));
+        // Each EPT, its root and each generation's start stay, and so does each partition's
+        // generation, which the same protocol state holds.
+        self.cpus.lemma_view();
+        t2.cpus.lemma_view();
+        assert forall|p: PartitionId| #[trigger] t2.ept_partition(p) implies t2.settled(p) by {
+            assert(self.ept_partition(p));
+            assert(self.settled(p));
+            assert(t2.generation(p) == self.generation(p));
+            assert(t2.ept_rta(p) == self.ept_rta(p));
+        }
     }
 }
 

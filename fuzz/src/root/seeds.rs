@@ -13,7 +13,7 @@
 use hv_partition::root::cr::{CR4_FRED, CR4_SMXE, CR4_UINTR};
 use hv_partition::root::msr::TABLE;
 
-use super::io::{Pm1, Port, Ports, Size};
+use super::io::{Com, Pm1, Port, Ports, Size};
 use super::msrs::{Boot, Env, Msr};
 use super::{Access, Config, Input, Instruction, Leaf, Subleaf};
 use crate::encode::Encoder;
@@ -32,6 +32,7 @@ const ALL: Config = Config {
     invpcid: true,
     xsaves: true,
     user_wait: true,
+    hide_cet: false,
     topology: [0; 6],
 };
 
@@ -56,6 +57,7 @@ fn fixture(fixture: &str) -> Input {
                 invpcid: flags.contains('i'),
                 xsaves: flags.contains('x'),
                 user_wait: flags.contains('w'),
+                hide_cet: flags.contains('c'),
                 topology: counts.try_into().expect("six topology counts"),
             },
             leaf: Leaf::Any(hex(fields[3])),
@@ -251,7 +253,7 @@ fn msrs() -> [(&'static str, Vec<Access>); 3] {
 /// QEMU's q35, as hv-partition's I/O tests have it (tests/root_io.rs): hv's console on COM1,
 /// PM1a_CNT at 604H (2 bytes), no PM1b, \_S5_ = (0, 0), and no SMI command port.
 pub(crate) const Q35: Ports = Ports {
-    com1: true,
+    console: Some(Com::Com1),
     pm1a: Some(Pm1 {
         port: 0x604,
         len: 2,
@@ -279,21 +281,35 @@ fn io(ports: Ports, port: u16, size: u32, write: Option<u32>, string: bool) -> A
     }
 }
 
-/// The I/O seeds, as hv-partition's I/O tests check the policy: the filter, COM1, the sleep and
-/// S4BIOS requests, string I/O, and accesses that wrap past FFFFh.
+/// The I/O seeds, as hv-partition's I/O tests check the policy: the filter, the console's UART on
+/// COM1 and on COM2, the sleep and S4BIOS requests, string I/O, and accesses that wrap past FFFFh.
 fn ports() -> [(&'static str, Vec<Access>); 6] {
     let ins = (0x3f8..=0x3ff).chain([0x0, 0x2f8, 0x3f7, 0x400, 0x600, 0x603, 0x604, 0x605]);
     let ins = ins
         .chain([0x606, 0xcf8, 0xffff])
         .map(|p| io(Q35, p, 1, None, false));
-    let serial_free = Ports { com1: false, ..Q35 };
+    let serial_free = Ports {
+        console: None,
+        ..Q35
+    };
     let filter = ins.chain([io(serial_free, 0x3f8, 1, None, false)]);
-    let com1 = [
+    // hv's console on COM2: its UART is hv's, and COM1 is the root's.
+    let com2 = Ports {
+        console: Some(Com::Com2),
+        ..Q35
+    };
+    let console = [
         io(Q35, 0x3fd, 1, None, false),
         io(Q35, 0x3fe, 2, None, false),
         io(Q35, 0x3f6, 4, None, false),
         io(Q35, 0x3f8, 1, Some(0x41), false),
         io(Q35, 0x3f8, 1, Some(0x41), true),
+        io(com2, 0x2fd, 1, None, false),
+        io(com2, 0x2f6, 4, None, false),
+        io(com2, 0x2f8, 1, Some(0x41), false),
+        io(com2, 0x2f8, 1, Some(0x41), true),
+        io(com2, 0x3f8, 1, Some(0x41), false),
+        io(com2, 0x3fd, 1, None, false),
     ];
     let q35 = [
         (0x604, 2, 0x2000),
@@ -325,7 +341,7 @@ fn ports() -> [(&'static str, Vec<Access>); 6] {
     let others = others.map(|(ports, port, value)| io(ports, port, 2, Some(value), false));
     // A PM1_CNT_LEN below 2, which the model takes as 2, and a string access across its first port.
     let short = Ports {
-        com1: false,
+        console: None,
         pm1a: Some(Pm1 {
             port: 0x604,
             len: 0,
@@ -383,7 +399,7 @@ fn ports() -> [(&'static str, Vec<Access>); 6] {
     ];
     [
         ("io-filter", filter.collect()),
-        ("io-com1", com1.to_vec()),
+        ("io-console", console.to_vec()),
         ("io-sleep", sleep.into_iter().chain(others).collect()),
         ("io-string", string.to_vec()),
         ("io-wraps", wraps.to_vec()),
@@ -615,7 +631,7 @@ impl Access {
 
 impl Ports {
     pub(crate) fn encode(&self, out: &mut Encoder) {
-        out.bool(self.com1);
+        out.option(&self.console, |&com, out| out.variant(com as u64, 4));
         for register in [self.pm1a, self.pm1b] {
             out.option(&register, |r, out| {
                 out.u16(r.port);
@@ -636,7 +652,7 @@ impl Ports {
 impl Port {
     pub(crate) fn encode(&self, out: &mut Encoder) {
         let (index, n) = match *self {
-            Port::Com1(n) => (0, n),
+            Port::Console(n) => (0, n),
             Port::Pm1a(n) => (1, n),
             Port::Pm1b(n) => (2, n),
             Port::Smi(n) => (3, n),
@@ -700,6 +716,7 @@ impl Config {
         out.bool(self.invpcid);
         out.bool(self.xsaves);
         out.bool(self.user_wait);
+        out.bool(self.hide_cet);
         for count in self.topology {
             out.u16(count);
         }
