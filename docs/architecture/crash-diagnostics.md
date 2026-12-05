@@ -209,8 +209,10 @@ Instead, the watchdog counts on the CPUs themselves:
   kick stops the checking CPU anyway, wherever it waits.
 - **Before calibration,** the TSC can't tell how long a CPU has been in hv, so checks do nothing.
 
-A scenario checks it on main: with a test hook, CPU 1 hangs in hv, with NMIs still enabled, once it's online, and
-the bootstrap processor runs the checks; after 10 s, since QEMU reports a hypervisor, CPU 1's report stops hv.
+A scenario checks it on main: with a test hook, CPU 1 hangs in hv, with NMIs still enabled, once it's online on
+the run's first boot, and the bootstrap processor runs the checks; after 10 s, since QEMU reports a hypervisor, CPU
+1's report stops hv, which resets the platform, as on bare metal. On the next boot, nothing hangs, and hv replays the
+report.
 
 ```mermaid
 sequenceDiagram
@@ -267,15 +269,17 @@ How each case is handled:
 ## Counters
 
 `hvctl stats` reports hv-wide counters through the `Stats` hypercall. Its exits scope is to count the VM exits by VMX
-basic exit reason, the root's apart from the children's ([ABI](../abi.md#calls)), and `hvctl stats --exits` prints
-them ([hvctl](../hvctl.md)). Its frames scope is to count the frames of hv's frame table by owner, which
+basic exit reason, the root's apart from the children's, and under SVM by the reason that VMX gives the same kind of
+exit, with the kinds that VMX has none for after the reasons, at index 128 ([ABI](../abi.md#calls)). `hvctl stats
+--exits` prints them ([hvctl](../hvctl.md)). Its frames scope is to count the frames of hv's frame table by owner, which
 `hvctl stats --frames` prints: a frame that a deleted child left mapped would show as `shared`. hv's verified
 dispatcher serves both scopes with the counts that its glue gives it; the glue comes with the hypercall line
 ([open points](#open-points)).
 
-Each CPU counts its own exits: the root's run loop counts each VM exit by its basic exit reason as it handles it,
-and the children's is to do the same. Only that CPU writes its counts, so counting takes no locked instruction. The
-`Stats` call is to add the CPUs' counts up without stopping them.
+Each CPU counts its own exits: the root's run loop and DispatchVp's runs count each VM exit as they handle it, at the
+index that the backend gives it (`Backend::stats_reason`): VMX's basic exit reason, or under SVM the one that VMX
+gives the same kind of exit (hv-vp's `stats::svm_reason`). Only that CPU writes its counts, so counting takes no
+locked instruction. The `Stats` call is to add the CPUs' counts up without stopping them.
 
 ## Trust
 
