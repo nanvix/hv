@@ -35,6 +35,7 @@ use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VPID, dispatch};
+use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
 use vstd::prelude::{Ghost, Tracked};
@@ -159,9 +160,14 @@ struct Smoke {
 }
 
 impl Host<Block> for Smoke {
-    fn prepare(&mut self, _: &mut Record<Block>) -> bool {
-        true
+    fn inputs(&mut self, _: &Record<Block>) -> Option<Inputs> {
+        Some(Inputs {
+            fields: [(0, 0); MAX_FIELDS],
+            len: 0,
+        })
     }
+
+    fn took(&mut self) {}
 
     fn enter(&mut self, _: &Record<Block>) {}
 

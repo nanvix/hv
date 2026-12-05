@@ -135,7 +135,8 @@ jobs:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       # hvloader's scenarios for the bare-metal ladder: the one-shot, with a variant's boot and the
       # one-shot's deletion, then the fallback from a variant that fails to the default
-      # configuration; and native mode, which starts the root's kernel without hv.
+      # configuration; native mode, which starts the root's kernel without hv; and `[ladder]`,
+      # whose default stage is native, and which powers the machine off when that fails.
       - name: hvloader
         id: hvloader
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
@@ -143,6 +144,7 @@ jobs:
           cargo xtask qemu oneshot --accel tcg
           cargo xtask qemu oneshot-fallback --accel tcg
           cargo xtask qemu native --accel tcg
+          cargo xtask qemu ladder --accel tcg
         env:
           HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
       - name: Upload the serial logs
