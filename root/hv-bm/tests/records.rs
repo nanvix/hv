@@ -8,8 +8,8 @@ use std::path::PathBuf;
 
 use hv_bm::plan::Stage;
 use hv_bm::records::{
-    BootOutcome, BootRecord, WrittenBy, boot_dir, boots, lost_boot, start_run, this_boot, write,
-    write_json,
+    BootOutcome, BootRecord, WrittenBy, boot_dir, boots, finish_runs, lost_boot, start_run,
+    this_boot, write, write_json,
 };
 
 /// An empty results volume of the test's own.
@@ -62,24 +62,58 @@ fn a_new_run_files_the_previous_runs_boots_away() {
         this_boot(&results, Some(seq)).unwrap();
         write(&boot_dir(&results, seq).join("hvloader.log"), b"x").unwrap();
     }
-    // Boot 2 is the new run's first: it becomes 0000, and the others move.
+    // Boot 2 is the new run's first: it becomes 0000, and the others move to an archive, which is
+    // partial until the new run's state is written.
     start_run(&results, "lab-a", 2).unwrap();
     assert_eq!(boots(&results).unwrap(), [0]);
-    let archive = results.join("runs").join("lab-a").join("boot");
+    let runs = results.join("runs");
+    assert_eq!(boots(&runs.join("lab-a.partial")).unwrap(), [0, 1]);
+    finish_runs(&results).unwrap();
+    assert!(!runs.join("lab-a.partial").exists());
+    let archive = runs.join("lab-a").join("boot");
     assert!(archive.join("0000").join("hvloader.log").is_file());
-    assert!(archive.join("0001").is_dir() && !archive.join("0002").exists());
+    assert_eq!(boots(&runs.join("lab-a")).unwrap(), [0, 1]);
     // A run of the same name again keeps the first one's boots.
     this_boot(&results, Some(1)).unwrap();
     start_run(&results, "lab-a", 1).unwrap();
-    assert!(
-        results
-            .join("runs")
-            .join("lab-a-2")
-            .join("boot")
-            .join("0000")
-            .is_dir()
-    );
-    assert!(archive.join("0001").is_dir());
+    finish_runs(&results).unwrap();
+    assert_eq!(boots(&runs.join("lab-a-2")).unwrap(), [0]);
+    assert_eq!(boots(&runs.join("lab-a")).unwrap(), [0, 1]);
+    // With no boot but this one, there's nothing to archive.
+    start_run(&results, "lab-b", 0).unwrap();
+    finish_runs(&results).unwrap();
+    assert!(!runs.join("lab-b").exists());
+    assert_eq!(boots(&results).unwrap(), [0]);
+}
+
+#[test]
+fn a_start_that_a_reset_cut_short_resumes_its_archive() {
+    let results = results("cut-short");
+    for seq in 0..6 {
+        this_boot(&results, Some(seq)).unwrap();
+    }
+    // Boot 5 started a new run, and a reset cut it short once it had moved boots 0 to 2.
+    let partial = results.join("runs").join("lab-a.partial");
+    fs::create_dir_all(partial.join("boot")).unwrap();
+    for seq in 0..3 {
+        fs::rename(boot_dir(&results, seq), boot_dir(&partial, seq)).unwrap();
+    }
+    // Boot 6 resumes the same archive, which boot 5 joins.
+    this_boot(&results, Some(6)).unwrap();
+    start_run(&results, "lab-a", 6).unwrap();
+    assert_eq!(boots(&partial).unwrap(), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(boots(&results).unwrap(), [0]);
+    // A reset cuts boot 6 short too, once it's 0000. The next boot joins it after the archive's last.
+    write(&boot_dir(&results, 0).join("hvloader.log"), b"boot 6").unwrap();
+    this_boot(&results, Some(1)).unwrap();
+    start_run(&results, "lab-a", 1).unwrap();
+    finish_runs(&results).unwrap();
+    let archive = results.join("runs").join("lab-a");
+    assert_eq!(boots(&archive).unwrap(), [0, 1, 2, 3, 4, 5, 6]);
+    let log = fs::read(boot_dir(&archive, 6).join("hvloader.log")).unwrap();
+    assert_eq!(log, b"boot 6");
+    assert_eq!(boots(&results).unwrap(), [0]);
+    assert!(!results.join("runs").join("lab-a-2").exists());
 }
 
 #[test]
