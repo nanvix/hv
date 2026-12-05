@@ -71,7 +71,7 @@ pub open spec fn root_may_reach(s: State, f: Frame) -> bool {
 /// child RAM stays in the root's identity domain: children trust the root. And the root's
 /// intercepts keep it from reaching past them through the processor and the platform
 /// (`intercepts::confines`): no MSR, control register, instruction, or sleep request of the
-/// root's moves its APIC, changes memory types or how memory decodes, reaches the VMX and SMX
+/// root's moves its APIC, changes memory types or how memory decodes, reaches the VMX, SMX, or SVM
 /// state that hv owns, points the processor at memory outside its address space, starts a
 /// processor outside hv's control, or resumes the platform without hv.
 pub open spec fn t3_root_confinement(s: State) -> bool {
@@ -81,7 +81,7 @@ pub open spec fn t3_root_confinement(s: State) -> bool {
         #![trigger s.domains[d].map.contains_key(g)]
         s.domains.contains_key(d) && s.domains[d].owner == ROOT && s.domains[d].map.contains_key(g)
             ==> root_may_reach(s, s.domains[d].map[g].frame)
-    &&& confines(s.platform.root_intercepts)
+    &&& confines(s.platform.root_intercepts, s.platform.backend)
 }
 
 /// T4, unmap/TLB safety: once an unmap returns (or any call that removes translations or
