@@ -32,7 +32,7 @@ use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
 use crate::log::error;
-use crate::{memory, percpu, stop, vmx};
+use crate::{memory, mitigation, percpu, stop, vmx};
 
 /// The directory of the children's VPs.
 pub type Vps = Directory<Record<Block>, Frames>;
@@ -306,10 +306,13 @@ fn shared() -> Option<Children> {
     // reference to its VMX state.
     let host = copy_host(&unsafe { percpu::current().vmx() }?.host().0);
     let bitmaps = &raw mut BITMAPS;
+    let children = ChildFilter {
+        spec_ctrl: mitigation::switches_spec_ctrl(),
+    };
     // SAFETY: only the call that claimed the directory fills the bitmaps, before any child exists,
     // and they never change afterwards; they're in hv's image, at this address.
     let filter = unsafe {
-        (*bitmaps).fill(&ChildFilter);
+        (*bitmaps).fill(&children);
         Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
     };
     Some(Children {

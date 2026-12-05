@@ -452,6 +452,16 @@ pub fn runs_children() -> bool {
         .load(Ordering::Relaxed)
 }
 
+/// Whether hv switches IA32_SPEC_CTRL at every guest entry and exit: wherever the bootstrap
+/// processor's `share` found the register on the CPUs (hv-vp's verified `SpecCtrl::shared`), since
+/// every CPU that runs a guest takes that value (`apply`). The children's filter lets a child reach
+/// the register natively only then (hv-vp's verified `ChildFilter`). False before `share`, so that
+/// a filter built too early intercepts it.
+pub fn switches_spec_ctrl() -> bool {
+    let bits = SHARED.load(Ordering::Acquire);
+    bits & PUBLISHED != 0 && bits & MSR != 0
+}
+
 /// Has the CPU that runs this drop the branch predictions trained so far (IBPB), on a partition
 /// change, where `choose` found that the CPU has IBPB.
 #[allow(dead_code, reason = "DispatchVp's partition changes call it")]
