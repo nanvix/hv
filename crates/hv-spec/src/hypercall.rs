@@ -210,9 +210,10 @@ pub open spec fn hypercall(
 
 /// A simple call completes. A valid call succeeds, with its effect and output, except that one
 /// that needs hv metadata may fail with `InsufficientMemory`; an invalid one fails with
-/// `Invalid`, and a status code that says why; and DispatchVp fails with FEATURE_UNAVAILABLE on a
-/// CPU that can't run children (`unavailable`). A failed call has no effect. DispatchVp's root VP
-/// resumes only when the VP exits (`exit::to_root`), with the exit message.
+/// `Invalid`, and a status code that says why. DispatchVp runs a VP only on a CPU that can run
+/// children, and fails with FEATURE_UNAVAILABLE on the others (`unavailable`). A failed call has
+/// no effect. DispatchVp's root VP resumes only when the VP exits (`exit::to_root`), with the
+/// exit message.
 pub open spec fn simple(
     pre: State,
     post: State,
@@ -227,6 +228,7 @@ pub open spec fn simple(
     &&& match outcome.status {
         Some(Status::Success) => {
             &&& valid(pre, call)
+            &&& call is DispatchVp ==> pre.platform.child_cpus.contains(cpu)
             &&& out.len() == 1
             &&& output(pre, call, out[0])
             &&& post == if call is DispatchVp {
