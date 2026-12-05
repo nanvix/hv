@@ -2104,7 +2104,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
     with NPT (#1059, #1060, part 0; §7.6). The scenarios come in stages: `svm-probe`, `svm-smoke`, `svm-guest`, and
     `svm-root-smoke`, then the child scenarios.
   - The manual run on AMD hardware waits for firmware's TOP_MEM2 override (a write-back default above 4 GiB) in
-    hv-hwspec's MTRR model and `hv-ept`'s map: until then, the root's NPT refuses to start where firmware uses it.
+    hv-hwspec's MTRR model and `hv-ept`'s map: until then, the root's NPT refuses to start where firmware uses it
+    over a default type other than write-back.
   - No guest but hv's own test guests runs under SVM until hv's speculation mitigations for AMD land (2026-12-04).
     On AMD, `hvdrv` calls hv with VMMCALL, since VMCALL raises #UD there: a clarification of ABI v0.
   - Items in other todos' crates, after the DispatchVp chain: before the root runs under SVM, the partitions' ports

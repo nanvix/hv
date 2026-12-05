@@ -188,7 +188,7 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   before the root runs under SVM.
 - **Firmware's TOP_MEM2 override, hwspec and paging-ept, with root-vmx:** hv-hwspec's MTRR model, a change for the
   owner, and then `hv-ept`'s verified MTRR map gain AMD's write-back default between 4 GiB and TOP_MEM2. That lifts
-  the root NPT's refusal where firmware uses the override
+  the root NPT's refusal where firmware uses the override over another default type
   ([firmware's TOP_MEM2 override](svm-events-and-paging.md#nested-paging)), before the manual run on AMD hardware.
 - **The root's machine checks, root-vmx:** under SVM every block intercepts machine checks, so `hv-vp`'s root
   dispatcher gains the machine-check exit, which goes back to the root as a #MC; the root handles its own, as on
