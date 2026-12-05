@@ -7,7 +7,8 @@
 //!
 //! The proofs refine the trusted VT-d models of hv-hwspec (`hv_hwspec::vtd`,
 //! `hv_hwspec::iotlb`). Section numbers refer to the Intel Virtualization Technology for
-//! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026).
+//! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026), except in
+//! `amdvi`, the driver for AMD's IOMMU (M8), which cites AMD's specification.
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
@@ -15,6 +16,7 @@ extern crate alloc;
 // Only ghost code uses hv-hwspec, and plain builds erase it.
 use hv_hwspec as _;
 
+pub mod amdvi;
 pub mod boot;
 #[cfg(verus_keep_ghost)]
 pub mod cache;
@@ -30,6 +32,7 @@ pub mod fault;
 pub mod iommu;
 pub mod mem;
 pub mod qi;
+pub mod refusal;
 pub mod regs;
 pub mod second_stage;
 pub mod tables;
