@@ -899,6 +899,10 @@ fn a_dispatch_refuses_a_first_delivery_that_vm_entry_cant_make() {
     let no_error_code = 1 | (14 << 16);
     assert!(delivery_ok(0x11, None, PF_EVENT) && delivery_ok(0x10, None, no_error_code));
     assert!(!delivery_ok(0x11, None, no_error_code));
+    assert!(
+        delivery_ok(0x11, None, 1 | (21 << 16)),
+        "#CP, which children don't have, takes no error code, as the register policy says"
+    );
     let event = idle(|rec| {
         rec.block.set_reg(Reg::Cr0, 0x11);
         rec.event0 = no_error_code;
