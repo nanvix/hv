@@ -26,9 +26,12 @@ fn prefix(mode: &Mode, b: u8) -> (r: bool)
         r == is_prefix(*mode, b),
 {
     let rex = match mode {
-        Mode::Long => 0x40 <= b && b <= 0x4f,
+        Mode::Long => b & 0xf0 == 0x40,
         Mode::Legacy { .. } => false,
     };
+    proof {
+        assert((b & 0xf0 == 0x40) == (0x40 <= b && b <= 0x4f)) by (bit_vector);
+    }
     group(b) < 5 || rex
 }
 

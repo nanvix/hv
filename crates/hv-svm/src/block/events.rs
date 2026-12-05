@@ -283,23 +283,64 @@ impl Block {
         proof {
             use_type_invariant(&*self);
             lemma_regs(Reg::Rip);
-            reveal(super::spec::assigned);
         }
         let before = ptr_ref(self.vmcb, Tracked(self.perm.borrow())).save.rip;
         let rip = self.entered_rip();
         let injecting = self.controls.plan.inject.is_some();
         let software = matches!(self.controls.plan.inject, Some(Injection::Software { .. }));
-        self.controls.rewind_rip = before;
-        proof {
-            assert(self.guest().regs =~= old(self).guest().regs);
-        }
+        self.set_rewind_rip(before);
         if software {
-            self.set_state_field(Reg::Rip, rip);
+            self.set_rip(rip);
+        } else {
+            proof {
+                assert(old(self).guest().regs.insert(Reg::Rip, rip) =~= old(self).guest().regs);
+            }
         }
         if injecting && bit(caps.features as u64, 3) {
             self.set_next_rip(rip);
         }
+    }
+
+    /// Records `rip` as the RIP to which an exit that cuts a software injection's delivery short
+    /// rewinds (`advance_for_injection`).
+    fn set_rewind_rip(&mut self, rip: u64)
+        ensures
+            final(self).guest() == old(self).guest(),
+            final(self).page() == old(self).page(),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).entry_rip() == old(self).entry_rip(),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+            final(self).spec_iret_step() == old(self).spec_iret_step(),
+            final(self).rewind_rip() == rip,
+    {
         proof {
+            use_type_invariant(&*self);
+        }
+        self.controls.rewind_rip = rip;
+        proof {
+            assert(self.guest().regs =~= old(self).guest().regs);
+        }
+    }
+
+    /// Sets the VMCB's RIP, and so the view's, to `rip` (`advance_for_injection`, `rewind`).
+    fn set_rip(&mut self, rip: u64)
+        ensures
+            final(self).page() == (Vmcb {
+                save: Save { rip, ..old(self).page().save },
+                ..old(self).page()
+            }),
+            final(self).guest() == old(self).guest().with_reg(Reg::Rip, rip),
+            final(self).placement() == old(self).placement(),
+            old(self).canonical() ==> final(self).canonical(),
+            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            final(self).controls == old(self).controls,
+    {
+        self.set_state_field(Reg::Rip, rip);
+        proof {
+            reveal(super::spec::assigned);
+            lemma_regs(Reg::Rip);
             assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::Rip, rip));
         }
     }
@@ -351,12 +392,7 @@ impl Block {
     {
         if rewind {
             let rip = self.controls.rewind_rip;
-            self.set_state_field(Reg::Rip, rip);
-            proof {
-                reveal(super::spec::assigned);
-                lemma_regs(Reg::Rip);
-                assert(self.guest().regs =~= old(self).guest().regs.insert(Reg::Rip, rip));
-            }
+            self.set_rip(rip);
         }
     }
 
@@ -624,10 +660,9 @@ impl Block {
         proof {
             use_type_invariant(&*self);
         }
+        let nmi_blocked = self.controls.nmi_blocked && !completed;
         self.controls.iret_step = false;
-        if completed {
-            self.controls.nmi_blocked = false;
-        }
+        self.controls.nmi_blocked = nmi_blocked;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
         }
