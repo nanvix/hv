@@ -12,7 +12,8 @@
 //! emulates it resumes the guest after it (§15.7, Table 15-7). EXITINFO1 and EXITINFO2 are
 //! undefined for the exits whose descriptions don't define them (§15.6). The decoders name only
 //! the bits that the APM defines, without decode assists or the next-RIP save, which hv's SVM
-//! backend does without, and for VMCBs within `svm::vmrun::vmcb_modeled`.
+//! backend does without, and for VMCBs within `svm::vmrun::vmcb_modeled`. They leave out an IOIO
+//! exit's SEG, which processors without decode assists are reported to leave invalid (`IoioInfo`).
 
 use vstd::prelude::*;
 
@@ -209,13 +210,25 @@ pub open spec fn instruction_exit(code: u64) -> bool {
 /// (§15.14.3): V_TPR; V_IRQ, VGIF, V_NMI, and V_NMI_MASK; and the interrupt shadow and
 /// GUEST_INTERRUPT_MASK. `vmrun::vmcb_modeled` needs VGIF, V_NMI, and V_NMI_MASK clear, so software
 /// that runs the VMCB again after a shutdown rewrites the 060h word whole. Nor after
-/// VMEXIT_INVALID, after which the model says nothing of the state-save area.
+/// VMEXIT_INVALID, after which the model says nothing of the state-save area. A defined area can
+/// still hold an undefined register: the saved RIP of an intercepted #DF (`rip_defined`).
 pub open spec fn save_defined(code: u64) -> bool {
     code != VMEXIT_SHUTDOWN && code != VMEXIT_INVALID
 }
 
+/// Whether the RIP that #VMEXIT saved with code `code` is defined: where the rest of the guest
+/// state is (`save_defined`), except after an intercepted #DF, whose saved RIP is undefined, as the
+/// RIP that a #DF pushes is (§15.12.9).
+pub open spec fn rip_defined(code: u64) -> bool {
+    save_defined(code) && code != VMEXIT_EXCP0 + 8
+}
+
 /// What EXITINFO1 says of an intercepted IN, OUT, INS, or OUTS (§15.10.2, Figure 15-2). EXITINFO2
-/// holds the RIP of the instruction after it.
+/// holds the RIP of the instruction after it. *Strict:* SEG (bits 12:10), the effective segment of
+/// a string instruction (§15.10.3), is left out: the APM defines it without a condition, but
+/// processors without decode assists, which hv's SVM backend doesn't require, are reported to
+/// leave it invalid, so software takes OUTS's segment from the instruction's prefixes (INS always
+/// writes through ES).
 pub struct IoioInfo {
     /// TYPE, bit 0: IN or INS, rather than OUT or OUTS.
     pub input: bool,
@@ -227,8 +240,6 @@ pub struct IoioInfo {
     pub size: Option<u64>,
     /// The address size in bits, 16, 32, or 64, as A16, A32, or A64 (bits 7 to 9) alone is set.
     pub address_size: Option<u64>,
-    /// SEG, bits 12:10: the effective segment of a string instruction, by its encoding (§15.10.3).
-    pub segment: u64,
     /// PORT, bits 31:16.
     pub port: u16,
 }
@@ -256,7 +267,6 @@ pub open spec fn ioio_info(info1: u64) -> IoioInfo {
         rep: bit(info1, 3),
         size: one_of(info1, 4, (1, 2, 4)),
         address_size: one_of(info1, 7, (16, 32, 64)),
-        segment: bits(info1, 12, 10),
         port: bits(info1, 31, 16) as u16,
     }
 }
