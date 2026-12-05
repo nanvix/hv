@@ -315,6 +315,8 @@ fn bootinfo_records_read_the_mtrrs_that_cpuid_reports() {
     for caps in [[0x100, 0x102], [0x102, 0x902]] {
         assert!(check_record(mtrr_record(&mut [0; 2048], caps, &[0xfe], &all)).is_err());
     }
+    // Past the 16 variable ranges that hv takes, IA32_MTRRCAP alone tells that hv refuses.
+    check_record(mtrr_record(&mut [0; 2048], [0x529; 2], &[0xfe], &[0xfe])).unwrap();
     // Nor may a section read a register twice, even alike.
     let twice: Vec<u32> = all.iter().copied().chain([0xfe]).collect();
     assert!(check_record(mtrr_record(&mut [0; 2048], [0x102; 2], &[0xfe, 0xfe], &all)).is_err());

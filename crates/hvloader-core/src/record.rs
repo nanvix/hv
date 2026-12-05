@@ -8,14 +8,16 @@
 #[cfg(test)]
 mod tests;
 
-use core::iter;
-
 /// IA32_MTRRCAP, as hv-partition's `root::mtrr` reads it: its count of variable ranges, and its
 /// bits for the fixed ranges and SMRR.
 pub const IA32_MTRRCAP: u32 = 0xfe;
 pub const MTRRCAP_SMRR: u64 = 1 << 11;
 const MTRRCAP_VCNT: u64 = 0xff;
 const MTRRCAP_FIX: u64 = 1 << 8;
+
+/// The most variable ranges that hv takes, as many as the root has (hv-partition's
+/// `root::mtrr::MAX_VARIABLE`).
+const MAX_VARIABLE: u64 = 16;
 
 /// IA32_MTRR_DEF_TYPE; IA32_MTRR_PHYSBASE0, where the variable ranges' pairs start; and the fixed
 /// ranges.
@@ -27,13 +29,21 @@ const FIXED: [u32; 11] = [
 
 /// The MTRRs besides IA32_MTRRCAP of a processor whose IA32_MTRRCAP reads `cap`, which hv reads:
 /// IA32_MTRR_DEF_TYPE, the fixed ranges if `cap` reports them, and the pair of each variable range
-/// that it counts.
+/// that it counts. None where it counts more variable ranges than the 16 that hv takes: hv then
+/// refuses to start, which IA32_MTRRCAP alone tells, and the pairs would run into the fixed ranges'
+/// MSRs.
 pub fn mtrrs(cap: u64) -> impl Iterator<Item = u32> {
-    let fixed: &[u32] = if cap & MTRRCAP_FIX != 0 { &FIXED } else { &[] };
-    let pairs = IA32_MTRR_PHYSBASE0..IA32_MTRR_PHYSBASE0 + 2 * (cap & MTRRCAP_VCNT) as u32;
-    iter::once(IA32_MTRR_DEF_TYPE)
+    let vcnt = cap & MTRRCAP_VCNT;
+    let taken = vcnt <= MAX_VARIABLE;
+    let fixed: &[u32] = if taken && cap & MTRRCAP_FIX != 0 {
+        &FIXED
+    } else {
+        &[]
+    };
+    let pairs = if taken { 2 * vcnt as u32 } else { 0 };
+    (taken.then_some(IA32_MTRR_DEF_TYPE).into_iter())
         .chain(fixed.iter().copied())
-        .chain(pairs)
+        .chain(IA32_MTRR_PHYSBASE0..IA32_MTRR_PHYSBASE0 + pairs)
 }
 
 /// Whether the processor that CPUID.01H's EAX `version` describes has no SMRR at
