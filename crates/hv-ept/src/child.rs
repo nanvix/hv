@@ -501,10 +501,12 @@ impl<F: Nested, M: TableMem> Child<F, M> {
         }
     }
 
-    /// The physical address of the root table, which the EPT pointer names.
+    /// The physical address of the root table, which the EPT pointer names, below the bound below
+    /// which the tables lie.
     pub fn root(&self) -> (root: u64)
         ensures
             root == self.spec_root(),
+            self.wf() ==> root < self.spec_max_phys(),
     {
         self.table.root()
     }

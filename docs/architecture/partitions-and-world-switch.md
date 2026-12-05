@@ -261,7 +261,9 @@ boot: XSAVEC writes none of the XSAVE header's reserved bytes, and XRSTOR faults
 only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch, `IA32_TSC_AUX`, which
 hv switches too, and, if it has
 protection keys, XSAVE's `PKRU` component: hv switches `PKRU` only through XSAVE, so that XRSTOR initializes it for
-a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. hv takes the components that
+a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. `SetVpCpuid` refuses a table
+that reports protection keys without the component, so a child whose CPUID offers them keeps its `PKRU` across runs.
+hv takes the components that
 it switches, and the size of every CPU's area for the root's state, from the bootstrap processor, so a CPU whose XSAVE
 enumeration differs runs no children. Before it loads
 anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
