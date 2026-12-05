@@ -44,7 +44,7 @@ fn layout() -> Layout {
     }
 }
 
-fn boot(layout: &Layout, rmrrs: &[Rmrr], units: &[Unit]) -> Result<FrameTable, Refusal> {
+fn boot(layout: &Layout, rmrrs: &[Reserved], units: &[Unit]) -> Result<FrameTable, Refusal> {
     FrameTable::from_platform(&regions(), layout, ADDRESS_SIZES, rmrrs, units)
 }
 
@@ -59,7 +59,7 @@ fn the_frame_limit_follows_the_physical_address_width() {
 
 #[test]
 fn hvs_ranges_and_the_units_registers_are_hvs_and_the_rmrrs_reserved() {
-    let rmrrs = [Rmrr {
+    let rmrrs = [Reserved {
         base: 0x7_0000,
         last: 0x7_1fff,
     }];
@@ -138,13 +138,13 @@ fn hv_refuses_a_platform_that_breaks_the_tables_rules() {
         base: 0xfed9_0000,
         size: 0,
     };
-    let rmrr = Rmrr {
+    let rmrr = Reserved {
         base: 0xfed9_0000,
         last: 0xfed9_0fff,
     };
     assert_eq!(
         boot(&layout(), &[rmrr], &[unit]).err(),
-        Some(Refusal::RmrrUnit { rmrr, unit })
+        Some(Refusal::ReservedUnit { memory: rmrr, unit })
     );
     let unsorted = [region(0x100, 0x10, Kind::Ram), region(0, 0x10, Kind::Ram)];
     assert_eq!(
