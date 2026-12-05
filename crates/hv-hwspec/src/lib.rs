@@ -11,11 +11,13 @@
 //!
 //! Section numbers refer to the Intel 64 and IA-32 Architectures Software Developer's Manual
 //! (SDM), order number 325462-092US (June 2026), and to the Intel Virtualization Technology for
-//! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026).
+//! Directed I/O Architecture Specification (VT-d), revision 5.20 (April 2026), but in `svm` and
+//! `amdvi`, which name the AMD documents that they refer to.
 
 #![no_std]
 
 pub mod addr;
+pub mod amdvi;
 pub mod apic;
 pub mod bits;
 pub mod cr;
