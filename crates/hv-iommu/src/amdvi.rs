@@ -9,4 +9,6 @@
 //! it.
 
 pub mod command;
+pub mod mmio;
 pub mod regs;
+pub mod unit;
