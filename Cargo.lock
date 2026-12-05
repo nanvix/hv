@@ -259,6 +259,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hv-bm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "hv-bm-format"
 version = "0.1.0"
 dependencies = [
