@@ -82,8 +82,13 @@ const FAULTS_PER_CALL: usize = 64;
 
 /// The partition table over hv's ports: the children's EPTs, the EPT invalidation protocol's
 /// generations, the root's EPT and identity domain, and the VP directory.
-pub type PartitionTable =
-    Partitions<Space<Ept>, Generations, RootSpace, RootDomain, Children<Block, world::Frames<Vmx>>>;
+pub type PartitionTable = Partitions<
+    Space<Ept>,
+    Generations,
+    RootSpace<Ept>,
+    RootDomain,
+    Children<Block, world::Frames<Vmx>>,
+>;
 
 /// The partition table, once the bootstrap processor has started it, behind v0's one lock for the
 /// partition, memory, and VP calls.
@@ -168,7 +173,7 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
         reason = "the shootdown test takes the EPT invalidation protocol, so hv starts no table"
     )
 )]
-pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) -> u32 {
+pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -> u32 {
     let needed = u64::from(cap) * PARTITION_BYTES;
     let available = memory::available();
     if needed > available {
