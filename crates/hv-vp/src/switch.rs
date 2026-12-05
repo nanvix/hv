@@ -62,7 +62,8 @@ pub const IA32_TSC_AUX: u32 = 0xc000_0103;
 /// IA32_SPEC_CTRL: the speculation controls (IBRS, STIBP, SSBD, BHI_DIS_S, and the like). Where hv
 /// switches it, wherever the CPUs have it (`ChildFilter::spec_ctrl`), a child writes it natively,
 /// and the backend switches it at every entry and exit, for every block, so hv always runs with its
-/// own value (hv-vmx: in its entry and exit stub). Elsewhere, a child's accesses to it exit.
+/// own value (hv-vmx: in its entry and exit stub). Elsewhere, a child's accesses to it exit, and
+/// raise #GP, as on a CPU without it, where the partition's MSR policy holds it (`child::run`).
 pub const IA32_SPEC_CTRL: u32 = 0x48;
 
 /// IA32_XSS: the supervisor XSAVE components that XSAVES and XRSTORS manage. A child's accesses
@@ -95,7 +96,8 @@ pub struct ChildFilter {
     /// Whether hv switches IA32_SPEC_CTRL at every entry and exit, which it does wherever the CPUs
     /// have it (`mitigation::SpecCtrl::msr`): a child reaches it natively only then. Elsewhere,
     /// as on a nested host that lets the register work though CPUID doesn't list it, the child's
-    /// accesses exit, so that no child's value stays in it for the next partition.
+    /// accesses exit, so that no child's value stays in it for the next partition, and hv raises
+    /// #GP for them where the partition's MSR policy holds the register.
     pub spec_ctrl: bool,
 }
 
@@ -107,6 +109,23 @@ impl ChildFilter {
         ||| msr == IA32_SPEC_CTRL && self.spec_ctrl
         ||| spec::software_msr(msr) && msr != IA32_XSS
         ||| msr == hv_hwspec::regs::IA32_DEBUGCTL && !write
+    }
+
+    /// Some access of a child's to MSR `msr` exits, so that the partition's MSR policy decides
+    /// whether hv handles it or the VMM (hv-virt's `route`): of the MSRs that a policy can hold,
+    /// IA32_XSS, IA32_PRED_CMD, IA32_DEBUGCTL, for its writes, and IA32_SPEC_CTRL where hv doesn't
+    /// switch it (`proofs::lemma_policy_exits`).
+    pub open spec fn exits(self, msr: u32) -> bool {
+        !self.native(msr, false) || !self.native(msr, true)
+    }
+
+    /// Whether some access of a child's to MSR `msr` exits (`exits`), which the glue's
+    /// `child::Host::covered` asks of the filter that the children's bitmaps hold.
+    pub fn any_exits(&self, msr: u32) -> (r: bool)
+        ensures
+            r == self.exits(msr),
+    {
+        self.msr_exits(msr, false) || self.msr_exits(msr, true)
     }
 }
 

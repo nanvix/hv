@@ -53,6 +53,7 @@ struct HvDrv {
 
 impl kernel::Module for HvDrv {
     fn init(_module: &'static ThisModule) -> Result<Self> {
+        cpu::choose_hypercall();
         let device = match discovery::probe() {
             Ok(hv) => {
                 pr_info!("found hv: {hv}\n");

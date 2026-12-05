@@ -34,6 +34,7 @@ use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
 use hv_iommu::iommu::DmaFault;
 use hv_mm::frames::{Census, Frames};
+use hv_paging::ept::Ept;
 use hv_partition::partition::Partitions;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
@@ -47,6 +48,7 @@ use hv_vp::root as exits;
 use hv_vp::vps::Children;
 use vstd::prelude::Ghost;
 
+use crate::backend::Vmx;
 use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
 use crate::ports::iommu::RootDomain;
@@ -80,8 +82,13 @@ const FAULTS_PER_CALL: usize = 64;
 
 /// The partition table over hv's ports: the children's EPTs, the EPT invalidation protocol's
 /// generations, the root's EPT and identity domain, and the VP directory.
-pub type PartitionTable =
-    Partitions<Space, Generations, RootSpace, RootDomain, Children<Block, world::Frames>>;
+pub type PartitionTable = Partitions<
+    Space<Ept>,
+    Generations,
+    RootSpace<Ept>,
+    RootDomain,
+    Children<Block, world::Frames<Vmx>>,
+>;
 
 /// The partition table, once the bootstrap processor has started it, behind v0's one lock for the
 /// partition, memory, and VP calls.
@@ -166,7 +173,7 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
         reason = "the shootdown test takes the EPT invalidation protocol, so hv starts no table"
     )
 )]
-pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) -> u32 {
+pub fn start(frames: Frames, ept: RootSpace<Ept>, iommu: RootDomain, cap: u32) -> u32 {
     let needed = u64::from(cap) * PARTITION_BYTES;
     let available = memory::available();
     if needed > available {
@@ -181,7 +188,7 @@ pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) -> u32
     }
     // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, and the directory keeps it or takes 1,
     // which fits.
-    let (directory, n) = world::start(u64::from(cap));
+    let (directory, n) = world::start::<Vmx>(u64::from(cap));
     let alone = n < u64::from(cap);
     let (cap, ids) = (n as u32, n as u16);
     let Some(generations) = shootdown::start(ids) else {
@@ -269,7 +276,7 @@ pub fn vmcall<T: Table>(
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = world::dispatch_vp(cpu, vmx, block, partition, vp);
+            let (rax, fast_out) = world::dispatch_vp::<Vmx>(cpu, vmx, block, partition, vp);
             complete(block, len, rax, fast_out);
         }
     }

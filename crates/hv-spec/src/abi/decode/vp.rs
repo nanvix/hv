@@ -394,21 +394,36 @@ pub proof fn lemma_merged(v: Vp, low: Regs, high: Regs)
     }
 }
 
-/// `DISPATCH_VP`, with the run page's inputs if the VP has a run page.
+/// `DISPATCH_VP`, with the run page's inputs if the VP has a run page. Inputs that aren't well
+/// formed don't fail the decode: hv reads the run page only after its checks of the partition,
+/// the VP, and the calling CPU, so the call carries them as such (`Call::DispatchVp`'s
+/// `inputs_wf`), and its validity and explanations order them.
 pub open spec fn dispatch(s: State, i: Inputs) -> Hypercall {
     let v = fast_vp(i);
     if !has_run_page(s, v) {
-        simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None })
+        simple(Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: true })
     } else {
         match injection(i.control) {
             Some(event) => if dirty_wf(i.registers) && windows_wf(i.control) {
-                simple(Call::DispatchVp { vp: v, dirty: taken(i.registers, s.vp(v)), event })
+                simple(
+                    Call::DispatchVp {
+                        vp: v,
+                        dirty: taken(i.registers, s.vp(v)),
+                        event,
+                        inputs_wf: true,
+                    },
+                )
             } else {
-                invalid(i)
+                simple(ill_formed(v))
             },
-            None => invalid(i),
+            None => simple(ill_formed(v)),
         }
     }
+}
+
+/// DispatchVp of VP `v` with run-page inputs that aren't well formed.
+pub open spec fn ill_formed(v: VpRef) -> Call {
+    Call::DispatchVp { vp: v, dirty: Map::empty(), event: None, inputs_wf: false }
 }
 
 /// `GET_VP_REGISTERS` and `SET_VP_REGISTERS`, which name the VP's registers (`vp_register`): v0's,
