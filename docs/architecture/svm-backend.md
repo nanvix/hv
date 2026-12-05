@@ -204,17 +204,18 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   8000_001Ch), the uncore counters, branch sampling and the LBR stack, IRPERF, PPIN, the prefetch control, and CPUID
   faulting. Leaf 8000_0020h reads as 0 too, and CET's bits, CET_SSS among them, go with CET, which v0 hides under
   SVM. A child's offer is an allowlist (hv-abi's `LEAF_*_OFFERED`) that already leaves all of these out, while the
-  leaves that hold no feature bits, such as 8000_000Ah and 8000_001Fh, stay the VMM's, as cache and topology leaves
-  do: a VMM that reports SVM or SEV there gives its child nothing it can use, since hv intercepts the SVM
-  instructions and denies the MSRs. A child's view also hides XSAVES on Zen2, where AMD's erratum 1386 can make it
-  lose the XMM registers, as Linux hides it from itself and KVM from its guests (world-switch, in the SVM children's
-  path, with a per-CPU model check in hv-vp's `Enumerated`). It doesn't yet offer AMD's speculation controls
-  (8000_0008h EBX's IBPB, IBRS, STIBP, SSBD, and PSFD, with their hints) or the CPU's immunity facts there (SSB_NO,
-  BTC_NO, and IBPB_RET), which a Linux child must see before it uses IA32_SPEC_CTRL and IA32_PRED_CMD on AMD, though
-  hv switches the one and carries out the other. Offering them wherever hv switches IA32_SPEC_CTRL, as leaf 7's are
-  offered on Intel, and still not VIRT_SSBD, changes the ABI's offer, so it's for the owner, before any child runs
-  under SVM. A hidden bit doesn't stop an instruction, so the backend makes INVLPGB raise #UD in every guest,
-  and TLBSYNC either raises #UD or, where it runs, finds nothing to wait for
+  leaves that hv-abi's `feature_bits` doesn't cover, such as 8000_000Ah and 8000_001Fh, stay the VMM's, as cache and
+  topology leaves do, though they describe features: a VMM that reports SVM or SEV there gives its child nothing it
+  can use, since hv intercepts the SVM instructions and denies the MSRs. A child's view also hides XSAVES on Zen2,
+  where AMD's erratum 1386 can make it lose the XMM registers, as Linux hides it from itself and KVM from its guests
+  (world-switch, in the SVM children's path, with a per-CPU model check in hv-vp's `Enumerated`). It doesn't yet
+  offer AMD's speculation controls (8000_0008h EBX's IBPB, IBRS, STIBP, SSBD, and PSFD, with their hints) or the
+  CPU's immunity facts there (SSB_NO, BTC_NO, and IBPB_RET), which a Linux child must see before it uses
+  IA32_SPEC_CTRL and IA32_PRED_CMD on AMD, though hv switches the one and carries out the other. Offering them
+  wherever hv switches IA32_SPEC_CTRL, as leaf 7's are offered on Intel, and still not VIRT_SSBD, changes the ABI's
+  offer, so it's for the owner, before any child runs under SVM. A hidden bit doesn't stop an instruction, so the
+  backend makes INVLPGB raise #UD in every guest, and TLBSYNC either raises #UD or, where it runs, finds nothing to
+  wait for
   ([capabilities](svm-control-blocks.md#capabilities)).
   Every access to the MSR map's third range reaches hv's MSR policy, whose default denial raises #GP, so the root's
   policy gains a reviewed decision for each AMD MSR that Linux uses at boot (approved provisionally by the
