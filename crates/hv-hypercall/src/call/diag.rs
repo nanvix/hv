@@ -7,7 +7,8 @@
 use vstd::prelude::*;
 
 use hv_abi_verus::diag::{
-    EXIT_REASONS, ExitStats, FrameStats, HvStats, PartitionStats, VpStats, call_code, stats_scope,
+    EXIT_OTHER, EXIT_REASONS, ExitStats, FrameStats, HvStats, PartitionStats, VpStats, call_code,
+    stats_scope,
 };
 #[cfg(verus_only)]
 use hv_abi_verus::hypercall::PAGE_SIZE;
@@ -221,10 +222,10 @@ fn write_vp(output: &mut Page, stats: &VpStats) -> (length: usize)
 }
 
 /// Writes hv's VM exits to the start of `output`, each basic exit reason's root and children
-/// counts in turn, and returns their length.
+/// counts in turn, then those of the exits without one (`EXIT_OTHER`), and returns their length.
 fn write_exits(output: &mut Page, stats: &ExitStats) -> (length: usize)
     ensures
-        length == 16 * EXIT_REASONS,
+        length == 16 * (EXIT_OTHER + 1),
 {
     let mut reason: usize = 0;
     while reason < EXIT_REASONS
@@ -236,7 +237,9 @@ fn write_exits(output: &mut Page, stats: &ExitStats) -> (length: usize)
         page::write_u64(output, 16 * reason + 8, stats.reasons[reason].children);
         reason += 1;
     }
-    16 * EXIT_REASONS
+    page::write_u64(output, 16 * EXIT_OTHER, stats.other.root);
+    page::write_u64(output, 16 * EXIT_OTHER + 8, stats.other.children);
+    16 * (EXIT_OTHER + 1)
 }
 
 /// Writes the frame census to the start of `output`, in `FrameStats`' order, and returns its

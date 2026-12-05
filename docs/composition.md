@@ -56,9 +56,9 @@ that stays unproven; see each path's "Nothing checks".
     bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through
     the trampoline, and boot-smoke checks that both read clear (#1289);
   - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
-    conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, and the SVM instructions and INVLPGB
-    raise #UD, beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers VMX's
-    (`lemma_confines`);
+    conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, the root can't set CR4.CET, whose state
+    v0 doesn't switch there, and the SVM instructions and INVLPGB raise #UD, beside the sealed and pinned MSRs, which
+    list both vendors'. hv-partition's proof covers both, each backend with its vendor's table (`lemma_confines`);
   - the CPUs that can run children (`child_cpus`), on which alone DispatchVp runs a VP (`hypercall::unavailable`):
     those that hv-vp's verified `Enumerated::runs_children` lets run children when the CPU applies its mitigations
     (`mitigation::runs_children`): their IA32_SPEC_CTRL controls, and the facts about speculation that a child's CPUID
@@ -137,8 +137,8 @@ From those, `o1::hold::call` gives what the CPU caches at the hold's end: `cpu_o
 (`lemma_hold_cpu`, #1293). `o1::hold::system` gives it for every CPU (`cpus_ok`, `lemma_hold_cpus`, #1303).
 Besides the run loop's facts at the hold's start and end, they take three premises for each CPU:
 - the CPU holds no pair of a partition that the hold created, which has no VPs yet;
-- at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue gives this premise
-  and the previous one, with the traces themselves (TRUSTED: hv's caches through a hold);
+- at each fill, the CPU runs a partition of the table at the hold's start or end. The run loop's glue gives this
+  premise and the previous one, with the traces themselves (TRUSTED: hv's caches through a hold);
 - each EPT is `settled` at the hold's end: no table has left it since its current generation began. It follows
   from `settled` at the hold's start and the calls' `kept`: its clauses on each EPT's new generations and drops for
   the partitions that the hold keeps (#1292, `lemma_settled_kept`), and one for those that it creates (#1307).

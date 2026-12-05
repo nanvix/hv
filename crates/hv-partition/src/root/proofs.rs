@@ -117,10 +117,11 @@ pub open spec fn smi(c: io::Config) -> Option<intercepts::Smi> {
 }
 
 /// The root's intercepts as hv-spec describes them, under the backend of `config.vendor`'s
-/// processors: that vendor's MSR table, the CR4 bits that hv owns, CR0.NW, which hv never sets for
-/// the root (`cr::proofs::lemma_cr0_write_exits` and `lemma_cr0_nw`), so the processor's stays as
-/// clear as boot left it, the exit decisions (`lemma_answers`), and port policy `c`, with what boot
-/// found about the platform's sleep registers: whether the PM1 control registers are its only ones
+/// processors: that vendor's MSR table, the CR4 bits that hv owns (CR4.CET among them under SVM,
+/// where v0 hides CET: `cr::spec::cr4_mask(true)`), CR0.NW, which hv never sets for the root
+/// (`cr::proofs::lemma_cr0_write_exits` and `lemma_cr0_nw`), so the processor's stays as clear as
+/// boot left it, the exit decisions (`lemma_answers`), and port policy `c`, with what boot found
+/// about the platform's sleep registers: whether the PM1 control registers are its only ones
 /// (`pm1_only`), and the FADT's SMI command port and S4BIOS_REQ, and the MSR policy's `config`. The
 /// SMI command port is zero where the FADT names none, as on a hardware-reduced platform, whose
 /// OSPM ignores SMI_CMD (ACPI 6.5 §5.2.9).
@@ -141,7 +142,10 @@ pub open spec fn intercepts(
     RootIntercepts {
         msrs: ranges(table_of(config.vendor), config),
         msr_default: MsrHandling::Contained,
-        cr4_owned: cr::CR4_OWNED,
+        cr4_owned: match config.vendor {
+            Vendor::Intel => cr::CR4_OWNED,
+            Vendor::Amd => cr::spec::cr4_mask(true),
+        },
         cr0_clear: cr::CR0_NW,
         efer_owned: match config.vendor {
             Vendor::Intel => 0,
@@ -313,6 +317,7 @@ pub proof fn lemma_confines(c: io::Config, smi_cmd: nat, s4bios_req: nat, config
     assert(!msr::DEBUGCTL_BTF & intercepts::DEBUGCTL_BTS == intercepts::DEBUGCTL_BTS) by (compute);
     assert(!(cpuid::XSS_VISIBLE as u64) & intercepts::XSS_PT == intercepts::XSS_PT) by (compute);
     assert(cr::CR4_OWNED & intercepts::CR4_CONFINED == intercepts::CR4_CONFINED) by (compute);
+    assert(cr::spec::cr4_mask(true) & intercepts::CR4_CET == intercepts::CR4_CET) by (compute);
     assert(cr::CR0_NW & intercepts::CR0_CONFINED == intercepts::CR0_CONFINED) by (compute);
     assert(EFER_SVME & intercepts::EFER_CONFINED == intercepts::EFER_CONFINED) by (compute);
 }
