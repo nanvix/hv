@@ -214,12 +214,14 @@ VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3,
 descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
 them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
 so hv always runs with its own, wherever the CPUs have the register. Where hv leaves it alone, a child's accesses to it
-exit (`ChildFilter`), so no child's value stays in it for the next partition, even on a nested host that lets the
-register work though CPUID doesn't list it. The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches:
-its `run` loads a child's before each of the child's entries and saves them after the exit, and the root gets its own
-back at its next entry. hv switches the rest that a child can reach in software: the other general registers, XCR0,
-the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`,
-`TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
+exit (`ChildFilter`), and the root's raise #GP (its MSR policy's `Config`), so no partition's value stays in it for the
+next, even on a nested host that lets the register work though CPUID doesn't list it. hv raises #GP for a child's
+accesses where the child's MSR policy holds the register, as a CPU without it does, and its VMM gets them otherwise.
+The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches: its `run` loads a child's before
+each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. hv
+switches the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a
+child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`,
+which XSAVES and XRSTORS use.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
 below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that each
 register that a child reaches, while the child runs, holds its VP's value in hv-spec's model, read from the VP's
@@ -264,8 +266,9 @@ it switches, and the size of every CPU's area for the root's state, from the boo
 enumeration differs runs no children. Before it loads
 anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
 takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
-of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, but keeps them set, as
-VMX operation requires), and an area that XRSTOR takes.
+of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, and keeps set the ones
+that the backend fixes: both under VMX, as VMX operation requires, and neither under SVM, where a child runs with its
+own NE), and an area that XRSTOR takes.
 
 ## Speculation mitigations
 
@@ -305,8 +308,15 @@ IBPB at every partition change and the RSB fill apply on AMD's CPUs too, and the
 a child also keeps the child's branch training from reaching the root's VMM (VMSCAPE). hv can't use Linux's safe RET
 against SRSO and Branch Type Confusion, whose return thunks stable Rust can't build, so it takes IBPB after a child's
 exits instead, as Linux's `spec_rstack_overflow=ibpb-vmexit` does. A guest disables speculative store bypass through
-`IA32_SPEC_CTRL`'s SSBD, which moves with its VP like the rest of the register. hv doesn't offer `VIRT_SSBD` in v0, so
-on the older CPUs whose only control is the family-specific `LS_CFG`, a guest can't.
+`IA32_SPEC_CTRL`'s SSBD, which moves with its VP like the rest of the register. hv doesn't offer `VIRT_SSBD` in v0, and
+the older CPUs whose only control is the family-specific `LS_CFG` are below v0's floor for AMD's CPUs, Zen 2 (the
+[SVM backend](svm-backend.md)'s provisional choice): AMD's families before 17h, Zen 1 (family 17h, models 00h to 2Fh
+and 50h to 5Fh), and Hygon's family 18h, which is Zen 1's design. They run the root but no children (hv-vp's verified
+`Enumerated::below_floor`), and each warns so as it starts. The root's Linux finds no control there that it can use,
+since the root's MSR policy denies `LS_CFG`, and reports the CPU vulnerable to speculative store bypass. The floor goes
+by family and model, since a nested host may hide `IA32_SPEC_CTRL`'s controls from CPUID on any CPU, and holds on bare
+metal only: under a hypervisor, which may report any family, as QEMU's TCG reports AMD's family 6, the outer
+hypervisor's offer decides, under the rule for missing microcode below.
 
 The fixes for Zen 1 and Zen 2 follow Linux's lists of models. Zen 2's fix against Zenbleed is set on every Zen 2,
 although the microcode fixes Zenbleed too on recent revisions; skipping it there is a later refinement for performance.
@@ -350,7 +360,9 @@ where another has it, runs no guest, since a guest's native writes of the regist
 reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
 value's controls, or if it has the register where hv leaves it alone. A guest's own value of the register moves with
 its VP, and a child's VP moves between CPUs, so only the CPUs that enumerate the boot CPU's controls of the register run
-children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. Real CPUs,
+children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. On AMD's CPUs,
+they must also enumerate the boot CPU's other facts about speculation that a child's CPUID offers in leaf 8000_0008h's
+EBX (IBPB, the hints, SSB_NO, BTC_NO, and IBPB_RET), which the child relies on wherever its VP runs. Real CPUs,
 hybrid ones included, enumerate the same controls on every core, so this costs no CPU in practice.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's

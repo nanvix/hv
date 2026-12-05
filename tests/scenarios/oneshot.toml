@@ -42,6 +42,7 @@ com1 = [
     'hvloader: configuration \EFI\hv\v\crash\hv.toml',
     "hv: persistent log: boot 0, with no log from a previous boot",
     'hv: cmdline "console=ttyS1,115200 oneshot-variant hv.bm.seq=0000"',
+    "hv: error: fatal error; hv stops",
     "hv: error: panic at ",
     "hv: panic screen shown; the platform resets in 2 seconds",
     "hvloader: this boot's directory is HVRESULTS\\boot\\0001",

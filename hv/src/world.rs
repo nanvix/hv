@@ -143,11 +143,13 @@ const PAGE_BYTES: usize = 4096;
 
 /// What every child VP's control block shares: the VMX capabilities of the bootstrap processor,
 /// its host state, which every entry overwrites with the entering processor's, the children's
-/// intercept filter, and the exits that every CPU forces.
+/// intercept filter, with the policy that its bitmaps were filled from, which DispatchVp asks which
+/// MSRs' accesses exit, and the exits that every CPU forces.
 struct Children {
     caps: Caps,
     host: VmcsHost,
     filter: Filter,
+    exits: ChildFilter,
     forced: Intercepts,
 }
 
@@ -422,8 +424,9 @@ const NO_NATIVE: Native = Native {
 /// (hv-spec's `host_cpuid`). The fields that identify a CPU or its topology, leaf 1's EAX and EBX
 /// and 8000_0008h's ECX, are zeros, as is 0Dh's EBX in subleaves 0 and 1, which follows XCR0 and
 /// IA32_XSS. RDTSCP and RDPID, INVPCID, and XSAVES and XRSTORS are clear where a child can't run
-/// them natively. A leaf beyond the CPU's last is zeros, since CPUID would answer it with the last
-/// one's results.
+/// them natively, and XSAVES and XRSTORS also where a CPU may lose the XMM registers in XSAVES
+/// (AMD's erratum 1386, `mitigation::xsaves_broken`). A leaf beyond the CPU's last is zeros, since
+/// CPUID would answer it with the last one's results.
 fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     const INVPCID: u32 = 1 << 10;
     const RDPID: u32 = 1 << 22;
@@ -458,7 +461,7 @@ fn host_cpuid(native: Native) -> [[u32; 4]; HOST_LEAVES.len()] {
     if !native.invpcid {
         seven[1] &= !INVPCID;
     }
-    if !native.xsaves {
+    if !native.xsaves || mitigation::xsaves_broken() {
         d1[0] &= !XSAVES;
     }
     results
@@ -510,6 +513,7 @@ fn shared() -> Option<Children> {
         caps,
         host,
         filter,
+        exits: children,
         forced,
     })
 }

@@ -43,6 +43,7 @@ use crate::record::spec::{checkable, ready, settled};
 #[cfg(verus_keep_ghost)]
 use crate::root::spec::{completed, edx_eax as edx_eax_of};
 use crate::root::{complete, edx_eax};
+use crate::switch::IA32_SPEC_CTRL;
 
 #[cfg(verus_keep_ghost)]
 mod proofs;
@@ -192,9 +193,9 @@ pub trait Host<B: ControlBlock> {
     fn spurious(&mut self, gpa: u64, access: Rights) -> bool;
 
     /// Handles exit `info`, which hv handles itself, other than an exception, a write to
-    /// IA32_DEBUGCTL, and a control-register access, which the run handles. It changes only the
-    /// VP's general registers, and its XCR0 and IA32_XSS in its record, and completes the
-    /// instruction where it returns `Handled::Done` (`spec::handled`).
+    /// IA32_DEBUGCTL, an access to IA32_SPEC_CTRL, and a control-register access, which the run
+    /// handles. It changes only the VP's general registers, and its XCR0 and IA32_XSS in its
+    /// record, and completes the instruction where it returns `Handled::Done` (`spec::handled`).
     fn handle(&mut self, rec: &mut Record<B>, info: ExitInfo) -> (h: Handled)
         requires
             old(rec).wf(),
@@ -332,7 +333,12 @@ fn source<B: ControlBlock>(block: &B, gpr: u8) -> (v: u64)
 /// that hv owns, as `exits::mov_to_cr0` decides it (`spec::write_cr0`).
 fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled)
     ensures
-        (final(block).guest(), h) == spec::write_cr0(old(block).guest(), value, len),
+        (final(block).guest(), h) == spec::write_cr0(
+            old(block).guest(),
+            value,
+            len,
+            B::spec_fixed(),
+        ),
         final(block).placement() == old(block).placement(),
         old(block).canonical() ==> final(block).canonical(),
         forall|c: Caps| #[trigger] final(block).filter_ok(c) == old(block).filter_ok(c),
@@ -346,7 +352,11 @@ fn write_cr0<B: ControlBlock>(block: &mut B, value: u64, len: u8) -> (h: Handled
         cs_l: block.reg(Reg::Attributes(Segment::Cs)) & 0x2000 != 0,
         tr_16bit: tr == 1 || tr == 3,
     };
-    match exits::mov_to_cr0(&s, value) {
+    let fixed = B::fixed();
+    proof {
+        B::lemma_fixed();
+    }
+    match exits::mov_to_cr0(&s, value, fixed.cr0) {
         Cr0Write::Gp => Handled::Raise { vector: 13, error_code: Some(0) },
         Cr0Write::Set { shadow, actual, efer, paging } => {
             complete(block, len);
@@ -381,6 +391,7 @@ fn cr_access<B: ControlBlock>(rec: &mut Record<B>, cr: u8, op: CrOp, len: u8) ->
             cr,
             op,
             len,
+            B::spec_fixed(),
         ),
         *final(rec) == (Record { block: final(rec).block, cr8: final(rec).cr8, ..*old(rec) }),
         final(rec).wf(),
@@ -526,6 +537,7 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
         !taken ==> *final(rec) == *old(rec),
         taken ==> final(rec).event0 & 1 == 0,
         old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
+        forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
 {
     let event = rec.event0;
     if event & 1 == 0 {
@@ -624,15 +636,19 @@ fn handle_exit<P: Processor, H: Host<P::Block>>(
                 },
             }
         } else {
-            // hv handles a covered write to IA32_DEBUGCTL and the control-register accesses
-            // itself; the host, the others.
-            let debugctl = match info.exit {
-                Exit::Msr { msr, write } => write && msr == IA32_DEBUGCTL,
-                _ => false,
+            // hv handles a covered write to IA32_DEBUGCTL, a covered access to IA32_SPEC_CTRL, and
+            // the control-register accesses itself; the host, the others. IA32_SPEC_CTRL's accesses
+            // exit only where hv doesn't switch it (`switch::ChildFilter::spec_ctrl`), whose CPUs
+            // don't list it, so they raise #GP, as on a CPU without it.
+            let (debugctl, spec_ctrl) = match info.exit {
+                Exit::Msr { msr, write } => (write && msr == IA32_DEBUGCTL, msr == IA32_SPEC_CTRL),
+                _ => (false, false),
             };
             let ghost before = *rec;
             let h = if debugctl {
                 write_debugctl(&mut rec.block, info.insn_len)
+            } else if spec_ctrl {
+                Handled::Raise { vector: 13, error_code: Some(0) }
             } else if let Exit::CrAccess { cr, op } = info.exit {
                 cr_access(rec, cr, op, info.insn_len)
             } else {

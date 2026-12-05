@@ -88,11 +88,12 @@ timer, and translation tags, plus three controls that come from its partition: a
 accesses and which ports exit; VMX's MSR and I/O bitmaps), which blocks share, **CR0/CR4 ownership** (the bits hv
 owns and what the guest reads for them), and the **TSC offset**, which the guest's TSC adds to the CPU's (the
 partition's offset; 0 for the root). An access that the filter intercepts never runs natively, and an MSR outside
-the filter's ranges always exits. A MOV to CR0 or CR4 exits exactly when it would change an owned bit from what the
-guest reads for it, and LMSW and CLTS likewise (`Owned::write_exits`, `lmsw_exits`, and `clts_exits`); the other
-writes run, and leave the owned bits. Only reads of the TSC are offset, so a child's filter intercepts writes to it,
-and the guest timer counts in the CPU's TSC. hv reads and writes a block only through typed accessors. A processor
-loads, clears, and enters blocks on its CPU.
+the filter's ranges always exits. A MOV to CR0 or CR4 exits exactly when its operand, the register's low 32 bits
+outside 64-bit mode, would change an owned bit from what the guest reads for it, and LMSW and CLTS likewise
+(`Owned::write_exits`, `lmsw_exits`, and `clts_exits`); reads of CR0 and CR4 never exit, and the other writes run,
+and leave the owned bits. A processor reports no other access to them as an exit (`Guest::cr_exit_ok`). Only reads
+of the TSC are offset, so a child's filter intercepts writes to it, and the guest timer counts in the CPU's TSC. hv
+reads and writes a block only through typed accessors. A processor loads, clears, and enters blocks on its CPU.
 
 ```mermaid
 stateDiagram-v2
@@ -159,7 +160,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
 | HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
-| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes, and the guest-linear address where the backend reports it) |
+| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the guest-linear address where the backend reports it, and the instruction bytes once hv fetches them) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
 | NMIs | hv's mailbox work, or re-injection into the root | return to the root |
 | Gated entries | hv's mailbox work | return to the root |
@@ -209,7 +210,8 @@ message, since only the VMM knows the event.
 
 ## Nested paging and invalidation
 
-- A nested-paging format describes a leaf by its rights and memory type. The generic table engine and the
+- A nested-paging format describes a leaf by its rights and memory type (`hv-paging`'s `Nested`, whose views and
+  types the interface uses as they are, with their meaning in hv-spec's terms). The generic table engine and the
   per-partition manager serve EPT and NPT alike.
 - Every translation that hv creates is readable: write-only and execute-only translations are never used, so EPT
   and NPT express every right set the model allows.
