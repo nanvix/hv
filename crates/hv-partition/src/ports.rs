@@ -31,6 +31,8 @@ use hv_shootdown::protocol::Op;
 use hv_shootdown::refinement::{holds, old_or_new};
 #[cfg(verus_only)]
 use hv_spec::prim::{Frame, Gfn, Mapping, Perms};
+#[cfg(verus_only)]
+use hv_virt::nested::spec::perms;
 use vstd::prelude::*;
 
 pub mod ram;
@@ -217,7 +219,7 @@ pub trait AddressSpace: Sized {
                 gpa as nat / 4096,
                 Mapping {
                     frame: pa as nat / 4096,
-                    perms: spec::perms_of(
+                    perms: perms(
                         Self::F::rights(
                             walk::<Self::F>(
                                 self.history()[k],
@@ -748,7 +750,7 @@ pub trait RootEpt: Sized {
                 gpa as nat / 4096,
                 Mapping {
                     frame: pa as nat / 4096,
-                    perms: spec::perms_of(
+                    perms: perms(
                         Self::F::rights(
                             walk::<Self::F>(
                                 self.history()[k],

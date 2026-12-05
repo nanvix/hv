@@ -9,12 +9,6 @@ use super::*;
 
 verus! {
 
-/// hv-spec's permissions for a nested page's rights, as a port's memories hold them. It mirrors
-/// hv-virt's `nested::spec::perms`, which hv-partition can use once it depends on hv-virt.
-pub open spec fn perms_of(r: hv_paging::nested::Rights) -> Perms {
-    Perms { read: r.read, write: r.write, execute: r.execute }
-}
-
 impl View for Rights {
     type V = Perms;
 
