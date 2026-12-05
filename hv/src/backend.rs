@@ -1,0 +1,145 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! hv's virtualization backends (docs/architecture/svm-backend.md, "hv's wiring"): what hv's glue
+//! needs of the processor extension that runs its guests, so that the glue is generic over it. VMX
+//! is the instance today (`Vmx`); M8 adds SVM's, and boot is to pick the instance from the CPUs'
+//! vendor. The children's glue (`world`) needs the backend's control blocks and processors, the
+//! parts that every child's block shares, and its own statics; the root's glue is to extend the
+//! trait for the root.
+
+use hv_abi::diag::EXIT_REASONS;
+use hv_virt::block::ControlBlock;
+use hv_virt::caps::{Intercepts, Native};
+use hv_virt::exit::{Exit, ExitInfo};
+use hv_virt::processor::Processor;
+use hv_vmx::block::Block;
+use hv_vmx::cpu::Cpu;
+use hv_vp::directory::slot::Claim;
+use hv_vp::record::Record;
+use hv_vp::switch::ChildFilter;
+
+use crate::root;
+use crate::world::{self, Frames, World};
+
+/// A virtualization backend, as hv's glue uses it.
+pub trait Backend: Sized + 'static {
+    /// The backend's name, for hv's log.
+    const NAME: &'static str;
+
+    /// A guest's control block (VMX: a VMCS).
+    type Block: ControlBlock + 'static;
+
+    /// A CPU in the backend's operation, on which a guest's control block may be current.
+    type Cpu: Processor<Block = Self::Block>;
+
+    /// What every child VP's control block shares, which hv builds once, at boot, and which every
+    /// CPU's dispatches read at once.
+    type Children: Sync + 'static;
+
+    /// What a guest may run natively on the CPUs that run guests: nothing where none does.
+    fn native() -> Native;
+
+    /// What every child VP's control block shares, with the children's intercept filter `filter`,
+    /// from the bootstrap processor, which runs this before it runs the root; or None, once it has
+    /// logged why, where children can't run.
+    fn children(filter: &ChildFilter) -> Option<Self::Children>;
+
+    /// The exits that the CPUs force on (`hv_vp::vps::Blocks::forced`).
+    fn forced(children: &Self::Children) -> Intercepts;
+
+    /// The children's filter that `children` built the backend's maps from, which DispatchVp asks
+    /// which MSRs' accesses exit.
+    fn exits(children: &Self::Children) -> ChildFilter;
+
+    /// A new control block for a child's VP in the frame at physical address `region`, which
+    /// shares `children` (`hv_vp::vps::Blocks::fresh`).
+    ///
+    /// # Safety
+    ///
+    /// `region` is a frame that the caller just took from hv's pool for the block.
+    unsafe fn fresh(children: &Self::Children, region: u64) -> Self::Block;
+
+    /// The children's statics for this backend: the directory of their VPs and their blocks'
+    /// shared parts.
+    fn world() -> &'static World<Self>;
+
+    /// Parks VP `vp` of child `partition` shut under the partition table's lock, with `claim`,
+    /// what the dispatch that found it shut down, or that it shut down in, kept of it
+    /// (`hv_partition`'s `Partitions::park_shut`).
+    fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Self::Block>, Frames<Self>>);
+
+    /// The index at which hv's exit statistics count exit `info` (`stats::exit`, Stats' exits
+    /// scope), from `info` alone: the VMX basic exit reason, or under SVM the one that VMX gives
+    /// the same kind of exit, or `EXIT_OTHER` for a kind that VMX has none for (hv-vp's
+    /// `stats::svm_reason`); None for an exit that hv doesn't count, such as an entry that the
+    /// gate held back (`Exit::Gated`).
+    fn stats_reason(info: &ExitInfo) -> Option<usize>;
+
+    /// Takes, in hv's NMI handler, the NMI that made the CPU's guest exit (`Exit::Nmi`), if the
+    /// exit left it to hv: VMX's VM exit consumes the NMI and leaves NMIs blocked, so it raises
+    /// vector 2 (`root::reflect_nmi`); SVM's #VMEXIT leaves it pending, and STGI has delivered it
+    /// to the handler already, so it does nothing. The root's loop, DispatchVp's glue, and the
+    /// child smoke test call it for each `Exit::Nmi`.
+    ///
+    /// # Safety
+    ///
+    /// The CPU's last exit was `Exit::Nmi`. If that exit consumed the NMI, as VMX's does, leaving
+    /// NMIs blocked until an IRET, nothing has unblocked them since.
+    unsafe fn take_nmi();
+}
+
+/// Intel's VMX (hv-vmx), the backend that hv runs every guest with today.
+pub struct Vmx;
+
+impl Backend for Vmx {
+    const NAME: &'static str = "VMX";
+
+    type Block = Block;
+
+    type Cpu = Cpu;
+
+    type Children = world::Children;
+
+    fn native() -> Native {
+        world::vmx_native()
+    }
+
+    fn children(filter: &ChildFilter) -> Option<world::Children> {
+        world::vmx_children(filter)
+    }
+
+    fn forced(children: &world::Children) -> Intercepts {
+        world::vmx_forced(children)
+    }
+
+    fn exits(children: &world::Children) -> ChildFilter {
+        world::vmx_exits(children)
+    }
+
+    unsafe fn fresh(children: &world::Children, region: u64) -> Block {
+        // SAFETY: as the caller guarantees.
+        unsafe { world::vmx_fresh(children, region) }
+    }
+
+    fn world() -> &'static World<Self> {
+        &world::VMX_WORLD
+    }
+
+    fn park_shut(partition: u64, vp: u64, claim: Claim<Record<Block>, Frames<Self>>) {
+        world::vmx_park_shut(partition, vp, claim);
+    }
+
+    /// The basic exit reason, bits 15:0 of the exit-reason field, so that a VM-entry failure
+    /// counts under its own.
+    fn stats_reason(info: &ExitInfo) -> Option<usize> {
+        let basic = (info.reason & 0xffff) as usize;
+        (info.exit != Exit::Gated && basic < EXIT_REASONS).then_some(basic)
+    }
+
+    unsafe fn take_nmi() {
+        // SAFETY: as the caller guarantees, the CPU's last VM exit was an NMI's, which consumed the
+        // NMI and left NMIs blocked, and nothing has unblocked them since.
+        unsafe { root::reflect_nmi() };
+    }
+}

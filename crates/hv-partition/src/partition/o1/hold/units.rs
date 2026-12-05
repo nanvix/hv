@@ -278,7 +278,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     /// `memory_ok`, given a trace of each IOMMU through it (`traced`), if physical memory holds
     /// every table of `t2` at the hold's end: its EPTs' current memories (H1) and the domain's
     /// tables (its IOMMU analog).
-    pub(in crate::partition) proof fn lemma_memory_hold(
+    pub(in crate::partition) proof fn lemma_memory_hold<C: CacheModel>(
         &self,
         t2: Self,
         pm: PhysMem,
@@ -289,12 +289,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     )
         requires
             self.wf(),
-            self.memory_ok(pm, caches),
-            t2.mem_ok(pm2),
+            self.memory_ok::<C>(pm, caches),
+            t2.mem_ok::<C>(pm2),
             agrees(pm2, t2.domain().memory()),
             traced(utrs, self.domain(), t2.domain(), pm, pm2, caches, caches2),
         ensures
-            t2.memory_ok(pm2, caches2),
+            t2.memory_ok::<C>(pm2, caches2),
     {
         lemma_units_hold(self.domain(), t2.domain(), pm, pm2, caches, caches2, utrs);
     }
