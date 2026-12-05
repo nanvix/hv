@@ -1,10 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Lemmas about a guest's CR0 and CR4 writes under SVM: where the APM decides, they fault exactly
-//! where the SDM's rules say; a decided MOV to CR0 writes its source with ET set; writes that
-//! change only CR0's bits 3:0, as LMSW and CLTS do, need no flush; and Linux's flush of global
-//! pages through CR4.PGE is decided.
+//! Lemmas about a guest's CR0, CR4, and XCR0 writes under SVM: where the APM decides, they fault
+//! exactly where the SDM's rules say, and XSETBV does wherever the processor's state components are
+//! the APM's; a decided MOV to CR0 writes its source with ET set; writes that change only CR0's
+//! bits 3:0, as LMSW and CLTS do, need no flush; and Linux's flush of global pages through CR4.PGE
+//! is decided.
 
 use vstd::prelude::*;
 
@@ -81,6 +82,59 @@ pub proof fn lemma_clts_no_flush(cr0: u64, cr4: u64)
 {
     assert((cr0 ^ (cr0 & !0x8u64)) & !0xfu64 == 0) by (bit_vector);
     lemma_low_cr0_no_flush(cr0, clts_cr0(cr0), cr4);
+}
+
+/// Where the processor's XCR0 state components are among those that the APM defines, XSETBV
+/// faults exactly where the SDM's rules say (`cr::xsetbv_faults`). The APM's pattern of bits 7:5
+/// and 2:0 is the SDM's conditions on x87, SSE, YMM, and AVX-512's state, and its MBZ bits include
+/// MPX's and AMX's, whose SDM conditions then can't hold.
+pub proof fn lemma_xsetbv_as_sdm(ecx: u32, value: u64, supported: u64)
+    requires
+        supported & !XCR0_DEFINED == 0,
+    ensures
+        xsetbv_faults(ecx, value, supported) == crate::cr::xsetbv_faults(ecx, value, supported),
+{
+    assert(supported & 0x4000_0000_0000_02e7u64 == supported) by (bit_vector)
+        requires
+            supported & !0x4000_0000_0000_02e7u64 == 0,
+    ;
+    assert(mask(7, 5) == (u64::MAX >> 56u64) & (u64::MAX << 5u64));
+    assert((u64::MAX >> 56u64) & (u64::MAX << 5u64) == 0xe0u64) by (bit_vector);
+    let avx512 = (value & 0xe0u64) >> 5u64;
+    assert(bits(value, 7, 5) == avx512);
+    assert(value & !supported == 0 ==> value & (1u64 << 3u64) == 0 && value & (1u64 << 4u64) == 0
+        && value & (1u64 << 17u64) == 0 && value & (1u64 << 18u64) == 0) by (bit_vector)
+        requires
+            supported & !0x4000_0000_0000_02e7u64 == 0,
+    ;
+    assert((value & 0xe7u64 != 0x1 && value & 0xe7u64 != 0x3 && value & 0xe7u64 != 0x7 && value
+        & 0xe7u64 != 0xe7) == (value & (1u64 << 0u64) == 0 || value & (1u64 << 2u64) != 0 && value
+        & (1u64 << 1u64) == 0 || avx512 != 0 && (avx512 != 7 || value & (1u64 << 2u64) == 0 || value
+        & (1u64 << 1u64) == 0))) by (bit_vector)
+        requires
+            avx512 == (value & 0xe0u64) >> 5u64,
+    ;
+}
+
+/// XCR0 values that Linux sets pass XSETBV's checks on AMD processors that support them: x87, SSE,
+/// and AVX on Zen 2; with PKRU on Zen 3; and with AVX-512's state on Zen 4. AVX without SSE, part
+/// of AVX-512's state, MPX's bits, and an XCR other than XCR0 fault.
+pub proof fn lemma_xcr0_examples()
+    ensures
+        !xsetbv_faults(0, 0x7, 0x7),
+        !xsetbv_faults(0, 0x207, 0x207),
+        !xsetbv_faults(0, 0x2e7, 0x2e7),
+        xsetbv_faults(0, 0x5, 0x7),
+        xsetbv_faults(0, 0x27, 0x2e7),
+        xsetbv_faults(0, 0x1f, 0x2e7),
+        xsetbv_faults(1, 0x7, 0x7),
+{
+    assert(!xsetbv_faults(0, 0x7, 0x7)) by (compute);
+    assert(!xsetbv_faults(0, 0x207, 0x207)) by (compute);
+    assert(!xsetbv_faults(0, 0x2e7, 0x2e7)) by (compute);
+    assert(xsetbv_faults(0, 0x5, 0x7)) by (compute);
+    assert(xsetbv_faults(0, 0x27, 0x2e7)) by (compute);
+    assert(xsetbv_faults(0, 0x1f, 0x2e7)) by (compute);
 }
 
 /// Linux's flush of global pages, two MOVs to CR4 in 64-bit mode that clear and set PGE again
