@@ -178,6 +178,26 @@ pub trait CacheModel {
             Self::tagged(s, tags2),
     ;
 
+    /// A cache whose roots `tags` and `tags2` both allow has roots that both allow at once.
+    proof fn lemma_tagged_and(
+        s: Self::State,
+        tags: spec_fn(u64) -> bool,
+        tags2: spec_fn(u64) -> bool,
+    )
+        requires
+            Self::tagged(s, tags),
+            Self::tagged(s, tags2),
+        ensures
+            Self::tagged(s, |r: u64| tags(r) && tags2(r)),
+    ;
+
+    /// `dead_ok` holds table by table.
+    proof fn lemma_dead_ok(pm: PhysMem, dead: Set<u64>)
+        ensures
+            Self::dead_ok(pm, dead) <==> forall|t: u64| #[trigger]
+                dead.contains(t) ==> Self::dead_ok(pm, set![t]),
+    ;
+
     /// An eviction keeps only what the cache held, under every root.
     proof fn lemma_evict(s: Self::State, s2: Self::State)
         requires
@@ -375,6 +395,41 @@ pub trait CacheModel {
             agrees(pm2, mem),
             Self::dead_ok(pm2, dead),
     ;
+}
+
+/// No dropped tables read as present in any memory.
+pub proof fn lemma_dead_ok_none<C: CacheModel>(pm: PhysMem, dead: Set<u64>)
+    requires
+        forall|t: u64| !#[trigger] dead.contains(t),
+    ensures
+        C::dead_ok(pm, dead),
+{
+    C::lemma_dead_ok(pm, dead);
+}
+
+/// `dead_ok` of a set of dropped tables holds of fewer of them.
+pub proof fn lemma_dead_ok_subset<C: CacheModel>(pm: PhysMem, dead: Set<u64>, dead2: Set<u64>)
+    requires
+        C::dead_ok(pm, dead),
+        dead2 <= dead,
+    ensures
+        C::dead_ok(pm, dead2),
+{
+    C::lemma_dead_ok(pm, dead);
+    C::lemma_dead_ok(pm, dead2);
+}
+
+/// `dead_ok` of two sets of dropped tables holds of both together.
+pub proof fn lemma_dead_ok_union<C: CacheModel>(pm: PhysMem, dead: Set<u64>, dead2: Set<u64>)
+    requires
+        C::dead_ok(pm, dead),
+        C::dead_ok(pm, dead2),
+    ensures
+        C::dead_ok(pm, dead.union(dead2)),
+{
+    C::lemma_dead_ok(pm, dead);
+    C::lemma_dead_ok(pm, dead2);
+    C::lemma_dead_ok(pm, dead.union(dead2));
 }
 
 /// A disciplined history's memories have well-formed walks.
