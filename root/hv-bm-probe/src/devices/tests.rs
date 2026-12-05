@@ -90,3 +90,18 @@ fn scrubs_only_mac_addresses_from_names() {
         assert_eq!(scrub(name), name);
     }
 }
+
+/// An interface that the probe can't read is named without its MAC address in the error, which
+/// summary.json records.
+#[test]
+fn keeps_mac_addresses_out_of_errors() {
+    let dir = scratch("devices-error");
+    // A directory in place of the interface's state, which reading then fails on.
+    let state = dir.join(format!("root{NET}/enx001122334455/operstate"));
+    fs::create_dir_all(state).unwrap();
+    let error = format!("{:#}", collect(&ctx(&dir)).unwrap_err());
+    let path = format!("failed to read {NET}/enx<mac>/operstate: ");
+    assert!(error.starts_with(&path), "{error}");
+    assert!(!error.contains("001122334455"), "{error}");
+    fs::remove_dir_all(dir).unwrap();
+}

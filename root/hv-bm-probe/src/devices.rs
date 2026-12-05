@@ -7,7 +7,8 @@
 //!   BARs among them;
 //! - `usb.json`: each USB device's IDs, class, speed, and names, but not its serial number;
 //! - `net.json`: each network interface's driver, device, and state, but not its MAC address, which
-//!   systemd puts in the names of some adapters, as in `enx001122334455`.
+//!   systemd puts in the names of some adapters, as in `enx001122334455`, nor in what the probe
+//!   says when it can't read an interface.
 //!
 //! The probe reads no device's configuration space, so no serial-number capability either.
 
@@ -17,7 +18,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde::Serialize;
 
 use crate::{Ctx, sys};
@@ -114,15 +115,32 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
     ctx.out.json("devices/usb.json", &usb)?;
     let mut net = Vec::new();
     for name in sys::list(root, NET)?.unwrap_or_default() {
-        let dir = format!("{NET}/{name}");
-        net.push(Net {
-            name: scrub(&name),
-            driver: sys::link(root, &format!("{dir}/device/driver"))?,
-            device: sys::link(root, &format!("{dir}/device"))?,
-            operstate: sys::text(root, &format!("{dir}/operstate"))?,
-        });
+        net.push(interface(root, &name)?);
     }
     ctx.out.json("devices/net.json", &Devices { devices: net })
+}
+
+/// The network interface `name`. An error names it as net.json does, without a MAC address, since
+/// summary.json and the probe's output carry the error.
+fn interface(root: &Path, name: &str) -> Result<Net> {
+    let read = |attribute: &str, link: bool| {
+        let path = format!("{NET}/{name}/{attribute}");
+        let value = if link {
+            sys::link(root, &path)
+        } else {
+            sys::text(root, &path)
+        };
+        value.map_err(|error| {
+            let path = format!("{NET}/{}/{attribute}", scrub(name));
+            anyhow!("failed to read {path}: {}", error.root_cause())
+        })
+    };
+    Ok(Net {
+        name: scrub(name),
+        driver: read("device/driver", true)?,
+        device: read("device", true)?,
+        operstate: read("operstate", false)?,
+    })
 }
 
 /// The `attributes` of the device whose sysfs directory is `dir`, those that it has.
