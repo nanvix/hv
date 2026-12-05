@@ -84,8 +84,8 @@ flowchart TB
 
 ## Component map
 
-**hv** runs in VMX root mode. Its components are verified, except those marked trusted (see
-[verification](verification.md)).
+**hv** runs in VMX root mode on Intel's processors; an SVM backend for AMD is in progress (M8). Its components are
+verified, except those marked trusted (see [verification](verification.md)).
 
 | Component | Responsibility | Crates |
 |---|---|---|

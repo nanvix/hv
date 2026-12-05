@@ -9,8 +9,8 @@ use vstd::prelude::*;
 use hv_virt::guest::spec::Guest;
 use hv_virt::signal::ApSignal;
 
-use super::super::Pending;
 use super::super::spec::{run, summary};
+use super::super::{Init, Pending};
 use super::INIT;
 
 verus! {
@@ -68,15 +68,21 @@ pub(super) proof fn lemma_run_append(
     earlier: Seq<ApSignal>,
     later: Seq<ApSignal>,
     signature: u32,
+    i: Init,
 )
     ensures
-        run(g, earlier + later, signature) == run(run(g, earlier, signature), later, signature),
+        run(g, earlier + later, signature, i) == run(
+            run(g, earlier, signature, i),
+            later,
+            signature,
+            i,
+        ),
     decreases later.len(),
 {
     if later.len() == 0 {
         assert(earlier + later =~= earlier);
     } else {
-        lemma_run_append(g, earlier, later.drop_last(), signature);
+        lemma_run_append(g, earlier, later.drop_last(), signature, i);
         assert((earlier + later).drop_last() =~= earlier + later.drop_last());
     }
 }

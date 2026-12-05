@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::Path;
 use std::{env, fs, process};
 
@@ -68,6 +69,15 @@ fn the_bundle_must_match_its_sum() {
     check_sum(&bundle, &sum).unwrap();
     fs::write(&bundle, "abd").unwrap();
     assert!(check_sum(&bundle, &sum).is_err());
+    // The guest wrote the sum too, which can't be much longer than sha256sum's line.
+    fs::write(&bundle, "abc").unwrap();
+    fs::write(
+        &sum,
+        format!("{abc}  rehearsal.tar.gz\n{}", " ".repeat(1 << 10)),
+    )
+    .unwrap();
+    let error = check_sum(&bundle, &sum).unwrap_err().to_string();
+    assert!(error.contains("more than 1024 bytes"), "{error}");
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -129,19 +139,24 @@ fn a_bundle_unpacks_only_its_runs_files_and_directories() {
         "{error:#}"
     );
     assert!(!to.exists());
-    // Nor may its gzip trailer be wrong, which tar alone never reads.
-    let path = bundle(&dir, &good);
-    let mut data = fs::read(&path).unwrap();
-    let crc = data.len() - 8;
-    data[crc] ^= 1;
-    fs::write(&path, data).unwrap();
-    let to = dir.join("corrupt");
-    fs::create_dir_all(&to).unwrap();
-    let error = format!(
-        "{:#}",
-        unpack(&path, "rehearsal", &to, 1 << 20).unwrap_err()
-    );
-    assert!(error.contains("doesn't end whole"), "{error}");
-    assert!(fs::read_dir(&to).unwrap().next().is_none());
+    // Nor may a gzip trailer be wrong, the bundle's own or a later member's, which tar never reads.
+    let mut second = GzEncoder::new(Vec::new(), Compression::default());
+    second.write_all(&[0; 512]).unwrap();
+    let second = second.finish().unwrap();
+    let whole = fs::read(bundle(&dir, &good)).unwrap();
+    for mut data in [whole.clone(), [whole, second].concat()] {
+        let crc = data.len() - 8;
+        data[crc] ^= 1;
+        let path = dir.join("corrupt.tar.gz");
+        fs::write(&path, data).unwrap();
+        let to = dir.join("corrupt");
+        fs::create_dir_all(&to).unwrap();
+        let error = format!(
+            "{:#}",
+            unpack(&path, "rehearsal", &to, 1 << 20).unwrap_err()
+        );
+        assert!(error.contains("doesn't end whole"), "{error}");
+        assert!(fs::read_dir(&to).unwrap().next().is_none());
+    }
     fs::remove_dir_all(&dir).unwrap();
 }

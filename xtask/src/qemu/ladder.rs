@@ -8,7 +8,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result, ensure};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use hv_bm::state::State;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -25,13 +25,18 @@ const REPORT: &str = "report";
 /// The members that a bundle may hold at most: its run writes a few files for each boot.
 const MAX_MEMBERS: usize = 1 << 16;
 
+/// The most that state.json and a bundle's `.sha256` may hold, which the guest writes too: the
+/// runner's state takes a few KiB, and sha256sum's line about 100 bytes.
+const MAX_STATE: u64 = 1 << 20;
+const MAX_SUM: u64 = 1 << 10;
+
 /// Checks the copy of HVRESULTS in `dir` after `scenario`'s run, against its `[ladder]` if any,
 /// unpacks the run's bundle there, and writes its report there, as `cargo xtask bare-metal report`
 /// does.
 pub fn check(scenario: &Scenario, dir: &Path) -> Result<()> {
     let results = dir.join(RESULTS_COPY);
-    let text = fs::read_to_string(results.join("state.json"))
-        .context("HVRESULTS lacks state.json: the runner never ran")?;
+    let text = read_small(&results.join("state.json"), MAX_STATE)
+        .context("HVRESULTS has no state.json that the runner wrote")?;
     let state = State::parse(&text).context("state.json")?;
     match &scenario.ladder {
         Some(expected) => check_state(&state, expected)?,
@@ -91,11 +96,12 @@ fn check_state(state: &State, expected: &Ladder) -> Result<()> {
 /// link or a FIFO, fails the check before anything is written. So do more than [`MAX_MEMBERS`]
 /// members, and more than `limit` bytes of tar's stream, headers and all.
 fn unpack(bundle: &Path, run: &str, to: &Path, limit: u64) -> Result<()> {
-    // Each pass decodes the whole stream, since tar reads through the data that it skips.
-    let open = || -> Result<Archive<Budget<GzDecoder<File>>>> {
+    // Each pass decodes the whole stream, since tar reads through the data that it skips. Like
+    // gzip, the decoder reads every gzip member that the file holds, not only the first.
+    let open = || -> Result<Archive<Budget<MultiGzDecoder<File>>>> {
         let file =
             File::open(bundle).with_context(|| format!("failed to open {}", bundle.display()))?;
-        Ok(Archive::new(Budget(GzDecoder::new(file), limit)))
+        Ok(Archive::new(Budget(MultiGzDecoder::new(file), limit)))
     };
     let mut archive = open()?;
     for (count, entry) in archive.entries()?.enumerate() {
@@ -120,8 +126,8 @@ fn unpack(bundle: &Path, run: &str, to: &Path, limit: u64) -> Result<()> {
             path.display()
         );
     }
-    // tar stops at its end marker, so only reading on to the stream's end has gzip check its
-    // trailer: the data's CRC-32 and size.
+    // tar stops at its end marker, so only reading on to the stream's end has gzip check every
+    // member's trailer: its data's CRC-32 and size.
     io::copy(&mut archive.into_inner(), &mut io::sink())
         .context("the bundle's gzip stream doesn't end whole")?;
     for entry in open()?.entries()?.take(MAX_MEMBERS) {
@@ -160,8 +166,7 @@ fn check_sum(bundle: &Path, sum: &Path) -> Result<()> {
     let digest: String = (hasher.finalize().iter())
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let text =
-        fs::read_to_string(sum).with_context(|| format!("HVRESULTS lacks {}", sum.display()))?;
+    let text = read_small(sum, MAX_SUM)?;
     let listed = text.split_whitespace().next().unwrap_or_default();
     ensure!(
         listed.eq_ignore_ascii_case(&digest),
@@ -169,6 +174,20 @@ fn check_sum(bundle: &Path, sum: &Path) -> Result<()> {
         sum.display()
     );
     Ok(())
+}
+
+/// The text of the file at `path`, which must hold at most `limit` bytes, since the guest wrote it.
+fn read_small(path: &Path, limit: u64) -> Result<String> {
+    let file = File::open(path).with_context(|| format!("HVRESULTS lacks {}", path.display()))?;
+    let mut text = String::new();
+    (file.take(limit + 1).read_to_string(&mut text))
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    ensure!(
+        text.len() as u64 <= limit,
+        "{} holds more than {limit} bytes",
+        path.display()
+    );
+    Ok(text)
 }
 
 /// The name that the formats give `value`, as state.json writes it.
