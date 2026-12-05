@@ -126,25 +126,30 @@ fn refuses_a_root_vcpu_that_interrupts_cant_reach() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Without CPUID's frequency, a PM timer, or an HPET, hv can't calibrate the TSC, and stops.
+/// Without CPUID's frequency, a PM timer, or an HPET whose registers hv can use, hv can't calibrate
+/// the TSC, and stops.
 #[test]
 fn refuses_to_calibrate_the_tsc_without_a_timer() {
-    let dir = scratch("predict-acpi-tsc");
-    q35(&dir);
-    // A hardware-reduced FADT, whose PM timer OSPM ignores, and an HPET under another signature.
-    poke(&dir, 0x7fb7_9000, &changed("FACP", |f| f[114] |= 0x10));
-    poke(&dir, 0x7fb7_7000, &changed("HPET", |h| h[3] = b'X'));
-    let predictions = checks(&ctx(&dir)).unwrap();
-    let refusal = Prediction::refuse("survey-tsc", "no way to calibrate the TSC".to_owned());
-    let stopped = [
-        Prediction::unknown("acpi-sleep", STOPPED),
-        Prediction::unknown("acpi-root-view", STOPPED),
-    ];
-    assert_eq!(
-        (&predictions[3], &predictions[4..]),
-        (&refusal, &stopped[..])
-    );
-    fs::remove_dir_all(dir).unwrap();
+    // An HPET under another signature, or one whose registers are I/O ports.
+    let hpets: [fn(&mut Vec<u8>); 2] = [|h| h[3] = b'X', |h| h[40] = 1];
+    for hpet in hpets {
+        let dir = scratch("predict-acpi-tsc");
+        q35(&dir);
+        // A hardware-reduced FADT, whose PM timer OSPM ignores.
+        poke(&dir, 0x7fb7_9000, &changed("FACP", |f| f[114] |= 0x10));
+        poke(&dir, 0x7fb7_7000, &changed("HPET", hpet));
+        let predictions = checks(&ctx(&dir)).unwrap();
+        let refusal = Prediction::refuse("survey-tsc", "no way to calibrate the TSC".to_owned());
+        let stopped = [
+            Prediction::unknown("acpi-sleep", STOPPED),
+            Prediction::unknown("acpi-root-view", STOPPED),
+        ];
+        assert_eq!(
+            (&predictions[3], &predictions[4..]),
+            (&refusal, &stopped[..])
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// A MADT that lists more processors than hv runs on gives hv's count of the others.
@@ -180,13 +185,21 @@ fn leaves_a_long_list_of_processors_unknown() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Without CPUID's frequency, hv measures the TSC against the PM timer, which only hv's boot shows
-/// counts.
+/// Without CPUID's frequency, hv measures the TSC against the PM timer, or else the HPET, which only
+/// hv's boot shows count.
 #[test]
 fn leaves_a_measured_tsc_unknown() {
     let dir = scratch("predict-acpi-pm-timer");
     q35(&dir);
     let measured = "hv measures the TSC against the PM timer at port 0x608";
+    assert_eq!(
+        checks(&ctx(&dir)).unwrap()[3],
+        Prediction::unknown("survey-tsc", measured)
+    );
+    // A hardware-reduced FADT, whose PM timer OSPM ignores, leaves q35's HPET.
+    poke(&dir, 0x7fb7_9000, &changed("FACP", |f| f[114] |= 0x10));
+    let measured = "hv measures the TSC against the HPET at 0xfed00000, if the entry identity map \
+                    holds its registers";
     assert_eq!(
         checks(&ctx(&dir)).unwrap()[3],
         Prediction::unknown("survey-tsc", measured)

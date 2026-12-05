@@ -49,6 +49,14 @@ pub fn exists(root: &Path, path: &str) -> Result<bool> {
         .is_some())
 }
 
+/// The last component of the target of the symbolic link at `path` under `root`, such as a
+/// device's driver's name, or `None` if there's no such link.
+pub fn link(root: &Path, path: &str) -> Result<Option<String>> {
+    let target = absent(fs::read_link(self::path(root, path)));
+    let target = target.with_context(|| format!("failed to read the link {path}"))?;
+    Ok(target.and_then(|target| Some(target.file_name()?.to_string_lossy().into_owned())))
+}
+
 /// The names in the directory at `path` under `root`, sorted, or `None` if there's no such
 /// directory.
 pub fn list(root: &Path, path: &str) -> Result<Option<Vec<String>>> {
