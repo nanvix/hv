@@ -70,6 +70,10 @@ fn the_controls_need_vmrun_intercepted_an_asid_and_addressable_maps() {
     assert!(!passes(|v| v.control.guest_asid = 0x8000));
     // The MSRPM's last byte at or above 2^48.
     assert!(!passes(|v| v.control.msrpm_base_pa = 0xffff_ffff_f000));
+    // Its last byte at 2^48 - 1, the highest address, which the model takes VMRUN to refuse, and
+    // the page below.
+    assert!(!passes(|v| v.control.msrpm_base_pa = 0xffff_ffff_e000));
+    assert!(passes(|v| v.control.msrpm_base_pa = 0xffff_ffff_d000));
 }
 
 #[test]
