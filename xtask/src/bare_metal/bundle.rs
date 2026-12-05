@@ -228,11 +228,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
     let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
     // The runner writes hv.log as hv's log comes, so a reset may cut it short anywhere.
     let followed = match fs::read(dir.join(format!("boot/{name}/hv.log"))) {
-        Ok(bytes) => Some(
-            (String::from_utf8_lossy(&bytes).lines())
-                .map(|line| scrub::line(line) + "\n")
-                .collect(),
-        ),
+        Ok(bytes) => Some(lines(&String::from_utf8_lossy(&bytes), scrub::line)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
             problems.push(format!("boot/{name}/hv.log: {error}"));
@@ -300,13 +296,23 @@ fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCop
             byte => char::from(prevlog::printable(byte)),
         })
         .collect();
-    let shown = |line: &str| scrub::line(line).replace('\t', "?") + "\n";
-    text.extend(decoded.lines().map(shown));
+    let shown = |line: &str| scrub::line(line).replace('\t', "?");
+    text += &lines(&decoded, shown);
     Some(LogCopy {
         boot: log.boot,
         written: log.written,
         text,
     })
+}
+
+/// Each line of `text` through `show`, each with a line break but a last one that has none: a
+/// record that a reset or a copy cut short stays unterminated, so that no reader takes it as whole.
+fn lines(text: &str, show: impl Fn(&str) -> String) -> String {
+    let mut shown: String = text.lines().map(|line| show(line) + "\n").collect();
+    if !text.ends_with('\n') {
+        shown.pop();
+    }
+    shown
 }
 
 /// The names of the entries of the directory `path` in `dir`, sorted, each with whether it's a
