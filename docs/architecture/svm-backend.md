@@ -222,9 +222,10 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
     FPDSS (Zen1), and Zen2's op-cache isolation.
 
   The controls that these set at each CPU's start stay set: the root's MSR policy pins them (T3's statement,
-  above). Since the root can't write those registers, hv also applies the erratum workarounds that Linux applies in
-  them, such as Zen4's shared-BTB fix. Under a hypervisor, hv leaves the bits that Linux leaves there, Zenbleed's,
-  the spectral chicken, Zen2's op-cache isolation, and Zen4's fix, to the outer hypervisor, and says so in its log.
+  above). Since the root can't write those registers, hv also applies, as each CPU starts, the correctness
+  workarounds that Linux applies in them: Zen4's shared-BTB fix (BP_CFG's SHARED_BTB_FIX, AMD's erratum 1485). Under
+  a hypervisor, hv leaves the bits that Linux leaves there, Zenbleed's, the spectral chicken, Zen2's op-cache
+  isolation, and Zen4's fix, to the outer hypervisor, and says so in its log.
 
   Some measures need microcode: IBPB itself, IBPB's dropping of the predicted branch types against SRSO, and the fix
   that makes VERW clear what TSA reads. Where a CPU lacks one, hv still runs children there, and warns, naming the
