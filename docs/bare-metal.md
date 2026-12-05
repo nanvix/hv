@@ -361,6 +361,20 @@ command line has `hv.bm.stage=hv hv.bm.variant=<variant>`. The stick's own `hv.t
 `iomem=relaxed intel_iommu=on iommu=pt`. Every boot's root command line has `systemd.watchdog_sec=120`, so that
 systemd takes the platform's watchdog over from hvloader and feeds it, and arms it for a reboot too.
 
+Every iteration's stick runs under QEMU first, on the same commits. The scenario `rehearsal` (tests/scenarios/README.md)
+builds a stick as `cargo xtask image usb --ladder` does, and boots it under OVMF, through its plan's steps and their
+reboots, until the runner powers it off. It then checks `HVRESULTS`: that the run ended as planned, that the bundle
+matches its `.sha256`, and that `cargo xtask bare-metal report` reads the bundle without a problem. Its own plan runs
+the probe, then a boot of hv that expects hv to refuse, as hv does under QEMU, whose host bridge it doesn't know. The
+step passes only through the refusal that the next boot finds in its copy of hv's log. `--plan` rehearses another
+plan, such as an iteration's, and then checks only that the run ended, with its bundle whole and readable. No native
+boot needs VT-x, so the rehearsal runs under TCG too:
+
+```powershell
+cargo xtask qemu rehearsal --accel tcg
+cargo xtask qemu rehearsal --accel tcg --release --plan <iteration's plan.toml>
+```
+
 **hvloader** reads a `[ladder]` table in `\EFI\hv\hv.toml`, which only the unattended stick has. It reads it from
 that file alone, on every boot, so a variant's `hv.toml` has none:
 
@@ -545,7 +559,23 @@ The runner's own record, which it rewrites at each milestone and before each reb
 When a boot finds the current step `launched` but not `up`, the step's last boot failed before its OS came up, as
 when hv refuses to start, and the runner records that boot from the evidence that hvloader saved. A step whose boot
 the platform watchdog reset is `hung`, as the next boot's record shows ([section 11](#bootinfobin)). Where the record
-has no section 11, the runner can't tell, and the step is `failed`.
+has no section 11, the runner asks the watchdog's driver for its flags about the last reset (`bootstatus`), which
+tell only on the boot right after the lost one, and only where the driver can tell. Otherwise it can't tell, and
+the step is `failed`.
+
+The runner finds why hv stopped in the lost boot's own records, the next boot's `prevlog.bin`, by one exact line. hv
+starts every fatal report with `hv: error: fatal error; hv stops`, which nothing else logs, and the report's first
+error line after it is the cause, such as `hv refuses to start: …`, or the marker itself when hv logged nothing after
+it. The runner skips the lines that hv replays from the boot before (`previous boot: `), and reads no other error
+line as a stop, but a `hv refuses to start: ` line without the marker still counts as a refusal. hv adopts the
+persistent log region only once BootInfo is valid, so a boot that stopped before then leaves nothing of its own
+there: the region still holds the log of the boot before it, marker and all, and only the boot number in the region's
+header, unchanged since the lost boot's own copy, shows that it's stale ([`prevlog.bin`](#prevlogbin)). After a
+`fresh` start, whose header hvloader clears first, such a boot leaves no copy at all. A lost boot without a marker of
+its own stopped that early, hung, or left no log that survived, as when hv ran without the region or hvloader
+couldn't keep it in place ([persistent log region](architecture/crash-diagnostics.md#the-persistent-log-region)):
+section 11 shows a watchdog reset, or else the driver's flags (above), and without either the runner leaves the
+cause unknown.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\` (`runs\<previous run>-2\`, `-3`... if a finished archive has that name), all but the
@@ -608,7 +638,9 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
 - `outcome` is `done` (the boot did its part), `failed` (a test failed), `timeout` (the step's timeout ran out),
   `hv-stopped` (hv refused to start, or stopped on a fatal error, before the root came up), `hung` (the platform
   watchdog reset the machine, as the next boot's record shows), or `unknown`.
-- `reason` is the first error line, such as hv's `hv refuses to start: …`, or null.
+- `reason` is the first error line, or null. For a boot that hv stopped, it's the first error line of hv's fatal
+  report, after the report's marker (above), such as `hv refuses to start: …`, or the marker itself when nothing
+  follows it, or a refusal's own line where hv logged no marker.
 - `fresh` says whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
 - `written_by` is `this-boot`, or `next-boot` for a boot that never reached the runner, such as a boot of hv that
   refused to start: the next boot's runner writes it from the state and `prevlog.bin`.
@@ -707,7 +739,8 @@ hvloader's record of what hv gets at hand-over, so that a host can replay hv's b
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
 the record once it holds every section that hvloader meant to write. A record without it was cut short, or hvloader
 couldn't write one of its sections: only its whole sections count, and a section that it lacks says nothing about
-the machine.
+the machine. hvloader doesn't write every section in the table below yet (it writes sections 1 to 4 and 7), so for
+now its records end without it.
 
 Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
 configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; and 3 for the platform
@@ -718,8 +751,8 @@ offset from TCOBASE), and its value (`u64`).
 |---|---|---|
 | 1 | BootInfo | Its physical address (`u64`), then the BootInfo that hvloader hands hv, byte for byte: its `size` bytes, magic and version included |
 | 2 | UEFI memory map | The descriptor size and version (`u32` each), then the descriptors, as GetMemoryMap returned them for ExitBootServices: the map that BootInfo describes |
-| 3 | DMAR | The DMAR table, as the firmware's XSDT points at it; no section without one |
-| 4 | CPUID | 24-byte records from the bootstrap processor, for each leaf that hv reads, 80000008H included: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each) |
+| 3 | DMAR | The DMAR table, as hv finds it: the first that the XSDT lists, or the RSDT without an XSDT; no section without one, or when that lookup fails, which hvloader logs |
+| 4 | CPUID | 24-byte records from the bootstrap processor: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each). Leaves 0 and 80000000H come first, and give the last leaf of each range; then each leaf and subleaf that hv reads at boot, where its leaf is no later than its range's last (1, 7 with subleaves 0 to 2, 15H, 16H, 0DH with subleaves 0 to 62, 80000001H, 80000007H, 80000008H, and 80000021H); then the topology's walks, as hv's root policy walks them: leaves 0BH's and 1FH's subleaves, and AMD's 80000026H's where the extended range reaches it and its subleaf 0 counts logical processors, each up to the first whose level type is 0 |
 | 5 | VMX | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
 | 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's 64 configuration doublewords (00h to FCh), its IDs at offset 0 included; IA32_MTRRCAP where CPUID reports MTRRs; IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK where MTRRCAP reports SMRR; and MSR_BIOS_DONE where hv's table knows the host bridge. As in section 5, hvloader reads only MSRs that exist, so a missing reading means that its condition doesn't hold, never a fault. On a known host bridge without SMRR, hv's read of the SMRR MSRs faults, which its check takes as unlocked. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
 | 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |
@@ -729,9 +762,12 @@ offset from TCOBASE), and its value (`u64`).
 | 11 | Watchdog | Readings of the platform watchdog's (the TCO's) registers, in space 3: TCO1_STS (04h), TCO2_STS (06h), and TCO1_CNT (08h), read before hvloader clears their status bits and arms the timer; no section without a TCO that hvloader finds. TCO2_STS's SECOND_TO_STS set means that the watchdog reset the machine right before this boot |
 
 A native boot writes sections 2 to 6 and 8 to 11, and a boot of hv writes them all. hv's link address and image
-size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, unless
-ExitBootServices failed once because the map changed after the record was written: hvloader then retries with a new
-map, which the record can't show.
+size come from the build of hv that the replay runs against. Section 2 is the map that hv gets, and section 1's
+BootInfo locates it, unless ExitBootServices failed once because the map changed after the record was written:
+hvloader then retries with a new map, which neither section shows. On a native boot, section 2 is the map as
+hvloader read it right before writing the record, after loading the kernel: it lists the map's own buffer, which
+hvloader frees before it starts the kernel, and not what the record's write allocates. The kernel's EFI stub reads
+its own map when it exits boot services.
 
 #### `prevlog.bin`
 
@@ -873,9 +909,9 @@ limits.
   stopped hv, which it finds as the runner finds `boot.json`'s `reason`, by hv's fatal-report marker;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
-- for each boot of a step that failed, timed out, or hung, the last 30 lines of hv's log, of the journal, and of the
-  output of each test that didn't pass, and the facts that the failing check reads. A test that left its output but
-  no result, as when a reset stopped it, shows as `no result`;
+- for each boot of a step that failed, timed out, or hung, its earlier attempts' included, the last 30 lines of hv's
+  log, of the journal, and of the output of each test that didn't pass, and the facts that the failing check reads. A
+  test that left its output but no result, as when a reset stopped it, shows as `no result`;
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
 A run that ended because its plan didn't parse (`bad-plan`) keeps that plan as evidence. The report then names the

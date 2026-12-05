@@ -160,7 +160,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
 | HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
-| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the instruction bytes, and the guest-linear address where the backend reports it) |
+| Port I/O, nested faults | hv: hidden ports, refused sleep requests, frames hv keeps | the VMM (MMIO with the guest-linear address where the backend reports it, and the instruction bytes once hv fetches them) |
 | External interrupts | not enabled | return to the root, which takes the interrupt |
 | NMIs | hv's mailbox work, or re-injection into the root | return to the root |
 | Gated entries | hv's mailbox work | return to the root |
@@ -234,7 +234,10 @@ INIT and SIPI are hv-level signals on every platform (owner decision, 2026-12-01
 ICR writes and delivers INIT and SIPI to the target CPU's root VP itself. It never relies on the wait-for-SIPI
 activity state, which nested VMX lacks, nor on native INIT, which nested VMX drops for a CPU that runs a guest. An
 INIT for root VP 0, which runs on the bootstrap processor, resets the platform instead, as the root's triple fault
-does; the diagram shows the other root VPs.
+does; the diagram shows the other root VPs. INIT gives a root VP the CR4 bits that its backend fixes
+(`ControlBlock::fixed`: VMXE under VMX, none under SVM), and INIT and SIPI leave CS's attributes at 93H under VMX,
+as INIT does, and at 9BH under SVM, whose backend's entry checks refuse a data-type CS in real mode
+([SVM control blocks](svm-control-blocks.md)). `hv_vp::signal::Init` carries both.
 
 ```mermaid
 stateDiagram-v2

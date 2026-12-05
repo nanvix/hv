@@ -4,6 +4,7 @@
 //! A bundle's report (docs/bare-metal.md, "Reports"): `report.md` for people and agents, and
 //! `facts.json`, the same facts for tools.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write as _};
@@ -355,13 +356,22 @@ fn markdown(facts: &Facts) -> String {
 /// The results of a step that failed, whose boots' last lines the report shows.
 const FAILED: [&str; 3] = ["failed", "timeout", "hung"];
 
-/// For each boot of each step that failed, the last lines of its logs: hv's, the journal's, and
-/// the output of each test that didn't pass.
+/// For each boot of each step that failed, each attempt's, the last lines of its logs: hv's, the
+/// journal's, and the output of each test that didn't pass.
 fn failures(md: &mut String, facts: &Facts) {
     *md += "\n## Failures\n";
     let failed = (facts.steps.iter()).filter(|step| FAILED.contains(&step.result));
     let boots: Vec<_> = failed
-        .flat_map(|step| step.boots.iter().map(move |&seq| (step, seq)))
+        .flat_map(|step| {
+            // The state keeps a retried step's last attempt's boots only, but the earlier attempts'
+            // boots stay in the bundle, and their summaries name the step.
+            let name = Some(step.step.name.as_str());
+            let named = (facts.boots.iter())
+                .filter(move |boot| boot.summary.as_ref().and_then(|s| s.step.as_deref()) == name)
+                .map(|boot| boot.seq);
+            let seqs: BTreeSet<_> = step.boots.iter().copied().chain(named).collect();
+            seqs.into_iter().map(move |seq| (step, seq))
+        })
         .collect();
     for (step, seq) in &boots {
         let _ = writeln!(

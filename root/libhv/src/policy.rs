@@ -66,7 +66,10 @@ impl Vp {
     /// [`Hv::supported_cpuid`] reports, as hv-abi's
     /// [`feature_bits`](hv_abi::policy::feature_bits) and
     /// [`XSAVE_COMPONENTS`](hv_abi::policy::XSAVE_COMPONENTS) name them, and an entry for leaf 7 or
-    /// 0Dh names its subleaf.
+    /// 0Dh names its subleaf. The table, with the entries merged into it, may report protection
+    /// keys only with XSAVE's PKRU component. hv checks the table that each call leaves, whatever
+    /// the order of the entries within it, so when `entries` take several calls, leaf 0Dh's
+    /// subleaf 0 goes in the call of a leaf 7 entry that reports PKU, or in an earlier one.
     pub fn set_cpuid(&self, entries: &[CpuidEntry]) -> Result<()> {
         const MAX: usize = SET_CPUID_MAX as usize;
         #[repr(C)]

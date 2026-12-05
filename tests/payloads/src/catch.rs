@@ -11,6 +11,8 @@
 
 use core::slice;
 
+use crate::x86;
+
 /// The exception vectors that the cases expect.
 pub const DE: u8 = 0;
 pub const BP: u8 = 3;
@@ -191,8 +193,9 @@ pub fn vmxon() -> Result<(), Exception> {
     unsafe { guarded!("vmxon qword ptr [{region}]", region = in(reg) &region) }.map_or(Ok(()), Err)
 }
 
-/// Executes VMCALL with `rcx`, `rdx`, and `r8` in RCX, RDX, and R8, and returns RAX, RCX, RDX, and
-/// R8 after it. Under hv, the root's VMCALL is a hypercall (`hypercall`).
+/// Executes the hypercall instruction, VMCALL, or VMMCALL where [`x86::vmmcall`] says so, with
+/// `rcx`, `rdx`, and `r8` in RCX, RDX, and R8, and returns RAX, RCX, RDX, and R8 after it. Under hv,
+/// the root's hypercall instruction makes a hypercall (`hypercall`).
 ///
 /// # Safety
 ///
@@ -202,9 +205,13 @@ pub unsafe fn vmcall(rcx: u64, rdx: u64, r8: u64) -> Result<[u64; 4], Exception>
     let rax: u64;
     let (mut rcx, mut rdx, mut r8) = (rcx, rdx, r8);
     // SAFETY: the caller guarantees the call is harmless, hv preserves the other registers, and an
-    // exception resumes after the VMCALL.
+    // exception resumes after the instruction.
     let exception = unsafe {
-        guarded!("vmcall", out("rax") rax, inout("rcx") rcx, inout("rdx") rdx, inout("r8") r8)
+        if x86::vmmcall() {
+            guarded!("vmmcall", out("rax") rax, inout("rcx") rcx, inout("rdx") rdx, inout("r8") r8)
+        } else {
+            guarded!("vmcall", out("rax") rax, inout("rcx") rcx, inout("rdx") rdx, inout("r8") r8)
+        }
     };
     exception.map_or(Ok([rax, rcx, rdx, r8]), Err)
 }

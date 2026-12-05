@@ -73,7 +73,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 st2.cpus.contains_key(d) && d != c ==> st2.cpus[d] == st.cpus[d],
             forall|d: CpuId| d != c ==> #[trigger] tlbs2(d) == tlbs(d),
             forall|d: CpuId| d != c ==> #[trigger] ctxs2(d) == ctxs(d),
-            self.cpu_ok(l, s.gens, tlbs2(c), self.dead(), caps, eptp),
+            self.cpu_ok::<EptCache>(l, s.gens, tlbs2(c), self.dead(), caps, eptp),
             st2.cpus.contains_key(c) && l.phase is Inside ==> {
                 &&& st2.cpus[c] == abs_cpu(s2, self.history(), c, st2.cpus[c].mode)
                 &&& l.phase == (Phase::Inside { p: st2.running(c).partition })
@@ -82,7 +82,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         ensures
             self.system_ok(st2, s2, tlbs2, ctxs2, pm, caches, caps, eptp),
     {
-        assert forall|d: CpuId| #[trigger] s2.local.contains_key(d) implies self.cpu_ok(
+        assert forall|d: CpuId| #[trigger] s2.local.contains_key(d) implies self.cpu_ok::<EptCache>(
             s2.local[d],
             s2.gens,
             tlbs2(d),
@@ -144,7 +144,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.system_ok(st, s2, tlbs, ctxs, pm, caches, caps, eptp),
     {
         let l = Local { phase: Phase::Published { p: q }, ..s.local[c] };
-        self.lemma_cpu_publish(s.local[c], s.gens, tlbs(c), q, self.dead(), caps, eptp);
+        self.lemma_cpu_publish::<EptCache>(s.local[c], s.gens, tlbs(c), q, self.dead(), caps, eptp);
         self.lemma_system_cpu(st, st, s, s2, tlbs, tlbs, ctxs, ctxs, pm, caches, caps, eptp, c, l);
     }
 
@@ -183,7 +183,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         assert forall|q: nat, t: nat| #[trigger] l.tlb.contains((q, t)) implies t <= s.gens[q] by {
             assert(l.tlb.contains((q, t)));
         }
-        self.lemma_cpu_check(l, s.gens, tlbs(c), p, self.dead(), caps, eptp);
+        self.lemma_cpu_check::<EptCache>(l, s.gens, tlbs(c), p, self.dead(), caps, eptp);
         let l2 = Local { phase: Phase::Checked { p, g: s.gens[p] }, ..l };
         self.lemma_system_cpu(st, st, s, s2, tlbs, tlbs, ctxs, ctxs, pm, caches, caps, eptp, c, l2);
     }
@@ -221,7 +221,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.system_ok(st, s2, with_cpu(tlbs, c, tlb), ctxs, pm, caches, caps, eptp),
     {
         let l = s.local[c];
-        self.lemma_cpu_flush(l, s.gens, tlbs(c), tlb, kind, p, g, self.dead(), caps, eptp);
+        self.lemma_cpu_flush::<EptCache>(l, s.gens, tlbs(c), tlb, p, g, self.dead(), caps, eptp);
         let tlbs2 = with_cpu(tlbs, c, tlb);
         assert(tlbs2(c) == tlb);
         assert forall|d: CpuId| d != c implies #[trigger] tlbs2(d) == tlbs(d) by {}
@@ -302,7 +302,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         assert forall|t: nat| #[trigger] l.tlb.contains((p, t)) implies t == l.flushed_gen(p) by {
             assert(l.tlb.contains((p, t)));
         }
-        self.lemma_cpu_enter(l, s.gens, tlbs(c), p, g, self.dead(), caps, eptp);
+        self.lemma_cpu_enter::<EptCache>(l, s.gens, tlbs(c), p, g, self.dead(), caps, eptp);
         let l2 = Local {
             phase: Phase::Inside { p },
             tlb: l.tlb.insert((p, l.flushed_gen(p))),
@@ -354,14 +354,14 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
     {
         let l = s.local[c];
         let l2 = Local { purging: Some(r), ..l };
-        assert(self.cpu_ok(l, s.gens, tlbs(c), self.dead(), caps, eptp));
-        cpu::lemma_paired_more(l, l2, tlbs(c), eptp);
+        assert(self.cpu_ok::<EptCache>(l, s.gens, tlbs(c), self.dead(), caps, eptp));
+        cpu::lemma_paired_more::<EptCache>(l, l2, tlbs(c), eptp);
         assert forall|p: PartitionId| #[trigger] l2.clean(p) implies l.clean(p) by {
             assert forall|t: nat| !#[trigger] l.tlb.contains((p, t)) by {
                 assert(!l2.tlb.contains((p, t)));
             }
         }
-        assert(self.cpu_ok(l2, s.gens, tlbs(c), self.dead(), caps, eptp));
+        assert(self.cpu_ok::<EptCache>(l2, s.gens, tlbs(c), self.dead(), caps, eptp));
         if st.cpus.contains_key(c) && l.phase is Inside {
             assert(abs_cpu(s2, self.history(), c, st.cpus[c].mode) == abs_cpu(
                 s,
@@ -415,7 +415,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.system_ok(st2, s2, tlbs, ctxs, pm, caches, caps, eptp),
     {
         let l2 = Local { tlb: s.local[c].purged(), purging: None, ..s.local[c] };
-        self.lemma_cpu_empty(l2, s.gens, tlbs(c), self.dead(), caps, eptp);
+        self.lemma_cpu_empty::<EptCache>(l2, s.gens, tlbs(c), self.dead(), caps, eptp);
         self.lemma_system_cpu(
             st,
             st2,
@@ -469,7 +469,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         ensures
             t2.system_ok(st2, s, tlbs, ctxs, pm, caches, caps, eptp),
     {
-        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies t2.cpu_ok(
+        assert forall|c: CpuId| #[trigger] s.local.contains_key(c) implies t2.cpu_ok::<EptCache>(
             s.local[c],
             s.gens,
             tlbs(c),
@@ -477,7 +477,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             caps,
             eptp,
         ) by {
-            assert(self.cpu_ok(s.local[c], s.gens, tlbs(c), self.dead(), caps, eptp));
+            assert(self.cpu_ok::<EptCache>(s.local[c], s.gens, tlbs(c), self.dead(), caps, eptp));
         }
         assert(t2.mem_ok(pm));
         assert(t2.eptps_ok(eptp, caps));
