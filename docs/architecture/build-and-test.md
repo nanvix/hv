@@ -194,8 +194,8 @@ flowchart LR
         LA["Linux artifacts: RPMs and<br/>images in the pinned container"]
         STAB["Verification stability:<br/>Verus with other Z3 seeds"]
     end
-    subgraph LOCAL["Development host"]
-        SC["Scenarios that need VT-x:<br/>QEMU under WHPX"]
+    subgraph LOCAL["A development host"]
+        SC["Scenarios that need VT-x, on an Intel<br/>development host, or nested SVM, on an AMD<br/>host without VT-x: QEMU under WHPX"]
     end
     PR --> PRW
     CHG --> LA
@@ -222,8 +222,10 @@ flowchart LR
   request runs them.
 - Hosted runners expose KVM, but OVMF hangs under it in about one boot in five, and three runners in four are AMD.
   So scenarios that don't need VT-x run in CI under TCG, starting with `boot-smoke`, and those that need VT-x run
-  on the development host under WHPX. There's no self-hosted runner, so PRs report those results under "How
-  verified".
+  under WHPX on an Intel development host. An AMD host without VT-x can't run them, since WHPX gives its VMs nested
+  SVM instead ([nesting levels](#nesting-levels)), but it runs the SVM scenarios under nested SVM. There's no
+  self-hosted runner, so PRs report those results under "How verified", or say that a run on an Intel development
+  host is still owed.
 - CI's QEMU and OVMF are the one exception to the pins: they come from the runners' Ubuntu packages, and every run
   prints their versions. The runner image itself is pinned (`ubuntu-26.04`).
 
@@ -255,6 +257,59 @@ no executable form, so a target checks the outcomes that the documentation state
   where the real ports can (a split that finds no table, a drain that times out), and assert the preconditions
   that each port's specification gives the verified code.
 
+## Bare-metal runs
+
+The test machine runs hv with no one at it: a USB stick boots it many times in a row, through a plan's steps, and
+each boot leaves its evidence on the stick ([bare metal](../bare-metal.md#unattended-runs)). Nothing boots real
+hardware until the owner approves an iteration ([safety rules](../bare-metal.md#safety-rules)).
+
+```mermaid
+flowchart LR
+    subgraph HOST["The development host"]
+        IMG["cargo xtask image usb --ladder"]
+        REP["cargo xtask bare-metal report"]
+    end
+    subgraph STICK["The stick"]
+        ESP["ESP: hvloader, hv's variants,<br/>the root's boot files, the plan"]
+        RES["HVRESULTS: the run's state,<br/>a directory per boot, the bundles"]
+    end
+    subgraph TM["The test machine, on each boot"]
+        HL["hvloader: the one-shot's stage,<br/>or the ladder's default"]
+        HV["hv"]
+        LX["Linux, as the root or natively:<br/>the runner, the probe, the tests"]
+    end
+    IMG --> ESP
+    ESP --> HL
+    HL -- "hv's stage" --> HV
+    HV --> LX
+    HL -- "the native stage" --> LX
+    HL -- "its record of the boot" --> RES
+    LX -- "results" --> RES
+    LX -- "the next boot's one-shot" --> ESP
+    RES -- "a bundle, copied or uploaded" --> REP
+```
+
+- **hvloader** boots each step's stage: hv, with one of the stick's variants, or the root's kernel natively. Before
+  it hands over, it records the boot: what hv gets, and the persistent log region as it found it, which holds the
+  last boot of hv's log. It arms the platform's watchdog too, so that a machine that stops resets.
+- **The runner** (`hv-bm`), in the root or in native Linux, follows the plan: it runs each step's tests, records the
+  results, writes the next boot's one-shot on the ESP, and reboots. At the run's end, it packs the run into a bundle,
+  uploads it where the plan asks for that and the stick has an upload URL, and powers the machine off. A stick with
+  an update key can take the next iteration's plan and variants from a signed manifest instead, once its run has
+  ended.
+- **The probe** (`hv-bm-probe`), a test of a native boot, records the machine and predicts hv's refusals through
+  hv's own verified checks, from `hv-acpi`, `hv-boot`, `hv-smp`, and `hv-vp`, over what the machine shows, so a
+  prediction is hv's own line. **The replay** (`hv-bm-replay`) runs hv's boot checks over a boot's record instead,
+  through `hv-boot`, `hv-iommu`, `hv-mm`, `hv-partition`, and `hv-vmx`.
+- **The report** turns a bundle into `report.md` and `facts.json`: each step's result, each boot of hv's stop, which
+  hv's fatal-report marker names, against the probe's predictions, and the logs around each failure. It drops the
+  machine's identifiers, and stays in private storage.
+- **`hv-bm-format`** holds the formats that hvloader writes and the runner, the replay, and the report read: the
+  boot's record (`bootinfo.bin`) and the log region's copy (`prevlog.bin`).
+
+Still being built: hvloader's record of what hv gets, its arming of the watchdog, which leaves a machine that hangs
+before Linux starts without a reset until it lands, and the report's later parts. The rest is on main.
+
 ## Design rationale
 
 - **Windows-native QEMU with WHPX** (PLAN.md §2.2), rather than WSL2 with KVM: the development host runs Windows 11,
@@ -263,7 +318,7 @@ no executable form, so a target checks the outcomes that the documentation state
   artifacts locally and in CI.
 - **Hosted runners only:** every PR gets builds, proofs, tests, and the scenarios that don't need VT-x. KVM on hosted
   runners proved unreliable for OVMF, and most of them are AMD, so CI runs QEMU under TCG, and the scenarios that
-  need VT-x run on the development host.
+  need VT-x run on an Intel development host.
 - **The Rust checks in one job:** CI and the Copilot reviews share GitHub Free's 20 concurrent hosted jobs, so a job
   waits for a runner far longer than it runs. The checks that build Rust queue once, in one job, and share one setup
   and one compile cache. Verus, the slowest check, keeps a job of its own.
@@ -272,6 +327,6 @@ no executable form, so a target checks the outcomes that the documentation state
 
 - Moving to the first complete QEMU 11.2 release once its Windows installer ships (`dev-env-setup`).
 - Whether `smp-smoke`, the other scenario that doesn't need VT-x, also runs in CI under TCG (`smp-bringup`).
-- The bare-metal test machine, and how it joins testing ([bare metal](../bare-metal.md)).
+- The test machine's first iterations, once the owner provides it ([bare metal](../bare-metal.md)).
 
 Related: [verification](verification.md), [root-side software](root-software.md), [testing](../testing.md).

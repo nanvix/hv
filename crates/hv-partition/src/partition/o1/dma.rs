@@ -47,7 +47,13 @@ pub open spec fn devices_wrote<I: Iommu>(
             )
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// Between calls, every table of the IOMMUs is in one of hv's frames: in their reserve, which
     /// the table's invariant keeps in hv's own memory.
     pub proof fn lemma_iommu_tables_hv(&self, st: State, t: u64)
@@ -119,13 +125,13 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         requires
             self.refines(st),
             inv(st),
-            self.mem_ok(pm),
+            self.mem_ok::<EptCache>(pm),
             agrees(pm, self.domain().memory()),
             forall|i: nat|
                 i < self.domain().units() ==> #[trigger] self.domain().dma_ok(pm, i, caches(i)),
             devices_wrote(self.domain(), pm, pm2, caches),
         ensures
-            self.mem_ok(pm2),
+            self.mem_ok::<EptCache>(pm2),
             agrees(pm2, self.domain().memory()),
     {
         assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !st.hv_owned(

@@ -5,10 +5,12 @@
 //! (docs/bare-metal.md, "Unattended runs").
 
 mod bundle;
+mod hvlog;
+mod predict;
 mod report;
 mod scrub;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Args as ClapArgs, Subcommand};
@@ -42,11 +44,20 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
                     .root
                     .join("target")
                     .join("bare-metal")
-                    .join(&bundle.plan.run)
+                    .join(&bundle.run)
             });
             report::write(&bundle, &out)?;
             println!("{}", out.join("report.md").display());
             Ok(())
         }
     }
+}
+
+/// Writes the report of the unpacked bundle in `dir` to `out`, as `cargo xtask bare-metal report`
+/// does, and returns the problems that reading it found: the files that are missing or don't
+/// parse.
+pub fn report(dir: &Path, out: &Path) -> Result<Vec<String>> {
+    let bundle = bundle::Bundle::load(dir)?;
+    report::write(&bundle, out)?;
+    Ok(bundle.problems)
 }

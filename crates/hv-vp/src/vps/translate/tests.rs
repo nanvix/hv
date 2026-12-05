@@ -12,7 +12,7 @@ use hv_guest::memo::RawReader;
 use hv_guest::regs::Features;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Interruptibility, Plan};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 use vstd::prelude::Tracked;
 use vstd::raw_ptr::PointsTo;
 
@@ -328,6 +328,14 @@ struct Block {
 
 impl ControlBlock for Block {
     type Filter = ();
+
+    fn fixed() -> Fixed {
+        Fixed {
+            cr0: 0x20,
+            cr4: 0x2000,
+            efer: 0,
+        }
+    }
 
     fn reg(&self, r: Reg) -> u64 {
         self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)

@@ -156,6 +156,20 @@ fn ends_a_full_record_but_not_one_that_lacks_a_section() {
 }
 
 #[test]
+fn leaves_the_end_marker_out_of_an_unfinished_record() {
+    let mut buffer = [0; 28];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.section(Tag::DMAR, |p| p.put(&[1; 4])).unwrap();
+    let mut expected = b"HVBMREC1".to_vec();
+    expected.extend([3, 0, 0, 0, 4, 0, 0, 0, 1, 1, 1, 1]);
+    let file = writer.unfinished();
+    assert_eq!(file, expected);
+    let record = Record::parse(file).unwrap();
+    assert_eq!(record.section(Tag::DMAR), Some(&[1; 4][..]));
+    assert!(!record.complete());
+}
+
+#[test]
 fn writes_each_tag_once_and_leaves_the_end_marker_to_finish() {
     let mut buffer = [0; 64];
     let mut writer = Writer::new(&mut buffer).unwrap();

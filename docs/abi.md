@@ -50,12 +50,14 @@ zero.
 
 ## Calling convention
 
-Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits
-to its VMM. The caller decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a
-TLFS hypercall for its VMM ([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share
-numbers with TLFS hypercalls (`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without
-confusion. The root's hypervisor leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V
-support and never issues a TLFS hypercall.
+Only the root kernel calls hv, with VMCALL at CPL 0: at any other CPL VMCALL raises #UD, and a child's VMCALL exits to
+its VMM. On a processor whose CPUID.0 vendor is AuthenticAMD or HygonGenuine, where VMCALL raises #UD, the hypercall
+instruction is VMMCALL, with the same registers and the same rules, so this document's VMCALL means either. The caller
+decides what a VMCALL is: the root kernel's is always an hv call, and a child's is always a TLFS hypercall for its VMM
+([exit messages](#exit-messages)), which hv never interprets. So hv's call codes may share numbers with TLFS hypercalls
+(`0106h` is hv's `QueryGpaPages` and the TLFS's `HvCallMemoryMappedIoRead`) without confusion. The root's hypervisor
+leaves name `"Nanvix hv"`, not Hyper-V, so the root kernel never turns on its Hyper-V support and never issues a TLFS
+hypercall.
 
 | Register | Input | Output |
 |---|---|---|
@@ -251,12 +253,14 @@ then the highest vector, once the VP can take it, opening the interrupt or NMI w
 answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
 (hv-abi's `child_features`) that leaves out what hv doesn't virtualize yet; leaf 0Dh's XSAVE layout for the
 components that a child may enable, with the CPU's largest XSAVE area in subleaf 0's ECX, which covers them; and
-leaf 8000_0008h's address widths. Every other field reads zero, since the VMM sets it: the vendor, the signature, the
-topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, so a VMM builds its tables from
-`GetSupportedCpuid`. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An entry has KVM's
-subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its own. hv
-answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that follow
-the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
+leaf 8000_0008h's address widths. The allowlist holds the controls of IA32_SPEC_CTRL and IA32_PRED_CMD wherever the
+CPU enumerates them, leaf 7's on Intel's CPUs and leaf 8000_0008h's EBX on AMD's, with AMD's hints and the CPU's
+immunity facts there, but not VIRT_SSBD. Every other field reads zero, since the VMM sets it: the vendor, the
+signature, the topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, so a VMM builds its
+tables from `GetSupportedCpuid`. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An entry
+has KVM's subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its
+own. hv answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that
+follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
 CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features follow XCR0 and IA32_XSS: EBX of subleaf 0, and EBX of
 subleaf 1 if its EAX reports XSAVEC or XSAVES (bits 1 and 3), as KVM does; else it stays as the table has it.
 Outside the hypervisor range, an entry may set only the features that `GetSupportedCpuid` reports for the entry's
@@ -271,6 +275,14 @@ subleaf, or for subleaf 0 if the entry answers every subleaf, and otherwise `Set
   the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU: hv-abi's `XSAVE_COMPONENTS`), no
   supervisor component and no XFD, and the CPU's size, offset, and alignment for each of those components.
 
+The table, once the call's entries are merged into it, must also report protection keys (CPUID.(07H,0):ECX.PKU)
+only with XSAVE's PKRU component (component 9 in leaf 0Dh's subleaf 0), and otherwise `SetVpCpuid` fails with
+`CPUID_XSAVE_FEATURE_VALIDATION_ERROR` too. hv's world switch saves a child's XSAVE components, its PKRU among them
+only with the component, so a VP with protection keys keeps its PKRU across runs. A VMM that splits its table over
+several calls sends leaf 0Dh's subleaf 0 with or before a leaf 7 entry that reports PKU. `GetSupportedCpuid` reports
+the component wherever the CPU's XSAVE has it, as on every CPU with PKU that runs children (`DispatchVp`), so a table
+built from it passes there.
+
 Every other bit is the VMM's: the vendor, the signature, the topology and APIC IDs, the caches, and the brand.
 The MSR policy is the partition's: hv handles a child's accesses to the MSRs in it, natively or through an exit to
 hv, and forwards the others to the VMM, except the accesses that a child makes natively in v0, whatever its policy
@@ -284,16 +296,20 @@ it with a subset.
 In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
 child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
 - the SYSENTER MSRs;
-- IA32_PAT, IA32_SPEC_CTRL and IA32_EFER;
+- IA32_PAT and IA32_EFER, and IA32_SPEC_CTRL wherever hv switches it, which it does wherever the CPUs list it;
 - the SYSCALL MSRs;
 - the FS and GS bases, and the kernel GS base;
 - IA32_TSC_AUX;
 - IA32_DEBUGCTL's reads.
 
-The policy decides for the accesses that exit: IA32_XSS's and IA32_PRED_CMD's, and, once hv has them, those to the
-synthetic MSRs of the [fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy
-holds the MSR, and forwards them to the VMM otherwise. IA32_DEBUGCTL's writes exit too, but go to the VMM until hv
-handles them. A later ABI may let a policy route the natively run MSRs to the VMM too.
+The policy decides for the accesses that exit: IA32_XSS's, IA32_PRED_CMD's, IA32_DEBUGCTL's writes, IA32_SPEC_CTRL's
+where hv doesn't switch it, and, once hv has them, those to the synthetic MSRs of the
+[fast paths](#enlightenment-fast-paths) that the VMM opts into. hv handles them if the policy holds the MSR, and
+forwards them to the VMM otherwise. hv accepts a child's write of IA32_DEBUGCTL's LBR and BTF and ignores both, so the
+register reads back 0, and raises #GP for any other bit, so a child's single steps over branches only (Linux's
+`PTRACE_SINGLEBLOCK`) step over every instruction instead. Where hv doesn't switch IA32_SPEC_CTRL, whose CPUs don't
+list it, hv raises #GP for a child's access to it where the policy holds it, as a CPU without the register does. A
+later ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
@@ -301,20 +317,23 @@ kept byte if the ring overwrote it (`lost` says how many were lost), and a reade
 until a call returns no bytes, with the log's end in `next`. Position 0 starts at the oldest kept byte. Positions,
 and `Stats`' bytes logged, count this boot's log only. After a warm reset, hv logs the last lines of the previous
 boot's log, which it finds in the persistent log region ([the boot protocol](#the-boot-protocol)), as records of its
-own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is
-marked `previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line
-breaks and replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of
-this boot. `Stats` returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged),
-a child's (VPs, mapped guest pages, pool frames that hold its metadata), a VP's (dispatches, exits for the VMM,
-interrupted dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason
-below 128 (SDM Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the
-children's. A VM-entry failure counts under its basic reason. hv adds up each CPU's counts without stopping the
+own, so a reader finds them in this boot's log. Each keeps the level that the previous boot logged it at, is marked
+`previous boot:`, and holds only printable ASCII: the region is untrusted, so hv splits its text at line breaks and
+replaces every other byte that isn't printable ASCII with `?`, and no line can pass for a record of this boot.
+`Stats` returns fixed blocks of counters: hv's (children, pool frames, free pool frames, bytes logged), a child's
+(VPs, mapped guest pages, pool frames that hold its metadata), a VP's (dispatches, exits for the VMM, interrupted
+dispatches, exits that hv handled), and hv's VM exits since it started: for each VMX basic exit reason below 128 (SDM
+Vol. 3D, Appendix C), at 16 times the reason, the exits from the root's VPs and then from the children's, and then,
+at index 128, those of a kind that VMX has no basic reason for. A VM-entry failure counts under its basic reason.
+Under SVM, hv counts each exit that its backend reports at the basic reason that VMX gives the same kind of exit, and
+one with no such kind at index 128; the #VMEXITs that the backend completes by itself, which VMX doesn't take, aren't
+counted: its CR and EFER completions, and the NMI window's steps. hv adds up each CPU's counts without stopping the
 CPUs, so while VPs run, they aren't a snapshot. A later hv may count more reasons, after these. The frame census
 counts the frames below the platform's physical-address limit by owner, each in one class, under the frame table's
 lock: hv's (its memory, and the MMIO that it keeps from the root), the root's (RAM that only the root maps), shared
 (root RAM that a child also maps, zero once no child maps any frame, so a frame that a deleted child left mapped
-shows there), free and used pool frames, and reserved (firmware memory, MMIO that the root may access, and the
-frames above the RAM).
+shows there), free and used pool frames, and reserved (firmware memory, MMIO that the root may access, and the frames
+above the RAM).
 
 ## Registers
 
@@ -339,7 +358,13 @@ address read as zero and take only zero too. Writing the activity state makes a 
 active again. The pending interruption can have any TLFS type, 0 to 6, since an exit can interrupt a software
 interrupt or exception. `SetVpRegisters` takes a pending interruption and a pending exception event (pending
 event 0) together, since it checks each value on its own, but `DispatchVp` fails with `INVALID_REGISTER_VALUE` if
-both registers are pending, and no exit leaves both. The pending debug exceptions (TLFS
+both registers are pending, and no exit leaves both. `DispatchVp` delivers pending event 0 at the VP's next entry,
+as an exception that hv reflects: with its error code, if it has one (none in real mode, where no exception pushes
+one), and with a #PF's parameter in CR2 or a #DB's debug conditions in DR6 (B0 to B3, BLD, BD, BS, BT, and RTM,
+active high as in VMX's pending debug exceptions). hv ignores a #DB parameter's other bits. The event then reads as
+not pending, and the pending interruption holds it until its delivery completes. `SetVpRegisters` takes a parameter
+only for #DB and #PF: any other exception's must be zero, or the call fails with `INVALID_REGISTER_VALUE`.
+The pending debug exceptions (TLFS
 `HvX64RegisterPendingDebugException`, 0001_0007h, in WHP's `WHV_X64_PENDING_DEBUG_EXCEPTION` format: bits 3:0, the
 breakpoints met; bit 4, a single step) are the debug exceptions that an interrupt shadow or a halt held back at an
 exit, such as a single step over MOV SS, which the VP's next entry delivers. hv sets the single-step bit itself when it
@@ -364,20 +389,22 @@ The XSAVE state starts in its initial configuration.
 its register, sets no reserved bit, and uses only features that the VP's CPUID table reports; otherwise the call
 fails with `INVALID_REGISTER_VALUE` (hv-spec's `abi::registers` states each register's rule). CR4's UMIP, LA57,
 FSGSBASE, PCIDE, OSXSAVE, SMEP, SMAP, PKE, LASS, and LAM_SUP, and EFER's SCE, LME and LMA, and NXE need their
-features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. XCR0 holds x87 and only components that the
-table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has no supervisor XSAVE
-component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear, which Intel 64
-processors reserve; the MTRRs are zero without the MTRR feature. The
-table's address widths, CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses:
-the MSRs that hold linear addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments
-are canonical, present ES, CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay
-below MAXPHYADDR. A pending interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that
-fits its type, an error code below 2^16 and only for an exception that pushes one, an instruction length from 1 to
-15 for the software types, the nested bit clear (hv never reports a nested event), and in pending event 0 an
-exception, with a parameter only for #DB and #PF. Every reset value passes under the empty table. Whether an
-exception's error code fits the VP's mode waits for `DispatchVp`, which fails with `INVALID_REGISTER_VALUE` for a
-first delivery that VM entry couldn't make: an exception that, outside real mode, pushes no error code where its
-vector pushes one, or that pushes one in real mode.
+features; CR4's VMXE, SMXE, KL, CET, PKS, UINTR, and FRED stay clear. A VP's table narrows what CPUID reports and what
+these calls take, not what the child's own MOV to CR4 may set: hv owns only the enables whose features its offer hides,
+and the CPU bounds the rest
+([state-switch obligations](architecture/partitions-and-world-switch.md#state-switch-obligations)). XCR0 holds x87 and
+only components that the table enables, in combinations that XSETBV takes; IA32_XSS takes only zero, since a child has
+no supervisor XSAVE component; `TSC_AUX` holds 32 bits, zero without RDTSCP and RDPID; STAR's bits 31:0 stay clear,
+which Intel 64 processors reserve; the MTRRs are zero without the MTRR feature. The table's address widths,
+CPUID.80000008H:EAX (48-bit linear and 36-bit physical without that leaf), bound addresses: the MSRs that hold linear
+addresses, the GDTR and IDTR bases, and the bases of present FS, GS, LDTR, and TR segments are canonical, present ES,
+CS, SS, and DS segments have bases below 4 GiB, and CR3 and the variable-range MTRRs stay below MAXPHYADDR. A pending
+interruption or pending event 0 is one that VM entry can inject: an 8-bit vector that fits its type, an error code below
+2^16 and only for an exception that pushes one, an instruction length from 1 to 15 for the software types, the nested
+bit clear (hv never reports a nested event), and in pending event 0 an exception, with a parameter only for #DB and #PF.
+Every reset value passes under the empty table. Whether an exception's error code fits the VP's mode waits for
+`DispatchVp`, which fails with `INVALID_REGISTER_VALUE` for a first delivery that VM entry couldn't make: an exception
+that, outside real mode, pushes no error code where its vector pushes one, or that pushes one in real mode.
 
 ## The run page
 
@@ -417,15 +444,15 @@ CS, RIP, and RFLAGS. hv fills the fields listed and zeroes the rest.
 
 | Type | Value | Exit | Payload | VMM completes |
 |---|---|---|---|---|
-| `X64_IO_PORT_INTERCEPT` | `8001_0000h` | Port I/O | Port, size, string and REP flags, RAX, a string instruction's bytes, DS, ES, RCX, RSI, RDI | `IN`: RAX. `INS`: the guest memory and RDI; `OUTS`: RSI; with REP, also RCX. RIP moves past the instruction once it's complete; a REP form that stops early keeps RIP on it |
-| `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO) | Access type, GPA, GVA if valid and whether it translates to the GPA, up to 16 instruction bytes | The registers the instruction changes |
+| `X64_IO_PORT_INTERCEPT` | `8001_0000h` | Port I/O | Port, size, string and REP flags, RAX, DS, ES, RCX, RSI, RDI; no instruction bytes yet (the count is 0), so the VMM reads a string instruction at RIP | `IN`: RAX. `INS`: the guest memory and RDI; `OUTS`: RSI; with REP, also RCX. RIP moves past the instruction once it's complete; a REP form that stops early keeps RIP on it |
+| `UNMAPPED_GPA` | `8000_0000h` | Access to an unmapped guest page (MMIO) | Access type, GPA, GVA if valid and whether it translates to the GPA; no instruction bytes yet (the count is 0), so the VMM reads the instruction at RIP | The registers the instruction changes |
 | `GPA_INTERCEPT` | `8000_0001h` | Access that the page's rights deny | As `UNMAPPED_GPA` | The same |
 | `MSR_INTERCEPT` | `8001_0001h` | `RDMSR` or `WRMSR` outside the MSR policy | MSR, RDX, RAX | RAX and RDX for `RDMSR`; RIP |
 | `HYPERCALL_INTERCEPT` | `8000_0050h` | A child's `VMCALL` | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0 to XMM5 | The result; RIP |
 | `X64_HALT` | `8001_0007h` | `HLT`, which hv has completed | Header only | Nothing |
 | `X64_INTERRUPTION_DELIVERABLE` | `8001_0008h` | A requested window opened | Interrupt or NMI | Inject |
 | `UNRECOVERABLE_EXCEPTION` | `8000_0021h` | Triple fault: the VP is shut down | Header only | Reset or stop the VM |
-| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks | VP index | Fix the state |
+| `INVALID_VP_REGISTER_VALUE` | `8000_0020h` | VM entry rejected the VP's state despite hv's checks, or the VP turned on 32-bit PAE paging, which v0 doesn't run | VP index | Fix the state |
 
 A child's VMCALL is a TLFS hypercall, which hv forwards at any CPL with the registers of the TLFS calling
 convention, its 32-bit form's included. The VMM completes it through the register page, as the TLFS returns:

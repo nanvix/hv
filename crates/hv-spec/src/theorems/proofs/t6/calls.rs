@@ -225,7 +225,7 @@ pub proof fn lemma_t6_effect(
             );
             lemma_agree_fields(w1, w2, p, t1, t2);
         },
-        Call::DispatchVp { vp, dirty, event } => {
+        Call::DispatchVp { vp, dirty, event, .. } => {
             // The VMM's inputs, then the VP's mark, then its run state, then the CPU.
             let (u1, u2) = (s1.vp(vp), s2.vp(vp));
             let (x1, x2) = (

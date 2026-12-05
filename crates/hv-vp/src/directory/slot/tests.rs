@@ -169,6 +169,27 @@ fn asserted_events_wait_whatever_the_vp_does_until_a_dispatch_takes_them() {
 }
 
 #[test]
+fn vector_2_asserts_and_takes_the_nmi() {
+    let s = slots::<u64, Frames>(1, Ghost::assume_new());
+    let none = Events {
+        nmi: false,
+        interrupt: None,
+    };
+    let nmi = Events {
+        nmi: true,
+        interrupt: None,
+    };
+    s[0].park(create(&s[0], frame()));
+    s[0].assert_interrupt(2);
+    assert_eq!(s[0].events(), nmi, "hv-spec numbers the NMI as vector 2");
+    s[0].take(Injection::Interrupt { vector: 2 });
+    assert_eq!(s[0].events(), none);
+    s[0].assert_nmi();
+    s[0].take(Injection::Interrupt { vector: 2 });
+    assert_eq!(s[0].events(), none, "taking vector 2 takes the NMI");
+}
+
+#[test]
 fn a_deleted_vp_leaves_its_slot_empty() {
     let s = slots::<u64, Frames>(1, Ghost::assume_new());
     let first = frame();

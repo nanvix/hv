@@ -31,7 +31,7 @@ use hv_boot::linux::place::Span;
 use hv_boot::linux::{NoRoot, header, memmap, overlay};
 use hv_boot::regions::Region as MapRegion;
 use hv_mm::table::{FrameTable, Owner};
-use hv_partition::root::cr::{actual_cr0, actual_cr4};
+use hv_partition::root::cr::{CR4_VMXE, actual_cr0, actual_cr4};
 use hv_virt::block::ControlBlock;
 use hv_virt::guest::{Reg, Segment};
 use hv_vmx::block::Block;
@@ -259,7 +259,7 @@ pub fn start(block: &mut Block, entry: &Entry) {
         (Reg::Rflags, entry.rflags),
         (Reg::Cr0, actual_cr0(entry.cr0)),
         (Reg::Cr3, entry.cr3),
-        (Reg::Cr4, actual_cr4(entry.cr4)),
+        (Reg::Cr4, actual_cr4(entry.cr4, CR4_VMXE)),
         (Reg::Efer, entry.efer),
         (Reg::GdtrBase, entry.gdt_base),
         (Reg::GdtrLimit, entry.gdt_limit.into()),

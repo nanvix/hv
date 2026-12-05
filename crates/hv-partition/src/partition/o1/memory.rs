@@ -74,19 +74,27 @@ pub open spec fn hardware_wrote<I: Iommu>(
 
 impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
     /// Physical memory `pm` holds every table that hardware walks, each EPT's current memory, with
-    /// the dropped tables reading as not present, and the IOMMUs' tables; and what each IOMMU `i`
-    /// caches, `caches(i)`, is within bounds.
-    pub open(super) spec fn memory_ok(
+    /// the dropped tables reading as not present to a processor of cache model `C`, and the
+    /// IOMMUs' tables; and what each IOMMU `i` caches, `caches(i)`, is within bounds.
+    pub open(super) spec fn memory_ok<C: CacheModel>(
         &self,
         pm: PhysMem,
         caches: spec_fn(nat) -> VtdCache,
     ) -> bool {
-        &&& self.mem_ok(pm)
+        &&& self.mem_ok::<C>(pm)
         &&& agrees(pm, self.domain().memory())
         &&& forall|i: nat|
             i < self.domain().units() ==> #[trigger] self.domain().dma_ok(pm, i, caches(i))
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// Between calls, hardware's writes, guests' and devices', keep `memory_ok`. Each reaches a
     /// frame that isn't one of hv's (`lemma_guest_write`, `lemma_device_write`), so it misses every
     /// table (`lemma_unowned_writes`). Each IOMMU's invariant reads memory only through the
@@ -116,12 +124,12 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     &&& s.local[c].phase == (Phase::Inside { p: st.running(c).partition })
                     &&& ctxs(c).eptp == eptp(st.running(c).partition)
                 }),
-            self.eptps_ok(eptp, caps),
-            self.cpus_ok(s, tlbs, caps, eptp),
-            self.memory_ok(pm, caches),
+            self.eptps_ok::<EptCache>(eptp, caps),
+            self.cpus_ok::<EptCache>(s, tlbs, caps, eptp),
+            self.memory_ok::<EptCache>(pm, caches),
             hardware_wrote(st, s, self.domain(), pm, pm2, caps, tlbs, ctxs, caches),
         ensures
-            self.memory_ok(pm2, caches),
+            self.memory_ok::<EptCache>(pm2, caches),
     {
         assert forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) implies !st.hv_owned(
             frame_number(a) as nat,
@@ -163,11 +171,11 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     pub proof fn lemma_unowned_writes(&self, st: State, pm: PhysMem, pm2: PhysMem)
         requires
             self.refines(st),
-            self.mem_ok(pm),
+            self.mem_ok::<EptCache>(pm),
             agrees(pm, self.domain().memory()),
             forall|a: PhysAddr| #[trigger] pm2(a) != pm(a) ==> !st.hv_owned(frame_number(a) as nat),
         ensures
-            self.mem_ok(pm2),
+            self.mem_ok::<EptCache>(pm2),
             agrees(pm2, self.domain().memory()),
     {
         let written = |f: u64| !st.hv_owned(f as nat);

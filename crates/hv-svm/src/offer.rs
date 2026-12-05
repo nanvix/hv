@@ -12,7 +12,9 @@
 //! - guests run RDTSCP, INVPCID, XSAVES, and XRSTORS natively where the processor has them, and
 //!   there are no user-wait instructions;
 //! - none of the optional features;
-//! - the physical-address width, and the ASIDs but the host's as VP tags.
+//! - the physical-address width, and VP tags 1 to FFFFh, as VMX's VPIDs, whatever ASIDs the
+//!   processor has: each CPU's pool gives a VP tag that runs there an ASID of its own
+//!   (`asid::Pool`), and only those ASIDs reach a VMCB.
 
 use hv_virt::caps::{self as virt, Intercepts, Native, TimeBound};
 use vstd::prelude::*;
