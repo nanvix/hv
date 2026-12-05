@@ -87,6 +87,8 @@ os:
     enable:
     - sshd
     - hv-test-child-payload
+    # The bare-metal stick's runner, which starts only when the command line has hv.bm.stage.
+    - hv-bm
 
 scripts:
   postCustomization:
