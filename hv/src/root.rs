@@ -29,9 +29,10 @@
 //! no work that arrives before the entry waits for the vCPU's next exit (`hv_vp::signal::window`).
 
 mod ept;
-// The SVM wiring builds the root's NPT with `npt::build` and hands its root table to the root's
-// VMCBs (svm-backend's hv wiring); until it does, nothing calls them.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "hv's SVM wiring builds the root's NPT and hands its root table to the root's VMCBs"
+)]
 pub mod npt;
 mod platform;
 mod policy;

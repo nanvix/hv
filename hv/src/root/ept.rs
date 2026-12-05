@@ -191,12 +191,7 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
         page_1g: raw.ept_vpid_cap & EPT_1G != 0,
         maxphyaddr: width,
     };
-    let Identity {
-        mtrrs,
-        spans,
-        runs,
-        maxphyaddr,
-    } = identity(table, regions, maxphyaddr, width, "EPT");
+    let Identity { mtrrs, spans, runs } = identity(table, regions, maxphyaddr, width, "EPT");
     // SAFETY: the tables' frames come from the boot pool, which hv uses for nothing else and
     // which its page tables keep at their identity addresses for good.
     let mem = unsafe { DirectMem::new(0) };
@@ -220,13 +215,11 @@ pub fn build(table: &FrameTable, regions: &[MapRegion]) -> Option<RootSpace> {
 
 /// What the root's identity tables map, the EPT or the NPT (`npt`): the root's MTRRs, which start
 /// out as this processor's, the spans of frames that the root reaches, by what they are, and the
-/// runs of those frames that the MTRRs type, with the processor's MAXPHYADDR, which the MTRRs'
-/// masks span.
+/// runs of those frames that the MTRRs type.
 pub(super) struct Identity {
     pub(super) mtrrs: Mtrrs,
     pub(super) spans: Vec<Region>,
     pub(super) runs: Vec<Run>,
-    pub(super) maxphyaddr: u64,
 }
 
 /// What the root's identity `tables` ("EPT" or "NPT"), whose entries hold addresses of `width`
@@ -268,12 +261,7 @@ pub(super) fn identity(
     let runs: Vec<Run> = with_values(&mtrrs, maxphyaddr, |values| {
         Typed::new(&spans, values).collect()
     });
-    Identity {
-        mtrrs,
-        spans,
-        runs,
-        maxphyaddr,
-    }
+    Identity { mtrrs, spans, runs }
 }
 
 /// Reads this processor's MTRRs: none if CPUID doesn't enumerate them, which leaves them disabled
