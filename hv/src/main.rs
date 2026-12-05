@@ -67,6 +67,7 @@ use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_intrinsics::{cpu, cr};
 use hv_mm::frames::Frames;
+use hv_smp::tsc::Uncalibrated;
 
 use crate::log::{error, info};
 use crate::percpu::Role;
@@ -352,10 +353,8 @@ fn survey(tables: &Tables, identity_end: u64) {
     // SAFETY: no AP runs yet.
     let more = unsafe { percpu::list(&tables.madt) };
     if more != 0 {
-        error!(
-            "{more} more processors than the {} that hv runs on",
-            percpu::MAX_CPUS
-        );
+        let max = percpu::MAX_CPUS;
+        error!("{}", hv_smp::topology::More { more, max });
     }
     let cpus = percpu::cpus();
     let siblings = cpus.iter().filter(|cpu| cpu.role == Role::Sibling);
@@ -367,7 +366,7 @@ fn survey(tables: &Tables, identity_end: u64) {
     let Some((tsc_hz, source)) =
         tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
     else {
-        stop::fatal(|| error!("no way to calibrate the TSC"));
+        stop::fatal(|| error!("{Uncalibrated}"));
     };
     info!(
         "TSC: {}.{:03} MHz, from {source:?}",

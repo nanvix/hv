@@ -8,6 +8,7 @@
 //! updates them on every CPU, with a rendezvous and INVEPT. Linux programs the same MTRRs on every
 //! CPU, so one shadow serves the whole root.
 
+use core::fmt;
 use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
@@ -56,6 +57,34 @@ pub enum Write {
     Changed,
 }
 
+/// Why hv refuses to start with the bootstrap processor's MTRRs, which the root's shadow can't
+/// hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// IA32_MTRRCAP counts this many variable ranges, more than the root has ([`MAX_VARIABLE`]).
+    Variable(u64),
+    /// MAXPHYADDR is this many bits, outside the 32 to 52 that the variable ranges' fields take.
+    Maxphyaddr(u64),
+}
+
+/// The variable ranges that IA32_MTRRCAP `cap` counts, which hv reads at boot, or why hv refuses
+/// to start: the root has at most [`MAX_VARIABLE`].
+pub fn variable_count(cap: u64) -> (r: Result<u64, Refusal>)
+    ensures
+        match r {
+            Ok(count) => count == cap & CAP_VCNT && count <= MAX_VARIABLE,
+            Err(refusal) => refusal == Refusal::Variable(cap & CAP_VCNT) && cap & CAP_VCNT
+                > MAX_VARIABLE,
+        },
+{
+    let count = cap & CAP_VCNT;
+    if count > MAX_VARIABLE {
+        Err(Refusal::Variable(count))
+    } else {
+        Ok(count)
+    }
+}
+
 /// The root's MTRRs.
 #[derive(Clone, Copy)]
 pub struct Mtrrs {
@@ -72,29 +101,30 @@ pub struct Mtrrs {
 
 impl Mtrrs {
     /// The shadow at boot: the CPU's MTRRs, with capabilities `cap` (IA32_MTRRCAP), at most
-    /// `MAX_VARIABLE` variable ranges, and MAXPHYADDR `maxphyaddr`, or `None` if MAXPHYADDR
-    /// isn't between 32 and 52 bits.
+    /// `MAX_VARIABLE` variable ranges, and MAXPHYADDR `maxphyaddr`, or why hv refuses to start if
+    /// MAXPHYADDR isn't between 32 and 52 bits.
     pub fn new(
         cap: u64,
         def_type: u64,
         fixed: [u64; 11],
         variable: [u64; 32],
         maxphyaddr: u64,
-    ) -> (r: Option<Mtrrs>)
+    ) -> (r: Result<Mtrrs, Refusal>)
         ensures
-            r matches Some(s) ==> s.wf() && s@ == spec::boot(
+            r matches Ok(s) ==> s.wf() && s@ == spec::boot(
                 cap,
                 def_type,
                 fixed@,
                 variable@,
                 maxphyaddr,
             ),
-            r is None <==> !(32 <= maxphyaddr <= 52),
+            r matches Err(refusal) ==> refusal == Refusal::Maxphyaddr(maxphyaddr),
+            r is Err <==> !(32 <= maxphyaddr <= 52),
     {
         let narrow = maxphyaddr < 32;
         let wide = maxphyaddr > 52;
         if narrow || wide {
-            return None;
+            return Err(Refusal::Maxphyaddr(maxphyaddr));
         }
         let vcnt = if cap & CAP_VCNT > MAX_VARIABLE {
             MAX_VARIABLE
@@ -106,9 +136,7 @@ impl Mtrrs {
                 by (compute);
             proofs::lemma_cap(cap, vcnt);
         }
-        Some(
-            Mtrrs { cap: (cap & (CAP_FIX | CAP_WC)) | vcnt, def_type, fixed, variable, maxphyaddr },
-        )
+        Ok(Mtrrs { cap: (cap & (CAP_FIX | CAP_WC)) | vcnt, def_type, fixed, variable, maxphyaddr })
     }
 
     /// What the root reads from MTRR `msr`, or `None` (#GP) if the root doesn't have it.
@@ -251,6 +279,27 @@ fn valid_fixed(cap: u64, value: u64) -> (r: bool)
         i += 1;
     }
     true
+}
+
+/// The line that hv logs when it refuses to start, after its log's prefix, and that the
+/// bare-metal replay predicts. Verus has no model of `core::fmt`, so it skips this
+/// (docs/TRUSTED.md).
+#[verifier::external]
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Refusal::Variable(count) => {
+                write!(
+                    f,
+                    "hv refuses to start: {count} variable MTRRs, more than the root's \
+                     {MAX_VARIABLE}"
+                )
+            },
+            Refusal::Maxphyaddr(bits) => {
+                write!(f, "hv refuses to start: MAXPHYADDR is {bits} bits")
+            },
+        }
+    }
 }
 
 } // verus!
