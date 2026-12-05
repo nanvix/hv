@@ -1270,9 +1270,10 @@ serial markers, a timeout, and an expected `isa-debug-exit` code.
 
 ### 9.1 Summary (update the status column as work progresses)
 
-Status as of 2026-12-05 05:45 UTC, checked against `main` at a4ca0b0d and against the Intel host's VT-x runs of
-2026-12-04 and 2026-12-05: **done** (merged, and every "Done when" item met), **in review** (the work is in open
-PRs), **in progress** (being worked on), or **pending** (not started).
+Status as of 2026-12-05 15:47 UTC, checked against `main` at c8a14e38 and against the Intel host's VT-x runs of
+2026-12-04 and 2026-12-05. The owner stopped the Intel host at 15:40 UTC, so VT-x validation stops at those results,
+and the fleet can now run children only under SVM (`svm-backend`). **done** (merged, and every "Done when" item met),
+**in review** (the work is in open PRs), **in progress** (being worked on), or **pending** (not started).
 
 | # | ID | Title | M | Depends on | Status |
 |---|---|---|---|---|---|
@@ -1292,7 +1293,7 @@ PRs), **in progress** (being worked on), or **pending** (not started).
 | 14 | `frame-ownership` | Verifying frame ownership and allocators | M1 | `spec-model` | done |
 | 15 | `acpi-parse` | Verifying ACPI parsing | M1 | `verus-toolchain-spike` | done |
 | 16 | `smp-bringup` | Bringing up SMP, timers and locks | M1 | `hv-early`, `acpi-parse`, `frame-ownership` | done |
-| 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | done: hv's verified layers use hv-virt's traits, with hv-vmx as their instance; the mock backend passes, and the spec hooks verify. One set of nested types in hv-virt is M8's, under `svm-backend` |
+| 17 | `virt-arch-abstraction` | Defining the virtualization arch abstraction | M2 | `spec-model`, `nested-vmx-probe` | done: hv's verified layers use hv-virt's traits, with hv-vmx as their instance; the mock backend passes, and the spec hooks verify. M8's one set of nested types in hv-virt is done too |
 | 18 | `vmx-enable` | Enabling VMX on all CPUs | M2 | `smp-bringup`, `virt-arch-abstraction` | done |
 | 19 | `ept-manager` | Verifying the EPT manager | M2 | `frame-ownership`, `spec-model` | done |
 | 20 | `root-vmx` | Virtualizing the root context | M2 | `vmx-enable`, `ept-manager` | done: the root stack merged, with #758's MTRR arm on 2026-12-04; on the Intel host every CPU runs the root (`root-smoke`), and `vmx-root-payloads` passes. M8's AMD side of the root's policies is in review (#1511, #1513, #1523) |
@@ -1304,19 +1305,19 @@ PRs), **in progress** (being worked on), or **pending** (not started).
 | 26 | `hv-abi-v0` | Defining hypercall ABI v0 | M4 | `design-docs`, `spec-model`, `openvmm-backend-spike` | done |
 | 27 | `guest-pt-walker` | Verifying the guest page-table walker | M4 | `spec-model`, `ept-manager` | done |
 | 28 | `hypercall-core` | Implementing the verified hypercall core | M4 | `hv-abi-v0`, `root-linux-boot`, `ept-manager`, `guest-pt-walker` | done: #749 merged (2026-12-04): every v0 root hypercall but `DispatchVp`, verified, and `vmx-root-payloads` exercises them from the root, its negative cases included, on the Intel host |
-| 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | done: `DispatchVp`'s chain merged (#774 to #1283, 2026-12-05). On the Intel host, `child-smoke` (physical interrupts reach the root, and a #DB delivery loop doesn't keep the CPU), `child-payload` and `map-stress` (a VP moving between CPUs) pass. T7's stage-3 proofs are in review (#1233, #1510, #1529) |
+| 29 | `world-switch` | Implementing the root-dispatched world switch | M4 | `hypercall-core` | done: `DispatchVp`'s chain merged (#774 to #1283, 2026-12-05). On the Intel host, `child-smoke` (physical interrupts reach the root, and a #DB delivery loop doesn't keep the CPU), `child-payload` and `map-stress` (a VP moving between CPUs) pass. T7's stage-3 proofs followed (#1233, #1510, #1529) |
 | 30 | `hvdrv-module` | Writing the hvdrv Rust-for-Linux module | M4 | `hypercall-core`, `world-switch`, `r4l-module-spike` | done: `hvdrv-kmod` autoloads in the root image, the child runs use its ioctls, and its run-loop stress test (interrupt storms, reschedule IPIs, signals and CPU hotplug) passes on the Intel host |
 | 31 | `libhv-hvctl` | Building libhv, hvctl and the test VMM | M4 | `hvdrv-module`, `hv-abi-v0` | done: `child-payload` passes on the Intel host, with `hvctl` managing an `hv-testvmm` child through its lifecycle. M4's exit criteria are met |
 | 32 | `openvmm-virt-hv` | Adding the OpenVMM virt_hv backend | M5 | `libhv-hvctl`, `openvmm-backend-spike` | done: OpenVMM with `virt_hv`, from nanvix/openvmm's `hv/main` (#1240's pin), boots the minimal Linux child to its shell marker under hv on the Intel host, and `openvmm-hv` is in the root image |
-| 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | done: `child-linux`, `child-linux-smp` and `child-azurelinux` pass on the Intel host, and so does `child-linux-concurrent`, three children at once |
-| 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | in progress: on the Intel host, `lifecycle-churn` (no frame leaks), `child-triple-fault` and `map-stress` pass; `root-reboot-children` and `isolation-probes` each wait for a fix of a mismatch between the test and hv |
+| 33 | `linux-child` | Booting Linux child partitions | M5 | `openvmm-virt-hv` | done: `child-linux`, `child-linux-smp` and `child-azurelinux` pass on the Intel host, and so does `child-linux-concurrent`, three children at once; `child-azurelinux` passes with its synthetic-timer floor at 0 too |
+| 34 | `child-tests` | Testing Linux children and isolation | M5 | `linux-child` | in progress: on the Intel host, `lifecycle-churn` (no frame leaks), `child-triple-fault` and `map-stress` pass; `root-reboot-children` and `isolation-probes` each wait for a fix of a mismatch between the test and hv, and their reruns wait for SVM (`svm-backend`) |
 | 35 | `vlapic-hv` | Verifying the hv-resident vLAPIC | M6 | `child-tests` | in progress: an early start on the verified core; the owner approved its six hardware models (2026-12-03) |
-| 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | in progress: fuzzing runs nightly; the first exit-latency baseline and the gating runs of VMCS options B and A ran on the Intel host (2026-12-05), and their results are with the owner |
-| 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in review: the persistent log, the panic screen and the watchdog pass on the Intel host (`crash-reboot`, `watchdog-hang`), and `hvctl log` reads hv's log ring since #749; `root-reboot-children`, which reads it after a reboot, waits for a test fix, and #1486 is open |
+| 36 | `perf-hardening` | Optimizing performance and hardening | M6 | `child-tests` | in progress: fuzzing runs nightly; the first exit-latency baseline ran on the Intel host (2026-12-05). VMCS option B's skips hold but gave no gain, and option A failed the owner's gate, with `cpuid` 55% slower than after B; both results are with the owner |
+| 37 | `crash-diagnostics` | Adding crash diagnostics | M6 | `root-linux-boot` | in review: the persistent log, the panic screen and the watchdog pass on the Intel host (`crash-reboot`, `watchdog-hang`), and `hvctl log` reads hv's log ring since #749; `root-reboot-children`, which reads it after a reboot, waits for a test fix and for SVM to run it, and #1486 is open |
 | 38 | `baremetal-laptop` | Running hv on bare metal | M6 | `child-tests`, `crash-diagnostics` | in progress: the self-running stick's first cut is merging (`docs/bare-metal.md`, "Unattended runs": the formats, the probe, the runner, the report and the replay); iteration 0 waits for the test machine to be named and for the owner's approval of its packet |
 | 39 | `hyperv-enlightenments` | Supporting Hyper-V enlightenments | M7 | `linux-child`, `vlapic-hv` | pending: step 2's ABI is designed (#1117) |
 | 40 | `windows-child` | Booting Windows Server 2025 children | M7 | `hyperv-enlightenments`, `child-tests` | pending |
-| 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `virt-arch-abstraction` | in progress: part 0, the probe of nested SVM with NPT on QEMU TCG (#1059, #1060), and the design (#1329) are done, and `hv-ept` is generic; the SVM hardware models wait for the owner's review, and the VMCB layers, SVM's enabling on every CPU and the first VMRUN are in review. One set of nested types in hv-virt is next, now that the DispatchVp chain has merged |
+| 41 | `svm-backend` | Adding the AMD-V/SVM backend | M8 | `virt-arch-abstraction` | in progress: part 0, the probe of nested SVM with NPT on QEMU TCG (#1059, #1060), and the design (#1329) are done, and `hv-ept` is generic; the SVM hardware models wait for the owner's review, and the VMCB layers, SVM's enabling on every CPU and the first VMRUN are in review; one set of nested types in hv-virt is done. M8 is now the critical path: with the Intel host stopped, SVM is the only way to run children, under TCG in CI and nested SVM under WHPX |
 
 ### 9.2 Milestone goals and exit criteria
 Every component lands with its proofs ("verified by default"). There is no separate verification phase.
