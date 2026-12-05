@@ -5,10 +5,40 @@
 
 use core::arch::asm;
 use core::arch::x86_64::{__cpuid_count, CpuidResult};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// The vendors whose processors take hypercalls through VMMCALL, since VMCALL raises #UD there
+/// (docs/abi.md, "Calling convention"): AMD's and Hygon's, where hv runs its guests with SVM.
+const VMMCALL_VENDORS: [[u32; 3]; 2] = [vendor(b"AuthenticAMD"), vendor(b"HygonGenuine")];
+
+/// Whether hypercalls execute VMMCALL rather than VMCALL, as [`choose_hypercall`] chose.
+static VMMCALL: AtomicBool = AtomicBool::new(false);
 
 /// The CPUID leaf `leaf`, subleaf `subleaf`.
 pub fn cpuid(leaf: u32, subleaf: u32) -> CpuidResult {
     __cpuid_count(leaf, subleaf)
+}
+
+/// CPUID leaf 0's EBX, EDX, and ECX on the processors whose vendor string is `name`.
+const fn vendor(name: &[u8; 12]) -> [u32; 3] {
+    [
+        u32::from_le_bytes([name[0], name[1], name[2], name[3]]),
+        u32::from_le_bytes([name[4], name[5], name[6], name[7]]),
+        u32::from_le_bytes([name[8], name[9], name[10], name[11]]),
+    ]
+}
+
+/// Chooses the instruction that hypercalls execute, from the CPU's vendor. The BSP calls it once,
+/// as it starts, before any case runs.
+pub fn choose_hypercall() {
+    let leaf = cpuid(0, 0);
+    let vmmcall = VMMCALL_VENDORS.contains(&[leaf.ebx, leaf.edx, leaf.ecx]);
+    VMMCALL.store(vmmcall, Ordering::Relaxed);
+}
+
+/// Whether hypercalls execute VMMCALL rather than VMCALL.
+pub fn vmmcall() -> bool {
+    VMMCALL.load(Ordering::Relaxed)
 }
 
 /// Writes `value` to the I/O port `port`.
