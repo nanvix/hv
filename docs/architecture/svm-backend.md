@@ -145,13 +145,13 @@ new model, so each goes to the owner for approval, and they go as one item (orch
 ## Scenarios and CI
 
 Every SVM scenario sets the scenario key `svm`, so one `cargo xtask qemu` command runs it under TCG
-(`-cpu max,+svm,+npt`) in CI and under WHPX (`-cpu host`) on the AMD development host. A scenario passes when its
-guest or hook exits through QEMU's debug-exit port with success and the log lines that its layer's owner names
-appear on COM1.
+(`-cpu max,+svm,+npt`) and under WHPX (`-cpu host`) on the AMD development host. CI runs the ones that TCG can run,
+which are all but those that run children through DispatchVp (item 4 below). A scenario passes when its guest or
+hook exits through QEMU's debug-exit port with success and the log lines that its layer's owner names appear on COM1.
 - **`svm-probe`:** the probe, as a step of CI's checks. It proves that the hosted runners' QEMU runs nested SVM, and
   can move to the nightly runs once the stages below run in CI.
 - **hv's SVM stages,** one scenario each, added as their layers land. Earlier ones keep running, so a failure names
-  its layer, and each runs as a step of CI's checks:
+  its layer, and each that TCG can run is a step of CI's checks:
   1. `svm-smoke`: SVM detected and enabled on every CPU, four of them, without a guest;
   2. `svm-guest`: a flat test guest run through the VMCB layer, without the root (a test feature, like VMX's):
      CPUID, HLT, and I/O exits, lengths from the decoder, an injected event, and the NMI window from each state that
@@ -173,13 +173,14 @@ appear on COM1.
 
 ## Order and owners
 
-With no Intel host, SVM is how hv runs children: TCG in CI, and nested SVM under WHPX on the AMD development host
-(orchestrator, 2026-12-05). M8 is the fleet's critical path, and its pieces go in the order of the scenarios that they
-let run. The code stacks, as drafts, on the hardware models that wait for the owner ([above](#hardware-models)): one
-linear stack runs from the models through the decoder and `hv-svm`'s layers, since the models go to the owner as one
-item, and the later models that only some layers use (EFER's writes and the AP signals) sit on its top model in a
-side chain that their users merge. *Held* marks a piece that waits on nothing else. Changes owe their VT-x runs,
-which are recorded, not waited for.
+With no Intel host, SVM is how hv runs children: TCG in CI for what it can run, and nested SVM under WHPX on the AMD
+development host, which the children that DispatchVp runs need ([above](#scenarios-and-ci); orchestrator,
+2026-12-05). M8 is the fleet's critical path, and its pieces go in the order of the scenarios that they let run. The
+code stacks, as drafts, on the hardware models that wait for the owner ([above](#hardware-models)): one linear stack
+runs from the models through the decoder and `hv-svm`'s layers, since the models go to the owner as one item, and
+the later models that only some layers use (EFER's writes and the AP signals) sit on its top model in a side chain
+that their users merge. *Held* marks a piece that waits on nothing else. Changes owe their VT-x runs, which are
+recorded, not waited for.
 1. **`svm-smoke`'s stage 1 and `svm-guest`** (held on item 1's models alone, #1330, #1338, and #1342; smp-bringup):
    SVM's capabilities, enabling, and bring-up on every CPU (#1409, #1410, #1411), and a test guest through VMRUN on
    every CPU, with its scenario and CI step (#1485). `svm-smoke` already runs in CI without stage 1's lines (#1345,
