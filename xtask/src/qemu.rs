@@ -7,6 +7,7 @@ mod screen;
 use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
+use std::io;
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -26,6 +27,9 @@ const LOGS: [&str; 2] = ["hv.log", "root.log"];
 
 /// The disk of a scenario with `[esp] results`: the ESP, then HVRESULTS.
 const RESULTS_DISK: &str = "disk.img";
+
+/// Where a run copies HVRESULTS's files to, in its directory.
+const RESULTS_COPY: &str = "HVRESULTS";
 /// How many lines of each serial log a failed run prints.
 const TAIL_LINES: usize = 20;
 
@@ -118,6 +122,13 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
         fs::remove_file(dir.join(log)).ok();
     }
+    // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
+    match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(error).context("failed to remove the last run's copy of HVRESULTS");
+        }
+        _ => {}
+    }
     let child = command.spawn().context("failed to start QEMU")?;
     let timeout = scenario.timeout_secs;
     // A failed poll ends the run too, and its error gets the logs' tails and the context below.
@@ -125,13 +136,23 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
     })
     .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
+    // HVRESULTS holds the run's records, which a failed run needs most.
+    let extracted = extract_results(&scenario, &dir);
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
     let outcome = outcome
         .and_then(|()| check_markers(&logs, &scenario.serial))
-        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()))
-        .and_then(|()| check_results(&scenario, &dir));
+        .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
+    let outcome = match (outcome, extracted) {
+        (Ok(()), extracted) => extracted.and_then(|()| check_results(&scenario, &dir)),
+        (Err(error), extracted) => {
+            if let Err(lost) = extracted {
+                eprintln!("warning: {lost:#}");
+            }
+            Err(error)
+        }
+    };
     if outcome.is_err() {
         print_tails(&dir, &logs);
     }
@@ -140,22 +161,26 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     Ok(())
 }
 
-/// With `[esp] results`, copies HVRESULTS's files out of the scenario's disk, to `HVRESULTS` in
-/// `dir`, and checks that it holds the files listed.
-fn check_results(scenario: &Scenario, dir: &Path) -> Result<()> {
-    let Some(files) = &scenario.esp.results else {
+/// With `[esp] results`, copies HVRESULTS's files out of the scenario's disk, to [`RESULTS_COPY`]
+/// in `dir`, whatever became of the run.
+fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
+    if scenario.esp.results.is_none() {
         return Ok(());
-    };
+    }
     let disk = if scenario.usb.is_some() {
         "usb.raw"
     } else {
         RESULTS_DISK
     };
-    let copy = dir.join("HVRESULTS");
-    fs::remove_dir_all(&copy).ok();
-    image::copy_results(&dir.join(disk), &copy)?;
-    for file in files {
-        ensure!(copy.join(file).is_file(), "HVRESULTS lacks {file}");
+    image::copy_results(&dir.join(disk), &dir.join(RESULTS_COPY))
+        .context("failed to copy HVRESULTS out of the run's disk")
+}
+
+/// With `[esp] results`, checks that the copy of HVRESULTS holds the files listed.
+fn check_results(scenario: &Scenario, dir: &Path) -> Result<()> {
+    for file in scenario.esp.results.iter().flatten() {
+        let path = dir.join(RESULTS_COPY).join(file);
+        ensure!(path.is_file(), "HVRESULTS lacks {file}");
     }
     Ok(())
 }

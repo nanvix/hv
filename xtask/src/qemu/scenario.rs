@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -262,6 +262,17 @@ impl Scenario {
             (scenario.usb.as_ref()).is_none_or(|usb| (64..=64 << 10).contains(&usb.results_mib)),
             "[usb] results-mib is HVRESULTS's size in MiB, from 64 to 65536"
         );
+        for file in scenario.esp.results.iter().flatten() {
+            let parts = Path::new(file).components();
+            ensure!(
+                !file.is_empty()
+                    && parts
+                        .into_iter()
+                        .all(|part| matches!(part, Component::Normal(_))),
+                "[esp] results: {file:?} isn't a relative path inside HVRESULTS, such as \
+                 \"boot/0000/hvloader.log\""
+            );
+        }
         for feature in &scenario.hv_features {
             ensure!(
                 !feature.is_empty()
