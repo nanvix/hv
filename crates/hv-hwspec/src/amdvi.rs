@@ -358,13 +358,15 @@ pub open spec fn outcome(mem: PhysMem, regs: AmdViRegs, req: AmdDmaRequest) -> O
 /// - with V set, an entry that sets a bit outside the model is left open; a request to
 ///   FEE0_0000h to FEEF_FFFFh is left open, and one to the interrupt range has the outcome that
 ///   `special_outcome` gives, pretranslated or not, since interrupt remapping ignores that
-///   (§2.1.4.2); a pretranslated request otherwise reaches its address if the entry sets I, and is
-///   blocked otherwise, the other special ranges not applying to it, but one to the exclusion
-///   range without I is left open, the specification not saying which check comes first; a
-///   request to the exclusion range reaches its address untranslated; one to another special range
-///   has the outcome that `special_outcome` gives, if any; and one that needs translation is
-///   blocked without TV, reaches its address with Mode 0 if IR and IW allow it, and otherwise goes
-///   through `walk`, and reaches the translated address if every entry used allows it.
+///   (§2.1.4.2), unless the exclusion range covers it too, which is left open as for the other
+///   special ranges; a pretranslated request otherwise reaches its address if the entry sets I,
+///   and is blocked otherwise, the other special ranges not applying to it, but one to the
+///   exclusion range without I is left open, the specification not saying which check comes
+///   first; a request to the exclusion range reaches its address untranslated; one to another
+///   special range has the outcome that `special_outcome` gives, if any; and one that needs
+///   translation is blocked without TV, reaches its address with Mode 0 if IR and IW allow it,
+///   and otherwise goes through `walk`, and reaches the translated address if every entry used
+///   allows it.
 pub open spec fn outcome_with(regs: AmdViRegs, d: Dte, req: AmdDmaRequest, walk: IoWalk) -> Option<
     AmdDmaOutcome,
 > {
@@ -378,7 +380,11 @@ pub open spec fn outcome_with(regs: AmdViRegs, d: Dte, req: AmdDmaRequest, walk:
     } else if dte_unmodeled(d) || req.addr >> 20 == 0xfee {
         None
     } else if range == Some(SpecialRange::Interrupt) {
-        special_outcome(d, SpecialRange::Interrupt, req.kind)
+        if excluded(regs, d, req.addr) {
+            None
+        } else {
+            special_outcome(d, SpecialRange::Interrupt, req.kind)
+        }
     } else if req.pretranslated {
         if dte_iotlb(d) {
             Some(AmdDmaOutcome::Access(req.addr))
