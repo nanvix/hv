@@ -126,21 +126,32 @@ fn lays_entries_out_as_documented() {
     UNIT.encode(&mut unit);
     assert_eq!((unit.len(), &unit[..]), (72, &expected[..]));
     assert_eq!(VtdUnit::decode(&unit), UNIT);
+
+    let registers = [QUEUE.base, QUEUE.iqh, QUEUE.iqt, QUEUE.iqa];
+    let expected: Vec<u8> = registers.iter().flat_map(|r| r.to_le_bytes()).collect();
+    let mut queue = [0; VtdQueue::SIZE];
+    QUEUE.encode(&mut queue);
+    assert_eq!((queue.len(), &queue[..]), (32, &expected[..]));
+    assert_eq!(VtdQueue::decode(&queue), QUEUE);
 }
 
 #[test]
-fn drops_a_section_that_does_not_fit_and_still_ends_the_record() {
+fn ends_a_full_record_but_not_one_that_lacks_a_section() {
     assert_eq!(Writer::new(&mut [0; 15]).err(), Some(Rejected::Full));
+    let mut expected = b"HVBMREC1".to_vec();
+    expected.extend([3, 0, 0, 0, 4, 0, 0, 0, 1, 1, 1, 1]);
+    let mut buffer = [0; 28];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    // A section with 4 bytes fills the buffer but for the end marker, which still fits.
+    writer.section(Tag::DMAR, |p| p.put(&[1; 4])).unwrap();
+    assert_eq!(writer.finish(), [&expected[..], &[0u8; 8][..]].concat());
+
     let mut buffer = [0; 28];
     let mut writer = Writer::new(&mut buffer).unwrap();
     let full = Err(Rejected::Full);
     assert_eq!(writer.section(Tag::DMAR, |p| p.put(&[1; 5])), full);
-    // Without the section that didn't fit, one with 4 bytes fills the buffer but for the end.
     writer.section(Tag::DMAR, |p| p.put(&[1; 4])).unwrap();
     assert_eq!(writer.section(Tag::CMDLINE, |_| Ok(())), full);
-    let mut expected = b"HVBMREC1".to_vec();
-    expected.extend([3, 0, 0, 0, 4, 0, 0, 0, 1, 1, 1, 1]);
-    expected.extend([0; 8]);
     assert_eq!(writer.finish(), expected);
 }
 
@@ -157,7 +168,6 @@ fn writes_each_tag_once_and_leaves_the_end_marker_to_finish() {
     let mut expected = b"HVBMREC1".to_vec();
     expected.extend([3, 0, 0, 0, 3, 0, 0, 0, b'o', b'n', b'e']);
     expected.extend([63, 0, 0, 0, 3, 0, 0, 0, b'n', b'e', b'w']);
-    expected.extend([0; 8]);
     assert_eq!(writer.finish(), expected);
 }
 
@@ -176,6 +186,20 @@ const MAP: MemoryMap<'static> = MemoryMap {
     descriptors: &[7; 96],
 };
 
+const QUEUE: VtdQueue = VtdQueue {
+    base: 0xfed9_0000,
+    iqh: 0x40,
+    iqt: 0x60,
+    iqa: 0x7f8e_0800,
+};
+
+/// TCO2_STS with SECOND_TO_STS set: the watchdog reset the machine.
+const WATCHDOG: Reading = Reading {
+    space: Reading::TCO,
+    index: 6,
+    value: 2,
+};
+
 /// A complete record of an hv boot, with a section of a later tag, in `buffer`.
 fn record(buffer: &mut [u8]) -> &[u8] {
     let mut writer = Writer::new(buffer).unwrap();
@@ -186,6 +210,12 @@ fn record(buffer: &mut [u8]) -> &[u8] {
     writer.section(Tag::CPUID, |p| p.entry(&CPUID)).unwrap();
     let locks = |p: &mut Payload<'_, '_>| LOCKS.iter().try_for_each(|entry| p.entry(entry));
     writer.section(Tag::LOCKS, locks).unwrap();
+    writer
+        .section(Tag::VTD_QUEUES, |p| p.entry(&QUEUE))
+        .unwrap();
+    writer
+        .section(Tag::WATCHDOG, |p| p.entry(&WATCHDOG))
+        .unwrap();
     writer.section(Tag::CMDLINE, |p| p.put(b"ro\0")).unwrap();
     writer.section(Tag::VTD, |p| p.entry(&UNIT)).unwrap();
     writer.finish()
@@ -197,7 +227,7 @@ fn reads_back_each_section_and_skips_later_tags() {
     let record = Record::parse(record(&mut buffer)).unwrap();
     assert!(record.complete());
     let tags: Vec<u32> = record.sections().map(|section| section.tag.0).collect();
-    assert_eq!(tags, [1, 2, 3, 42, 4, 6, 7, 8]);
+    assert_eq!(tags, [1, 2, 3, 42, 4, 6, 10, 11, 7, 8]);
     assert_eq!(record.boot_info(), Some((0x7f10_0000, boot_info())));
     assert_eq!(record.memory_map(), Some(MAP));
     assert_eq!(record.section(Tag::DMAR), Some(&b"DMAR"[..]));
@@ -211,6 +241,9 @@ fn reads_back_each_section_and_skips_later_tags() {
     assert_eq!(record.reading(Tag::LOCKS, Reading::MSR, 0xfe), Some(0xd0a));
     assert_eq!(record.reading(Tag::LOCKS, Reading::HOST_BRIDGE, 0xfe), None);
     assert_eq!(record.reading(Tag::VMX, Reading::MSR, 0xfe), None);
+    let queues: Vec<VtdQueue> = record.entries(Tag::VTD_QUEUES).unwrap().collect();
+    assert_eq!(queues, [QUEUE]);
+    assert_eq!(record.reading(Tag::WATCHDOG, Reading::TCO, 6), Some(2));
     assert_eq!(record.section(Tag::CMDLINE), Some(&b"ro\0"[..]));
     let units: Vec<VtdUnit> = record.entries(Tag::VTD).unwrap().collect();
     assert_eq!(units, [UNIT]);
@@ -223,9 +256,9 @@ fn reads_the_whole_sections_before_a_cut() {
     // Where the command line's section starts: before the VT-d section and the end.
     let cmdline = full.len() - 8 - (8 + VtdUnit::SIZE) - (8 + 3);
     let cuts = [
-        (full.len() - 8, 8),
-        (cmdline + 10, 6),
-        (cmdline + 4, 6),
+        (full.len() - 8, 10),
+        (cmdline + 10, 8),
+        (cmdline + 4, 8),
         (8, 0),
     ];
     for (end, count) in cuts {
