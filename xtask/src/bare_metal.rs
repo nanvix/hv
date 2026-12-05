@@ -6,6 +6,7 @@
 
 mod bundle;
 mod hvlog;
+mod predict;
 mod report;
 mod scrub;
 

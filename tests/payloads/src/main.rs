@@ -51,6 +51,7 @@ static BOOT: Boot = Boot(UnsafeCell::new(MaybeUninit::uninit()));
 /// protocol and the address of its boot information.
 extern "C" fn start(protocol: u32, info: usize) -> ! {
     idt::init();
+    x86::choose_hypercall();
     let setup = boot::Info::parse(protocol, info)
         .and_then(|boot| Ok((Options::parse(boot.cmdline)?, boot)));
     console::init(

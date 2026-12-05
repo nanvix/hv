@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::bundle::{self, Boot, Build, Bundle, Step};
 use super::hvlog::{self, HvLog, Source};
+use super::predict::{self, Comparison};
 use super::scrub;
 
 #[derive(Serialize)]
@@ -32,13 +33,15 @@ struct Facts<'a> {
     problems: &'a [String],
 }
 
-/// What a boot of hv logged, if its log survived anywhere.
+/// What a boot of hv logged, if its log survived anywhere, against the last probe's predictions
+/// before it.
 #[derive(Serialize)]
 struct LogFacts {
     seq: u32,
     source: Option<Source>,
     #[serde(flatten)]
     log: Option<HvLog>,
+    predictions: Option<Comparison>,
 }
 
 #[derive(Serialize)]
@@ -172,19 +175,28 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
     }
 }
 
-/// What each boot of hv logged, by `boot.json`'s stage.
+/// What each boot of hv logged, by `boot.json`'s stage, against the predictions of the last probe
+/// that ran before it.
 fn logs(boots: &[Boot]) -> Vec<LogFacts> {
     let hv = |boot: &&Boot| boot.summary.as_ref().is_some_and(|s| s.stage == "hv");
     (boots.iter().enumerate())
         .filter(|(_, boot)| hv(boot))
         .map(|(index, boot)| {
             let found = hvlog::of(boots, index);
+            let log = found
+                .filter(|(source, _)| *source != Source::Untouched)
+                .map(|(_, text)| hvlog::parse(text));
+            let probe = (boots[..index].iter().rev()).find(|boot| boot.probe);
+            // A probe whose predictions didn't read leaves the boot uncompared, rather than
+            // compared with an earlier probe's, which may no longer hold.
+            let predictions = (probe.filter(|_| found.is_some()))
+                .and_then(|probe| Some((probe.seq, probe.predictions.as_ref()?)))
+                .map(|(seq, predictions)| predict::compare(seq, predictions, log.as_ref()));
             LogFacts {
                 seq: boot.seq,
                 source: found.map(|(source, _)| source),
-                log: found
-                    .filter(|(source, _)| *source != Source::Untouched)
-                    .map(|(_, text)| hvlog::parse(text)),
+                log,
+                predictions,
             }
         })
         .collect()
@@ -196,7 +208,13 @@ fn markdown(facts: &Facts) -> String {
     let (boots, max, budget) = (facts.boots.len(), facts.max_boots, facts.budget_minutes);
     let _ = writeln!(
         md,
-        "- End: {end}\n- Boots: {boots}, of at most {max}, in {budget} minutes\n"
+        "- End: {end}\n- Boots: {boots}, of at most {max}, in {budget} minutes"
+    );
+    let found = facts.logs.iter().filter_map(|log| log.predictions.as_ref());
+    let mismatches: usize = found.map(|found| found.mismatches.len()).sum();
+    let _ = writeln!(
+        md,
+        "- Mismatches with the probe's predictions: {mismatches}\n"
     );
     md += "## Steps\n\n| Step | Stage | Variant | Expect | Result | Boots | First error |\n";
     md += "|---|---|---|---|---|---|---|\n";
@@ -271,32 +289,33 @@ fn markdown(facts: &Facts) -> String {
     md += "\n## hv's logs\n\n";
     for log in &facts.logs {
         let seq = log.seq;
-        let from = match log.source {
-            Some(Source::NextCopy) => format!("boot {:04}'s copy", seq + 1),
-            Some(Source::Followed) => "hv.log".to_owned(),
-            Some(Source::Untouched) => {
-                let _ = writeln!(
-                    md,
-                    "- Boot {seq:04}: hv stopped before it took the persistent log region over"
-                );
-                continue;
-            }
-            None => {
-                let _ = writeln!(md, "- Boot {seq:04}: no log survived");
-                continue;
-            }
-        };
-        let Some(hv) = &log.log else { continue };
-        let _ = match &hv.stop {
-            Some(stop) => writeln!(md, "- Boot {seq:04} stopped ({from}): {stop}"),
-            None => writeln!(
+        let _ = match (log.source, &log.log) {
+            (Some(Source::Untouched), _) => writeln!(
                 md,
-                "- Boot {seq:04}: no stop, and {} errors ({from})",
-                hv.errors.len()
+                "- Boot {seq:04}: hv stopped before it took the persistent log region over"
             ),
+            (Some(source), Some(hv)) => {
+                let from = if source == Source::Followed {
+                    "hv.log".to_owned()
+                } else {
+                    format!("boot {:04}'s copy", seq + 1)
+                };
+                match &hv.stop {
+                    Some(stop) => writeln!(md, "- Boot {seq:04} stopped ({from}): {stop}"),
+                    None => writeln!(
+                        md,
+                        "- Boot {seq:04}: no stop, and {} errors ({from})",
+                        hv.errors.len()
+                    ),
+                }
+            }
+            _ => writeln!(md, "- Boot {seq:04}: no log survived"),
         };
-        if hv.replayed {
+        if log.log.as_ref().is_some_and(|hv| hv.replayed) {
             let _ = writeln!(md, "  - It replayed the previous boot's report.");
+        }
+        if let Some(found) = &log.predictions {
+            comparison(&mut md, found);
         }
     }
     if facts.logs.is_empty() {
@@ -310,6 +329,48 @@ fn markdown(facts: &Facts) -> String {
         md += "None.\n";
     }
     md
+}
+
+/// A boot of hv's lines against the predictions, `found`: its mismatches first, since each is a bug
+/// in hv or in the probe.
+fn comparison(md: &mut String, found: &Comparison) {
+    let probe = found.probe;
+    let clear = [&found.mismatches, &found.unpredicted, &found.unseen];
+    if clear.iter().all(|lines| lines.is_empty()) {
+        let _ = writeln!(md, "  - As boot {probe:04}'s probe predicts.");
+    }
+    for mismatch in &found.mismatches {
+        let _ = writeln!(md, "  - Mismatch with boot {probe:04}'s probe: {mismatch}");
+    }
+    for refusal in &found.unpredicted {
+        let _ = writeln!(md, "  - No check predicts: {refusal}");
+    }
+    let ids = |ids: &[String]| ids.iter().map(|id| format!("`{id}`")).collect::<Vec<_>>();
+    if !found.unknown.is_empty() {
+        let unknown = ids(&found.unknown).join(", ");
+        let _ = writeln!(md, "  - The probe couldn't decide: {unknown}");
+    }
+    if !found.unseen.is_empty() {
+        let unseen = ids(&found.unseen).join(", ");
+        let _ = writeln!(
+            md,
+            "  - Unseen, as hv overwrote records that may hold them: {unseen}"
+        );
+    }
+    let cpus: Vec<_> = (found.cpus_without_children.iter())
+        .map(|(x2apic, index)| match index {
+            Some(index) => format!("x2APIC ID {x2apic} (hv's CPU {index})"),
+            None => format!("x2APIC ID {x2apic}"),
+        })
+        .collect();
+    let _ = match found.children_on_every_cpu {
+        None => writeln!(
+            md,
+            "  - The probe couldn't tell whether every CPU runs children."
+        ),
+        Some(false) => writeln!(md, "  - CPUs without children: {}", cpus.join(", ")),
+        Some(true) => Ok(()),
+    };
 }
 
 /// A variant's build, shortly: its commit's first 12 digits, its profile and features, and
