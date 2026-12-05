@@ -16,7 +16,7 @@ use hv_virt::guest::Reg;
 use hv_virt::guest::spec::Guest;
 use vstd::prelude::*;
 
-use super::{V_IGN_TPR, V_INTR_MASKING, V_IRQ};
+use super::{V_IGN_TPR, V_INTR_MASKING, V_IRQ, Window};
 use crate::block::complete::{mode, next_rip};
 use crate::block::entry::spec::eventinj;
 use crate::decode::Decoded;
@@ -216,6 +216,40 @@ pub open spec fn window_intercepts(g: Guest, iret_step: bool) -> (u32, u32) {
         0
     };
     (vintr | iret, 0)
+}
+
+/// What the NMI window needs at guest `g`'s entry (svm-events-and-paging.md, "Events without
+/// virtual NMIs"). The window opens once hv tracks no blocked NMI, no interrupt shadow holds, and
+/// no event is being delivered:
+/// - `Wait` if the block didn't ask for it; while hv tracks a blocked NMI, whose IRET's intercept
+///   and step end the blocking (`window_intercepts`), a step that a gate check held back included;
+///   and for a planned NMI, whose delivery blocks NMIs, so that the IRET path follows;
+/// - `Kick` for any other planned event: the guest exits right after its delivery, which also ends
+///   any interrupt shadow, and the run path checks again (`window_open`);
+/// - `Shadow` for an interrupt shadow with nothing planned: a step over the instruction that it
+///   covers;
+/// - `Open` otherwise.
+pub open spec fn window_at_entry(g: Guest) -> Window {
+    if !g.nmi_window || g.nmi_blocked {
+        Window::Wait
+    } else {
+        match g.injection {
+            Some(Injection::Nmi) => Window::Wait,
+            Some(_) => Window::Kick,
+            None => if g.shadow {
+                Window::Shadow
+            } else {
+                Window::Open
+            },
+        }
+    }
+}
+
+/// Whether guest `g`'s NMI window is open: the block asked for it, hv tracks no blocked NMI, no
+/// interrupt shadow holds, and no event is planned. After an exit, that includes the event whose
+/// delivery the exit interrupted, once the run path plans it again (`Block::note_exit`).
+pub open spec fn window_open(g: Guest) -> bool {
+    g.nmi_window && !g.nmi_blocked && !g.shadow && g.injection is None
 }
 
 } // verus!
