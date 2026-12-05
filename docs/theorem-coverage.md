@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-05, main at `779d0166`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-05, main at `c6e47acc`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -788,8 +788,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - the probe, which records each CPU's CPUID, identity, and VMX MSRs, the ACPI tables and regions, the platform's
     locks and host bridge, the DMAR's units and RMRRs, the watchdog, and the machine's devices (#1364, #1371,
     #1378, #1394, #1423, #1424, #1452, #1453, #1476), and predicts hv's ACPI, sleep-register, survey, and HPET
-    checks, hv's x2APIC check, and which CPUs' IA32_SPEC_CTRL controls let them run children (#1436, #1464, #1473,
-    #1495);
+    checks, hv's x2APIC check, which CPUs' IA32_SPEC_CTRL controls let them run children, and whether each CPU that
+    hv starts has the bootstrap processor's SMRR (#1436, #1464, #1473, #1495, #1509);
   - replays over `bootinfo.bin`, whose format, writer, and reader are on main, with the previous boot's log (#1368,
     #1369, #1438): of hv's BootInfo, lock, DMAR, and frame-table checks, the DMAR's through hv-iommu's `dmar::take`
     (#1390, #1430, #1492, #1493), and of the root's MTRR and MAXPHYADDR checks, with hv-partition's code (#1494),
@@ -804,11 +804,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     unit checks (#1448, #1474), hv-smp's CPU list (#1447), hv-partition's MTRR refusals (#1455), and the survey's
     lines (#1443).
 
-  In review: the probe's prediction of each CPU's SMRR check (#1509), hv's VT-d start refusals and unit checks in
-  hv-iommu (#1475, #1516), the runner's service, evidence, bundle, and package (#1526), hv's fatal-report marker,
-  by which the runner finds why a lost boot stopped (#1486, #1501), the report's reading of hv's logs, its
-  comparison with the predictions, its failures section, and packed bundles (#1468, #1483, #1484, #1520, #1521),
-  and a scenario's results volume (#1500).
+  In review: hv's VT-d start refusals and unit checks in hv-iommu (#1475, #1516), the runner's service, evidence,
+  bundle, and package (#1526), hv's fatal-report marker, by which the runner finds why a lost boot stopped (#1486,
+  #1501), the report's reading of hv's logs, its comparison with the predictions, its failures section, and packed
+  bundles (#1468, #1483, #1484, #1520, #1521), and a scenario's results volume (#1500).
 - **AMD's SVM (M8).** The owner started M8 on 2026-12-04, in parallel with DispatchVp's chain. hv-virt's interface
   stays as it is, so an SVM backend, hv-svm, implements it as hv-vmx does, without next-RIP saves, decode assists,
   flushes by ASID, or virtual NMIs ([the SVM backend](architecture/svm-backend.md), #1329). The theorems rest on
