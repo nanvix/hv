@@ -1,0 +1,43 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# vmx-root-payloads over SVM (docs/architecture/svm-backend.md, "Scenarios and CI", stage 4): the
+# root test payloads (tests/payloads) run as hv's root partition under SVM, with hv's expectations,
+# and make their hypercalls with VMMCALL. Beyond vmx-root-payloads' lines, the world case's last
+# checks must pass: through DispatchVp, the root runs a child's VP over hv-svm, and gets its own
+# state back.
+#
+# It runs under WHPX on an AMD host only. TCG has neither XSAVEC nor XSAVES, and without them hv
+# runs no children, so the partition table would hold the root alone.
+timeout-secs = 300
+debug-exit = 0x20
+svm = true
+smp = 4
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = [
+    "hv: partition table: 16 partition identifiers, the root's included",
+    "hv: starting the root",
+]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "PASS: cpuid: hv's limits leaf reports hv.toml's partition cap, the root's included",
+    "PASS: smp: cpu 1 runs the cases",
+    "PASS: smp: cpu 2 runs the cases",
+    "PASS: smp: cpu 3 runs the cases",
+    "PASS: partitions: WithdrawMemory returns every page, then fails with NO_RESOURCES",
+    "PASS: supported: 8000_0002h, the brand string, isn't offered",
+    "PASS: memory: the root reaches a withdrawn page again",
+    "PASS: dispatch: WithdrawMemory empties the pool again",
+    "PASS: translate: WithdrawMemory gives the root its pages back",
+    "PASS: world: GetVpRegisters reads the VP's last CR0, and IA32_EFER.LMA stays clear",
+    "PASS: world: WithdrawMemory gives the root its pages back",
+    "payloads: passed",
+]
