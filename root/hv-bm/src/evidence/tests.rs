@@ -80,6 +80,28 @@ fn the_lost_boots_log_says_why_it_ended() {
          hv: error: VT-d unit 0: DMA write of page 0x1000 by 0x0018 faulted, reason 0x5\n",
     );
     assert_eq!(cause(Some(&faulted), Some(&before), true), Cause::Hung);
+    // Any fatal error's report ends the log, or comes before the mark of the other CPUs' stop.
+    let early = log(
+        5,
+        "hv: version 0.1.0\nhv: error: the boot pool can't spare the CPUs' stacks\n",
+    );
+    assert_eq!(
+        cause(Some(&early), Some(&before), false),
+        Cause::Stopped("the boot pool can't spare the CPUs' stacks".to_owned())
+    );
+    let marked = log(
+        5,
+        "hv: starting the root\nhv: error: root vCPU 2: the entry failed: resetting\n\
+         hv: the other CPUs stopped: 3 of 3\n",
+    );
+    assert_eq!(
+        cause(Some(&marked), Some(&before), true),
+        Cause::Stopped("root vCPU 2: the entry failed: resetting".to_owned())
+    );
+    // An error that hv went on after isn't a report, nor are error lines that a hang left last.
+    let later = log(5, "hv: error: VT-d unit 0: slow\nhv: starting the root\n");
+    assert_eq!(cause(Some(&later), Some(&before), false), Cause::Unknown);
+    assert_eq!(cause(Some(&early), Some(&before), true), Cause::Hung);
     // A region that no boot of hv wrote since the lost boot started holds an older boot's log.
     let stale = log(4, "hv: error: hv refuses to start: an older boot's\n");
     assert_eq!(cause(Some(&stale), Some(&before), true), Cause::Hung);
