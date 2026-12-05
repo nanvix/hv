@@ -372,7 +372,9 @@ fn decodes_each_boots_copy_of_the_log() {
     #[cfg(unix)]
     assert!(dir.join("elsewhere/prevlog.txt").exists());
     let text = fs::read_to_string(out.join("boot/0004/prevlog.txt")).unwrap();
-    assert_eq!(text.lines().next(), Some("hv: filler"));
+    let mark = format!("[report: hv overwrote the first {CAPACITY} bytes of its log]");
+    let first: Vec<_> = text.lines().take(2).collect();
+    assert_eq!(first, [&*mark, "hv: filler"]);
     assert!(!text.contains("SNX"));
     let md = fs::read_to_string(out.join("report.md")).unwrap();
     let line = format!(
@@ -424,6 +426,16 @@ fn finds_each_boot_of_hvs_log() {
     let followed = "hv: bootstrap processor: CPU 0, x2APIC ID 8\nhv: the root runs\n\
                     hv: NMI kick round trip on CPU 1, x2APIC ID 2";
     fs::write(dir.join("boot/0005/hv.log"), followed).unwrap();
+    // Boot 0's probe predicts boot 1's refusal, which every boot of hv after it should repeat.
+    let predict = format!(
+        r#"{{ "format": 1, "checks": [
+            {{ "id": "bootinfo", "verdict": "unknown", "stops": true, "message": null, "detail": null }},
+            {{ "id": "dmar-present", "verdict": "refuse", "stops": true, "message": "{refusal}",
+              "detail": null }} ],
+          "children_on_every_cpu": null, "cpus_without_children": [] }}"#
+    );
+    fs::create_dir_all(dir.join("boot/0000/probe")).unwrap();
+    fs::write(dir.join("boot/0000/probe/predict.json"), predict).unwrap();
     let bundle = Bundle::load(&dir).unwrap();
     let copy = bundle.boots[1].prevlog.as_ref().unwrap();
     assert_eq!(copy.text, "hv: older\nhv: cut sh");
@@ -445,6 +457,31 @@ fn finds_each_boot_of_hvs_log() {
     // The cut record names x2APIC ID 2, which may have been 20: it's left out.
     let cpus = &facts.logs[4].log.as_ref().unwrap().cpus;
     assert_eq!(cpus.iter().collect::<Vec<_>>(), [(&0, &8)]);
+    // Boot 1 refused as boot 0's probe predicted; every later boot of hv didn't.
+    let mismatches: Vec<_> = (facts.logs.iter())
+        .map(|log| {
+            log.predictions
+                .as_ref()
+                .map(|found| (found.probe, found.mismatches.len()))
+        })
+        .collect();
+    assert_eq!(
+        mismatches,
+        [
+            Some((0, 0)),
+            Some((0, 1)),
+            Some((0, 1)),
+            Some((0, 1)),
+            Some((0, 1))
+        ]
+    );
+    let found = facts.logs[4].predictions.as_ref().unwrap();
+    assert!(
+        found.mismatches[0].ends_with("but hv didn't stop"),
+        "{:?}",
+        found.mismatches
+    );
+    assert_eq!(found.unknown, ["bootinfo"]);
     let md = markdown(&facts);
     for line in [
         format!("- Boot 0001 stopped (boot 0002's copy): {refusal}"),
@@ -454,5 +491,35 @@ fn finds_each_boot_of_hvs_log() {
     ] {
         assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     }
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn compares_each_boot_with_the_last_probe_only() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let predict = r#"{ "format": 1, "checks": [], "children_on_every_cpu": null,
+        "cpus_without_children": [] }"#;
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0000/probe/predict.json", predict),
+        // Boot 1's probe ran, but left no predictions, so boot 2's can't be compared.
+        ("boot/0001/probe/cpus.txt", "CPU 0\n"),
+    ];
+    let dir = bundle("probes", &files);
+    for (seq, stage) in (0..).zip(["native", "native", "hv", "native"]) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, false)).unwrap();
+    }
+    let copy = region(1, b"hv: the root runs\n");
+    fs::write(dir.join("boot/0003/prevlog.bin"), copy).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    assert!(bundle.boots[0].predictions.is_some() && bundle.boots[1].probe);
+    let missing = "boot/0001/probe/predict.json: ";
+    assert!(bundle.problems.iter().any(|p| p.starts_with(missing)));
+    let facts = facts(&bundle);
+    assert_eq!(facts.logs[0].source, Some(Source::NextCopy));
+    assert!(facts.logs[0].predictions.is_none());
     fs::remove_dir_all(&dir).unwrap();
 }
