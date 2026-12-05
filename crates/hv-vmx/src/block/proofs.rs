@@ -11,6 +11,7 @@ use hv_hwspec::vmx::caps::{VmxCaps, canonical, pat_ok};
 use hv_hwspec::vmx::controls::VmcsControls;
 use hv_hwspec::vmx::guest::{guest_modeled, guest_state_ok};
 use hv_virt::block::ControlBlock;
+use hv_virt::guest::proofs::lemma_regs;
 use hv_virt::guest::spec::real_mode as real_view;
 use hv_virt::guest::{Fixed, Reg};
 use vstd::prelude::*;
