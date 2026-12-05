@@ -146,6 +146,7 @@ impl Env {
     pub(crate) fn config(self) -> msr::Config {
         msr::Config {
             spec_ctrl: self.spec_ctrl,
+            vendor: msr::Vendor::Intel,
         }
     }
 }

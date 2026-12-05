@@ -212,7 +212,10 @@ fn policy() -> Policy {
     Policy {
         cpuid: config,
         msr: env,
-        msr_config: msr::Config { spec_ctrl: true },
+        msr_config: msr::Config {
+            spec_ctrl: true,
+            vendor: msr::Vendor::Intel,
+        },
         io,
         xcr0: 0x2e7,
         discovery,
@@ -316,7 +319,10 @@ fn msrs() {
 fn the_roots_ia32_spec_ctrl_raises_gp_where_hv_doesnt_switch_it() {
     let mut cpu = Cpu::default();
     let unswitched = Policy {
-        msr_config: msr::Config { spec_ctrl: false },
+        msr_config: msr::Config {
+            spec_ctrl: false,
+            vendor: msr::Vendor::Intel,
+        },
         ..policy()
     };
     for write in [false, true] {

@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::spec::{avoids, decides, lookup, sorted, table};
+use super::spec::{amd_table, avoids, decides, lookup, sorted, table};
 use super::*;
 
 verus! {
@@ -118,6 +118,71 @@ pub(super) proof fn lemma_table_sorted()
         sorted(TABLE@),
 {
     assert(sorted(TABLE@)) by (compute);
+}
+
+/// AMD's table is sorted.
+pub(super) proof fn lemma_amd_sorted()
+    ensures
+        sorted(AMD@),
+{
+    assert(sorted(AMD@)) by (compute);
+}
+
+/// On AMD, no write of the root's reaches an MSR that hv owns: SYSCFG, HWCR, the IORRs, TOP_MEM,
+/// TOP_MEM2, NB_CFG, and the microcode loader (C001_0010H, and C001_0015H to C001_0020H); SVM's
+/// and SMM's (C001_0111H to C001_011BH); and hv's configuration MSRs (LS_CFG, FP_CFG, DE_CFG,
+/// BP_CFG, and DE_CFG2). Such writes are dropped, or raise #GP.
+pub proof fn lemma_amd_owned(msr: u32)
+    requires
+        msr == 0xc001_0010 || 0xc001_0015 <= msr <= 0xc001_0020 || 0xc001_0111 <= msr <= 0xc001_011b
+            || msr == 0xc001_1020 || 0xc001_1028 <= msr <= 0xc001_1029 || msr == 0xc001_102e || msr
+            == 0xc001_10e3,
+    ensures
+        amd_table(msr, true) == Gp || amd_table(msr, true) == Dropped,
+{
+    assert(decides(AMD@, 0xc001_0010, 0xc001_0010, Forward, Dropped)) by (compute);
+    assert(decides(AMD@, 0xc001_0015, 0xc001_0015, Forward, Dropped)) by (compute);
+    assert(avoids(AMD@, 0xc001_0016, 0xc001_0019)) by (compute);
+    assert(decides(AMD@, 0xc001_001a, 0xc001_001a, Forward, Gp)) by (compute);
+    assert(avoids(AMD@, 0xc001_001b, 0xc001_001c)) by (compute);
+    assert(decides(AMD@, 0xc001_001d, 0xc001_001d, Forward, Gp)) by (compute);
+    assert(avoids(AMD@, 0xc001_001e, 0xc001_001e)) by (compute);
+    assert(decides(AMD@, 0xc001_001f, 0xc001_001f, Forward, Dropped)) by (compute);
+    assert(decides(AMD@, 0xc001_0020, 0xc001_0020, Gp, Dropped)) by (compute);
+    assert(avoids(AMD@, 0xc001_0111, 0xc001_011b) && avoids(AMD@, 0xc001_1020, 0xc001_1020))
+        by (compute);
+    assert(avoids(AMD@, 0xc001_1028, 0xc001_1029) && avoids(AMD@, 0xc001_102e, 0xc001_102e))
+        by (compute);
+    assert(avoids(AMD@, 0xc001_10e3, 0xc001_10e3)) by (compute);
+    if msr == 0xc001_0010 {
+        lemma_decides(AMD@, 0xc001_0010, 0xc001_0010, Forward, Dropped, msr, true);
+    } else if msr == 0xc001_0015 {
+        lemma_decides(AMD@, 0xc001_0015, 0xc001_0015, Forward, Dropped, msr, true);
+    } else if msr <= 0xc001_0019 {
+        lemma_gap(AMD@, 0xc001_0016, 0xc001_0019, msr, true);
+    } else if msr == 0xc001_001a {
+        lemma_decides(AMD@, 0xc001_001a, 0xc001_001a, Forward, Gp, msr, true);
+    } else if msr <= 0xc001_001c {
+        lemma_gap(AMD@, 0xc001_001b, 0xc001_001c, msr, true);
+    } else if msr == 0xc001_001d {
+        lemma_decides(AMD@, 0xc001_001d, 0xc001_001d, Forward, Gp, msr, true);
+    } else if msr == 0xc001_001e {
+        lemma_gap(AMD@, 0xc001_001e, 0xc001_001e, msr, true);
+    } else if msr == 0xc001_001f {
+        lemma_decides(AMD@, 0xc001_001f, 0xc001_001f, Forward, Dropped, msr, true);
+    } else if msr == 0xc001_0020 {
+        lemma_decides(AMD@, 0xc001_0020, 0xc001_0020, Gp, Dropped, msr, true);
+    } else if msr <= 0xc001_011b {
+        lemma_gap(AMD@, 0xc001_0111, 0xc001_011b, msr, true);
+    } else if msr == 0xc001_1020 {
+        lemma_gap(AMD@, 0xc001_1020, 0xc001_1020, msr, true);
+    } else if msr <= 0xc001_1029 {
+        lemma_gap(AMD@, 0xc001_1028, 0xc001_1029, msr, true);
+    } else if msr == 0xc001_102e {
+        lemma_gap(AMD@, 0xc001_102e, 0xc001_102e, msr, true);
+    } else {
+        lemma_gap(AMD@, 0xc001_10e3, 0xc001_10e3, msr, true);
+    }
 }
 
 /// In a sorted table, an MSR below the first range is in none.

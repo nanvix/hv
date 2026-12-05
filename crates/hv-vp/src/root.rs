@@ -66,7 +66,8 @@ pub trait Platform {
 pub struct Policy {
     pub cpuid: cpuid::Config,
     pub msr: msr::Env,
-    /// What the root's MSR filter depends on besides the MSR: whether hv switches IA32_SPEC_CTRL.
+    /// What the root's MSR filter depends on besides the MSR: the vendor, whose table the policy
+    /// follows, and whether hv switches IA32_SPEC_CTRL.
     pub msr_config: msr::Config,
     pub io: io::Config,
     /// The XCR0 states that the root's CPUID view reports: its CPUID.(EAX=0DH,ECX=0):EDX:EAX.
@@ -530,7 +531,9 @@ fn handle_msr<B: ControlBlock, P: Platform>(
         },
         msr::Outcome::Mtrr => (Next::Mtrr { msr: m, value }, none),
         msr::Outcome::Icr => (Next::Icr(edx_eax(block)), none),
-        msr::Outcome::Gp => (gp(block), none),
+        // AMD's forwarded reads, which no table that hv runs with has yet: Intel's forwards none.
+        // They raise #GP until the processor reads MSRs for the root.
+        msr::Outcome::ReadMsr | msr::Outcome::Gp => (gp(block), none),
     }
 }
 

@@ -25,8 +25,10 @@ verus! {
 /// The handling that hv-spec gives each kind of the MSR policy's answers.
 pub open spec fn handling(k: Kind) -> MsrHandling {
     match k {
-        Kind::Native => MsrHandling::Native,
+        Kind::Native | Kind::Forward => MsrHandling::Native,
         Kind::DebugCtl => MsrHandling::Checked { forbidden: !msr::DEBUGCTL_ALLOWED },
+        Kind::DebugCtlBtf => MsrHandling::Checked { forbidden: !msr::DEBUGCTL_BTF },
+        Kind::PerfEvtSel => MsrHandling::Checked { forbidden: msr::HOST_ONLY },
         Kind::Xss => MsrHandling::Checked { forbidden: !(cpuid::XSS_VISIBLE as u64) },
         Kind::MiscEnable => MsrHandling::Pinned { mask: msr::MISC_ENABLE_FIXED },
         Kind::Mtrr => MsrHandling::Shadowed,
@@ -89,8 +91,8 @@ pub open spec fn smi(c: io::Config) -> Option<intercepts::Smi> {
     }
 }
 
-/// The root's intercepts as hv-spec describes them, under VMX: the MSR table, the CR4 bits that hv
-/// owns, CR0.NW, which hv never sets for the root (`cr::proofs::lemma_cr0_write_exits` and
+/// The root's intercepts as hv-spec describes them, under VMX: Intel's MSR table, the CR4 bits that
+/// hv owns, CR0.NW, which hv never sets for the root (`cr::proofs::lemma_cr0_write_exits` and
 /// `lemma_cr0_nw`), so the processor's stays as clear as boot left it, the exit decisions
 /// (`lemma_answers`), and port policy `c`, with what boot found about the platform's sleep
 /// registers: whether the PM1 control registers are its only ones (`pm1_only`), and the FADT's SMI
@@ -371,7 +373,8 @@ pub proof fn lemma_handled(msr: u32, value: Option<u64>, env: Env, config: Confi
                     ^ env.misc_enable) & mask == 0 && o == Outcome::WriteMsr(v)),
                 MsrHandling::Shadowed => o == Outcome::Mtrr,
                 MsrHandling::Ipi => o == Outcome::Icr,
-                MsrHandling::Native => false,
+                MsrHandling::Native => (value is None && o == Outcome::ReadMsr) || (
+                value matches Some(v) && o == Outcome::WriteMsr(v)),
             }
         }),
 {
