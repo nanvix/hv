@@ -266,8 +266,9 @@ it switches, and the size of every CPU's area for the root's state, from the boo
 enumeration differs runs no children. Before it loads
 anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
 takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
-of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, but keeps them set, as
-VMX operation requires), and an area that XRSTOR takes.
+of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, and keeps set the ones
+that the backend fixes: both under VMX, as VMX operation requires, and neither under SVM, where a child runs with its
+own NE), and an area that XRSTOR takes.
 
 ## Speculation mitigations
 

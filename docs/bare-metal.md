@@ -545,7 +545,9 @@ The runner's own record, which it rewrites at each milestone and before each reb
 When a boot finds the current step `launched` but not `up`, the step's last boot failed before its OS came up, as
 when hv refuses to start, and the runner records that boot from the evidence that hvloader saved. A step whose boot
 the platform watchdog reset is `hung`, as the next boot's record shows ([section 11](#bootinfobin)). Where the record
-has no section 11, the runner can't tell, and the step is `failed`.
+has no section 11, the runner asks the watchdog's driver for its flags about the last reset (`bootstatus`), which
+tell only on the boot right after the lost one, and only where the driver can tell. Otherwise it can't tell, and
+the step is `failed`.
 
 The runner finds why hv stopped in the lost boot's own records, the next boot's `prevlog.bin`, by one exact line. hv
 starts every fatal report with `hv: error: fatal error; hv stops`, which nothing else logs, and the report's first
@@ -558,7 +560,8 @@ header, unchanged since the lost boot's own copy, shows that it's stale ([`prevl
 `fresh` start, whose header hvloader clears first, such a boot leaves no copy at all. A lost boot without a marker of
 its own stopped that early, hung, or left no log that survived, as when hv ran without the region or hvloader
 couldn't keep it in place ([persistent log region](architecture/crash-diagnostics.md#the-persistent-log-region)):
-section 11 shows a watchdog reset, and without one the runner leaves the cause unknown.
+section 11 shows a watchdog reset, or else the driver's flags (above), and without either the runner leaves the
+cause unknown.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\` (`runs\<previous run>-2\`, `-3`... if a finished archive has that name), all but the

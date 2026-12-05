@@ -267,8 +267,9 @@ each names its owners here:
   leaves that hv-abi's `feature_bits` doesn't cover, such as 8000_000Ah and 8000_001Fh, stay the VMM's, as cache and
   topology leaves do, though they describe features: a VMM that reports SVM or SEV there gives its child nothing it
   can use, since hv intercepts the SVM instructions and denies the MSRs. A child's view also hides XSAVES on Zen2,
-  where AMD's erratum 1386 can make it lose the XMM registers, as Linux hides it from itself and KVM from its guests
-  (world-switch, in the SVM children's path, with a per-CPU model check in hv-vp's `Enumerated`). It offers AMD's
+  where AMD's erratum 1386 can make it lose the XMM registers, as Linux hides it from itself and KVM from its guests:
+  the table that hv's glue records at boot clears it where any CPU's model has the erratum (hv-vp's
+  `Enumerated::xsaves_broken`). It offers AMD's
   speculation controls (8000_0008h EBX's IBPB, IBRS, STIBP, SSBD, and PSFD, with their hints) and the CPU's immunity
   facts there (SSB_NO, BTC_NO, and IBPB_RET), which a Linux child must see before it uses IA32_SPEC_CTRL and
   IA32_PRED_CMD on AMD, wherever the CPU enumerates them, as leaf 7's are offered on Intel, but not VIRT_SSBD
