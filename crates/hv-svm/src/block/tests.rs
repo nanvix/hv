@@ -30,8 +30,8 @@ fn filter(pa: u64) -> Filter {
 }
 
 /// A block over a VMCB, which the test leaks, and the VMCB, on a processor that virtualizes
-/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`. The VMCB is zero but for a stale SPEC_CTRL field, as
-/// a frame that held another VP's block may be.
+/// IA32_SPEC_CTRL if `spec_ctrl_virtualized`, and whose VP may set the MSR's bits 2:0. The VMCB is
+/// zero but for a stale SPEC_CTRL field, as a frame that held another VP's block may be.
 fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     // SAFETY: a VMCB is integers, for which zero is a value.
     let mut vmcb = Box::new(unsafe { core::mem::zeroed::<Vmcb>() });
@@ -39,7 +39,7 @@ fn block_on(spec_ctrl_virtualized: bool) -> (Block, *mut Vmcb) {
     let page = Box::into_raw(vmcb);
     let f = filter(0x10_0000);
     let perm = Tracked::assume_new();
-    let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized);
+    let b = Block::new(page as u64, page, perm, &f, false, spec_ctrl_virtualized, 7);
     (b, page)
 }
 
