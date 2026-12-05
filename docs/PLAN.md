@@ -2113,6 +2113,8 @@ Each todo lists its dependencies, the work, and its exit criteria ("Done when").
   - hv passes `boot-smoke` through `child-linux` under QEMU TCG, in CI, and a manual run on AMD hardware checks
     TLB behavior.
   - The SVM entry-check spec verifies.
+  - hv's speculation mitigations for AMD are in, checked by WHPX runs on the AMD host and by the manual run on AMD
+    hardware that already checks TLB behavior, since TCG can't test them (orchestrator, 2026-12-05).
 
 ### 9.5 Future work (not scheduled)
 - Device assignment to children: per-child IOMMU domains, plus interrupt remapping and posting.
