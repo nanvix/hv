@@ -1,0 +1,154 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A feasibility probe, not for main: whether GitHub's hosted runners give hv's QEMU scenarios KVM,
+# with nested SVM (or VMX) and the XSAVEC and XSAVES that hv's children need, and how often OVMF
+# hangs under it. It runs on pushes to its own branch only.
+name: kvm-probe
+
+on:
+  push:
+    branches: [vp-calls/kvm-probe]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The runner's CPU and KVM
+        id: cpu
+        run: |
+          vendor=$(grep -m1 '^vendor_id' /proc/cpuinfo | cut -d: -f2 | xargs)
+          family=$(grep -m1 '^cpu family' /proc/cpuinfo | cut -d: -f2 | xargs)
+          model=$(grep -m1 '^model name' /proc/cpuinfo | cut -d: -f2 | xargs)
+          flags=" $(grep -m1 '^flags' /proc/cpuinfo | cut -d: -f2) "
+          echo "vendor=$vendor" >>"$GITHUB_OUTPUT"
+          {
+            echo "- CPU: $vendor, family $family, $model, $(nproc) CPUs"
+            for f in svm vmx npt ept xsavec xsaves hypervisor; do
+              [[ $flags == *" $f "* ]] && echo "- runner flag $f: yes" || echo "- runner flag $f: no"
+            done
+            for p in /sys/module/kvm_amd/parameters/nested /sys/module/kvm_intel/parameters/nested; do
+              if [[ -e $p ]]; then echo "- $p: $(cat "$p")"; fi
+            done
+            echo "- kvm modules: $(lsmod | awk '/^kvm/ { print $1 }' | xargs)"
+            echo "- /dev/kvm before the udev rule: $(ls -l /dev/kvm 2>&1)"
+          } | tee -a probe.md
+
+      # GitHub's documented rule that lets the runner's user open /dev/kvm.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "- /dev/kvm after the udev rule: $(ls -l /dev/kvm 2>&1)" | tee -a probe.md
+
+      - name: Install QEMU and OVMF
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-x86 ovmf
+          echo "- QEMU: $(dpkg-query --show --showformat='${Version}' qemu-system-x86)" | tee -a probe.md
+      - name: Lay out QEMU for xtask
+        id: qemu
+        run: |
+          dir="$RUNNER_TEMP/qemu"
+          mkdir -p "$dir/share"
+          ln -s /usr/bin/qemu-system-x86_64 "$dir/"
+          ln -s /usr/share/OVMF/OVMF_CODE_4M.fd "$dir/share/edk2-x86_64-code.fd"
+          ln -s /usr/share/OVMF/OVMF_VARS_4M.fd "$dir/share/edk2-i386-vars.fd"
+          echo "dir=$dir" >>"$GITHUB_OUTPUT"
+
+      # Whether `-cpu host` under KVM gives a guest each feature: with `enforce`, QEMU stops at once
+      # where KVM can't give it, and otherwise waits, paused, until `timeout` ends it (status 124).
+      - name: The guest's CPU under KVM
+        run: |
+          for f in svm npt vmx xsavec xsaves; do
+            timeout 10 qemu-system-x86_64 -accel kvm -machine q35 -nodefaults -display none -S \
+              -cpu "host,$f=on,enforce" >"feature-$f.log" 2>&1
+            status=$?
+            if [[ $status -eq 124 ]]; then
+              echo "- guest $f: yes"
+            else
+              echo "- guest $f: no (status $status: $(tr '\n' ' ' <"feature-$f.log" | cut -c1-200))"
+            fi
+          done | tee -a probe.md
+
+      - uses: ./.github/actions/setup-rust
+
+      # hv's SVM scenarios, where the runner is AMD's: the probe boots through SeaBIOS, and
+      # svm-smoke through OVMF, whose hangs the repeated runs count.
+      - name: svm-probe and svm-smoke under KVM
+        if: steps.cpu.outputs.vendor == 'AuthenticAMD'
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+        run: |
+          mkdir -p logs
+          runs() {
+            local scenario=$1 count=$2 passed=0
+            for i in $(seq "$count"); do
+              if cargo xtask qemu "$scenario" --accel kvm >"logs/$scenario-$i.out" 2>&1; then
+                passed=$((passed + 1))
+              else
+                for log in target/qemu/"$scenario"/*.log; do
+                  if [[ -e $log ]]; then cp "$log" "logs/$scenario-$i-$(basename "$log")"; fi
+                done
+                echo "  - $scenario run $i failed: $(tail -n 3 "logs/$scenario-$i.out" | tr '\n' ' ' | cut -c1-300)"
+              fi
+            done
+            echo "- $scenario under KVM: $passed of $count passed"
+          }
+          { runs svm-probe 3; runs svm-smoke 10; } | tee -a probe.md
+
+      # Where the runner is Intel's: whether KVM nests VMX, and OVMF's hangs, through boot-smoke.
+      - name: vmx-smoke and boot-smoke under KVM
+        if: steps.cpu.outputs.vendor == 'GenuineIntel'
+        env:
+          HV_QEMU_DIR: ${{ steps.qemu.outputs.dir }}
+        run: |
+          mkdir -p logs
+          runs() {
+            local scenario=$1 count=$2 passed=0
+            for i in $(seq "$count"); do
+              if cargo xtask qemu "$scenario" --accel kvm >"logs/$scenario-$i.out" 2>&1; then
+                passed=$((passed + 1))
+              else
+                for log in target/qemu/"$scenario"/*.log; do
+                  if [[ -e $log ]]; then cp "$log" "logs/$scenario-$i-$(basename "$log")"; fi
+                done
+                echo "  - $scenario run $i failed: $(tail -n 3 "logs/$scenario-$i.out" | tr '\n' ' ' | cut -c1-300)"
+              fi
+            done
+            echo "- $scenario under KVM: $passed of $count passed"
+          }
+          { runs vmx-smoke 3; runs boot-smoke 10; } | tee -a probe.md
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: cat probe.md >>"$GITHUB_STEP_SUMMARY"
+      - name: Upload the logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kvm-probe-logs
+          path: |
+            probe.md
+            feature-*.log
+            logs/
+            target/qemu/*/*.log
+          retention-days: 3

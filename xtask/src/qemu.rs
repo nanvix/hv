@@ -51,6 +51,9 @@ pub struct Args {
 enum Accel {
     Whpx,
     Tcg,
+    /// KVM, for the hosted runners' feasibility probe only: `-cpu host`, which nests SVM or VMX
+    /// where the runner's KVM does.
+    Kvm,
 }
 
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -78,6 +81,7 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         (Accel::Whpx, true, _) => {
             bail!("{name} needs VT-x: under WHPX, QEMU exposes it from 11.2 on")
         }
+        (Accel::Kvm, _, _) => ("kvm", "host"),
     };
     let dir = workspace.root.join("target").join("qemu").join(name);
     fs::create_dir_all(&dir).with_context(|| format!("failed to create {}", dir.display()))?;
