@@ -236,8 +236,8 @@ format, which they are (#1536, #1537, #1553, #1556), in this shape:
   under SVM only once the cache model covers it ([open points](svm-backend.md#open-points)).
 - **What stays:** the DispatchVp chain's interfaces, the calls' contracts, and everything proved for EPT. hv's two
   adapters forward the software statement where they forwarded the link to the processor. The children's is generic
-  over the format (`Space<F>`), with what differs by backend from `Format`, and names EPT until NPT's instance comes
-  with the SVM wiring's shared capabilities.
+  over the format (`Space<F>`), with what differs by backend from `ChildFormat`, and names EPT until NPT's instance
+  comes with the SVM wiring's shared capabilities.
 
 Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
 [virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).

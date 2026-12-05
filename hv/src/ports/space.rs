@@ -2,9 +2,9 @@
 // Licensed under the MIT License.
 
 //! Children's address spaces: hv-partition's `AddressSpace` port over hv-ept's `Child`, in the
-//! nested format `F` of the backend that runs the children (`Format`). Each child's tables come
-//! from the deposit pool, charged to the child, and hv reaches them through its direct map. The
-//! adapter only forwards: `Child`'s verified contracts are the port's (docs/TRUSTED.md, "hv
+//! nested format `F` of the backend that runs the children (`ChildFormat`). Each child's tables
+//! come from the deposit pool, charged to the child, and hv reaches them through its direct map.
+//! The adapter only forwards: `Child`'s verified contracts are the port's (docs/TRUSTED.md, "hv
 //! wiring").
 
 use hv_ept::child::{self, Child};
@@ -22,19 +22,19 @@ use crate::{memory, stop, vmx};
 const SELF_SNOOP: u32 = 1 << 27;
 
 /// A child's address space, in nested format `F`.
-pub struct Space<F: Format>(Child<F, DirectMem>);
+pub struct Space<F: ChildFormat>(Child<F, DirectMem>);
 
 /// What a child's tables in a nested format take from the backend that walks them, for
 /// hv-ept's `Child::new`: the physical-address width that their entries hold, whether the child's
 /// PAT applies to its write-back pages, and whether a large page may be one 2 MiB leaf. Only these
 /// differ by backend; the rest of the adapter is the format's.
-pub trait Format: Nested {
+pub trait ChildFormat: Nested {
     /// The width, the PAT's application, and large leaves, for child `p`'s new tables. Stops hv
     /// where the backend can't give them.
     fn params(p: u16) -> (u64, bool, bool);
 }
 
-impl Format for Ept {
+impl ChildFormat for Ept {
     fn params(p: u16) -> (u64, bool, bool) {
         // An EPT entry holds only the address bits that TME-MK's key IDs leave: the width that
         // VMX's shared capabilities give (`phys_width`), which the root's EPT uses too. This CPU
@@ -109,7 +109,7 @@ fn from_child(rights: child::Rights) -> Rights {
     }
 }
 
-impl<F: Format> AddressSpace for Space<F> {
+impl<F: ChildFormat> AddressSpace for Space<F> {
     type F = F;
 
     fn new(frames: &mut Frames, p: u16) -> Result<Self, NoMemory> {
