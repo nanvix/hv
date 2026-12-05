@@ -17,7 +17,8 @@
 //!   (`lemma_steps`, `lemma_dropped`), and so does the release of a dropped table that no memory
 //!   since the flush links (`lemma_release`).
 //!
-//! VMX's instance is `ept::model::EptCache`, over hv-hwspec's TLB model.
+//! VMX's instance is `ept::model::EptCache`, over hv-hwspec's TLB model. What a processor's cache
+//! keeps while hv changes a table, change after change, is `trace`'s.
 
 use vstd::prelude::*;
 
@@ -26,6 +27,8 @@ use hv_hwspec::addr::{PhysAddr, PhysMem, frame_number};
 use crate::format::{Format, MAX_PHYS};
 use crate::nested::Nested;
 use crate::table::spec::{agrees, disciplined, dropped, step_ok, unvisited, visits, walk_wf};
+
+pub mod trace;
 
 verus! {
 
