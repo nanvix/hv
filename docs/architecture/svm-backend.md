@@ -182,13 +182,15 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   nested-paging trait built on the format trait, waits for the chain.
 - **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
-  AMD, the root's view and a child's also hide SVM (8000_0001h ECX bit 2, and leaf 8000_000Ah), SKINIT (ECX bit 12,
-  SMX's analog), MONITORX (ECX bit 29), INVLPGB and TLBSYNC (8000_0008h EBX bit 3), which no guest can use, RDPRU
-  (EBX bit 4), and memory encryption (leaf 8000_001Fh), which v0 doesn't give guests, with other AMD features that
-  hv doesn't offer, such as instruction-based sampling and the uncore counters. Every access to the MSR map's third
-  range reaches hv's MSR policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for
-  each AMD MSR that Linux uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay
-  refused to writes. A child's accesses there go to its VMM, as for any MSR that its policy doesn't cover.
+  AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf
+  8000_000Ah), SKINIT (ECX bit 12, SMX's analog), MONITORX (ECX bit 29), INVLPGB and TLBSYNC (8000_0008h EBX bit
+  3), RDPRU (EBX bit 4), memory encryption (leaf 8000_001Fh), and other AMD features, such as instruction-based
+  sampling and the uncore counters. A hidden bit doesn't stop an instruction, so the backend makes INVLPGB raise #UD
+  in every guest, and TLBSYNC either raises #UD or, where it runs, finds nothing to wait for
+  ([capabilities](svm-control-blocks.md#capabilities)). Every access to the MSR map's third range reaches hv's MSR
+  policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for each AMD MSR that Linux
+  uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to writes. A child's
+  accesses there go to its VMM, as for any MSR that its policy doesn't cover.
 - **T3's statement under SVM, abstract-spec, with hwspec and acpi-root-view** (orchestrator, 2026-12-04,
   provisional): hv-spec's platform records the backend, and T3's confinement of the root gains AMD's conjuncts
   under SVM:
