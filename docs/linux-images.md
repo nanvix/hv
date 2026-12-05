@@ -43,7 +43,9 @@ flowchart LR
    container, between two build-container steps that stage its inputs and then extract and check
    its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, `hvdrv-kmod`, and
    `hv-tools`, the root disk gets `openvmm-hv`, and the Intel Wi-Fi firmware and regulatory database
-   that the bare-metal client drivers need.
+   that the bare-metal client drivers need. For the bare-metal stick, it also gets a persistent
+   journal, `curl`, the OpenSSH clients, `dosfstools`, and `hv-stick.service`, which mounts the
+   stick's results volume ([bare metal](bare-metal.md#the-usb-image)).
 4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
    `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
 

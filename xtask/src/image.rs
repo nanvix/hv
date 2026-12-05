@@ -56,6 +56,15 @@ const RESULTS: &str = "HVRESULTS";
 /// The smallest HVRESULTS: the least that a FAT32 volume of 512-byte clusters takes, rounded up.
 const MIN_RESULTS: u64 = 64 << 20;
 
+/// What the stick's root command line adds, in its boots with hv and without, so that Linux never
+/// brings up the machine's internal disks (docs/bare-metal.md, safety rule 6): the kernel refuses to
+/// load client machines' storage drivers as modules (`module_blacklist`), and skips the init calls
+/// of those that are built in (`initcall_blacklist`), as kernel-hv's NVMe and legacy IDE drivers
+/// are. The stick itself is USB storage, which stays.
+pub const STICK_ARGS: &str = "module_blacklist=nvme,ahci,vmd,ata_piix,ata_generic,pata_acpi,\
+    mmc_block,ufshcd_pci initcall_blacklist=nvme_init,ahci_pci_driver_init,vmd_drv_init,piix_init,\
+    ata_generic_pci_driver_init,pacpi_pci_driver_init,mmc_blk_init,ufshcd_pci_driver_init";
+
 /// What follows the root disk's partitions on a USB image (docs/bare-metal.md).
 pub struct Stick<'a> {
     /// The disk image that the HVCHILD partition holds, the Azure Linux child's, which OpenVMM
@@ -97,7 +106,7 @@ fn usb(workspace: &Workspace, args: &Usb) -> Result<()> {
         None => None,
     };
     let boot = RootBoot::read(&dir.join("root-boot"))?;
-    let toml = hv_toml(&boot.cmdline)?;
+    let toml = hv_toml(&format!("{} {STICK_ARGS}", boot.cmdline))?;
     let images = build::build(workspace, args.build.release, &[])?;
     let mut files = esp::hv_files(&images, "hvloader")?;
     // hvloader also gets the path that a firmware boot entry names.

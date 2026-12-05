@@ -234,9 +234,9 @@ fn enumerated(index: usize) -> Enumerated {
 /// them in a warning too: those that it picks for the same CPU without one. Where the record says
 /// to (`Enumerated::probes_sbpb`), the CPU also records whether IA32_PRED_CMD takes SBPB, as Linux
 /// probes it, for `Enumerated::gaps`. Where CPUID doesn't list IA32_SPEC_CTRL, as on some nested
-/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, so
-/// a guest's value would stay in it for the next partition. The CPU calls this right after
-/// `enumerate`, before it comes online.
+/// hosts, the CPU reads the register too, and warns if the read works: hv then leaves it alone, and
+/// while the children's filter keeps them from it, the root's value would stay in it while they
+/// run. The CPU calls this right after `enumerate`, before it comes online.
 pub fn settle(cpu: &PerCpu) {
     let index = cpu.index as usize;
     let e = enumerated(index);
@@ -266,7 +266,7 @@ pub fn settle(cpu: &PerCpu) {
     if !e.has_spec_ctrl() && unsafe { msr::try_read(SPEC_CTRL_MSR) }.is_some() {
         warning!(
             "mitigations: CPU {index}'s IA32_SPEC_CTRL works, but CPUID doesn't list it, so hv \
-             leaves it alone, and a guest's value stays in it for the next partition"
+             leaves it alone, and the root's value stays in it while children run"
         );
     }
 }
@@ -462,6 +462,16 @@ pub fn runs_children() -> bool {
     ENUMERATIONS[percpu::current().index as usize]
         .children
         .load(Ordering::Relaxed)
+}
+
+/// Whether hv switches IA32_SPEC_CTRL at every guest entry and exit: wherever the bootstrap
+/// processor's `share` found the register on the CPUs (hv-vp's verified `SpecCtrl::shared`), since
+/// every CPU that runs a guest takes that value (`apply`). The children's filter lets a child reach
+/// the register natively only then (hv-vp's verified `ChildFilter`). False before `share`, so that
+/// a filter built too early intercepts it.
+pub fn switches_spec_ctrl() -> bool {
+    let bits = SHARED.load(Ordering::Acquire);
+    bits & PUBLISHED != 0 && bits & MSR != 0
 }
 
 /// Has the CPU that runs this drop the branch predictions trained so far (IBPB), on a partition
