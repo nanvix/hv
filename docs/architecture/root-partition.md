@@ -245,10 +245,12 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
-policies answer as hv-spec's handlings say. That proof covers every platform that hv starts on: hv refuses to start
-where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS request at the SMI
-command port, which ACPI doesn't define on hardware-reduced platforms. hv-vp proves what T3 needs of the ICR's
-emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
+policies answer as hv-spec's handlings say. It proves that for each backend, with its vendor's MSR table: under VMX on
+Intel's processors, and under SVM on AMD's, where hv also owns EFER.SVME. The SVM part rests on the backend's
+completion of the root's EFER accesses, which keeps SVME set, and whose proof is to come (V8). The proof covers every
+platform that hv starts on: hv refuses to start where a sleep register isn't a PM1 control register in I/O space, and
+it polices firmware's S4BIOS request at the SMI command port, which ACPI doesn't define on hardware-reduced platforms.
+hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|
