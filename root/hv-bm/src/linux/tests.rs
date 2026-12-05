@@ -1,7 +1,11 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Params, mounted, oneshot, reason, upload_url};
+use std::io::Cursor;
+
+use hvloader_core::oneshot::Choice;
+
+use super::{Params, mounted, oneshot, upload_url};
 use crate::plan::Stage;
 
 #[test]
@@ -54,10 +58,17 @@ fn mounts_are_found_by_their_mount_point() {
 
 #[test]
 fn a_failed_tests_reason_is_its_last_line() {
-    let output = b"checking 4 CPUs\nFAIL: CPU 2 is offline  \n\n";
+    let reason = |output: &[u8]| super::reason(&mut Cursor::new(output)).unwrap();
+    let output = b"checking 4 CPUs\nFAIL: CPU 2 is offline  \r\n\n";
     assert_eq!(reason(output).as_deref(), Some("FAIL: CPU 2 is offline"));
     assert_eq!(reason(&[b'x'; 300]).unwrap().len(), 200);
     assert_eq!(reason(b" \n"), None);
+    assert_eq!(reason(b""), None);
+    // Past a chunk, a long last line still gives its start, and blank lines don't hide it.
+    let long = [b"first\nFAIL: ".as_slice(), &[b'y'; 10_000]].concat();
+    assert_eq!(reason(&long).unwrap(), format!("FAIL: {}", "y".repeat(194)));
+    let blank = [b"FAIL: late\n".as_slice(), &b" \n".repeat(5_000)].concat();
+    assert_eq!(reason(&blank).as_deref(), Some("FAIL: late"));
 }
 
 #[test]
@@ -91,4 +102,15 @@ fn uploads_go_to_the_directory_url_with_its_query() {
         // The URL carries a write token, which no error shows.
         assert!(!message.contains("sig="), "{message}");
     }
+}
+
+#[test]
+fn hvloader_reads_the_one_shot_as_the_runner_means_it() {
+    let read = |text: String| Choice::parse(text.as_bytes());
+    assert_eq!(
+        read(oneshot(Stage::Native, None, false)),
+        Some(Choice::Native)
+    );
+    let release = read(oneshot(Stage::Hv, Some("release"), false));
+    assert_eq!(release, Some(Choice::Hv("release".to_owned())));
 }
