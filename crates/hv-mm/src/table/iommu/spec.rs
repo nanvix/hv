@@ -9,8 +9,8 @@ use super::*;
 
 verus! {
 
-/// The bytes of a unit's registers that a DRHD's size field gives: 2^n pages of 4 KiB, for `n`
-/// in its bits 3:0.
+/// The bytes of a unit's registers that its size field gives, as a DRHD's does: 2^n pages of
+/// 4 KiB, for `n` in its bits 3:0.
 pub open spec fn register_bytes(size: u8) -> u64 {
     0x1000u64 << ((size & 0xf) as u64)
 }
@@ -20,7 +20,7 @@ pub open spec fn touched(base: nat, last: nat) -> Range {
     Range { start: (base / 0x1000) as u64, pages: (last / 0x1000 + 1 - base / 0x1000) as u64 }
 }
 
-impl Rmrr {
+impl Reserved {
     /// Its last byte doesn't come before its first.
     pub open spec fn valid(self) -> bool {
         self.base <= self.last
@@ -49,9 +49,9 @@ impl Unit {
     }
 }
 
-/// The frames of each RMRR.
-pub open spec fn rmrr_ranges(rmrrs: Seq<Rmrr>) -> Seq<Range> {
-    rmrrs.map_values(|rmrr: Rmrr| rmrr.spec_frames())
+/// The frames of each range of reserved memory.
+pub open spec fn reserved_ranges(reserved: Seq<Reserved>) -> Seq<Range> {
+    reserved.map_values(|memory: Reserved| memory.spec_frames())
 }
 
 /// The frames of each unit's registers.
@@ -59,31 +59,31 @@ pub open spec fn unit_ranges(units: Seq<Unit>) -> Seq<Range> {
     units.map_values(|unit: Unit| unit.spec_frames())
 }
 
-/// An RMRR and a unit's registers touch a frame in common.
-pub open spec fn share(rmrr: Rmrr, unit: Unit) -> bool {
-    &&& rmrr.spec_frames().start < unit.spec_frames().end()
-    &&& unit.spec_frames().start < rmrr.spec_frames().end()
+/// Reserved memory and a unit's registers touch a frame in common.
+pub open spec fn share(memory: Reserved, unit: Unit) -> bool {
+    &&& memory.spec_frames().start < unit.spec_frames().end()
+    &&& unit.spec_frames().start < memory.spec_frames().end()
 }
 
-/// Every frame that an RMRR touches is in `m`, and reserved: the root, and the devices that use
-/// it, may access it.
-pub open spec fn reserved(m: Map<Frame, FrameState>, rmrrs: Seq<Rmrr>) -> bool {
+/// Every frame that the reserved `memory` touches is in `m`, and reserved: the root, and the
+/// devices that use it, may access it.
+pub open spec fn reserved(m: Map<Frame, FrameState>, memory: Seq<Reserved>) -> bool {
     forall|i: int, f: nat|
-        #![trigger rmrrs[i], m[f]]
-        0 <= i < rmrrs.len() && rmrrs[i].spec_frames().start <= f < rmrrs[i].spec_frames().end()
+        #![trigger memory[i], m[f]]
+        0 <= i < memory.len() && memory[i].spec_frames().start <= f < memory[i].spec_frames().end()
             ==> m.contains_key(f) && m[f] is Reserved
 }
 
 /// The first frame past the memory that the platform describes: the table's first `span` frames,
-/// and the frames that the valid ones among `rmrrs` touch.
-pub open spec fn described(span: nat, rmrrs: Seq<Rmrr>) -> nat
-    decreases rmrrs.len(),
+/// and the frames that the valid ones among `reserved` touch.
+pub open spec fn described(span: nat, reserved: Seq<Reserved>) -> nat
+    decreases reserved.len(),
 {
-    if rmrrs.len() == 0 {
+    if reserved.len() == 0 {
         span
     } else {
-        let rest = described(span, rmrrs.drop_last());
-        let last = rmrrs.last();
+        let rest = described(span, reserved.drop_last());
+        let last = reserved.last();
         if last.valid() && last.spec_frames().end() > rest {
             last.spec_frames().end()
         } else {
@@ -92,11 +92,11 @@ pub open spec fn described(span: nat, rmrrs: Seq<Rmrr>) -> nat
     }
 }
 
-/// The widest DMA addresses, in bits, that both the remapping units of a DMAR whose Host Address
-/// Width field is `haw` and the root identity domain's tables translate.
-pub open spec fn domain_bits(haw: u8) -> u64 {
-    if haw + 1 < DOMAIN_BITS {
-        (haw + 1) as u64
+/// The widest DMA addresses, in bits, that both IOMMU units whose DMA reaches physical addresses
+/// `bits` wide and the root identity domain's tables translate.
+pub open spec fn domain_bits(bits: u64) -> u64 {
+    if bits < DOMAIN_BITS {
+        bits
     } else {
         DOMAIN_BITS
     }
@@ -104,21 +104,21 @@ pub open spec fn domain_bits(haw: u8) -> u64 {
 
 /// The frames below the widest addresses that the units and the domain translate, or the first
 /// frame alone if those are narrower than a frame.
-pub open spec fn width_frames(haw: u8) -> u64 {
-    if domain_bits(haw) < 12 {
+pub open spec fn width_frames(bits: u64) -> u64 {
+    if domain_bits(bits) < 12 {
         1
     } else {
-        1u64 << ((domain_bits(haw) - 12) as u64)
+        1u64 << ((domain_bits(bits) - 12) as u64)
     }
 }
 
 /// The root identity domain's bound for a table with `limit` frames, of which the first `span`
-/// have codes, on the units of a DMAR with `haw` and `rmrrs` (`FrameTable::domain_bound`): the
-/// lowest of the limit, the units' and the domain's width, and the memory that the platform
-/// describes.
-pub open spec fn domain_bound(limit: nat, span: nat, haw: u8, rmrrs: Seq<Rmrr>) -> nat {
-    let width = width_frames(haw) as nat;
-    let described = described(span, rmrrs);
+/// have codes, on IOMMU units of DMA addresses `bits` wide, with `reserved` memory
+/// (`FrameTable::domain_bound`): the lowest of the limit, the units' and the domain's width, and
+/// the memory that the platform describes.
+pub open spec fn domain_bound(limit: nat, span: nat, bits: u64, reserved: Seq<Reserved>) -> nat {
+    let width = width_frames(bits) as nat;
+    let described = described(span, reserved);
     if limit <= width && limit <= described {
         limit
     } else if width <= described {
