@@ -13,7 +13,7 @@ architecture of the build and test system (the nesting levels, the scenario fram
 | Fuzzing | ACPI parsing, ABI decoding, the guest page-table walker, and hypercall input handling; later the guest-visible surfaces | Nightly in CI (`fuzz.yml`), and locally with `cargo xtask fuzz` |
 | Differential tests | The guest page-table walker against a reference model; Hyper-V fast paths in hv against the forwarded path | With the unit tests |
 | Root test payloads | Bare-metal payloads booted as the root instead of Linux, in the style of kvm-unit-tests | QEMU scenarios |
-| QEMU scenarios | End-to-end behavior under QEMU | On the development host under WHPX, with `cargo xtask qemu <name>`; the scenarios that don't need VT-x also run in CI under TCG |
+| QEMU scenarios | End-to-end behavior under QEMU | On a development host under WHPX, with `cargo xtask qemu <name>`: those that need VT-x on an Intel development host, and the SVM scenarios under nested SVM on an AMD host without VT-x; the scenarios that don't need VT-x also run in CI under TCG |
 | Stress tests | The `hvdrv` run loop under interrupt storms, reschedule IPIs, signals, and CPU hotplug; map and unmap while VP threads migrate | QEMU scenarios |
 | Bare metal | Bring-up on the bare-metal test machine ([bare-metal.md](bare-metal.md)) | Manually, with the owner's approval |
 
@@ -32,8 +32,9 @@ fault or a page fault in hv, are cargo features that scenarios enable and normal
 
 CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
 OVMF too often to rely on (`docs/ci.md`). TCG also runs SVM with nested paging, so M8's SVM scenarios, starting with
-`svm-probe`, run in CI too. The scenarios that need VT-x run on the development host under WHPX,
-because there's no self-hosted runner: a PR that affects one runs it and reports the result under "How verified".
+`svm-probe`, run in CI too. The scenarios that need VT-x run under WHPX on an Intel development host, because
+there's no self-hosted runner: a PR that affects one runs it there and reports the result under "How verified", or
+says that the run is still owed.
 
 **SVM on TCG.** Unlike VT-x, TCG emulates AMD's SVM with nested paging (`-cpu max,+svm,+npt`), so hosted runners run
 the SVM backend's scenarios (M8). Its probe passed on CI's QEMU ([nested-svm-probe.md](nested-svm-probe.md)). TCG

@@ -54,6 +54,27 @@ it:
 crash-reboot checks it on main: its panic comes once the APs are online, and after the report every other CPU
 has stopped, and answers no kick.
 
+## The report's first line
+
+Every report starts with the same record, `hv: error: fatal error; hv stops`, which the reporting CPU logs once
+it has taken the log over, whatever `log` in `hv.toml` says, and before the report's own lines: a panic, an
+exception, a machine check, the watchdog, or hv's refusal to start (`hv: error: hv refuses to start: ...`).
+The take-over first ends the line of a record that the error cut short, or that a stopped CPU left, so the
+record starts a line of its own; crash-reboot panics in the middle of a record to check it. After the take-over's
+one-second fallback ([the panic screen](#the-panic-screen)), the late record may still write, so the take-over
+ends the line without reading the ring or the region first, which at worst leaves an empty line. The serial
+console, which a record writes first and hv can't read back, always gets a line break, so there the report
+follows an empty line unless a record was cut short.
+No other record starts with `fatal error; hv stops`, and the next boot replays it as `hv: error: previous boot:
+fatal error; hv stops`. So a log that holds it, as a record of its own boot, ends in a fatal stop, and the line
+after it says why. The bare-metal ladder's runner tells a stop from a hang by it, in the log that a lost boot left
+([bare metal](../bare-metal.md)). A failure before BootInfo is valid, such as BootInfo's own refusal, logs it too,
+but, like its report, it doesn't reach the region, which hv hasn't adopted yet: it reaches the serial console and
+the log ring, or, before hv starts its consoles, as when BootInfo's magic or version is wrong, only the ring.
+
+The exception scenarios, crash-reboot, oneshot, watchdog-hang, and the refusals that platform-locks,
+vtd-catch-all, and vtd-queue-stays-on check, all expect it before the report.
+
 ## The persistent log region
 
 The persistent log is a region of RAM, a header page and a log ring of 64 KiB, that keeps hv's log across a
