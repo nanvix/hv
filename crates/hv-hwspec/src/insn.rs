@@ -32,8 +32,16 @@
 //! VMMCALL outside SEV-ES guests, or MCOMMIT in place of MONITORX (F3 0F 01 FA), and the table
 //! gives these instructions no other F2h or F3h forms, which the model leaves open. REX.B extends
 //! the opcode's register field, so that 90h with it is XCHG r8, rAX, not NOP or PAUSE, and the
-//! r/m field "to specify a GPR or XMM register" (§1.2.7): Vol. 3 doesn't say what it does to an
+//! r/m field "to specify a GPR or XMM register" (§1.4.4): Vol. 3 doesn't say what it does to an
 //! r/m field that is part of the opcode, and the model leaves Table A-8's forms with REX.B open.
+//!
+//! *Reading:* in 64-bit code, the CS, DS, ES, and SS overrides "are treated as null prefixes" for
+//! the multiple-prefix rules (§1.2.4, §B.7), but the model counts them among the segment overrides
+//! in every mode, so that it leaves open the 64-bit strings that hold one of them besides another
+//! segment override, which a decoder may then refuse. §1.2.1 allows one prefix from each of the
+//! five groups, so the model takes LOCK with a repeat prefix, though Table 1-1's note 1 says that
+//! an instruction "should" take "either a Lock or Repeat prefix": of these forms, only MOV CRn
+//! takes LOCK (`lock_allowed`), to name CR8, and it ignores the repeat prefixes.
 
 use vstd::prelude::*;
 
@@ -82,7 +90,8 @@ pub enum Insn {
     Lmsw { gpr: u8 },
     /// SMSW into general-purpose register `gpr`.
     Smsw { gpr: u8 },
-    /// INT1, or ICEBP.
+    /// INT1, or ICEBP: F1h in the primary opcode map (Table A-1), with no reference page of its
+    /// own (Vol. 2 §8.2.2 and Table 15-7 name it).
     Icebp,
     /// INT n, with its vector.
     IntN(u8),
@@ -268,7 +277,7 @@ pub open spec fn lock_allowed(insn: Insn) -> bool {
 
 /// The operand size, in bits, of an instruction in `bytes`, in code `mode`, whose operand size the
 /// default and the prefixes choose, as SMSW's does (Table 1-2): in 64-bit code, 64 with REX.W,
-/// over which 66h is ignored (§1.2.7), and otherwise 16 with 66h and 32 without; elsewhere, 66h
+/// over which 66h is ignored (§1.4.4), and otherwise 16 with 66h and 32 without; elsewhere, 66h
 /// selects the size that isn't the default.
 pub open spec fn operand_size(mode: Mode, bytes: Seq<u8>) -> nat {
     let o = bytes.take(prefix_count(bytes) as int).contains(0x66u8);
