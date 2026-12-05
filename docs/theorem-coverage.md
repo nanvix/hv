@@ -575,9 +575,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     refused (#976); hv emulates a child's MOV to CR0 that switches paging (#1025), answers a child's CPUID in
     verified code (#1083), gives a memory message the guest-linear address behind the fault (#1224), and handles a
     child's IA32_DEBUGCTL writes where its MSR policy holds the register (#1249), which `lemma_route`'s premise,
-    `covered` as the policy's membership, needs. The refinement's first stages, on the map from a parked VP's
-    record to the model's VP (#912): #980 relates a dispatch's inputs to the model's VP view, which covers the rest
-    of the chain: a refused DispatchVp changes no VP state (#943, #980), and what a run starts from (#980).
+    `covered` as the policy's membership, needs, and its control-register accesses in verified code (#1283). The
+    refinement's first stages, on the map from a parked VP's record to the model's VP (#912): #980 relates a
+    dispatch's inputs to the model's VP view, which covers the rest of the chain: a refused DispatchVp changes no VP
+    state (#943, #980), and what a run starts from (#980).
   - The model's refusal of DispatchVp on a CPU that can't run children: DispatchVp runs a VP only on the CPUs in
     `Platform::child_cpus`, and fails with FEATURE_UNAVAILABLE on the others (`hypercall::unavailable`, #1499),
     spec-model, as the orchestrator decided on 2026-12-05. The model reads DispatchVp's run-page inputs where hv
@@ -595,7 +596,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     child's run and of its block's registers (#1282, on main, vmx-enable), on a child's HLT always exiting (#1322,
     on main), and on the frame that the host's handlers keep to: hv-vp's run handles a child's control-register
     accesses in verified code, and the glue changes only general registers, and XCR0 and IA32_XSS in the record,
-    and completes the instruction (`child::spec::handled`, #1283). That hv-vp's `enterable` is the model's
+    and completes the instruction (`child::spec::handled`, #1283, on main). That hv-vp's `enterable` is the model's
     `Platform::enterable` (on main as a set that may be infinite, #1228) is its next step.
 - **Open.**
   - DispatchVp's refinement past its inputs: the run and its exit, as the model's transition, world-switch.
