@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use hv_bm::linux::wired_nics;
 use hv_bm::plan::Plan;
 use hv_bm::state::State;
 use hv_bm::update::{Stick, commit, new_run, recover, staging};
@@ -467,4 +468,28 @@ fn a_taken_update_brings_only_the_files_that_changed() {
         lab.results.join("manifest.toml").is_file()
             && lab.results.join("manifest.toml.sig").is_file()
     );
+}
+
+#[test]
+fn wake_on_lan_arms_the_wired_nics_only() {
+    let (dir, _) = volumes("nics");
+    let net = dir.join("net");
+    for (nic, kind, device, wireless) in [
+        ("eth1", "1", true, false),
+        ("eth0", "1", true, false),
+        ("wlan0", "1", true, true),
+        ("br0", "1", false, false),
+        ("lo", "772", false, false),
+    ] {
+        fs::create_dir_all(net.join(nic)).unwrap();
+        fs::write(net.join(nic).join("type"), format!("{kind}\n")).unwrap();
+        if device {
+            fs::create_dir(net.join(nic).join("device")).unwrap();
+        }
+        if wireless {
+            fs::create_dir(net.join(nic).join("wireless")).unwrap();
+        }
+    }
+    assert_eq!(wired_nics(&net), ["eth0", "eth1"]);
+    assert!(wired_nics(&dir.join("none")).is_empty());
 }

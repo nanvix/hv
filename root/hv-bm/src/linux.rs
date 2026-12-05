@@ -3,11 +3,13 @@
 
 //! What the runner reads on Linux, and what it writes for hvloader (docs/bare-metal.md,
 //! "Unattended runs"): this boot's parameters on the kernel's command line, the mounts, a failed
-//! test's reason, and the one-shot that picks the next boot; and the transfers to and from the
-//! URLs that HVRESULTS holds.
+//! test's reason, the one-shot that picks the next boot, and the wired NICs that Wake-on-LAN arms;
+//! and the transfers to and from the URLs that HVRESULTS holds.
 
 use std::ffi::OsStr;
+use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -153,6 +155,25 @@ pub fn file_url(conf: &str, base: &str, file: &str) -> Result<String> {
         Some(query) => format!("{path}/{file}?{query}"),
         None => format!("{path}/{file}"),
     })
+}
+
+/// The wired NICs among the network interfaces in `net`, as `/sys/class/net` lists them: Ethernet
+/// interfaces (type 1) of a device, which aren't wireless.
+pub fn wired_nics(net: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(net) else {
+        return Vec::new();
+    };
+    let mut nics: Vec<String> = (entries.filter_map(Result::ok))
+        .filter(|entry| {
+            let nic = entry.path();
+            let ether = fs::read_to_string(nic.join("type")).is_ok_and(|kind| kind.trim() == "1");
+            let wireless = nic.join("wireless").exists() || nic.join("phy80211").exists();
+            ether && nic.join("device").exists() && !wireless
+        })
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    nics.sort();
+    nics
 }
 
 /// Runs curl on `url`, as [`file_url`] makes it, with `args`, which say what it sends and where the
