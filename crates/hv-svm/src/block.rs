@@ -480,6 +480,7 @@ impl Block {
             _ => s.dr7 = v,
         }
         proof {
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }
@@ -506,6 +507,7 @@ impl Block {
             _ => s.idtr.base = v,
         }
         proof {
+            proofs::lemma_same_segments(old(self).page().save, self.page().save);
             reveal(spec::assigned);
         }
     }

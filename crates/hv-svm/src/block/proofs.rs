@@ -6,6 +6,7 @@ use vstd::prelude::*;
 
 use crate::view::proofs::lemma_attributes;
 use crate::view::spec::{attributes, reserved, vmcb_attributes};
+use crate::vmcb::Save;
 
 use super::spec::*;
 use super::{Block, Part};
@@ -55,6 +56,17 @@ pub proof fn lemma_number(t: Name, n: Name)
     ensures
         (number(t) == number(n)) == (t == n),
         0 <= number(t) < 8,
+{
+}
+
+/// State-save areas `a` and `b` hold the same segment registers. A setter of another register
+/// frames them with it, rather than with `spec::segment`'s cases.
+pub proof fn lemma_same_segments(a: Save, b: Save)
+    requires
+        a.es == b.es && a.cs == b.cs && a.ss == b.ss && a.ds == b.ds,
+        a.fs == b.fs && a.gs == b.gs && a.ldtr == b.ldtr && a.tr == b.tr,
+    ensures
+        forall|n: Name| #[trigger] segment(b, n) == segment(a, n),
 {
 }
 
