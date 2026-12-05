@@ -1,7 +1,8 @@
 //! The persistent log region (docs/architecture/crash-diagnostics.md). hvloader claims it at the
 //! address that a UEFI variable keeps, so that hv finds the previous boot's log there after a warm
 //! reset. It claims the region before any other allocation, since it zeroes every page that it
-//! allocates, and it leaves what the region holds, which hv checks before it reads any of it.
+//! allocates, and it leaves what the region holds, which hv checks before it reads any of it, but
+//! for a one-shot `fresh` ([`clear`]).
 
 use core::arch::x86_64::__cpuid;
 
@@ -54,6 +55,19 @@ pub fn claim() -> Option<Allocation> {
     );
     save(region.base());
     Some(region)
+}
+
+/// Clears the region's header, for a one-shot `fresh` (docs/bare-metal.md), so that hv starts the
+/// region over at its boot 0: it zeroes the header's magic, hvloader's only write to the region,
+/// once the region is in the boot's record. hv checks the header before it reads any of the region,
+/// so it then reads none of the previous log.
+pub fn clear(region: &mut Allocation) {
+    // SAFETY: the region is this allocation's, mapped while boot services run, page-aligned, and
+    // longer than the magic; `&mut` keeps every other reference to it away meanwhile.
+    unsafe { region.as_mut_ptr().cast::<u64>().write_volatile(0) };
+    println!(
+        "hvloader: fresh: the persistent log region's header is cleared, so hv starts it over"
+    );
 }
 
 /// Where a new region goes: as low as it fits above [`persist::FLOOR`] in the memory that the
