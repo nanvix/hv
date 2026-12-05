@@ -288,6 +288,11 @@ impl<'a> Ladder<'a> {
         if self.boot.now >= self.run_deadline() {
             return self.end(End::Budget);
         }
+        // A boot past the plan's cap, such as the default boot after a boot of hv that refused,
+        // starts nothing: hvloader's own cap may be higher.
+        if self.state.boots > self.plan.max_boots {
+            return self.end(End::MaxBoots);
+        }
         self.state.test = 0;
         self.state.step_boots.clear();
         self.state.step_started = Some(time::format(self.boot.now));
