@@ -103,6 +103,7 @@ pub(super) proof fn lemma_set_segment(old: Block, new: Block, r: Reg, n: Name, p
         },
         new.page().control == old.page().control,
         new.page().reserved_6e8 == old.page().reserved_6e8,
+        new.controls == old.controls,
         without_segments(new.page().save) == without_segments(with_cpl(old.page().save, n, p, v)),
         forall|t: Name|
             t != n ==> #[trigger] segment(new.page().save, t) == segment(old.page().save, t),
