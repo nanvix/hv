@@ -219,9 +219,10 @@ recorded, not waited for.
    - the proofs that must cover SVM before the root runs under it ([open points](#open-points)): T3's statement
      (abstract-spec), and T4's cache model with ASID tags (paging-ept), over the NPT walk's link and the leaf types
      (#1427, #1519; root-vmx);
-   - `hvdrv`'s runs against hv under the SVM root that run no VP, under TCG (hvdrv-module): its load and discovery,
-     and its first VMMCALLs, through the ioctls for Stats, the log, and a partition's create, map, unmap, and
-     delete. `check.sh` tests `hvdrv` without hv, with a fake hv, so it doesn't depend on the backend.
+   - `hvdrv`'s runs against hv under the SVM root that run no VP (hvdrv-module): its load and discovery, and its
+     first VMMCALLs, through the ioctls for Stats and the log, under TCG; and a partition's create, map, unmap, and
+     delete under nested WHPX, since without XSAVEC and XSAVES hv's partition table holds the root alone. `check.sh`
+     tests `hvdrv` without hv, with a fake hv, so it doesn't depend on the backend.
 4. **A child's VP over SVM** (`svm-child-smoke` in CI, then the child scenarios' SVM variants under WHPX; vp-calls):
    - hv's child glue made generic over the backend, first with no change on VMX (world-switch, on `main`), then its
      SVM instance;
