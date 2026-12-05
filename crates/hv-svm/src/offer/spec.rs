@@ -46,7 +46,9 @@ pub open spec fn available() -> Intercepts {
 
 /// What the backend offers on a processor with SVM capabilities `svm`, whose guests run `native`
 /// natively: `forced` and `available`, no guest timer, no halted state, none of the optional
-/// features, the physical-address width, and every ASID but the host's, 0, as a VP tag.
+/// features, the physical-address width, and VP tags 1 to FFFFh, as VMX's VPIDs. VP tags don't
+/// depend on the processor's ASIDs: the backend gives each ASID on a CPU one VP tag and one nested
+/// root (`asid::Pool`).
 pub open spec fn offer(svm: SvmCaps, native: Native) -> Caps {
     Caps {
         forced: forced(),
@@ -59,7 +61,7 @@ pub open spec fn offer(svm: SvmCaps, native: Native) -> Caps {
         shadowing: false,
         dirty_logging: false,
         phys_width: svm.phys_width,
-        max_vp_tag: (svm.nasid - 1) as u64,
+        max_vp_tag: 0xffff,
     }
 }
 
