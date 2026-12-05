@@ -368,7 +368,9 @@ matches its `.sha256`, and that `cargo xtask bare-metal report` reads the bundle
 the probe, then a boot of hv that expects hv to refuse, as hv does under QEMU, whose host bridge it doesn't know. The
 step passes only through the refusal that the next boot finds in its copy of hv's log. `--plan` rehearses another
 plan, such as an iteration's, and then checks only that the run ended, with its bundle whole and readable. No native
-boot needs VT-x, so the rehearsal runs under TCG too:
+boot needs VT-x, so the rehearsal runs under TCG too. A loaded host slows TCG's guest down, so there the stick's root
+command lines triple systemd's timeouts for devices and units (`systemd.default_device_timeout_sec=270`
+and `systemd.default_timeout_start_sec=270`), and a run that fails after systemd timed out in the guest runs once more:
 
 ```powershell
 cargo xtask qemu rehearsal --accel tcg
