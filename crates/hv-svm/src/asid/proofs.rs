@@ -165,10 +165,10 @@ pub proof fn lemma_vmrun(pre: Caches, post: Caches, r: Assigned, root: u64)
     }
 }
 
-/// A fill, while the processor runs a guest whose ASID stands for nested root `root`, keeps the
-/// invariant, and adds to what stands for that root alone, as a fill that the model allows there:
-/// what it caches stems from a walk from the guest's N_CR3, or from a cached entry under the
-/// guest's ASID, which stands for the root too.
+/// A fill, while the processor runs a guest whose ASID stands for nested root `root`, its N_CR3,
+/// keeps the invariant, and adds to what stands for that root alone, as a fill that the model
+/// allows there: what it caches stems from a walk of `root`'s tables, or from a cached entry under
+/// the guest's ASID, which stands for the root too.
 pub proof fn lemma_fill(
     pre: Caches,
     post: Caches,
@@ -181,6 +181,7 @@ pub proof fn lemma_fill(
         pre.inv(),
         post.pool == pre.pool && post.flushed == pre.flushed,
         pre.stands(ctx.asid, root),
+        ctx.ncr3 == root,
         svm_tlb_fill(mem, caps, ctx, pre.tlb, post.tlb),
     ensures
         post.inv(),
