@@ -27,11 +27,14 @@ impl Bus for &Sim {
 #[test]
 fn bring_up_clears_the_exclusion_writes_the_bases_and_turns_on_from_the_reset_value() {
     let sim = Sim::default();
-    // Coherent and BlkStopMrkEn reset to 1; firmware left an exclusion range behind.
-    (&sim).write64(CONTROL, (1 << 10) | (1 << 41));
+    // Coherent and BlkStopMrkEn reset to 1; firmware left its command buffer and event log on,
+    // with IommuEn clear, and an exclusion range behind.
+    (&sim).write64(CONTROL, (1 << 10) | (1 << 41) | (1 << 12) | (1 << 2));
     (&sim).write64(EXCL_BASE, 0x10_0003);
     (&sim).write64(EXCL_LIMIT, 0x20_0000);
     let mut r = Regs::new(&sim, false);
+    assert!(r.quiesce());
+    assert_eq!((&sim).read64(CONTROL), (1 << 10) | (1 << 41));
     r.clear_exclusion();
     r.set_dev_tab(regs::dev_tab(0x40_0000));
     r.set_cmd_buf(regs::log_base(0x60_0000, 8));
@@ -52,6 +55,13 @@ fn the_features_come_from_the_registers_only_where_the_iommu_has_them() {
     (&sim).write64(EFR2, 0x800);
     assert_eq!(Regs::new(&sim, true).features(), features(0x240, 0x800));
     assert_eq!(Regs::new(&sim, false).features(), features(0, 0));
+}
+
+#[test]
+fn quiescing_gives_up_while_the_command_buffer_or_the_event_log_still_runs() {
+    let sim = Sim::default();
+    (&sim).write64(STATUS, RUNS);
+    assert!(!Regs::new(&sim, false).quiesce());
 }
 
 #[test]
