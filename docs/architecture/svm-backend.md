@@ -183,11 +183,13 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
   XSAVEC and XRSTOR only, so the erratum touches only a child's own XSAVES, which the children's CPUID hides on
   those CPUs, as Linux does for itself (the policies item, below).
 - **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
-  policy use VMX's CR-exit model. They move to the interface's statement of when a CR write exits: `hv-virt`'s
-  `Owned::write_exits`, `lmsw_exits`, and `clts_exits` (#1545), which `Processor::enter` promises and `hv-vmx` proves
-  from VMX's model. The SVM backend meets it by completing, itself, every MOV to CR0 or CR4, LMSW, and CLTS that
-  doesn't exit, with the processor's checks and TLB flushes, against hv-hwspec's model of control-register writes
-  ([models](#hardware-models), item 10).
+  policy state the interface's condition for when a CR write exits: `hv-virt`'s `Owned::write_exits`, `lmsw_exits`,
+  and `clts_exits` (#1545), which `hv-vmx` proves equal to VMX's CR-exit model (`block::proofs::lemma_cr_exits`).
+  `Processor::enter` promises it of each access to CR0 or CR4 that exits (`Guest::cr_exit_ok`), with the operand's
+  low 32 bits outside 64-bit mode, and no read: `hv-vmx` checks it after each run (`exits::confirm_cr`), as its
+  decoder checks the controls of the other exits. The SVM backend meets it by completing, itself, every MOV to CR0
+  or CR4, LMSW, and CLTS that doesn't exit, and every read, with the processor's checks and TLB flushes, against
+  hv-hwspec's model of control-register writes ([models](#hardware-models), item 10).
 - **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
   the nested format after the chain, and the root's identity NPT is built against them
   ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache
@@ -201,9 +203,6 @@ their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names i
 - **The hypercall instruction, hv-abi-v0 and hvdrv:** AMD runs VMMCALL; VMCALL raises #UD. `hvdrv`, the root
   kernel's one caller of hv, uses VMMCALL on AMD, and the ABI says so, a clarification within v0. A child's
   hypercall page holds VMMCALL on AMD too, whether hv writes it (M7's fast path 0) or the child's VMM does.
-- **The interface's nested types, virt-arch-abstraction:** `hv-virt`'s rights and memory types, which `hv-vp` and
-  `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
-  nested-paging trait built on the format trait, waited for the chain, which is on main (2026-12-05), so it's next.
 - **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
   follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
   AMD, the root's view and a child's also hide what v0 doesn't give guests: SVM (8000_0001h ECX bit 2, and leaf

@@ -31,7 +31,13 @@ use super::*;
 
 verus! {
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// A step that changes only CPU `c`'s protocol state, to `l`, its cache, its context, and
     /// hv-spec's view of it, from `st` to `st2`, keeps `system_ok`: `l` is within hv-paging's model
     /// with c's new cache, and if `c` runs a partition after the step, hv-spec's CPU is the
