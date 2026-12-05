@@ -117,7 +117,19 @@ pub trait AddressSpace: Sized {
     /// The bound below which the EPT's tables and pages lie.
     spec fn max_phys(&self) -> u64;
 
+    /// The bound below which every address space's tables and pages lie: they all take it from the
+    /// width that the processors that walk them share (`lemma_bound`).
+    spec fn bound() -> u64;
+
     spec fn wf(&self) -> bool;
+
+    /// Every address space's tables and pages lie below the same bound.
+    proof fn lemma_bound(&self)
+        requires
+            self.wf(),
+        ensures
+            self.max_phys() == Self::bound(),
+    ;
 
     /// An empty address space for child `p`, with a root table from the pool. When it fails, the
     /// frames are as they were.
@@ -153,6 +165,7 @@ pub trait AddressSpace: Sized {
         ensures
             r as nat == self.root_table() * 4096,
             self.tables().contains(self.root_table()),
+            r < self.max_phys(),
     ;
 
     /// Whether the address space translates no guest frame.
@@ -891,6 +904,7 @@ pub trait RootEpt: Sized {
             self.wf(),
         ensures
             r as nat == self.root_table() * 4096,
+            r < self.max_phys(),
     ;
 
     /// The frames of the reserve: `r.0` up to `r.1`.

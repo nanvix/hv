@@ -7,6 +7,7 @@ use std::{env, fs, process};
 use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
 
 use super::super::bundle::Bundle;
+use super::super::hvlog::Source;
 use super::{facts, markdown, write};
 
 const PLAN: &str = r#"
@@ -378,5 +379,85 @@ fn decodes_each_boots_copy_of_the_log() {
         "- Boot 0001 found the log of the region's boot 3, of {written} bytes: `boot/0001/prevlog.txt`"
     );
     assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A boot's `boot.json`, in the plan's run.
+fn summary(seq: u32, stage: &str, fresh: bool) -> String {
+    format!(
+        r#"{{ "format": 1, "run": "lab-a-001", "seq": {seq}, "step": null, "stage": "{stage}",
+            "variant": null, "hv": null, "start": null, "end": null, "outcome": "unknown",
+            "reason": null, "fresh": {fresh}, "written_by": "this-boot" }}"#
+    )
+}
+
+#[test]
+fn finds_each_boot_of_hvs_log() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let refusal = "hv refuses to start: the firmware lists no DMAR";
+    let panic = "panic at hv/src/main.rs:1:2: test-crash";
+    // A copy whose last record a reset cut short.
+    let older = region(1, b"hv: older\nhv: cut sh");
+    let refused = region(2, format!("hv: error: {refusal}\n").as_bytes());
+    let fatal = format!("hv: error: fatal error; hv stops\nhv: error: {panic}\n");
+    let panicked = region(0, fatal.as_bytes());
+    let boots = [
+        ("native", false, None),
+        ("hv", false, Some(&older)),
+        ("hv", false, Some(&refused)),
+        // Boot 2 stopped before it took the region over, so boot 3 found what boot 2 found.
+        ("hv", true, Some(&refused)),
+        // Boot 4 started the region over, and wrote just what it found.
+        ("hv", true, Some(&panicked)),
+        ("hv", false, Some(&panicked)),
+    ];
+    let dir = bundle("logs", &[("plan.toml", PLAN), ("state.json", &state)]);
+    for (seq, (stage, fresh, copy)) in (0..).zip(boots) {
+        let boot = dir.join(format!("boot/{seq:04}"));
+        fs::create_dir_all(&boot).unwrap();
+        fs::write(boot.join("boot.json"), summary(seq, stage, fresh)).unwrap();
+        if let Some(copy) = copy {
+            fs::write(boot.join("prevlog.bin"), copy).unwrap();
+        }
+    }
+    // What the runner followed until a reset cut it in the middle of a record.
+    let followed = "hv: bootstrap processor: CPU 0, x2APIC ID 8\nhv: the root runs\n\
+                    hv: NMI kick round trip on CPU 1, x2APIC ID 2";
+    fs::write(dir.join("boot/0005/hv.log"), followed).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    let copy = bundle.boots[1].prevlog.as_ref().unwrap();
+    assert_eq!(copy.text, "hv: older\nhv: cut sh");
+    let out = dir.join("report");
+    write(&bundle, &out).unwrap();
+    let shown = fs::read_to_string(out.join("boot/0001/prevlog.txt")).unwrap();
+    let cut = "hv: cut sh\n[report: the copy ends in the middle of the record above]\n";
+    assert!(shown.ends_with(cut), "{shown}");
+    let facts = facts(&bundle);
+    let logs: Vec<_> = (facts.logs.iter())
+        .map(|log| {
+            let stop = log.log.as_ref().and_then(|log| log.stop.as_deref());
+            (log.seq, log.source, stop)
+        })
+        .collect();
+    let expected = [
+        (1, Some(Source::NextCopy), Some(refusal)),
+        (2, Some(Source::Untouched), None),
+        (3, Some(Source::NextCopy), Some(panic)),
+        (4, Some(Source::NextCopy), Some(panic)),
+        (5, Some(Source::Followed), None),
+    ];
+    assert_eq!(logs, expected);
+    // The cut record names x2APIC ID 2, which may have been 20: it's left out.
+    let cpus = &facts.logs[4].log.as_ref().unwrap().cpus;
+    assert_eq!(cpus.iter().collect::<Vec<_>>(), [(&0, &8)]);
+    let md = markdown(&facts);
+    for line in [
+        format!("- Boot 0001 stopped (boot 0002's copy): {refusal}"),
+        "- Boot 0002: hv stopped before it took the persistent log region over".to_owned(),
+        format!("- Boot 0004 stopped (boot 0005's copy): {panic}"),
+        "- Boot 0005: no stop, and 0 errors (hv.log)".to_owned(),
+    ] {
+        assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
+    }
     fs::remove_dir_all(&dir).unwrap();
 }
