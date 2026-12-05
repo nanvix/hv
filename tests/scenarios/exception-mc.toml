@@ -17,6 +17,7 @@ hv-features = ["test-mce"]
 [serial]
 com1 = [
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
+    "hv: error: fatal error; hv stops",
     "hv: error: exception 18 (#MC), error code 0x0, at 0xffffffff8",
     "hv: error: r13 ",
     "hv: error: machine check: MCG_STATUS 0x",

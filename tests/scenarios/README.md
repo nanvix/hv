@@ -25,6 +25,7 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[esp.kernels]` | Linux boot-protocol kernels on the ESP, each an ESP path and a bare-metal package, for example `'EFI/hv/vmlinuz' = "payloads"`. The package's flat image goes there as a bzImage: its ELF's loadable segments at their physical addresses, as `llvm-objcopy -O binary` lays them out |
 | `[esp.payloads]` | Flat test payloads on the ESP, for the partitions that a driver in the root runs, each an ESP path and a bare-metal package, for example `'hv-test/child-payload.bin' = "child-payload"`. The package's flat image goes there, as in `[esp.kernels]` |
 | `[esp.apps]` | UEFI applications on the ESP, each an ESP path and a bare-metal package for `x86_64-unknown-uefi`, whose image goes there as it is, for example `'EFI/hv/vmlinuz' = "efi-stub"`, the stand-in for a kernel's EFI stub that the native scenario starts in hvloader's native mode |
+| `[esp] results` | The files that HVRESULTS must hold after the run, by their relative paths in it, for example `["boot/0000/hvloader.log"]`. With the key, the ESP's disk is a GPT disk with the ESP and then an empty HVRESULTS of 64 MiB, as on the bare-metal USB image, where hvloader finds it under `[ladder]`; once QEMU ends, whether the run passed or not, xtask copies its files to `target/qemu/<name>/HVRESULTS/`. A `[usb]` scenario's disk has HVRESULTS already |
 | `[kernel] package` | A bare-metal package that QEMU boots directly with `-kernel`, through its Xen PVH note, under QEMU's own firmware (SeaBIOS) instead of OVMF and an ESP. Such a scenario can't have an `[esp]` |
 | `[kernel] image` | Instead of `package`: a Linux kernel image, relative to the repository root, such as the minimal child's `target/images/minimal/vmlinuz` from `cargo xtask images`, which QEMU boots the same way through the Linux boot protocol |
 | `[kernel] manifest` | Instead of `package`: a bare-metal crate that is a workspace of its own, such as the SVM probe's `tests/probes/svm-probe/Cargo.toml`, relative to the repository root. xtask builds it for `x86_64-unknown-none`, with its own lock file, and QEMU boots its ELF as a package's |
@@ -34,7 +35,7 @@ logs `hv.log` (COM1, hv's console) and `root.log` (COM2, the root's console).
 | `[root] disk` | A root disk image, such as `target/images/root.raw` from `cargo xtask images`, which QEMU attaches as an NVMe disk with `snapshot=on`, so the run's writes are discarded |
 | `[root] boot` | The directory with that disk's `vmlinuz`, `initramfs.img`, and `cmdline`, such as `target/images/root-boot`. The ESP gets the kernel and the initramfs, and an hv.toml that boots them with the disk's command line, then `no_timer_check` |
 | `[root] cmdline` | Arguments that hv.toml adds after those |
-| `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, then the `HVCHILD` and `HVRESULTS` partitions, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). Needs `[root]` |
+| `[usb] bus` | Boots one disk laid out as the bare-metal USB image (`cargo xtask image usb`) instead: the `[root] disk`, with the scenario's ESP in place of its own, then the `HVCHILD` and `HVRESULTS` partitions, which the run copies to `usb.raw`. QEMU attaches it as a USB stick on an xHCI controller (`"usb"`, the default) or as an NVMe disk (`"nvme"`). On a USB stick, the root's command line also gets the USB image's own arguments, which keep internal disks (NVMe, SATA, and others) down, between the disk's and `no_timer_check`. Needs `[root]` |
 | `[usb] child` | The disk image that `HVCHILD` holds, relative to the repository root, such as `target/images/child.raw`. Without it, the disk has no `HVCHILD` |
 | `[usb] results-mib` | The size of `HVRESULTS`, an empty FAT32 volume, in MiB: 64 (the default) to 65536 |
 | `[serial] com1`, `com2` | Text that `hv.log` and `root.log` must contain, in this order, for the run to pass |
@@ -47,7 +48,7 @@ true` under `[hv]` (docs/architecture/boot.md, "VT-d first"). Nor does QEMU's q3
 that hv checks, so hv also refuses unless hv.toml sets `unsafe_unlocked_platform = true`. Every scenario's hv.toml
 must set both.
 The shared ones (boot-smoke, smp-smoke, and vmx-root-payloads) do, and so do crash-reboot's, oneshot's two (the
-default one, which oneshot-fallback shares, and its variant's), native's, vtd-unsafe-quiet's
+default one, which oneshot-fallback and oneshot-fresh share, and its variant's), native's, ladder's, vtd-unsafe-quiet's
 (which logs errors only, to check that hv still warns about each setting), and the hv.toml that `[root] boot`
 generates. Only vtd-catch-all leaves out the first, and platform-locks the second, to check each refusal.
 

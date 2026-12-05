@@ -7,6 +7,7 @@ mod screen;
 use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
+use std::io;
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -23,6 +24,12 @@ use crate::{build, elf, esp, image, process, tools};
 
 /// The serial logs: COM1 carries hv's console, and COM2 the root's.
 const LOGS: [&str; 2] = ["hv.log", "root.log"];
+
+/// The disk of a scenario with `[esp] results`: the ESP, then HVRESULTS.
+const RESULTS_DISK: &str = "disk.img";
+
+/// Where a run copies HVRESULTS's files to, in its directory.
+const RESULTS_COPY: &str = "HVRESULTS";
 /// How many lines of each serial log a failed run prints.
 const TAIL_LINES: usize = 20;
 
@@ -115,6 +122,13 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
         fs::remove_file(dir.join(log)).ok();
     }
+    // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
+    match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(error).context("failed to remove the last run's copy of HVRESULTS");
+        }
+        _ => {}
+    }
     let child = command.spawn().context("failed to start QEMU")?;
     let timeout = scenario.timeout_secs;
     // A failed poll ends the run too, and its error gets the logs' tails and the context below.
@@ -122,17 +136,52 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
     })
     .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
+    // HVRESULTS holds the run's records, which a failed run needs most.
+    let extracted = extract_results(&scenario, &dir);
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
     let outcome = outcome
         .and_then(|()| check_markers(&logs, &scenario.serial))
         .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
+    let outcome = match (outcome, extracted) {
+        (Ok(()), extracted) => extracted.and_then(|()| check_results(&scenario.esp.results, &dir)),
+        (Err(error), extracted) => {
+            if let Err(lost) = extracted {
+                eprintln!("warning: {lost:#}");
+            }
+            Err(error)
+        }
+    };
     if outcome.is_err() {
         print_tails(&dir, &logs);
     }
     outcome.with_context(|| format!("{name} failed"))?;
     println!("{name} passed");
+    Ok(())
+}
+
+/// With `[esp] results`, copies HVRESULTS's files out of the scenario's disk, to [`RESULTS_COPY`]
+/// in `dir`, whatever became of the run.
+fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
+    if scenario.esp.results.is_none() {
+        return Ok(());
+    }
+    let disk = if scenario.usb.is_some() {
+        "usb.raw"
+    } else {
+        RESULTS_DISK
+    };
+    image::copy_results(&dir.join(disk), &dir.join(RESULTS_COPY))
+        .context("failed to copy HVRESULTS out of the run's disk")
+}
+
+/// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them.
+fn check_results(results: &Option<Vec<String>>, dir: &Path) -> Result<()> {
+    for file in results.iter().flatten() {
+        let path = dir.join(RESULTS_COPY).join(file);
+        ensure!(path.is_file(), "HVRESULTS lacks {file}");
+    }
     Ok(())
 }
 
@@ -314,8 +363,16 @@ fn boot_esp(
         };
         return Ok(());
     }
-    fs::write(dir.join("esp.img"), esp).context("failed to write the ESP image")?;
-    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    if scenario.esp.results.is_some() {
+        image::write_esp_disk(&dir.join(RESULTS_DISK), &esp)?;
+        command.args([
+            "-drive",
+            &format!("if=none,id=esp,format=raw,file={RESULTS_DISK}"),
+        ]);
+    } else {
+        fs::write(dir.join("esp.img"), esp).context("failed to write the ESP image")?;
+        command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    }
     command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
     if let Some(root) = &scenario.root {
         let disk = root_disk(workspace, root)?;
@@ -350,7 +407,9 @@ fn esp_files(
     let boot = scenario.esp.boot.as_deref().unwrap_or("hvloader");
     let mut files = esp::hv_files(&images, boot)?;
     if let Some(root) = &scenario.root {
-        files.extend(root_files(workspace, root)?);
+        // A root on a USB stick boots with the stick's command line.
+        let stick = (scenario.usb.as_ref()).is_some_and(|usb| usb.bus == Bus::Usb);
+        files.extend(root_files(workspace, root, stick)?);
     }
     let esp_path = |path: &str| path.replace('\\', "/").trim_start_matches('/').to_owned();
     for (path, source) in &scenario.esp.files {
@@ -383,14 +442,17 @@ fn esp_files(
 }
 
 /// The ESP files that boot the root disk's kernel: the kernel, its initramfs, and an hv.toml that
-/// passes them the root's command line in a scenario (`root_boot_files`).
-fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>)>> {
+/// passes them the root's command line in a scenario, with the stick's arguments if `stick`
+/// (`root_boot_files`).
+fn root_files(workspace: &Workspace, root: &Root, stick: bool) -> Result<Vec<(String, Vec<u8>)>> {
     let boot = RootBoot::read(&workspace.root.join(&root.boot))?;
-    root_boot_files(boot, root.cmdline.as_deref())
+    root_boot_files(boot, stick, root.cmdline.as_deref())
 }
 
 /// The ESP files that boot `boot`'s kernel and initramfs, with an hv.toml whose command line is the
-/// disk's, then `no_timer_check`, then the scenario's arguments, if any, one space apart.
+/// disk's, then the arguments of the USB image's command line if `stick` (`image::STICK_ARGS`, which
+/// keep the machine's internal disks down), then `no_timer_check`, then the scenario's arguments, if
+/// any, one space apart.
 ///
 /// At boot, Linux checks that the PIT's ticks reach it through the I/O APIC: more than 4 must arrive
 /// within 40,000,000,000/HZ TSC cycles, which it waits before it knows the TSC's frequency. Under
@@ -398,9 +460,14 @@ fn root_files(workspace: &Workspace, root: &Root) -> Result<Vec<(String, Vec<u8>
 /// with "IO-APIC + timer doesn't work!", although the route works. Only the scenarios skip the
 /// check: the disk's own command line, which the bare-metal image boots with (`cargo xtask image
 /// usb`), keeps it.
-fn root_boot_files(boot: RootBoot, args: Option<&str>) -> Result<Vec<(String, Vec<u8>)>> {
+fn root_boot_files(
+    boot: RootBoot,
+    stick: bool,
+    args: Option<&str>,
+) -> Result<Vec<(String, Vec<u8>)>> {
     let parts: Vec<&str> = [
         boot.cmdline.as_str(),
+        if stick { image::STICK_ARGS } else { "" },
         "no_timer_check",
         args.unwrap_or_default(),
     ]

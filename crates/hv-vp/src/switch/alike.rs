@@ -33,21 +33,21 @@ use super::spec::reachable;
 use super::view::{
     cr0_run, cr4_run, hv_owned, lemma_held, lemma_loaded, loaded, modeled, segment_name,
 };
-use crate::exits::{OWNED_CR0, OWNED_CR4};
+use crate::exits::OWNED_CR4;
 use crate::record::Record;
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     delivery, event_bits, interrupt_bits, interruption, loc, name_of, pending_bits, plain,
     segment_bits, table_bits,
 };
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
-use hv_virt::guest::CHILD_CR0;
+use hv_partition::root::cr::CR4_VMXE;
 
 verus! {
 
 /// Two records whose views hold the same registers load the same values into every register that
 /// a child reaches and the model holds: what a child's run finds in the processor is a function
-/// of its view (T6).
+/// of its view (T6). The model doesn't hold IA32_SPEC_CTRL, so `reachable` takes the case where hv
+/// switches it, which reaches the most.
 pub proof fn lemma_same_view<B: ControlBlock>(
     rec1: Record<B>,
     events1: Set<Event>,
@@ -59,7 +59,7 @@ pub proof fn lemma_same_view<B: ControlBlock>(
         hv_owned(rec1),
         hv_owned(rec2),
         rec1.view(events1).regs == rec2.view(events2).regs,
-        reachable(r),
+        reachable(r, true),
         modeled(r),
     ensures
         loaded(rec1, r) == loaded(rec2, r),
@@ -326,14 +326,6 @@ pub proof fn lemma_block_regs<B: ControlBlock>(rec: Record<B>, events: Set<Event
     match r {
         Reg::Cr0 => {
             lemma_held(rec, events, name::CR0.0 as nat);
-            let (cr0, s0) = (g.reg(Reg::Cr0), g.cr0_owned.shadow);
-            assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20 && OWNED_CR0 == 0x6000_0020)
-                by (compute_only);
-            assert((((cr0 & !0x6000_0020u64) | (s0 & 0x6000_0020u64)) & !0x6000_0020u64) | 0x20u64
-                == cr0) by (bit_vector)
-                requires
-                    cr0 & 0x6000_0020u64 == 0x20u64,
-            ;
         },
         Reg::Cr4 => {
             lemma_held(rec, events, name::CR4.0 as nat);
