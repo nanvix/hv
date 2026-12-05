@@ -13,6 +13,9 @@ fn lists_the_mtrrs_that_ia32_mtrrcap_reports() {
     assert_eq!(all.last(), Some(&0x20f));
     // Without the fixed ranges' bit, the pairs follow IA32_MTRR_DEF_TYPE.
     assert!(mtrrs(0x2).eq([0x2ff, 0x200, 0x201, 0x202, 0x203]));
+    // hv takes 16 variable ranges; past them, it refuses to start, and 41's pairs would reach 250H.
+    assert_eq!(mtrrs(0x510).count(), 1 + 11 + 32);
+    assert_eq!(mtrrs(0x529).count(), 0);
 }
 
 #[test]
