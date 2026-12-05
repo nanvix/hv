@@ -118,7 +118,8 @@ impl Msr {
     }
 }
 
-/// The CPU's MSRs that the policy reports or checks (`msr::Env`).
+/// The CPU's MSRs that the policy reports or checks (`msr::Env`), and whether hv switches
+/// IA32_SPEC_CTRL (`msr::Config`).
 #[derive(Arbitrary, Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct Env {
     pub(crate) feature_control: u64,
@@ -127,6 +128,7 @@ pub(crate) struct Env {
     pub(crate) misc_enable: u64,
     pub(crate) apic_base: u64,
     pub(crate) xss: Option<u64>,
+    pub(crate) spec_ctrl: bool,
 }
 
 impl Env {
@@ -138,6 +140,12 @@ impl Env {
             misc_enable: self.misc_enable,
             apic_base: self.apic_base,
             xss: self.xss,
+        }
+    }
+
+    pub(crate) fn config(self) -> msr::Config {
+        msr::Config {
+            spec_ctrl: self.spec_ctrl,
         }
     }
 }
@@ -249,8 +257,24 @@ impl Shadow {
 /// MSRs are `env`, with the root's shadow MTRRs `shadow`, if hv could make them.
 pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut Shadow>) {
     let write = value.is_some();
-    let kind = msr::kind(msr, write);
-    assert_eq!(msr::exits(msr, write), kind != Kind::Native, "{msr:#x}");
+    let config = env.config();
+    let kind = msr::kind(msr, write, &config);
+    assert_eq!(
+        msr::exits(msr, write, &config),
+        kind != Kind::Native,
+        "{msr:#x}"
+    );
+    if msr == 0x48 {
+        let expected = if env.spec_ctrl {
+            Kind::Native
+        } else {
+            Kind::Gp
+        };
+        assert_eq!(
+            kind, expected,
+            "IA32_SPEC_CTRL follows whether hv switches it"
+        );
+    }
     // The policy's table, read with a scan of the target's own: what the row that lists the MSR,
     // if any, says of this direction.
     let row = TABLE
@@ -260,7 +284,7 @@ pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut
     if listed.is_none() || (0x480..=0x493).contains(&msr) {
         assert_eq!(kind, Kind::Gp, "{msr:#x}");
     }
-    let outcome = (kind != Kind::Native).then(|| msr::handle(msr, value, &env.env()));
+    let outcome = (kind != Kind::Native).then(|| msr::handle(msr, value, &env.env(), &config));
     let or_gp = |allowed: bool, answer: Outcome| if allowed { answer } else { Outcome::Gp };
     let expected = match (msr, value) {
         (0x3a, None) => {
@@ -297,6 +321,12 @@ pub(super) fn check(msr: u32, value: Option<u64>, env: &Env, shadow: Option<&mut
             return;
         }
         _ if MTRRS.contains(&msr) => Outcome::Mtrr,
+        // IA32_SPEC_CTRL is the root's own where hv switches it, and denied elsewhere.
+        (0x48, _) => {
+            let expected = (!env.spec_ctrl).then_some(Outcome::Gp);
+            assert_eq!(outcome, expected, "{msr:#x}");
+            return;
+        }
         _ => {
             // Every other MSR is the root's own or denied, exactly as its row says, and an MSR
             // that no row lists is denied. A row with a handler that the model doesn't name fails.

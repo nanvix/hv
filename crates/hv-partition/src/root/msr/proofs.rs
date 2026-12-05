@@ -5,7 +5,7 @@
 
 use vstd::prelude::*;
 
-use super::spec::{avoids, decides, kind, lookup, sorted};
+use super::spec::{avoids, decides, lookup, sorted, table};
 use super::*;
 
 verus! {
@@ -21,7 +21,7 @@ pub proof fn lemma_hidden(msr: u32, write: bool)
             <= 0x3f7 || 0x560 <= msr <= 0x58f || 0x1cc <= msr <= 0x1d4 || 0x1f2 <= msr <= 0x1f5
             || 0x17d0 <= msr <= 0x17d2 || 0x983 <= msr <= 0x984,
     ensures
-        kind(msr, write) == Gp,
+        table(msr, write) == Gp,
 {
     assert(avoids(TABLE@, 0x480, 0x493) && avoids(TABLE@, 0x9b, 0x9b)) by (compute);
     assert(avoids(TABLE@, 0x8c, 0x8f) && avoids(TABLE@, 0x600, 0x600)) by (compute);
@@ -55,26 +55,26 @@ pub proof fn lemma_hidden(msr: u32, write: bool)
 /// #GP.
 pub proof fn lemma_virtualized(msr: u32, write: bool)
     ensures
-        kind(0x3a, false) == FeatureControl && kind(0x3a, true) == Gp,
-        kind(0x10a, false) == ArchCapabilities && kind(0x10a, true) == Gp,
-        kind(0xcf, false) == CoreCapabilities && kind(0xcf, true) == Gp,
-        kind(0xbd, false) == XapicDisableStatus && kind(0xbd, true) == Gp,
-        kind(0x1b, true) == ApicBase && kind(0x79, true) == MicrocodeUpdate,
-        kind(0x1d9, true) == DebugCtl && kind(0xda0, true) == Xss && kind(0x830, true) == Icr,
-        kind(0x1a0, true) == MiscEnable,
-        kind(0x982, true) == Gp && kind(0xfe, false) == Mtrr && kind(0xfe, true) == Gp,
+        table(0x3a, false) == FeatureControl && table(0x3a, true) == Gp,
+        table(0x10a, false) == ArchCapabilities && table(0x10a, true) == Gp,
+        table(0xcf, false) == CoreCapabilities && table(0xcf, true) == Gp,
+        table(0xbd, false) == XapicDisableStatus && table(0xbd, true) == Gp,
+        table(0x1b, true) == ApicBase && table(0x79, true) == MicrocodeUpdate,
+        table(0x1d9, true) == DebugCtl && table(0xda0, true) == Xss && table(0x830, true) == Icr,
+        table(0x1a0, true) == MiscEnable,
+        table(0x982, true) == Gp && table(0xfe, false) == Mtrr && table(0xfe, true) == Gp,
         0x200 <= msr <= 0x21f || msr == 0x250 || msr == 0x258 || msr == 0x259 || 0x268 <= msr
-            <= 0x26f || msr == 0x2ff ==> kind(msr, write) == Mtrr,
+            <= 0x26f || msr == 0x2ff ==> table(msr, write) == Mtrr,
 {
-    assert(kind(0x3a, false) == FeatureControl && kind(0x3a, true) == Gp) by (compute);
-    assert(kind(0x10a, false) == ArchCapabilities && kind(0x10a, true) == Gp) by (compute);
-    assert(kind(0xcf, false) == CoreCapabilities && kind(0xcf, true) == Gp) by (compute);
-    assert(kind(0x1a0, true) == MiscEnable) by (compute);
-    assert(kind(0xbd, false) == XapicDisableStatus && kind(0xbd, true) == Gp) by (compute);
-    assert(kind(0x1b, true) == ApicBase && kind(0x79, true) == MicrocodeUpdate) by (compute);
-    assert(kind(0x1d9, true) == DebugCtl && kind(0xda0, true) == Xss) by (compute);
-    assert(kind(0x830, true) == Icr && kind(0x982, true) == Gp) by (compute);
-    assert(kind(0xfe, false) == Mtrr && kind(0xfe, true) == Gp) by (compute);
+    assert(table(0x3a, false) == FeatureControl && table(0x3a, true) == Gp) by (compute);
+    assert(table(0x10a, false) == ArchCapabilities && table(0x10a, true) == Gp) by (compute);
+    assert(table(0xcf, false) == CoreCapabilities && table(0xcf, true) == Gp) by (compute);
+    assert(table(0x1a0, true) == MiscEnable) by (compute);
+    assert(table(0xbd, false) == XapicDisableStatus && table(0xbd, true) == Gp) by (compute);
+    assert(table(0x1b, true) == ApicBase && table(0x79, true) == MicrocodeUpdate) by (compute);
+    assert(table(0x1d9, true) == DebugCtl && table(0xda0, true) == Xss) by (compute);
+    assert(table(0x830, true) == Icr && table(0x982, true) == Gp) by (compute);
+    assert(table(0xfe, false) == Mtrr && table(0xfe, true) == Gp) by (compute);
     assert(decides(TABLE@, 0x200, 0x21f, Mtrr, Mtrr)) by (compute);
     assert(decides(TABLE@, 0x250, 0x250, Mtrr, Mtrr)) by (compute);
     assert(decides(TABLE@, 0x258, 0x259, Mtrr, Mtrr)) by (compute);

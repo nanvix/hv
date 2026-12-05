@@ -64,6 +64,8 @@ pub trait Platform {
 pub struct Policy {
     pub cpuid: cpuid::Config,
     pub msr: msr::Env,
+    /// What the root's MSR filter depends on besides the MSR: whether hv switches IA32_SPEC_CTRL.
+    pub msr_config: msr::Config,
     pub io: io::Config,
     /// The XCR0 states that the root's CPUID view reports: its CPUID.(EAX=0DH,ECX=0):EDX:EAX.
     pub xcr0: u64,
@@ -488,7 +490,7 @@ fn handle_msr<B: ControlBlock, P: Platform>(
     let none = Ghost(
         Observed { native: Regs { eax: 0, ebx: 0, ecx: 0, edx: 0 }, taken: false, input: 0 },
     );
-    if !msr::exits(m, write) {
+    if !msr::exits(m, write, &policy.msr_config) {
         return (Next::Other, none);
     }
     let value = if write {
@@ -496,7 +498,7 @@ fn handle_msr<B: ControlBlock, P: Platform>(
     } else {
         None
     };
-    match msr::handle(m, value, &policy.msr) {
+    match msr::handle(m, value, &policy.msr, &policy.msr_config) {
         msr::Outcome::Value(v) => {
             block.set_reg(Reg::Gpr(0), v & 0xffff_ffff);
             block.set_reg(Reg::Gpr(2), v >> 32);

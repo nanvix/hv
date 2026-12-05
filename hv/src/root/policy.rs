@@ -15,13 +15,13 @@ use hv_acpi::sleep::controls;
 use hv_intrinsics::{cpu, msr};
 use hv_partition::root::cpuid::{self, Regs};
 use hv_partition::root::io::{self, Pm1};
-use hv_partition::root::msr::Env;
+use hv_partition::root::msr::{Config as MsrConfig, Env};
 use hv_virt::caps::Caps;
 use hv_vp::root::Policy;
 
 use crate::log::error;
 use crate::percpu::{self, PerCpu, Role};
-use crate::{stop, vmx};
+use crate::{mitigation, stop, vmx};
 
 /// The MSRs that the root's MSR policy reports or keeps.
 const IA32_APIC_BASE: u32 = 0x1b;
@@ -133,6 +133,9 @@ pub fn new(cpu: &PerCpu, facts: &Facts, caps: &Caps) -> Policy {
     Policy {
         cpuid: config,
         msr,
+        msr_config: MsrConfig {
+            spec_ctrl: mitigation::switches_spec_ctrl(),
+        },
         io: facts.io,
         xcr0: (u64::from(states.edx) << 32) | u64::from(states.eax),
         discovery: discovery(facts.tsc_hz, facts.partition_cap),

@@ -87,6 +87,7 @@ pub(crate) const NESTED: Env = Env {
     misc_enable: 0x85_1889,
     apic_base: 0xfee0_0d00,
     xss: Some(0x1800),
+    spec_ctrl: true,
 };
 
 /// The MTRRs that OVMF leaves under QEMU, as hv-partition's MTRR tests have them
@@ -229,6 +230,16 @@ fn msrs() -> [(&'static str, Vec<Access>); 3] {
             write(0xda0, 0),
         ],
         vec![write(0xda0, 0x800)],
+        // IA32_SPEC_CTRL, where hv switches it and where it doesn't.
+        vec![read(0x48), write(0x48, 1)],
+        vec![
+            Access::Msrs(Env {
+                spec_ctrl: false,
+                ..NESTED
+            }),
+            read(0x48),
+            write(0x48, 1),
+        ],
         // The MTRRs, the ICR, and denied MSRs.
         vec![
             read(0x2ff),
@@ -673,6 +684,7 @@ impl Env {
         out.u64(self.misc_enable);
         out.u64(self.apic_base);
         out.option(&self.xss, |value, out| out.u64(*value));
+        out.bool(self.spec_ctrl);
     }
 }
 

@@ -210,6 +210,7 @@ fn policy() -> Policy {
     Policy {
         cpuid: config,
         msr: env,
+        msr_config: msr::Config { spec_ctrl: true },
         io,
         xcr0: 0x2e7,
         discovery,
