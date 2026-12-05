@@ -12,6 +12,8 @@ publish.workspace = true
 anyhow = "1.0.100"
 clap = { version = "4.6.0", features = ["derive"] }
 fatfs = { version = "0.3.6", default-features = false, features = ["alloc", "std"] }
+# `cargo xtask qemu` parses the DMAR that each bootinfo.bin copied out of HVRESULTS holds.
+hv-acpi = { path = "../crates/hv-acpi" }
 # A ladder stick's default plan must be one that its runner takes.
 hv-bm = { path = "../root/hv-bm" }
 # The bare-metal report reads hvloader's records as hvloader writes them, and `cargo xtask qemu`

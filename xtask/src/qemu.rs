@@ -16,7 +16,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag};
+use hv_acpi::dmar::{Dmar, RemappingStructure};
+use hv_bm_format::bootinfo::{Cpuid, Reading, Record, Tag, VtdQueue, VtdUnit};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -192,11 +193,12 @@ fn check_results(results: &Option<Vec<String>>, dir: &Path) -> Result<()> {
 }
 
 /// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
-/// 80000000H, and no leaf past the last of its range, which they give; a DMAR, if any, as long as
-/// its header says; the VMX, lock, and MTRR readings, each in a space of its section's, the host
-/// bridge's 64 configuration doublewords among the locks'; and, on a boot of hv, this build's
-/// BootInfo, which locates a map of that size and format, and the command line, which BootInfo
-/// locates too, with its NUL.
+/// 80000000H, and no leaf past the last of its range, which they give; a DMAR, if any, that parses,
+/// and a VT-d unit's registers and queue for each of its DRHDs, in its order, or none without it;
+/// the VMX, lock, and MTRR readings, each in a space of its section's, the host bridge's 64
+/// configuration doublewords among the locks'; and, on a boot of hv, this build's BootInfo, which
+/// locates a map of that size and format, and the command line, which BootInfo locates too, with
+/// its NUL.
 fn check_record(file: &[u8]) -> Result<()> {
     let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
     let map = record.memory_map().context("it has no memory map")?;
@@ -221,15 +223,32 @@ fn check_record(file: &[u8]) -> Result<()> {
             entry.leaf
         );
     }
-    if let Some(dmar) = record.section(Tag::DMAR) {
-        let length = (dmar.get(4..8))
-            .and_then(|bytes| bytes.try_into().ok())
-            .map(u32::from_le_bytes);
-        ensure!(
-            dmar.starts_with(b"DMAR") && length == Some(dmar.len() as u32),
-            "its DMAR isn't a whole table"
-        );
-    }
+    // One unit's registers and queue for each DRHD of the DMAR, in its order, and none without one.
+    let drhds: Vec<u64> = match record.section(Tag::DMAR) {
+        Some(table) => {
+            let dmar = Dmar::parse(table).map_err(|error| anyhow!("its DMAR: {error:?}"))?;
+            ensure!(
+                dmar.header().length as usize == table.len(),
+                "its DMAR's section has bytes past the table"
+            );
+            (dmar.structures())
+                .filter_map(|structure| match structure {
+                    RemappingStructure::Drhd(drhd) => Some(drhd.register_base),
+                    _ => None,
+                })
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    let units =
+        (record.entries::<VtdUnit>(Tag::VTD)).context("it lacks section 8 of whole units")?;
+    let queues = (record.entries::<VtdQueue>(Tag::VTD_QUEUES))
+        .context("it lacks section 10 of whole queues")?;
+    ensure!(
+        units.map(|unit| unit.base).eq(drhds.iter().copied())
+            && queues.map(|queue| queue.base).eq(drhds.iter().copied()),
+        "its VT-d units aren't the DMAR's"
+    );
     let sections: [(Tag, &[u32]); 3] = [
         (Tag::VMX, &[Reading::MSR]),
         (Tag::LOCKS, &[Reading::HOST_BRIDGE, Reading::MSR]),
