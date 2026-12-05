@@ -53,8 +53,9 @@ pub fn of(boots: &[Boot], index: usize) -> Option<(Source, &str)> {
 pub struct HvLog {
     /// The messages of its `error` records, in order, apart from the previous boot's.
     pub errors: Vec<String>,
-    /// The fatal error that stopped hv, if one did: an error that no record follows but the stop
-    /// path's.
+    /// What stopped hv, if a fatal error did: the first record of the fatal report that ends the
+    /// log, the run of error records that only the stop path's records follow, such as an
+    /// exception's line before the registers that the report logs after it.
     pub stop: Option<String>,
     /// Whether it logged the previous boot's lines again.
     pub replayed: bool,
@@ -65,6 +66,8 @@ pub struct HvLog {
 /// The facts in the log `text`.
 pub fn parse(text: &str) -> HvLog {
     let mut log = HvLog::default();
+    // Whether the record before was an error, which an error goes on with rather than starts.
+    let mut after_error = false;
     for line in text.lines() {
         let Some(record) = line.strip_prefix("hv: ") else {
             continue;
@@ -86,14 +89,18 @@ pub fn parse(text: &str) -> HvLog {
         if let Some((index, id)) = cpu(message) {
             log.cpus.insert(index, id);
         }
-        if stop_path(message) {
-            continue;
-        }
         if error {
             log.errors.push(message.to_owned());
         }
-        // A fatal error's report is the last record, but for the stop path's.
-        log.stop = error.then(|| message.to_owned());
+        if stop_path(message) {
+            continue;
+        }
+        if error && !after_error {
+            log.stop = Some(message.to_owned());
+        } else if !error {
+            log.stop = None;
+        }
+        after_error = error;
     }
     log
 }
@@ -107,10 +114,14 @@ fn cpu(message: &str) -> Option<(u32, u32)> {
     Some((index.parse().ok()?, id.parse().ok()?))
 }
 
-/// Whether `message` is one that hv's stop path logs after a fatal error's report.
+/// Whether `message` is one that hv's stop path logs after a fatal error's report: whether the
+/// other CPUs stopped, and test-crash's check that they no longer answer a kick.
 fn stop_path(message: &str) -> bool {
-    message.starts_with("the other CPUs stopped: ")
-        || message.starts_with("CPU ") && message.ends_with(" didn't stop")
+    let (starts, ends) = (|p| message.starts_with(p), |s| message.ends_with(s));
+    starts("the other CPUs stopped: ")
+        || starts("CPU ") && ends(" didn't stop")
+        || starts("test-crash: CPU ") && ends(" still answers a kick")
+        || starts("test-crash: none of the ") && ends(" stopped CPUs answers a kick")
 }
 
 #[cfg(test)]

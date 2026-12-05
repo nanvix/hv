@@ -23,11 +23,33 @@ fn finds_a_panic_before_the_stop_path() {
          hv: error: panic at hv/src/main.rs:1:2: test-crash\nhv: error: CPU 1 didn't stop\n\
          hv: error: the other CPUs stopped: 0 of 1\n",
     );
-    assert_eq!(
-        log.stop.as_deref(),
-        Some("panic at hv/src/main.rs:1:2: test-crash")
-    );
+    let panic = "panic at hv/src/main.rs:1:2: test-crash";
+    assert_eq!(log.stop.as_deref(), Some(panic));
+    // The stop path's errors stay among the errors, after the report's.
+    let stopped = [panic, "CPU 1 didn't stop", "the other CPUs stopped: 0 of 1"];
+    assert_eq!(log.errors, stopped);
     assert_eq!(log.cpus.into_iter().collect::<Vec<_>>(), [(0, 0), (1, 2)]);
+}
+
+#[test]
+fn takes_a_reports_first_line_as_its_cause() {
+    // An exception's report, then its registers.
+    let log = parse(
+        "hv: the root runs\nhv: error: exception 14 (#PF), error code 0x2, at 0xffffffff80001234\n\
+         hv: error: page-fault address 0x0\nhv: error: cs 0x8, rflags 0x46, rsp 0x1000, ss 0x10\n\
+         hv: the other CPUs stopped: 3 of 3\n",
+    );
+    let fault = "exception 14 (#PF), error code 0x2, at 0xffffffff80001234";
+    assert_eq!(log.stop.as_deref(), Some(fault));
+    // The watchdog's report, then test-crash's check that the stopped CPUs no longer answer.
+    let log = parse(
+        "hv: error: watchdog: CPU 1 has been in hv for 2000 ms\n\
+         hv: error: watchdog: it was at RIP 0x1000, RSP 0x2000, RFLAGS 0x2\n\
+         hv: the other CPUs stopped: 1 of 1\n\
+         hv: test-crash: none of the 1 stopped CPUs answers a kick\n",
+    );
+    let stuck = "watchdog: CPU 1 has been in hv for 2000 ms";
+    assert_eq!(log.stop.as_deref(), Some(stuck));
 }
 
 #[test]
