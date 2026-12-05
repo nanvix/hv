@@ -14,12 +14,12 @@
 //! every eviction. Since the specification lets the IOMMU cache an entry before it finds that the
 //! entry causes an event (§2.1.3), a walk that faults may leave the entry at which it faults
 //! cached, as a page directory entry or a page entry, its IR and IW counted; so a table entry that
-//! isn't present grants nothing only if its IR and IW are clear. Where a walk is one that `amdvi`
-//! leaves open, the model lets the IOMMU cache anything for the address under the walk's
-//! DomainID. The specification doesn't say whether a cached
-//! translation keeps the IR and IW of the device table entry that it came through or takes those
-//! of the entry in use, so the model allows both. Devices' own IOTLBs, interrupt remapping, and
-//! guest translation are left out.
+//! isn't present grants nothing only if its IR and IW are clear, and leads no walk further only if
+//! its Next Level is 0 too. Where a walk is one that `amdvi` leaves open, the model lets the IOMMU
+//! cache anything for the address under the walk's DomainID. The specification doesn't say whether
+//! a cached translation keeps the IR and IW of the device table entry that it came through or
+//! takes those of the entry in use, so the model allows both. Devices' own IOTLBs, interrupt
+//! remapping, and guest translation are left out.
 
 use super::*;
 
