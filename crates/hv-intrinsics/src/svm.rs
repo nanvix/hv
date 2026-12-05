@@ -336,7 +336,8 @@ pub struct Kick<'a> {
 /// - the state that VMLOAD and VMSAVE move (§15.5.2) saved in the VMCB, and hv's loaded back from
 ///   the VMCB at `host`;
 /// - with `switch.spec_ctrl`, the guest's IA32_SPEC_CTRL in `switch.guest_spec_ctrl`;
-/// - RFLAGS.IF clear and GIF set, as before.
+/// - RFLAGS.IF clear and GIF set, whatever GIF was on entry, since the trampoline sets it on both
+///   paths.
 ///
 /// A VMRUN that fails its consistency checks exits too, with the exit code VMEXIT_INVALID, and
 /// the guest's registers in `gprs` as they were (§15.5.1). It may have rewritten the VMCB's
@@ -345,8 +346,9 @@ pub struct Kick<'a> {
 ///
 /// # Safety
 ///
-/// - EFER.SVME is set, VM_HSAVE_PA holds the physical address of this CPU's host save area, GIF is
-///   set, and RFLAGS.IF is clear.
+/// - EFER.SVME is set, VM_HSAVE_PA holds the physical address of this CPU's host save area, and
+///   RFLAGS.IF is clear. GIF may be set, or clear after the run path's `clgi`, which the
+///   trampoline's own CLGI then leaves as it is.
 /// - `vmcb` is the 4-KByte-aligned physical address of a VMCB whose controls and state keep the
 ///   guest within what it may use, and which no other CPU uses until this returns. With `kick`,
 ///   its controls intercept NMIs.
