@@ -4,7 +4,7 @@
 //! Self-update (docs/bare-metal.md, "Self-update: HVRESULTS\update.conf and the manifest"): what a
 //! manifest may hold, when the stick takes one, and the commit that puts its checked files in
 //! place, in stages that a reset can't leave half done. It's off unless the stick has an update
-//! key, and nothing here fetches or checks a signature.
+//! key; [`fetch`] downloads an update and checks its signature.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -22,6 +22,8 @@ use crate::linux::Params;
 use crate::plan::{Plan, Stage};
 use crate::state::State;
 use crate::{FORMAT, check_name, records};
+
+pub mod fetch;
 
 /// The most bytes of a manifest, and of its signature, which the runner enforces as it receives
 /// them.

@@ -145,3 +145,82 @@ timeout_minutes = 10
     assert!(!new("lab-a-005"));
     assert!(!new("lab-a-006"));
 }
+
+/// Whether the host has OpenSSH's ssh-keygen, which signs updates and checks them.
+#[cfg(unix)]
+fn has_keygen() -> bool {
+    std::process::Command::new("ssh-keygen")
+        .arg("-?")
+        .output()
+        .is_ok()
+}
+
+/// Runs ssh-keygen with `args` in `dir`.
+#[cfg(unix)]
+fn keygen(dir: &Path, args: &[&str]) {
+    let status = (std::process::Command::new("ssh-keygen")
+        .args(args)
+        .current_dir(dir))
+    .status();
+    assert!(status.unwrap().success(), "ssh-keygen {args:?}");
+}
+
+/// Makes a key in `dir`, and returns the stick's file of it, `allowed_signers`.
+#[cfg(unix)]
+fn key(dir: &Path) -> PathBuf {
+    keygen(
+        dir,
+        &["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", "key"],
+    );
+    let signers = dir.join("allowed_signers");
+    let public = read(&dir.join("key.pub"));
+    let line = format!("hv-bm-update namespaces=\"hv-bm-update\" {public}");
+    fs::write(&signers, line).unwrap();
+    signers
+}
+
+/// Signs `manifest` with `dir`'s key for `namespace`, as `dir/manifest.toml`, and returns the
+/// manifest and its signature.
+#[cfg(unix)]
+fn sign(dir: &Path, manifest: &str, namespace: &str) -> (Vec<u8>, Vec<u8>) {
+    fs::write(dir.join("manifest.toml"), manifest).unwrap();
+    fs::remove_file(dir.join("manifest.toml.sig")).ok();
+    keygen(
+        dir,
+        &[
+            "-Y",
+            "sign",
+            "-q",
+            "-n",
+            namespace,
+            "-f",
+            "key",
+            "manifest.toml",
+        ],
+    );
+    let signature = fs::read(dir.join("manifest.toml.sig")).unwrap();
+    (manifest.as_bytes().to_vec(), signature)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_checks_out_only_with_its_signature_from_the_sticks_key() {
+    use hv_bm::update::fetch::verify;
+
+    if !has_keygen() {
+        return;
+    }
+    let (results, _) = volumes("signature");
+    let signers = key(&results);
+    let (manifest, signature) = (
+        results.join("manifest.toml"),
+        results.join("manifest.toml.sig"),
+    );
+    sign(&results, "format = 1\n", "hv-bm-update");
+    verify(&signers, &manifest, &signature).unwrap();
+    // A changed manifest doesn't check out, nor does a signature for another namespace.
+    fs::write(&manifest, "format = 2\n").unwrap();
+    assert!(verify(&signers, &manifest, &signature).is_err());
+    sign(&results, "format = 1\n", "other");
+    assert!(verify(&signers, &manifest, &signature).is_err());
+}
