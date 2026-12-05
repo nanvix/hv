@@ -766,14 +766,16 @@ const NONE: Gaps = Gaps {
     tsa: false,
     tsa_unknown: false,
     l1tf: false,
-    buffers: false,
+    mds: false,
+    mmio: false,
+    rfds: false,
 };
 
 #[test]
 fn an_up_to_date_cpu_lacks_nothing() {
     let intel = Enumerated {
         leaf7_edx: LEAF7,
-        arch_capabilities: RDCL_NO | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO | BHI_NO,
+        arch_capabilities: RDCL_NO | IBRS_ALL | MDS_NO | TAA_NO | MMIO_NO | BHI_NO | RFDS_NO,
         ..INTEL
     };
     assert_eq!(intel.gaps(WITH_IBRS), NONE);
@@ -802,7 +804,9 @@ fn an_intel_cpu_lacks_what_its_microcode_doesnt_enumerate() {
         branch_target: true,
         ibpb: true,
         l1tf: true,
-        buffers: true,
+        mds: true,
+        mmio: true,
+        rfds: true,
         ..NONE
     };
     assert_eq!(
@@ -822,17 +826,27 @@ fn an_intel_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     assert!(!cpu(LEAF7, 0).l1tf);
     assert!(!cpu(MD_CLEAR | IBRS_IBPB, RDCL_NO).l1tf);
     assert!(!cpu(MD_CLEAR | IBRS_IBPB, SKIP_L1DFL_VMENTRY).l1tf);
+    assert!(cpu(IBRS_IBPB | L1D_FLUSH, 0).mds, "MDS, without MD_CLEAR");
+    assert!(!cpu(LEAF7, 0).mds);
+    assert!(!cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO).mds);
+    let spared = MDS_NO | TAA_NO | MMIO_NO;
+    assert!(!cpu(IBRS_IBPB | L1D_FLUSH, spared).mmio);
     assert!(
-        cpu(IBRS_IBPB | L1D_FLUSH, 0).buffers,
-        "MDS, without MD_CLEAR"
-    );
-    assert!(!cpu(LEAF7, 0).buffers);
-    assert!(!cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO | MMIO_NO).buffers);
-    assert!(
-        cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO).buffers,
+        cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO).mmio,
         "MMIO stale data, without FB_CLEAR"
     );
-    assert!(!cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO | FB_CLEAR).buffers);
+    assert!(!cpu(IBRS_IBPB | L1D_FLUSH, MDS_NO | TAA_NO | FB_CLEAR).mmio);
+    assert!(
+        !cpu(LEAF7, 0).mmio,
+        "MD_CLEAR with L1D_FLUSH implies FB_CLEAR where MDS affects the CPU"
+    );
+    assert!(
+        cpu(LEAF7, MDS_NO | TAA_NO).mmio,
+        "but not where MDS spares it"
+    );
+    assert!(cpu(LEAF7, spared).rfds, "RFDS, without RFDS_CLEAR");
+    assert!(!cpu(LEAF7, spared | RFDS_CLEAR).rfds);
+    assert!(!cpu(LEAF7, spared | RFDS_NO).rfds);
     assert!(cpu(MD_CLEAR | L1D_FLUSH, 0).ibpb);
     let eibrs = cpu(LEAF7, IBRS_ALL);
     assert!(!eibrs.branch_target && !eibrs.ibpb);
@@ -905,7 +919,7 @@ fn an_amd_cpu_lacks_what_its_microcode_doesnt_enumerate() {
     };
     assert!(!fixed.gaps(WITH_IBRS).tsa);
     let g = amd_cpu(0x17).gaps(WITH_IBRS);
-    assert!(!g.l1tf && !g.buffers, "Intel's flushes");
+    assert!(!g.l1tf && !g.mds && !g.mmio && !g.rfds, "Intel's flushes");
 }
 
 #[test]

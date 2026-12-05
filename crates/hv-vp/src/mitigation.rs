@@ -225,9 +225,14 @@ pub struct Gaps {
     pub tsa_unknown: bool,
     /// L1TF affects the Intel CPU, which lacks L1D_FLUSH.
     pub l1tf: bool,
-    /// MDS, TAA, or MMIO stale data affects the Intel CPU, whose VERW doesn't clear its buffers: it
-    /// lacks MD_CLEAR, and FB_CLEAR for MMIO stale data.
-    pub buffers: bool,
+    /// MDS or TAA affects the Intel CPU, whose VERW doesn't clear its buffers: it lacks MD_CLEAR.
+    pub mds: bool,
+    /// MMIO stale data affects the Intel CPU, whose VERW doesn't clear its fill buffers: it lacks
+    /// FB_CLEAR, and isn't one where MD_CLEAR with L1D_FLUSH implies it, which MDS affects.
+    pub mmio: bool,
+    /// The Intel CPU doesn't say that RFDS spares it (RFDS_NO), and its VERW doesn't clear the
+    /// register files (RFDS_CLEAR). RFDS affects only some Atom cores, which hv can't tell apart.
+    pub rfds: bool,
 }
 
 /// How hv mitigates Branch History Injection.
@@ -638,7 +643,9 @@ impl Enumerated {
     /// Automatic IBRS gives; IBPB; IBPB that drops the predicted types of branches, where IBPB
     /// after a child's exits mitigates SRSO; on AMD's CPUs that TSA affects, VERW that clears what
     /// TSA reads, which family 19h doesn't say; and on Intel's, the L1D flush where L1TF affects
-    /// the CPU, and VERW that clears the buffers that MDS, TAA, or MMIO stale data leaks from.
+    /// the CPU, and VERW that clears the buffers against MDS and TAA, the fill buffers against
+    /// MMIO stale data, where MD_CLEAR with L1D_FLUSH implies it on CPUs that MDS affects, as Linux
+    /// decides, and the register files against RFDS, unless the CPU says that RFDS spares it.
     pub fn gaps(self, value: SpecCtrl) -> (g: Gaps)
         ensures
             g.branch_target == (!(value.msr && value.ibrs) && !(self.amd() && self.leaf8000_0021_eax
@@ -652,9 +659,12 @@ impl Enumerated {
             g.tsa_unknown == (self.tsa() && self.family() == 0x19),
             g.l1tf == (!self.amd() && self.leaf7_edx & L1D_FLUSH == 0 && self.caps() & RDCL_NO == 0
                 && self.caps() & SKIP_L1DFL_VMENTRY == 0),
-            g.buffers == (!self.amd() && self.leaf7_edx & MD_CLEAR == 0 && (self.caps() & MDS_NO
-                == 0 || self.caps() & TAA_NO == 0 || self.caps() & MMIO_NO != MMIO_NO && self.caps()
-                & FB_CLEAR == 0)),
+            g.mds == (!self.amd() && self.leaf7_edx & MD_CLEAR == 0 && (self.caps() & MDS_NO == 0
+                || self.caps() & TAA_NO == 0)),
+            g.mmio == (!self.amd() && self.caps() & MMIO_NO != MMIO_NO && self.caps() & FB_CLEAR
+                == 0 && !(self.leaf7_edx & MD_CLEAR != 0 && self.leaf7_edx & L1D_FLUSH != 0
+                && self.caps() & MDS_NO == 0)),
+            g.rfds == (!self.amd() && self.caps() & RFDS_NO == 0 && self.caps() & RFDS_CLEAR == 0),
     {
         let amd = self.amd();
         let family = self.family();
@@ -675,7 +685,9 @@ impl Enumerated {
             AMD_TSA_NO
         };
         let tsa = amd && (0x19..=0x1a).contains(&family) && self.leaf8000_0021_ecx & no != no;
-        let mmio = caps & MMIO_NO != MMIO_NO;
+        let md_clear = self.leaf7_edx & MD_CLEAR != 0;
+        let fb_clear = caps & FB_CLEAR != 0 || md_clear && self.leaf7_edx & L1D_FLUSH != 0 && caps
+            & MDS_NO == 0;
         Gaps {
             branch_target: !(value.msr && value.ibrs) && !(amd && self.leaf8000_0021_eax
                 & AMD_AUTO_IBRS != 0),
@@ -685,8 +697,9 @@ impl Enumerated {
             tsa_unknown: tsa && family == 0x19,
             l1tf: !amd && self.leaf7_edx & L1D_FLUSH == 0 && caps & RDCL_NO == 0 && caps
                 & SKIP_L1DFL_VMENTRY == 0,
-            buffers: !amd && self.leaf7_edx & MD_CLEAR == 0 && (caps & MDS_NO == 0 || caps & TAA_NO
-                == 0 || mmio && caps & FB_CLEAR == 0),
+            mds: !amd && !md_clear && (caps & MDS_NO == 0 || caps & TAA_NO == 0),
+            mmio: !amd && caps & MMIO_NO != MMIO_NO && !fb_clear,
+            rfds: !amd && caps & RFDS_NO == 0 && caps & RFDS_CLEAR == 0,
         }
     }
 }
@@ -696,10 +709,10 @@ impl Gaps {
     pub fn any(self) -> (r: bool)
         ensures
             r == (self.branch_target || self.ibpb || self.ibpb_brtype || self.tsa
-                || self.tsa_unknown || self.l1tf || self.buffers),
+                || self.tsa_unknown || self.l1tf || self.mds || self.mmio || self.rfds),
     {
         self.branch_target || self.ibpb || self.ibpb_brtype || self.tsa || self.tsa_unknown
-            || self.l1tf || self.buffers
+            || self.l1tf || self.mds || self.mmio || self.rfds
     }
 }
 

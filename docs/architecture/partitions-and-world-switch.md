@@ -264,7 +264,8 @@ These measures need microcode: IBPB itself; on family 19h, the update that makes
 branches too (IBPB_BRTYPE), without which IBPB after exits doesn't fully mitigate SRSO; and AMD's fix for TSA, without
 which VERW clears nothing that TSA reads. Intel's need it too: IBPB, the L1D flush, and the VERW that clears the
 buffers. On a CPU that lacks it, hv still runs children, and once the APs are online, the bootstrap processor warns, CPU
-by CPU, of what each lacks against the vulnerabilities that affect it (hv-vp's verified `Enumerated::gaps`):
+by CPU, of what each lacks against the vulnerabilities that affect it (hv-vp's verified `Enumerated::gaps`), as a CPU
+that comes online later does when it takes hv's speculation controls:
 - IBRS in hv's speculation controls, or Automatic IBRS;
 - IBPB;
 - where hv takes IBPB after exits against SRSO, an IBPB that drops the predicted types of branches: the CPU enumerates
@@ -272,8 +273,10 @@ by CPU, of what each lacks against the vulnerabilities that affect it (hv-vp's v
   microcode makes IBPB do it too, which hv probes as each CPU starts, as Linux does;
 - where TSA affects the CPU, a VERW that clears what TSA reads, which the CPU enumerates outside family 19h, and which
   family 19h never says;
-- on Intel's CPUs, the L1D flush where L1TF affects the CPU, and a VERW that clears the buffers where MDS, TAA, or MMIO
-  stale data does.
+- on Intel's CPUs, the L1D flush where L1TF affects the CPU; a VERW that clears the buffers where MDS or TAA does; one
+  that clears the fill buffers where MMIO stale data does, which `FB_CLEAR` says, or `MD_CLEAR` with `L1D_FLUSH` on a CPU
+  that MDS affects, as Linux decides; and one that clears the register files (`RFDS_CLEAR`) unless the CPU says that
+  RFDS spares it, since RFDS affects only some Atom cores, which hv can't tell apart.
 
 hv's isolation against these side channels assumes current microcode. Tables of the microcode revisions with AMD's
 fixes, which would tell where the microcode fixes TSA on family 19h and Zenbleed on Zen 2, are open. TSA's VERW

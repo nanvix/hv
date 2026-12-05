@@ -94,7 +94,8 @@ const SETTINGS: [Setting; 7] = [
 ];
 
 /// What a CPU enumerated, once it has (`known`), whether it took SBPB where hv probed it (`settle`),
-/// and, once it applied its mitigations, whether it has IBPB and whether it may run children.
+/// whether hv warned of its gaps (`warn_gaps`), and, once it applied its mitigations, whether it has
+/// IBPB and whether it may run children.
 struct Enumeration {
     known: AtomicBool,
     vendor: [AtomicU32; 3],
@@ -107,6 +108,7 @@ struct Enumeration {
     leaf8000_0021_eax: AtomicU32,
     leaf8000_0021_ecx: AtomicU32,
     sbpb: AtomicBool,
+    warned: AtomicBool,
     ibpb: AtomicBool,
     children: AtomicBool,
 }
@@ -124,6 +126,7 @@ static ENUMERATIONS: [Enumeration; MAX_CPUS] = [const {
         leaf8000_0021_eax: AtomicU32::new(0),
         leaf8000_0021_ecx: AtomicU32::new(0),
         sbpb: AtomicBool::new(false),
+        warned: AtomicBool::new(false),
         ibpb: AtomicBool::new(false),
         children: AtomicBool::new(false),
     }
@@ -277,8 +280,8 @@ fn set(msr: u32, bit: u64) -> bool {
 /// enumerated, which each CPU then takes (`apply`): a CPU that lacks the MSR where another has it
 /// can't take it, nor can a CPU that comes online later with the MSR where none had it, and such a
 /// CPU runs no guest. It then warns, CPU by CPU, of what each lacks against the vulnerabilities
-/// that affect it, with that value (`Enumerated::gaps`): hv still runs children there. The
-/// bootstrap processor runs this once the APs are online, and before any CPU enters a guest.
+/// that affect it, with that value (`warn_gaps`): hv still runs children there. The bootstrap
+/// processor runs this once the APs are online, and before any CPU enters a guest.
 pub fn share() {
     let mut cpus = [Enumerated {
         vendor: [0; 3],
@@ -309,20 +312,29 @@ pub fn share() {
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
     {
-        let gaps = enumerated(cpu.index as usize).gaps(allowed);
-        if gaps.any() {
-            warning!(
-                "mitigations: CPU {} runs children without {}; current microcode, or a newer CPU, \
-                 may provide them",
-                cpu.index,
-                Named(gaps)
-            );
-        }
+        warn_gaps(cpu.index as usize, allowed);
     }
     let bit = |set: bool, bit: u8| if set { bit } else { 0 };
     let bits = bit(allowed.msr, MSR) | bit(allowed.ibrs, IBRS) | bit(allowed.bhi_dis_s, BHI_DIS_S);
     BOOT.store(percpu::current().index, Ordering::Relaxed);
     SHARED.store(bits | PUBLISHED, Ordering::Release);
+}
+
+/// Warns, once for CPU `index`, of what it lacks against the vulnerabilities that affect it, with
+/// `allowed` as hv's IA32_SPEC_CTRL, as hv-vp's verified `Enumerated::gaps` finds: `share` warns for
+/// the CPUs online then, and `apply` for one that came online later.
+fn warn_gaps(index: usize, allowed: SpecCtrl) {
+    if ENUMERATIONS[index].warned.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let gaps = enumerated(index).gaps(allowed);
+    if gaps.any() {
+        warning!(
+            "mitigations: CPU {index} runs children without {}; current microcode, or a newer CPU, \
+             may provide them",
+            Named(gaps)
+        );
+    }
 }
 
 /// The gaps that a CPU has (`Enumerated::gaps`), each named by its vulnerability and what's
@@ -348,9 +360,14 @@ impl fmt::Display for Named {
                 "knowing whether VERW clears what TSA reads (family 19h doesn't say)",
             ),
             (g.l1tf, "L1D_FLUSH, against L1TF"),
+            (g.mds, "a VERW that clears the buffers, against MDS and TAA"),
             (
-                g.buffers,
-                "a VERW that clears the buffers, against MDS, TAA, or MMIO stale data",
+                g.mmio,
+                "a VERW that clears the fill buffers, against MMIO stale data",
+            ),
+            (
+                g.rfds,
+                "a VERW that clears the register files, against RFDS, which it doesn't say spares it",
             ),
         ];
         let mut first = true;
@@ -391,6 +408,7 @@ pub unsafe fn apply(cpu: &PerCpu, vmx: &mut Cpu) -> bool {
     if !allowed.covers(e) {
         return false;
     }
+    warn_gaps(index, allowed);
     let chosen = e.choose();
     let spec_ctrl = allowed.value();
     nmi::protect_spec_ctrl(cpu, spec_ctrl);
