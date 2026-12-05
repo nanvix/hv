@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::{env, fs, process};
 
+use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
+
 use super::super::bundle::Bundle;
 use super::{facts, markdown, write};
 
@@ -52,9 +54,10 @@ const STATE: &str = r#"{ "format": 1, "run": "lab-a-002", "boots": 3, "step": 2,
 fn bundle(test: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = env::temp_dir().join(format!("hv-xtask-bare-metal-{test}-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
     for (path, text) in files {
-        fs::write(dir.join(path), text).unwrap();
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
     dir
 }
@@ -76,7 +79,10 @@ fn reports_each_step_with_its_result() {
     assert_eq!(results, expected);
     assert_eq!(
         facts.problems,
-        ["state.json: its run is lab-a-002, not lab-a-001"]
+        [
+            "state.json: its run is lab-a-002, not lab-a-001",
+            "boot/: no boot's directory"
+        ]
     );
     let md = markdown(&facts);
     for line in [
@@ -153,15 +159,224 @@ fn scrubs_every_string_that_it_writes() {
 }
 
 #[test]
-fn keeps_the_row_of_a_variant_named_like_a_label() {
+fn keeps_the_rows_of_names_like_labels() {
     for variant in ["serialnumber", "iserial"] {
         let plan = PLAN.replace("\"debug\"", &format!("\"{variant}\""));
-        let dir = bundle("label", &[("plan.toml", &plan)]);
+        let summary = (REFUSED.replace("\"release\"", &format!("\"{variant}\"")))
+            .replace("test-crash", variant);
+        let dir = bundle(
+            "label",
+            &[("plan.toml", &plan), ("boot/0001/boot.json", &summary)],
+        );
         let out = dir.join("report");
         write(&Bundle::load(&dir).unwrap(), &out).unwrap();
         let md = fs::read_to_string(out.join("report.md")).unwrap();
-        let row = format!("| `hv-debug` | hv | `{variant}` | up | not run | - | - |");
-        assert!(md.contains(&row), "{row}\n\nnot in:\n{md}");
+        let rows = [
+            format!("| `hv-debug` | hv | `{variant}` | up | not run | - | - |"),
+            format!(
+                "| 0001 | `hv-release` | hv | `{variant}` | `0123456789ab` `{variant}` +`{variant}` \
+                 (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: \
+                 the firmware lists no DMAR |"
+            ),
+        ];
+        for row in rows {
+            assert!(md.contains(&row), "{row}\n\nnot in:\n{md}");
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// A boot of hv that refused to start, as the next boot's runner recorded it.
+const REFUSED: &str = r#"{ "format": 1, "run": "lab-a-001", "seq": 1, "step": "hv-release",
+  "attempt": 0, "stage": "hv", "variant": "release", "image": null,
+  "hv": { "commit": "0123456789abcdef0123456789abcdef01234567", "dirty": true,
+          "profile": "release", "features": ["test-crash"] },
+  "start": null, "end": null, "outcome": "hv-stopped",
+  "reason": "hv: error: hv refuses to start: the firmware lists no DMAR", "written_by": "next-boot" }"#;
+
+#[test]
+fn reports_each_boot_and_its_tests() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let probe = r#"{ "format": 1, "test": "probe", "result": "passed", "reason": null }"#;
+    let checks = r#"{ "format": 1, "test": "root-checks", "result": "failed",
+        "reason": "eth0 (02:00:00:aa:bb:cc) got no address" }"#;
+    let dir = bundle(
+        "boots",
+        &[
+            ("plan.toml", PLAN),
+            ("state.json", &state),
+            ("boot/0000/tests/probe.json", probe),
+            ("boot/0001/boot.json", REFUSED),
+            ("boot/0002/boot.json", r#"{ "format": 2 }"#),
+            ("boot/0002/tests/root-checks.json", checks),
+            ("boot/notes/todo.txt", ""),
+        ],
+    );
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    let seqs: Vec<_> = facts.boots.iter().map(|boot| boot.seq).collect();
+    assert_eq!(seqs, [0, 1, 2]);
+    assert!(facts.boots[2].summary.is_none());
+    let reason = facts.boots[2].tests[0].reason.as_deref();
+    assert_eq!(reason, Some("eth0 (<mac>) got no address"));
+    assert_eq!(facts.problems.len(), 3, "{:?}", facts.problems);
+    assert!(facts.problems[0].starts_with("boot/0000/boot.json: "));
+    assert_eq!(
+        facts.problems[1],
+        "boot/0002/boot.json: its format is 2, not 1"
+    );
+    assert_eq!(facts.problems[2], "boot/notes: not a boot's directory");
+    let md = markdown(&facts);
+    for line in [
+        "| 0001 | `hv-release` | hv | `release` | `0123456789ab` `release` +`test-crash` (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: the firmware lists no DMAR |",
+        "| 0002 | - | - | - | - | no boot.json | - | - | - |",
+        "- Boot 0002, `root-checks`: failed: eth0 (<mac>) got no address",
+    ] {
+        assert!(md.contains(line), "{line}\n\nnot in:\n{md}");
+    }
+    let json = serde_json::to_value(&facts).unwrap();
+    assert_eq!(json["boots"][1]["outcome"], "hv-stopped");
+    assert_eq!(json["boots"][1]["hv"]["features"][0], "test-crash");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn flags_what_isnt_its_boots_own() {
+    let mac = "02:00:00:aa:bb:cc";
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let other_run = REFUSED.replace("lab-a-001", "lab-a-000");
+    let leaky = REFUSED.replace("0123456789abcdef0123456789abcdef01234567", mac);
+    let dir = bundle(
+        "own",
+        &[
+            ("plan.toml", PLAN),
+            ("state.json", &state),
+            ("boot/0001/boot.json", &other_run),
+            ("boot/0002/boot.json", &leaky),
+            ("boot/0003", ""),
+            (
+                "boot/0004/boot.json",
+                &REFUSED.replace("\"seq\": 1", "\"seq\": 4"),
+            ),
+            ("boot/0004/tests", ""),
+        ],
+    );
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    let seqs: Vec<_> = facts.boots.iter().map(|boot| boot.seq).collect();
+    assert_eq!(seqs, [1, 2, 4]);
+    let problems = &facts.problems;
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert_eq!(
+        problems[0],
+        "boot/0001/boot.json: its run is lab-a-000, not lab-a-001"
+    );
+    assert_eq!(problems[1], "boot/0002/boot.json: its seq is 1, not 2");
+    assert_eq!(problems[2], "boot/0003: not a boot's directory");
+    assert!(
+        problems[3].starts_with("boot/0004/tests/: "),
+        "{problems:?}"
+    );
+    let out = dir.join("report");
+    write(&bundle, &out).unwrap();
+    let md = fs::read_to_string(out.join("report.md")).unwrap();
+    assert!(!md.contains("02:00:00:aa"), "{md}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A copy of hv's persistent log region, as hvloader writes it, whose boot `boot` wrote `log`.
+fn region(boot: u64, log: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0; SIZE];
+    let check = !(MAGIC ^ boot ^ ((u64::from(VERSION) << 32) | u64::from(PAGES)));
+    for (at, value) in [(0, MAGIC), (16, boot), (24, check)] {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[8..12].copy_from_slice(&VERSION.to_le_bytes());
+    bytes[12..16].copy_from_slice(&PAGES.to_le_bytes());
+    bytes[HEADER..HEADER + log.len()].copy_from_slice(log);
+    let written = u64::try_from(log.len()).unwrap();
+    bytes[HEADER + CAPACITY..].copy_from_slice(&written.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn decodes_each_boots_copy_of_the_log() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let dir = bundle("prevlog", &[("plan.toml", PLAN), ("state.json", &state)]);
+    let log =
+        b"hv: version\x07 0.1.0\nhv: eth0 02:00:00:aa:bb:cc\xff\nhv: SerialNumber\tSNX987654\n\
+                hv: error: hv refuses to start: \x1b\n";
+    let mut cut = region(3, log);
+    cut.pop();
+    let mut bad = region(4, log);
+    bad[24] ^= 1;
+    // A ring that wrapped, whose oldest line lost its start, `hv: SerialNumber `, to newer lines.
+    let mut stream = b"SNX987654\n".to_vec();
+    while stream.len() + 16 <= CAPACITY {
+        stream.extend_from_slice(b"hv: filler\n");
+    }
+    stream.extend_from_slice(b"hv: ");
+    stream.resize(CAPACITY - 1, b'z');
+    stream.push(b'\n');
+    let mut wrapped = region(5, &stream);
+    let twice = u64::try_from(2 * CAPACITY).unwrap();
+    wrapped[HEADER + CAPACITY..].copy_from_slice(&twice.to_le_bytes());
+    let copies = [
+        ("0001", region(3, log)),
+        ("0002", cut),
+        ("0003", bad),
+        ("0004", wrapped),
+    ];
+    for (seq, bytes) in copies {
+        fs::create_dir_all(dir.join(format!("boot/{seq}"))).unwrap();
+        fs::write(dir.join(format!("boot/{seq}/prevlog.bin")), bytes).unwrap();
+    }
+    let bundle = Bundle::load(&dir).unwrap();
+    let copy = bundle.boots[0].prevlog.as_ref().unwrap();
+    let written = u64::try_from(log.len()).unwrap();
+    assert_eq!((copy.boot, copy.written), (3, written));
+    assert!(bundle.boots[1].prevlog.is_none() && bundle.boots[2].prevlog.is_none());
+    let bad: Vec<_> = (bundle.problems.iter())
+        .filter(|problem| problem.contains("prevlog.bin"))
+        .collect();
+    assert_eq!(bad.len(), 2, "{:?}", bundle.problems);
+    assert!(
+        bad[0].starts_with("boot/0002/prevlog.bin: not a "),
+        "{bad:?}"
+    );
+    let out = dir.join("report");
+    // What a report written there before left, from copies that this bundle doesn't have, and
+    // files that only look like it, which stay.
+    let kept = ["notes/prevlog.txt", "0009/notes.md"];
+    for old in ["0002/prevlog.txt", "0009/prevlog.txt"].iter().chain(&kept) {
+        let old = out.join("boot").join(old);
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(old, "hv: old\n").unwrap();
+    }
+    // A link to a boot's directory elsewhere, whose copy isn't the report's to remove.
+    #[cfg(unix)]
+    {
+        fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        fs::write(dir.join("elsewhere/prevlog.txt"), "hv: old\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), out.join("boot/0008")).unwrap();
+    }
+    write(&bundle, &out).unwrap();
+    let text = fs::read_to_string(out.join("boot/0001/prevlog.txt")).unwrap();
+    let shown = "hv: version? 0.1.0\nhv: eth0 <mac>?\nhv: SerialNumber?<serial>\n\
+                 hv: error: hv refuses to start: ?\n";
+    assert_eq!(text, shown);
+    assert!(!out.join("boot/0002").exists());
+    assert!(!out.join("boot/0009/prevlog.txt").exists());
+    assert!(kept.iter().all(|kept| out.join("boot").join(kept).exists()));
+    #[cfg(unix)]
+    assert!(dir.join("elsewhere/prevlog.txt").exists());
+    let text = fs::read_to_string(out.join("boot/0004/prevlog.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("hv: filler"));
+    assert!(!text.contains("SNX"));
+    let md = fs::read_to_string(out.join("report.md")).unwrap();
+    let line = format!(
+        "- Boot 0001 found the log of the region's boot 3, of {written} bytes: `boot/0001/prevlog.txt`"
+    );
+    assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
+    fs::remove_dir_all(&dir).unwrap();
 }

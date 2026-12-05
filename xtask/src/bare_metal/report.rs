@@ -6,14 +6,14 @@
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::Write as _;
+use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::bundle::{Bundle, Step};
+use super::bundle::{self, Boot, Build, Bundle, Step};
 use super::scrub;
 
 #[derive(Serialize)]
@@ -25,6 +25,7 @@ struct Facts<'a> {
     budget_minutes: u64,
     max_boots: u64,
     steps: Vec<StepFacts<'a>>,
+    boots: &'a [Boot],
     problems: &'a [String],
 }
 
@@ -50,11 +51,53 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
         .map(|line| scrub::line(line) + "\n")
         .collect();
     fs::create_dir_all(out).with_context(|| format!("creating {}", out.display()))?;
+    remove_stale_logs(bundle, out)?;
+    for boot in &bundle.boots {
+        let Some(copy) = &boot.prevlog else {
+            continue;
+        };
+        let dir = out.join(format!("boot/{:04}", boot.seq));
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let text: String = (copy.text.lines())
+            .map(|line| scrub::line(line) + "\n")
+            .collect();
+        publish(&dir.join("prevlog.txt"), &text)?;
+    }
     publish(
         &out.join("facts.json"),
         &(serde_json::to_string_pretty(&json)? + "\n"),
     )?;
     publish(&out.join("report.md"), &md)
+}
+
+/// Removes each `boot/<seq>/prevlog.txt` in `out` that a report written there before left and
+/// that `bundle` has no copy for, so that none passes for its evidence. Nothing else goes, and
+/// nothing outside `out`.
+fn remove_stale_logs(bundle: &Bundle, out: &Path) -> Result<()> {
+    let dir = out.join("boot");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).with_context(|| format!("reading {}", dir.display())),
+    };
+    let copies: Vec<_> = (bundle.boots.iter())
+        .filter(|boot| boot.prevlog.is_some())
+        .map(|boot| boot.seq)
+        .collect();
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        // Only a boot's own directory, by the bundle's rule, and never a link to one elsewhere.
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let seq = bundle::seq(&entry.file_name().to_string_lossy());
+        let stale = entry.path().join("prevlog.txt");
+        if !is_dir || seq.is_none_or(|seq| copies.contains(&seq)) || !stale.is_file() {
+            continue;
+        }
+        fs::remove_file(&stale).with_context(|| format!("removing {}", stale.display()))?;
+        // Only an empty directory goes, so one that holds anything else stays.
+        let _ = fs::remove_dir(entry.path());
+    }
+    Ok(())
 }
 
 /// Writes `text` to `path` as the formats write every file: to `<name>.tmp`, flushed, then renamed,
@@ -103,6 +146,7 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
         budget_minutes: bundle.plan.budget_minutes,
         max_boots: bundle.plan.max_boots,
         steps: steps.collect(),
+        boots: &bundle.boots,
         problems: &bundle.problems,
     }
 }
@@ -110,10 +154,10 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
 fn markdown(facts: &Facts) -> String {
     let mut md = format!("# Bare-metal run `{}`\n\n", facts.run);
     let end = facts.end.unwrap_or("none recorded");
-    let (max, budget) = (facts.max_boots, facts.budget_minutes);
+    let (boots, max, budget) = (facts.boots.len(), facts.max_boots, facts.budget_minutes);
     let _ = writeln!(
         md,
-        "- End: {end}\n- Limits: {max} boots, {budget} minutes\n"
+        "- End: {end}\n- Boots: {boots}, of at most {max}, in {budget} minutes\n"
     );
     md += "## Steps\n\n| Step | Stage | Variant | Expect | Result | Boots | First error |\n";
     md += "|---|---|---|---|---|---|---|\n";
@@ -125,17 +169,65 @@ fn markdown(facts: &Facts) -> String {
     } in &facts.steps
     {
         let (name, stage, expect) = (&step.name, &step.stage, &step.expect);
-        // In backticks, as the step's name is, so that the scrubbing never takes a variant named
-        // like a label, such as `serialnumber`, for one.
-        let variant = step
-            .variant
-            .as_deref()
-            .map_or("-".to_owned(), |v| format!("`{v}`"));
-        let (boots, reason) = (seqs(boots), cell(*reason));
+        let (variant, boots, reason) = (code(step.variant.as_deref()), seqs(boots), cell(*reason));
         let _ = writeln!(
             md,
             "| `{name}` | {stage} | {variant} | {expect} | {result} | {boots} | {reason} |"
         );
+    }
+    md += "\n## Boots\n\n| Boot | Step | Stage | Variant | hv | Outcome | Start | End | Reason |\n";
+    md += "|---|---|---|---|---|---|---|---|---|\n";
+    for boot in facts.boots {
+        let _ = write!(md, "| {:04} | ", boot.seq);
+        let Some(s) = &boot.summary else {
+            md += "- | - | - | - | no boot.json | - | - | - |\n";
+            continue;
+        };
+        let hv = s.hv.as_ref().map_or_else(|| "-".to_owned(), build);
+        let next = if s.written_by == "next-boot" {
+            " (from the next boot)"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            md,
+            "{} | {} | {} | {hv} | {}{next} | {} | {} | {} |",
+            code(s.step.as_deref()),
+            s.stage,
+            code(s.variant.as_deref()),
+            s.outcome,
+            or_none(s.start.as_deref()),
+            or_none(s.end.as_deref()),
+            cell(s.reason.as_deref()),
+        );
+    }
+    md += "\n## Tests that didn't pass\n\n";
+    let failed: Vec<_> = (facts.boots.iter())
+        .flat_map(|boot| boot.tests.iter().map(move |test| (boot.seq, test)))
+        .filter(|(_, test)| test.result != "passed")
+        .collect();
+    for (seq, test) in &failed {
+        let (name, result) = (&test.test, &test.result);
+        let reason = or_none(test.reason.as_deref());
+        let _ = writeln!(md, "- Boot {seq:04}, `{name}`: {result}: {reason}");
+    }
+    if failed.is_empty() {
+        md += "None.\n";
+    }
+    md += "\n## hv's persistent log\n\n";
+    let copies: Vec<_> = (facts.boots.iter())
+        .filter_map(|boot| boot.prevlog.as_ref().map(|copy| (boot.seq, copy)))
+        .collect();
+    for (seq, copy) in &copies {
+        let (boot, written) = (copy.boot, copy.written);
+        let _ = writeln!(
+            md,
+            "- Boot {seq:04} found the log of the region's boot {boot}, of {written} bytes: \
+             `boot/{seq:04}/prevlog.txt`"
+        );
+    }
+    if copies.is_empty() {
+        md += "None.\n";
     }
     md += "\n## Problems reading the bundle\n\n";
     for problem in facts.problems {
@@ -147,8 +239,32 @@ fn markdown(facts: &Facts) -> String {
     md
 }
 
+/// A variant's build, shortly: its commit's first 12 digits, its profile and features, and
+/// whether the tree had changes beyond the commit.
+fn build(build: &Build) -> String {
+    // Scrubbed whole before it's cut short, which could otherwise leave a fragment that the
+    // output's scrubbing no longer recognizes.
+    let commit = scrub::line(&build.commit);
+    let commit = commit.get(..12).unwrap_or(&commit);
+    // Each name in backticks, as in `code`.
+    let mut text = format!("`{commit}` {}", code(build.profile.as_deref()));
+    for feature in &build.features {
+        let _ = write!(text, " +`{feature}`");
+    }
+    if build.dirty {
+        text += " (dirty)";
+    }
+    text
+}
+
 fn or_none(text: Option<&str>) -> &str {
     text.unwrap_or("-")
+}
+
+/// A name in backticks, as every step's, variant's, and test's is, so that the scrubbing never
+/// takes one named like a label, such as `serialnumber`, for a label.
+fn code(text: Option<&str>) -> String {
+    text.map_or_else(|| "-".to_owned(), |text| format!("`{text}`"))
 }
 
 fn seqs(boots: &[u32]) -> String {

@@ -15,13 +15,15 @@
 //! than kick itself. A CPU that wasn't online when the protocol started takes no part: it never
 //! runs a partition, and whoever runs a purge round purges for it.
 //!
-//! An NMI can interrupt the CPU's own use of its dispatcher, in `enter`. The CPU marks itself busy
-//! meanwhile, and an NMI that finds it busy leaves its work to it: the CPU serves the protocol as
-//! soon as it's done. This rests on how NMIs run: each one runs to completion between two of the
-//! CPU's instructions, and NMIs don't nest. Both mark the CPU busy with a read-modify-write, which
-//! reads the flag that the last one to use the dispatcher cleared, so that use ends before the next
-//! one starts. The CPU's own read must find the flag clear, and hv stops otherwise: a nested use
-//! would leave the CPU's own work behind it.
+//! An NMI can interrupt the CPU's own use of its dispatcher, in `enter`, or its walk of the EPT of
+//! the partition that it publishes (`withheld`). The CPU marks itself busy meanwhile, and an NMI
+//! that finds it busy leaves its work to it: the CPU serves the protocol as soon as it's done. So a
+//! walking CPU acks no unmap before its walk ends, and no table that the walk may reach goes back
+//! to the pool meanwhile. This rests on how NMIs run: each one runs to completion between two of
+//! the CPU's instructions, and NMIs don't nest. Both mark the CPU busy with a read-modify-write,
+//! which reads the flag that the last one to use the dispatcher cleared, so that use ends before the
+//! next one starts. The CPU's own read must find the flag clear, and hv stops otherwise: a nested
+//! use would leave the CPU's own work behind it.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -49,7 +51,7 @@ struct Local {
     published: AtomicU32,
     /// The CPU has entered a partition, so its TLB may cache EPT translations.
     ran: AtomicBool,
-    /// The CPU uses its dispatcher, so an NMI leaves its work to it.
+    /// The CPU uses its dispatcher, or walks its partition's EPT, so an NMI leaves its work to it.
     busy: AtomicBool,
     /// An NMI found the CPU busy.
     deferred: AtomicBool,
@@ -166,6 +168,29 @@ pub fn enter(p: u16) -> bool {
     };
     settle(local, shared, index);
     entered.is_ok()
+}
+
+/// Runs `walk`, a walk of the EPT of the partition that this CPU publishes that takes no lock,
+/// while the CPU holds its side of the protocol back: an NMI meanwhile leaves its purge and
+/// refresh to the CPU, which serves them as soon as the walk ends. So the CPU acks no unmap before
+/// the walk ends, and an unmap's tables, which stay in the pool until every CPU that runs the
+/// partition has acked, outlast the walk. Without the protocol, or on a CPU that takes no part,
+/// which runs no partition, it only runs `walk`.
+pub fn withheld<T>(walk: impl FnOnce() -> T) -> T {
+    let Some(shared) = shared() else {
+        return walk();
+    };
+    let index = percpu::current().index as usize;
+    let local = &LOCALS[index];
+    if !local.member.load(Ordering::Relaxed) {
+        return walk();
+    }
+    if local.busy.swap(true, Ordering::SeqCst) {
+        stop::fatal(|| error!("shootdown: CPU {index} nests uses of its dispatcher"));
+    }
+    let seen = walk();
+    settle(local, shared, index);
+    seen
 }
 
 /// Serves this CPU's side of the protocol after an NMI: it purges the TLB if a retirement asked,
