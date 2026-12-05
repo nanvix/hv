@@ -518,33 +518,76 @@ is `passed`, `failed`, `timeout`, or `skipped`.
 
 #### The probe's predictions: `probe/predict.json`
 
-The probe runs hv's own refusal checks on the machine's records, and lists them in the order that hv runs them:
+The probe runs hv's own refusal checks on the machine's records, and lists them in the order that hv runs them,
+abridged here:
 
 ```json
 {
   "format": 1,
   "checks": [
-    { "id": "x2apic", "verdict": "pass", "stops": true, "message": null, "detail": null },
-    { "id": "vtd-catch-all", "verdict": "refuse", "stops": true, "message": "hv refuses …", "detail": "…" }
+    { "id": "bootinfo", "verdict": "unknown", "stops": true, "message": null, "detail": "…" },
+    { "id": "dmar-units", "verdict": "refuse", "stops": true, "message": "hv refuses to start: …", "detail": "…" },
+    { "id": "x2apic", "verdict": "pass", "stops": true, "message": null, "detail": null }
   ],
   "children_on_every_cpu": true,
   "cpus_without_children": []
 }
 ```
 
-- `verdict` is `pass`, `refuse`, or `unknown`, which marks a check that only hvloader's record can decide, such as
-  the frame table's: the replay decides it.
-- `stops` says whether the check's refusal stops hv. Each one does, except those that only keep the root from
-  booting, after which hv runs on without it.
-- `message` is the line that hv would log, after `hv: error: `.
+- `id` names the check, as the table below does.
+- `verdict` is `pass`, `refuse`, or `unknown`. A check is `unknown` when the native boot's records can't decide it:
+  it needs BootInfo, which only a boot of hv's record holds, as the frame table's does, or only the hardware decides
+  it, as whether a unit turns firmware's invalidation queue off. `detail` says why.
+- `stops` says whether the check's refusal stops hv. Each one does but three: after `survey-smt`'s and
+  `survey-cpus`', hv runs on with fewer root vCPUs or CPUs, and after `acpi-root-view`'s, without a root.
+- `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing.
 - `children_on_every_cpu` says whether every CPU enumerates the same IA32_SPEC_CTRL controls as the bootstrap
   processor, which hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by
   x2APIC ID.
 
+The checks, in hv's order:
+
+| Id | What hv checks |
+|---|---|
+| `bootinfo` | BootInfo's magic and version, then its validation against the memory map and the root's command line, then the sort of the map's regions. A wrong magic or version has no message: hv stops before its log starts |
+| `locks-host-bridge` | hv's lock table knows the host bridge (00:00.0) by its vendor and device IDs |
+| `locks-closed` | Firmware closed every lock that the table lists for that host bridge, both the configuration-space bits and the MSRs, read on the bootstrap processor. An MSR whose RDMSR faults counts as open |
+| `locks-smrr-tseg` | The bootstrap processor's SMRR is valid and covers TSEG (TSEGMB up to BGSM) |
+| `acpi-tables` | hv's boot lookup: the RSDP, the root table (the XSDT, else the RSDT), and each table that it lists, up to the last of the MADT, FADT, HPET, and DMAR (all of them, if one is missing), lie whole in the ACPI regions and sum to zero; the firmware lists a MADT; and the MADT, FADT, and HPET parse |
+| `survey-smt` | CPUID gives the SMT level. Without it, only the bootstrap processor runs a root vCPU |
+| `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on. Past that, hv leaves the others out |
+| `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
+| `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; and, unless it sets HW_REDUCED_ACPI, its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
+| `dmar-present` | The firmware lists a DMAR |
+| `dmar-table` | The DMAR parses |
+| `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |
+| `dmar-unit-count` | At most 1024 units, the status words that one frame holds |
+| `dmar-unit-window` | Each unit's registers end inside the entry identity map |
+| `frame-table` | hv's frame table over the memory map, hv's ranges from BootInfo, the RMRRs, and the units' registers, below the physical-address limit that CPUID gives, capped at the root EPT's width |
+| `vtd-pool-reach` | The DMAR's host address width is at least 12 bits and covers the boot pool |
+| `vtd-clflush` | The bootstrap processor has CLFLUSH |
+| `vtd-units` | Before hv touches a unit, each one fits the identity domain: a host address width of 12 to 52 bits that covers the domain's tables, 4-level tables, the domain's page sizes, and a guest address width (MGAW) that covers the frames below the domain's bound |
+| `vtd-domain-pool` | The identity domain's tables and the context tables fit in the boot pool |
+| `vtd-takeover` | hv takes over each unit, from the last to the first: the unit's queue, status word, and root table lie within its host address width; it needs no write-buffer flushing, isn't in caching mode, drains, and has queued invalidation, 4-level tables, and an MGAW of 30 bits or more; its fault-recording registers lie inside its page; firmware's invalidation queue, if it's on, is fully fetched and then turns off; and the unit finishes hv's commands in time. One id covers them all, since hv checks them unit by unit |
+| `root-mtrrs` | The processor has at most 16 variable MTRRs (IA32_MTRRCAP.VCNT), as many as the root has. A processor without MTRRs passes |
+| `root-maxphyaddr` | The processor's MAXPHYADDR (CPUID.80000008H:EAX[7:0]) is 32 to 52 bits, as the root's MTRRs need |
+| `root-ept` | The root's EPT covers the frame table, and its tables fit in the boot pool |
+| `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
+| `x2apic` | The bootstrap processor has an x2APIC |
+| `locks-smrr-cpus` | Each AP's IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK equal the bootstrap processor's |
+
+The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
+pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
+warns about the locks' checks, and with `unsafe_vtd_without_catch_all`, it needs no catch-all unit. hv's other stops
+depend on hv.toml and on what its boot pool has left, rather than on the machine, and have no id: the deposit pool's
+and the partition table's refusals, and the boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or
+the APs' trampoline.
+
 The report compares the checks with hv's log in order, up to the first refusal that stopped hv, since hv runs no
 check after it. A predicted refusal that hv didn't log is a mismatch, and so is a refusal that hv logged where the
-probe predicted `pass`. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the
-report matches the predictions' IDs with.
+probe predicted `pass`. A predicted refusal without a message matches a boot of hv that logged nothing, and the
+report shows a refusal that no check names as unpredicted. hv's log names CPUs by hv's own index, and gives each
+one's x2APIC ID at boot, which the report matches the predictions' IDs with.
 
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.

@@ -186,8 +186,10 @@ struct Processor {
     online_capable: bool,
 }
 
-/// Writes acpi/<file>.bin for every table that Linux lists, and acpi.json.
+/// Writes acpi/<file>.bin for every table that Linux lists, and acpi.json, into an emptied acpi/:
+/// no dump from an earlier run in the same `--out` outlives this run's.
 pub fn collect(ctx: &Ctx) -> Result<()> {
+    ctx.out.clear("acpi")?;
     let listed = (files(ctx, TABLES)?)
         .with_context(|| format!("{TABLES} doesn't exist: Linux found no ACPI tables"))?;
     let dynamic = files(ctx, &format!("{TABLES}/dynamic"))?.unwrap_or_default();
