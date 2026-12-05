@@ -14,8 +14,8 @@ use vstd::prelude::*;
 
 use super::mmio::Bus;
 use super::regs::{
-    CMD_BUF, CONTROL, DEV_TAB, EFR, EFR2, EVENT_OVERFLOW, EVT_LOG, EXCL_BASE, EXCL_LIMIT, Features,
-    STATUS, control_on, features,
+    CMD_BUF, CONTROL, DEV_TAB, EFR, EFR2, EVENT_LOG_INT, EVENT_OVERFLOW, EVT_LOG, EXCL_BASE,
+    EXCL_LIMIT, Features, STATUS, control_on, features,
 };
 
 #[cfg(test)]
@@ -130,9 +130,11 @@ impl<B: Bus> Regs<B> {
     /// Quiesces an IOMMU that isn't on, as §2.4's and §2.5's restart procedures do: writes the
     /// control register with IommuEn, CmdBufEn, and EventLogEn clear and its other bits as read,
     /// then reads the status register until CmdBufRun and EventLogRun are both clear, at most
-    /// `QUIESCE_POLLS` times, and clears a stale EventOverflow (write 1 to clear). It returns
-    /// whether the Run bits cleared; if not, the caller refuses the IOMMU. hv never quiesces an
-    /// IOMMU that firmware left on: that would open a window for DMA, so hv refuses it instead.
+    /// `QUIESCE_POLLS` times, and clears a stale EventOverflow and EventLogInt (write 1 to clear),
+    /// which firmware's logging may have left set: QEMU's IOMMU ignores a new event log base while
+    /// EventLogInt is set. It returns whether the Run bits cleared; if not, the caller refuses the
+    /// IOMMU. hv never quiesces an IOMMU that firmware left on: that would open a window for DMA,
+    /// so hv refuses it instead.
     #[verifier::external_body]
     pub fn quiesce(&mut self) -> (quiet: bool)
         requires
@@ -148,7 +150,7 @@ impl<B: Bus> Regs<B> {
         let mut polls = 0;
         while polls < QUIESCE_POLLS {
             if self.bus.read64(STATUS) & RUNS == 0 {
-                self.bus.write64(STATUS, EVENT_OVERFLOW);
+                self.bus.write64(STATUS, EVENT_OVERFLOW | EVENT_LOG_INT);
                 return true;
             }
             polls += 1;
