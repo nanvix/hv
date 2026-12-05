@@ -54,6 +54,7 @@ pub(super) proof fn lemma_new<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iomm
         forall|p: nat| #[trigger] t.vps.phase(p) is None,
         forall|p: nat| #[trigger] t.vps.vps(p).is_empty(),
         forall|p: nat| #[trigger] t.vps.metadata(p).is_empty(),
+        A::bound() <= V::nested_bound(),
     ensures
         t.refines(s),
 {

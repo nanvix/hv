@@ -21,6 +21,8 @@ use vstd::prelude::*;
 use hv_virt::block::ControlBlock;
 use hv_virt::signal::ApSignal;
 
+#[cfg(verus_only)]
+use super::{CODE_ATTRIBUTES, Init, SEGMENT_ATTRIBUTES};
 use super::{Local, Next, Pending, apply};
 
 #[cfg(verus_keep_ghost)]
@@ -294,14 +296,18 @@ pub fn park<B: ControlBlock, L: Local, W: Wait>(
     local: &mut L,
     bsp: bool,
     signature: u32,
+    cs: u64,
     wait: &W,
 ) -> (next: Next)
+    requires
+        cs == SEGMENT_ATTRIBUTES || cs == CODE_ATTRIBUTES,
     ensures
         next is Enter ==> !(final(block).guest().activity is WaitForSipi),
         next is Enter ==> final(block).guest() == run(
             old(block).guest(),
             final(taker).taken().skip(old(taker).taken().len() as int),
             signature,
+            Init { cr4: B::spec_fixed().cr4, cs },
         ),
         next is Reset ==> bsp,
         !(next is Park),
@@ -322,10 +328,12 @@ pub fn park<B: ControlBlock, L: Local, W: Wait>(
             start == old(taker).taken(),
             taker.latch() == old(taker).latch(),
             start.is_prefix_of(taker.taken()),
+            cs == SEGMENT_ATTRIBUTES || cs == CODE_ATTRIBUTES,
             block.guest() == run(
                 old(block).guest(),
                 taker.taken().skip(start.len() as int),
                 signature,
+                Init { cr4: B::spec_fixed().cr4, cs },
             ),
     {
         let ghost before = taker.taken();
@@ -334,15 +342,17 @@ pub fn park<B: ControlBlock, L: Local, W: Wait>(
         proof {
             let got = taker.taken().skip(before.len() as int);
             proofs::lemma_taken_since(start, before, taker.taken());
-            super::proofs::lemma_summary(g, got, signature);
+            let i = Init { cr4: B::spec_fixed().cr4, cs };
+            super::proofs::lemma_summary(g, got, signature, i);
             proofs::lemma_run_append(
                 old(block).guest(),
                 before.skip(start.len() as int),
                 got,
                 signature,
+                i,
             );
         }
-        let next = apply(block, local, bsp, p, signature);
+        let next = apply(block, local, bsp, p, signature, cs);
         match next {
             Next::Park => wait.wait(taker.latch),
             _ => return next,
