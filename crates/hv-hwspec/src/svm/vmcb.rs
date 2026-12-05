@@ -3,15 +3,22 @@
 
 //! The virtual machine control block (VMCB, APM Vol. 2 Appendix B): its control area, which holds
 //! the intercept vectors and the controls that VMRUN reads and #VMEXIT writes (Table B-1), and its
-//! state-save area, which holds the guest state that VMRUN loads and #VMEXIT saves (Table B-2), for
-//! guests without SEV-ES, whose state lives in a separate VMSA instead.
+//! state-save area (Table B-2), for guests without SEV-ES, whose state lives in a separate VMSA
+//! instead. The state-save area holds both the guest state that VMRUN loads and #VMEXIT saves
+//! (§15.5.1, §15.6) and the state that only VMLOAD loads and VMSAVE saves: FS, GS, TR, and LDTR
+//! with their hidden state, KernelGsBase, STAR, LSTAR, CSTAR, SFMASK, and the SYSENTER MSRs
+//! (§15.5.2).
 //!
 //! Each field has the width and meaning that the tables give it. A word that the tables divide
 //! into bit fields stays whole here, and the models that read its bits name them. `Control` and
-//! `Save` leave out the reserved bytes and the fields of features that the models leave out, such
-//! as the AVIC's tables, SEV-ES's VMSA, page-modification logging, and the save area's
-//! performance-counter, LBR-stack, IBS, and FRED state; the models that use the VMCB require
-//! those features' enables to be 0.
+//! `Save` leave out the reserved bytes and the fields of features that the models leave out: the
+//! AVIC's tables, SEV-ES's VMSA, page-modification logging, and the save area's
+//! performance-counter, LBR-stack, IBS, and FRED state; in the control area, 058h's bits 40
+//! (ALLOW_LARGER_RAP) and 41 (CLEAR_RAP), which `guest_asid` and `tlb_control` don't hold,
+//! UPDATE_IRR (134h), ESMTP_TIMEOUT_CTL (148h), REQUESTED_IRR (150h), EXITINTDATA (170h),
+//! EVENTINJDATA (178h), ALLOWED_PERF_CTL0 to 5 (180h to 1A8h), and ALLOWED_PERF_CTL_MASK (1C0h).
+//! The models that use the VMCB require those features' enables to be 0, and `svm::vmrun` the
+//! bytes that the structs leave out to be zero.
 
 use vstd::prelude::*;
 
@@ -30,9 +37,9 @@ pub struct Control {
     /// 008h, vector 2: bit n intercepts exception vector n.
     pub intercept_exceptions: u32,
     /// 00Ch, vector 3: the intercepts of INTR, NMI, SMI, INIT, and VINTR, of CR0 writes that
-    /// change bits other than TS and MP, of descriptor-table register accesses, of RDTSC to INVLPGA,
-    /// of IN and OUT through the IOPM (bit 27), of RDMSR and WRMSR through the MSRPM (bit 28), of
-    /// task switches, FERR freezes, and shutdown events.
+    /// change bits other than TS and MP, of reads and writes of IDTR, GDTR, LDTR, and TR, of RDTSC
+    /// to INVLPGA, of IN and OUT through the IOPM (bit 27), of RDMSR and WRMSR through the MSRPM
+    /// (bit 28), of task switches, FERR freezes, and shutdown events.
     pub intercept_misc1: u32,
     /// 010h, vector 4: the intercepts of VMRUN (bit 0), VMMCALL, VMLOAD, VMSAVE, STGI, CLGI,
     /// SKINIT, RDTSCP, ICEBP, WBINVD and WBNOINVD, MONITOR, MWAIT, XSETBV, and RDPRU, and the
@@ -217,7 +224,8 @@ pub open spec fn attr_dpl(a: u16) -> u64 {
     bits(a as u64, 6, 5)
 }
 
-/// P, bit 7: present; 0 for a null segment.
+/// P, bit 7: present; 0 for a null segment, where the segment register can be null: CS and TR are
+/// never null, so the processor ignores their P after #VMEXIT (§15.5.1).
 pub open spec fn attr_p(a: u16) -> bool {
     bit(a as u64, 7)
 }

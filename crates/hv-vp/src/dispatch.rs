@@ -29,21 +29,25 @@ use hv_virt::processor::Processor;
 use crate::child::{Host, Stop, delivery_ok, run, take_event};
 use crate::directory::Records;
 use crate::directory::slot::{Claim, Observed, Slot};
+use crate::exits::{MsrRules, msrs_loadable};
 #[cfg(verus_only)]
 use crate::inputs::lemma_kept_idle;
 use crate::inputs::{restore, take};
 use crate::record::Record;
+#[cfg(verus_only)]
+use crate::record::spec::{checkable, ready};
 
 #[cfg(test)]
 mod tests;
 
 verus! {
 
-/// The VP tag of every child's VP (VMX: their VPID). The root's VPs have their own.
-pub const CHILD_VPID: u64 = 2;
+/// The VP tag of every child's VP (VMX: their VPID; SVM: hv-svm maps it to an ASID on each CPU). The
+/// root's VPs have their own.
+pub const CHILD_VP_TAG: u64 = 2;
 
 /// What CPU `cpu` remembers of the children that it ran: the key of the VP that it ran last,
-/// whose translations it may hold under `CHILD_VPID`. A CPU has one binding, which every dispatch
+/// whose translations it may hold under `CHILD_VP_TAG`. A CPU has one binding, which every dispatch
 /// on it takes, so `last` names the last VP that ran on the CPU: the flush decision relies on
 /// that, and a second binding for the same CPU would miss the VPs that ran through the other one
 /// (DispatchVp's glue keeps one binding per CPU, which only that CPU uses).
@@ -61,15 +65,16 @@ pub enum Refusal {
     Inputs,
     /// The VP shut down, as on a triple fault, and its VMM hasn't made it active again.
     Shutdown,
-    /// The VP's control block fails the entry checks, or its guest is in 32-bit PAE paging mode
-    /// (`pae_paging`).
+    /// The VP's control block fails the entry checks, its guest is in 32-bit PAE paging mode
+    /// (`pae_paging`), or its switched MSRs hold values that the CPUs wouldn't load
+    /// (`exits::msrs_loadable`).
     Invalid,
     /// The VP has both a delivery to redo and a pending exception event (`child::both_pending`).
     Events,
 }
 
 impl Binding {
-    /// The CPU may hold translations under `CHILD_VPID` that aren't current for the VP of key
+    /// The CPU may hold translations under `CHILD_VP_TAG` that aren't current for the VP of key
     /// `key` that last ran on `last_cpu`: another VP ran on it last, or the VP ran elsewhere
     /// since, or its registers were set.
     pub fn stale(&self, key: u64, last_cpu: Option<u64>) -> (s: bool)
@@ -118,7 +123,8 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// runs it until hv returns the CPU to the root, with the partition's TSC offset that `host` gives
 /// before each entry. It holds the VP while it takes the VMM's inputs for the dispatch and checks
 /// the VP: not shut down, not in 32-bit PAE paging mode (`pae_paging`), its first delivery one that
-/// VM entry can make (`child::delivery_ok`), and its control block, with the VMM's register-page
+/// VM entry can make (`child::delivery_ok`), its switched MSRs ones that the CPUs, with rules
+/// `rules`, take (`exits::msrs_loadable`), and its control block, with the VMM's register-page
 /// fields in it, passes the entry checks. It runs the VP only if the inputs are valid and the
 /// checks pass, with the state that hv switches in software switched to the VP's for the run; if it
 /// refuses the VP once it took the VMM's fields, `inputs::restore` puts back what they replaced, so
@@ -142,6 +148,7 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     slot: &Slot<Record<P::Block>, M>,
     key: u64,
     host: &mut H,
+    rules: MsrRules,
     Ghost(caps): Ghost<Caps>,
 ) -> (r: Dispatched<P::Block, M>)
     requires
@@ -189,7 +196,8 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
                                 lemma_kept_idle(before, *rec, caps);
                             }
                             let refused = if pae_paging(&rec.block) || !cpu.check(&rec.block)
-                                || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0) {
+                                || !delivery_ok(rec.block.reg(Reg::Cr0), rec.redo, rec.event0)
+                                || !msrs_loadable(&rec.msrs, rules) {
                                 Some(Refusal::Invalid)
                             } else if !take_event(rec) {
                                 Some(Refusal::Events)
@@ -222,14 +230,29 @@ pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     let mut claim = slot.run(claim, binding.cpu);
     let stop = {
         let rec = claim.get_mut();
+        // A checkable record stays checkable through the run: loading and clearing the block keep
+        // its guest state, canonical form, and filter, the host's switch keeps the block, and the
+        // run keeps it checkable (`child::run`).
+        let ghost ok = checkable(*rec, caps);
         cpu.load(&mut rec.block);
+        proof {
+            assert(ok ==> checkable(*rec, caps));
+        }
         if binding.stale(key, rec.last_cpu) {
-            cpu.flush(Flush::Vp(CHILD_VPID));
+            cpu.flush(Flush::Vp(CHILD_VP_TAG));
         }
         host.enter(rec);
         let (stop, handled, entered) = run(cpu, rec, host);
         host.leave(rec);
+        let ghost left = rec.block;
         cpu.clear(&mut rec.block);
+        proof {
+            assert(ok ==> checkable(*rec, caps)) by {
+                if ok {
+                    assert(ready(left, caps));
+                }
+            }
+        }
         rec.last_cpu = Some(binding.cpu);
         if entered {
             slot.count(matches!(stop, Stop::Interrupted), handled);
