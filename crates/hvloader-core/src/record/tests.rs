@@ -1,7 +1,19 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::smrr_elsewhere;
+use super::{mtrrs, smrr_elsewhere};
+
+#[test]
+fn lists_the_mtrrs_that_ia32_mtrrcap_reports() {
+    // QEMU's 508H: the fixed ranges, write-combining, and 8 variable ranges.
+    let all: Vec<u32> = mtrrs(0x508).collect();
+    assert_eq!(all.len(), 1 + 11 + 16);
+    assert_eq!(all[..2], [0x2ff, 0x250]);
+    assert_eq!(all[11..13], [0x26f, 0x200]);
+    assert_eq!(all.last(), Some(&0x20f));
+    // Without the fixed ranges' bit, the pairs follow IA32_MTRR_DEF_TYPE.
+    assert!(mtrrs(0x2).eq([0x2ff, 0x200, 0x201, 0x202, 0x203]));
+}
 
 #[test]
 fn finds_the_processors_whose_smrr_isnt_at_the_ia32_msrs() {
