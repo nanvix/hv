@@ -440,6 +440,11 @@ fn finds_each_boot_of_hvs_log() {
     let bundle = Bundle::load(&dir).unwrap();
     let copy = bundle.boots[1].prevlog.as_ref().unwrap();
     assert_eq!(copy.text, "hv: older\nhv: cut sh");
+    let out = dir.join("report");
+    write(&bundle, &out).unwrap();
+    let shown = fs::read_to_string(out.join("boot/0001/prevlog.txt")).unwrap();
+    let cut = "hv: cut sh\n[report: the copy ends in the middle of the record above]\n";
+    assert!(shown.ends_with(cut), "{shown}");
     let facts = facts(&bundle);
     let logs: Vec<_> = (facts.logs.iter())
         .map(|log| {
