@@ -16,7 +16,10 @@
 //! legacy 32-bit and PAE paging, whose PDPEs a nested-paging guest reads on demand (§15.25.11).
 //! What the walk writes, the accessed and dirty bits of the guest's entries and of the nested
 //! entries, is `guest_walk_writes`: only in entries that the walk read, the guest's through nested
-//! translations that permit a write.
+//! translations that permit a write. Of the guest's own controls that x64 paging's walk leaves out
+//! (`paging`), it excludes CET's shadow-stack accesses and Upper Address Ignore
+//! (`guest_paging_modeled`), and leaves out protection keys, which only add guest page faults
+//! (§5.6.7): with CR4.PKE, `guest_access` over-approximates what the guest reaches.
 //!
 //! *Reading:* the APM calls Fn8000_0008_EAX[23:16] the "maximum guest physical address size", which
 //! "applies only to guests using nested paging", PhysAddrSize standing in when it's 0 (Vol. 3
@@ -48,9 +51,13 @@ pub mod proofs;
 
 verus! {
 
-/// Whether guest state `s`'s paging is within the model: off, with CR0.PG clear, or long mode.
+/// Whether guest state `s`'s paging is within the model: off, with CR0.PG clear, or long mode; and
+/// neither CR4.CET (bit 23), whose shadow-stack accesses have their own checks (§5.7.3), nor
+/// EFER.UAIE (bit 20), with which some references skip the canonical check of bits 63:57 (§5.10).
 pub open spec fn guest_paging_modeled(s: Save) -> bool {
-    !bit(s.cr0, 31) || long_mode(s)
+    &&& !bit(s.cr0, 31) || long_mode(s)
+    &&& !bit(s.cr4, 23)
+    &&& !bit(s.efer, 20)
 }
 
 /// The paging mode of a guest in long mode with state-save area `s`, whose CR0, CR4, and EFER are
