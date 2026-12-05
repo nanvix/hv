@@ -22,12 +22,10 @@
 //! doesn't support, or an exit that both interrupted a delivery and needs another.
 
 use hv_hwspec::svm::caps::SvmCaps;
-use hv_hwspec::svm::exit::{VMEXIT_IRET, VMEXIT_NMI};
 #[cfg(verus_keep_ghost)]
 use hv_hwspec::svm::exit::save_defined;
+use hv_hwspec::svm::exit::{VMEXIT_IRET, VMEXIT_NMI};
 use hv_virt::block::ControlBlock;
-#[cfg(verus_keep_ghost)]
-use hv_virt::caps::Caps;
 use hv_virt::event::Injection;
 use hv_virt::exit::{Exit, ExitInfo};
 use hv_virt::guest::Reg;
@@ -37,9 +35,9 @@ use vstd::prelude::*;
 use vstd::raw_ptr::ptr_ref;
 
 use super::Block;
+use super::events::insn_matches;
 #[cfg(verus_keep_ghost)]
 use super::events::spec::rewinds;
-use super::events::insn_matches;
 use crate::decode::decode;
 use crate::exits::decode::{Decoded, decode as decode_exit};
 use crate::exits::{Handled, insn};
@@ -47,6 +45,8 @@ use crate::step::{self, Armed, Finished};
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+#[cfg(verus_keep_ghost)]
+pub mod spec;
 #[cfg(test)]
 mod tests;
 
@@ -90,29 +90,19 @@ impl Block {
 
     /// Routes the block's exit, whose code the VMCB holds, with the bytes `bytes` at the guest's
     /// RIP where `needs_bytes` asks for them, on a processor with capabilities `caps`, after an entry
-    /// that stepped the guest if `armed`. Every route but `PutBack` leaves the view as a run of the
-    /// guest could (hv-virt's `ran`), but for what the plan injects next; and an exit that it
-    /// reports is well formed, one that the block allows, and leaves no injection planned.
+    /// that stepped the guest if `armed` (`spec::routed`): every route but `PutBack` leaves the view
+    /// as a run of the guest could (hv-virt's `ran`), but for what the plan injects next, and an
+    /// exit that it reports is well formed, one that the block allows, and leaves no injection
+    /// planned.
     pub fn route(&mut self, caps: &SvmCaps, armed: Option<Armed>, bytes: &[u8]) -> (r: Route)
         requires
             save_defined(old(self).page().control.exit_code),
             bytes.len() <= 15,
         ensures
-            final(self).placement() == old(self).placement(),
-            old(self).canonical() ==> final(self).canonical(),
-            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
-            !(r is PutBack) ==> ran(
-                old(self).guest(),
-                Guest { injection: None, ..final(self).guest() },
-            ),
-            r matches Route::Report(info) ==> {
-                &&& info.wf()
-                &&& old(self).guest().allows_exit(info.exit)
-                &&& final(self).guest().injection is None
-            },
-            r is Step ==> final(self).guest().injection is None,
+            spec::kept(*old(self), *final(self)),
+            spec::routed(old(self).guest(), *final(self), r),
     {
-        let ghost g0 = self.guest();
+        let ghost b0 = *self;
         proof {
             use_type_invariant(&*self);
         }
@@ -124,73 +114,145 @@ impl Block {
             c.exit_int_info,
         );
         let kicked = self.kicked();
+        let i = match self.take_events(code, events, bytes) {
+            Some(i) => i,
+            None => return Route::PutBack,
+        };
+        if let Some(a) = armed {
+            let ghost g1 = self.guest();
+            let f = step::finish(self, a, code, info1, info2);
+            proof {
+                proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
+            }
+            match f {
+                Finished::Again => return self.again(Ghost(b0), i, true),
+                Finished::Deliver(e) => return match i {
+                    None => self.again(Ghost(b0), Some(e), true),
+                    Some(_) => Route::PutBack,
+                },
+                Finished::Exit => {},
+            }
+        }
+        if let Some(r) = self.own(Ghost(b0), i, code, kicked, bytes) {
+            return r;
+        }
+        self.decoded(Ghost(b0), caps, i, code, info1, info2, bytes)
+    }
+
+    /// Takes in what the exit with code `code` and EXITINTINFO `events` left of the guest's events
+    /// (`note_exit`), with the instruction at RIP where the exit interrupted the delivery of a
+    /// software event of the guest's own, and returns the event whose delivery it interrupted, or
+    /// None, changing nothing, where the bytes at RIP don't raise that event.
+    fn take_events(&mut self, code: u64, events: u64, bytes: &[u8]) -> (i: Option<
+        Option<Injection>,
+    >)
+        requires
+            save_defined(code),
+            bytes.len() <= 15,
+        ensures
+            spec::kept(*old(self), *final(self)),
+            i is Some ==> ran(old(self).guest(), final(self).guest()),
+            final(self).spec_kicked() == old(self).spec_kicked(),
+    {
         let insn = if self.needs_insn(events) {
             let mode = self.mode();
             match decode(&mode, bytes) {
                 Some(d) => {
                     if !insn_matches(events, &d) {
-                        return Route::PutBack;
+                        return None;
                     }
                     Some(d)
                 },
-                None => return Route::PutBack,
+                None => return None,
             }
         } else {
             None
         };
-        let ghost (entry_rip, rip, rewind_rip) = (
+        let ghost (g, entry_rip, rip, rewind_rip) = (
+            self.guest(),
             self.entry_rip(),
             self.page().save.rip,
             self.rewind_rip(),
         );
         let i = self.note_exit(events, code, insn);
         proof {
-            proofs::lemma_noted(g0, self.guest(), rewinds(g0, entry_rip, rip, events), rewind_rip);
-            proofs::lemma_ran_allows(g0, self.guest());
+            proofs::lemma_noted(g, self.guest(), rewinds(g, entry_rip, rip, events), rewind_rip);
         }
-        if let Some(a) = armed {
-            let ghost g1 = self.guest();
-            let f = step::finish(self, a, code, info1, info2);
-            proof {
-                proofs::lemma_ran_trans(g0, g1, self.guest());
-                proofs::lemma_ran_allows(g0, self.guest());
-            }
-            match f {
-                Finished::Again => return self.again(i, true),
-                Finished::Deliver(e) => return match i {
-                    None => self.again(Some(e), true),
-                    Some(_) => Route::PutBack,
-                },
-                Finished::Exit => {},
-            }
-        }
+        Some(i)
+    }
+
+    /// Takes the run path's own exits, with code `code`, after an entry that kicked its own CPU if
+    /// `kicked`, where the exit interrupted the delivery of `i`: the kick's NMI, which reports the
+    /// NMI window if it's open, and IRET's while hv tracks a blocked NMI, whose step it arms over
+    /// the bytes `bytes` at RIP, after it delivers `i`. None for the others, which change nothing.
+    fn own(
+        &mut self,
+        Ghost(b0): Ghost<Block>,
+        i: Option<Injection>,
+        code: u64,
+        kicked: bool,
+        bytes: &[u8],
+    ) -> (r: Option<Route>)
+        requires
+            ran(b0.guest(), old(self).guest()),
+            bytes.len() <= 15,
+        ensures
+            spec::kept(*old(self), *final(self)),
+            r matches Some(x) ==> spec::routed(b0.guest(), *final(self), x),
+            r is None ==> *final(self) == *old(self),
+    {
         if code == VMEXIT_NMI && kicked {
-            return match i {
-                Some(_) => self.again(i, false),
+            let r = match i {
+                Some(_) => self.again(Ghost(b0), i, false),
                 None => if self.window_open() {
-                    self.report(Exit::NmiWindow, 0, None, code)
+                    self.report(Ghost(b0), Exit::NmiWindow, 0, None, code)
                 } else {
                     Route::Again { kick: true }
                 },
             };
+            return Some(r);
         }
-        if code == VMEXIT_IRET {
-            if i.is_some() {
-                return self.again(i, true);
-            }
-            let ghost g1 = self.guest();
-            let a = step::arm(self, bytes, true);
-            proof {
-                proofs::lemma_ran_trans(g0, g1, self.guest());
-            }
-            return match a {
-                Some(a) => Route::Step(a),
-                None => Route::PutBack,
-            };
+        if code != VMEXIT_IRET {
+            return None;
         }
+        if i.is_some() {
+            return Some(self.again(Ghost(b0), i, true));
+        }
+        let ghost g1 = self.guest();
+        let a = step::arm(self, bytes, true);
+        proof {
+            proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
+        }
+        match a {
+            Some(a) => Some(Route::Step(a)),
+            None => Some(Route::PutBack),
+        }
+    }
+
+    /// Takes the exit with code `code`, EXITINFO1 `info1`, and EXITINFO2 `info2`, which
+    /// interrupted the delivery of `i`, as `exits::decode` decodes it, completing an intercepted
+    /// instruction, whose bytes at RIP are `bytes`, on a processor with capabilities `caps`
+    /// (`exits::insn`).
+    fn decoded(
+        &mut self,
+        Ghost(b0): Ghost<Block>,
+        caps: &SvmCaps,
+        i: Option<Injection>,
+        code: u64,
+        info1: u64,
+        info2: u64,
+        bytes: &[u8],
+    ) -> (r: Route)
+        requires
+            ran(b0.guest(), old(self).guest()),
+            bytes.len() <= 15,
+        ensures
+            spec::kept(*old(self), *final(self)),
+            spec::routed(b0.guest(), *final(self), r),
+    {
         match decode_exit(code, info1, info2, self.reg(Reg::Dr6)) {
-            Decoded::Again => self.again(i, true),
-            Decoded::Exit(e) => self.report(e, 0, i, code),
+            Decoded::Again => self.again(Ghost(b0), i, true),
+            Decoded::Exit(e) => self.report(Ghost(b0), e, 0, i, code),
             Decoded::Instruction => {
                 if i.is_some() {
                     return Route::PutBack;
@@ -199,17 +261,18 @@ impl Block {
                 let (h, len) = insn::complete(self, caps, code, info1, info2, bytes);
                 proof {
                     if h is Completed {
-                        proofs::lemma_ran_trans(g0, g1, self.guest());
+                        proofs::lemma_ran_trans(b0.guest(), g1, self.guest());
                     }
                 }
                 match h {
                     Handled::Completed => Route::Again { kick: true },
-                    Handled::Exit(e) => self.report(e, len, None, code),
+                    Handled::Exit(e) => self.report(Ghost(b0), e, len, None, code),
                     Handled::Raise { vector, error_code } => self.again(
+                        Ghost(b0),
                         Some(Injection::Exception { vector, error_code }),
                         true,
                     ),
-                    Handled::Deliver(e) => self.again(Some(e), true),
+                    Handled::Deliver(e) => self.again(Ghost(b0), Some(e), true),
                     Handled::Unsupported => Route::PutBack,
                 }
             },
@@ -218,18 +281,21 @@ impl Block {
 
     /// Enters the guest again, with event `i` planned, where the exit interrupted its delivery or
     /// the backend raises it, and kicking for an NMI window only if `kick` (`Route::Again`).
-    fn again(&mut self, i: Option<Injection>, kick: bool) -> (r: Route)
+    fn again(&mut self, Ghost(b0): Ghost<Block>, i: Option<Injection>, kick: bool) -> (r: Route)
+        requires
+            ran(b0.guest(), old(self).guest()),
         ensures
             r == (Route::Again { kick }),
-            final(self).guest() == (Guest { injection: i, ..old(self).guest() }),
-            final(self).page() == old(self).page(),
-            final(self).placement() == old(self).placement(),
-            old(self).canonical() ==> final(self).canonical(),
-            forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+            spec::kept(*old(self), *final(self)),
+            spec::routed(b0.guest(), *final(self), r),
     {
+        proof {
+            use_type_invariant(&*self);
+        }
         self.controls.plan.inject = i;
         proof {
             assert(self.guest().regs =~= old(self).guest().regs);
+            assert(Guest { injection: None, ..self.guest() } == old(self).guest());
         }
         Route::Again { kick }
     }
@@ -237,22 +303,25 @@ impl Block {
     /// Reports exit `e`, of an instruction of `len` bytes, which interrupted the delivery of `i`,
     /// with exit code `code`, where the block allows it (`allows`), and asks for the state from
     /// before the entry back otherwise.
-    fn report(&self, e: Exit, len: u8, i: Option<Injection>, code: u64) -> (r: Route)
+    fn report(
+        &self,
+        Ghost(b0): Ghost<Block>,
+        e: Exit,
+        len: u8,
+        i: Option<Injection>,
+        code: u64,
+    ) -> (r: Route)
         requires
+            ran(b0.guest(), self.guest()),
             e.wf(),
             len <= 15,
         ensures
             r is Report || r is PutBack,
-            r matches Route::Report(info) ==> {
-                &&& info == (ExitInfo {
-                    exit: e,
-                    insn_len: len,
-                    interrupted: i,
-                    reason: code as u32,
-                })
-                &&& self.guest().allows_exit(e)
-            },
+            spec::routed(b0.guest(), *self, r),
     {
+        proof {
+            proofs::lemma_ran_allows(b0.guest(), self.guest());
+        }
         if self.allows(e) {
             Route::Report(ExitInfo { exit: e, insn_len: len, interrupted: i, reason: code as u32 })
         } else {
