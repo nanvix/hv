@@ -30,7 +30,6 @@ use hv_console::ring::LogRing;
 use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
 use hv_hypercall::page::Page;
 use hv_hypercall::rep::Clock;
-use hv_hypercall::result;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
 use hv_iommu::iommu::DmaFault;
@@ -152,11 +151,13 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
 }; MAX_CPUS];
 
 /// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
-/// `iommu`, for `cap` partition identifiers, the root's included: the EPT invalidation protocol
-/// for them, with only the root's generation live, the VP directory, without partitions, and the
-/// table, without children; and sets the root's rep calls' time bound. The bootstrap processor
-/// calls it once the APs are online and before the root runs, so before any VMCALL. Stops hv if
-/// what is left of the boot pool can't hold them, or if the table refuses the root's EPT or
+/// `iommu`, for `cap` partition identifiers, the root's included, or for the root's alone where
+/// children can't run on the platform (`world::start`): the EPT invalidation protocol for them,
+/// with only the root's generation live, the VP directory, without partitions, and the table,
+/// without children; and sets the root's rep calls' time bound. Returns the identifiers that the
+/// table has, which discovery reports as the partition cap. The bootstrap processor calls it once
+/// the APs are online and before the root runs, so before any VMCALL. Stops hv if what is left of
+/// the boot pool can't hold BootInfo's `cap` of them, or if the table refuses the root's EPT or
 /// identity domain, whose tables must come from hv's own memory.
 #[cfg_attr(
     feature = "test-shootdown",
@@ -165,7 +166,7 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
         reason = "the shootdown test takes the EPT invalidation protocol, so hv starts no table"
     )
 )]
-pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) {
+pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) -> u32 {
     let needed = u64::from(cap) * PARTITION_BYTES;
     let available = memory::available();
     if needed > available {
@@ -178,12 +179,15 @@ pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) {
             )
         });
     }
-    // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, which fits.
-    let ids = cap as u16;
+    // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, and the directory keeps it or takes 1,
+    // which fits.
+    let (directory, n) = world::start(u64::from(cap));
+    let alone = n < u64::from(cap);
+    let (cap, ids) = (n as u32, n as u16);
     let Some(generations) = shootdown::start(ids) else {
         stop::fatal(|| error!("the EPT invalidation protocol started before the partition table"));
     };
-    let vps = Children::new(world::start(u64::from(cap)), ids);
+    let vps = Children::new(directory, ids);
     let Some(table) = Partitions::new(frames, cap as usize, generations, ept, iommu, vps) else {
         stop::fatal(|| {
             error!(
@@ -196,7 +200,12 @@ pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) {
     let mut guard = PARTITIONS.lock();
     *guard.get_mut() = Some(table);
     guard.unlock();
-    info!("partition table: {cap} partition identifiers, the root's included");
+    if alone {
+        info!("partition table: the root's identifier alone, since children can't run here");
+    } else {
+        info!("partition table: {cap} partition identifiers, the root's included");
+    }
+    cap
 }
 
 /// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
@@ -260,7 +269,7 @@ pub fn vmcall<T: Table>(
         Return::Complete { rax, fast_out } => complete(block, len, rax, fast_out),
         Return::Continue { rcx } => block.set_reg(Reg::Gpr(1), rcx),
         Return::DispatchVp { partition, vp } => {
-            let (rax, fast_out) = dispatch_vp(cpu, vmx, block, partition, vp);
+            let (rax, fast_out) = world::dispatch_vp(cpu, vmx, block, partition, vp);
             complete(block, len, rax, fast_out);
         }
     }
@@ -282,18 +291,6 @@ fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) 
 /// hv logs the DMA faults that VT-d recorded.
 fn reads_diagnostics(code: CallCode) -> bool {
     code == CallCode::LOG_READ || code == CallCode::STATS
-}
-
-/// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, and returns its
-/// RAX and its outputs. No child runs yet, so it fails as if `partition` weren't a child.
-fn dispatch_vp(
-    _cpu: &'static PerCpu,
-    _vmx: &mut Cpu,
-    _block: &mut Block,
-    _partition: u64,
-    _vp: u64,
-) -> (u64, Option<(u64, u64)>) {
-    (result::value(Status::INVALID_PARTITION_ID, 0), None)
 }
 
 /// The time bound of one execution of a rep call: a TSC deadline.
