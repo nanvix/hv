@@ -20,18 +20,31 @@
 //! - The RSB fill, after every exit from a child, before hv's first return.
 //! - BHI, which affects only Intel CPUs: with BHI_DIS_S in hv's IA32_SPEC_CTRL where every CPU
 //!   has it, or else a clear of the branch history after every exit from a child.
-//! - IBRS, in hv's IA32_SPEC_CTRL where every CPU has enhanced IBRS: a guest's branch training
-//!   then can't steer hv's indirect branches.
+//! - IBRS, in hv's IA32_SPEC_CTRL where every CPU can hold it: Intel's enhanced IBRS, or AMD's
+//!   IBRS, which hv's write of the value after every exit arms. A guest's branch training then
+//!   can't steer hv's indirect branches. On AMD's CPUs, it stays where Automatic IBRS protects hv
+//!   too, so that a CPU without Automatic IBRS that comes online later is protected as well.
 //! - Automatic IBRS, in EFER on the AMD CPUs that have it, for the same reason.
 //! - IBPB after every exit from a child, before hv's first return, on AMD CPUs that Branch Type
 //!   Confusion (AMD's Retbleed) affects, or SRSO where BP_CFG can't reduce speculation instead:
 //!   hv can't use the return thunks that Linux's safe RET is built on.
 //! - BP_CFG's BpSpecReduce, set once on the AMD CPUs that SRSO affects and that have it.
+//! - On AMD's CPUs, as each starts: DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always
+//!   dispatch-serializing, since every fence of hv's relies on it; on Zen 1, FP_CFG's fix against
+//!   FPDSS; on Zen 2, DE_CFG's fix against Zenbleed, DE_CFG2's SUPPRESS_NOBR_PRED, and BP_CFG's fix
+//!   that keeps the op cache's resources apart; and on Zen 4, BP_CFG's workaround for erratum 1485,
+//!   which the root can't set under hv's MSR policy. Under a hypervisor, which CPUID.1:ECX says,
+//!   Zen 2's and Zen 4's bits are the outer hypervisor's, as Linux leaves them.
+//! - An innocuous division right before every entry into a child, on Zen 1, against DIV0.
 //!
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
 //! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
 //! does between CPUs, so only the CPUs that enumerate the boot CPU's controls of the MSR run
 //! children (`Enumerated::same_controls`).
+//!
+//! Some mitigations need what only the CPU's microcode gives, such as IBPB, or VERW that clears
+//! the buffers. Where a CPU lacks it, hv still runs children there, and warns of each gap that
+//! `Enumerated::gaps` finds: hv's isolation against these side channels assumes current microcode.
 
 use vstd::prelude::*;
 
@@ -69,6 +82,10 @@ pub const BHI_CTRL: u32 = 1 << 4;
 /// RRSBA_CTRL, DDPD_U, and BHI_CTRL.
 pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
 
+/// CPUID.1:ECX's bit 31, which processors leave clear and hypervisors set: the CPU runs under a
+/// hypervisor.
+pub const HYPERVISOR: u32 = 1 << 31;
+
 /// AMD's CPUID.80000008H:EBX IBPB: IA32_PRED_CMD has IBPB.
 pub const AMD_IBPB: u32 = 1 << 12;
 
@@ -99,6 +116,18 @@ pub const AMD_BTC_NO: u32 = 1 << 29;
 /// AMD's CPUID.80000021H:EAX AutomaticIBRS: with EFER.AIBRSE set, a guest's branch training can't
 /// steer hv, without IBRS in IA32_SPEC_CTRL.
 pub const AMD_AUTO_IBRS: u32 = 1 << 8;
+
+/// AMD's CPUID.80000021H:EAX LFenceAlwaysSerializing: LFENCE is dispatch-serializing without
+/// DE_CFG's LFENCE_SERIALIZE.
+pub const AMD_LFENCE_SERIALIZING: u32 = 1 << 2;
+
+/// AMD's CPUID.80000021H:EAX VERW_CLEAR: VERW clears what TSA reads. Family 19h never sets it, even
+/// where the microcode has AMD's fix.
+pub const AMD_VERW_CLEAR: u32 = 1 << 5;
+
+/// AMD's CPUID.80000021H:EAX IBPB_BRTYPE: IBPB drops the predicted types of branches too, which
+/// IBPB after exits needs against SRSO.
+pub const AMD_IBPB_BRTYPE: u32 = 1 << 28;
 
 /// AMD's CPUID.80000021H:EAX SRSO_NO: SRSO doesn't affect the CPU.
 pub const AMD_SRSO_NO: u32 = 1 << 29;
@@ -146,27 +175,64 @@ pub const RFDS_NO: u64 = 1 << 27;
 /// IA32_ARCH_CAPABILITIES's RFDS_CLEAR: VERW clears the register files too.
 pub const RFDS_CLEAR: u64 = 1 << 28;
 
-/// IA32_SPEC_CTRL's IBRS: with enhanced IBRS, a guest's branch training can't steer hv.
+/// IA32_SPEC_CTRL's IBRS: with Intel's enhanced IBRS, or AMD's IBRS written after a guest ran, a
+/// guest's branch training can't steer hv.
 pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
 
 /// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
 pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 
-/// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX, and
-/// CPUID.1:EAX, whose family AMD's vulnerabilities go by; CPUID.(EAX=7,ECX=0):EDX,
-/// CPUID.(EAX=7,ECX=2):EDX, and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as
-/// Intel does; and CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls
-/// instead, and CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist.
+/// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX;
+/// CPUID.1:EAX, whose family AMD's vulnerabilities go by, and CPUID.1:ECX, which says whether the
+/// CPU runs under a hypervisor; CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and
+/// IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as Intel does; and
+/// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, and
+/// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
+/// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enumerated {
     pub vendor: [u32; 3],
     pub leaf1_eax: u32,
+    pub leaf1_ecx: u32,
     pub leaf7_edx: u32,
     pub leaf7_2_edx: u32,
     pub arch_capabilities: u64,
     pub leaf8000_0008_ebx: u32,
     pub leaf8000_0021_eax: u32,
     pub leaf8000_0021_ecx: u32,
+    pub sbpb: bool,
+}
+
+/// What a CPU lacks against the vulnerabilities that affect it, which hv can't make up for, since
+/// the CPU, or its microcode, doesn't have what the mitigation needs. hv still runs children on
+/// such a CPU, and warns, naming each (the rule for missing microcode, which assumes current
+/// microcode).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gaps {
+    /// Nothing keeps a guest's branch training from steering hv's indirect branches: hv's
+    /// IA32_SPEC_CTRL holds no IBRS, and on AMD's CPUs, the CPU lacks Automatic IBRS too.
+    pub branch_target: bool,
+    /// The CPU lacks IBPB, which every partition change takes.
+    pub ibpb: bool,
+    /// SRSO affects the CPU, which takes IBPB after a child's exits against it, and its IBPB
+    /// doesn't drop the predicted types of branches: it enumerates no IBPB_BRTYPE, isn't of family
+    /// 17h, whose IBPB does, and didn't take SBPB, whose microcode makes IBPB do it too.
+    pub ibpb_brtype: bool,
+    /// TSA affects the CPU, whose VERW doesn't clear what TSA reads: it doesn't enumerate
+    /// VERW_CLEAR, outside family 19h, which never does.
+    pub tsa: bool,
+    /// TSA affects the CPU, of family 19h, which never says whether its microcode has AMD's fix.
+    pub tsa_unknown: bool,
+    /// L1TF affects the Intel CPU, which lacks L1D_FLUSH.
+    pub l1tf: bool,
+    /// MDS or TAA affects the Intel CPU, whose VERW doesn't clear its buffers: it lacks MD_CLEAR.
+    pub mds: bool,
+    /// MMIO stale data affects the Intel CPU, whose VERW doesn't clear its fill buffers: it lacks
+    /// FB_CLEAR, and isn't one where MD_CLEAR with L1D_FLUSH implies it, which MDS affects.
+    pub mmio: bool,
+    /// The Intel CPU doesn't say that RFDS spares it (RFDS_NO), and its VERW doesn't clear the
+    /// register files (RFDS_CLEAR). RFDS affects only some Atom cores, which hv can't tell apart.
+    pub rfds: bool,
 }
 
 /// How hv mitigates Branch History Injection.
@@ -181,7 +247,7 @@ pub enum Bhi {
 }
 
 /// The mitigations that a CPU applies on its partition changes, and, on AMD's CPUs, as it starts
-/// (`auto_ibrs`, `bp_spec_reduce`).
+/// (`auto_ibrs`, `bp_spec_reduce`, `lfence_serialize`, and the fixes for Zen 1, Zen 2, and Zen 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mitigations {
     pub ibpb: bool,
@@ -195,12 +261,28 @@ pub struct Mitigations {
     pub ibpb_on_exit: bool,
     /// BP_CFG's BpSpecReduce.
     pub bp_spec_reduce: bool,
+    /// DE_CFG's LFENCE_SERIALIZE: LFENCE is dispatch-serializing, as hv's fences need.
+    pub lfence_serialize: bool,
+    /// DE_CFG's FP_BACKUP_FIX, against Zenbleed (Zen 2, without a hypervisor).
+    pub zenbleed: bool,
+    /// DE_CFG2's SUPPRESS_NOBR_PRED: no predictions from the middle of a basic block (Zen 2,
+    /// without a hypervisor).
+    pub suppress_nobr_pred: bool,
+    /// BP_CFG's fix that keeps the op cache's resources apart (Zen 2, without a hypervisor).
+    pub op_cache_fix: bool,
+    /// BP_CFG's SHARED_BTB_FIX, the workaround for erratum 1485 (Zen 4, without a hypervisor):
+    /// hv's own code needs it, and the root's MSR policy refuses the root's write of it.
+    pub shared_btb_fix: bool,
+    /// FP_CFG's ZEN1_DENORM_FIX, against FPDSS (Zen 1).
+    pub fp_denorm_fix: bool,
+    /// An innocuous division right before every entry into a child, against DIV0 (Zen 1).
+    pub clear_divider: bool,
 }
 
 /// What hv's IA32_SPEC_CTRL can hold, given the CPUs seen so far: it's one value on every CPU, so
-/// that hv's NMI handler can restore it anywhere. It exists if every CPU has the MSR, and sets IBRS
-/// if every CPU has enhanced IBRS, and BHI_DIS_S if every CPU has BHI_CTRL. hv's value is what the
-/// CPUs that have the MSR can hold (`shared`).
+/// that hv's NMI handler can restore it anywhere. It exists if every CPU has the MSR, sets IBRS if
+/// every CPU can hold it (`Enumerated::ibrs_holds`), and BHI_DIS_S if every CPU has BHI_CTRL. hv's
+/// value is what the CPUs that have the MSR can hold (`shared`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpecCtrl {
     pub msr: bool,
@@ -260,6 +342,82 @@ impl Enumerated {
         }
     }
 
+    /// The CPU's model, from CPUID.1:EAX, as AMD encodes it: the base model, with the extended
+    /// model above it where the base family is 0Fh.
+    pub open spec fn spec_model(self) -> u32 {
+        let base = (self.leaf1_eax >> 4u32) & 0xfu32;
+        if (self.leaf1_eax >> 8u32) & 0xfu32 == 0xfu32 {
+            (((self.leaf1_eax >> 16u32) & 0xfu32) << 4u32) | base
+        } else {
+            base
+        }
+    }
+
+    /// The CPU's model, as `spec_model` says.
+    #[verifier::when_used_as_spec(spec_model)]
+    pub fn model(self) -> (m: u32)
+        ensures
+            m == self.model(),
+    {
+        let eax = self.leaf1_eax;
+        let base = (eax >> 4u32) & 0xfu32;
+        if (eax >> 8u32) & 0xfu32 == 0xfu32 {
+            (((eax >> 16u32) & 0xfu32) << 4u32) | base
+        } else {
+            base
+        }
+    }
+
+    /// The CPU is an AMD Zen 1: family 17h, models 00h to 2Fh and 50h to 5Fh, as Linux lists them.
+    pub open spec fn zen1(self) -> bool {
+        &&& self.amd()
+        &&& self.family() == 0x17
+        &&& (self.model() <= 0x2f || 0x50 <= self.model() <= 0x5f)
+    }
+
+    /// The CPU is an AMD Zen 2: family 17h, models 30h to 4Fh, 60h to 7Fh, 90h and 91h, and A0h
+    /// to AFh, as Linux lists them.
+    pub open spec fn zen2(self) -> bool {
+        &&& self.amd()
+        &&& self.family() == 0x17
+        &&& {
+            ||| 0x30 <= self.model() <= 0x4f
+            ||| 0x60 <= self.model() <= 0x7f
+            ||| 0x90 <= self.model() <= 0x91
+            ||| 0xa0 <= self.model() <= 0xaf
+        }
+    }
+
+    /// The CPU is an AMD Zen 4: family 19h, models 10h to 1Fh and 60h to AFh, as Linux lists them.
+    pub open spec fn zen4(self) -> bool {
+        &&& self.amd()
+        &&& self.family() == 0x19
+        &&& (0x10 <= self.model() <= 0x1f || 0x60 <= self.model() <= 0xaf)
+    }
+
+    /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.
+    pub open spec fn hypervisor(self) -> bool {
+        self.leaf1_ecx & HYPERVISOR != 0
+    }
+
+    /// Whether hv probes the CPU for SBPB, as Linux does to find whether its IBPB drops the
+    /// predicted types of branches: on AMD's families 19h and up.
+    pub fn probes_sbpb(self) -> (r: bool)
+        ensures
+            r == (self.amd() && self.family() >= 0x19),
+    {
+        self.amd() && self.family() >= 0x19
+    }
+
+    /// The CPU's IBPB drops the predicted types of branches too, as Linux decides: the CPU
+    /// enumerates IBPB_BRTYPE, or it's of family 17h and has IBPB, or it took SBPB where hv probed
+    /// it (`probes_sbpb`), whose microcode makes IBPB do it too.
+    pub open spec fn ibpb_brtype(self) -> bool {
+        ||| self.leaf8000_0021_eax & AMD_IBPB_BRTYPE != 0
+        ||| self.family() == 0x17 && self.leaf8000_0008_ebx & AMD_IBPB != 0
+        ||| self.amd() && self.family() >= 0x19 && self.sbpb
+    }
+
     /// Branch Type Confusion, AMD's Retbleed, affects the CPU: AMD's families 15h to 17h and
     /// Hygon's 18h, without BTC_NO.
     pub open spec fn retbleed(self) -> bool {
@@ -287,6 +445,35 @@ impl Enumerated {
         &&& self.amd()
         &&& 0x19 <= self.family() <= 0x1a
         &&& self.leaf8000_0021_ecx & no != no
+    }
+
+    /// IA32_SPEC_CTRL can hold IBRS where hv's value sets it: on Intel's CPUs, with enhanced IBRS,
+    /// under which hv runs with IBRS set, and on AMD's, with AMD's IBRS, which hv's write of the
+    /// value after every exit arms.
+    pub open spec fn spec_ibrs_holds(self) -> bool {
+        if self.amd() {
+            self.leaf8000_0008_ebx & AMD_IBRS != 0
+        } else {
+            self.caps() & IBRS_ALL != 0
+        }
+    }
+
+    /// Whether IA32_SPEC_CTRL can hold IBRS, as `spec_ibrs_holds` says.
+    #[verifier::when_used_as_spec(spec_ibrs_holds)]
+    pub fn ibrs_holds(self) -> (r: bool)
+        ensures
+            r == self.ibrs_holds(),
+    {
+        if self.amd() {
+            self.leaf8000_0008_ebx & AMD_IBRS != 0
+        } else {
+            let caps = if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
+                self.arch_capabilities
+            } else {
+                0
+            };
+            caps & IBRS_ALL != 0
+        }
     }
 
     /// IA32_ARCH_CAPABILITIES as hv reads it: 0 where CPUID says it doesn't exist.
@@ -354,8 +541,10 @@ impl Enumerated {
     /// BHI_DIS_S, else a branch-history clear, unless BHI doesn't affect the CPU; the RSB fill
     /// always; and on AMD's CPUs, VERW where TSA affects it, Automatic IBRS where it has it, and
     /// for SRSO, BP_CFG's BpSpecReduce where it has it, else IBPB after every exit from a child,
-    /// which Branch Type Confusion needs too. Intel enumerates IBPB in leaf 7 and AMD in leaf
-    /// 80000008H.
+    /// which Branch Type Confusion needs too; DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always
+    /// serializing; Zen 1's and Zen 2's fixes; and Zen 4's workaround for erratum 1485. Under a
+    /// hypervisor, Zen 2's fixes and Zen 4's workaround are the hypervisor's, as Linux leaves them.
+    /// Intel enumerates IBPB in leaf 7 and AMD in leaf 80000008H.
     pub fn choose(self) -> (m: Mitigations)
         ensures
             m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0),
@@ -378,9 +567,26 @@ impl Enumerated {
             m.bp_spec_reduce == (self.srso() && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX != 0),
             m.ibpb_on_exit == (m.ibpb && (self.retbleed() || self.srso() && self.leaf8000_0021_eax
                 & AMD_SRSO_MSR_FIX == 0)),
+            m.lfence_serialize == (self.amd() && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING
+                == 0),
+            m.zenbleed == (self.zen2() && !self.hypervisor()),
+            m.suppress_nobr_pred == (self.zen2() && !self.hypervisor()),
+            m.op_cache_fix == (self.zen2() && !self.hypervisor()),
+            m.shared_btb_fix == (self.zen4() && !self.hypervisor()),
+            m.fp_denorm_fix == self.zen1(),
+            m.clear_divider == self.zen1(),
     {
         let amd = self.amd();
         let family = self.family();
+        let model = self.model();
+        let outer = self.leaf1_ecx & HYPERVISOR != 0;
+        let zen1 = amd && family == 0x17 && (model <= 0x2f || (0x50..=0x5f).contains(&model));
+        let zen2_low = (0x30..=0x4f).contains(&model) || (0x60..=0x7f).contains(&model);
+        let zen2_high = (0x90..=0x91).contains(&model) || (0xa0..=0xaf).contains(&model);
+        let zen2 = amd && family == 0x17 && (zen2_low || zen2_high);
+        let zen4_low = (0x10..=0x1f).contains(&model);
+        let zen4_high = (0x60..=0xaf).contains(&model);
+        let zen4 = amd && family == 0x19 && (zen4_low || zen4_high);
         let caps = if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
             self.arch_capabilities
         } else {
@@ -422,7 +628,91 @@ impl Enumerated {
             auto_ibrs: amd && self.leaf8000_0021_eax & AMD_AUTO_IBRS != 0,
             ibpb_on_exit: ibpb && (retbleed || srso && !reduce),
             bp_spec_reduce: reduce,
+            lfence_serialize: amd && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING == 0,
+            zenbleed: zen2 && !outer,
+            suppress_nobr_pred: zen2 && !outer,
+            op_cache_fix: zen2 && !outer,
+            shared_btb_fix: zen4 && !outer,
+            fp_denorm_fix: zen1,
+            clear_divider: zen1,
         }
+    }
+
+    /// What this CPU lacks against the vulnerabilities that affect it (`Gaps`), with `value` as
+    /// hv's IA32_SPEC_CTRL: protection of hv's indirect branches, which neither IBRS in `value` nor
+    /// Automatic IBRS gives; IBPB; IBPB that drops the predicted types of branches, where IBPB
+    /// after a child's exits mitigates SRSO; on AMD's CPUs that TSA affects, VERW that clears what
+    /// TSA reads, which family 19h doesn't say; and on Intel's, the L1D flush where L1TF affects
+    /// the CPU, and VERW that clears the buffers against MDS and TAA, the fill buffers against
+    /// MMIO stale data, where MD_CLEAR with L1D_FLUSH implies it on CPUs that MDS affects, as Linux
+    /// decides, and the register files against RFDS, unless the CPU says that RFDS spares it.
+    pub fn gaps(self, value: SpecCtrl) -> (g: Gaps)
+        ensures
+            g.branch_target == (!(value.msr && value.ibrs) && !(self.amd() && self.leaf8000_0021_eax
+                & AMD_AUTO_IBRS != 0)),
+            g.ibpb == (self.leaf7_edx & IBRS_IBPB == 0 && self.leaf8000_0008_ebx & AMD_IBPB == 0),
+            g.ibpb_brtype == (self.srso() && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX == 0 && (
+            self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0)
+                && !self.ibpb_brtype()),
+            g.tsa == (self.tsa() && self.family() != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR
+                == 0),
+            g.tsa_unknown == (self.tsa() && self.family() == 0x19),
+            g.l1tf == (!self.amd() && self.leaf7_edx & L1D_FLUSH == 0 && self.caps() & RDCL_NO == 0
+                && self.caps() & SKIP_L1DFL_VMENTRY == 0),
+            g.mds == (!self.amd() && self.leaf7_edx & MD_CLEAR == 0 && (self.caps() & MDS_NO == 0
+                || self.caps() & TAA_NO == 0)),
+            g.mmio == (!self.amd() && self.caps() & MMIO_NO != MMIO_NO && self.caps() & FB_CLEAR
+                == 0 && !(self.leaf7_edx & MD_CLEAR != 0 && self.leaf7_edx & L1D_FLUSH != 0
+                && self.caps() & MDS_NO == 0)),
+            g.rfds == (!self.amd() && self.caps() & RFDS_NO == 0 && self.caps() & RFDS_CLEAR == 0),
+    {
+        let amd = self.amd();
+        let family = self.family();
+        let caps = if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
+            self.arch_capabilities
+        } else {
+            0
+        };
+        let amd_ibpb = self.leaf8000_0008_ebx & AMD_IBPB != 0;
+        let ibpb = self.leaf7_edx & IBRS_IBPB != 0 || amd_ibpb;
+        let srso = amd && (0x17..=0x1a).contains(&family) && self.leaf8000_0021_eax & AMD_SRSO_NO
+            == 0;
+        let brtype = self.leaf8000_0021_eax & AMD_IBPB_BRTYPE != 0 || family == 0x17 && amd_ibpb
+            || amd && family >= 0x19 && self.sbpb;
+        let no = if family == 0x19 {
+            AMD_TSA_SQ_L1_NO
+        } else {
+            AMD_TSA_NO
+        };
+        let tsa = amd && (0x19..=0x1a).contains(&family) && self.leaf8000_0021_ecx & no != no;
+        let md_clear = self.leaf7_edx & MD_CLEAR != 0;
+        let fb_clear = caps & FB_CLEAR != 0 || md_clear && self.leaf7_edx & L1D_FLUSH != 0 && caps
+            & MDS_NO == 0;
+        Gaps {
+            branch_target: !(value.msr && value.ibrs) && !(amd && self.leaf8000_0021_eax
+                & AMD_AUTO_IBRS != 0),
+            ibpb: !ibpb,
+            ibpb_brtype: srso && self.leaf8000_0021_eax & AMD_SRSO_MSR_FIX == 0 && ibpb && !brtype,
+            tsa: tsa && family != 0x19 && self.leaf8000_0021_eax & AMD_VERW_CLEAR == 0,
+            tsa_unknown: tsa && family == 0x19,
+            l1tf: !amd && self.leaf7_edx & L1D_FLUSH == 0 && caps & RDCL_NO == 0 && caps
+                & SKIP_L1DFL_VMENTRY == 0,
+            mds: !amd && !md_clear && (caps & MDS_NO == 0 || caps & TAA_NO == 0),
+            mmio: !amd && caps & MMIO_NO != MMIO_NO && !fb_clear,
+            rfds: !amd && caps & RFDS_NO == 0 && caps & RFDS_CLEAR == 0,
+        }
+    }
+}
+
+impl Gaps {
+    /// Whether the CPU lacks anything.
+    pub fn any(self) -> (r: bool)
+        ensures
+            r == (self.branch_target || self.ibpb || self.ibpb_brtype || self.tsa
+                || self.tsa_unknown || self.l1tf || self.mds || self.mmio || self.rfds),
+    {
+        self.branch_target || self.ibpb || self.ibpb_brtype || self.tsa || self.tsa_unknown
+            || self.l1tf || self.mds || self.mmio || self.rfds
     }
 }
 
@@ -430,11 +720,11 @@ impl SpecCtrl {
     /// Before any CPU is seen: every feature, as far as anything says.
     pub const ANY: SpecCtrl = SpecCtrl { msr: true, ibrs: true, bhi_dis_s: true };
 
-    /// CPU `e` has every control that the value sets: the MSR, enhanced IBRS for IBRS, and
-    /// BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
+    /// CPU `e` has every control that the value sets: the MSR, IBRS where it can hold it
+    /// (`Enumerated::ibrs_holds`), and BHI_CTRL for BHI_DIS_S. Only such a CPU can hold hv's value.
     pub open spec fn admits(self, e: Enumerated) -> bool {
         &&& self.msr ==> e.has_spec_ctrl()
-        &&& self.ibrs ==> e.caps() & IBRS_ALL != 0
+        &&& self.ibrs ==> e.ibrs_holds()
         &&& self.bhi_dis_s ==> e.leaf7_2_edx & BHI_CTRL != 0
     }
 
@@ -451,19 +741,14 @@ impl SpecCtrl {
     pub fn with(self, e: Enumerated) -> (r: SpecCtrl)
         ensures
             r.msr == (self.msr && e.has_spec_ctrl()),
-            r.ibrs == (self.ibrs && e.caps() & IBRS_ALL != 0),
+            r.ibrs == (self.ibrs && e.ibrs_holds()),
             r.bhi_dis_s == (self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0),
             r.admits(e),
             forall|f: Enumerated| self.admits(f) ==> #[trigger] r.admits(f),
     {
-        let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
-            e.arch_capabilities
-        } else {
-            0
-        };
         SpecCtrl {
             msr: self.msr && e.has_spec_ctrl(),
-            ibrs: self.ibrs && caps & IBRS_ALL != 0,
+            ibrs: self.ibrs && e.ibrs_holds(),
             bhi_dis_s: self.bhi_dis_s && e.leaf7_2_edx & BHI_CTRL != 0,
         }
     }
@@ -525,14 +810,9 @@ impl SpecCtrl {
         ensures
             r == self.fits(e),
     {
-        let caps = if e.leaf7_edx & ARCH_CAPABILITIES != 0 {
-            e.arch_capabilities
-        } else {
-            0
-        };
         let msr = e.has_spec_ctrl();
-        (!self.msr || msr) && (!self.ibrs || caps & IBRS_ALL != 0) && (!self.bhi_dis_s
-            || e.leaf7_2_edx & BHI_CTRL != 0) && (self.msr || !msr)
+        (!self.msr || msr) && (!self.ibrs || e.ibrs_holds()) && (!self.bhi_dis_s || e.leaf7_2_edx
+            & BHI_CTRL != 0) && (self.msr || !msr)
     }
 
     /// hv's IA32_SPEC_CTRL, or `None` where the CPUs lack the MSR (`shared`: where none has it), so

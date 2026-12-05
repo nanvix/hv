@@ -8,9 +8,11 @@
 //!
 //! A record is [`MAGIC`], then sections, back to back. A section is a `u32` tag, a `u32` length,
 //! and that many bytes, its payload; every integer is little-endian. A record has each tag at most
-//! once, in any order, and ends with the empty section of [`Tag::END`]. Without it, the record was
-//! cut short, and readers use the whole sections before the cut. Readers skip the tags that they
-//! don't know, so a section's layout never changes: new contents get a new tag.
+//! once, in any order, and ends with the empty section of [`Tag::END`] if it holds every section
+//! that its writer meant to write. Without it, the record was cut short, or its writer left a
+//! section out, and readers use the whole sections, but can't take a missing one as the machine's
+//! lack of it. Readers skip the tags that they don't know, so a section's layout never changes:
+//! new contents get a new tag.
 //!
 //! | Tag | Section | Payload |
 //! |---|---|---|
@@ -23,11 +25,17 @@
 //! | 6 | [`Tag::LOCKS`] | [`Reading`]s of the host bridge's configuration space, and of the MSRs that hv's lock check reads |
 //! | 7 | [`Tag::CMDLINE`] | The root's command line with its NUL: the bytes that BootInfo's `root.cmdline` locates |
 //! | 8 | [`Tag::VTD`] | A [`VtdUnit`] for each of the DMAR's hardware units, read right before the hand-over |
+//! | 9 | [`Tag::MTRRS`] | [`Reading`]s of the MTRRs: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed ranges where MTRRCAP lists them, and each variable range that it counts |
+//! | 10 | [`Tag::VTD_QUEUES`] | A [`VtdQueue`] for each of the DMAR's hardware units |
+//! | 11 | [`Tag::WATCHDOG`] | [`Reading`]s of the platform watchdog's (the TCO's) registers, read before hvloader clears their status bits and arms it: TCO1_STS, TCO2_STS, and TCO1_CNT |
 //!
-//! A native boot, which starts the root's kernel without hv, has no sections 1 and 7. hvloader
-//! runs on the firmware's exception handlers, so it reads only the MSRs that the processor
-//! enumerates: a register without a reading wasn't read.
+//! A native boot, which starts the root's kernel without hv, has no sections 1 and 7, and a boot
+//! without a TCO that hvloader finds has no section 11. hvloader runs on the firmware's exception
+//! handlers, so it reads only the MSRs that the processor enumerates: a register without a reading
+//! wasn't read.
 
+use core::marker::PhantomData;
+use core::slice::ChunksExact;
 use core::{mem, ptr, slice};
 
 use hv_abi::boot::BootInfo;
@@ -53,6 +61,9 @@ impl Tag {
     pub const LOCKS: Self = Self(6);
     pub const CMDLINE: Self = Self(7);
     pub const VTD: Self = Self(8);
+    pub const MTRRS: Self = Self(9);
+    pub const VTD_QUEUES: Self = Self(10);
+    pub const WATCHDOG: Self = Self(11);
 }
 
 /// An entry of a section that holds an array of them, each encoded in [`Entry::SIZE`] bytes.
@@ -97,8 +108,8 @@ entry! {
 }
 
 entry! {
-    /// A register's value: where the register is, [`Reading::HOST_BRIDGE`] or [`Reading::MSR`],
-    /// and its index there, each a `u32`, then the value, a `u64`.
+    /// A register's value: where the register is, [`Reading::HOST_BRIDGE`], [`Reading::MSR`], or
+    /// [`Reading::TCO`], and its index there, each a `u32`, then the value, a `u64`.
     Reading { space: u32, index: u32, value: u64 }
 }
 
@@ -108,6 +119,9 @@ impl Reading {
     pub const HOST_BRIDGE: u32 = 1;
     /// The model-specific register `index`.
     pub const MSR: u32 = 2;
+    /// The TCO's I/O register at the offset `index` from its base, TCOBASE: TCO1_STS at 04h,
+    /// TCO2_STS at 06h, and TCO1_CNT at 08h, each 16 bits wide.
+    pub const TCO: u32 = 3;
 }
 
 entry! {
@@ -120,6 +134,13 @@ entry! {
         base: u64, cap: u64, ecap: u64, ver: u32, gsts: u32, pmen: u32, reserved: u32,
         rtaddr: u64, plmbase: u32, plmlimit: u32, phmbase: u64, phmlimit: u64,
     }
+}
+
+entry! {
+    /// A VT-d hardware unit's invalidation queue, as the firmware left it: the unit's register
+    /// base, then IQH, IQT, and IQA, each a `u64`, which are 0 where ECAP doesn't report queued
+    /// invalidation.
+    VtdQueue { base: u64, iqh: u64, iqt: u64, iqa: u64 }
 }
 
 /// The payload of [`Tag::MEMORY_MAP`]'s section.
@@ -143,12 +164,15 @@ pub enum Rejected {
 }
 
 /// Writes a record into a buffer, a whole section at a time. It keeps the buffer's last bytes for
-/// the end marker, so that a record whose sections fill the buffer still ends complete.
+/// the end marker, so that a record whose sections fill the buffer still ends complete. Once it
+/// rejects a section, it leaves the end marker out, so that the record shows that it lacks one.
 pub struct Writer<'a> {
     buffer: &'a mut [u8],
     len: usize,
     /// The tags of the sections in the record, as bits.
     tags: u64,
+    /// Whether the writer rejected a section.
+    rejected: bool,
 }
 
 /// The payload of the section that a [`Writer`] is writing.
@@ -165,14 +189,25 @@ impl<'a> Writer<'a> {
             buffer,
             len: 0,
             tags: 0,
+            rejected: false,
         };
         writer.reserve(MAGIC.len())?.copy_from_slice(&MAGIC);
         Ok(writer)
     }
 
     /// Appends the section of `tag`, with what `write` puts in its payload. If the writer rejects
-    /// the section, the record stays as it was.
+    /// the section, the record stays as it was, but for its end marker.
     pub fn section(
+        &mut self,
+        tag: Tag,
+        write: impl FnOnce(&mut Payload<'_, 'a>) -> Result<(), Rejected>,
+    ) -> Result<(), Rejected> {
+        let section = self.try_section(tag, write);
+        self.rejected |= section.is_err();
+        section
+    }
+
+    fn try_section(
         &mut self,
         tag: Tag,
         write: impl FnOnce(&mut Payload<'_, 'a>) -> Result<(), Rejected>,
@@ -215,9 +250,18 @@ impl<'a> Writer<'a> {
         })
     }
 
-    /// Ends the record with [`Tag::END`]'s empty section, and returns it.
+    /// Ends the record with [`Tag::END`]'s empty section, unless the writer rejected a section, and
+    /// returns it.
     pub fn finish(self) -> &'a [u8] {
-        let Self { buffer, len, .. } = self;
+        let Self {
+            buffer,
+            len,
+            rejected,
+            ..
+        } = self;
+        if rejected {
+            return &buffer[..len];
+        }
         let mut end = Out(&mut buffer[len..len + HEADER]);
         end.put(&Tag::END.0.to_le_bytes());
         end.put(&0u32.to_le_bytes());
@@ -248,6 +292,173 @@ impl Payload<'_, '_> {
     }
 }
 
+/// Why a file isn't a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    /// The file doesn't start with [`MAGIC`].
+    Magic,
+    /// The record has this tag's section twice.
+    Repeated(Tag),
+    /// The record has more than [`MAX_SECTIONS`] sections.
+    TooMany,
+}
+
+/// The most sections that a record has: one for each tag, with room for tags to come. The limit
+/// bounds the time that [`Record::parse`] takes to find a repeated tag.
+pub const MAX_SECTIONS: usize = 64;
+
+/// A record, read from a file.
+#[derive(Clone, Copy, Debug)]
+pub struct Record<'a> {
+    /// The bytes after the magic.
+    sections: &'a [u8],
+}
+
+impl<'a> Record<'a> {
+    /// The record in `file`.
+    pub fn parse(file: &'a [u8]) -> Result<Self, Error> {
+        let sections = file.strip_prefix(&MAGIC).ok_or(Error::Magic)?;
+        let record = Self { sections };
+        for (count, section) in record.sections().enumerate() {
+            if count == MAX_SECTIONS {
+                return Err(Error::TooMany);
+            }
+            let mut earlier = record.sections().take(count);
+            if earlier.any(|earlier| earlier.tag == section.tag) {
+                return Err(Error::Repeated(section.tag));
+            }
+        }
+        Ok(record)
+    }
+
+    /// The record's sections, in order, up to [`Tag::END`]'s or to the first that the file cuts
+    /// short.
+    pub fn sections(&self) -> Sections<'a> {
+        Sections {
+            rest: self.sections,
+            ended: false,
+        }
+    }
+
+    /// Whether the record is complete: whole sections, then [`Tag::END`]'s.
+    pub fn complete(&self) -> bool {
+        let mut sections = self.sections();
+        sections.by_ref().for_each(drop);
+        sections.ended
+    }
+
+    /// The payload of `tag`'s section, if the record has it.
+    pub fn section(&self, tag: Tag) -> Option<&'a [u8]> {
+        let section = self.sections().find(|section| section.tag == tag)?;
+        Some(section.payload)
+    }
+
+    /// The entries of `tag`'s section, if the record has it and its payload holds a whole number
+    /// of them: a payload that ends in part of an entry gives none.
+    pub fn entries<E: Entry>(&self, tag: Tag) -> Option<Entries<'a, E>> {
+        let payload = self.section(tag)?;
+        payload.len().is_multiple_of(E::SIZE).then(|| Entries {
+            chunks: payload.chunks_exact(E::SIZE),
+            entry: PhantomData,
+        })
+    }
+
+    /// [`Tag::CPUID`]'s entry for `leaf` and `subleaf`, if the record has it.
+    pub fn cpuid(&self, leaf: u32, subleaf: u32) -> Option<Cpuid> {
+        let mut entries = self.entries::<Cpuid>(Tag::CPUID)?;
+        entries.find(|entry| (entry.leaf, entry.subleaf) == (leaf, subleaf))
+    }
+
+    /// The value of the register `index` in `space` that `tag`'s section of [`Reading`]s holds,
+    /// if it holds one.
+    pub fn reading(&self, tag: Tag, space: u32, index: u32) -> Option<u64> {
+        let mut readings = self.entries::<Reading>(tag)?;
+        let reading = readings.find(|reading| (reading.space, reading.index) == (space, index))?;
+        Some(reading.value)
+    }
+
+    /// [`Tag::BOOT_INFO`]'s section: the BootInfo record's physical address, and the record. It's
+    /// `None` if the record's size isn't this build's BootInfo's; [`Record::section`] still gives
+    /// the bytes, whose version field says which layout they have.
+    pub fn boot_info(&self) -> Option<(u64, BootInfo)> {
+        let payload = self.section(Tag::BOOT_INFO)?;
+        if payload.len() != size_of::<u64>() + size_of::<BootInfo>() {
+            return None;
+        }
+        let mut payload = In(payload);
+        let address = u64::from_le_bytes(payload.take());
+        // SAFETY: the rest of the payload is size_of::<BootInfo>() bytes long, BootInfo is made of
+        // integers only, so any bytes are a valid BootInfo, and `read_unaligned` needs no
+        // alignment.
+        let info = unsafe { payload.0.as_ptr().cast::<BootInfo>().read_unaligned() };
+        Some((address, info))
+    }
+
+    /// [`Tag::MEMORY_MAP`]'s section.
+    pub fn memory_map(&self) -> Option<MemoryMap<'a>> {
+        let mut payload = In(self.section(Tag::MEMORY_MAP)?);
+        let descriptor_size = u32::from_le_bytes(payload.try_take()?);
+        let descriptor_version = u32::from_le_bytes(payload.try_take()?);
+        Some(MemoryMap {
+            descriptor_size,
+            descriptor_version,
+            descriptors: payload.0,
+        })
+    }
+}
+
+/// A section: its tag and its payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Section<'a> {
+    pub tag: Tag,
+    pub payload: &'a [u8],
+}
+
+/// A record's sections, in order.
+#[derive(Clone, Debug)]
+pub struct Sections<'a> {
+    rest: &'a [u8],
+    /// Whether the sections ended with [`Tag::END`]'s.
+    ended: bool,
+}
+
+impl<'a> Iterator for Sections<'a> {
+    type Item = Section<'a>;
+
+    fn next(&mut self) -> Option<Section<'a>> {
+        let mut rest = In(self.rest);
+        let tag = Tag(u32::from_le_bytes(rest.try_take()?));
+        let length = u32::from_le_bytes(rest.try_take()?) as usize;
+        let Some((payload, after)) = rest.0.split_at_checked(length) else {
+            // The file cuts the section short, so the record ends before it.
+            self.rest = &[];
+            return None;
+        };
+        if tag == Tag::END {
+            self.ended = length == 0;
+            self.rest = &[];
+            return None;
+        }
+        self.rest = after;
+        Some(Section { tag, payload })
+    }
+}
+
+/// A section's entries, decoded.
+#[derive(Clone, Debug)]
+pub struct Entries<'a, E> {
+    chunks: ChunksExact<'a, u8>,
+    entry: PhantomData<E>,
+}
+
+impl<E: Entry> Iterator for Entries<'_, E> {
+    type Item = E;
+
+    fn next(&mut self) -> Option<E> {
+        self.chunks.next().map(E::decode)
+    }
+}
+
 /// Writes fields into bytes, in order.
 struct Out<'a>(&'a mut [u8]);
 
@@ -265,9 +476,14 @@ struct In<'a>(&'a [u8]);
 impl In<'_> {
     /// The next `N` bytes, which are there.
     fn take<const N: usize>(&mut self) -> [u8; N] {
-        let (head, tail) = self.0.split_first_chunk::<N>().expect("an entry's bytes");
+        self.try_take().expect("an entry's bytes")
+    }
+
+    /// The next `N` bytes, if they're there.
+    fn try_take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, tail) = self.0.split_first_chunk::<N>()?;
         self.0 = tail;
-        *head
+        Some(*head)
     }
 }
 
