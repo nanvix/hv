@@ -67,7 +67,7 @@ pub const CR4_UINTR: u64 = 1 << 25;
 pub const CR4_FRED: u64 = 1 << 32;
 
 /// The CR4 bits that hv always owns (part of the guest/host mask, `cr4_mask`): those of the
-/// features that the root's CPUID view hides on every backend, and no others, as a test of
+/// features that the root's CPUID view hides on every backend, and no others, as a test in
 /// tests/root_cr.rs checks against the view. The root reads them as the read shadow has them.
 pub const CR4_OWNED: u64 = CR4_VMXE | CR4_SMXE | CR4_UINTR | CR4_FRED;
 
