@@ -14,6 +14,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::bundle::{self, Boot, Build, Bundle, Step};
+use super::hvlog::{self, HvLog, Source};
 use super::scrub;
 
 #[derive(Serialize)]
@@ -26,7 +27,18 @@ struct Facts<'a> {
     max_boots: u64,
     steps: Vec<StepFacts<'a>>,
     boots: &'a [Boot],
+    /// What each boot of hv logged, in order.
+    logs: Vec<LogFacts>,
     problems: &'a [String],
+}
+
+/// What a boot of hv logged, if its log survived anywhere.
+#[derive(Serialize)]
+struct LogFacts {
+    seq: u32,
+    source: Option<Source>,
+    #[serde(flatten)]
+    log: Option<HvLog>,
 }
 
 #[derive(Serialize)]
@@ -147,8 +159,27 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
         max_boots: bundle.plan.max_boots,
         steps: steps.collect(),
         boots: &bundle.boots,
+        logs: logs(&bundle.boots),
         problems: &bundle.problems,
     }
+}
+
+/// What each boot of hv logged, by `boot.json`'s stage.
+fn logs(boots: &[Boot]) -> Vec<LogFacts> {
+    let hv = |boot: &&Boot| boot.summary.as_ref().is_some_and(|s| s.stage == "hv");
+    (boots.iter().enumerate())
+        .filter(|(_, boot)| hv(boot))
+        .map(|(index, boot)| {
+            let found = hvlog::of(boots, index);
+            LogFacts {
+                seq: boot.seq,
+                source: found.map(|(source, _)| source),
+                log: found
+                    .filter(|(source, _)| *source != Source::Untouched)
+                    .map(|(_, text)| hvlog::parse(text)),
+            }
+        })
+        .collect()
 }
 
 fn markdown(facts: &Facts) -> String {
@@ -227,6 +258,40 @@ fn markdown(facts: &Facts) -> String {
         );
     }
     if copies.is_empty() {
+        md += "None.\n";
+    }
+    md += "\n## hv's logs\n\n";
+    for log in &facts.logs {
+        let seq = log.seq;
+        let from = match log.source {
+            Some(Source::NextCopy) => format!("boot {:04}'s copy", seq + 1),
+            Some(Source::Followed) => "hv.log".to_owned(),
+            Some(Source::Untouched) => {
+                let _ = writeln!(
+                    md,
+                    "- Boot {seq:04}: hv stopped before it took the persistent log region over"
+                );
+                continue;
+            }
+            None => {
+                let _ = writeln!(md, "- Boot {seq:04}: no log survived");
+                continue;
+            }
+        };
+        let Some(hv) = &log.log else { continue };
+        let _ = match &hv.stop {
+            Some(stop) => writeln!(md, "- Boot {seq:04} stopped ({from}): {stop}"),
+            None => writeln!(
+                md,
+                "- Boot {seq:04}: no stop, and {} errors ({from})",
+                hv.errors.len()
+            ),
+        };
+        if hv.replayed {
+            let _ = writeln!(md, "  - It replayed the previous boot's report.");
+        }
+    }
+    if facts.logs.is_empty() {
         md += "None.\n";
     }
     md += "\n## Problems reading the bundle\n\n";
