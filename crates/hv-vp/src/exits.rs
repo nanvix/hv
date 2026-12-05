@@ -26,6 +26,7 @@ use hv_virt::guest::{CHILD_CR0, CHILD_CR4};
 
 use crate::switch::CHILD_XSTATE;
 
+pub mod cpuid;
 #[cfg(test)]
 mod tests;
 
