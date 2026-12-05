@@ -9,7 +9,7 @@ use std::io::{self, ErrorKind, Read, Seek};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use sha2::{Digest, Sha256};
 use tar::{Archive, EntryType};
 
@@ -22,9 +22,8 @@ pub const MAX_BYTES: u64 = MAX_RESULTS_GIB << 30;
 /// The most members that a bundle may hold, far more than a run's boots and their files.
 const MAX_MEMBERS: usize = 65_536;
 
-/// The most that one of the archive's metadata members, a pax header or a GNU long name, may hold:
-/// tar reads each into memory whole before the member that it describes.
-const MAX_METADATA: u64 = 64 << 10;
+/// The longest name that a GNU long-name member may give: Linux's `PATH_MAX`.
+const MAX_NAME: u64 = 4096;
 
 /// The most that the gzip stream may hold after the archive's end: its zero blocks and the padding
 /// of its last record.
@@ -35,6 +34,11 @@ const MAX_TRAILER: u64 = 1 << 20;
 /// and directories under the archive's one top-level directory unpack, so nothing lands outside
 /// `into`: at most `MAX_MEMBERS` of them and `max_bytes` in all. Each gets the host's default
 /// permissions, whatever mode the archive names, which could otherwise lock its own files out.
+///
+/// It reads the archive once, raw, through every gzip member to the last one's footer: tar
+/// interprets none of the archive's metadata, and the one kind that a bundle may need, GNU's long
+/// names, is read here, bounded. Anything else, pax headers included, is refused, so that nothing
+/// that these checks don't see decides what unpacks. A bundle that fails leaves nothing in `into`.
 pub fn unpack(packed: &Path, into: &Path, max_bytes: u64) -> Result<PathBuf> {
     if let (Ok(source), Ok(target)) = (fs::canonicalize(packed), fs::canonicalize(into)) {
         ensure!(
@@ -44,12 +48,10 @@ pub fn unpack(packed: &Path, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             into.display()
         );
     }
-    // One handle throughout, so that what unpacks is what the checks read, even if something
+    // One handle throughout, so that what unpacks is what the checksum covers, even if something
     // replaces the file meanwhile.
     let mut file = File::open(packed).with_context(|| format!("opening {}", packed.display()))?;
     check(packed, &mut file)?;
-    file.rewind()?;
-    scan(&mut file, max_bytes)?;
     file.rewind()?;
     match fs::remove_dir_all(into) {
         Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
@@ -57,17 +59,50 @@ pub fn unpack(packed: &Path, into: &Path, max_bytes: u64) -> Result<PathBuf> {
     }
     .with_context(|| format!("emptying {}", into.display()))?;
     fs::create_dir_all(into).with_context(|| format!("creating {}", into.display()))?;
-    let mut archive = Archive::new(GzDecoder::new(file));
-    let (mut top, mut bytes) = (None, 0u64);
-    for (count, entry) in (1..).zip(archive.entries().context("reading the bundle")?) {
+    let unpacked = extract(file, into, max_bytes);
+    if unpacked.is_err() {
+        let _ = fs::remove_dir_all(into);
+    }
+    unpacked
+}
+
+/// Unpacks the bundle that `file` holds into `into`, as [`unpack`] says.
+fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
+    // Every gzip member, as concatenated gzip files hold.
+    let mut archive = Archive::new(MultiGzDecoder::new(file));
+    let (mut top, mut members, mut bytes, mut long_name) = (None, 0, 0u64, None);
+    for entry in archive.entries().context("reading the bundle")?.raw(true) {
+        let mut entry = entry.context("reading the bundle")?;
+        let size = entry.header().size()?;
+        bytes = bytes.saturating_add(size);
         ensure!(
-            count <= MAX_MEMBERS,
+            bytes <= max_bytes,
+            "the bundle unpacks to more than {max_bytes} bytes"
+        );
+        let kind = entry.header().entry_type();
+        if kind == EntryType::GNULongName {
+            ensure!(
+                size <= MAX_NAME,
+                "the bundle has a long name of more than {MAX_NAME} bytes"
+            );
+            let mut name = Vec::new();
+            entry.read_to_end(&mut name).context("reading the bundle")?;
+            // GNU tar ends the name with a NUL.
+            let name = name.strip_suffix(b"\0").unwrap_or(&name);
+            long_name =
+                Some(String::from_utf8(name.to_vec()).context("a long name in the bundle")?);
+            continue;
+        }
+        members += 1;
+        ensure!(
+            members <= MAX_MEMBERS,
             "the bundle holds more than {MAX_MEMBERS} members"
         );
-        let mut entry = entry.context("reading the bundle")?;
-        let path = entry.path()?.into_owned();
+        let path = match long_name.take() {
+            Some(name) => PathBuf::from(name),
+            None => entry.path()?.into_owned(),
+        };
         let shown = path.display();
-        let kind = entry.header().entry_type();
         ensure!(
             matches!(kind, EntryType::Regular | EntryType::Directory),
             "{shown}: the bundle holds only files and directories"
@@ -85,11 +120,6 @@ pub fn unpack(packed: &Path, into: &Path, max_bytes: u64) -> Result<PathBuf> {
             *top.get_or_insert_with(|| first.clone()) == first,
             "{shown}: outside the run's directory"
         );
-        bytes = bytes.saturating_add(entry.size());
-        ensure!(
-            bytes <= max_bytes,
-            "the bundle unpacks to more than {max_bytes} bytes"
-        );
         let dest = into.join(&path);
         let unpacked = match kind {
             EntryType::Directory => fs::create_dir_all(&dest),
@@ -97,6 +127,18 @@ pub fn unpack(packed: &Path, into: &Path, max_bytes: u64) -> Result<PathBuf> {
         };
         unpacked.with_context(|| format!("{shown}: unpacking it into {}", into.display()))?;
     }
+    ensure!(
+        long_name.is_none(),
+        "the bundle ends with a long name of no member"
+    );
+    // tar stops at the archive's first zero block, before gzip reaches the last member's footer.
+    let mut rest = archive.into_inner();
+    let trailer = io::copy(&mut (&mut rest).take(MAX_TRAILER + 1), &mut io::sink())
+        .context("reading the bundle's end")?;
+    ensure!(
+        trailer <= MAX_TRAILER,
+        "the bundle holds more than {MAX_TRAILER} bytes after its archive"
+    );
     let top = top.context("the bundle is empty")?;
     Ok(into.join(top))
 }
@@ -141,61 +183,6 @@ fn check(packed: &Path, file: &mut File) -> Result<()> {
         "{}: its SHA-256 is {actual}, but {} says {expected}",
         packed.display(),
         sums.display()
-    );
-    Ok(())
-}
-
-/// Reads the bundle that `file` holds through once, and unpacks nothing: no metadata member holds
-/// more than `MAX_METADATA`, the members and their bytes, metadata's included, stay within the
-/// limits, and the gzip stream ends whole, as its footer checks, with or without a checksum.
-fn scan(file: &mut File, max_bytes: u64) -> Result<()> {
-    let mut archive = Archive::new(GzDecoder::new(&mut *file));
-    let (mut count, mut bytes) = (0, 0u64);
-    // Raw, so that tar reads no metadata member into memory before it's checked here.
-    for entry in archive.entries().context("reading the bundle")?.raw(true) {
-        let mut entry = entry.context("reading the bundle")?;
-        let size = entry.header().size()?;
-        let kind = entry.header().entry_type();
-        let metadata = matches!(kind, EntryType::XHeader | EntryType::GNULongName);
-        ensure!(
-            metadata || matches!(kind, EntryType::Regular | EntryType::Directory),
-            "the bundle holds a member of type {kind:?}: only files and directories unpack"
-        );
-        ensure!(
-            !metadata || size <= MAX_METADATA,
-            "the bundle has a metadata member of more than {MAX_METADATA} bytes"
-        );
-        // A pax size, which a raw read ignores, would move the next header away from where this
-        // pass reads it, so that unpacking would read what this pass skipped.
-        if kind == EntryType::XHeader {
-            let records = entry.pax_extensions().context("reading the bundle")?;
-            for record in records.into_iter().flatten() {
-                let key = record.context("reading the bundle")?.key_bytes();
-                ensure!(
-                    key != b"size" && !key.starts_with(b"GNU.sparse"),
-                    "the bundle sets a member's size in a pax header"
-                );
-            }
-        }
-        // A member may come after a pax header and a long name of its own.
-        count += 1;
-        ensure!(
-            count <= 3 * MAX_MEMBERS,
-            "the bundle holds more than {MAX_MEMBERS} members"
-        );
-        bytes = bytes.saturating_add(size);
-        ensure!(
-            bytes <= max_bytes,
-            "the bundle unpacks to more than {max_bytes} bytes"
-        );
-    }
-    // tar stops at the archive's first zero block, before gzip reaches its footer.
-    let mut rest = archive.into_inner();
-    let trailer = io::copy(&mut (&mut rest).take(MAX_TRAILER + 1), &mut io::sink())
-        .context("reading the bundle's end")?;
-    ensure!(
-        trailer <= MAX_TRAILER,
-        "the bundle holds more than {MAX_TRAILER} bytes after its archive"
     );
     Ok(())
 }

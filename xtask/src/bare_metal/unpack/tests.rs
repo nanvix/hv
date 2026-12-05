@@ -1,6 +1,7 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
@@ -9,7 +10,7 @@ use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 use tar::{Builder, EntryType, Header};
 
-use super::{MAX_BYTES, MAX_MEMBERS, MAX_METADATA, unpack};
+use super::{MAX_BYTES, MAX_MEMBERS, MAX_NAME, unpack};
 
 /// A scratch directory of the test's own.
 fn scratch(test: &str) -> PathBuf {
@@ -119,8 +120,8 @@ fn keeps_to_its_limits() {
     let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
     let why = format!("more than {MAX_MEMBERS} members");
     assert!(format!("{error:#}").contains(&why), "{error:#}");
-    // A pax size would let unpacking read headers that the scan skipped, such as this metadata
-    // member's, hidden in a file, which tar would read into memory whole.
+    // A pax header, which tar would apply to what follows and read into memory whole, doesn't
+    // unpack: this one's `size=0` would have hidden a header in the file's data from a raw read.
     let mut hidden = Header::new_ustar();
     hidden.set_path("lab-a-001/plan.toml").unwrap();
     hidden.set_size(1 << 30);
@@ -137,21 +138,76 @@ fn keeps_to_its_limits() {
     );
     let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
     assert!(
-        format!("{error:#}").contains("size in a pax header"),
+        format!("{error:#}").contains("only files and directories"),
         "{error:#}"
     );
-    // tar would read a metadata member into memory whole.
-    let big = vec![b'a'; usize::try_from(MAX_METADATA + 1).unwrap()];
+    assert!(!dir.join("unpacked").exists());
+    // A GNU long name, which the unpacker reads itself, has a bound.
+    let long = vec![b'a'; usize::try_from(MAX_NAME + 1).unwrap()];
     let packed = forged(
         &dir,
         &[
-            (EntryType::XHeader, MAX_METADATA + 1, &big),
+            (EntryType::GNULongName, MAX_NAME + 1, &long),
             (EntryType::Regular, 1, b"x"),
         ],
     );
     let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
+    let why = format!("a long name of more than {MAX_NAME} bytes");
+    assert!(format!("{error:#}").contains(&why), "{error:#}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn unpacks_a_long_name() {
+    let dir = scratch("long");
+    let name = format!("{}/boot.json", "d".repeat(120));
+    let mut builder = Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    let mut header = Header::new_gnu();
+    header.set_size(2);
+    header.set_mode(0o644);
+    header.set_entry_type(EntryType::Regular);
+    let path = format!("lab-a-001/{name}");
+    builder.append_data(&mut header, &path, &b"{}"[..]).unwrap();
+    let packed = dir.join("lab-a-001.tar.gz");
+    fs::write(&packed, builder.into_inner().unwrap().finish().unwrap()).unwrap();
+    let run = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap();
+    assert_eq!(fs::read_to_string(run.join(name)).unwrap(), "{}");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn reads_every_gzip_member() {
+    let dir = scratch("members");
+    let mut builder = Builder::new(Vec::new());
+    let files = [
+        ("lab-a-001/plan.toml", "format = 1\n"),
+        ("lab-a-001/boot/0000/boot.json", "{}"),
+    ];
+    for (path, text) in files {
+        let mut header = Header::new_ustar();
+        header.set_path(path).unwrap();
+        header.set_size(u64::try_from(text.len()).unwrap());
+        header.set_entry_type(EntryType::Regular);
+        header.set_cksum();
+        builder.append(&header, text.as_bytes()).unwrap();
+    }
+    let tar = builder.into_inner().unwrap();
+    let gzip = |bytes: &[u8]| {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    };
+    // Two gzip members, as concatenating two gzip files makes: the first ends after the plan.
+    let whole = [gzip(&tar[..1024]), gzip(&tar[1024..])].concat();
+    let packed = dir.join("lab-a-001.tar.gz");
+    fs::write(&packed, &whole).unwrap();
+    let run = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap();
+    assert!(run.join("boot/0000/boot.json").is_file());
+    // The second member cut short in its footer, with no checksum beside it.
+    fs::write(&packed, &whole[..whole.len() - 4]).unwrap();
+    let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
     assert!(
-        format!("{error:#}").contains("metadata member"),
+        format!("{error:#}").contains("the bundle's end"),
         "{error:#}"
     );
     fs::remove_dir_all(&dir).unwrap();
