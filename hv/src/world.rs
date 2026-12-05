@@ -181,7 +181,6 @@ static GLOBAL: Global = Global {
 /// run on hv's CPUs, and returns it; with VMX, also what their control blocks share. The bootstrap
 /// processor calls it once, at boot, once the CPUs share their capabilities (`vmx::share`) and
 /// before the partition table starts. A second call, or a bound beyond the directory's, stops hv.
-#[allow(dead_code, reason = "the partition table's hookup calls it")]
 pub fn start(n: u64) -> &'static Vps {
     let cpus = percpu::cpus().len() as u64;
     if n > MAX_PARTITIONS || cpus > MAX_CPUS {
