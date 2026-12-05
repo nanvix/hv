@@ -53,6 +53,9 @@ pub struct Comparison {
     pub unpredicted: Vec<String>,
     /// The checks that hv runs and that the probe couldn't decide.
     pub unknown: Vec<String>,
+    /// The checks whose predicted refusal, one that doesn't stop hv, the log lacks but may have
+    /// lost, since hv overwrote some of its records before anything read them.
+    pub unseen: Vec<String>,
     /// Whether every CPU can run children, as the probe says, or null if it couldn't tell.
     pub children_on_every_cpu: Option<bool>,
     /// The CPUs that can't, each by its x2APIC ID and by hv's index, if hv's log names it.
@@ -98,6 +101,10 @@ pub fn compare(probe: u32, predictions: &Predictions, log: Option<&HvLog>) -> Co
                 }
             }
             ("refuse", false) if !errors.iter().any(|error| Some(error.as_str()) == message) => {
+                if log.is_some_and(|log| log.lost) {
+                    result.unseen.push(id.clone());
+                    continue;
+                }
                 let message = message.unwrap_or_default();
                 let why = format!("`{id}`: the probe predicts `{message}`, which hv didn't log");
                 result.mismatches.push(why);

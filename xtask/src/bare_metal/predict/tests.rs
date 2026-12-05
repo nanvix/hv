@@ -70,6 +70,15 @@ fn finds_what_hv_did_otherwise() {
 }
 
 #[test]
+fn leaves_unseen_what_a_log_may_have_lost() {
+    let mut lost = log(&[UNITS], Some(UNITS));
+    lost.lost = true;
+    let found = compare(0, &predictions(), Some(&lost));
+    assert!(found.mismatches.is_empty(), "{:?}", found.mismatches);
+    assert_eq!(found.unseen, ["survey-smt"]);
+}
+
+#[test]
 fn lists_refusals_that_no_check_predicts() {
     let mut passes = predictions();
     passes.checks.truncate(2);

@@ -54,8 +54,11 @@ These apply to every step on the bare-metal test machine.
 
 ## Machine record
 
-Record what bring-up needs, at the level of detail that reproduces an issue. The repository is public: leave out
-serial numbers, asset tags, and anything else that identifies the machine.
+Record what bring-up needs, at the level of detail that reproduces an issue, in private storage. The machine's
+records, its runs' bundles, and the reports on them never go into this repository, which is public, since even
+their model-level IDs, such as the CPU's signature and the host bridge's IDs, reveal the machine's generation.
+Fixtures and tests committed here use IDs that don't come from the test machine: made-up ones, or, where a test needs
+a host bridge that hv knows, an entry of hv's lock table other than the test machine's.
 
 | Item | Value |
 |---|---|
@@ -82,8 +85,8 @@ serial numbers, asset tags, and anything else that identifies the machine.
 - [ ] A network that the root can reach over Ethernet with DHCP, or a USB Ethernet adapter (RTL8152 or CDC
       Ethernet), to log in over SSH.
 - [ ] The root image mounts nothing from internal disks: its `/etc/fstab` names only the stick's partitions.
-- [ ] The machine's ACPI tables are captured for fixtures, then scrubbed of identifying strings before they're
-      committed ([testing](testing.md#fixtures)).
+- [ ] The machine's ACPI tables are captured for fixtures, then scrubbed before they're committed: identifying
+      strings and IDs replaced with made-up ones ([testing](testing.md#fixtures)).
 
 ## The USB image
 
@@ -266,7 +269,8 @@ The refusals that real firmware may trip:
   2026-12-03, to revisit on the test machine if it trips).
 - **No x2APIC**, and an invalid BootInfo (hvloader and hv out of step).
 
-A refusal is a finding: record the log in the table below, and ask the owner before trying a workaround.
+A refusal is a finding: record it in the table below without the machine's IDs, keep its log in private storage
+([machine record](#machine-record)), and ask the owner before trying a workaround.
 
 ## Bring-up
 
@@ -610,13 +614,16 @@ and the partition table's refusals, and the boot pool's running out for VT-d, hv
 the APs' trampoline.
 
 The report compares the checks with hv's log in order, up to the first refusal that stopped hv, since hv runs no
-check after it. A predicted refusal that hv didn't log is a mismatch, and so is a stop other than the predicted one.
-A stop where the probe predicted none, or a `the root kernel can't boot` line that no check predicts, shows as
-unpredicted: it may come from a check that the probe couldn't decide or got wrong, or from a stop that no check
-names, such as a test variant's panic. A boot of hv that stopped before its persistent log started, which leaves the
-next boot's copy of the region as it found it, matches a predicted `bootinfo` refusal, since hv checks BootInfo
-before that log starts. hv's log names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the
-report matches the predictions' IDs with.
+check after it. It compares each boot of hv with the last probe before it, and with none if that probe's
+`predict.json` doesn't read. A predicted refusal that hv didn't log is a mismatch, and so is a stop other than the
+predicted one. Where a line in the log marks records that hv overwrote before anything read them, a missing refusal
+that doesn't stop hv may be among them, and the report lists its check as unseen instead. A stop where the probe
+predicted none, or a `the root kernel can't boot` line that no check predicts, shows as unpredicted: it may come from
+a check that the probe couldn't decide or got wrong, or from a stop that no check names, such as a test variant's
+panic. A boot of hv that stopped before its persistent log started, which leaves the next boot's copy of the region
+as it found it, matches a predicted `bootinfo` refusal, since hv checks BootInfo before that log starts. hv's log
+names CPUs by hv's own index, and gives each one's x2APIC ID at boot, which the report matches the predictions' IDs
+with.
 
 The probe's other records are raw dumps and summaries: the CPUs, the platform's locks, VT-d, the ACPI tables, the
 memory maps, the devices, the firmware, and the watchdog.
@@ -663,10 +670,12 @@ count is below the ring's size, the copy has zeros for the ring's bytes past the
 and which may hold what the memory held before; the region itself stays as it is.
 
 The report checks the header too, decodes the ring's text by hv's rule (only printable ASCII and line breaks pass),
-and writes it as `prevlog.txt`. A copy holds the log of the boot of hv before it, unless that boot stopped before it
-took the region over and so left the previous log in place. The report tells the two apart by comparing each copy
-with the copy before it, count and text, and by `boot.json`'s `fresh`. After a `fresh` start, the region's count
-starts again at 0, so a log can repeat an earlier log's count and even its text, and it's still new.
+and writes it as `prevlog.txt`. If hv wrote more than the ring holds, a line atop the text marks how many bytes hv
+overwrote, as `hvctl log` marks them, in place of the line that they cut. A copy holds the log of the boot of hv
+before it, unless that boot stopped before it took the region over and so left the previous log in place. The report
+tells the two apart by comparing each copy with the copy before it, count and text, and by `boot.json`'s `fresh`.
+After a `fresh` start, the region's count starts again at 0, so a log can repeat an earlier log's count and even its
+text, and it's still new.
 
 #### The bundle
 
@@ -688,8 +697,8 @@ expiring, such as a storage container's shared-access URL. It never goes into a 
 the header `x-ms-blob-type: BlockBlob`, which Azure Blob Storage requires. It retries for 5 minutes, and the bundle
 stays on the stick either way.
 
-A raw bundle carries the machine's serial numbers, so it stays outside every repository until the report has
-scrubbed it.
+A raw bundle carries the machine's serial numbers, so it stays outside every repository, and the report on it goes
+only to private storage ([machine record](#machine-record)).
 
 #### Self-update: `HVRESULTS\update.conf` and the manifest
 
@@ -787,8 +796,9 @@ limits.
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
-addresses, and devices' serial-number capabilities. Fixtures from a bundle follow [testing](testing.md#fixtures)'s
-rules before they're committed.
+addresses, and devices' serial-number capabilities, so it stays in private storage. A fixture or test made from a
+bundle replaces the machine's IDs with made-up ones before it's committed ([machine record](#machine-record),
+[testing](testing.md#fixtures)).
 
 ## Platform hazards
 

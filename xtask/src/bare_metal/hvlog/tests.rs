@@ -70,3 +70,17 @@ fn leaves_the_previous_boot_out() {
     assert!(log.errors.is_empty());
     assert_eq!(log.stop, None);
 }
+
+#[test]
+fn sees_where_hv_overwrote_records() {
+    assert!(!parse("hv: the root runs\n").lost);
+    for mark in [
+        "[hvctl: hv overwrote 120 bytes of its log here]",
+        "[report: hv overwrote the first 64 bytes of its log]",
+    ] {
+        assert!(
+            parse(&format!("{mark}\nhv: the root runs\n")).lost,
+            "{mark}"
+        );
+    }
+}
