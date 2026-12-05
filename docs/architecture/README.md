@@ -22,7 +22,8 @@ consoles, the IOMMU, and the APIC. Linux in the root provides the drivers and th
 per child provides the device emulation.
 
 Not in scope for now: nested virtualization inside partitions, live migration, device assignment to children,
-confidential partitions, and a Windows root. Intel VT-x and VT-d come first; AMD SVM and AMD-Vi come later (M8).
+confidential partitions, and a Windows root. Intel VT-x and VT-d come first. AMD SVM's backend (M8) is under way
+beside them, on the same virtualization interface, and AMD-Vi follows it.
 
 ## Reading order
 
@@ -32,7 +33,8 @@ For a review of the architecture and its threat model, read in this order; each 
 2. [Boot](boot.md) and [the root partition](root-partition.md): how hv takes over the machine and runs Linux on it.
 3. [Memory](memory.md), [partitions and the world switch](partitions-and-world-switch.md),
    [exits and interrupts](exits-and-interrupts.md), [the vLAPIC](vlapic.md), and
-   [the virtualization interface](virtualization-interface.md): how children run.
+   [the virtualization interface](virtualization-interface.md): how children run. Then
+   [the SVM backend](svm-backend.md): how the same interface runs on AMD.
 4. [The hypercall interface](hypercall-interface.md), [hypercall dispatch](hypercall-dispatch.md),
    [root-side software](root-software.md), and [OpenVMM on hv](openvmm.md): how the root drives hv. Then
    [Hyper-V enlightenments](enlightenments.md): how a child that expects Hyper-V gets its interface, from the VMM
@@ -92,12 +94,13 @@ flowchart TB
 | Boot | BootInfo validation; Linux boot-protocol setup for the root | `hv-boot` |
 | ACPI | Table parsing, DMAR first; the root's ACPI view without DMAR | `hv-acpi` |
 | Memory | Frame ownership table; hv's allocators | `hv-mm` |
-| Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT (later NPT) formats, shared with VT-d where they match | `hv-paging` |
+| Paging | The page-table engine that hv's paging formats share; hv's page tables; the EPT and NPT formats, shared with VT-d where they match | `hv-paging` |
 | EPT manager | The root's identity EPT and the children's EPTs, on the paging engine | `hv-ept` |
 | Shootdown | EPT generations, the lazy flush at dispatch, and the shootdowns that unmaps run (T4) | `hv-shootdown` |
 | IOMMU | VT-d: root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
-| VMX backend | VMX enable, typed VMCS shadow, VM entry and exit (SVM later: `hv-svm`) | `hv-vmx` |
+| VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
+| SVM backend (M8, in progress) | The VMCB's layout, the permission maps, and the intercept vectors; next, SVM enable, VMRUN, and hv-virt's control blocks, as `hv-vmx` | `hv-svm` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
 | Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
 | vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
@@ -174,6 +177,9 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
 | [vlapic.md](vlapic.md) | hv's verified vLAPIC (stage B): moving from stage A, state, inputs and outputs, T5, the SDM choices | §4.6 |
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
+| [svm-backend.md](svm-backend.md) | The SVM backend (M8) without optional assists: its choices, components, the interface on SVM, `hv-svm`'s layers, hardware models, scenarios, AMD-Vi, and the items that wait for other lines | §7.6, §9.4 |
+| [svm-control-blocks.md](svm-control-blocks.md) | The SVM backend's capabilities, control blocks (the VMCB behind the interface's view), entry under GIF, and exits | §9.4 |
+| [svm-events-and-paging.md](svm-events-and-paging.md) | The SVM backend's instruction lengths without next-RIP, events without vNMI, NPT beside EPT, ASIDs, and the partition table over the nested format | §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
 | [crash-diagnostics.md](crash-diagnostics.md) | The persistent log, the panic screen, the watchdog, machine checks, exit counters | §4.3, §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |

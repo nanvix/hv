@@ -1,31 +1,48 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{Lock, Name, Register, closed, config_address, family, first_open};
+use alloc::format;
 
-const TOLUD: Lock = Lock {
-    name: Name::Tolud,
-    register: Register::Config(0xbc),
-    all: 1,
-    any: 0,
-    memory: true,
+use super::table::{INTEL, LOCKS, known};
+use super::{
+    Name, Refusal, Refused, check_closed, check_known, check_smrr, closed, config_address,
+    first_open, smrr_covers, smrr_range, tseg,
 };
 
-const SMRAMC: Lock = Lock {
-    name: Name::Smramc,
-    register: Register::Config(0x88),
-    all: 1 << 4,
-    any: 0,
-    memory: false,
-};
+/// TSEG at 0x7b00_0000, 8 MiB below BGSM: what firmware's SMRR must cover.
+const TSEG: (u64, u64) = (0x7b00_0000, 0x7b80_0000);
 
-const SMRR: Lock = Lock {
-    name: Name::SmrrPhysMask,
-    register: Register::Msr(0x1f3),
-    all: 1 << 11,
-    any: 0xffff_f000,
-    memory: false,
-};
+/// An SMRR that covers [`TSEG`] exactly: write-back, valid, and 8 MiB.
+const SMRR: (u64, u64) = (0x7b00_0006, 0xff80_0800);
+
+/// What a platform whose firmware closed every lock reads, in [`LOCKS`]'s order: MSR_BIOS_DONE
+/// with IA_UNTRUSTED on every thread, SMRR valid over 8 MiB, then each lock bit set.
+const LOCKED: [Option<u64>; 12] = [
+    Some(0x3),
+    Some(0xff80_0800),
+    Some(0x01c1),
+    Some(0x4),
+    Some(0x0040_0001),
+    Some(0x31),
+    Some(0x0000_0001),
+    Some(0x8000_0001),
+    Some(0x7c00_0001),
+    Some(0x7b80_0001),
+    Some(0x7b00_0001),
+    Some(0x7c00_0001),
+];
+
+/// [`LOCKED`], with the value at `index` replaced by `value`.
+fn locked_but(index: usize, value: Option<u64>) -> [Option<u64>; 12] {
+    let mut values = LOCKED;
+    values[index] = value;
+    values
+}
+
+/// The index of `name`'s lock in [`LOCKS`].
+fn index(name: Name) -> usize {
+    LOCKS.iter().position(|lock| lock.name == name).unwrap()
+}
 
 #[test]
 fn addresses_the_host_bridges_doublewords() {
@@ -36,39 +53,189 @@ fn addresses_the_host_bridges_doublewords() {
 
 #[test]
 fn closes_a_lock_only_with_all_its_bits() {
-    assert!(closed(&TOLUD, 0x7f80_0001, false));
-    assert!(!closed(&TOLUD, 0x7f80_0000, false));
-    assert!(closed(&SMRAMC, 0x1a, false));
-    assert!(!closed(&SMRAMC, 0x0a, false));
+    let (bios_done, tolud) = (&LOCKS[index(Name::BiosDone)], &LOCKS[index(Name::Tolud)]);
+    assert!(closed(bios_done, Some(0x3)));
+    // IA_UNTRUSTED on this thread, but not on every thread of the package.
+    assert!(!closed(bios_done, Some(0x1)));
+    assert!(closed(tolud, Some(0x7c00_0001)));
+    assert!(!closed(tolud, Some(0x7c00_0000)));
 }
 
 #[test]
 fn closes_a_lock_with_any_bits_only_with_one_of_them() {
     // SMRR's mask must be valid and cover some range.
-    assert!(closed(&SMRR, 0xff80_0800, false));
-    assert!(!closed(&SMRR, 0xff80_0000, false));
-    assert!(!closed(&SMRR, 0x0000_0800, false));
+    let smrr = &LOCKS[index(Name::SmrrPhysMask)];
+    assert!(closed(smrr, Some(0xff80_0800)));
+    assert!(!closed(smrr, Some(0xff80_0000)));
+    assert!(!closed(smrr, Some(0x0000_0800)));
 }
 
 #[test]
-fn ia_untrusted_closes_only_the_memory_maps_locks() {
-    assert!(closed(&TOLUD, 0, true));
-    assert!(!closed(&SMRAMC, 0, true));
-    assert!(!closed(&SMRR, 0, true));
+fn a_register_that_reads_0_or_not_at_all_leaves_its_lock_open() {
+    for lock in &LOCKS {
+        assert!(!closed(lock, Some(0)), "{:?}", lock.name);
+        assert!(!closed(lock, None), "{:?}", lock.name);
+    }
 }
 
 #[test]
 fn finds_the_first_open_lock() {
-    let locks = [TOLUD, SMRAMC, SMRR];
-    assert_eq!(first_open(&locks, &[1, 0x10, 0xff80_0800], false), None);
-    assert_eq!(first_open(&locks, &[0, 0, 0], false), Some(0));
-    assert_eq!(first_open(&locks, &[1, 0x10, 0xff80_0000], false), Some(2));
-    assert_eq!(first_open(&locks, &[0, 0x10, 0xff80_0800], true), None);
-    assert_eq!(first_open(&locks, &[0, 0, 0xff80_0800], true), Some(1));
-    assert_eq!(first_open(&[], &[], false), None);
+    assert_eq!(first_open(&LOCKS, &LOCKED), None);
+    assert_eq!(first_open(&LOCKS, &[Some(0); 12]), Some(0));
+    for (name, value) in [
+        // MSR_BIOS_DONE on a processor that doesn't have it.
+        (Name::BiosDone, None),
+        (Name::BiosDone, Some(0x1)),
+        (Name::SmrrPhysMask, Some(0xff80_0000)),
+        // PAVP off, which the datasheets say needs no lock, but hv requires it all the same.
+        (Name::Pavpc, Some(0x0)),
+        (Name::Pam0, Some(0x30)),
+        (Name::Tolud, Some(0x7c00_0000)),
+    ] {
+        let at = index(name);
+        assert_eq!(
+            first_open(&LOCKS, &locked_but(at, value)),
+            Some(at),
+            "{name:?}"
+        );
+    }
+    assert_eq!(first_open(&[], &[]), None);
 }
 
 #[test]
-fn knows_no_family_yet() {
-    assert!(family(0x8086, 0x29c0).is_none());
+fn knows_the_host_bridges_of_the_datasheets_families() {
+    for device in [0x9a14, 0x4610, 0x4660, 0x4641, 0xa700, 0xa740] {
+        assert!(known(INTEL, device), "{device:#x}");
+    }
+    // QEMU's q35; a 12th generation U line, whose volume 2 hv's table doesn't follow; and a listed
+    // device ID of another vendor.
+    assert!(!known(INTEL, 0x29c0));
+    assert!(!known(INTEL, 0x4601));
+    assert!(!known(0x1022, 0x4610));
+}
+
+#[test]
+fn decodes_smrrs_range_only_from_a_valid_contiguous_mask_and_an_aligned_base() {
+    assert_eq!(smrr_range(SMRR.0, SMRR.1), Some((0x7b00_0000, 0x80_0000)));
+    // The valid bit clear; a mask with a hole; a base that isn't aligned to the size.
+    assert_eq!(smrr_range(SMRR.0, 0xff80_0000), None);
+    assert_eq!(smrr_range(SMRR.0, 0xff7f_f800), None);
+    assert_eq!(smrr_range(0x7b10_0006, SMRR.1), None);
+    // A mask of 0 selects all of the 4 GiB below 4 GiB.
+    assert_eq!(smrr_range(0, 0x800), Some((0, 0x1_0000_0000)));
+}
+
+#[test]
+fn smrr_must_cover_all_of_tseg() {
+    assert!(smrr_covers(SMRR.0, SMRR.1, TSEG.0, TSEG.1));
+    // A 16 MiB SMRR from TSEG's base covers it too.
+    assert!(smrr_covers(0x7b00_0006, 0xff00_0800, TSEG.0, TSEG.1));
+    // A valid 4 KiB SMRR, one elsewhere, an SMRR that isn't valid, and an empty TSEG don't.
+    assert!(!smrr_covers(SMRR.0, 0xffff_f800, TSEG.0, TSEG.1));
+    assert!(!smrr_covers(0x7c00_0006, SMRR.1, TSEG.0, TSEG.1));
+    assert!(!smrr_covers(SMRR.0, 0xff80_0000, TSEG.0, TSEG.1));
+    assert!(!smrr_covers(SMRR.0, SMRR.1, TSEG.1, TSEG.1));
+}
+
+#[test]
+fn refuses_with_the_unknown_host_bridge_or_the_first_open_lock() {
+    assert_eq!(check_known(INTEL, 0x4610), Ok(()));
+    let unknown = Refusal::Unknown {
+        vendor: INTEL,
+        device: 0x29c0,
+    };
+    assert_eq!(check_known(INTEL, 0x29c0), Err(unknown));
+    assert_eq!(check_closed(INTEL, 0x4610, &LOCKED), Ok(()));
+    let at = index(Name::Pavpc);
+    let open = Refusal::Open {
+        vendor: INTEL,
+        device: 0x4610,
+        lock: LOCKS[at],
+        value: Some(0),
+    };
+    assert_eq!(
+        check_closed(INTEL, 0x4610, &locked_but(at, Some(0))),
+        Err(open)
+    );
+}
+
+#[test]
+fn refuses_an_smrr_that_doesnt_cover_tseg() {
+    // TSEGMB's and BGSM's doublewords, with their lock bits set.
+    let (tsegmb, bgsm) = (0x7b00_0001, 0x7b80_0001);
+    assert_eq!(tseg(tsegmb, bgsm), TSEG);
+    assert_eq!(
+        check_smrr(Some(SMRR.0), Some(SMRR.1), tsegmb, bgsm),
+        Ok(SMRR)
+    );
+    let (start, end) = TSEG;
+    for (base, mask) in [
+        (Some(SMRR.0), Some(0xffff_f800)),
+        (Some(SMRR.0), None),
+        (None, None),
+    ] {
+        let refusal = Refusal::Smrr {
+            base,
+            mask,
+            start,
+            end,
+        };
+        assert_eq!(check_smrr(base, mask, tsegmb, bgsm), Err(refusal));
+    }
+}
+
+#[test]
+fn says_each_refusal_as_hvs_log_does() {
+    let pavpc = LOCKS[index(Name::Pavpc)];
+    let bios_done = LOCKS[index(Name::BiosDone)];
+    let cases = [
+        (
+            Refusal::Unknown {
+                vendor: INTEL,
+                device: 0x29c0,
+            },
+            "hv doesn't know the lock bits of host bridge 8086:29c0",
+        ),
+        (
+            Refusal::Open {
+                vendor: INTEL,
+                device: 0x4610,
+                lock: pavpc,
+                value: Some(0),
+            },
+            "firmware left PAVPC.PAVPLCK open on host bridge 8086:4610: configuration offset 0x58 \
+             reads 0x0",
+        ),
+        (
+            Refusal::Open {
+                vendor: INTEL,
+                device: 0x4610,
+                lock: bios_done,
+                value: None,
+            },
+            "firmware left MSR_BIOS_DONE's IA_UNTRUSTED on every thread open on host bridge \
+             8086:4610: MSR 0x151 faults on RDMSR",
+        ),
+        (
+            Refusal::Smrr {
+                base: Some(SMRR.0),
+                mask: None,
+                start: TSEG.0,
+                end: TSEG.1,
+            },
+            "SMRR doesn't cover TSEG, 0x7b000000 to 0x7b800000: IA32_SMRR_PHYSBASE reads \
+             0x7b000006, IA32_SMRR_PHYSMASK faults on RDMSR",
+        ),
+        (
+            Refusal::CpuSmrr { index: 3 },
+            "CPU 3's SMRR differs from the bootstrap processor's",
+        ),
+    ];
+    for (refusal, line) in cases {
+        assert_eq!(format!("{refusal}"), line);
+        assert_eq!(
+            format!("{}", Refused(refusal)),
+            format!("hv refuses to start: {line}")
+        );
+    }
 }

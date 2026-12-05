@@ -150,12 +150,18 @@ pub trait Vps: Sized {
 
     spec fn wf(&self) -> bool;
 
-    /// What hv-vp's dispatch keeps of a VP that a triple fault shut down in its run: its claim on
-    /// the VP's record, by which the VP stays the dispatching CPU's until `park_shut`.
+    /// What hv-vp's dispatch keeps of a VP that a triple fault shut down, in its run or before it
+    /// (a dispatch that finds the VP shut down returns it without entering it): its claim on the
+    /// VP's record, by which the VP stays the dispatching CPU's until `park_shut`.
     type Shut;
 
     /// `c` is what a dispatch kept of VP `i` of the child in slot `p` (`Shut`).
     spec fn shut_claim(&self, p: nat, i: nat, c: Self::Shut) -> bool;
+
+    /// VP `i` of the child in slot `p` is parked shut (`park_shut`): no dispatch runs it, so a
+    /// hold or a deletion finds it still, even while its view doesn't show it shut down. Only a
+    /// hold, release, deletion, or `park_shut` of the VP changes it.
+    spec fn parked_shut(&self, p: nat, i: nat) -> bool;
 
     /// The port's specs are the ABI's, as hv-spec states them: the port knows v0's register names,
     /// and its reset values, its value checks, the MSRs that hv can handle, and the CPUID results
@@ -191,6 +197,8 @@ pub trait Vps: Sized {
                 q != p ==> #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             final(self).msrs(p as nat) is None,
             forall|q: nat| q != p ==> #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// The setup of child `p` ends: its VPs can run.
@@ -208,6 +216,8 @@ pub trait Vps: Sized {
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// Child `p`, which has no VPs, is gone, and its slot holds no child.
@@ -226,6 +236,8 @@ pub trait Vps: Sized {
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// Whether child `p` has no VPs.
@@ -304,6 +316,8 @@ pub trait Vps: Sized {
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).insert(
@@ -340,7 +354,7 @@ pub trait Vps: Sized {
     /// CPU that runs it isn't `me`, the caller's, since a dispatch parks its VP before it returns.
     /// A VP whose view is shut down doesn't run. One that a triple fault shut down while the view
     /// still shows it otherwise may still be kept by its dispatch until hv's glue parks it
-    /// (`park_shut`), so the deletion may still find it running.
+    /// (`park_shut`), so the deletion may still find it running, but not once it's parked shut.
     fn delete(&mut self, frames: &mut Frames, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -360,6 +374,11 @@ pub trait Vps: Sized {
             final(self).held() == old(self).held(),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat|
+                (q != p || j != i) ==> #[trigger] final(self).parked_shut(q, j) == old(
+                    self,
+                ).parked_shut(q, j),
+            old(self).parked_shut(p as nat, i as nat) ==> r is Ok,
             match r {
                 Ok(()) => {
                     &&& final(self).vps(p as nat) == old(self).vps(p as nat).remove(i as nat)
@@ -395,7 +414,8 @@ pub trait Vps: Sized {
     /// VP whose view is shut down doesn't run: no dispatch takes it until a call revives it under
     /// the lock, so its hold keeps its view and can only add pending events. One that a triple
     /// fault shut down while the view still shows it otherwise may still be kept by its dispatch
-    /// until hv's glue parks it (`park_shut`), so the hold may still find it running.
+    /// until hv's glue parks it (`park_shut`), so the hold may still find it running, but not once
+    /// it's parked shut.
     fn hold(&mut self, p: u16, i: u32, me: u32) -> (r: Result<(), Running>)
         requires
             old(self).wf(),
@@ -410,6 +430,11 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat|
+                (q != p || j != i) ==> #[trigger] final(self).parked_shut(q, j) == old(
+                    self,
+                ).parked_shut(q, j),
+            old(self).parked_shut(p as nat, i as nat) ==> r is Ok,
             match r {
                 Ok(()) => {
                     let (before, after) = (old(self).vps(p as nat), final(self).vps(p as nat));
@@ -451,13 +476,17 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            forall|q: nat, j: nat|
+                old(self).held() != Some(VpRef { partition: q, index: j })
+                    ==> #[trigger] final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
-    /// Parks VP `i` of child `p`, which a dispatch ran until a triple fault shut it down, with what
-    /// the dispatch kept of it, `c`: no dispatch takes the VP until a call revives it under the
-    /// lock. hv's DispatchVp glue calls it under the lock after the dispatch, so until then a hold
-    /// finds the VP running on the dispatching CPU. The lock holder's view doesn't change, since
-    /// the model's DispatchVp already took effect.
+    /// Parks VP `i` of child `p`, which a triple fault shut down, in a dispatch's run or before it,
+    /// with what the dispatch kept of it, `c`: no dispatch takes the VP until a call revives it
+    /// under the lock. hv's DispatchVp glue calls it under the lock after the dispatch, so until
+    /// then a hold finds the VP running on the dispatching CPU, and from then on, the VP is parked
+    /// shut. The lock holder's view doesn't change, since the model's DispatchVp already took
+    /// effect.
     fn park_shut(&mut self, p: u16, i: u32, c: Self::Shut)
         requires
             old(self).wf(),
@@ -474,6 +503,11 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
+            final(self).parked_shut(p as nat, i as nat),
+            forall|q: nat, j: nat|
+                (q != p || j != i) ==> #[trigger] final(self).parked_shut(q, j) == old(
+                    self,
+                ).parked_shut(q, j),
     ;
 
     /// Copies the register page of VP `i` of child `p`, which is still, into `page`: its child is in
@@ -651,6 +685,8 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).vps(q) == old(self).vps(q),
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// Whether register `name` of VP `i` of child `p` may hold `value`.
@@ -691,6 +727,8 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// Makes VP `i` of child `p`, which is still, active, as writing its internal activity state
@@ -718,6 +756,8 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// Sets the XSAVE state of VP `i` of child `p`, which is still, to `state`, which it can take,
@@ -753,6 +793,8 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// Asserts an interrupt with vector `vector`, or an NMI if it's 2, for VP `i` of child `p`,
@@ -780,6 +822,8 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// Whether hv can handle every MSR from `first` to `last`.
@@ -808,6 +852,8 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).metadata(q) == old(self).metadata(q),
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
     ;
 
     /// Whether hv accepts CPUID entry `entry` in a child VP's CPUID table.
@@ -852,6 +898,8 @@ pub trait Vps: Sized {
             forall|q: nat| #[trigger] final(self).tsc_offset(q) == old(self).tsc_offset(q),
             forall|q: nat| #[trigger] final(self).msrs(q) == old(self).msrs(q),
             final(self).held() == old(self).held(),
+            forall|q: nat, j: nat| #[trigger]
+                final(self).parked_shut(q, j) == old(self).parked_shut(q, j),
             match r {
                 Ok(()) => {
                     let vp = old(self).vps(p as nat)[i as nat];

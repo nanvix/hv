@@ -31,17 +31,32 @@ port, and QEMU exits with `(value << 1) | 1`. Hooks that make hv itself fail on 
 fault or a page fault in hv, are cargo features that scenarios enable and normal builds leave off.
 
 CI runs the scenarios that don't need VT-x on hosted runners under TCG, starting with `boot-smoke`; KVM there hangs
-OVMF too often to rely on (`docs/ci.md`). The scenarios that need VT-x run on the development host under WHPX,
+OVMF too often to rely on (`docs/ci.md`). TCG also runs SVM with nested paging, so M8's SVM scenarios, starting with
+`svm-probe`, run in CI too. The scenarios that need VT-x run on the development host under WHPX,
 because there's no self-hosted runner: a PR that affects one runs it and reports the result under "How verified".
+
+**SVM on TCG.** Unlike VT-x, TCG emulates AMD's SVM with nested paging (`-cpu max,+svm,+npt`), so hosted runners run
+the SVM backend's scenarios (M8). Its probe passed on CI's QEMU ([nested-svm-probe.md](nested-svm-probe.md)). TCG
+doesn't save the next RIP and has no decode assists, flush by ASID, or vNMI; as the owner decided, the backend does
+without them everywhere, so its scenarios run there. TCG also flushes its TLB on every VMRUN, so a missing TLB
+invalidation shows only on AMD hardware: a manual run on an AMD machine checks the backend's TLB behavior.
 
 | Scenario | Introduced by | Passes when |
 |---|---|---|
 | `boot-smoke` | `uefi-loader`, `hv-early` | hvloader starts hv; hv prints its banner and a BootInfo summary, then exits with the success code |
+| `oneshot` | `baremetal-laptop` | hvloader follows the one-shot (`\EFI\hv\oneshot`, [bare metal](bare-metal.md)): it reads and deletes it, and boots hv with the variant's `hv.toml`, whose panic delay hv then shows; hv panics on purpose (`test-crash`) and resets, and the next boot, with the one-shot gone, boots hv with `\EFI\hv\hv.toml`, which replays the previous boot's report and logs that configuration's command line. In CI under TCG |
+| `oneshot-fallback` | `baremetal-laptop` | The one-shot names a variant without an `hv.toml`: hvloader deletes it, logs the failure, and boots hv with `\EFI\hv\hv.toml` instead of returning to the firmware. In CI under TCG |
+| `native` | `baremetal-laptop` | The one-shot chooses `native`, so hvloader starts the root's kernel itself, without hv: a stand-in for Linux's EFI stub (`efi-stub`, through `[esp.apps]`) prints the command line from its load options, with `hv.bm.stage=native` added, and the initramfs that it reads through LoadFile2 on Linux's initrd device path, then exits. In CI under TCG |
+| `svm-probe` | `svm-backend` | The nested-SVM probe (`tests/probes/svm-probe`), booted directly with `-kernel` on a CPU with SVM and nested paging (`svm = true`), runs a guest under SVM: CPUID, HLT, I/O, nested-page-fault, and CR3-write exits; VMRUN's consistency checks; nested remaps with TLB_CONTROL and ASIDs, and INVLPGA; VMLOAD and VMSAVE; CLGI and STGI; the INTR and VINTR intercepts and V_IRQ; EXITINTINFO; and TSC_OFFSET. Each is checked, then it exits with 0x10. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `smp-smoke` | `smp-bringup` | All `-smp N` CPUs come online in hv; a mailbox + NMI-kick round trip works on every CPU |
+| `svm-smoke` | `svm-backend` | hv boots on four CPUs with SVM and nested paging (`svm = true`), without VT-x: every CPU comes online and answers an NMI kick, and hv, with no root to run, exits with 0x10. The SVM backend's stages add their lines as they land. In CI under TCG; on the development host under WHPX, on an AMD host |
 | `vmx-root-payloads` | `root-test-payloads` | Every payload test passes on all CPUs: CPUID, MSR, port I/O, exceptions, NMI, MTRR writes, INIT/SIPI including re-INIT |
 | `vmx-root-payloads-smt` | `root-test-payloads` | The same on four cores of two threads each, where hv parks one thread of each core and the root runs on the other |
-| `root-azurelinux` | `root-linux-boot` | Azure Linux 4 reaches `multi-user.target` under hv with all CPUs online; from M4 on, `hvdrv` also loads |
+| `root-azurelinux` | `linux-direct-boot`, `root-linux-boot` | Azure Linux 4 boots from its NVMe disk, on q35 with `intel-iommu`, to `multi-user.target` with no failed unit, and a script from hv's ESP finds: every CPU online; no DMAR and no ACPI table with a bad checksum; the virtio and e1000e NICs getting DHCP addresses, the virtio disk reading; hv's pool reserved, and three quarters of the free RAM writable; each CPU taken offline and brought back. From M4 on, `hvdrv` also loads |
 | `root-dma-isolation` | `root-linux-boot` | A device DMA aimed at an hv frame is blocked and reported by hv's VT-d fault handler |
+| `root-poweroff` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then powers off: Linux enters S5, which hv lets through, and QEMU exits by itself |
+| `root-reboot` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots: the machine resets, the firmware boots hv again, and the root boots to `multi-user.target` a second time |
+| `root-triple-fault` | `root-linux-boot` | The Azure Linux root boots to `multi-user.target`, then reboots by triple-faulting (`reboot=t`): hv logs the triple fault and takes its fatal path, which resets the platform, and under QEMU ends the run with 0x11 |
 | `child-payload` | `libhv-hvctl` | `hvctl` runs a flat test payload through `hv-testvmm`; it prints and exits cleanly |
 | `image-minimal` | `linux-child` | The minimal child's image boots under plain QEMU, without hv, on 2 CPUs: its init sees both online, prints its shell marker, and powers off |
 | `child-linux` | `linux-child` | A minimal Linux child boots to its shell marker through OpenVMM, and powers off. In the root, a driver from hv's ESP starts it with `hvctl`, whose service runs OpenVMM with hv's backend, and relays its console to the root's COM2 |
@@ -66,7 +81,9 @@ because there's no self-hosted runner: a PR that affects one runs it and reports
 - **Memory maps** from QEMU and from real hardware, for the frame ownership tests.
 - Fixtures from real hardware identify the machine: OEM IDs, model strings, serial numbers. The repository is
   public, so a real-hardware fixture is committed only after scrubbing: identifying strings replaced, and checksums
-  fixed. Raw dumps stay local and are never committed.
+  fixed. Raw dumps stay local and are never committed. A fixture or test from the bare-metal test machine also uses
+  made-up IDs in place of the machine's own, such as its CPU signature and host bridge IDs, which reveal its
+  generation ([bare metal](bare-metal.md#machine-record)).
 - Fixtures are small binary files, marked binary in `.gitattributes`. Disk images and ISOs are never committed.
 
 ## Fuzzing

@@ -13,11 +13,13 @@ use hv_hwspec::bits::mask;
 use hv_hwspec::ept::{EptTranslation, ept_phys_addr, eptrta};
 use hv_hwspec::table::table_index;
 use hv_paging::ept::cache::translated;
-use hv_paging::ept::proofs::lemma_translation;
+use hv_paging::ept::proofs::{lemma_translated_walk, lemma_translation};
 use hv_paging::ept::spec::translation;
-use hv_paging::format::MAX_PHYS;
+use hv_paging::format::{Format, MAX_PHYS};
 use hv_paging::table::proofs::lemma_walk_leaf;
-use hv_paging::table::spec::{disciplined, page_ok, same_page, walk, walk_steps, walk_wf};
+use hv_paging::table::spec::{
+    disciplined, page_ok, same_page, translates, walk, walk_steps, walk_wf,
+};
 
 verus! {
 
@@ -151,19 +153,72 @@ proof fn lemma_low_page(va: u64)
 }
 
 /// Walks of two addresses that select the same entries at every level find the same page.
-proof fn lemma_walk_same(m: Map<u64, Seq<u64>>, table: u64, level: nat, va: u64, v: u64)
+proof fn lemma_walk_same<F: Format>(m: Map<u64, Seq<u64>>, table: u64, level: nat, va: u64, v: u64)
     requires
         level <= 4,
         same_page(va, v, 1, 4),
     ensures
-        walk::<Ept>(m, table, level, va) == walk::<Ept>(m, table, level, v),
+        walk::<F>(m, table, level, va) == walk::<F>(m, table, level, v),
     decreases level,
 {
     if level > 0 {
         assert(table_index(va, level) == table_index(v, level));
-        if let Entry::Table { addr } = Ept::interp(m[table][table_index(va, level) as int], level) {
-            lemma_walk_same(m, addr, (level - 1) as nat, va, v);
+        if let Entry::Table { addr } = F::interp(m[table][table_index(va, level) as int], level) {
+            lemma_walk_same::<F>(m, addr, (level - 1) as nat, va, v);
         }
+    }
+}
+
+/// What memory `m` of a child's tables, of format `F`, translates guest frame `gfn(gpa)` to is
+/// the page that the walk of `gpa` from `root` finds, if the walk reads only well-formed entries:
+/// the frame that holds the address `pa`, at `gpa`'s offset in the page, with the page's rights. A
+/// processor's walk of `m` finds that address too (EPT: hv-paging's `lemma_translated_walk`), so
+/// each memory of `memories()` holds what a processor translates through it (T4's O1).
+pub proof fn lemma_walked<F: Nested>(
+    m: Map<u64, Seq<u64>>,
+    root: u64,
+    gpa: u64,
+    pa: int,
+    max_leaf: nat,
+    max_phys: u64,
+)
+    requires
+        walk::<F>(m, root, 4, gpa) matches Some(leaf) && translates(
+            Some(leaf),
+            gpa,
+            pa,
+            leaf.attrs,
+        ),
+        walk_wf::<F>(m, root, 4, gpa, max_leaf, max_phys),
+        max_leaf <= 3,
+        gpa < GPA_END,
+    ensures
+        translations::<F>(m, root).contains_key(spec::gfn(gpa)),
+        translations::<F>(m, root)[spec::gfn(gpa)] == (Page {
+            frame: (pa / 0x1000) as nat,
+            rights: F::rights(walk::<F>(m, root, 4, gpa)->0.attrs),
+        }),
+{
+    broadcast use vstd::set_lib::range_set_properties;
+
+    let g = spec::gfn(gpa);
+    let x = (g * 0x1000) as u64;
+    lemma_same_gfn(gpa, g as u64);
+    lemma_walk_same::<F>(m, root, 4, gpa, x);
+    lemma_walk_leaf::<F>(m, root, 4, gpa, max_leaf, max_phys);
+    assert(translations::<F>(m, root).contains_key(g));
+    let leaf = walk::<F>(m, root, 4, gpa)->0;
+    let (k, o) = (leaf.addr as int / 0x1000, gpa as int % 0x1000);
+    assert(leaf.addr == 0x1000 * k);
+    assert(gpa == 0x1000 * g + o);
+    if leaf.level == 2 {
+        let (q, r) = (g / 512, g % 512);
+        assert(gpa == 0x20_0000 * q + 0x1000 * r + o);
+        assert(gpa as nat % 0x20_0000 == 0x1000 * r + o);
+    } else if leaf.level == 3 {
+        let (q, r) = (g / 0x4_0000, g % 0x4_0000);
+        assert(gpa == 0x4000_0000 * q + 0x1000 * r + o);
+        assert(gpa as nat % 0x4000_0000 == 0x1000 * r + o);
     }
 }
 
@@ -173,7 +228,8 @@ proof fn lemma_walk_same(m: Map<u64, Seq<u64>>, table: u64, level: nat, va: u64,
 /// `cached_page(t, gpa)`. hv-paging's `ept::cache` puts what processors may translate with what
 /// they cache of an EPT within such translations (`translated`) of its memories since their
 /// flush (T4's O1), and `memories()` holds each memory's `translations`. `gpa` is below 2^52, as
-/// guest-physical addresses architecturally are.
+/// guest-physical addresses architecturally are. It's EPT's processor step
+/// (`lemma_translated_walk`), then the format's walk (`lemma_walked`).
 pub proof fn lemma_translated(
     m: Map<u64, Seq<u64>>,
     eptp: u64,
@@ -190,87 +246,47 @@ pub proof fn lemma_translated(
         gpa < 0x10_0000_0000_0000,
     ensures
         gpa < GPA_END,
-        translations(m, eptrta(eptp)).contains_key(spec::gfn(gpa)),
-        translations(m, eptrta(eptp))[spec::gfn(gpa)] == cached_page(t, gpa),
+        translations::<Ept>(m, eptrta(eptp)).contains_key(spec::gfn(gpa)),
+        translations::<Ept>(m, eptrta(eptp))[spec::gfn(gpa)] == cached_page(t, gpa),
 {
-    broadcast use vstd::set_lib::range_set_properties;
-
-    let root = eptrta(eptp);
-    assert(mask(51, 48) == (u64::MAX >> 12u64) & (u64::MAX << 48u64));
-    assert(gpa < 0x1_0000_0000_0000) by (bit_vector)
-        requires
-            gpa & ((u64::MAX >> 12u64) & (u64::MAX << 48u64)) == 0,
-            gpa < 0x10_0000_0000_0000,
-    ;
-    let g = spec::gfn(gpa);
-    let x = (g * 0x1000) as u64;
-    lemma_same_gfn(gpa, g as u64);
-    lemma_walk_same(m, root, 4, gpa, x);
-    let leaf = walk::<Ept>(m, root, 4, gpa)->0;
-    lemma_walk_leaf::<Ept>(m, root, 4, gpa, max_leaf, max_phys);
-    lemma_translation(leaf);
-    assert(translations(m, root).contains_key(g));
-    let (a, s) = (leaf.addr, t.size.offset(gpa));
-    assert(ept_phys_addr(t, gpa) == a | s);
-    if leaf.level == 1 {
-        assert(mask(11, 0) == (u64::MAX >> 52u64) & (u64::MAX << 0u64));
-        assert((a | (gpa & ((u64::MAX >> 52u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000)
-            by (bit_vector)
-            requires
-                a % 0x1000 == 0,
-        ;
-    } else if leaf.level == 2 {
-        assert(mask(20, 0) == (u64::MAX >> 43u64) & (u64::MAX << 0u64));
-        assert((a | (gpa & ((u64::MAX >> 43u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000 + (
-        gpa / 0x1000) % 512) by (bit_vector)
-            requires
-                a % 0x20_0000 == 0,
-                a < 0x10_0000_0000_0000,
-        ;
-    } else {
-        assert(mask(29, 0) == (u64::MAX >> 34u64) & (u64::MAX << 0u64));
-        assert((a | (gpa & ((u64::MAX >> 34u64) & (u64::MAX << 0u64)))) >> 12u64 == a / 0x1000 + (
-        gpa / 0x1000) % 0x4_0000) by (bit_vector)
-            requires
-                a % 0x4000_0000 == 0,
-                a < 0x10_0000_0000_0000,
-        ;
-    }
+    lemma_translated_walk(m, eptp, gpa, t, max_leaf, max_phys);
+    let pa = ept_phys_addr(t, gpa);
+    lemma_walked::<Ept>(m, eptrta(eptp), gpa, pa as int, max_leaf, max_phys);
+    assert(pa >> 12u64 == pa / 0x1000) by (bit_vector);
 }
 
 /// A change that writes the tables once takes each translation from its old value to its new
 /// one.
-pub(super) proof fn lemma_one_write<M: TableMem>(old: PageTable<Ept, M>, new: PageTable<Ept, M>)
+pub(super) proof fn lemma_one_write<F: Nested, M: TableMem>(
+    old: PageTable<F, M>,
+    new: PageTable<F, M>,
+)
     requires
         new.history() == old.history().push(new.contents()),
         new.spec_root() == old.spec_root(),
         new.spec_levels() == 4,
     ensures
-        old_or_new(old.history(), new.history(), old.spec_root(), old@, new@),
+        old_or_new::<F>(old.history(), new.history(), old.spec_root(), old@, new@),
 {
     assert forall|k: int, x: u64|
-        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<
-        Ept,
-    >(new.history()[k], old.spec_root(), 4, x) == old@(x) || walk::<Ept>(
+        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<F>(
         new.history()[k],
         old.spec_root(),
         4,
         x,
-    ) == new@(x) by {
-        assert(new@(x) == walk::<Ept>(
-            new.contents(),
-            new.spec_root(),
-            new.spec_levels() as nat,
-            x,
-        ));
+    ) == old@(x) || walk::<F>(new.history()[k], old.spec_root(), 4, x) == new@(x) by {
+        assert(new@(x) == walk::<F>(new.contents(), new.spec_root(), new.spec_levels() as nat, x));
     }
 }
 
 /// A change whose memories each translate as before until one write leaves the new tables takes
 /// each translation from its old value to its new one.
-pub(super) proof fn lemma_walk_steps<M: TableMem>(old: PageTable<Ept, M>, new: PageTable<Ept, M>)
+pub(super) proof fn lemma_walk_steps<F: Nested, M: TableMem>(
+    old: PageTable<F, M>,
+    new: PageTable<F, M>,
+)
     requires
-        walk_steps::<Ept>(
+        walk_steps::<F>(
             old.history(),
             new.history(),
             old.spec_root(),
@@ -282,46 +298,39 @@ pub(super) proof fn lemma_walk_steps<M: TableMem>(old: PageTable<Ept, M>, new: P
         old.spec_levels() == 4,
         new.spec_levels() == 4,
     ensures
-        old_or_new(old.history(), new.history(), old.spec_root(), old@, new@),
+        old_or_new::<F>(old.history(), new.history(), old.spec_root(), old@, new@),
 {
     assert forall|k: int| 0 <= k < old.history().len() implies #[trigger] new.history()[k]
         == old.history()[k] by {
         assert(new.history().subrange(0, old.history().len() as int)[k] == new.history()[k]);
     }
     assert forall|k: int, x: u64|
-        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<
-        Ept,
-    >(new.history()[k], old.spec_root(), 4, x) == old@(x) || walk::<Ept>(
+        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<F>(
         new.history()[k],
         old.spec_root(),
         4,
         x,
-    ) == new@(x) by {
-        assert(new@(x) == walk::<Ept>(
-            new.contents(),
-            new.spec_root(),
-            new.spec_levels() as nat,
-            x,
-        ));
+    ) == old@(x) || walk::<F>(new.history()[k], old.spec_root(), 4, x) == new@(x) by {
+        assert(new@(x) == walk::<F>(new.contents(), new.spec_root(), new.spec_levels() as nat, x));
     }
 }
 
 /// Pruning after a change keeps every translation, so the change still takes each one from its
 /// old value to its new one.
-pub(super) proof fn lemma_then_prune<M: TableMem>(
-    old: PageTable<Ept, M>,
-    mid: PageTable<Ept, M>,
-    new: PageTable<Ept, M>,
+pub(super) proof fn lemma_then_prune<F: Nested, M: TableMem>(
+    old: PageTable<F, M>,
+    mid: PageTable<F, M>,
+    new: PageTable<F, M>,
 )
     requires
-        old_or_new(old.history(), mid.history(), old.spec_root(), old@, mid@),
+        old_or_new::<F>(old.history(), mid.history(), old.spec_root(), old@, mid@),
         mid.spec_root() == old.spec_root(),
         mid.spec_levels() == 4,
         mid.history().len() <= new.history().len(),
         forall|k: int|
             0 <= k < mid.history().len() ==> #[trigger] new.history()[k] == mid.history()[k],
         forall|k: int, v: u64|
-            mid.history().len() <= k < new.history().len() ==> #[trigger] walk::<Ept>(
+            mid.history().len() <= k < new.history().len() ==> #[trigger] walk::<F>(
                 new.history()[k],
                 mid.spec_root(),
                 mid.spec_levels() as nat,
@@ -329,17 +338,15 @@ pub(super) proof fn lemma_then_prune<M: TableMem>(
             ) == mid@(v),
         forall|v: u64| #[trigger] new@(v) == mid@(v),
     ensures
-        old_or_new(old.history(), new.history(), old.spec_root(), old@, new@),
+        old_or_new::<F>(old.history(), new.history(), old.spec_root(), old@, new@),
 {
     assert forall|k: int, x: u64|
-        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<
-        Ept,
-    >(new.history()[k], old.spec_root(), 4, x) == old@(x) || walk::<Ept>(
+        old.history().len() <= k < new.history().len() && x < GPA_END implies #[trigger] walk::<F>(
         new.history()[k],
         old.spec_root(),
         4,
         x,
-    ) == new@(x) by {
+    ) == old@(x) || walk::<F>(new.history()[k], old.spec_root(), 4, x) == new@(x) by {
         assert(new@(x) == mid@(x));
         if k < mid.history().len() {
             assert(new.history()[k] == mid.history()[k]);
@@ -373,7 +380,7 @@ pub proof fn lemma_old_or_new_pages_chain(
     }
 }
 
-impl<M: TableMem> ChildEpt<M> {
+impl<F: Nested, M: TableMem> Child<F, M> {
     /// What the tables went through, translation by translation, the address space went through:
     /// below `GPA_END`, its tables translate as its pages say. Guest frame by guest frame, each
     /// memory then translates as the address space did or does.
@@ -382,7 +389,7 @@ impl<M: TableMem> ChildEpt<M> {
             old.wf(),
             self.wf(),
             self.spec_root() == old.spec_root(),
-            old_or_new(
+            old_or_new::<F>(
                 old.table.history(),
                 self.table.history(),
                 old.table.spec_root(),
@@ -390,15 +397,21 @@ impl<M: TableMem> ChildEpt<M> {
                 self.table@,
             ),
         ensures
-            old_or_new(old.history(), self.history(), old.spec_root(), old.leaves(), self.leaves()),
+            old_or_new::<F>(
+                old.history(),
+                self.history(),
+                old.spec_root(),
+                old.leaves(),
+                self.leaves(),
+            ),
             old_or_new_pages(old.memories(), self.memories(), old.view(), self.view()),
     {
         broadcast use vstd::set_lib::range_set_properties;
 
         assert forall|k: int, x: u64|
             old.history().len() <= k < self.history().len() && x
-                < GPA_END implies #[trigger] walk::<Ept>(self.history()[k], old.spec_root(), 4, x)
-            == old.leaves()(x) || walk::<Ept>(self.history()[k], old.spec_root(), 4, x)
+                < GPA_END implies #[trigger] walk::<F>(self.history()[k], old.spec_root(), 4, x)
+            == old.leaves()(x) || walk::<F>(self.history()[k], old.spec_root(), 4, x)
             == self.leaves()(x) by {
             assert(old.table@(x) == old.leaves()(x));
             assert(self.table@(x) == self.leaves()(x));
@@ -414,11 +427,11 @@ impl<M: TableMem> ChildEpt<M> {
             && self.memories()[k][g] == old.view()[g]) || (self.view().contains_key(g)
             && self.memories()[k][g] == self.view()[g]) by {
             let x = (g * 0x1000) as u64;
-            assert(self.memories()[k] == translations(self.history()[k], root));
+            assert(self.memories()[k] == translations::<F>(self.history()[k], root));
             lemma_gpa(g as u64);
             old.lemma_page_of(g);
             self.lemma_page_of(g);
-            assert(walk::<Ept>(self.history()[k], root, 4, x) == old.leaves()(x) || walk::<Ept>(
+            assert(walk::<F>(self.history()[k], root, 4, x) == old.leaves()(x) || walk::<F>(
                 self.history()[k],
                 root,
                 4,
@@ -428,20 +441,30 @@ impl<M: TableMem> ChildEpt<M> {
     }
 
     /// Below `MAX_GFN`, the walk of a guest frame's address finds a page exactly when the address
-    /// space maps the frame, and that page maps the frame as the address space does.
+    /// space maps the frame, and that page maps the frame as the address space does, marked
+    /// exactly when a large page maps the frame.
     pub(super) proof fn lemma_page_of(&self, g: nat)
         requires
             self.wf(),
             g < MAX_GFN,
         ensures
             self.leaves()((g * 0x1000) as u64) is Some <==> self.view().contains_key(g),
-            self.leaves()((g * 0x1000) as u64) is Some ==> page_of(
+            self.leaves()((g * 0x1000) as u64) is Some ==> page_of::<F>(
                 self.leaves()((g * 0x1000) as u64)->0,
                 g,
             ) == self.view()[g],
+            self.leaves()((g * 0x1000) as u64) is Some ==> F::mark(
+                self.leaves()((g * 0x1000) as u64)->0.attrs,
+            ) == self.large().contains(large_base(g)),
     {
         lemma_gpa(g as u64);
         lemma_large_base(g, 0);
+        let b = large_base(g);
+        if self.large@.contains(b) {
+            F::lemma_page(self.pages@[b].rights, MemType::WriteBack, self.guest_pat, true);
+        } else if self.pages@.contains_key(g) {
+            F::lemma_page(self.pages@[g].rights, MemType::WriteBack, self.guest_pat, false);
+        }
     }
 
     /// The history's last memory is the current one, which translates each guest frame as the
@@ -456,23 +479,23 @@ impl<M: TableMem> ChildEpt<M> {
         broadcast use vstd::set_lib::range_set_properties;
 
         let root = self.spec_root();
-        let m = translations(self.table.contents(), root);
+        let m = translations::<F>(self.table.contents(), root);
         assert forall|g: nat| #[trigger] m.contains_key(g) == self.view().contains_key(g) by {
             if g < MAX_GFN {
                 let x = (g * 0x1000) as u64;
                 lemma_gpa(g as u64);
                 self.lemma_page_of(g);
-                assert(self.table@(x) == walk::<Ept>(self.table.contents(), root, 4, x));
+                assert(self.table@(x) == walk::<F>(self.table.contents(), root, 4, x));
             }
         }
         assert forall|g: nat| #[trigger] m.contains_key(g) implies m[g] == self.view()[g] by {
             let x = (g * 0x1000) as u64;
             lemma_gpa(g as u64);
             self.lemma_page_of(g);
-            assert(self.table@(x) == walk::<Ept>(self.table.contents(), root, 4, x));
+            assert(self.table@(x) == walk::<F>(self.table.contents(), root, 4, x));
         }
         assert(m =~= self.view());
-        assert(self.memories().last() == translations(self.history().last(), root));
+        assert(self.memories().last() == translations::<F>(self.history().last(), root));
     }
 
     /// Each memory of the history has its translations in `memories()`, and the walks of the
@@ -484,7 +507,7 @@ impl<M: TableMem> ChildEpt<M> {
             self.wf(),
         ensures
             self.memories().len() == self.history().len(),
-            disciplined::<Ept>(
+            disciplined::<F>(
                 self.history(),
                 self.history().len() - 1,
                 self.spec_root(),
@@ -596,7 +619,9 @@ impl<M: TableMem> ChildEpt<M> {
             assert(self.table@((g * 0x1000) as u64) is Some);
         }
     }
+}
 
+impl<M: TableMem> ChildEpt<M> {
     /// Hardware translates every guest-physical address alike whichever form the large pages
     /// take: to the same host address, with the same permissions, memory type, and IPAT, whether
     /// a large page is one 2 MiB leaf or a table of 512 4 KiB leaves. Only the size of what a
@@ -607,8 +632,8 @@ impl<M: TableMem> ChildEpt<M> {
             gpa < GPA_END,
         ensures
             ({
-                let a = leaf(self.view(), self.large(), true, self.spec_guest_pat(), gpa);
-                let b = leaf(self.view(), self.large(), false, self.spec_guest_pat(), gpa);
+                let a = leaf::<Ept>(self.view(), self.large(), true, self.spec_guest_pat(), gpa);
+                let b = leaf::<Ept>(self.view(), self.large(), false, self.spec_guest_pat(), gpa);
                 &&& a is Some <==> b is Some
                 &&& a is Some ==> {
                     let (ta, tb) = (translation(a->0), translation(b->0));
@@ -622,8 +647,8 @@ impl<M: TableMem> ChildEpt<M> {
         let g = gfn(gpa);
         let base = large_base(g);
         if self.large@.contains(base) {
-            let a = leaf(self.pages@, self.large@, true, self.guest_pat, gpa)->0;
-            let b = leaf(self.pages@, self.large@, false, self.guest_pat, gpa)->0;
+            let a = leaf::<Ept>(self.pages@, self.large@, true, self.guest_pat, gpa)->0;
+            let b = leaf::<Ept>(self.pages@, self.large@, false, self.guest_pat, gpa)->0;
             let last = (base + 511) as nat;
             lemma_large_base(g, 0);
             lemma_large_base(last, base);
