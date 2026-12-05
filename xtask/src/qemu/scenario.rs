@@ -204,6 +204,27 @@ impl Scenario {
         Self::parse(&text).with_context(|| format!("failed to parse {}", path.display()))
     }
 
+    /// Makes a ladder's scenario build its stick from the plan.toml at `plan`, such as an
+    /// iteration's, in place of its own. Its run then passes once the stick powers itself off, with
+    /// its bundle whole: `[ladder]` and the serial markers are the scenario's own plan's, so they're
+    /// left out, but for the power-off's.
+    pub fn with_plan(&mut self, plan: &Path) -> Result<()> {
+        let usb = (self.usb.as_mut())
+            .filter(|usb| usb.ladder.is_some())
+            .context("--plan is for a ladder's scenario, one with [usb] ladder")?;
+        let plan = std::path::absolute(plan)
+            .with_context(|| format!("failed to find {}", plan.display()))?;
+        // `[usb] ladder` is a TOML string, so the path must be UTF-8 as it is.
+        let plan = (plan.to_str()).with_context(|| format!("{} isn't UTF-8", plan.display()))?;
+        usb.ladder = Some(plan.to_owned());
+        self.ladder = None;
+        self.serial = Serial {
+            com1: Vec::new(),
+            com2: vec!["reboot: Power down".to_owned()],
+        };
+        Ok(())
+    }
+
     /// How a run of the scenario that passes ends.
     pub fn exit(&self) -> Exit {
         match self.debug_exit {
