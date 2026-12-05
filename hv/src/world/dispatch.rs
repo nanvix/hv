@@ -50,7 +50,7 @@ use hv_vp::vps::policy;
 use hv_vp::vps::{page, regs};
 use vstd::prelude::{Ghost, Tracked};
 
-use super::{Frames, Vps, Xsave, capacity, children, directory, la57, xsave, xsave_same};
+use super::{Frames, Vps, Xsave, capacity, children, directory, msr_rules, xsave, xsave_same};
 use crate::backend::{Backend, Vmx};
 use crate::log::error;
 use crate::percpu::{MAX_CPUS, PerCpu};
@@ -167,6 +167,7 @@ fn run<K: Backend>(
         slot,
         key,
         &mut host,
+        msr_rules(),
         Ghost::assume_new(),
     );
     // Back in hv for the root's VMCALL, however the run ended: an entry that the gate held back
@@ -499,9 +500,12 @@ impl<K: Backend> Child<'_, K> {
     }
 
     /// Checks the state of the VP of record `rec` that hv loads into the CPU itself, which the VMM
-    /// may have set: its XSAVE area's header and MXCSR, its XCR0, its software-switched MSRs, whose
-    /// addresses WRMSR checks for the CPUs' linear-address width (`la57`), and its CR0 and CR4
-    /// (`hv_vp::exits`). Records the area's components.
+    /// may have set, but the software-switched MSRs, which hv-vp's dispatch checks
+    /// (`exits::msrs_loadable`): its XSAVE area's header and MXCSR, its XCR0, and its CR0 and CR4
+    /// (`hv_vp::exits`). Records the area's components. hv-spec's model says that XCR0 and the
+    /// XSAVE state stay loadable, and CR0 and CR4 always pass for a checkable record; until hv-vp
+    /// proves the first (record invariants, with a premise on the run's XSAVEC), these checks are
+    /// what refuses anything else.
     fn loadable(&mut self, rec: &Record<K::Block>) -> bool {
         let area = memory::virt(rec.xsave);
         // SAFETY: the area is the VP's pool frame, which hv's direct map reaches, and which only
@@ -521,12 +525,10 @@ impl<K: Backend> Child<'_, K> {
         self.enabled = xcomp_bv & !(1 << 63);
         exits::loadable(
             rec.xcr0,
-            &rec.msrs,
             rec.block.reg(Reg::Cr0),
             rec.block.reg(Reg::Cr4),
             self.enabled,
             self.xsave.host,
-            la57(),
         )
     }
 
@@ -634,8 +636,9 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
             cpu::xsetbv(rec.xcr0);
         }
         for (i, &m) in SWITCHED_MSRS.iter().enumerate() {
-            // SAFETY: the CPU has these MSRs, takes the VP's values (`loadable`), and hv uses
-            // none of them itself.
+            // SAFETY: the CPU has these MSRs, takes the VP's values, which hv-vp's dispatch
+            // checked with the CPUs' rules (`msr_rules`, `exits::msrs_loadable`), and hv uses none
+            // of them itself.
             unsafe {
                 self.root.msrs[i] = msr::read(m);
                 msr::write(m, rec.msrs[i]);
@@ -711,10 +714,10 @@ impl<K: Backend> Host<K::Block> for Child<'_, K> {
         watchdog::leave();
     }
 
-    fn exited(&mut self, reason: u32) {
+    fn exited(&mut self, info: &ExitInfo) {
         watchdog::enter();
         watchdog::check();
-        stats::exit(false, reason);
+        stats::exit(false, K::stats_reason(info));
     }
 
     fn nmi(&mut self) {

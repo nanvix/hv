@@ -30,7 +30,9 @@ use crate::partition::t4::settle;
 verus! {
 
 /// What each CPU caches at the end of its trace, `trs(c)` for CPU `c`.
-pub open spec fn trace_ends(trs: spec_fn(CpuId) -> CpuTrace) -> spec_fn(CpuId) -> TlbState {
+pub open spec fn trace_ends(trs: spec_fn(CpuId) -> CpuTrace<EptCache>) -> spec_fn(
+    CpuId,
+) -> TlbState {
     |c: CpuId| (trs(c).tlbs)(trs(c).len)
 }
 
@@ -56,7 +58,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
         c: CpuId,
-        tr: CpuTrace,
+        tr: CpuTrace<EptCache>,
         tl: Timeline,
     ) -> bool {
         &&& tr.ok(caps, eptp2)
@@ -87,7 +89,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         eptp2: spec_fn(PartitionId) -> u64,
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
-        trs: spec_fn(CpuId) -> CpuTrace,
+        trs: spec_fn(CpuId) -> CpuTrace<EptCache>,
         tls: spec_fn(CpuId) -> Timeline,
     )
         requires
@@ -111,7 +113,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         ensures
             t2.cpus_ok(s2, trace_ends(trs), caps, eptp2),
     {
-        assert forall|c: CpuId| #[trigger] s2.local.contains_key(c) implies t2.cpu_ok(
+        assert forall|c: CpuId| #[trigger] s2.local.contains_key(c) implies t2.cpu_ok::<EptCache>(
             s2.local[c],
             s2.gens,
             trace_ends(trs)(c),
@@ -169,7 +171,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         eptp2: spec_fn(PartitionId) -> u64,
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
-        trs: spec_fn(CpuId) -> CpuTrace,
+        trs: spec_fn(CpuId) -> CpuTrace<EptCache>,
         tls: spec_fn(CpuId) -> Timeline,
     )
         requires
