@@ -458,7 +458,7 @@ pub proof fn lemma_child_features_within(leaf: nat, subleaf: nat)
     } else if leaf == 0x8000_0007 {
         assert(0x100u32 & !0xffff_ffffu32 == 0) by (bit_vector);
     } else if leaf == 0x8000_0008 {
-        assert(0x200u32 & !0xffff_ffffu32 == 0) by (bit_vector);
+        assert(0x750f_d200u32 & !0xffff_ffffu32 == 0) by (bit_vector);
     }
 }
 

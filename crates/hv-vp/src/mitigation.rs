@@ -40,9 +40,10 @@
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
 //! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
 //! does between CPUs, so only the CPUs that enumerate the boot CPU's controls of the MSR run
-//! children (`Enumerated::same_controls`). Nor do the AMD CPUs below v0's floor, Zen 2, whose only
-//! control of speculative store bypass is outside the MSR (`Enumerated::below_floor`): the root
-//! still runs there (`Enumerated::runs_children`).
+//! children (`Enumerated::same_controls`), and, on AMD's CPUs, the boot CPU's other facts about
+//! speculation that a child's CPUID offers (`AMD_OFFERED_SPECULATION`). Nor do the AMD CPUs below
+//! v0's floor, Zen 2, whose only control of speculative store bypass is outside the MSR
+//! (`Enumerated::below_floor`): the root still runs there (`Enumerated::runs_children`).
 //!
 //! Some mitigations need what only the CPU's microcode gives, such as IBPB, or VERW that clears
 //! the buffers. Where a CPU lacks it, hv still runs children there, and warns of each gap that
@@ -114,6 +115,14 @@ pub const AMD_SPEC_CTRL_CONTROLS: u32 = AMD_SPEC_CTRL_MSR | AMD_PSFD;
 /// AMD's CPUID.80000008H:EBX BTC_NO: Branch Type Confusion, AMD's Retbleed, doesn't affect the
 /// CPU.
 pub const AMD_BTC_NO: u32 = 1 << 29;
+
+/// AMD's CPUID.80000008H:EBX bits that a child's CPUID offers about speculation beside the
+/// controls of IA32_SPEC_CTRL (hv-abi's `LEAF_8000_0008_OFFERED`): IBPB (bit 12), which hv runs for
+/// a child's IA32_PRED_CMD; the hints of IBRS's and STIBP's always-on modes, of IBRS's preference,
+/// and of its same-mode protection (bits 16 to 19); and SSB_NO (26), BTC_NO (29), and IBPB_RET
+/// (30), which the child relies on to skip mitigations. A child's VP moves between CPUs, so only the
+/// CPUs that enumerate the boot CPU's run children (`Enumerated::runs_children`).
+pub const AMD_OFFERED_SPECULATION: u32 = 0x640f_1000;
 
 /// AMD's CPUID.80000021H:EAX AutomaticIBRS: with EFER.AIBRSE set, a guest's branch training can't
 /// steer hv, without IBRS in IA32_SPEC_CTRL.
@@ -569,13 +578,18 @@ impl Enumerated {
     }
 
     /// Whether this CPU may run children, where `boot` is the bootstrap processor's record: it
-    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and it isn't below
-    /// v0's floor for AMD's CPUs (`below_floor`).
+    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and AMD's other
+    /// facts about speculation that a child's CPUID offers (`AMD_OFFERED_SPECULATION`), so that what
+    /// the child's CPUID promises holds on every CPU that its VP moves to, and it isn't below v0's
+    /// floor for AMD's CPUs (`below_floor`).
     pub fn runs_children(self, boot: Enumerated) -> (r: bool)
         ensures
-            r == (self.controls() == boot.controls() && !self.below_floor()),
+            r == (self.controls() == boot.controls() && self.leaf8000_0008_ebx
+                & AMD_OFFERED_SPECULATION == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
+                && !self.below_floor()),
     {
-        boot.same_controls(self) && !self.below_floor()
+        boot.same_controls(self) && self.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
+            == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION && !self.below_floor()
     }
 
     /// The mitigations for this CPU: IBPB where the CPU has it; on Intel's CPUs, the L1D flush where
@@ -915,3 +929,11 @@ impl Mitigations {
 }
 
 } // verus!
+
+// What a child's CPUID offers in leaf 80000008H's EBX: WBNOINVD (bit 9), the controls of
+// IA32_SPEC_CTRL, and the other facts about speculation, which Enumerated::runs_children compares
+// across CPUs, so that a change to the offer meets this check.
+const _: () = assert!(
+    hv_abi_verus::policy::LEAF_8000_0008_OFFERED[1]
+        == 1 << 9 | AMD_SPEC_CTRL_CONTROLS | AMD_OFFERED_SPECULATION
+);

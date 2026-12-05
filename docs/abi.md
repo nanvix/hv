@@ -252,12 +252,14 @@ then the highest vector, once the VP can take it, opening the interrupt or NMI w
 answers what hv can virtualize for a child: the CPU's features among those that hv offers a child, an allowlist
 (hv-abi's `child_features`) that leaves out what hv doesn't virtualize yet; leaf 0Dh's XSAVE layout for the
 components that a child may enable, with the CPU's largest XSAVE area in subleaf 0's ECX, which covers them; and
-leaf 8000_0008h's address widths. Every other field reads zero, since the VMM sets it: the vendor, the signature, the
-topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, so a VMM builds its tables from
-`GetSupportedCpuid`. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An entry has KVM's
-subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its own. hv
-answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that follow
-the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
+leaf 8000_0008h's address widths. The allowlist holds the controls of IA32_SPEC_CTRL and IA32_PRED_CMD wherever the
+CPU enumerates them, leaf 7's on Intel's CPUs and leaf 8000_0008h's EBX on AMD's, with AMD's hints and the CPU's
+immunity facts there, but not VIRT_SSBD. Every other field reads zero, since the VMM sets it: the vendor, the
+signature, the topology, the caches, and leaf 7's highest subleaf. A later hv may offer more, so a VMM builds its
+tables from `GetSupportedCpuid`. `SetVpCpuid` merges entries into a VP's table, all or none, during setup. An entry
+has KVM's subleaf-significant flag: without it, the entry answers every subleaf of its leaf that has no entry of its
+own. hv answers a child's CPUID with the subleaf's entry, else the leaf's, else zeros, and then sets the bits that
+follow the VP's registers, as the CPU does: CPUID.01H:ECX.OSXSAVE follows CR4.OSXSAVE, CPUID.(07H,0):ECX.OSPKE follows
 CR4.PKE, and leaf 0Dh's XSAVE sizes for the enabled features follow XCR0 and IA32_XSS: EBX of subleaf 0, and EBX of
 subleaf 1 if its EAX reports XSAVEC or XSAVES (bits 1 and 3), as KVM does; else it stays as the table has it.
 Outside the hypervisor range, an entry may set only the features that `GetSupportedCpuid` reports for the entry's

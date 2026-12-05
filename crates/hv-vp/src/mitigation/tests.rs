@@ -371,6 +371,36 @@ fn amd_cpus_with_different_spec_ctrl_controls_dont_both_run_children() {
     );
 }
 
+#[test]
+fn amd_cpus_that_differ_in_what_a_childs_cpuid_offers_dont_both_run_children() {
+    let amd = amd_cpu(0x19);
+    assert!(amd.runs_children(amd));
+    // IBPB, which a child's CPUID offers: its IBPB would raise #GP on the CPU without it.
+    let without_ibpb = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX & !AMD_IBPB,
+        ..amd
+    };
+    assert!(!without_ibpb.runs_children(amd) && !amd.runs_children(without_ibpb));
+    // The hints (16 to 19), SSB_NO (26), BTC_NO (29), and IBPB_RET (30): a child that skips a
+    // mitigation on the boot CPU's word would run without it on the other CPU.
+    for bit in [16, 17, 18, 19, 26, 29, 30] {
+        let other = Enumerated {
+            leaf8000_0008_ebx: AMD_EBX | (1 << bit),
+            ..amd
+        };
+        assert!(!other.runs_children(amd), "EBX bit {bit}");
+    }
+    // A bit that a child's CPUID doesn't offer, such as VIRT_SSBD (25) or IRPERF (1), doesn't
+    // count.
+    for bit in [1, 25] {
+        let other = Enumerated {
+            leaf8000_0008_ebx: AMD_EBX | (1 << bit),
+            ..amd
+        };
+        assert!(other.runs_children(amd), "EBX bit {bit}");
+    }
+}
+
 /// An AMD CPU of family `family` that enumerates `AMD_EBX` in leaf 80000008H and nothing else: no
 /// Automatic IBRS, and none of the bits that tell that a vulnerability doesn't affect it.
 fn amd_cpu(family: u32) -> Enumerated {
