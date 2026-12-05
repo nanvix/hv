@@ -13,7 +13,7 @@ use hv_virt::guest::{CHILD_CR0, CHILD_CR4, Owned, Reg, Segment as Name};
 use vstd::prelude::Tracked;
 
 use super::{Access, Regs, access, complete};
-use crate::block::Block;
+use crate::block::{Block, GuestBits};
 use crate::exits::Handled;
 use crate::filter::{EferExits, Filter, Maps};
 use crate::vmcb::Vmcb;
@@ -246,6 +246,10 @@ fn block() -> Block {
     };
     // SAFETY: no processor reads the maps.
     let filter = unsafe { Filter::new(maps, 0x10_0000, efer) };
+    let bits = GuestBits {
+        spec_ctrl: 7,
+        efer: 0xd01,
+    };
     let mut b = Block::new(
         page as u64,
         page,
@@ -253,7 +257,7 @@ fn block() -> Block {
         &filter,
         false,
         false,
-        7,
+        bits,
     );
     let r = long();
     // A 64-bit code segment and a busy 64-bit TSS.
