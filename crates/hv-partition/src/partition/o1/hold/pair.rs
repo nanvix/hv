@@ -16,6 +16,7 @@
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
 use hv_hwspec::tlb::{TlbContext, TlbState};
+use hv_paging::cache::CacheModel;
 use hv_paging::ept::Ept;
 use hv_paging::ept::cache::{dead_ok, dropped, eptp_ok, tlb_ok};
 use hv_paging::ept::model::EptCache;
@@ -25,7 +26,7 @@ use hv_shootdown::protocol::Phase;
 use hv_spec::prim::*;
 use vstd::prelude::*;
 
-use super::super::cpu::{lemma_clean_ok, live_pair, tlb_clean};
+use super::super::cpu::{live_pair, tlb_clean};
 use super::{CpuStep, CpuTrace, Timeline, flushes, running};
 
 verus! {
@@ -422,7 +423,7 @@ pub proof fn lemma_hold_pair(
         let pm2 = |j: int| (tr.pm)(j + f);
         let cx2 = |j: int| cx(j + f);
         let none = Set::<u64>::empty();
-        lemma_clean_ok(tlbs(f), h, m, fi, none, caps, e);
+        EptCache::lemma_ok_clean(tlbs(f), h, m, fi, none, caps, e);
         // From step f on, each step's physical memory reads the tables dropped from memory m on
         // as not present, as it does those dropped from the hold's start on.
         assert forall|j: int| 0 <= j < len - f implies agrees(#[trigger] pm2(j), h[at2(j)])

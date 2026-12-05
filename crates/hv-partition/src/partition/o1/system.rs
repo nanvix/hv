@@ -151,7 +151,18 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         assert forall|t: nat| #[trigger] l.tlb.contains((p, t)) implies t == l.flushed_gen(p) by {
             assert(l.tlb.contains((p, t)));
         }
-        self.lemma_cpu_fill(
+        let h = self.ept_history(p);
+        assert forall|k: int|
+            self.start(p, l.flushed_gen(p)) <= k
+                < h.len() implies #[trigger] hv_paging::cache::walks_ok::<Ept>(
+            h[k],
+            EptCache::root(eptp(p)),
+            self.ept_max_leaf(p),
+            self.ept_max_phys(p),
+        ) by {
+            assert(walks_ok(h[k], eptp(p), self.ept_max_leaf(p), self.ept_max_phys(p)));
+        }
+        self.lemma_cpu_fill::<EptCache>(
             l,
             s.gens,
             tlbs(c),
@@ -211,7 +222,15 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             eptp,
         ) by {
             if d == c {
-                self.lemma_cpu_evict(s.local[d], s.gens, tlbs(c), tlb, self.dead(), caps, eptp);
+                self.lemma_cpu_evict::<EptCache>(
+                    s.local[d],
+                    s.gens,
+                    tlbs(c),
+                    tlb,
+                    self.dead(),
+                    caps,
+                    eptp,
+                );
             } else {
                 assert(tlbs2(d) == tlbs(d));
             }
