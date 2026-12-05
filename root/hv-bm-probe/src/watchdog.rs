@@ -76,8 +76,10 @@ struct Tco {
     tcoctl: String,
 }
 
-/// Writes watchdog.json.
+/// Writes watchdog.json. It removes an earlier run's record first, so that it can't pass for this
+/// run's if this run fails before writing it.
 pub fn collect(ctx: &Ctx) -> Result<()> {
+    ctx.out.remove("watchdog.json")?;
     let root = &ctx.root;
     let mut devices = BTreeMap::new();
     for name in sys::list(root, WATCHDOGS)?.unwrap_or_default() {
