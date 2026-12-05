@@ -569,7 +569,7 @@ abridged here:
 - `message` is the line that hv would log, after `hv: error: `, or null where it would log nothing.
 - `children_on_every_cpu` says whether every CPU enumerates the same IA32_SPEC_CTRL controls as the bootstrap
   processor, which hv requires of a CPU that runs children, and `cpus_without_children` lists those that don't, by
-  x2APIC ID.
+  x2APIC ID. It's null where the probe can't tell, as when it can't read a CPU's CPUID, and the list is then empty.
 
 The checks, in hv's order:
 
@@ -623,7 +623,9 @@ memory maps, the devices, the firmware, and the watchdog.
 hvloader's record of what hv gets at hand-over, so that a host can replay hv's boot checks on it. It starts with the
 8 bytes `HVBMREC1`, followed by sections, each a `u32` tag, a `u32` length, and that many bytes, with no padding.
 Each tag appears at most once, and a reader skips tags that it doesn't know. A section with tag 0 and length 0 ends
-the record; a record without it was cut short, and only its whole sections count.
+the record once it holds every section that hvloader meant to write. A record without it was cut short, or hvloader
+couldn't write one of its sections: only its whole sections count, and a section that it lacks says nothing about
+the machine.
 
 Sections 5, 6, 9 and 11 hold readings: 16-byte records of a register's space (`u32`: 1 for the host bridge's
 configuration space, at 00:00.0, through the legacy configuration ports; 2 for the MSRs; and 3 for the platform
@@ -637,7 +639,7 @@ offset from TCOBASE), and its value (`u64`).
 | 3 | DMAR | The DMAR table, as the firmware's XSDT points at it; no section without one |
 | 4 | CPUID | 24-byte records from the bootstrap processor, for each leaf that hv reads, 80000008H included: leaf, subleaf, EAX, EBX, ECX, and EDX (`u32` each) |
 | 5 | VMX | Readings of every MSR that hv's VMX discovery reads, under the same conditions: the VMX capabilities, IA32_ARCH_CAPABILITIES, and IA32_TME_ACTIVATE. The root's EPT, and so the frame table's limit, depends on all of them. hvloader reads only MSRs that the processor enumerates, since a faulting read would stop it, so an MSR that it didn't read has no record, and the replay takes it as 0, as hv's discovery does |
-| 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's configuration, its IDs at offset 0 included, and the bootstrap processor's MSRs. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
+| 6 | Platform locks | Readings of what hv's lock check reads: the host bridge's 64 configuration doublewords (00h to FCh), its IDs at offset 0 included; IA32_MTRRCAP where CPUID reports MTRRs; IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK where MTRRCAP reports SMRR; and MSR_BIOS_DONE where hv's table knows the host bridge. As in section 5, hvloader reads only MSRs that exist, so a missing reading means that its condition doesn't hold, never a fault. On a known host bridge without SMRR, hv's read of the SMRR MSRs faults, which its check takes as unlocked. The replay computes the verdict from them with hv's own check, for the build of hv that it runs against |
 | 7 | Root command line | The bytes that BootInfo's root command line names, with their terminating NUL |
 | 8 | VT-d at hand-over | 72-byte records, one per DRHD, read (never written) right before ExitBootServices: the register base, CAP, and ECAP (`u64` each); VER, GSTS, and PMEN (`u32` each), and a reserved `u32` of 0; RTADDR (`u64`); PLMBASE and PLMLIMIT (`u32`); and PHMBASE and PHMLIMIT (`u64`), which hvloader reads only where CAP reports protected-memory regions, and which are 0 otherwise |
 | 9 | MTRRs | Readings of MSRs (space 2) only: IA32_MTRRCAP, IA32_MTRR_DEF_TYPE, the fixed-range MTRRs where MTRRCAP reports them, and the variable-range pairs that MTRRCAP counts, all only where CPUID reports MTRRs |
