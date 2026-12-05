@@ -10,7 +10,7 @@ mod tests;
 
 use crate::Error;
 use crate::bytes::{read_u32, read_u64};
-use crate::gas::{GAS_LEN, GenericAddress, read_gas};
+use crate::gas::{GAS_LEN, GenericAddress, SYSTEM_IO, read_gas};
 use crate::sdt::{self, SdtHeader};
 use vstd::prelude::*;
 
@@ -39,6 +39,10 @@ pub struct Fadt {
     /// `FIRMWARE_CTRL`: the 32-bit FACS address.
     pub firmware_ctrl: u32,
     pub dsdt: u32,
+    /// `SMI_CMD`: the I/O port of the SMI command port, or 0 if there is none.
+    pub smi_cmd: u32,
+    /// `S4BIOS_REQ`: the value that, written to `SMI_CMD`, asks the firmware to enter S4BIOS.
+    pub s4bios_req: u8,
     pub pm1a_cnt_blk: u32,
     pub pm1b_cnt_blk: u32,
     pub pm_tmr_blk: u32,
@@ -54,6 +58,14 @@ pub struct Fadt {
     pub x_pm_tmr_blk: Option<GenericAddress>,
     pub sleep_control_reg: Option<GenericAddress>,
     pub sleep_status_reg: Option<GenericAddress>,
+}
+
+/// The ACPI PM timer (ACPI 6.5 §4.8.3.3): its I/O port, and whether its counter has 32 bits
+/// rather than 24.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PmTimer {
+    pub port: u16,
+    pub extended: bool,
 }
 
 fn gas_at(t: &[u8], off: usize) -> (r: Option<GenericAddress>)
@@ -92,6 +104,8 @@ impl Fadt {
                 header: sdt::header(t),
                 firmware_ctrl: read_u32(t, 36),
                 dsdt: read_u32(t, 40),
+                smi_cmd: read_u32(t, 48),
+                s4bios_req: t[54],
                 pm1a_cnt_blk: read_u32(t, 64),
                 pm1b_cnt_blk: read_u32(t, 68),
                 pm_tmr_blk: read_u32(t, 76),
@@ -117,6 +131,41 @@ impl Fadt {
                 sleep_status_reg: gas_at(t, 256),
             },
         )
+    }
+
+    /// The PM timer that the FADT describes, if hv can read it: none on a hardware-reduced
+    /// platform, where OSPM ignores it (ACPI 6.5 §5.2.9). X_PM_TMR_BLK names it where its address
+    /// isn't 0, and must then be in I/O space; else PM_TMR_BLK does, if PM_TMR_LEN is 4. Port 0
+    /// means none, and a port past FFFFh isn't one.
+    pub fn pm_timer(&self) -> (r: Option<PmTimer>)
+        ensures
+            r matches Some(timer) ==> {
+                &&& self.flags & HW_REDUCED_ACPI == 0
+                &&& timer.port != 0
+                &&& timer.extended == (self.flags & TMR_VAL_EXT != 0)
+            },
+    {
+        if self.flags & HW_REDUCED_ACPI != 0 {
+            return None;
+        }
+        let (x_address, x_space) = match self.x_pm_tmr_blk {
+            Some(block) => (block.address, block.space_id),
+            None => (0, 0),
+        };
+        let port = if x_address != 0 {
+            if x_space != SYSTEM_IO {
+                return None;
+            }
+            x_address
+        } else if self.pm_tmr_len == 4 {
+            self.pm_tmr_blk as u64
+        } else {
+            0
+        };
+        if port == 0 || port > u16::MAX as u64 {
+            return None;
+        }
+        Some(PmTimer { port: port as u16, extended: self.flags & TMR_VAL_EXT != 0 })
     }
 }
 

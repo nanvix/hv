@@ -64,7 +64,7 @@ fn rejects_malformed_control_words() {
         fails(rep(C::MAP_GPA_PAGES, 9, 5) | 1 << bit, P, 0, input, 5);
     }
     for code in [
-        0x0000, 0x0006, 0x0100, 0x0107, 0x0208, 0x0303, 0x0404, 0x0503, 0xffff,
+        0x0000, 0x0006, 0x0100, 0x0107, 0x0208, 0x0303, 0x0405, 0x0503, 0xffff,
     ] {
         assert_eq!(form(code), None);
         fails(
@@ -130,6 +130,7 @@ fn knows_every_call() {
         C::ASSERT_INTERRUPT,
         C::SET_VP_CPUID,
         C::SET_MSR_POLICY,
+        C::SET_HYPERCALL_POLICY,
     ];
     for (codes, output) in [(&output[..], true), (&no_output[..], false)] {
         for code in codes {
@@ -171,6 +172,14 @@ fn knows_every_call() {
         form(C::QUERY_GPA_PAGES.0),
         reps(QUERY_GPA_MAX_REPS, 24, false, true)
     );
+}
+
+#[test]
+fn serves_exactly_the_calls_that_hv_abi_lists() {
+    for code in 0..=u16::MAX {
+        let listed = C::CALLS.iter().any(|call| call.0 == code);
+        assert_eq!(form(code).is_some(), listed, "code {code:#06x}");
+    }
 }
 
 #[test]

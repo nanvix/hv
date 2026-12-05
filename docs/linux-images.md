@@ -43,7 +43,9 @@ flowchart LR
    container, between two build-container steps that stage its inputs and then extract and check
    its outputs; `cargo xtask images` runs all three. Besides `kernel-hv`, `hvdrv-kmod`, and
    `hv-tools`, the root disk gets `openvmm-hv`, and the Intel Wi-Fi firmware and regulatory database
-   that the bare-metal client drivers need.
+   that the bare-metal client drivers need. For the bare-metal stick, it also gets a persistent
+   journal, `curl`, the OpenSSH clients, `dosfstools`, and `hv-stick.service`, which mounts the
+   stick's results volume ([bare metal](bare-metal.md#the-usb-image)).
 4. **Minimal child.** A small kernel from the same kernel source (`x86_64_defconfig` plus
    `images/minimal/kernel.config`) and a busybox initramfs, built in the build container.
 
@@ -58,13 +60,15 @@ flowchart LR
 | `minimal/`: `vmlinuz`, `initramfs.img` | Minimal direct-boot children for fast tests |
 | `ssh/`: an SSH key pair | Logging in to the root and the Azure Linux child |
 
-`cargo xtask image usb` then makes the bare-metal USB image, `usb.raw`, from `root.raw` and
-`root-boot/` ([bare metal](bare-metal.md)). It's `root.raw` with an ESP that boots hv in place of
-the disk's own. That ESP holds hvloader (as the removable-media loader `\EFI\BOOT\BOOTX64.EFI`, and
-as `\EFI\hv\hvloader.efi` for a firmware boot entry), `hv.elf`, the root's kernel and initramfs,
-and an `hv.toml` that boots them with the disk's command line and without development-only
-settings. Every partition keeps its GUID, since the command line names the root partition by it
-and `/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
+`cargo xtask image usb` then makes the bare-metal USB image, `usb.raw`, from `root.raw`,
+`root-boot/`, `child.raw` and `minimal/` ([bare metal](bare-metal.md)). It's `root.raw` with an ESP
+that boots hv in place of the disk's own, then two partitions: `HVCHILD`, which holds `child.raw`,
+and `HVRESULTS`, an empty FAT32 volume for unattended runs' results. That ESP holds hvloader (as the
+removable-media loader `\EFI\BOOT\BOOTX64.EFI`, and as `\EFI\hv\hvloader.efi` for a firmware boot
+entry), `hv.elf`, the root's kernel and initramfs, the minimal child's, and an `hv.toml` that boots
+the root's with the disk's command line and without development-only settings. The disk's
+partitions keep their GUIDs, since the command line names the root partition by it and
+`/etc/fstab` the ESP. QEMU scenarios with `[usb]` boot the same layout
 (`tests/scenarios/README.md`). Two options, for test labs only, change the image's root partition
 in the build container: `--autologin-tty1` logs root in on the display's console too, and
 `--ssh-key <file>` authorizes more SSH keys for root (`docker/README.md`).
@@ -104,6 +108,13 @@ CPUID leaves. It boots under OpenVMM's Linux direct boot without `--hv`, on the 
 timer, and with it, on Hyper-V's reference TSC page. OpenVMM exits when the child powers off if
 it runs with `--guest-shutdown-action exit`. With `panic=-1` on the child's command line, a panic
 resets the child, and `--guest-reset-action exit:<code>` then ends OpenVMM with that code.
+
+Under hv, the child scenarios also put `no_timer_check` on the minimal child's command line.
+Without `--hv`, Linux checks at boot that the PIT's ticks reach it through the I/O APIC
+(`timer_irq_works`): enough of them must arrive within a time that it measures on the TSC, before
+it knows the TSC's frequency. Each tick costs the child several exits, slow under nested
+virtualization, so late ticks fail the check and the kernel panics with "IO-APIC + timer doesn't
+work!", though the route works. Linux skips the check itself on Hyper-V.
 
 The initramfs images are generic (dracut `hostonly="no"`): Azure Linux defaults to host-only
 images, which would carry only the drivers of the machine that built them.

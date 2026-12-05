@@ -69,8 +69,8 @@ fn caps(halt_state: bool) -> Caps {
     }
 }
 
-/// A child's block: physical interrupts and NMIs end its runs (§4.4), #DB, #AC, RDPMC, and
-/// CR8 accesses exit, and hv owns the child's bits of CR0 and CR4.
+/// A child's block: physical interrupts and NMIs end its runs (§4.4), #DB, #AC, RDPMC, CR8
+/// accesses, and HLT exit, and hv owns the child's bits of CR0 and CR4.
 fn child(id: u64) -> Block {
     let mut block = Block::for_child(id, caps(true).forced.for_child());
     block.set_cr_ownership(
@@ -134,9 +134,9 @@ impl Pending {
 
 /// hv's loop on `cpu` for the VP of `block`, which is current there, with the VP's waiting events
 /// `pending`: it plans the VP's events, checks the block, enters it, and handles the exits that
-/// hv handles itself, reflecting the exceptions that it intercepts, until an exit needs more. It
-/// returns a child's CPU to the root after an exception that interrupted a delivery, and after
-/// `HANDLED_LIMIT` exits in a row that it handled.
+/// hv handles itself, reflecting the exceptions that it intercepts and the root's machine checks,
+/// until an exit needs more. It returns a child's CPU to the root after an exception that
+/// interrupted a delivery, and after `HANDLED_LIMIT` exits in a row that it handled.
 fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, root: bool) -> Stop {
     let mut handled = 0;
     loop {
@@ -174,7 +174,12 @@ fn run<P: Processor>(cpu: &mut P, block: &mut P::Block, pending: &mut Pending, r
         pending.redo = info.interrupted.or(held);
         match route(info.exit, root, false, false) {
             Disposition::Deliver | Disposition::Drop => {}
-            Disposition::Handle if matches!(info.exit, Exit::Exception { .. }) => {
+            Disposition::Handle
+                if matches!(
+                    info.exit,
+                    Exit::Exception { .. } | Exit::MachineCheck { .. }
+                ) =>
+            {
                 let Reflection::Inject {
                     now,
                     after,
@@ -408,6 +413,42 @@ fn a_blocked_interrupt_waits_for_its_window() {
         (1, Activity::Active),
         "hv completes a child's HLT before the VMM gets it"
     );
+}
+
+#[test]
+fn an_nmi_that_an_exit_cut_short_goes_again_and_then_blocks_nmis() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    cpu.load(&mut vp);
+    let mut fault = Run::exit(
+        Exit::NestedFault {
+            gpa: 0x7000,
+            access: Rights {
+                read: false,
+                write: true,
+                execute: false,
+            },
+            linear: None,
+        },
+        0,
+    );
+    fault.exit.interrupted = Some(Injection::Nmi);
+    cpu.script([fault, Run::exit(Exit::Hlt, 1)]);
+    let mut pending = Pending {
+        nmi: true,
+        ..Pending::default()
+    };
+    let Stop::Exit(info) = run(&mut cpu, &mut vp, &mut pending, false) else {
+        panic!("the fault goes to the VMM");
+    };
+    assert_eq!(info.interrupted, Some(Injection::Nmi));
+    assert!(!vp.interruptibility().nmi_blocked);
+    assert_eq!(
+        run(&mut cpu, &mut vp, &mut pending, false),
+        stop(Exit::Hlt, 1)
+    );
+    assert_eq!(vp.injected, [Injection::Nmi, Injection::Nmi]);
+    assert!(vp.interruptibility().nmi_blocked);
 }
 
 #[test]
@@ -667,4 +708,40 @@ fn a_vp_that_waits_in_hv_keeps_its_delivery_to_redo() {
             ..Pending::default()
         }
     );
+}
+
+#[test]
+fn the_root_takes_its_machine_check_and_a_childs_leaves_the_loop() {
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut root = root_block(0x1000, caps(true));
+    root.set_reg(Reg::Rflags, IF | 2);
+    cpu.load(&mut root);
+    // A machine check fails the entry that would have injected an interrupt: #MC goes first, and
+    // the interrupt, which the guest never took, waits.
+    cpu.script([
+        Run::exit(Exit::MachineCheck { entry: true }, 0),
+        Run::exit(Exit::Hypercall, 3),
+    ]);
+    let mut pending = Pending::interrupt(0x30);
+    assert_eq!(
+        run(&mut cpu, &mut root, &mut pending, true),
+        stop(Exit::Hypercall, 3)
+    );
+    let mc = Injection::Exception {
+        vector: 18,
+        error_code: None,
+    };
+    assert_eq!(root.injected, [mc]);
+    assert_eq!(pending, Pending::interrupt(0x30));
+
+    let mut cpu = Cpu::new(0, caps(true));
+    let mut vp = child(0x1000);
+    cpu.load(&mut vp);
+    let machine_check = Exit::MachineCheck { entry: false };
+    cpu.script([Run::exit(machine_check, 0)]);
+    assert_eq!(
+        run(&mut cpu, &mut vp, &mut Pending::default(), false),
+        stop(machine_check, 0)
+    );
+    assert!(vp.injected.is_empty(), "hv never reflects a child's #MC");
 }

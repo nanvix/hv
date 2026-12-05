@@ -8,8 +8,11 @@ extern crate alloc;
 mod acpi;
 mod ap;
 mod apic;
+#[cfg(feature = "test-child")]
+mod child_smoke;
 mod entry;
 mod exception;
+mod frames;
 mod gdt;
 #[cfg(any(
     feature = "test-gp",
@@ -17,16 +20,28 @@ mod gdt;
     feature = "test-pf",
     feature = "test-crash",
     feature = "test-hang",
-    feature = "test-mce"
+    feature = "test-mce",
+    feature = "test-dma",
+    feature = "test-takeover"
 ))]
 mod hooks;
+mod hypercall;
 mod idt;
+#[cfg(not(feature = "test-root"))]
+mod linux;
+mod locks;
 mod log;
 mod mce;
 mod memory;
+mod mitigation;
 mod nmi;
 mod paging;
 mod percpu;
+mod ports;
+mod root;
+mod shootdown;
+#[cfg(feature = "test-shootdown")]
+mod shootdown_smoke;
 mod sipi;
 mod smp;
 mod stacks;
@@ -38,19 +53,25 @@ mod validation;
 mod vmx;
 #[cfg(feature = "test-vmx")]
 mod vmx_smoke;
+mod vtd;
 mod watchdog;
+mod world;
 
 use core::panic::PanicInfo;
 use core::sync::atomic::Ordering;
 use core::{slice, str};
 
 use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
+use hv_acpi::lookup::{self, Tables};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
-use hv_intrinsics::cr;
+use hv_intrinsics::{cpu, cr};
+use hv_mm::frames::Frames;
+use hv_smp::tsc::Uncalibrated;
 
 use crate::log::{error, info};
 use crate::percpu::Role;
+use crate::ports::iommu::RootDomain;
 use crate::trampoline::Trampoline;
 
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
@@ -58,13 +79,25 @@ const CR4_MCE: u64 = 1 << 6;
 /// CPUID.01H:EDX\[7\]: the processor has machine-check exceptions, which CR4.MCE enables.
 const CPUID_MCE: u32 = 1 << 7;
 
+/// CR4.OSXSAVE, which XSETBV needs: hv runs the root's XSETBV for it (`root::platform`). It goes on
+/// where CPUID.01H:ECX\[26\] enumerates XSAVE.
+const CR4_OSXSAVE: u64 = 1 << 18;
+const CPUID_XSAVE: u32 = 1 << 26;
+
+/// CR0.CD and CR0.NW: hv runs with both clear, the processor's normal cache mode.
+const CR0_CD: u64 = 1 << 30;
+const CR0_NW: u64 = 1 << 29;
+
 /// hv on the bootstrap processor, called by the entry stub with the BootInfo's address. It takes
 /// over the processor from the firmware, starts the log on the serial console, validates the
 /// BootInfo, starts the GOP console on the framebuffer that validation accepted, adopts the
 /// persistent log region, hands the boot pool to the heap, lists the CPUs and calibrates the TSC
-/// from the ACPI tables, moves to its own page tables, logs a summary of the BootInfo, starts the
-/// other CPUs, checks that NMI kicks reach every CPU and that the root's INIT and SIPI start and
-/// restart the vCPUs of its APs, and then stops.
+/// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, loads the
+/// root kernel into the root's RAM, starts the pool that the root deposits frames into, moves to its
+/// own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks
+/// reach every CPU, logs the DMA faults that VT-d recorded, starts the partition table, and shares
+/// what the root's vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's entry
+/// point, or stops if hv runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -78,12 +111,30 @@ extern "C" fn main(boot_info: u64) -> ! {
         idt::load();
     }
     // CR4.MCE exists only where CPUID reports machine-check exceptions. Without them, hv leaves it
-    // clear, and says so once the log has started.
-    let machine_checks = hv_intrinsics::cpu::cpuid(1, 0).edx & CPUID_MCE != 0;
-    if machine_checks {
-        // SAFETY: CPUID reports MCE, and hv's IDT handles #MC; CR4.MCE changes none of hv's running
-        // state. The APs take this CR4 over.
-        unsafe { cr::write_cr4(cr::read_cr4() | CR4_MCE) };
+    // clear, and says so once the log has started. CR4.OSXSAVE goes on where CPUID enumerates
+    // XSAVE.
+    let features = cpu::cpuid(1, 0);
+    let machine_checks = features.edx & CPUID_MCE != 0;
+    let mce = if machine_checks { CR4_MCE } else { 0 };
+    let xsave = if features.ecx & CPUID_XSAVE != 0 {
+        CR4_OSXSAVE
+    } else {
+        0
+    };
+    // SAFETY: hv's IDT handles #MC, which CR4.MCE enables only where CPUID reports it, and hv uses
+    // no extended state of its own, so XCR0 holds only the root's: neither bit changes hv's running
+    // state. The APs take this CR4 over, and each CPU's VMCSs return to it.
+    unsafe { cr::write_cr4(cr::read_cr4() | mce | xsave) };
+    // Caches on and coherent, before the APs take this CR0 over (`trampoline`) and before any VM
+    // entry, which never loads CD or NW: firmware may leave either set, and with CD, NW stops the
+    // caches' coherency (SDM Vol. 3A, table 12-5), on which the state that hv's CPUs share relies.
+    // WBINVD first writes back what the caches held apart from memory.
+    let cr0 = cr::read_cr0();
+    if cr0 & (CR0_CD | CR0_NW) != 0 {
+        cpu::wbinvd();
+        // SAFETY: only CD and NW change, to the normal cache mode, and nothing in hv relies on its
+        // caches being off.
+        unsafe { cr::write_cr0(cr0 & !(CR0_CD | CR0_NW)) };
     }
     // Without the right magic and version, even the console settings are unknown.
     if boot.magic != BOOT_INFO_MAGIC || boot.version != BOOT_INFO_VERSION {
@@ -96,6 +147,10 @@ extern "C" fn main(boot_info: u64) -> ! {
         "bootstrap processor: CPU {}, x2APIC ID {}",
         cpu.index, cpu.apic_id
     );
+    if cr::read_cr0() & (CR0_CD | CR0_NW) != 0 {
+        stop::fatal(|| error!("CR0.CD or CR0.NW stays set"));
+    }
+    info!("caches on: CR0.CD and CR0.NW clear");
     if !machine_checks {
         log::write(
             LogLevel::WARN,
@@ -107,20 +162,48 @@ extern "C" fn main(boot_info: u64) -> ! {
     let _boot = log::start_persistent(layout.persistent_log);
     memory::init(layout.pool);
     let regions = validation::regions(&boot);
+    // Firmware must have locked the registers that place memory and closed SMRAM, or the root
+    // could remap memory around hv or write SMM code (docs/architecture/boot.md, "VT-d first").
+    locks::check(boot.unsafe_settings);
     // The ACPI tables, and the HPET's registers, are on the entry identity map, which hv's page
     // tables replace: nothing that points into the tables outlives this block.
-    {
+    let (dmar, io) = {
         let memory = acpi::Memory::new(&boot);
-        let tables = match acpi::tables(&memory, boot.firmware.acpi_rsdp) {
+        let tables = match lookup::tables(&memory, boot.firmware.acpi_rsdp) {
             Ok(tables) => tables,
-            Err(error) => stop::fatal(|| error!("the ACPI tables: {error:?}")),
+            Err(error) => stop::fatal(|| error!("{}", lookup::Refusal(error))),
         };
         survey(&tables, boot.entry.identity_end);
-    }
+        let io = root::io_policy(boot.console.serial_port, tables.fadt.as_ref(), &memory);
+        let dmar = vtd::parse(tables.dmar, boot.entry.identity_end, boot.unsafe_settings);
+        (dmar, io)
+    };
+    let table = frames::table(&regions, &layout, &dmar);
+    // VT-d keeps devices out of hv's memory before hv builds what it relies on, and it reaches
+    // the units' registers on the entry identity map (docs/architecture/boot.md, "VT-d first"):
+    // hv's page tables come after it.
+    let mut vtd = vtd::start(&dmar, &table, &regions, layout.pool);
+    #[cfg(feature = "test-takeover")]
+    hooks::takeover::retake(&mut vtd, &dmar, &table, &regions, layout.pool);
+    let ept = root::build(&table, &regions);
+    #[cfg(feature = "test-root")]
+    root::smoke::reserve(&table);
+    #[cfg(feature = "test-dma")]
+    hooks::dma::probe(&mut vtd, &table, layout.pool);
+    // The loader writes the root's RAM on the entry identity map, and only if hv runs a root.
+    #[cfg(not(feature = "test-root"))]
+    let kernel = ept
+        .as_ref()
+        .and_then(|_| linux::load(&boot, &regions, &table));
+    // The root's identity domain maps no frame past its bound, so a deposit hides none of them.
+    let bound = vtd::bound(&dmar, &table);
+    let frames = frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
     };
-    paging::enter(paging::build(&boot, &layout, &regions, &stacks));
+    let mut extra = vtd::segments(&dmar);
+    extra.extend_from_slice(&stacks);
+    paging::enter(paging::build(&boot, &layout, &regions, &extra));
     // SAFETY: this is the bootstrap processor, and hv's page tables map its stacks.
     unsafe { percpu::adopt_stacks() };
     info!("running on hv's page tables");
@@ -133,8 +216,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
-    if !apic::enable() {
-        stop::fatal(|| error!("the processor has no x2APIC"));
+    if let Err(refusal) = apic::enable() {
+        stop::fatal(|| error!("{refusal}"));
     }
     // Every CPU's VMXON region needs this.
     vmx::locate(&boot);
@@ -149,13 +232,35 @@ extern "C" fn main(boot_info: u64) -> ! {
     unsafe {
         vmx_smoke::run(cpu)
     };
+    #[cfg(feature = "test-child")]
+    // SAFETY: this is the bootstrap processor's data, and it isn't online yet.
+    unsafe {
+        child_smoke::run(cpu)
+    };
     // The x2APIC ID register's WRMSR raises #GP once the x2APIC is in x2APIC mode.
     #[cfg(feature = "test-gp")]
     hooks::recover_general_protection();
+    mitigation::enumerate(cpu);
+    mitigation::settle(cpu);
     cpu.online.store(true, Ordering::Release);
     start_aps(&boot);
-    // SAFETY: this is the bootstrap processor.
-    unsafe { vmx::summarize(percpu::cpus()) };
+    locks::check_cpus(boot.unsafe_settings);
+    mitigation::share();
+    // SAFETY: the APs are online, and wait for what the root's vCPUs share (`root::share`), which
+    // comes after this: none holds its VMX state yet.
+    unsafe { vmx::share(percpu::cpus()) };
+    #[cfg(feature = "test-vmx")]
+    // SAFETY: this is the bootstrap processor's data, after `vmx::share`.
+    unsafe {
+        vmx_smoke::adopt(cpu)
+    };
+    #[cfg(feature = "test-child")]
+    // SAFETY: this is the bootstrap processor's data, and no root vCPU holds its VMX state yet.
+    unsafe {
+        child_smoke::migrate(cpu);
+        child_smoke::delivery_loop(cpu);
+        child_smoke::interrupt(cpu);
+    };
     for cpu in percpu::cpus()
         .iter()
         .filter(|cpu| cpu.online.load(Ordering::Acquire))
@@ -166,19 +271,70 @@ extern "C" fn main(boot_info: u64) -> ! {
             cpu.index, cpu.apic_id
         );
     }
+    vtd::log_faults(&mut vtd);
     // With the APs online, the panic must stop them too.
     #[cfg(feature = "test-crash")]
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
-    sipi::smoke();
+    let root_ept = ept.as_ref().map(hv_partition::ports::RootEpt::root);
+    let partition_cap = partitions(
+        frames,
+        ept,
+        RootDomain::new(vtd, bound),
+        boot.hv.partition_cap(),
+    );
+    root::share(
+        root_ept,
+        root::Facts {
+            io,
+            tsc_hz: tsc::hz(),
+            partition_cap,
+        },
+    );
+    // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
+    // guest's with test-root.
+    #[cfg(feature = "test-root")]
+    root::run(cpu, Some(&root::smoke::start));
+    #[cfg(not(feature = "test-root"))]
+    if let Some(entry) = kernel {
+        root::run(
+            cpu,
+            Some(&|block: &mut hv_vmx::block::Block| {
+                linux::start(block, &entry);
+                // The kernel takes the framebuffer (`screen_info`): from the root's first entry on,
+                // hv draws on it only for the panic screen (PLAN.md section 4.7).
+                log::hand_over_screen();
+            }),
+        );
+    }
     stop::done()
+}
+
+/// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
+/// `iommu`, for `cap` partitions, unless hv runs no root: without VMX, there's no EPT. Returns the
+/// partition cap that discovery reports: the table's, which holds the root alone where children
+/// can't run, else `cap`.
+#[cfg(not(feature = "test-shootdown"))]
+fn partitions(frames: Frames, ept: Option<root::RootSpace>, iommu: RootDomain, cap: u32) -> u32 {
+    match ept {
+        Some(ept) => hypercall::start(frames, ept, iommu, cap),
+        None => cap,
+    }
+}
+
+/// The EPT invalidation protocol's test, which takes the protocol for itself: hv starts no
+/// partition table, and discovery reports `cap`.
+#[cfg(feature = "test-shootdown")]
+fn partitions(_: Frames, _: Option<root::RootSpace>, _: RootDomain, cap: u32) -> u32 {
+    shootdown_smoke::run();
+    cap
 }
 
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
 /// logs what it found. The entry identity map, which ends at `identity_end`, must still be in
 /// place.
-fn survey(tables: &acpi::Tables, identity_end: u64) {
+fn survey(tables: &Tables, identity_end: u64) {
     // A processor has an xAPIC entry, or an x2APIC one for IDs that don't fit in 8 bits.
     let processors = tables
         .madt
@@ -201,10 +357,8 @@ fn survey(tables: &acpi::Tables, identity_end: u64) {
     // SAFETY: no AP runs yet.
     let more = unsafe { percpu::list(&tables.madt) };
     if more != 0 {
-        error!(
-            "{more} more processors than the {} that hv runs on",
-            percpu::MAX_CPUS
-        );
+        let max = percpu::MAX_CPUS;
+        error!("{}", hv_smp::topology::More { more, max });
     }
     let cpus = percpu::cpus();
     let siblings = cpus.iter().filter(|cpu| cpu.role == Role::Sibling);
@@ -216,7 +370,7 @@ fn survey(tables: &acpi::Tables, identity_end: u64) {
     let Some((tsc_hz, source)) =
         tsc::calibrate(tables.fadt.as_ref(), tables.hpet.as_ref(), identity_end)
     else {
-        stop::fatal(|| error!("no way to calibrate the TSC"));
+        stop::fatal(|| error!("{Uncalibrated}"));
     };
     info!(
         "TSC: {}.{:03} MHz, from {source:?}",

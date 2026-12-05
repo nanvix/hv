@@ -31,7 +31,7 @@
 pub const BOOT_INFO_MAGIC: u64 = u64::from_le_bytes(*b"hvbootin");
 
 /// [`BootInfo::version`] of the layout in this module.
-pub const BOOT_INFO_VERSION: u32 = 4;
+pub const BOOT_INFO_VERSION: u32 = 5;
 
 /// The UEFI page size: the unit of memory-map descriptors and of hvloader's allocations.
 pub const PAGE_SIZE: u64 = 4096;
@@ -45,9 +45,10 @@ pub const DEFAULT_PARTITIONS: u32 = 256;
 pub const MAX_PARTITIONS: u32 = 0x4000;
 
 /// The bytes of the boot pool that hv sets aside for each partition that it can host: the slots
-/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 20 KiB, and
-/// the partition's state in the EPT invalidation protocol and in the partition table.
-pub const PARTITION_BYTES: u64 = 21 << 10;
+/// of the partition's VPs in the directory that DispatchVp reads without a lock, about 20 KiB; the
+/// VP port's entries for them, 28 KiB (256 entries of 112 bytes); and the partition's state in the
+/// EPT invalidation protocol, the partition table, and the VP port.
+pub const PARTITION_BYTES: u64 = 50 << 10;
 
 /// The size of [`HvMemory::persistent_log`], in pages: a header and a log ring of 64 KiB.
 pub const PERSISTENT_LOG_PAGES: u64 = 17;
@@ -79,6 +80,8 @@ pub struct BootInfo {
     pub entry: EntryState,
     /// The root partition's payloads.
     pub root: RootPayloads,
+    /// Development-only settings that weaken hv's protections.
+    pub unsafe_settings: UnsafeSettings,
 }
 
 /// A physical memory range, `[base, base + size)`.
@@ -291,6 +294,31 @@ pub struct RootPayloads {
     pub cmdline: PhysRange,
 }
 
+/// Settings from `hv.toml` that weaken hv's protections, so that hv starts on development
+/// platforms that lack what it requires, such as QEMU. Every flag is clear by default. Never set
+/// one on a machine whose devices or firmware aren't trusted.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnsafeSettings {
+    /// The flags that `hv.toml` set, from the constants below; the other bits are zero.
+    pub flags: u32,
+    /// Zero.
+    pub reserved: u32,
+}
+
+impl UnsafeSettings {
+    /// `unsafe_vtd_without_catch_all` in `hv.toml`: hv starts even if no VT-d unit has
+    /// INCLUDE_PCI_ALL set. Then a device that no unit's device scope lists, such as one added
+    /// later, does DMA without translation and can reach any memory, hv's included. QEMU's
+    /// intel-iommu lists its devices explicitly.
+    pub const VTD_WITHOUT_CATCH_ALL: u32 = 1 << 0;
+    /// `unsafe_unlocked_platform` in `hv.toml`: hv starts even if it can't tell that firmware
+    /// closed the platform's lock bits, on a host bridge whose locks it doesn't know or with a lock
+    /// left open. Then the root may remap memory around hv, or write SMM code, which runs above
+    /// hv. QEMU's q35 has none of these locks.
+    pub const UNLOCKED_PLATFORM: u32 = 1 << 1;
+}
+
 const _: () = {
     assert!(size_of::<PhysRange>() == 16);
     assert!(size_of::<Console>() == 8);
@@ -301,6 +329,7 @@ const _: () = {
     assert!(size_of::<HvMemory>() == 80);
     assert!(size_of::<EntryState>() == 48);
     assert!(size_of::<RootPayloads>() == 48);
-    assert!(size_of::<BootInfo>() == 296);
+    assert!(size_of::<UnsafeSettings>() == 8);
+    assert!(size_of::<BootInfo>() == 304);
     assert!(align_of::<BootInfo>() == 8);
 };

@@ -15,11 +15,15 @@ extern crate alloc;
 // Only ghost code uses hv-hwspec, and plain builds erase it.
 use hv_hwspec as _;
 
+pub mod boot;
+#[cfg(verus_keep_ghost)]
+pub mod cache;
 pub mod caps;
 pub mod command;
 pub mod context;
 pub mod descriptor;
 pub mod dma;
+pub mod dmar;
 pub mod domain;
 pub mod drhd;
 pub mod fault;

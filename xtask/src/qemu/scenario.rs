@@ -14,6 +14,10 @@ pub struct Scenario {
     /// Whether the guest needs VT-x, which only WHPX provides.
     #[serde(default)]
     pub vmx: bool,
+    /// Whether the guest needs AMD-V (SVM) with nested paging, which TCG emulates, and WHPX exposes
+    /// on an AMD host.
+    #[serde(default)]
+    pub svm: bool,
     pub timeout_secs: u64,
     /// The value that the guest writes to isa-debug-exit when it passes, unless it passes by
     /// shutting down (`shutdown`).
@@ -78,10 +82,19 @@ pub struct Esp {
     /// goes there as a bzImage.
     #[serde(default)]
     pub kernels: BTreeMap<String, String>,
+    /// Flat test payloads, for the partitions that a driver in the root runs: each ESP path, with
+    /// the bare-metal package whose flat image goes there.
+    #[serde(default)]
+    pub payloads: BTreeMap<String, String>,
+    /// UEFI applications: each ESP path, with the bare-metal package whose image goes there as it
+    /// is, such as a stand-in for a Linux kernel's EFI stub.
+    #[serde(default)]
+    pub apps: BTreeMap<String, String>,
 }
 
-/// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF,
-/// through its PVH note, or a Linux kernel image, through the Linux boot protocol.
+/// What QEMU's `-kernel` boots under its own firmware (SeaBIOS): a bare-metal package's ELF, or a
+/// crate's of its own, through its PVH note, or a Linux kernel image, through the Linux boot
+/// protocol.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Kernel {
@@ -90,6 +103,9 @@ pub struct Kernel {
     /// A kernel image, relative to the repository root, such as the minimal child's
     /// `target/images/minimal/vmlinuz` from `cargo xtask images`.
     pub image: Option<String>,
+    /// A bare-metal crate that is a workspace of its own, such as a probe under tests/probes, by its
+    /// manifest relative to the repository root: xtask builds it for `x86_64-unknown-none`.
+    pub manifest: Option<String>,
     /// The command line, which QEMU passes in the PVH start info or the Linux boot parameters.
     pub cmdline: Option<String>,
     /// A bare-metal package whose flat image QEMU passes as the initrd, the PVH start info's
@@ -115,13 +131,26 @@ pub struct Root {
 }
 
 /// The bare-metal USB image's layout (`cargo xtask image usb`): the `[root]` disk with the
-/// scenario's ESP in place of its own, as one disk.
+/// scenario's ESP in place of its own, then the HVCHILD and HVRESULTS partitions, as one disk.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Usb {
     /// The bus that QEMU attaches the disk to.
     #[serde(default)]
     pub bus: Bus,
+    /// The disk image that HVCHILD holds, relative to the repository root, such as
+    /// `target/images/child.raw`. Without it, the disk has no HVCHILD.
+    pub child: Option<String>,
+    /// The size of HVRESULTS, in MiB.
+    #[serde(default = "Usb::default_results_mib")]
+    pub results_mib: u64,
+}
+
+impl Usb {
+    /// HVRESULTS's size by default: the smallest, which holds a scenario's few files.
+    fn default_results_mib() -> u64 {
+        64
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -184,11 +213,16 @@ impl Scenario {
             (None, false) => bail!("a scenario needs debug-exit, or shutdown = true"),
         }
         let esp = &scenario.esp;
+        ensure!(
+            !(scenario.vmx && scenario.svm),
+            "a scenario needs VT-x or SVM, not both"
+        );
         if let Some(kernel) = &scenario.kernel {
+            let boots = [&kernel.package, &kernel.image, &kernel.manifest];
             ensure!(
-                kernel.package.is_some() != kernel.image.is_some(),
-                "[kernel] boots a bare-metal package or a kernel image: it needs package or image, \
-                 not both"
+                boots.iter().filter(|boot| boot.is_some()).count() == 1,
+                "[kernel] boots a bare-metal package, a kernel image, or a crate of its own: it \
+                 needs one of package, image, and manifest"
             );
             ensure!(
                 kernel.initrd.is_none() || kernel.initrd_image.is_none(),
@@ -204,7 +238,11 @@ impl Scenario {
         }
         ensure!(
             scenario.kernel.is_none()
-                || (esp.boot.is_none() && esp.files.is_empty() && esp.kernels.is_empty()),
+                || (esp.boot.is_none()
+                    && esp.files.is_empty()
+                    && esp.kernels.is_empty()
+                    && esp.payloads.is_empty()
+                    && esp.apps.is_empty()),
             "a [kernel] scenario boots without an ESP"
         );
         ensure!(
@@ -214,6 +252,11 @@ impl Scenario {
         ensure!(
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
+        );
+        // As `cargo xtask image usb --results-gib` allows: 64 MiB to 64 GiB.
+        ensure!(
+            (scenario.usb.as_ref()).is_none_or(|usb| (64..=64 << 10).contains(&usb.results_mib)),
+            "[usb] results-mib is HVRESULTS's size in MiB, from 64 to 65536"
         );
         for feature in &scenario.hv_features {
             ensure!(

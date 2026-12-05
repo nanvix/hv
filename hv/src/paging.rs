@@ -8,8 +8,9 @@
 //! The tables map hv's image at its link addresses, each part with its own rights, except a guard
 //! page below the boot stack; the boot pool, which holds the heap and the tables themselves, the
 //! persistent log region, and the GOP framebuffer at their identity addresses, so that the pointers
-//! that hv made on the entry tables stay valid; and, in the direct map, RAM and the ACPI tables,
-//! except hv's image, whose code nothing may write.
+//! that hv made on the entry tables stay valid; the segments that other boot steps add, such as
+//! the VT-d units' registers; and, in the direct map, RAM and the ACPI tables, except hv's image,
+//! whose code nothing may write.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -44,7 +45,8 @@ unsafe extern "C" {
 }
 
 /// Builds hv's page tables for `boot`, whose ranges validation located in `layout` and whose
-/// memory map's regions are `regions`, with the `extra` segments, such as the CPUs' stacks, and
+/// memory map's regions are `regions`, with the `extra` segments that other boot steps map, such
+/// as the CPUs' stacks and VT-d's registers, and
 /// returns the physical address of their root. Their frames come from the boot pool. Stops hv if
 /// the tables can't be built.
 pub fn build(boot: &BootInfo, layout: &Layout, regions: &[Region], extra: &[Segment]) -> u64 {
@@ -78,9 +80,10 @@ pub fn build(boot: &BootInfo, layout: &Layout, regions: &[Region], extra: &[Segm
 }
 
 /// Makes the processor that calls it run on hv's page tables, whose root is at `root`, with the
-/// protections that their entries assume: PAT's power-up memory types, no execution where an entry
-/// says so (EFER.NXE), no supervisor writes to read-only pages (CR0.WP), no supervisor access to
-/// user pages (SMEP and SMAP, where the processor has them), and global translations (CR4.PGE).
+/// protections that their entries assume: hv's PAT, whose entries 0 and 3, the only ones that hv's
+/// entries use, hold their power-up memory types, no execution where an entry says so
+/// (EFER.NXE), no supervisor writes to read-only pages (CR0.WP), no supervisor access to user
+/// pages (SMEP and SMAP, where the processor has them), and global translations (CR4.PGE).
 pub fn enter(root: u64) {
     let features = cpu::cpuid(7, 0).ebx;
     let mut protections = CR4_PGE;
@@ -98,9 +101,11 @@ pub fn enter(root: u64) {
     // the entry tables, global ones included. The PAT value and EFER.NXE are what the entries'
     // memory types and no-execute bits assume, hv never writes to its read-only pages, and it has
     // no user pages, which SMEP and SMAP would guard. The entry tables map everything through PAT
-    // entry 0, and so do hv's, which this PAT makes write-back: the MTRRs decide every page's
-    // memory type, so a page that may hold dirty cache lines (write-back) stays write-back, and
-    // no cache needs flushing (SDM Vol. 3A §14.12.4).
+    // entry 0, and so do hv's, which this PAT makes write-back, except the IOMMU's register
+    // windows: those stay uncacheable, as the MTRRs make device memory on the entry tables.
+    // Elsewhere the MTRRs decide every page's memory type, so a page that may hold dirty cache
+    // lines (write-back) stays write-back, and no cache needs flushing (SDM Vol. 3A §14.12.4).
+    // Entries 4 and 5, which this PAT makes WC and WP for NPT's leaves, map nothing of either.
     unsafe {
         cr::write_cr4(cr4 & !CR4_PGE);
         msr::write(IA32_PAT, hv::PAT);

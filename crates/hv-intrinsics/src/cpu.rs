@@ -1,8 +1,9 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-//! Processor identification, timing, spin-waiting, halting, and writing cache lines back to memory:
-//! `cpuid`, `rdtsc`, `pause`, `hlt`, and `clflush` (SDM Vol. 2).
+//! Processor identification, timing, spin-waiting, halting, cache and XSAVE control, and writing
+//! cache lines back to memory: `cpuid`, `rdtsc`, `pause`, `hlt`, `wbinvd`, `clflush`, `xsetbv`,
+//! `xgetbv`, `xsavec`, and `xrstor` (SDM Vol. 2).
 
 use core::arch::asm;
 use core::arch::x86_64::__cpuid_count;
@@ -92,6 +93,115 @@ pub fn halt()
 {
     // SAFETY: `hlt` only waits; execution continues after the event that ends the halt.
     unsafe { asm!("hlt", options(nostack, preserves_flags)) };
+}
+
+/// Writes back every modified line of the processor's caches to memory, then invalidates them
+/// (`wbinvd`). It isn't `nomem`, so the compiler doesn't move memory accesses across it.
+#[verifier::external_body]
+pub fn wbinvd()
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: `wbinvd` writes modified lines back before it drops them, so memory keeps every
+    // value that software stored; it only takes time.
+    unsafe { asm!("wbinvd", options(nostack, preserves_flags)) };
+}
+
+/// Sets XCR0 to `value` (`xsetbv` with ECX = 0).
+///
+/// # Safety
+///
+/// The processor must support every state component that `value` enables, in a combination that
+/// `xsetbv` accepts (SDM Vol. 2C, XSETBV), and the code that runs afterwards must be sound with
+/// the XSAVE states that `value` enables: they change what `xsave` and its variants write.
+#[verifier::external_body]
+pub unsafe fn xsetbv(value: u64)
+    opens_invariants none
+    no_unwind
+{
+    let (low, high) = (value as u32, (value >> 32) as u32);
+    // SAFETY: the caller guarantees that the processor takes the value, and that it's sound.
+    unsafe {
+        asm!(
+            "xsetbv",
+            in("ecx") 0u32,
+            in("eax") low,
+            in("edx") high,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// XCR0 (`xgetbv` with ECX = 0).
+#[verifier::external_body]
+pub fn xgetbv() -> u64
+    opens_invariants none
+    no_unwind
+{
+    let (low, high): (u32, u32);
+    // SAFETY: `xgetbv` of XCR0 only reads it, on any processor whose CR4.OSXSAVE hv sets.
+    unsafe {
+        asm!(
+            "xgetbv",
+            in("ecx") 0u32,
+            out("eax") low,
+            out("edx") high,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+/// Saves the XSAVE state components in `rfbm` that XCR0 enables into the area at `area`, in the
+/// compacted format (`xsavec`).
+///
+/// # Safety
+///
+/// `area` is 64-byte aligned and large enough for those components in the compacted format
+/// (CPUID.(EAX=0DH,ECX=1):EBX with XCR0 and IA32_XSS in place), nothing else uses it meanwhile,
+/// and the processor has XSAVEC.
+#[verifier::external_body]
+pub unsafe fn xsavec(area: *mut u8, rfbm: u64)
+    opens_invariants none
+    no_unwind
+{
+    let (low, high) = (rfbm as u32, (rfbm >> 32) as u32);
+    // SAFETY: the caller guarantees the area's alignment, size, and exclusive use.
+    unsafe {
+        asm!(
+            "xsavec64 [{area}]",
+            area = in(reg) area,
+            in("eax") low,
+            in("edx") high,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// Loads the XSAVE state components in `rfbm` that XCR0 enables from the area at `area`
+/// (`xrstor`, in the format that the area's XCOMP_BV says), and initializes those that the area
+/// holds none of.
+///
+/// # Safety
+///
+/// `area` is 64-byte aligned and holds a valid XSAVE area for those components, which `xrstor`
+/// takes (SDM Vol. 1 §13.8), and the code that runs afterwards is sound with the state it loads.
+#[verifier::external_body]
+pub unsafe fn xrstor(area: *const u8, rfbm: u64)
+    opens_invariants none
+    no_unwind
+{
+    let (low, high) = (rfbm as u32, (rfbm >> 32) as u32);
+    // SAFETY: the caller guarantees the area's alignment and validity.
+    unsafe {
+        asm!(
+            "xrstor64 [{area}]",
+            area = in(reg) area,
+            in("eax") low,
+            in("edx") high,
+            options(nostack, preserves_flags, readonly),
+        );
+    }
 }
 
 /// Writes the cache line that holds the linear address `address` back to memory, if it holds

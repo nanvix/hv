@@ -6,7 +6,8 @@ The probe is throwaway reference code on the branch
 [`probe/nested-vmx`](https://github.com/nanvix/hv/tree/probe/nested-vmx), commit
 [`58a9c8a`](https://github.com/nanvix/hv/commit/58a9c8ac7cec06a6e9af9aacfbd6cb174373bbf1), in
 `tests/probes/vmx-probe`. It's a UEFI app that runs every check on every CPU through EFI MP Services
-before ExitBootServices, and logs raw values to COM1.
+before ExitBootServices, and logs raw values to COM1. Its AMD counterpart, nested SVM under QEMU TCG for
+hosted CI, is [nested-svm-probe.md](nested-svm-probe.md).
 
 ## Decision: go for M2
 
@@ -31,8 +32,12 @@ The owner confirmed the decision on 2026-12-01. Required fallbacks for nested (Q
    so the root can't go back to xAPIC mode, and hv traps no xAPIC MMIO
    ([root partition](architecture/root-partition.md#the-lapic-contract)). The owner decided both on
    2026-12-01, and the probe shows that L2's x2APIC MSR accesses pass through under nesting.
-4. **HLT, MWAIT, and MONITOR exiting are forced on.** Every root HLT exits: resume it in the HLT
-   activity state (supported), and hide MONITOR/MWAIT from the root's CPUID under nesting.
+4. **HLT, MWAIT, and MONITOR exiting are forced on.** Every root HLT exits. Hide MONITOR/MWAIT from
+   the root's CPUID under nesting. IA32_VMX_MISC[6] enumerates the HLT activity state, but WHPX fails
+   every VM entry in it (exit 33, invalid guest state, qualification 0), as root-smoke found with
+   real-mode guests whose IF was 0 and 1. So under nesting, hv-vmx offers no HLT activity state
+   (`Caps::halt_state`), hv resumes a halted vCPU as active, past its HLT, and the guest retries the
+   HLT.
 5. **No APIC virtualization.** These are all missing: virtualize APIC accesses, APIC-register
    virtualization, virtual-interrupt delivery, virtualize x2APIC mode, and posted interrupts. Also
    missing: VMCS shadowing, PML, VMFUNC, EPT-#VE, PAUSE-loop exiting, the monitor trap flag, and

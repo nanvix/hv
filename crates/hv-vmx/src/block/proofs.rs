@@ -1,0 +1,173 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+//! A block whose view is in real mode as RESET, INIT and a SIPI, and `CreateVp` leave a guest
+//! (hv-virt's `real_mode`), whose state beyond the view follows from it (`Block::is_canonical`,
+//! which `Block::new` ensures and every setter keeps), and which has no enabled breakpoint
+//! pending, holds a guest state that VM entry accepts (`vmcs::spec::real_mode`, `vmcs::proofs::
+//! lemma_real_mode_passes`).
+
+use hv_hwspec::vmx::caps::{VmxCaps, canonical, pat_ok};
+use hv_hwspec::vmx::controls::VmcsControls;
+use hv_hwspec::vmx::guest::{guest_modeled, guest_state_ok};
+use hv_virt::block::ControlBlock;
+use hv_virt::guest::proofs::lemma_regs;
+use hv_virt::guest::spec::real_mode as real_view;
+use hv_virt::guest::{Fixed, Reg};
+use vstd::prelude::*;
+
+use super::Block;
+use super::spec::*;
+use crate::caps::spec::fixed_ok;
+use crate::view::spec as view;
+use crate::vmcs::proofs::{
+    lemma_real_constants, lemma_real_crs, lemma_real_mode_passes, lemma_real_segments,
+};
+use crate::vmcs::spec::real_mode;
+
+verus! {
+
+/// The bits that VMX operation keeps set in a guest's actual CR0 and CR4, whatever the guest
+/// writes (hv-virt's `Fixed`): NE and VMXE.
+pub open spec fn vmx_fixed() -> Fixed {
+    Fixed { cr0: 0x20, cr4: 0x2000, efer: 0 }
+}
+
+/// A present segment that hv-virt sees with attributes `a`, and whose access rights set no bit
+/// above bit 16, has access rights `a`.
+proof fn lemma_rights(ar: u32, a: u64)
+    requires
+        view::attributes(ar) == a,
+        a & 0x80 != 0,
+        ar < 0x2_0000,
+    ensures
+        ar as u64 == a,
+{
+    assert((ar & 0x1_0000 != 0 ==> (ar & 0xff7f) as u64 & 0x80 == 0) && (ar < 0x2_0000 && ar
+        & 0x1_0000 == 0 ==> (ar & 0xffff) as u64 == ar as u64)) by (bit_vector);
+}
+
+/// Controls `c` with "activate secondary controls" (primary bit 31) and "unrestricted guest"
+/// (secondary bit 7) run the guest under unrestricted guest.
+proof fn lemma_unrestricted(c: VmcsControls)
+    requires
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
+    ensures
+        c.unrestricted_guest(),
+{
+    let (proc1, proc2) = (c.proc1, c.proc2);
+    assert((proc1 as u64) & (1u64 << 31u64) != 0 && (proc2 as u64) & (1u64 << 7u64) != 0)
+        by (bit_vector)
+        requires
+            proc1 & 0x8000_0000 != 0 && proc2 & 0x80 != 0,
+    ;
+}
+
+/// Block `b`'s guest state is in real mode as VM entry checks it (`vmcs::spec::real_mode`) if its
+/// view is (hv-virt's `real_mode`, with VMX's fixed bits), with IA32_PAT, the SYSENTER MSRs, and
+/// IA32_DEBUGCTL valid, if the block is canonical (`spec::canonical_guest`), and if no enabled
+/// breakpoint is pending (bit 12 of the pending debug exceptions, which the view doesn't show), as
+/// `Block::new` leaves it, and INIT then a SIPI.
+pub(crate) proof fn lemma_view_real_mode(caps: VmxCaps, b: Block)
+    requires
+        fixed_ok(caps),
+        b.is_canonical(),
+        b.vmcs.checked.guest.pending_debug & 0x1000 == 0,
+        real_view(b.guest(), vmx_fixed()),
+        pat_ok(b.guest().reg(Reg::Pat)),
+        canonical(caps, b.guest().reg(Reg::SysenterEsp)),
+        canonical(caps, b.guest().reg(Reg::SysenterEip)),
+        b.guest().reg(Reg::DebugCtl) & !caps.debugctl_supported == 0,
+    ensures
+        real_mode(caps, b.vmcs.checked.guest),
+{
+    let g = b.vmcs.checked.guest;
+    reveal(canonical_guest);
+    assert forall|r: Reg| r.wf() implies #[trigger] b.guest().reg(r) == b.reg_view(r) by {
+        lemma_regs(r);
+    }
+    let (cr0, cache) = (g.cr0, g.cr0 & 0x6000_0000);
+    assert(cr0 == 0x30 | cache && cache & !0x6000_0000u64 == 0) by (bit_vector)
+        requires
+            cr0 & !0x6000_0000u64 == 0x10u64 | 0x20u64,
+            cache == cr0 & 0x6000_0000,
+    ;
+    lemma_real_crs(caps, cache);
+    lemma_real_constants(caps);
+    let (rip, cs_base) = (g.rip, g.cs.base);
+    assert(rip >> 32 == 0 && cs_base >> 32 == 0) by (bit_vector)
+        requires
+            rip < 0x1_0000_0000,
+            cs_base < 0x1_0000_0000,
+    ;
+    lemma_real_segments(caps, g.cs.selector, g.cs.base);
+    assert(0x93u64 & 0x80 != 0 && 0x9bu64 & 0x80 != 0 && 0x82u64 & 0x80 != 0 && 0x8bu64 & 0x80 != 0)
+        by (bit_vector);
+    lemma_rights(g.cs.access_rights, view::attributes(g.cs.access_rights));
+    lemma_rights(g.ss.access_rights, 0x93);
+    lemma_rights(g.ds.access_rights, 0x93);
+    lemma_rights(g.es.access_rights, 0x93);
+    lemma_rights(g.fs.access_rights, 0x93);
+    lemma_rights(g.gs.access_rights, 0x93);
+    lemma_rights(g.ldtr.access_rights, 0x82);
+    lemma_rights(g.tr.access_rights, 0x8b);
+    let (gl, il, intr) = (g.gdtr_limit, g.idtr_limit, g.interruptibility);
+    assert(gl == 0xffff && il == 0xffff && intr == 0) by (bit_vector)
+        requires
+            gl & 0xffff == 0xffff && gl <= 0xffff,
+            il & 0xffff == 0xffff && il <= 0xffff,
+            intr & 3 == 0 && intr & 8 == 0 && intr & !0xbu32 == 0,
+    ;
+    let pd = g.pending_debug;
+    assert(b.guest().reg(Reg::PendingDebug) == view::pending_debug(pd));
+    assert(pd == 0) by (bit_vector)
+        requires
+            (pd & 0xf) | (pd >> 14u64 & 1) << 4u64 == 0,
+            pd & !0x500fu64 == 0,
+            pd & 0x1000 == 0,
+    ;
+}
+
+/// A block whose view plans no injection injects no external interrupt, whatever controls carry
+/// its event field.
+pub(crate) proof fn lemma_no_interrupt(b: Block, c: VmcsControls)
+    requires
+        b.guest().injection is None,
+        c.event == b.vmcs.checked.controls.event,
+    ensures
+        !c.injects(0),
+{
+    let e = c.event;
+    assert(((e as u64) & (1u64 << 31u64) != 0 ==> e & 0x8000_0000 != 0) && (((e as u64) & 0x700)
+        >> 8u64 == 0 ==> (e >> 8u32) & 7 == 0)) by (bit_vector);
+    assert(hv_hwspec::bits::mask(10, 8) == 0x700) by (compute);
+}
+
+/// A block that `Block::new` built and that only setters changed since, or that INIT then a SIPI
+/// left so (canonical, with no enabled breakpoint pending), with unrestricted guest and a view in
+/// real mode, passes VM entry's checks on the guest state outside IA-32e mode
+/// (`vmcs::proofs::lemma_real_mode_passes`).
+pub(crate) proof fn lemma_view_passes(caps: VmxCaps, b: Block, c: VmcsControls)
+    requires
+        fixed_ok(caps),
+        b.is_canonical(),
+        b.vmcs.checked.guest.pending_debug & 0x1000 == 0,
+        real_view(b.guest(), vmx_fixed()),
+        pat_ok(b.guest().reg(Reg::Pat)),
+        canonical(caps, b.guest().reg(Reg::SysenterEsp)),
+        canonical(caps, b.guest().reg(Reg::SysenterEip)),
+        b.guest().reg(Reg::DebugCtl) & !caps.debugctl_supported == 0,
+        c.proc1 & 0x8000_0000 != 0 && c.proc2 & 0x80 != 0,
+        !c.ia32e_guest(),
+        c.event == b.vmcs.checked.controls.event,
+    ensures
+        guest_state_ok(caps, c, b.vmcs.checked.guest),
+        guest_modeled(b.vmcs.checked.guest),
+{
+    lemma_view_real_mode(caps, b);
+    lemma_unrestricted(c);
+    lemma_no_interrupt(b, c);
+    lemma_real_mode_passes(caps, c, b.vmcs.checked.guest);
+}
+
+} // verus!

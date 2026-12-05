@@ -49,8 +49,10 @@ pub trait ControlBlock {
     /// `filter_wf` of the new filter, and every other operation keeps it (`spec::controls_wf`).
     spec fn filter_ok(&self, caps: Caps) -> bool;
 
-    /// A filter can let accesses to `msr` run natively (VMX: MSRs 0 to 1FFFh and C000_0000h to
-    /// C000_1FFFh; SVM adds C001_0000h to C001_1FFFh). Accesses to other MSRs always exit.
+    /// A filter can let accesses to `msr` run natively: MSRs 0 to 1FFFh and C000_0000h to
+    /// C000_1FFFh, on VMX and on SVM. Accesses to other MSRs always exit, SVM's C001_0000h to
+    /// C001_1FFFh among them. SVM keeps EFER.SVME set, so its backend completes, itself, the
+    /// IA32_EFER accesses that a filter lets run natively: those don't exit either.
     spec fn msr_covered(msr: u32) -> bool;
 
     /// The block's state beyond the view is the backend's canonical form of it, which follows from
@@ -66,6 +68,12 @@ pub trait ControlBlock {
     proof fn lemma_regs_fit(&self)
         ensures
             forall|r: Reg| r.wf() ==> #[trigger] r.fits(self.guest().reg(r)),
+    ;
+
+    /// A register that isn't well-formed reads 0: the view maps only well-formed ones.
+    proof fn lemma_absent(&self)
+        ensures
+            forall|r: Reg| !r.wf() ==> #[trigger] self.guest().reg(r) == 0,
     ;
 
     fn reg(&self, r: Reg) -> (v: u64)
@@ -148,6 +156,13 @@ pub trait ControlBlock {
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == Self::filter_wf(filter, c),
     ;
 
+    /// The bits of CR0 and CR4 that hv owns, and what the guest reads for them: the guest reads
+    /// a register's owned bits from the shadow and the others from its actual value.
+    fn cr_ownership(&self) -> (r: (Owned, Owned))
+        ensures
+            r == (self.guest().cr0_owned, self.guest().cr4_owned),
+    ;
+
     /// Sets the bits of CR0 and CR4 that hv owns, and what the guest reads for them.
     fn set_cr_ownership(&mut self, cr0: Owned, cr4: Owned)
         ensures
@@ -173,6 +188,12 @@ pub trait ControlBlock {
             final(self).placement() == old(self).placement(),
             old(self).canonical() ==> final(self).canonical(),
             forall|c: Caps| #[trigger] final(self).filter_ok(c) == old(self).filter_ok(c),
+    ;
+
+    /// The root of the partition's nested tables (`set_translation`).
+    fn nested_root(&self) -> (r: u64)
+        ensures
+            r == self.guest().nested_root,
     ;
 
     /// Sets the root of the partition's nested tables and the VP's tag.

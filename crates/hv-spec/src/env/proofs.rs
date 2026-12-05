@@ -466,6 +466,16 @@ proof fn lemma_vps_run_trans(a: Partition, b: Partition, c: Partition)
             ..a.vps[i]
         });
     }
+    // A shut-down idle VP stays so through both stretches, and only gains events.
+    assert forall|i: VpIndex|
+        #![trigger c.vps[i]]
+        c.vps.contains_key(i) && a.vps[i].run is Idle && a.vps[i].activity is Shutdown implies {
+        &&& c.vps[i] == Vp { events: c.vps[i].events, ..a.vps[i] }
+        &&& a.vps[i].events.subset_of(c.vps[i].events)
+    } by {
+        assert(b.vps.contains_key(i));
+        assert(b.vps[i] == Vp { events: b.vps[i].events, ..a.vps[i] });
+    }
 }
 
 } // verus!

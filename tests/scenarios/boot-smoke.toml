@@ -1,6 +1,6 @@
 # hvloader claims the persistent log region, loads everything that hv.toml names, exits boot services,
-# and enters hv, which prints a BootInfo summary on COM1 and reports success through isa-debug-exit
-# (docs/PLAN.md section 8.2).
+# and enters hv, which brings VT-d up on QEMU's intel-iommu, prints a BootInfo summary on COM1, and
+# reports success through isa-debug-exit (docs/PLAN.md section 8.2).
 # Until the root images exist, the kernel and the initramfs are placeholders: hvloader only loads them.
 timeout-secs = 120
 debug-exit = 0x10
@@ -14,8 +14,14 @@ debug-exit = 0x10
 com1 = [
     "hvloader: persistent log region at 0x",
     "hvloader: starting hv",
+    "hv: caches on: CR0.CD and CR0.NW clear",
     "hv: persistent log: boot 0, with no log from a previous boot",
-    "hv: BootInfo v4",
+    "hv: warning: hv.toml's unsafe_unlocked_platform is set",
+    "hv: platform locks: host bridge 8086:29c0 unknown, so not checked",
+    "hv: warning: hv.toml's unsafe_vtd_without_catch_all is set",
+    "hv: VT-d: identity domain on every unit",
+    "hv: deposit pool: up to ",
+    "hv: BootInfo v5",
     "hv: partitions: at most 256",
     'hv: cmdline "console=ttyS1,115200 boot-smoke"',
 ]

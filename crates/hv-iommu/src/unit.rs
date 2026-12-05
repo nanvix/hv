@@ -14,7 +14,7 @@ use crate::command::{self, POLLS, Timeout};
 use crate::descriptor::{self, Descriptor};
 use crate::fault::{self, Fault, Records};
 use crate::qi::{self, Queue};
-use crate::regs::{Bus, IRE, QIE, Regs, SLOTS, Status};
+use crate::regs::{Bus, IRE, PRS, QIE, Regs, SLOTS, Status};
 use hv_paging::mem::TableMem;
 use vstd::prelude::*;
 
@@ -35,12 +35,20 @@ verus! {
 /// Why hv couldn't take a unit over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
+    /// The host address width isn't 12 to 52 bits, or the queue, its status word, or the root
+    /// table lies at or above 2^HAW, where the unit can't reach it.
+    AddressWidth,
     /// The unit lacks what hv requires.
     Unsupported(Unsupported),
     /// The unit's fault-recording registers lie beyond the page of registers that hv maps.
     FaultRecords,
     /// The unit didn't finish a command in time.
     Timeout,
+    /// Firmware's invalidation queue stays on: the unit hasn't fetched every descriptor in time,
+    /// or it keeps the queue on anyway, as QEMU's does unless the last descriptor that it fetched
+    /// was a wait. `iqa` is IQA_REG, and `head` and `tail` are IQH_REG and IQT_REG, which locate
+    /// that descriptor.
+    FirmwareQueue { iqa: u64, head: u64, tail: u64 },
 }
 
 /// A unit that translates with hv's root table and invalidates through hv's queue.
@@ -52,11 +60,12 @@ pub struct Unit<B: Bus, M: TableMem> {
 }
 
 impl<B: Bus, M: TableMem> Unit<B, M> {
-    /// The unit is idle and translating, has the capabilities that its registers report, which
-    /// are what hv requires, and its queue is ready.
+    /// The unit is idle and translating, has the capabilities that its registers report, on a
+    /// platform of its host address width, which are what hv requires, and its queue is ready.
     pub closed spec fn wf(&self) -> bool {
         &&& idle(self.regs.hw())
         &&& self.regs.hw().te
+        &&& self.regs.hw().haw == self.caps.haw
         &&& self.caps == spec_caps(
             (self.caps.haw - 1) as u8,
             self.regs.hw().ver,
@@ -78,12 +87,23 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         self.caps
     }
 
+    /// The unit has what hv requires.
+    pub proof fn lemma_supported(&self)
+        requires
+            self.wf(),
+        ensures
+            supported(self.spec_caps()),
+    {
+    }
+
     /// Takes over the unit whose registers `bus` reaches, on a platform whose DMAR reports
     /// `haw_field` (the host address width minus one), and makes it translate with the root table
-    /// at `rta`. It masks the unit's fault events and drops the faults that it recorded, turns
+    /// at `rta`. It checks that the unit can reach the root table, `frame`, and `status`, below
+    /// 2^HAW. It masks the unit's fault events and drops the faults that it recorded, turns
     /// interrupt remapping off and firmware's queue off, starts hv's queue in `frame` of `mem`
     /// with waits that write `status`, points the unit at `rta`, invalidates its context-cache
-    /// and IOTLB globally, and turns translation on.
+    /// and IOTLB globally, turns translation on, and then turns off the protected memory regions
+    /// that firmware may have enabled.
     ///
     /// # Safety
     ///
@@ -109,7 +129,17 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
                 &&& !unit.hw().ire
             },
     {
-        let mut regs = Regs::new(bus);
+        if haw_field < 11 {
+            return Err(Error::AddressWidth);
+        }
+        if haw_field > 51 {
+            return Err(Error::AddressWidth);
+        }
+        let haw = haw_field as u64 + 1;
+        if frame >> haw != 0 || status.addr() >> haw != 0 || rta >> haw != 0 {
+            return Err(Error::AddressWidth);
+        }
+        let mut regs = Regs::new(bus, haw);
         let caps = Caps::new(haw_field, regs.ver(), regs.cap(), regs.ecap());
         if let Err(e) = caps.check() {
             return Err(Error::Unsupported(e));
@@ -128,11 +158,11 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         }
         if regs.status() & QIE != 0 {
             if !wait_fetched(&regs) {
-                return Err(Error::Timeout);
+                return Err(firmware_queue(&regs));
             }
             regs.clear_qie();
             if !wait_qie_off(&mut regs) {
-                return Err(Error::Timeout);
+                return Err(firmware_queue(&regs));
             }
         }
         // SAFETY: the caller vouches that `Status::new` set the word up for this unit's queue
@@ -161,6 +191,13 @@ impl<B: Bus, M: TableMem> Unit<B, M> {
         }
         proof {
             queue.lemma_kept(before, regs.hw());
+        }
+        // Protected memory regions that firmware enabled go off once hv's tables protect memory.
+        if caps.plmr || caps.phmr {
+            regs.disable_pmr();
+            if !wait_pmr_off(&regs) {
+                return Err(Error::Timeout);
+            }
         }
         Ok(Unit { regs, caps, queue, records })
     }
@@ -312,6 +349,12 @@ fn is_invalidation(d: Descriptor) -> (b: bool)
     d.hi == 0 && (d.lo == 0x11 || d.lo & !0xc0u64 == 0x12 || d.lo & !0xffff_00c0u64 == 0x22)
 }
 
+/// Firmware's queue, which stays on, as its registers locate it.
+fn firmware_queue<B: Bus>(regs: &Regs<B>) -> Error {
+    let (head, tail) = regs.queue_ends();
+    Error::FirmwareQueue { iqa: regs.queue_address(), head, tail }
+}
+
 /// Waits until the unit has fetched every descriptor in firmware's queue.
 fn wait_fetched<B: Bus>(regs: &Regs<B>) -> bool {
     let mut polls = 0;
@@ -320,6 +363,20 @@ fn wait_fetched<B: Bus>(regs: &Regs<B>) -> bool {
     {
         let (head, tail) = regs.queue_ends();
         if head == tail {
+            return true;
+        }
+        polls += 1;
+    }
+    false
+}
+
+/// Waits until the unit no longer enforces its protected memory regions (PMEN_REG.PRS).
+fn wait_pmr_off<B: Bus>(regs: &Regs<B>) -> bool {
+    let mut polls = 0;
+    while polls < POLLS
+        decreases POLLS - polls,
+    {
+        if regs.pmr_status() & PRS == 0 {
             return true;
         }
         polls += 1;

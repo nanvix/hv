@@ -20,6 +20,7 @@ use vstd::prelude::*;
 
 use crate::env::{caches_settle, pool_moves, runs_settle};
 use crate::hypercall::*;
+use crate::intercepts::confines;
 use crate::invariant::*;
 use crate::prim::*;
 use crate::state::*;
@@ -67,7 +68,12 @@ pub open spec fn root_may_reach(s: State, f: Frame) -> bool {
 /// T3, root confinement, for the CPU view and the DMA view alike: every translation of the
 /// root's address space (its identity EPT) and every translation of its device domains (VT-d)
 /// reaches a frame the root may reach. Its devices may reach frames mapped into children, since
-/// child RAM stays in the root's identity domain: children trust the root.
+/// child RAM stays in the root's identity domain: children trust the root. And the root's
+/// intercepts keep it from reaching past them through the processor and the platform
+/// (`intercepts::confines`): no MSR, control register, instruction, or sleep request of the
+/// root's moves its APIC, changes memory types or how memory decodes, reaches the VMX, SMX, or SVM
+/// state that hv owns, points the processor at memory outside its address space, starts a
+/// processor outside hv's control, or resumes the platform without hv.
 pub open spec fn t3_root_confinement(s: State) -> bool {
     &&& forall|g: Gfn| #[trigger]
         s.aspace(ROOT).contains_key(g) ==> root_may_reach(s, s.aspace(ROOT)[g].frame)
@@ -75,6 +81,7 @@ pub open spec fn t3_root_confinement(s: State) -> bool {
         #![trigger s.domains[d].map.contains_key(g)]
         s.domains.contains_key(d) && s.domains[d].owner == ROOT && s.domains[d].map.contains_key(g)
             ==> root_may_reach(s, s.domains[d].map[g].frame)
+    &&& confines(s.platform.root_intercepts, s.platform.backend)
 }
 
 /// T4, unmap/TLB safety: once an unmap returns (or any call that removes translations or
@@ -182,6 +189,7 @@ pub open spec fn names(call: Call, p: PartitionId) -> bool {
         Call::GetProperty { partition, .. } => partition == p,
         Call::SetProperty { partition, .. } => partition == p,
         Call::SetMsrPolicy { partition, .. } => partition == p,
+        Call::SetHypercallPolicy { partition, .. } => partition == p,
         Call::FinalizePartition { partition } => partition == p,
         Call::CreateVp { vp, .. } => vp.partition == p,
         Call::DeleteVp { vp } => vp.partition == p,
@@ -195,6 +203,8 @@ pub open spec fn names(call: Call, p: PartitionId) -> bool {
             StatsScope::Hv => false,
             StatsScope::Partition { partition } => partition == p,
             StatsScope::Vp { vp } => vp.partition == p,
+            StatsScope::Exits => false,
+            StatsScope::Frames => false,
         },
         _ => false,
     }
@@ -239,15 +249,20 @@ pub open spec fn observed(s: State, step: Step, p: PartitionId) -> bool {
     }
 }
 
-/// Partition `part` with its VPs' registers erased.
+/// Partition `part` with its registers erased: its VPs', the hypercall page's MSRs, which the TLFS
+/// keeps for the partition as a whole, and the remote flushes' marks and waits, which its VPs'
+/// calls set from their registers.
 pub open spec fn erase_regs(part: Partition) -> Partition {
     Partition {
         vps: Map::new(part.vps.dom(), |i: VpIndex| Vp { regs: Map::empty(), ..part.vps[i] }),
+        hypercall_page: HypercallPage { guest_os_id: 0, msr: 0 },
+        stale: Set::empty(),
+        flushes: Map::empty(),
         ..part
     }
 }
 
-/// `s` with the registers of every VP outside partition `p` erased.
+/// `s` with the registers of every partition other than `p` erased.
 pub open spec fn erase_foreign_regs(s: State, p: PartitionId) -> State {
     State {
         partitions: Map::new(

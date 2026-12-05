@@ -1,0 +1,283 @@
+// Copyright(c) The Maintainers of Nanvix.
+// Licensed under the MIT License.
+
+use std::path::PathBuf;
+use std::{env, fs, process};
+
+use super::super::bundle::Bundle;
+use super::{facts, markdown, write};
+
+const PLAN: &str = r#"
+format = 1
+run = "lab-a-001"
+budget_minutes = 90
+max_boots = 24
+
+[[step]]
+name = "probe"
+stage = "native"
+tests = ["probe"]
+timeout_minutes = 10
+
+[[step]]
+name = "hv-release"
+stage = "hv"
+variant = "release"
+tests = ["root-checks"]
+timeout_minutes = 15
+
+[[step]]
+name = "crash-replay"
+stage = "hv"
+variant = "test-crash"
+expect = "panic-then-replay"
+timeout_minutes = 10
+
+[[step]]
+name = "hv-debug"
+stage = "hv"
+variant = "debug"
+timeout_minutes = 15
+"#;
+
+/// A run that stopped in its third step, after a probe that passed and a boot of hv whose root
+/// found no network.
+const STATE: &str = r#"{ "format": 1, "run": "lab-a-002", "boots": 3, "step": 2, "attempt": 0,
+  "test": 0, "step_boots": [2], "status": "launched", "end": null, "results": [
+    { "step": "probe", "result": "passed", "boots": [0], "reason": null },
+    { "step": "hv-release", "result": "failed", "boots": [1],
+      "reason": "root-checks: eth0 (02:00:00:aa:bb:cc) got no address" } ] }"#;
+
+/// A bundle in a scratch directory of the test's own.
+fn bundle(test: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = env::temp_dir().join(format!("hv-xtask-bare-metal-{test}-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    for (path, text) in files {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+#[test]
+fn reports_each_step_with_its_result() {
+    let dir = bundle("steps", &[("plan.toml", PLAN), ("state.json", STATE)]);
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    let results: Vec<_> = (facts.steps.iter())
+        .map(|step| (step.result, step.boots))
+        .collect();
+    let expected = [
+        ("passed", &[0][..]),
+        ("failed", &[1]),
+        ("launched", &[2]),
+        ("not run", &[]),
+    ];
+    assert_eq!(results, expected);
+    assert_eq!(
+        facts.problems,
+        [
+            "state.json: its run is lab-a-002, not lab-a-001",
+            "boot/: no boot's directory"
+        ]
+    );
+    let md = markdown(&facts);
+    for line in [
+        "| `hv-release` | hv | `release` | up | failed | 0001 | root-checks: eth0 (<mac>) got no address |",
+        "| `crash-replay` | hv | `test-crash` | panic-then-replay | launched | 0002 | - |",
+        "| `hv-debug` | hv | `debug` | up | not run | - | - |",
+    ] {
+        assert!(md.contains(line), "{line}\n\nnot in:\n{md}");
+    }
+    let json = serde_json::to_value(&facts).unwrap();
+    assert_eq!(json["steps"][1]["variant"], "release");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn needs_a_plan_of_its_format_but_not_a_state() {
+    let other = PLAN.replace("format = 1", "format = 2");
+    let dir = bundle("plan", &[("plan.toml", &other), ("state.json", "{")]);
+    let error = Bundle::load(&dir).err().unwrap();
+    assert!(error.to_string().contains("format 2"), "{error:#}");
+    fs::write(dir.join("plan.toml"), PLAN).unwrap();
+    let bundle = Bundle::load(&dir).unwrap();
+    assert!(bundle.state.is_none());
+    assert!(bundle.problems[0].starts_with("state.json: "));
+    fs::remove_file(dir.join("plan.toml")).unwrap();
+    assert!(Bundle::load(&dir).is_err());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn refuses_a_run_that_names_no_file_of_its_own() {
+    for run in [
+        "../../outside",
+        "/out",
+        "",
+        "-a",
+        "Lab",
+        "nul",
+        "com1",
+        "lpt0",
+        &"a".repeat(33),
+    ] {
+        let plan = PLAN.replace("lab-a-001", run);
+        let dir = bundle("run", &[("plan.toml", &plan)]);
+        let error = Bundle::load(&dir).err().unwrap();
+        assert!(error.to_string().contains("name"), "{run}: {error:#}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn scrubs_every_string_that_it_writes() {
+    let mac = "02-00-00-aa-bb-cc";
+    let plan = PLAN
+        .replace("lab-a-001", mac)
+        .replace("\"debug\"", "\"02-00-00-aa-bb-dd\"");
+    let dir = bundle("scrub", &[("plan.toml", &plan)]);
+    let out = dir.join("report");
+    write(&Bundle::load(&dir).unwrap(), &out).unwrap();
+    for file in ["report.md", "facts.json"] {
+        let text = fs::read_to_string(out.join(file)).unwrap();
+        assert!(
+            text.contains("<mac>") && !text.contains("02-00-00"),
+            "{file}:\n{text}"
+        );
+    }
+    // Each file was renamed into place, with no temporary file left behind.
+    let mut files: Vec<String> = (fs::read_dir(&out).unwrap())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["facts.json", "report.md"]);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn keeps_the_rows_of_names_like_labels() {
+    for variant in ["serialnumber", "iserial"] {
+        let plan = PLAN.replace("\"debug\"", &format!("\"{variant}\""));
+        let summary = (REFUSED.replace("\"release\"", &format!("\"{variant}\"")))
+            .replace("test-crash", variant);
+        let dir = bundle(
+            "label",
+            &[("plan.toml", &plan), ("boot/0001/boot.json", &summary)],
+        );
+        let out = dir.join("report");
+        write(&Bundle::load(&dir).unwrap(), &out).unwrap();
+        let md = fs::read_to_string(out.join("report.md")).unwrap();
+        let rows = [
+            format!("| `hv-debug` | hv | `{variant}` | up | not run | - | - |"),
+            format!(
+                "| 0001 | `hv-release` | hv | `{variant}` | `0123456789ab` `{variant}` +`{variant}` \
+                 (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: \
+                 the firmware lists no DMAR |"
+            ),
+        ];
+        for row in rows {
+            assert!(md.contains(&row), "{row}\n\nnot in:\n{md}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// A boot of hv that refused to start, as the next boot's runner recorded it.
+const REFUSED: &str = r#"{ "format": 1, "run": "lab-a-001", "seq": 1, "step": "hv-release",
+  "attempt": 0, "stage": "hv", "variant": "release", "image": null,
+  "hv": { "commit": "0123456789abcdef0123456789abcdef01234567", "dirty": true,
+          "profile": "release", "features": ["test-crash"] },
+  "start": null, "end": null, "outcome": "hv-stopped",
+  "reason": "hv: error: hv refuses to start: the firmware lists no DMAR", "written_by": "next-boot" }"#;
+
+#[test]
+fn reports_each_boot_and_its_tests() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let probe = r#"{ "format": 1, "test": "probe", "result": "passed", "reason": null }"#;
+    let checks = r#"{ "format": 1, "test": "root-checks", "result": "failed",
+        "reason": "eth0 (02:00:00:aa:bb:cc) got no address" }"#;
+    let dir = bundle(
+        "boots",
+        &[
+            ("plan.toml", PLAN),
+            ("state.json", &state),
+            ("boot/0000/tests/probe.json", probe),
+            ("boot/0001/boot.json", REFUSED),
+            ("boot/0002/boot.json", r#"{ "format": 2 }"#),
+            ("boot/0002/tests/root-checks.json", checks),
+            ("boot/notes/todo.txt", ""),
+        ],
+    );
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    let seqs: Vec<_> = facts.boots.iter().map(|boot| boot.seq).collect();
+    assert_eq!(seqs, [0, 1, 2]);
+    assert!(facts.boots[2].summary.is_none());
+    let reason = facts.boots[2].tests[0].reason.as_deref();
+    assert_eq!(reason, Some("eth0 (<mac>) got no address"));
+    assert_eq!(facts.problems.len(), 3, "{:?}", facts.problems);
+    assert!(facts.problems[0].starts_with("boot/0000/boot.json: "));
+    assert_eq!(
+        facts.problems[1],
+        "boot/0002/boot.json: its format is 2, not 1"
+    );
+    assert_eq!(facts.problems[2], "boot/notes: not a boot's directory");
+    let md = markdown(&facts);
+    for line in [
+        "| 0001 | `hv-release` | hv | `release` | `0123456789ab` `release` +`test-crash` (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: the firmware lists no DMAR |",
+        "| 0002 | - | - | - | - | no boot.json | - | - | - |",
+        "- Boot 0002, `root-checks`: failed: eth0 (<mac>) got no address",
+    ] {
+        assert!(md.contains(line), "{line}\n\nnot in:\n{md}");
+    }
+    let json = serde_json::to_value(&facts).unwrap();
+    assert_eq!(json["boots"][1]["outcome"], "hv-stopped");
+    assert_eq!(json["boots"][1]["hv"]["features"][0], "test-crash");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn flags_what_isnt_its_boots_own() {
+    let mac = "02:00:00:aa:bb:cc";
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let other_run = REFUSED.replace("lab-a-001", "lab-a-000");
+    let leaky = REFUSED.replace("0123456789abcdef0123456789abcdef01234567", mac);
+    let dir = bundle(
+        "own",
+        &[
+            ("plan.toml", PLAN),
+            ("state.json", &state),
+            ("boot/0001/boot.json", &other_run),
+            ("boot/0002/boot.json", &leaky),
+            ("boot/0003", ""),
+            (
+                "boot/0004/boot.json",
+                &REFUSED.replace("\"seq\": 1", "\"seq\": 4"),
+            ),
+            ("boot/0004/tests", ""),
+        ],
+    );
+    let bundle = Bundle::load(&dir).unwrap();
+    let facts = facts(&bundle);
+    let seqs: Vec<_> = facts.boots.iter().map(|boot| boot.seq).collect();
+    assert_eq!(seqs, [1, 2, 4]);
+    let problems = &facts.problems;
+    assert_eq!(problems.len(), 4, "{problems:?}");
+    assert_eq!(
+        problems[0],
+        "boot/0001/boot.json: its run is lab-a-000, not lab-a-001"
+    );
+    assert_eq!(problems[1], "boot/0002/boot.json: its seq is 1, not 2");
+    assert_eq!(problems[2], "boot/0003: not a boot's directory");
+    assert!(
+        problems[3].starts_with("boot/0004/tests/: "),
+        "{problems:?}"
+    );
+    let out = dir.join("report");
+    write(&bundle, &out).unwrap();
+    let md = fs::read_to_string(out.join("report.md")).unwrap();
+    assert!(!md.contains("02:00:00:aa"), "{md}");
+    fs::remove_dir_all(&dir).unwrap();
+}

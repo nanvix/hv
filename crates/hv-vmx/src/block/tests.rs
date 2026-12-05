@@ -8,8 +8,8 @@ use std::boxed::Box;
 use hv_virt::event::Injection;
 
 use super::*;
-use crate::caps::discover;
-use crate::filter::Bitmaps;
+use crate::caps::{PROC2_USER_WAIT, Raw, discover};
+use crate::filter::{Bitmaps, IoBitmaps, MsrBitmap};
 use crate::fixtures::{NESTED, host};
 
 /// A block under nested VMX, with a filter that intercepts only the MSRs it doesn't cover.
@@ -48,6 +48,24 @@ fn a_new_block_holds_a_real_mode_guest() {
         assert_eq!(block.read(r), v);
     }
     assert_eq!(block.vmcs.checked.controls.msr_bitmap, 0x30_2000);
+}
+
+#[test]
+fn a_split_filter_points_the_controls_at_both_parts() {
+    let (caps, mut block) = translated();
+    let io: &'static IoBitmaps = Box::leak(Box::new(IoBitmaps {
+        words: [u64::MAX; 1024],
+    }));
+    let msr: &'static MsrBitmap = Box::leak(Box::new(MsrBitmap { words: [0; 512] }));
+    // SAFETY: the test never hands the filter or the block to a processor.
+    let filter = unsafe { Filter::split(io, 0x50_0000, msr, 0x60_3000) };
+    block.set_filter(&filter);
+    let c = &block.vmcs.checked.controls;
+    assert_eq!(
+        (c.io_bitmap_a, c.io_bitmap_b, c.msr_bitmap),
+        (0x50_0000, 0x50_1000, 0x60_3000)
+    );
+    assert!(block.vmcs.check(&caps));
 }
 
 #[test]
@@ -237,6 +255,23 @@ fn a_new_shadow_blocks_by_sti_with_interrupts_enabled() {
 }
 
 #[test]
+fn the_hlt_state_needs_the_single_step_trap_that_tf_raises() {
+    // A HLT that hv completed with RFLAGS.TF set (`hv_vp::root::complete`).
+    let (caps, mut block) = translated();
+    block.set_reg(Reg::Rflags, 0x302);
+    block.set_activity(Activity::Halted);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0x10);
+    assert_eq!(block.vmcs.checked.guest.pending_debug, 0x4000);
+    assert!(block.vmcs.check(&caps));
+    // IA32_DEBUGCTL.BTF keeps single steps for branches, so none may be pending.
+    block.set_reg(Reg::DebugCtl, 0x2);
+    assert!(!block.vmcs.check(&caps));
+    block.set_reg(Reg::PendingDebug, 0);
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
 fn a_shadow_by_sti_without_interrupts_blocks_by_mov_ss() {
     let (caps, mut block) = translated();
     block.set_reg(Reg::Rflags, 0x202);
@@ -282,7 +317,8 @@ fn plans_and_intercepts_set_their_controls() {
 #[test]
 fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     // CVE-2015-5307 and CVE-2015-8104: without these exits, a guest can keep its processor
-    // delivering #DB or #AC forever, so hv-virt enters a child's block only with them.
+    // delivering #DB or #AC forever, so hv-virt enters a child's block only with them. A child's
+    // #MC exits too, since hv takes the machine check itself (#1018).
     let (caps, mut block) = block_of(true);
     block.set_translation(0x20_0000, 1);
     assert!(block.child() && !translated().1.child());
@@ -301,6 +337,143 @@ fn a_child_exits_on_db_and_ac_whatever_its_vmm_asks() {
     let x = asked.for_child();
     assert!(x.child_safe() && caps.offer().allows(x));
     block.set_intercepts(x);
-    assert_eq!(block.vmcs.unchecked.exception_bitmap, (1 << 1) | (1 << 17));
+    assert_eq!(
+        block.vmcs.unchecked.exception_bitmap,
+        (1 << 1) | (1 << 17) | (1 << 18)
+    );
+    assert!(block.vmcs.check(&caps));
+}
+
+#[test]
+fn a_child_exits_on_cr8_and_rdpmc_and_every_block_offsets_the_tsc() {
+    let (caps, mut child) = block_of(true);
+    let (_, mut root) = translated();
+    let proc1 = |b: &Block| b.vmcs.checked.controls.proc1;
+    // Both use TSC offsetting (bit 3), with no offset until one is set.
+    assert_eq!((proc1(&child) & 8, proc1(&root) & 8), (8, 8));
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0);
+    child.set_tsc_offset(0x1000);
+    assert_eq!(child.vmcs.unchecked.tsc_offset, 0x1000);
+    child.set_translation(0x20_0000, 2);
+    // Nested VMX forces HLT, MWAIT, and MONITOR exiting on.
+    let fewest = Intercepts {
+        external_interrupt: false,
+        nmi: true,
+        hlt: true,
+        mwait: true,
+        monitor: true,
+        pause: false,
+        wbinvd: false,
+        rdpmc: false,
+        cr8: false,
+        exceptions: 0,
+    };
+    // A child's intercepts bring RDPMC exiting (bit 11) and CR8-load and CR8-store exiting (19,
+    // 20); the root's don't.
+    child.set_intercepts(fewest.for_child());
+    assert_eq!(proc1(&child) & 0x18_0800, 0x18_0800);
+    assert!(child.vmcs.check(&caps));
+    root.set_intercepts(fewest);
+    assert_eq!(proc1(&root) & 0x18_0800, 0);
+    assert!(root.vmcs.check(&caps));
+}
+
+#[test]
+fn children_neither_wait_natively_nor_reach_supervisor_state() {
+    let (caps, child) = block_of(true);
+    let (_, mut root) = block();
+    let user_wait = |b: &Block| u64::from(b.vmcs.checked.controls.proc2) & PROC2_USER_WAIT;
+    assert_eq!((user_wait(&child), user_wait(&root)), (0, PROC2_USER_WAIT));
+    let xss_exiting = |b: &Block| b.vmcs.unchecked.xss_exiting;
+    assert_eq!((xss_exiting(&child), xss_exiting(&root)), (u64::MAX, 0));
+    // An entry keeps the child's user wait off, on whichever processor it runs (`vmcs::adopt`).
+    let adopted = |b: &Block| {
+        let c = vmcs::adopt(&caps, &b.vmcs.checked.controls, 0x20_0000, 1, !b.child);
+        u64::from(c.proc2) & PROC2_USER_WAIT
+    };
+    assert_eq!((adopted(&child), adopted(&root)), (0, PROC2_USER_WAIT));
+    // The choice is the block's, not its controls': a root block that ran on a processor without
+    // user wait and pause, whose controls then lack them, gets them back on one that has them.
+    let without = discover(&Raw {
+        procbased2: NESTED.procbased2 & !(PROC2_USER_WAIT << 32),
+        ..NESTED
+    })
+    .unwrap();
+    root.vmcs.checked.controls = vmcs::adopt(
+        &without,
+        &root.vmcs.checked.controls,
+        0x20_0000,
+        1,
+        !root.child,
+    );
+    assert_eq!(user_wait(&root), 0);
+    assert_eq!(adopted(&root), PROC2_USER_WAIT);
+}
+
+#[test]
+fn an_exits_state_takes_the_form_that_the_view_reads() {
+    let (_, mut block) = translated();
+    // The processor may leave an unusable segment's P bit set, which the view reads as clear.
+    block.vmcs.checked.guest.ldtr.access_rights = 0x1_0082;
+    let attributes = block.read(Reg::Attributes(Segment::Ldtr));
+    assert!(canonicalize(&mut block.vmcs.checked.guest));
+    assert_eq!(block.vmcs.checked.guest.ldtr.access_rights, 0x1_0002);
+    assert_eq!(block.read(Reg::Attributes(Segment::Ldtr)), attributes);
+}
+
+#[test]
+fn a_state_that_the_view_cant_express_isnt_canonical() {
+    let cases: [fn(&mut VmcsGuest); 6] = [
+        |g| g.link_pointer = 0,
+        // Blocking by STI and by MOV SS at once, by STI with interrupts disabled, and by SMI.
+        |g| g.interruptibility = 3,
+        |g| g.interruptibility = 1,
+        |g| g.interruptibility = 4,
+        // A pending debug exception in a transaction (RTM).
+        |g| g.pending_debug = 0x1_0000,
+        |g| g.gdtr_limit = 0x1_0000,
+    ];
+    for (i, change) in cases.into_iter().enumerate() {
+        let (_, mut block) = translated();
+        assert!(canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+        change(&mut block.vmcs.checked.guest);
+        assert!(!canonicalize(&mut block.vmcs.checked.guest), "case {i}");
+    }
+}
+
+#[test]
+fn the_guests_efer_decides_its_ia32e_mode() {
+    // A 64-bit state as linux-direct-boot loads it into the root's block: paging with PAE, EFER.LME
+    // and LMA, a busy 64-bit TSS, and a 64-bit code segment.
+    let (caps, mut block) = translated();
+    let long = [
+        (Reg::Cr0, 0x8000_0031),
+        (Reg::Cr3, 0x10_0000),
+        (Reg::Cr4, 0x2020),
+        (Reg::Efer, 0x500),
+        (Reg::Attributes(Segment::Cs), 0x209b),
+        (Reg::Attributes(Segment::Tr), 0x8b),
+    ];
+    for (r, v) in long {
+        block.write(r, v);
+    }
+    // The shadow's "IA-32e mode guest" control is still 0, which VM entry rejects with LMA set, so
+    // an entry takes it from EFER.LMA.
+    assert!(!block.vmcs.check(&caps));
+    let c = &block.vmcs.checked;
+    block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
+    assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0x200);
+    assert!(block.vmcs.check(&caps));
+    // Leaving long mode clears it again.
+    for (r, v) in [
+        (Reg::Cr0, 0x31),
+        (Reg::Efer, 0),
+        (Reg::Attributes(Segment::Cs), 0x9b),
+    ] {
+        block.write(r, v);
+    }
+    let c = &block.vmcs.checked;
+    block.vmcs.checked.controls = view::in_mode(&c.controls, c.guest.efer);
+    assert_eq!(block.vmcs.checked.controls.entry & 0x200, 0);
     assert!(block.vmcs.check(&caps));
 }

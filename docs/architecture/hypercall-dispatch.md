@@ -40,15 +40,29 @@ flowchart TB
   its transition in the abstract model (T7). It changes what other components own only through **ports**: a child's
   address space, the root's EPT, the root's VT-d domain, the shootdown protocol, and the children's VPs. hv's wiring
   binds each port to its verified component, which refines its own part of the model. Its contract also gives T4
-  for the CPUs' real caches, under a premise of its own (`Model::caches`): a state of the shootdown protocol that
-  agrees with the table, each CPU inside the partition that it runs, current IOTLBs, and EPT reads only from the
-  memories since a generation that the CPU flushed. Whenever the table refines a state and the CPUs' caches meet that
-  premise, those caches lie within that state's, which keeps the TLB invariant, so no CPU uses a stale translation of
-  the partition that it runs. `handle` doesn't establish the premise: like refinement, it's the run loop's
-  obligation.
+  for the CPUs' real caches, under a premise about them: a state of the shootdown protocol that agrees with the
+  table, each CPU inside the partition that it runs, current IOTLBs, and EPT reads only from the memories since a
+  generation that the CPU flushed. Whenever the table refines a state and the CPUs' caches meet that premise, those
+  caches lie within that state's, which keeps the TLB invariant, so no CPU uses a stale translation of the partition
+  that it runs. The dispatcher doesn't establish the premise: like refinement, it's the run loop's obligation. Each
+  of the table's calls also keeps a relation between the table before and after it (`Model::kept`), reflexive and
+  transitive, so a whole VMCALL keeps it too: what the run loop's invariant needs of each hold of the table's lock
+  beyond refinement. For the table (`o1::call::kept`), each partition still in it keeps its EPT's root and bounds,
+  its EPT's history grows only by steps that keep what hardware that walks it relies on, and its generations and
+  release index only grow. Its new generations begin at the last memory that the hold found or later, and no change
+  since its current generation began drops a table: a change that drops one begins a generation after it. A child
+  created since is a later holder of its identifier, and nothing has dropped a table of it. The root's identity domain
+  keeps its IOMMUs and the links between its tables, its successful drains only grow, and until one succeeds, DMA
+  reaches every frame that it reached. The table's calls outside VMCALLs, the DMA-fault drain, the root's MTRR
+  writes, and the parking of a VP that a triple fault shut down, keep it too.
 - **The diagnostics** are the dispatcher's own: `LogRead` reads the log ring. `Stats` for hv as a whole combines the
-  partition table's counts with the log's size, and for a child or one of its VPs, it comes from the table, which
-  fails it if that child or VP doesn't exist.
+  partition table's counts with the log's size; its exits scope adds up each CPU's counts of its VM exits, and its
+  frames scope is the frame table's census of its frames by owner. For a child or one of its VPs, `Stats` comes from
+  the table, which fails it if that child or VP doesn't exist. After either call, the glue logs the DMA faults that
+  VT-d recorded since (an owner decision: hv collects run-time DMA faults whenever the root asks for stats or reads
+  the log). It takes them through the partition table's root identity domain, under the same hold of the lock, which
+  the table's refinement survives, and at most 64 a call: a device that keeps faulting refills the records as hv
+  clears them, and the rest wait for the next call. The next read of the log returns them.
 - **`DispatchVp`:** the dispatcher checks its control word, as any call's, but leaves the call itself to the glue,
   which hands it to the world switch without the lock. The world switch reads its arguments, and completes the
   VMCALL when the run ends ([world switch](partitions-and-world-switch.md#the-run-loop)).
@@ -98,8 +112,11 @@ vCPUs start. The table takes over the frame ownership table and the deposit pool
 VT-d domain. It has a slot for each partition up to the cap that `hv.toml` sets, the root's included, and each slot
 comes with its entry in the VP directory and its shootdown state ([boot](boot.md),
 [memory](memory.md#deposits-and-withdrawals)). If hv's boot-time memory lacks their share, hv stops, naming the
-settings that size it. The table never grows after that: a deleted partition's slot serves a new one, which it may
-do at once, because the deletion flushed the slot's tags from every CPU ([memory](memory.md#unmap-and-tlb-shootdown)).
+settings that size it. Where children can't run on the platform, since its CPUs lack what a child's VPs need, the
+table has the root's slot alone, and discovery reports a cap of 1, so every `CreatePartition` fails with
+`NO_RESOURCES` rather than any later call stopping hv; hv logs why. The table never grows after that: a deleted
+partition's slot serves a new one, which it may do at once, because the deletion flushed the slot's tags from every
+CPU ([memory](memory.md#unmap-and-tlb-shootdown)).
 While every slot is taken, `CreatePartition` fails with `NO_RESOURCES`, which no deposit can change
 ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 

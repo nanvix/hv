@@ -46,7 +46,7 @@ flowchart TB
 | Exits | Normalized exit reasons with their operands, and where each goes | Exit reason and qualification | Exit code and EXITINFO |
 | Events | One injection per entry, and windows for the events that wait | Entry interruption information; window exiting | EVENTINJ; virtual interrupt and IRET intercepts |
 | Nested paging | What a leaf of a partition's nested tables means: rights and a memory type | EPT | NPT |
-| Invalidation | Dropping cached translations by partition, by VP, or all | INVEPT, INVVPID | ASID flushes |
+| Invalidation | Dropping cached translations by partition, by VP, or all | INVEPT, INVVPID | The TLB control at VMRUN, without flushes by ASID |
 | AP signals | INIT and SIPI as hv-level signals | x2APIC ICR intercept | The same |
 
 ## Capabilities and the nested-VMX fallbacks
@@ -56,22 +56,28 @@ The interface treats every feature that nested VMX lacks as optional, so hv runs
   others (WBINVD exiting). Every control block has the forced intercepts on, only available ones, and NMI exits,
   since hv owns the physical NMIs, which carry its kicks
   ([root partition](root-partition.md#the-nmi-policy-mailboxes-and-kicks)). A child's block also has hv's own on,
-  whatever its VMM asks: external interrupts, #AC, #DB, RDPMC, and CR8 accesses
+  whatever its VMM asks: external interrupts, #AC, #DB, RDPMC, CR8 accesses, and HLT
   ([exits and interrupts](exits-and-interrupts.md)). hv answers RDPMC with #GP: the PMU stays hidden from children,
   and in kernel mode RDPMC would read the CPU's counters. CR8 is the CPU's TPR, which belongs to the root: a child
-  that set it could mask the interrupts that end its runs.
+  that set it could mask the interrupts that end its runs. A child's HLT exits on bare metal too, where nothing
+  forces it: hv completes it, and the VMM, which owns a child's halts, learns of each one, so a child's VP never
+  halts in its block.
 - **Bounded runs:** a guest timer (the VMX preemption timer) where available; otherwise external-interrupt exits,
   so the root's own LAPIC timer ends every child run. Nested VMX and SVM use the fallback.
-- **Halted state:** where the backend has one, hv resumes a halted VP in the guest. VMX's HLT activity state counts
-  only when no hypervisor runs below hv (CPUID.1:ECX[31] clear): WHPX advertises it, but every VM entry in it fails
-  as invalid guest state. Without a halted state, a halted VP re-enters active, past its HLT, so under nesting the
-  root's idle loop spins through HLT exits, which only development and test runs see.
+- **Halted state:** where the backend has one, hv resumes a halted root VP in the guest; a child's VP never halts
+  there. VMX's HLT activity state counts only when no hypervisor runs below hv (CPUID.1:ECX[31] clear): WHPX
+  advertises it, but every VM entry in it fails as invalid guest state. Without a halted state, a halted VP
+  re-enters active, past its HLT, so under nesting the root's idle loop spins through HLT exits, which only
+  development and test runs see.
 - **Native instructions:** RDTSCP, INVPCID, XSAVES, and the user-wait instructions run in a guest only where the
   backend enables them (VMX's secondary controls; they raise #UD otherwise). hv hides the others from guests' CPUID.
   Children never get the user-wait instructions: hv doesn't switch the register whose time limit ends their waits
   and shows in their result (IA32_UMWAIT_CONTROL). A child's XSAVES and XRSTORS reach only its own state
   components: hv switches IA32_XSS, which VM transitions don't, at every world switch.
 - **Never required:** APIC virtualization, posted interrupts, control-block shadowing, and dirty logging.
+- **SVM without its optional assists** (M8): the SVM backend does without next-RIP saving, decode assists, flushes by
+  ASID, and virtual NMIs, which QEMU's software emulator doesn't offer, so CI can run its scenarios there; a manual
+  run on an AMD host checks how it invalidates (owner decision, 2026-12-03).
 - The capabilities are the same on every CPU (the intersection over hybrid cores), so a VP migrates with its
   controls. Entry validity is still checked per CPU.
 
@@ -119,8 +125,8 @@ stateDiagram-v2
 - an enterable activity: active, or halted where the backend has a halted state. Never waiting for a SIPI, and never
   shut down;
 - the forced intercepts on, only available ones, and NMI exits;
-- for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, RDPMC, and CR8
-  accesses);
+- for a child's block, the intercepts that a child can't turn off (external interrupts, #AC, #DB, #MC, RDPMC, CR8
+  accesses, and HLT);
 - for a child's block, hv's ownership of the CR0 and CR4 bits that a child must not change itself: CR0's CD and NW,
   which set how the CPU caches memory and which VM transitions never load, and the CR4 enables of Key Locker, CET,
   PKS, user interrupts, and FRED, whose state neither the transitions nor hv switch for children. The backend fixes
@@ -131,8 +137,12 @@ stateDiagram-v2
   reported as interrupted by the exit. The controls stay as hv set them;
 - it ends only in an exit that the block's controls enable;
 - a **gated entry** runs nothing: when a kick lands after hv's last look at the CPU's pending work and before the
-  guest runs, the backend abandons the entry. The block stays as it was, its launch state included, except that the
-  injection it planned comes back as the interrupted event;
+  guest runs, the backend abandons the entry. Nor does an entry that a machine check fails. Either way, the block
+  stays as it was, its launch state included, except that the injection it planned comes back as the interrupted
+  event;
+- a child's run sets no bit of its IA32_DEBUGCTL and doesn't halt a child that wasn't halted: hv intercepts both,
+  and the backend checks them in the state that the exit saved. Should a check fail, it puts back the state from
+  before the entry and reports an unsupported exit;
 - the CPU caches translations only under the tag of the block's nested tables, which the processor adds to the tags
   it tracks for the CPU.
 
@@ -143,7 +153,7 @@ delivery that the exit interrupted. hv routes it by partition:
 
 | Exit | At the root | At a child |
 |---|---|---|
-| CPUID, XSETBV, CR accesses, virtualization instructions | hv handles it | hv handles it |
+| CPUID, XSETBV, CR accesses, virtualization instructions, and other instructions that hv hides (SVM's RDPRU) | hv handles it, with #UD for the last two | hv handles it, with #UD for the last two |
 | MSR accesses | hv handles it | hv, if the partition's MSR policy covers the MSR; otherwise the VMM |
 | HLT | Only where nesting forces it: hv re-enters the root active, past the HLT | the VMM, once hv completes the HLT |
 | MONITOR, MWAIT, GETSEC, INVD, PAUSE, RDPMC, WBINVD, intercepted exceptions | hv's root intercepts | hv: #UD for the hidden instructions, #GP for RDPMC, or reflection |
@@ -156,6 +166,7 @@ delivery that the exit interrupted. hv routes it by partition:
 | Interrupt and NMI windows that the VMM asked for | — | the VMM, with an interruption-deliverable message |
 | Native INIT | dropped | dropped |
 | Triple faults, unsupported exits | platform reset | the VP stops; the VMM gets the report |
+| Machine checks | #MC injected into the root, ahead of what a failed entry planned | hv's report, then a platform reset |
 | Malformed nested tables | platform reset | platform reset |
 
 Two rules bound how long a child can keep a CPU in hv, with its interrupts off (owner decision, 2026-12-02). After hv

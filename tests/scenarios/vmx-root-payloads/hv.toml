@@ -2,10 +2,17 @@
 # Licensed under the MIT License.
 
 # hv boots the root test payloads as its root (vmx-root-payloads.toml). hv runs nested, under
-# QEMU's hypervisor, so the payloads expect what hv does then (`nested`).
+# QEMU's hypervisor, so the payloads expect what hv does then (`nested`). The partition cap isn't
+# the default, so that the payloads' cpuid case shows that hv's limits leaf reports this one: the
+# command line repeats it (`partitions=`).
 [hv]
 image = '\EFI\hv\hv.elf'
+partitions = 16
+# QEMU's DMAR has no VT-d unit with INCLUDE_PCI_ALL: development only, unsafe.
+unsafe_vtd_without_catch_all = true
+# QEMU's host bridge has none of the lock bits that firmware closes: development only, unsafe.
+unsafe_unlocked_platform = true
 
 [root]
 kernel = '\EFI\hv\vmlinuz'
-cmdline = "env=hv console=ttyS1 nested"
+cmdline = "env=hv console=ttyS1 nested partitions=16"

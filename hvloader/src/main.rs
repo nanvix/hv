@@ -1,5 +1,8 @@
 //! hvloader: the UEFI application that loads hv and the root partition's payloads, and then hands
-//! the machine over to hv. The boot protocol is in `hv_abi::boot`.
+//! the machine over to hv. The boot protocol is in `hv_abi::boot`. For the bare-metal ladder, it
+//! also follows a one-shot choice of the boot, starts the root's kernel without hv in native mode,
+//! and, with `[ladder]` in `\EFI\hv\hv.toml`, boots its default stage and powers the machine off
+//! rather than return to the firmware (docs/bare-metal.md, "Unattended runs").
 
 #![no_std]
 #![no_main]
@@ -9,6 +12,7 @@ extern crate alloc;
 mod error;
 mod handoff;
 mod memory;
+mod native;
 mod persist;
 mod platform;
 mod volume;
@@ -18,17 +22,20 @@ use core::str;
 
 use hv_abi::boot::{
     BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, Console, HvMemory, MemoryMap, PAGE_SIZE,
-    PhysRange, RootPayloads,
+    PhysRange, RootPayloads, UnsafeSettings,
 };
-use hvloader_core::config::{self, Config};
+use hvloader_core::config::{self, Config, Stage};
 use hvloader_core::elf::Image;
+use hvloader_core::oneshot::{self, Choice};
+use uefi::runtime::{self, ResetType};
 use uefi::{Status, entry, println};
 
 use crate::error::{Error, Result};
-use crate::memory::{Handover, Pages};
+use crate::memory::{Allocation, Handover, Pages};
 use crate::volume::Volume;
 
-/// hvloader's configuration, on the boot volume.
+/// hvloader's configuration, on the boot volume, unless the one-shot names a variant's. Only this
+/// one's `[ladder]` counts.
 const CONFIG_PATH: &str = r"\EFI\hv\hv.toml";
 
 /// The highest address that the AP startup pages may include: below the top 1 KiB of the 640 KiB
@@ -49,13 +56,109 @@ fn main() -> Status {
 }
 
 fn run() -> Result<Infallible> {
-    // First: every later allocation could take, and zero, the previous boot's log.
+    // First: every later allocation could take, and zero, the previous boot's log. The region
+    // stays claimed through every boot that hvloader tries, until it hands it over to hv.
     let log_region = persist::claim();
+    let persistent_log = log_region
+        .as_ref()
+        .map_or_else(PhysRange::default, Allocation::range);
+    let (oneshot, (config, unattended)) = {
+        let mut volume = Volume::open()?;
+        let oneshot = take_oneshot(&mut volume);
+        (oneshot, read_config(&mut volume, CONFIG_PATH))
+    };
+    // A stick with `[ladder]` never returns to the firmware, even if its configuration is invalid.
+    let config = match config {
+        Err(error) if unattended => power_off(&error, r"\EFI\hv\hv.toml has [ladder], but no boot"),
+        config => config,
+    };
+    let ladder = config.as_ref().ok().and_then(|config| config.ladder);
+    let default = ladder.map_or(Stage::Hv, |ladder| ladder.default);
+    if ladder.is_some() {
+        let name = match default {
+            Stage::Native => "native",
+            Stage::Hv => "hv",
+        };
+        println!("hvloader: the ladder's default stage is {name}");
+    }
+    // A one-shot `native` with a native default gets one try, as the default.
+    if let Some(choice) = oneshot
+        && !(choice == Choice::Native && default == Stage::Native)
+    {
+        let Err(error) = boot_oneshot(choice, &config, persistent_log);
+        // Returning to the firmware could boot the machine's own OS, and stall the ladder.
+        println!("hvloader: {error}");
+        println!(
+            "hvloader: the one-shot's boot failed before hand-over, so hvloader boots the default"
+        );
+    }
+    let Err(error) = config.and_then(|config| boot(default, &config, persistent_log));
+    if ladder.is_none() {
+        return Err(error);
+    }
+    power_off(&error, "the default boot failed before hand-over")
+}
+
+/// Logs why, and powers the machine off: only a stick that someone watches returns to the
+/// firmware, which could boot the machine's own OS, and stall the ladder.
+fn power_off(error: &Error, why: &str) -> ! {
+    println!("hvloader: {error}");
+    println!("hvloader: {why}, so hvloader powers the machine off");
+    runtime::reset(ResetType::SHUTDOWN, Status::LOAD_ERROR, None)
+}
+
+/// Reads and deletes the one-shot, if there is one. hvloader follows it only once it's gone from
+/// the disk, so that a boot that fails doesn't come back to the same choice.
+fn take_oneshot(volume: &mut Volume) -> Option<Choice> {
+    let contents = volume
+        .take(oneshot::PATH, oneshot::MAX_LEN + 1)
+        .inspect_err(|error| println!("hvloader: {error}; hvloader ignores the one-shot"))
+        .ok()??;
+    let choice = Choice::parse(&contents);
+    match &choice {
+        Some(Choice::Native) => println!("hvloader: the one-shot chooses native"),
+        Some(Choice::Hv(variant)) => println!("hvloader: the one-shot chooses hv {variant}"),
+        None => println!(
+            "hvloader: the one-shot is neither `native` nor `hv <variant>`; hvloader ignores it"
+        ),
+    }
+    choice
+}
+
+/// Boots the one-shot's `choice`: hv with the variant's configuration, or the root's kernel
+/// without hv, as `\EFI\hv\hv.toml`, `config`, says.
+fn boot_oneshot(
+    choice: Choice,
+    config: &Result<Config>,
+    persistent_log: PhysRange,
+) -> Result<Infallible> {
+    match choice {
+        Choice::Hv(variant) => {
+            let mut volume = Volume::open()?;
+            let config = read_config(&mut volume, &oneshot::config(&variant)).0?;
+            boot_hv(volume, &config, persistent_log)
+        }
+        Choice::Native => {
+            let config = config.as_ref().map_err(Error::new)?;
+            boot(Stage::Native, config, persistent_log)
+        }
+    }
+}
+
+/// Boots `stage` as `config` says, with the persistent log region that `run` claimed: native mode
+/// keeps it from the root's kernel, and hv gets it.
+fn boot(stage: Stage, config: &Config, persistent_log: PhysRange) -> Result<Infallible> {
     let mut volume = Volume::open()?;
-    let config = read_config(&mut volume)?;
+    match stage {
+        Stage::Native => native::boot(&mut volume, &config.root, persistent_log),
+        Stage::Hv => boot_hv(volume, config, persistent_log),
+    }
+}
+
+/// Boots hv as `config` says.
+fn boot_hv(mut volume: Volume, config: &Config, persistent_log: PhysRange) -> Result<Infallible> {
     // What hvloader allocates for hv; returning to the firmware frees it.
     let mut handover = Handover::default();
-    let persistent_log = log_region.map_or_else(PhysRange::default, |region| handover.add(region));
     let mut file = volume.read(&config.hv.image)?;
     let image = Image::parse(file.bytes())
         .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
@@ -128,16 +231,37 @@ fn run() -> Result<Infallible> {
         hv,
         entry,
         root,
+        unsafe_settings: UnsafeSettings {
+            flags: if config.hv.unsafe_vtd_without_catch_all {
+                UnsafeSettings::VTD_WITHOUT_CATCH_ALL
+            } else {
+                0
+            } | if config.hv.unsafe_unlocked_platform {
+                UnsafeSettings::UNLOCKED_PLATFORM
+            } else {
+                0
+            },
+            reserved: 0,
+        },
     };
     println!("hvloader: starting hv");
     handoff::enter(info, entry_point, handover)
 }
 
-fn read_config(volume: &mut Volume) -> Result<Config> {
-    let mut file = volume.read(CONFIG_PATH)?;
-    let text = str::from_utf8(file.bytes())
-        .map_err(|_| Error::new(format_args!("{CONFIG_PATH}: not UTF-8")))?;
-    config::parse(text).map_err(|error| Error::new(format_args!("{CONFIG_PATH}: {error}")))
+/// Reads the configuration at `path`, and whether it has a `[ladder]` table, valid or not.
+fn read_config(volume: &mut Volume, path: &str) -> (Result<Config>, bool) {
+    println!("hvloader: configuration {path}");
+    let mut file = match volume.read(path) {
+        Ok(file) => file,
+        Err(error) => return (Err(error), false),
+    };
+    let bytes = file.bytes();
+    let config = str::from_utf8(bytes)
+        .map_err(|_| Error::new(format_args!("{path}: not UTF-8")))
+        .and_then(|text| {
+            config::parse(text).map_err(|error| Error::new(format_args!("{path}: {error}")))
+        });
+    (config, config::has_ladder(bytes))
 }
 
 /// Reads one of the root's payloads, for hv.

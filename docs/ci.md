@@ -8,7 +8,7 @@ checks run on a development machine.
 
 | Workflow | Runs on | Jobs |
 |---|---|---|
-| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, and boot-smoke, as steps), `verify` |
+| `ci.yml` | Every pull request, whatever its base branch, and every push to `main`; on demand | `checks` (trust-report, lint, build, test, boot-smoke, svm-probe, svm-smoke, and hvloader, as steps), `verify` |
 | `linux-artifacts.yml` | Pull requests that change `docker/`, `packaging/`, `images/`, `root/hvdrv/`, the root's tools (`root/hvctl/`, `root/hv-testvmm/`, `root/libhv/`), `crates/hv-abi/`, the `child-payload` scenario's payload and driver, `tools/versions.toml`, or the workflow; nightly at 04:37 UTC; on demand | `linux-artifacts` |
 | `verify-stability.yml` | Nightly at 05:23 UTC; on demand | `stability`, in four runs |
 | `fuzz.yml` | Nightly at 03:17 UTC; on demand | `fuzz`: every target in `fuzz/`, in turn ([testing](testing.md#fuzzing)) |
@@ -24,10 +24,13 @@ The checks of `ci.yml`, each a step of the `checks` job but Verus, which has a j
 
 | Check | Command | Passes when |
 |---|---|---|
-| `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`; every trusted item has exactly one `docs/TRUSTED.md` entry, and no entry is stale; the verified crates keep their code inside `verus!`, and build only on workspace packages and Verus's crates ([docs/TRUSTED.md](TRUSTED.md), "Policy") |
+| `trust-report` | `cargo xtask trust-report` | There's no `assume` or `admit`; every trusted item has exactly one `docs/TRUSTED.md` entry, and no entry is stale; the verified crates keep their code inside `verus!`, and build only on workspace packages and Verus's crates; only the files that `docs/TRUSTED.md` lists use a restricted name, such as VMLAUNCH and its wrapper (T8) ([docs/TRUSTED.md](TRUSTED.md), "Policy") |
 | `lint` | `cargo xtask lint` | rustfmt, clippy (`-D warnings`, every package on its own target), and verusfmt (the verified crates) are clean; so is actionlint (the workflows, and the local actions that they use) when everything is checked, as it is whenever `.github/` changes |
 | `build` | `cargo xtask build` | hv (`x86_64-unknown-none`) and `hvloader.efi` (`x86_64-unknown-uefi`) build |
 | `boot-smoke` | `cargo xtask qemu boot-smoke --accel tcg` | The `boot-smoke` scenario passes |
+| `svm-probe` | `cargo xtask qemu svm-probe --accel tcg` | The `svm-probe` scenario passes: the runner's QEMU runs a guest under SVM with nested paging under TCG, which M8's SVM scenarios need ([testing](testing.md)) |
+| `svm-smoke` | `cargo xtask qemu svm-smoke --accel tcg` | The `svm-smoke` scenario passes: hv boots on four CPUs with SVM and nested paging, and the SVM backend's stages pass as they land ([testing](testing.md)) |
+| `hvloader` | `cargo xtask qemu oneshot --accel tcg`, then `oneshot-fallback`, `native`, and `ladder` | The four scenarios pass: hvloader follows the bare-metal ladder's one-shot and deletes it, falls back to its default configuration when a variant fails, starts the root's kernel without hv in native mode, and, under `[ladder]`, boots its default stage, and powers the machine off when that fails ([testing](testing.md)) |
 | `test` | `cargo xtask test` | The host tests pass |
 | `verify` | `cargo xtask verify` | Verus verifies every verified crate ([docs/verification.md](verification.md)) |
 
@@ -39,19 +42,21 @@ touches only `crates/hv-spec`, for example, lints, tests, and verifies `hv-spec`
 `docs/` checks no package at all. Every package is checked instead when the diff includes an input that they all
 share: `Cargo.lock`, the workspace's `Cargo.toml`, `rust-toolchain.toml`, `tools/versions.toml`, `rustfmt.toml`,
 `clippy.toml`, `.cargo/`, `.github/`, or `xtask/`. That also happens when git can't compute the diff.
-`cargo fmt --check` always covers the workspace, and `trust-report` and `boot-smoke` always run in full. Pushes to
-`main`, runs on demand, and the nightly stability runs check everything.
+`cargo fmt --check` always covers the workspace, and `trust-report`, `boot-smoke`, `svm-probe`, `svm-smoke`, and
+`hvloader` always run in full. Pushes to `main`, runs on demand, and the nightly stability runs check everything.
 
 The checks that build Rust share one job because hv shares the organization's 20 hosted job slots on GitHub Free,
 and under contention a job waits far longer for a runner than it runs: over a day of pull requests (2026-12-02), each
 of the six jobs that `ci.yml` had then waited a median 9.5 minutes (p90 32) and ran a median 0.4 to 0.8 minutes.
 In one job, they queue once and share one setup and one compile cache. Each step runs even after another fails, so
 a run shows every check's result, and the job's summary lists their outcomes. `boot-smoke` joined the job because it
-never failed in that day's runs, so being required with the rest costs nothing; Verus, the slowest check, keeps a job
-of its own.
+never failed in that day's runs, so being required with the rest costs nothing; `svm-probe` and `svm-smoke` joined
+it for M8, since each takes seconds and needs no job of its own, and so did `hvloader` for the bare-metal ladder's
+loader. Verus, the slowest check, keeps a job of its own.
 
 A pull request that changes only documentation (`docs/`, `LICENSE`, and Markdown files outside every cargo package,
-since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, and the work of `verify`. Each
+since rustdoc can include a package's own) skips `lint`, `build`, `test`, `boot-smoke`, `svm-probe`, `svm-smoke`,
+`hvloader`, and the work of `verify`. Each
 job's first step after the checkout finds that out from the same diff, and the jobs then report success, so the
 required checks still appear. Nothing in `lint` applies to documentation today. `trust-report` always runs, because
 it reads `docs/TRUSTED.md`.
@@ -102,11 +107,12 @@ which the build image installs, whenever it runs: for a change to `root/libhv`, 
 Actions usage", until a maintainer turns them back on, so hv's repository runs the check on demand instead:
 `gh workflow run virt-hv.yml -R nanvix/hv -f ref=<commit>` checks the fork out at the commit, and runs OpenVMM's
 rustfmt and house rules (`xtask fmt --only-diffed`) on what the commit changes from the fork's `hv/main`, then
-clippy (`-D warnings`), rustdoc, and the tests of `virt_hv` alone, with OpenVMM's toolchain and `--locked`. A
-`virt_hv` pull request's body links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its
-pull requests if its workflows come back. The run executes the commit's build scripts and tests on `main`'s ref, in
-`main`'s cache scope, so the job has no cache step, and so it can't write cache entries that hv's CI would restore;
-dispatch it only on commits that the fleet wrote and that you've read.
+clippy (`-D warnings`) and rustdoc of `virt_hv`, and the tests of `virt_hv` and of `hv1_emulator` and `hv1_hypercall`,
+which the fork changes for `virt_hv` too, with OpenVMM's toolchain and `--locked`. A `virt_hv` pull request's body
+links the run on its head. The fork's own `hv-virt-hv.yml` runs the same steps on its pull requests if its workflows
+come back. The run executes the commit's build scripts and tests on `main`'s ref, in `main`'s cache scope, so the job
+has no cache step, and so it can't write cache entries that hv's CI would restore; dispatch it only on commits that the
+fleet wrote and that you've read.
 
 ## Tools and caches
 - The Rust toolchain is the one `rust-toolchain.toml` pins. Verus, verusfmt, and actionlint are the Linux releases
@@ -134,6 +140,12 @@ cargo xtask build
 cargo xtask test
 cargo xtask verify
 cargo xtask qemu boot-smoke --accel tcg   # CI's accelerator; the default is WHPX
+cargo xtask qemu svm-probe --accel tcg    # nested SVM under TCG, as in CI
+cargo xtask qemu svm-smoke --accel tcg    # hv on four SVM CPUs under TCG, as in CI
+cargo xtask qemu oneshot --accel tcg      # hvloader's one-shot, as in CI
+cargo xtask qemu oneshot-fallback --accel tcg
+cargo xtask qemu native --accel tcg       # hvloader's native mode, as in CI
+cargo xtask qemu ladder --accel tcg       # hvloader under [ladder], as in CI
 cargo xtask verify -- -V spinoff-all      # one of the nightly stability runs
 cargo xtask test --affected origin/main   # a pull request's scope: what your branch's changes affect
 ```
