@@ -8,7 +8,8 @@
 use vstd::prelude::*;
 
 use hv_hwspec::addr::{PhysMem, frame_number};
-use hv_hwspec::ept::{EptCaps, EptTranslation, ept_is_leaf, ept_phys_addr, eptrta};
+use hv_hwspec::ept::{EptCaps, EptTranslation, ept_is_leaf, ept_phys_addr, ept_present, eptrta};
+use hv_hwspec::table::entry_addr;
 use hv_hwspec::tlb::{
     CombinedCached, GuestPhysCached, InveptType, TlbContext, TlbState, invept, tlb_evicts, tlb_fill,
 };
@@ -157,6 +158,37 @@ impl CacheModel for EptCache {
         tags: spec_fn(u64) -> bool,
         tags2: spec_fn(u64) -> bool,
     ) {
+    }
+
+    proof fn lemma_tagged_and(
+        s: TlbState,
+        tags: spec_fn(u64) -> bool,
+        tags2: spec_fn(u64) -> bool,
+    ) {
+    }
+
+    proof fn lemma_dead_ok(pm: PhysMem, dead: Set<u64>) {
+        if cache::dead_ok(pm, dead) {
+            assert forall|t: u64| #[trigger] dead.contains(t) implies cache::dead_ok(
+                pm,
+                set![t],
+            ) by {
+                assert forall|t2: u64, gpa: u64, level: nat|
+                    set![t].contains(t2) implies !ept_present(
+                    #[trigger] pm(entry_addr(t2, gpa, level)),
+                ) by {
+                    assert(t2 == t);
+                }
+            }
+        }
+        if forall|t: u64| #[trigger] dead.contains(t) ==> cache::dead_ok(pm, set![t]) {
+            assert forall|t: u64, gpa: u64, level: nat| dead.contains(t) implies !ept_present(
+                #[trigger] pm(entry_addr(t, gpa, level)),
+            ) by {
+                assert(cache::dead_ok(pm, set![t]));
+                assert(set![t].contains(t));
+            }
+        }
     }
 
     proof fn lemma_evict(s: TlbState, s2: TlbState) {
