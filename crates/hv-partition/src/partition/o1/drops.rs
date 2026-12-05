@@ -142,7 +142,7 @@ proof fn lemma_drops_grown<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, 
         after.released_at(p) == before.released_at(p),
         keeps_quarantined(before, after, p),
         after.ept_history(p) == before.ept_history(p) || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.ept_history(p),
                 after.ept_history(p),
                 after.ept_rta(p),
@@ -212,7 +212,7 @@ proof fn lemma_drops_shrunk<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu,
             before.child(p).space.tables().contains(f) && !after.child(p).space.tables().contains(f)
                 ==> #[trigger] after.quarantine@.contains_key(f) && after.quarantine@[f] == p,
         after.ept_history(p) == before.ept_history(p) || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.ept_history(p),
                 after.ept_history(p),
                 after.ept_rta(p),
@@ -396,7 +396,7 @@ pub(in crate::partition) proof fn lemma_drops_child<
         after.child(p).space.root_table() == before.child(p).space.root_table(),
         after.child(p).space.max_phys() == before.child(p).space.max_phys(),
         before.child(p).space.history() == after.child(p).space.history() || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.child(p).space.history(),
                 after.child(p).space.history(),
                 (after.child(p).space.root_table() * 4096) as u64,
@@ -462,7 +462,7 @@ pub(in crate::partition) proof fn lemma_drops_map<
         after.child(p).space.root_table() == before.child(p).space.root_table(),
         after.child(p).space.max_phys() == before.child(p).space.max_phys(),
         before.child(p).space.history() == after.child(p).space.history() || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.child(p).space.history(),
                 after.child(p).space.history(),
                 (after.child(p).space.root_table() * 4096) as u64,
@@ -506,7 +506,7 @@ pub(in crate::partition) proof fn lemma_drops_root<
         after.root.ept.max_leaf() == before.root.ept.max_leaf(),
         after.root.ept.max_phys() == before.root.ept.max_phys(),
         before.root.ept.history() == after.root.ept.history() || {
-            &&& extends(
+            &&& extends::<Ept>(
                 before.root.ept.history(),
                 after.root.ept.history(),
                 (after.root.ept.root_table() * 4096) as u64,
@@ -555,7 +555,7 @@ pub(in crate::partition) proof fn lemma_drops_root_twice<
         after.root.ept.root_table() == before.root.ept.root_table(),
         after.root.ept.max_leaf() == before.root.ept.max_leaf(),
         after.root.ept.max_phys() == before.root.ept.max_phys(),
-        extends(
+        extends::<Ept>(
             before.root.ept.history(),
             hidden.root.ept.history(),
             (before.root.ept.root_table() * 4096) as u64,
@@ -563,7 +563,7 @@ pub(in crate::partition) proof fn lemma_drops_root_twice<
             before.root.ept.max_phys(),
         ),
         growing(hidden.root.ept.history(), before.root.ept.history().len() - 1),
-        extends(
+        extends::<Ept>(
             hidden.root.ept.history(),
             after.root.ept.history(),
             (before.root.ept.root_table() * 4096) as u64,
@@ -584,7 +584,7 @@ pub(in crate::partition) proof fn lemma_drops_root_twice<
     let h2 = hidden.root.ept.history();
     let h3 = after.root.ept.history();
     let rta = (before.root.ept.root_table() * 4096) as u64;
-    lemma_extends(h1, h2, h3, rta, before.root.ept.max_leaf(), before.root.ept.max_phys());
+    lemma_extends::<Ept>(h1, h2, h3, rta, before.root.ept.max_leaf(), before.root.ept.max_phys());
     lemma_growing_concat(h2, h1.len() - 1, h3);
     lemma_drops_root(before, after);
 }

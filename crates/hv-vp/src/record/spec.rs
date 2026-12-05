@@ -16,17 +16,18 @@ use hv_spec::state::{Activity, Event, RunState, Vp};
 use hv_virt::block::ControlBlock;
 use hv_virt::block::spec::controls_wf;
 use hv_virt::caps::Caps;
-use hv_virt::guest::spec::GuestState;
+use hv_virt::guest::spec::{Guest, GuestState};
 use hv_virt::guest::{Activity as Run, CHILD_CR0, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::*;
+use crate::child::spec_delivery_ok;
 use crate::directory::Records;
 use crate::dispatch::CHILD_VPID;
-use crate::exits::OWNED_CR4;
+use crate::exits::{OWNED_CR0, OWNED_CR4};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
-    agrees, held, lemma_agrees, name_of, names, plain, segment_index, value,
+    agrees, delivery, held, lemma_agrees, name_of, names, plain, segment_index, value,
 };
 
 verus! {
@@ -196,37 +197,61 @@ pub open spec fn state_of(regs: Regs, activity: Activity) -> GuestState {
 
 /// The registers and activities that hv can enter a child's VP with on CPUs whose entry
 /// capabilities are `caps`: those whose state the backend's entry checks accept, but 32-bit PAE
-/// paging, which v0 refuses (`dispatch::pae_paging`). It's hv-spec's `Platform::enterable`, the
-/// set that DispatchVp's `state_valid` reads (T8), as the refinement instantiates it. The set is
-/// infinite, as the checks leave most registers' values free.
+/// paging, which v0 refuses (`dispatch::pae_paging`), and whose deliveries DispatchVp takes
+/// (`deliverable`). It's hv-spec's `Platform::enterable`, the set that DispatchVp's `state_valid`
+/// reads (T8), as the refinement instantiates it. The set is infinite, as the checks leave most
+/// registers' values free.
 pub open spec fn enterable<P: Processor>(caps: P::EntryCaps) -> ISet<(Regs, Activity)> {
     ISet::new(
-        |p: (Regs, Activity)| P::accepts(caps, state_of(p.0, p.1)) && !state_of(p.0, p.1).pae(),
+        |p: (Regs, Activity)|
+            P::accepts(caps, state_of(p.0, p.1)) && !state_of(p.0, p.1).pae() && deliverable(p.0),
     )
+}
+
+/// The deliveries of a child's VP whose registers, as hv-spec's model has them, are `regs` are
+/// ones that DispatchVp takes: it hasn't both a delivery to redo, its pending interruption, and a
+/// pending exception event, its pending event 0 (`child::both_pending`), and VM entry can make the
+/// first of them (`child::delivery_ok`), as CR0's PE, which hv doesn't own, says.
+pub open spec fn deliverable(regs: Regs) -> bool {
+    let redo = delivery(reg_value(regs, name::PENDING_INTERRUPTION.0 as nat) as u64);
+    let event0 = reg_value(regs, name::PENDING_EVENT0.0 as nat) as u128;
+    &&& !(event0 & 1 == 1 && redo is Some)
+    &&& spec_delivery_ok(reg_value(regs, name::CR0.0 as nat) as u64, redo, event0)
 }
 
 /// What DispatchVp's check of a record needs of it to decide exactly what hv-spec's `state_valid`
 /// decides of the record's view (`proofs::lemma_refused`), on CPUs with capabilities `caps`: its
-/// control block is canonical, with no injection planned and controls that every such CPU
-/// accepts, NMI exits among them (`Processor::lemma_valid_splits`, `lemma_controls_ok`), and its
-/// view determines its guest state (`determined`).
+/// control block is `ready`, which is all that it reads.
 pub open spec fn checkable<B: ControlBlock>(rec: Record<B>, caps: Caps) -> bool {
-    &&& rec.block.canonical()
-    &&& rec.block.guest().injection is None
-    &&& controls_wf(&rec.block, caps)
-    &&& determined(rec)
+    ready(rec.block, caps)
 }
 
-/// A record's view determines its guest state (`proofs::lemma_state_of`): CR0's and CR4's bits
-/// that hv owns are as hv sets them, IA32_DEBUGCTL is 0, the VP isn't halted, and the registers
-/// that don't exist read 0.
-pub open spec fn determined<B: ControlBlock>(rec: Record<B>) -> bool {
-    let g = rec.block.guest();
+/// The control block of a checkable record: `settled`, with no injection planned.
+pub open spec fn ready<B: ControlBlock>(block: B, caps: Caps) -> bool {
+    &&& settled(block, caps)
+    &&& block.guest().injection is None
+}
+
+/// A control block is canonical, with controls that every CPU with capabilities `caps` accepts,
+/// NMI exits among them (`Processor::lemma_valid_splits`, `lemma_controls_ok`), and a guest state
+/// that its record's view determines (`determined`): what a child's run keeps of a ready block
+/// while it plans an entry's injection (`child::run`).
+pub open spec fn settled<B: ControlBlock>(block: B, caps: Caps) -> bool {
+    &&& block.canonical()
+    &&& controls_wf(&block, caps)
+    &&& determined(block.guest())
+}
+
+/// A record's view determines its guest state `g` (`proofs::lemma_state_of`): hv owns CR0's and
+/// CR4's bits as every child's block has it (`exits::OWNED_CR0`, `OWNED_CR4`), those bits are as
+/// hv sets them, IA32_DEBUGCTL is 0, and the VP isn't halted. The registers that don't exist read
+/// 0 in every block (`ControlBlock::lemma_absent`).
+pub open spec fn determined(g: Guest) -> bool {
+    &&& g.cr0_owned.mask == OWNED_CR0 && g.cr4_owned.mask == OWNED_CR4
     &&& g.reg(Reg::Cr0) == (g.cr0_owned.visible(g.reg(Reg::Cr0)) & !CHILD_CR0) | CR0_NE
     &&& g.reg(Reg::Cr4) == (g.cr4_owned.visible(g.reg(Reg::Cr4)) & !OWNED_CR4) | CR4_VMXE
     &&& g.reg(Reg::DebugCtl) == 0
     &&& g.activity != Run::Halted
-    &&& forall|r: Reg| !r.wf() ==> #[trigger] g.reg(r) == 0
 }
 
 } // verus!

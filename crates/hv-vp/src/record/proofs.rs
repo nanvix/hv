@@ -10,18 +10,22 @@ use vstd::prelude::*;
 use hv_abi_verus::register::interrupt_state;
 use hv_abi_verus::register::register_name as name;
 use hv_partition::ports::vps::TSC;
+use hv_partition::root::cr::CR0_NE;
 use hv_spec::abi::decode::vp::known_register;
 use hv_spec::abi::reg_value;
 use hv_spec::state::Event;
 use hv_virt::block::ControlBlock;
-use hv_virt::guest::{Reg, Segment};
+use hv_virt::guest::{CHILD_CR0, Reg, Segment};
 use hv_virt::processor::Processor;
 
 use super::Record;
 use super::spec::{
-    checkable, determined, enterable, reg_of, run_of, segment_value, state_of, table_value,
+    checkable, deliverable, determined, enterable, reg_of, run_of, segment_value, state_of,
+    table_value,
 };
+use crate::child::{both_pending, spec_delivery_ok};
 use crate::dispatch::{CR0_PG, CR4_PAE, EFER_LMA, spec_pae_paging};
+use crate::switch::alike::{lemma_plan_inputs, redo_wf};
 use crate::vps::regs::Loc;
 use crate::vps::regs::spec::{
     held, interrupt_bits, loc, name_of, names, plain, segment_at, segment_bits, segment_index,
@@ -175,7 +179,7 @@ proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
 /// the view.
 proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
     requires
-        determined(rec),
+        determined(rec.block.guest()),
     ensures
         reg_of(held(rec, rec.limits.features), r) == rec.block.guest().reg(r),
 {
@@ -217,6 +221,7 @@ proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
                 lemma_plain(r);
                 lemma_held(rec, name_of(Loc::Block(r)));
             } else {
+                rec.block.lemma_absent();
                 assert(!r.wf());
             }
         },
@@ -227,7 +232,7 @@ proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
 /// gives it from the view's registers and activity.
 pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
-        determined(rec),
+        determined(rec.block.guest()),
     ensures
         state_of(rec.view(events).regs, rec.view(events).activity) == rec.block.guest().state(),
 {
@@ -245,21 +250,59 @@ pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     assert(s == g.state());
 }
 
-/// DispatchVp refuses a checkable record's VP, for 32-bit PAE paging or for failing the entry
-/// checks (`dispatch::pae_paging`, `Processor::check`), exactly when hv-spec's `state_valid`
-/// fails for the record's view on a platform whose enterable set is `spec::enterable` of the
-/// CPU's entry capabilities.
+/// A record whose guest state its view determines, and whose delivery to redo reads back from its
+/// pending interruption, has deliveries that DispatchVp takes exactly where its view does
+/// (`spec::deliverable`): the view's pending interruption and pending event 0 are the record's,
+/// and the VP runs with the CR0.PE that it reads, since hv doesn't own PE.
+proof fn lemma_deliverable<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
+    requires
+        determined(rec.block.guest()),
+        redo_wf(rec.redo),
+    ensures
+        deliverable(rec.view(events).regs) == (!both_pending(rec) && spec_delivery_ok(
+            rec.block.guest().reg(Reg::Cr0),
+            rec.redo,
+            rec.event0,
+        )),
+{
+    let g = rec.block.guest();
+    lemma_plan_inputs(rec, events);
+    lemma_held(rec, name::PENDING_EVENT0.0 as nat);
+    assert(loc(name::PENDING_EVENT0.0 as nat) == Loc::Event);
+    lemma_held(rec, name::CR0.0 as nat);
+    assert(loc(name::CR0.0 as nat) == Loc::Cr0);
+    let (cr0, vis) = (g.reg(Reg::Cr0), g.cr0_owned.visible(g.reg(Reg::Cr0)));
+    assert(CHILD_CR0 == 0x6000_0000 && CR0_NE == 0x20) by (compute_only);
+    assert(cr0 & 1 == vis & 1) by (bit_vector)
+        requires
+            cr0 == (vis & !0x6000_0000u64) | 0x20u64,
+    ;
+}
+
+/// DispatchVp refuses a checkable record's VP, for both a delivery to redo and a pending exception
+/// event (`child::both_pending`), for a first delivery that VM entry can't make
+/// (`child::delivery_ok`), for 32-bit PAE paging, or for failing the entry checks
+/// (`dispatch::pae_paging`, `Processor::check`), exactly when hv-spec's `state_valid` fails for
+/// the record's view on a platform whose enterable set is `spec::enterable` of the CPU's entry
+/// capabilities. Its delivery to redo reads back from its pending interruption
+/// (`switch::alike::redo_wf`).
 pub proof fn lemma_refused<P: Processor>(cpu: &P, rec: Record<P::Block>, events: Set<Event>)
     requires
         checkable(rec, cpu.caps()),
+        redo_wf(rec.redo),
     ensures
-        (spec_pae_paging(rec.block.guest()) || !cpu.valid(&rec.block)) == !enterable::<P>(
+        (both_pending(rec) || !spec_delivery_ok(
+            rec.block.guest().reg(Reg::Cr0),
+            rec.redo,
+            rec.event0,
+        ) || spec_pae_paging(rec.block.guest()) || !cpu.valid(&rec.block)) == !enterable::<P>(
             cpu.entry_caps(),
         ).contains((rec.view(events).regs, rec.view(events).activity)),
 {
     let g = rec.block.guest();
     let v = rec.view(events);
     lemma_state_of(rec, events);
+    lemma_deliverable(rec, events);
     assert(CR0_PG == 0x8000_0000 && CR4_PAE == 0x20 && EFER_LMA == 0x400) by (compute_only);
     assert(spec_pae_paging(g) == g.state().pae());
     if !g.state().pae() {
@@ -269,7 +312,7 @@ pub proof fn lemma_refused<P: Processor>(cpu: &P, rec: Record<P::Block>, events:
     assert(enterable::<P>(cpu.entry_caps()).contains((v.regs, v.activity)) == (P::accepts(
         cpu.entry_caps(),
         g.state(),
-    ) && !g.state().pae()));
+    ) && !g.state().pae() && deliverable(v.regs)));
 }
 
 } // verus!
