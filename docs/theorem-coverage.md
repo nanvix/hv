@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-05, main at `3acc2976`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-05, main at `8f288f25`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -861,7 +861,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     provisionally on 2026-12-05 (#1511, root-vmx, in review), and hv's root dispatcher runs the reads that AMD's table
     forwards (#1513, on #1511). hv-partition's proofs of the root's CR0 and CR4 policy use VMX's CR-exit model today;
     hv-svm reports a CR write as an exit exactly when VMX would, so they carry over once they rest on hv-virt's
-    statement of that condition (#1545, root-vmx, in review; `Processor::enter`'s promise with hv-vmx's proof, then
+    statement of that condition (#1545, root-vmx; `Processor::enter`'s promise with hv-vmx's proof, then
     hv-partition's switch, follow). T3's statement takes the backend (#1451): under SVM, the root's intercepts keep
     EFER.SVME hv's and refuse the SVM instructions and INVLPGB. hv-partition's description follows the vendor, and its
     proof gives that statement with Intel's table under VMX and AMD's under SVM (#1518, on #1511, acpi-root-view, in
