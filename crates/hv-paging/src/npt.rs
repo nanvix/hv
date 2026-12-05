@@ -37,12 +37,14 @@ pub struct Attrs {
 
 /// The entries of NPT. Every entry sets U/S, since nested walks are user accesses, and entries
 /// that reference a table set R/W, so that a page's rights are those of its own entry. Every
-/// entry sets the accessed flag, and a page's entry the dirty flag too, so that the processor
-/// never writes them. G stays clear.
+/// entry sets the accessed flag and bit 6, a page's dirty flag, so that the processor never writes
+/// them: an entry that references a table sets bit 6 too, which the processor ignores there (APM
+/// Vol. 2 §5.4.1), since §15.25.5 says that the walks of a guest's tables set the dirty bits of
+/// the nested entries that they touch. G stays clear.
 pub struct Npt;
 
-/// P, R/W, U/S, and A: an entry that references a table.
-const TABLE: u64 = 0x27;
+/// P, R/W, U/S, A, and bit 6, which the processor ignores here: an entry that references a table.
+const TABLE: u64 = 0x67;
 
 /// Bits 51:12, the address of a table or of a 4 KiB page.
 const ADDR: u64 = 0x000f_ffff_ffff_f000;

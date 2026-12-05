@@ -143,6 +143,11 @@ fn exit_stats_writes_the_reasons_that_vps_exited_for() {
         root: 1,
         children: 2,
     };
+    // The exits of a kind that VMX has no basic reason for, such as SVM's instructions under SVM.
+    exits.other = ExitCounts {
+        root: 4,
+        children: 5,
+    };
     fake.set_exit_stats(exits);
     let mut out = Vec::new();
     exit_stats(&Hv::with_device(fake), &mut out).unwrap();
@@ -155,6 +160,7 @@ fn exit_stats_writes_the_reasons_that_vps_exited_for() {
         vec!["30", "IO_INSTRUCTION", "7", "0"],
         vec!["48", "EPT_VIOLATION", "0", "3"],
         vec!["100", "1", "2"],
+        vec!["128", "other", "4", "5"],
     ];
     assert_eq!(rows, expected);
 }

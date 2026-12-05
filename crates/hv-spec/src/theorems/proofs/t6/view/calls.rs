@@ -290,7 +290,7 @@ pub proof fn lemma_observed_effect(
                 assert(device_of(u1, dev, p));
             }
         },
-        Call::DispatchVp { vp, dirty, event } => {
+        Call::DispatchVp { vp, dirty, event, .. } => {
             let (i1, i2) = (
                 crate::hypercall::vp::take_inputs(s1, vp, dirty, event),
                 crate::hypercall::vp::take_inputs(s2, vp, dirty, event),

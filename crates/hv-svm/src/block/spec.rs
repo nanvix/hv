@@ -353,10 +353,13 @@ pub open spec fn frame_ok(a: u64, width: u64) -> bool {
 }
 
 /// An IOPM whose three frames start at `io_pa` and an MSRPM whose two start at `msr_pa` lie below
-/// 2^`width` (`ControlBlock::filter_wf`).
+/// 2^`width`, and so do the frames right after them, since VMRUN needs each map's last byte below
+/// the highest physical address (`ControlBlock::filter_wf`; hv-hwspec's `vmrun::map_ok`).
 pub open spec fn maps_ok(io_pa: u64, msr_pa: u64, width: u64) -> bool {
     &&& frame_ok(io_pa, width) && frame_ok((io_pa + 0x2000) as u64, width)
+    &&& frame_ok((io_pa + 0x3000) as u64, width)
     &&& frame_ok(msr_pa, width) && frame_ok((msr_pa + 0x1000) as u64, width)
+    &&& frame_ok((msr_pa + 0x2000) as u64, width)
 }
 
 /// VMCB `v` is in the form that `Block::new` takes, which a frame of zeros is in: the bytes that it

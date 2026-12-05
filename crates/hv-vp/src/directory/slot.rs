@@ -27,7 +27,9 @@ use vstd::tokens::InstanceId;
 use hv_virt::event::Injection;
 
 use super::Records;
-use super::events::{EventWords, NMI, vector_word};
+#[cfg(verus_only)]
+use super::events::spec::{after, place, quiet, reports, shows, standing};
+use super::events::{Entry, EventWords, NMI, interrupt, locate};
 use super::protocol::RunProtocol;
 #[cfg(verus_only)]
 use super::protocol::{Status, Word};
@@ -357,6 +359,11 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// The CPUs that may run the slot's VP: those below it.
     pub closed spec fn cpus(&self) -> nat {
         self.cpus@
+    }
+
+    /// The protocol instance of the slot's event words.
+    pub closed spec fn events_id(&self) -> InstanceId {
+        self.events.instance_id()
     }
 
     /// `claim` is this slot's.
@@ -692,48 +699,57 @@ impl<R, M: Records<R>> Slot<R, M> {
     /// Asserts an NMI for the slot's VP, whatever its status: it waits until a dispatch injects
     /// it.
     pub fn assert_nmi(&self) {
+        proof {
+            assert(place(2) == (NMI as int, 1u64));
+        }
         self.events.set(NMI, 1);
     }
 
     /// Asserts external interrupt `vector` for the slot's VP, whatever its status: it waits until
-    /// a dispatch injects it.
+    /// a dispatch injects it. Vector 2 asserts an NMI, as hv-spec numbers events, the NMI as vector
+    /// 2: nothing asserts an external interrupt with vector 2, as AssertInterrupt and the VMM's
+    /// pending interrupt refuse vectors below 16.
     pub fn assert_interrupt(&self, vector: u8) {
-        self.events.set(vector_word(vector), 1u64 << (vector % 64));
+        let (i, bits) = locate(vector);
+        self.events.set(i, bits);
     }
 
-    /// The events asserted for the slot's VP: whether an NMI is, and the highest vector of the
-    /// external interrupts that are.
+    /// The events asserted for the slot's VP, as they all were at one time during the call
+    /// (`snapshot`): whether an NMI was, and the highest vector of the external interrupts that
+    /// were.
     pub fn events(&self) -> Events {
-        Events { nmi: self.events.get(NMI) != 0, interrupt: self.highest() }
+        self.snapshot().0
     }
 
-    /// The highest vector of the external interrupts asserted for the slot's VP.
-    fn highest(&self) -> Option<u8> {
-        let mut word: usize = 4;
-        while word > 0
-            invariant
-                word <= 4,
-            decreases word,
-        {
-            word -= 1;
-            let bits = self.events.get(1 + word);
-            if bits != 0 {
-                proof {
-                    vstd::std_specs::bits::axiom_u64_leading_zeros(bits);
-                }
-                return Some((word * 64 + 63 - bits.leading_zeros() as usize) as u8);
-            }
-        }
-        None
+    /// The events asserted for the slot's VP, as they all were at one time during the call: whether
+    /// an NMI was, and the highest vector of the external interrupts that were, with the history's
+    /// entries for the call's first read, for that time, and for its last read. The entry for that
+    /// time stands for the events that the words held then, and they report the words if no write
+    /// cleared bits during the call: only the CPU that dispatches the VP clears them, in `take`,
+    /// never during this call (the DispatchVp glue's premise). Then they show the events as a
+    /// dispatch plans its entry from them (`shows`).
+    pub fn snapshot(&self) -> (r: (Events, Tracked<(Entry, Entry, Entry)>))
+        ensures
+            r.1@.0.instance_id() == self.events_id(),
+            after(r.1@.0, r.1@.1),
+            after(r.1@.1, r.1@.2),
+            standing(r.1@.1.value()),
+            quiet(r.1@.0, r.1@.2) ==> reports(r.1@.1.value().words, r.0.nmi, r.0.interrupt),
+            quiet(r.1@.0, r.1@.2) ==> shows(r.1@.1.value(), r.0.nmi, r.0.interrupt),
+    {
+        let (words, seen) = self.events.snapshot();
+        (Events { nmi: words[NMI] != 0, interrupt: interrupt(&words) }, seen)
     }
 
-    /// Takes `e`, an event that `events` reported, which a dispatch injects: it's no longer
-    /// asserted.
+    /// Takes `e`, an event that `events` reported, which a dispatch injects: no event with its
+    /// vector is asserted any more. An external interrupt with vector 2 takes the NMI, as hv-spec
+    /// numbers events, the NMI as vector 2: `events` never reports one, as nothing asserts it.
     pub fn take(&self, e: Injection) {
         match e {
             Injection::Nmi => self.events.unset(NMI, 1),
             Injection::Interrupt { vector } => {
-                self.events.unset(vector_word(vector), 1u64 << (vector % 64));
+                let (i, bits) = locate(vector);
+                self.events.unset(i, bits);
             },
             _ => {},
         }

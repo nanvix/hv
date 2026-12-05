@@ -18,6 +18,8 @@
 // The specs and proofs use hv-hwspec, and plain builds erase them.
 use hv_hwspec as _;
 
+#[cfg(verus_keep_ghost)]
+pub mod cache;
 pub mod ept;
 pub mod format;
 pub mod hv;
