@@ -84,7 +84,7 @@ pub proof fn lemma_after_init_is_init(g: Guest, signature: u32, r: HwReg)
     assert(((0x10 | (cr0 & 0x6000_0000)) | 0x20) & !0x6000_0000u64 == 0x10 | 0x20) by (bit_vector);
     assert(((0x10 | (cr0 & 0x6000_0000)) | 0x20) & 0x6000_0000 == cr0 & 0x6000_0000)
         by (bit_vector);
-    lemma_cr4(0);
+    lemma_cr4(0, CR4_VMXE);
     let owned = CR4_OWNED;
     assert(0u64 & !owned == 0) by (bit_vector);
     if let Some(Value::Bits(v)) = value(g, r) {
