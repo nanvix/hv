@@ -248,7 +248,8 @@ changes at run time (and which QEMU 11.1 under WHPX misreports).
 from the child's own area, in the compacted format of the components that its CPUID enables. XRSTOR initializes
 every other component that hv switches, so none of the root's values reach the child. hv zeroes the root's areas at
 boot: XSAVEC writes none of the XSAVE header's reserved bytes, and XRSTOR faults unless they're zero. Children run
-only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch, and, if it has
+only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch, `IA32_TSC_AUX`, which
+hv switches too, and, if it has
 protection keys, XSAVE's `PKRU` component: hv switches `PKRU` only through XSAVE, so that XRSTOR initializes it for
 a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. hv takes the components that
 it switches, and the size of every CPU's area for the root's state, from the bootstrap processor, so a CPU whose XSAVE
