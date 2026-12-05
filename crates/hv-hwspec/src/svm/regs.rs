@@ -64,10 +64,12 @@ pub open spec fn vmrun_loads(vintr_masking: bool, spec_ctrl: bool, r: Reg) -> bo
 
 /// Whether #VMEXIT overwrites register `r`, so that the guest's value doesn't survive in it
 /// (§15.6): RAX, RSP, RIP, RFLAGS, CR0, CR3, CR4, EFER, ES, CS, SS, DS, GDTR, and IDTR, which it
-/// reloads with the host's values that VMRUN saved (§15.5.1), and the registers that the guest
-/// had copies of, the PAT, CR8 with V_INTR_MASKING, and SPEC_CTRL with SPEC_CTRL virtualization,
-/// whose host values are in effect again (§15.21.2, §15.25.2, §15.37.1). CR2 and DR6 keep the
-/// guest's values, and so does DR7, but for its breakpoints, which #VMEXIT disables.
+/// reloads with the host's values that VMRUN saved (§15.5.1), but for forcing CR0.PE to 1 and
+/// RFLAGS.VM to 0 (§15.6; Vol. 3's VMRUN: "saved copy of CR0.PE is ignored"), as a 64-bit host
+/// has them anyway; and the registers that the guest had copies of, the PAT, CR8 with
+/// V_INTR_MASKING, and SPEC_CTRL with SPEC_CTRL virtualization, whose host values are in effect
+/// again (§15.21.2, §15.25.2, §15.37.1). CR2 and DR6 keep the guest's values, and so does DR7, but
+/// for its breakpoints, which #VMEXIT disables.
 pub open spec fn vmexit_overwrites(vintr_masking: bool, spec_ctrl: bool, r: Reg) -> bool {
     match r {
         Reg::Cr2 | Reg::Dr(_) | Reg::Dr7 => false,
