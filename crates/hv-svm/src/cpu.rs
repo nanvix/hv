@@ -16,7 +16,9 @@ use hv_intrinsics::svm::Switch;
 use hv_virt::flush::Flush;
 use vstd::prelude::*;
 
-use crate::asid::{Assigned, Pool, Slot, Tag};
+#[cfg(verus_only)]
+use crate::asid::Slot;
+use crate::asid::{Assigned, Pool, Tag};
 use crate::bits::bit;
 use crate::caps::{Caps, Missing, Raw, discover};
 
