@@ -185,13 +185,14 @@ pub proof fn lemma_amd_owned(msr: u32)
     }
 }
 
-/// On AMD, the MSRs that hv-spec seals, other than IA32_APIC_BASE and the ones that hv owns
-/// (`lemma_amd_owned`), never reach the processor from the root, and neither does IA32_MISC_ENABLE,
-/// whose bits hv-spec pins: AMD's table lists none of them, so they raise #GP. They are Intel's
-/// (the feature control, the microcode trigger, SMM's monitor control, IA32_MISC_ENABLE, the SMRRs
-/// and PRMRRs, PEBS, Processor Trace, the debug store, TME's, and hardware feedback), TSC_RATIO,
-/// the SMI trap and trigger registers and MMIO_CFG_BASE_ADDR (C001_0050H to C001_0058H), VMPAGE_FLUSH
-/// and SEV's and SNP's (in C001_0111H to C001_013AH), and the CPUID overrides.
+/// On AMD, the root's accesses to the MSRs that hv-spec seals, other than IA32_APIC_BASE and the
+/// MSRs that hv owns in C001_0010H to C001_0020H (`lemma_amd_owned`), and to IA32_MISC_ENABLE,
+/// whose bits hv-spec pins, never reach the processor: AMD's table lists none of them, so they
+/// raise #GP. They are Intel's (the feature control, the microcode trigger, SMM's monitor control,
+/// IA32_MISC_ENABLE, the SMRRs and PRMRRs, PEBS, Processor Trace, the debug store, TME's, and
+/// hardware feedback), TSC_RATIO, the SMI trap and trigger registers and MMIO_CFG_BASE_ADDR
+/// (C001_0050H to C001_0058H), SMM's and SVM's (C001_0111H to C001_011BH, which hv owns too),
+/// VMPAGE_FLUSH (C001_011EH), SEV's and SNP's (C001_0130H to C001_013AH), and the CPUID overrides.
 pub proof fn lemma_amd_hidden(msr: u32, write: bool)
     requires
         msr == 0x3a || msr == 0x79 || msr == 0x9b || msr == 0x1a0 || 0x1f2 <= msr <= 0x1f5 || 0x3f1
