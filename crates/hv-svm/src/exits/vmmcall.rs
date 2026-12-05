@@ -3,6 +3,8 @@
 
 //! The completion of an intercepted VMMCALL (V8c): the root's hypercall, as VMCALL is on VMX.
 
+#[cfg(verus_keep_ghost)]
+use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit;
 use vstd::prelude::*;
 

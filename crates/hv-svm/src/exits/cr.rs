@@ -8,6 +8,8 @@
 
 use hv_hwspec::insn::Insn;
 use hv_hwspec::svm::caps::SvmCaps;
+#[cfg(verus_keep_ghost)]
+use hv_virt::block::ControlBlock;
 use vstd::prelude::*;
 
 use super::Handled;

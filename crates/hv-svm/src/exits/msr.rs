@@ -6,6 +6,8 @@
 //! intercepts IA32_EFER to keep EFER.SVME set (docs/architecture/svm-control-blocks.md, "Control
 //! blocks", EFER.SVME and the intercept filter).
 
+#[cfg(verus_keep_ghost)]
+use hv_virt::block::ControlBlock;
 use hv_virt::exit::Exit;
 use vstd::prelude::*;
 
