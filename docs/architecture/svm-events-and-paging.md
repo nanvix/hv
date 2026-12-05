@@ -291,8 +291,9 @@ processor model, and `o1` takes them from a cache model generic over the backend
   (`lemma_used`, which is `lemma_translate` for EPT today). It also places each guest-linear mapping under the root
   (`linear`, VMX's combined mappings) on the frame of such a translation, with permissions within that translation's
   (`lemma_linear`). So `o1`'s reads (`o1_read`) cover everything that a CPU may use.
-- **Writes** by a guest go through a used translation or a linear mapping that allows them (`may_write`). The model
-  also carries the processor's own writes to the tables that it walks:
+- **Writes** by a guest go through a used translation or a linear mapping that allows them (`may_write`). That
+  includes the processor's accessed and dirty updates to the guest's own page tables (#1454). The model also carries
+  the processor's own writes to the tables that it walks:
   - AMD's nested walk sets the accessed and dirty bits of the NPT entries that it reads (#1361). hv's tables already
     set them (#1427), so those writes change nothing.
   - EPT's walks write nothing, since hv leaves EPT's accessed and dirty flags off (EPTP bit 6, hv-hwspec's `ept`).
@@ -323,8 +324,8 @@ Steps, paging-ept's unless named:
 4. **hv's shootdown over SVM:** the NMI's request and acknowledgment, the protocol's flushes through the pool, and
    the TRUSTED rows, where "hv's caches through a hold" gains the SVM purge.
 
-Steps 1, 2 and 2b need none of the models that wait for the owner, so they land first. Steps 3 and 4 land with the
-processor (V10), before the root runs under SVM.
+Steps 1, 2 and 2b need no SVM hardware model, so they land first. Steps 3 and 4 land with the processor (V10),
+before the root runs under SVM.
 
 Related: [the SVM backend](svm-backend.md), [capabilities, control blocks, and exits](svm-control-blocks.md),
 [virtualization interface](virtualization-interface.md), [memory](memory.md), [verification](verification.md).
