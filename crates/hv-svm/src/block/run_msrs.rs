@@ -11,7 +11,9 @@
 //! IA32_DEBUGCTL needs no read-back after the run, since every block intercepts the guest's writes
 //! to it (MSR 1D9h): the root's AMD table completes BTF alone into the block, and a child's writes
 //! go through hv-vp's `write_debugctl`, which ignores LBR and BTF. Reads run natively, and see the
-//! value that the trampoline loaded. A policy that let writes to 1D9h run natively would need the
+//! value that the trampoline loaded: the block's, but with BTF clear while a single step is armed,
+//! which the step's one instruction can't read, since a step never runs RDMSR or WRMSR
+//! (`hv_hwspec::insn::step_skip`). A policy that let writes to 1D9h run natively would need the
 //! exit to read the MSR back.
 
 use hv_hwspec::svm::caps::SvmCaps;
@@ -88,11 +90,13 @@ impl Block {
     }
 
     /// After a #VMEXIT that defined the VMCB's state-save area, so never after SHUTDOWN or a VMRUN
-    /// that failed its checks (VMEXIT_INVALID), through switch `s`: takes the VP's IA32_SPEC_CTRL
-    /// back from where the run left it (`spec::taken`), and checks that it sets only the block's
-    /// bits, as the guest's WRMSR, which faults on any other, should have left it. Returns false,
-    /// changing nothing, where it sets another, for the caller to put back the state from before
-    /// the entry and to report the exit as unsupported. It changes nothing else of the block.
+    /// that failed its checks (VMEXIT_INVALID), which the run loop reads in EXITCODE first, and for
+    /// which it puts back the state from before the entry instead, through switch `s`: takes the
+    /// VP's IA32_SPEC_CTRL back from where the run left it (`spec::taken`), and checks that it sets
+    /// only the block's bits, as the guest's WRMSR, which faults on any other, should have left it.
+    /// Returns false, changing nothing, where it sets another, for the caller to put back the state
+    /// from before the entry and to report the exit as unsupported. It changes nothing else of the
+    /// block.
     pub fn conclude_switch(&mut self, s: &Switch) -> (ok: bool)
         ensures
             ok == (spec::taken(*old(self), *s) & !old(self).spec_ctrl_bits() == 0),

@@ -66,17 +66,17 @@ verus! {
 ///   cleared, so that it reads hv's GDT rather than the guest's LDT.
 ///
 /// After the #VMEXIT, which clears GIF, it saves the guest's registers in `gprs`, and, with
-/// `switch.debugctl`, loads hv's IA32_DEBUGCTL, 0, before any branch of hv's. It then clears the
-/// guest's registers from the processor's, VMSAVEs the guest's state to `vmcb`, VMLOADs hv's from
-/// `host`, and clears RFLAGS.IF. Then, before hv's first return or indirect branch, it fills the
-/// return stack buffer with 32 entries that lead to speculation barriers with `switch.fill_rsb`,
-/// saves the guest's IA32_SPEC_CTRL in `switch` and loads hv's with `switch.spec_ctrl`, whatever
-/// the two values are, and runs IBPB with `switch.ibpb`. Both paths, entered or gated, run an
-/// LFENCE, so that a check that the processor mispredicted resolves before hv's return, then set
-/// GIF (STGI), which lets in what waited: an SMI, which SMM handles in hv's context, and an NMI,
-/// which hv's NMI handler takes. An interrupt waits on until hv sets RFLAGS.IF. An LFENCE
-/// serializes dispatch on AMD's processors where CPUID Fn8000_0021_EAX[2] says so, or once
-/// DE_CFG's bit 1 is set, which the mitigations' glue does before a CPU's first VMRUN.
+/// `switch.debugctl`, loads hv's IA32_DEBUGCTL, 0, before any taken branch of hv's. It then clears
+/// the guest's registers from the processor's, VMSAVEs the guest's state to `vmcb`, VMLOADs hv's
+/// from `host`, and clears RFLAGS.IF. Then, before hv's first return or indirect branch, it fills
+/// the return stack buffer with 32 entries that lead to speculation barriers with
+/// `switch.fill_rsb`, saves the guest's IA32_SPEC_CTRL in `switch` and loads hv's with
+/// `switch.spec_ctrl`, whatever the two values are, and runs IBPB with `switch.ibpb`. Both paths,
+/// entered or gated, run an LFENCE, so that a check that the processor mispredicted resolves before
+/// hv's return, then set GIF (STGI), which lets in what waited: an SMI, which SMM handles in hv's
+/// context, and an NMI, which hv's NMI handler takes. An interrupt waits on until hv sets
+/// RFLAGS.IF. An LFENCE serializes dispatch on AMD's processors where CPUID Fn8000_0021_EAX[2] says
+/// so, or once DE_CFG's bit 1 is set, which the mitigations' glue does before a CPU's first VMRUN.
 ///
 /// # Safety
 ///
@@ -195,7 +195,7 @@ unsafe extern "sysv64" fn svm_enter(
         "mov [rax + 104], r13",
         "mov [rax + 112], r14",
         "mov [rax + 120], r15",
-        // hv's IA32_DEBUGCTL, 0, before any branch of hv's: the guest's saved RSI is in `gprs`.
+        // hv's IA32_DEBUGCTL, 0, before any taken branch of hv's: the guest's RSI is in `gprs`.
         "mov rsi, [rsp + 24]",
         "cmp byte ptr [rsi + {debugctl}], 0",
         "je 26f",

@@ -138,10 +138,10 @@ sequenceDiagram
   from its home and checks it against the block's bits (`Block::conclude_switch`): a value with another bit puts
   back the state from before the entry and reports an unsupported exit.
 - IA32_DEBUGCTL: VMRUN loads it only under LBR virtualization, which hv leaves off, so the trampoline loads the VP's
-  value after the DIV0 clear and hv's, 0, right after it saves the guest's registers (`Block::prepare_switch`).
-  Of hv's branches, only VERW's skip runs with the VP's value before VMRUN, and none after #VMEXIT, and the entry
-  checks refuse every bit but BTF, since no block virtualizes the LBR records. Every block intercepts the guest's
-  writes to the MSR, so the run can't change it, and the trampoline needn't read it back.
+  value after the DIV0 clear and hv's, 0, right after it saves the guest's registers (`Block::prepare_switch`). Of hv's
+  branches, only VERW's skip runs with the VP's value before VMRUN, and none is taken after #VMEXIT, and the entry
+  checks refuse every bit but BTF, since no block virtualizes the LBR records. Every block intercepts the guest's writes
+  to the MSR, so the run can't change it, and the trampoline needn't read it back.
 - Between the VMLOAD of the guest's state and the VMLOAD of hv's, FS, GS, TR, LDTR, and the system-call MSRs are the
   guest's. The trampoline uses none of them and can't fault there, and GIF=0 keeps hv's NMI entry, which finds its
   CPU's data through GS, out of that window.
