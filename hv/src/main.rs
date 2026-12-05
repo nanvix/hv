@@ -25,7 +25,6 @@ mod gdt;
     feature = "test-takeover"
 ))]
 mod hooks;
-#[allow(dead_code, reason = "the hypercall hookup (#749) uses it")]
 mod hypercall;
 mod idt;
 #[cfg(not(feature = "test-root"))]
@@ -38,8 +37,6 @@ mod mitigation;
 mod nmi;
 mod paging;
 mod percpu;
-// The hypercall hookup names the adapters in the partition table's type.
-#[allow(dead_code, reason = "the hypercall hookup (#749) uses them")]
 mod ports;
 mod root;
 mod shootdown;
@@ -68,9 +65,11 @@ use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo, LogLevel};
 use hv_acpi::madt::{self, MadtEntry};
 use hv_boot::info::Layout;
 use hv_intrinsics::{cpu, cr};
+use hv_mm::frames::Frames;
 
 use crate::log::{error, info};
 use crate::percpu::Role;
+use crate::ports::iommu::RootDomain;
 use crate::trampoline::Trampoline;
 
 /// CR4.MCE: a machine check raises #MC instead of shutting the processor down.
@@ -94,9 +93,9 @@ const CR0_NW: u64 = 1 << 29;
 /// from the ACPI tables, builds its frame table, brings VT-d up, builds the root's EPT, loads the
 /// root kernel into the root's RAM, starts the pool that the root deposits frames into, moves to its
 /// own page tables, logs a summary of the BootInfo, starts the other CPUs, checks that NMI kicks
-/// reach every CPU, logs the DMA faults that VT-d recorded, and shares what the root's vCPUs need.
-/// Then it runs the root's bootstrap vCPU from the kernel's entry point, or stops if hv runs no
-/// root.
+/// reach every CPU, logs the DMA faults that VT-d recorded, starts the partition table, and shares
+/// what the root's vCPUs need. Then it runs the root's bootstrap vCPU from the kernel's entry
+/// point, or stops if hv runs no root.
 extern "C" fn main(boot_info: u64) -> ! {
     // SAFETY: hvloader passes the address of a BootInfo in identity-mapped memory, at the start of
     // a page, so the read is aligned.
@@ -194,7 +193,9 @@ extern "C" fn main(boot_info: u64) -> ! {
     let kernel = ept
         .as_ref()
         .and_then(|_| linux::load(&boot, &regions, &table));
-    frames::start(table, boot.hv.deposit_limit);
+    // The root's identity domain maps no frame past its bound, so a deposit hides none of them.
+    let bound = vtd::bound(&dmar, &table);
+    let frames = frames::start(table, boot.hv.deposit_limit);
     let Some(stacks) = stacks::segments(percpu::cpus().len()) else {
         stop::fatal(|| error!("the boot pool can't spare the CPUs' stacks"));
     };
@@ -273,10 +274,15 @@ extern "C" fn main(boot_info: u64) -> ! {
     hooks::crash_on_first_boot(_boot);
     #[cfg(feature = "test-hang")]
     hooks::watch();
-    #[cfg(feature = "test-shootdown")]
-    shootdown_smoke::run();
+    let root_ept = ept.as_ref().map(hv_partition::ports::RootEpt::root);
+    partitions(
+        frames,
+        ept,
+        RootDomain::new(vtd, bound),
+        boot.hv.partition_cap(),
+    );
     root::share(
-        ept.as_ref().map(hv_partition::ports::RootEpt::root),
+        root_ept,
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
@@ -300,6 +306,22 @@ extern "C" fn main(boot_info: u64) -> ! {
         );
     }
     stop::done()
+}
+
+/// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
+/// `iommu`, for `cap` partitions, unless hv runs no root: without VMX, there's no EPT.
+#[cfg(not(feature = "test-shootdown"))]
+fn partitions(frames: Frames, ept: Option<root::RootSpace>, iommu: RootDomain, cap: u32) {
+    if let Some(ept) = ept {
+        hypercall::start(frames, ept, iommu, cap);
+    }
+}
+
+/// The EPT invalidation protocol's test, which takes the protocol for itself: hv starts no
+/// partition table.
+#[cfg(feature = "test-shootdown")]
+fn partitions(_: Frames, _: Option<root::RootSpace>, _: RootDomain, _: u32) {
+    shootdown_smoke::run();
 }
 
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and
