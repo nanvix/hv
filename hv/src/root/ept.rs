@@ -383,6 +383,9 @@ fn with_values<R>(mtrrs: &Mtrrs, maxphyaddr: u64, f: impl FnOnce(&MtrrValues) ->
         fixed,
         variable: &variable[..count as usize],
         maxphyaddr,
+        // Intel's processors have no SYSCFG, so the MTRRs alone type the root's EPT.
+        syscfg: 0,
+        top_mem2: 0,
     })
 }
 
