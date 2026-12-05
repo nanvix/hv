@@ -554,7 +554,7 @@ The checks, in hv's order:
 | `survey-smt` | CPUID gives the SMT level. Without it, only the bootstrap processor runs a root vCPU |
 | `survey-cpus` | The MADT's enabled processors, each ID counted once, are at most as many as hv runs on. Past that, hv leaves the others out |
 | `survey-tsc` | CPUID, the FADT's PM timer, or the HPET gives the TSC's frequency |
-| `acpi-sleep` | hv can police every sleep control that the FADT names: no sleep control register; PM1 control blocks that are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long; and an SMI command port below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
+| `acpi-sleep` | hv can police every sleep control that the FADT names: it names no sleep control register; and, unless it sets HW_REDUCED_ACPI, its PM1 control blocks are I/O ports below 64 KiB, at bit offset 0, and at least 2 bytes long, and its SMI command port is below 64 KiB. Whether `\_S5_` is usable is no refusal, and goes in `detail` |
 | `dmar-present` | The firmware lists a DMAR |
 | `dmar-table` | The DMAR parses |
 | `dmar-units` | At least one unit, each on PCI segment 0, with a nonzero, 4-KByte-aligned register base that no other unit shares, and one unit with INCLUDE_PCI_ALL |
@@ -565,16 +565,17 @@ The checks, in hv's order:
 | `vtd-clflush` | The bootstrap processor has CLFLUSH |
 | `vtd-units` | Before hv touches a unit, each one fits the identity domain: a host address width of 12 to 52 bits that covers the domain's tables, 4-level tables, the domain's page sizes, and a guest address width (MGAW) that covers the frames below the domain's bound |
 | `vtd-domain-pool` | The identity domain's tables and the context tables fit in the boot pool |
-| `vtd-takeover` | hv takes over each unit, from the last to the first: no write-buffer flushing, no caching mode, draining, queued invalidation, 4-level tables, and an MGAW of 30 bits or more; the fault-recording registers inside the unit's page; firmware's invalidation queue off, or fetched up to a wait that comes last; and the commands finishing in time. One id covers them all, since hv checks them unit by unit |
-| `root-mtrrs` | The processor has at most as many variable MTRRs as the root's EPT handles, 32 |
-| `root-maxphyaddr` | The root's EPT handles the processor's MAXPHYADDR |
+| `vtd-takeover` | hv takes over each unit, from the last to the first: the unit's queue, status word, and root table lie within its host address width; it needs no write-buffer flushing, isn't in caching mode, drains, and has queued invalidation, 4-level tables, and an MGAW of 30 bits or more; its fault-recording registers lie inside its page; firmware's invalidation queue, if it's on, is fully fetched and then turns off; and the unit finishes hv's commands in time. One id covers them all, since hv checks them unit by unit |
+| `root-mtrrs` | The processor has at most 16 variable MTRRs (IA32_MTRRCAP.VCNT), as many as the root has. A processor without MTRRs passes |
+| `root-maxphyaddr` | The processor's MAXPHYADDR (CPUID.80000008H:EAX[7:0]) is 32 to 52 bits, as the root's MTRRs need |
 | `root-ept` | The root's EPT covers the frame table, and its tables fit in the boot pool |
 | `acpi-root-view` | The root's ACPI view: every table that the XSDT and the RSDT list, and the FADT's DSDT and FACS, are valid; the view and its reserved ranges fit hv's limits; the DMAR's RMRRs are page-aligned; and each root vCPU's x2APIC ID is below 255. hv logs the same line for the root kernel's own problems, which no check predicts |
 | `x2apic` | The bootstrap processor has an x2APIC |
 | `locks-smrr-cpus` | Each AP's IA32_SMRR_PHYSBASE and IA32_SMRR_PHYSMASK equal the bootstrap processor's |
 
-A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only warns
-about the locks' checks, and with `unsafe_vtd_without_catch_all`, it needs no catch-all unit. hv's other stops
+The root's three checks run only when hv's VMX discovery accepts the processor: otherwise hv runs no root, and they
+pass. A test machine's hv.toml never sets the development-only overrides: with `unsafe_unlocked_platform`, hv only
+warns about the locks' checks, and with `unsafe_vtd_without_catch_all`, it needs no catch-all unit. hv's other stops
 depend on hv.toml and on what its boot pool has left, rather than on the machine, and have no id: the deposit pool's
 and the partition table's refusals, and the boot pool's running out for VT-d, hv's page tables, the CPUs' stacks, or
 the APs' trampoline.
