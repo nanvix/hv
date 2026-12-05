@@ -454,11 +454,20 @@ fn finds_each_boot_of_hvs_log() {
     );
     assert_eq!(found.unknown, ["bootinfo"]);
     let md = markdown(&facts);
+    let predicted = format!("`dmar-present`: the probe predicts that hv stops on `{refusal}`");
     for line in [
-        format!("- Boot 0001 stopped (boot 0002's copy): {refusal}"),
+        "- Mismatches with the probe's predictions: 4".to_owned(),
+        format!(
+            "- Boot 0001 stopped (boot 0002's copy): {refusal}\n  - As boot 0000's probe predicts."
+        ),
         "- Boot 0002: hv stopped before it took the persistent log region over".to_owned(),
+        format!(
+            "  - Mismatch with boot 0000's probe: {predicted}, but hv stopped before its persistent log started"
+        ),
         format!("- Boot 0004 stopped (boot 0005's copy): {panic}"),
         "- Boot 0005: no stop, and 0 errors (hv.log)".to_owned(),
+        format!("  - Mismatch with boot 0000's probe: {predicted}, but hv didn't stop"),
+        "  - The probe couldn't tell whether every CPU runs children.".to_owned(),
     ] {
         assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     }
