@@ -313,7 +313,7 @@ fn gives_hvs_verdict_on_tables_outside_the_regions() {
 }
 
 /// Without /dev/mem or the memory map, the probe says why, and gives no verdicts rather than hv's
-/// refusals.
+/// refusals; nor do the root dumps of an earlier run in the same `--out` survive.
 #[test]
 fn records_why_it_cant_read_the_regions() {
     let missing = [
@@ -324,6 +324,7 @@ fn records_why_it_cant_read_the_regions() {
         let dir = scratch("acpi-no-mem");
         machine(&dir, "q35");
         firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+        collect(&ctx(&dir)).unwrap();
         let path = sys::path(&dir.join("root"), path);
         fs::remove_file(&path)
             .or_else(|_| fs::remove_dir_all(&path))
