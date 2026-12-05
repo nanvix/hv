@@ -8,7 +8,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path};
 
 use anyhow::{Context, Result, ensure};
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use hv_bm::state::State;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -91,11 +91,12 @@ fn check_state(state: &State, expected: &Ladder) -> Result<()> {
 /// link or a FIFO, fails the check before anything is written. So do more than [`MAX_MEMBERS`]
 /// members, and more than `limit` bytes of tar's stream, headers and all.
 fn unpack(bundle: &Path, run: &str, to: &Path, limit: u64) -> Result<()> {
-    // Each pass decodes the whole stream, since tar reads through the data that it skips.
-    let open = || -> Result<Archive<Budget<GzDecoder<File>>>> {
+    // Each pass decodes the whole stream, since tar reads through the data that it skips. Like
+    // gzip, the decoder reads every gzip member that the file holds, not only the first.
+    let open = || -> Result<Archive<Budget<MultiGzDecoder<File>>>> {
         let file =
             File::open(bundle).with_context(|| format!("failed to open {}", bundle.display()))?;
-        Ok(Archive::new(Budget(GzDecoder::new(file), limit)))
+        Ok(Archive::new(Budget(MultiGzDecoder::new(file), limit)))
     };
     let mut archive = open()?;
     for (count, entry) in archive.entries()?.enumerate() {
@@ -120,8 +121,8 @@ fn unpack(bundle: &Path, run: &str, to: &Path, limit: u64) -> Result<()> {
             path.display()
         );
     }
-    // tar stops at its end marker, so only reading on to the stream's end has gzip check its
-    // trailer: the data's CRC-32 and size.
+    // tar stops at its end marker, so only reading on to the stream's end has gzip check every
+    // member's trailer: its data's CRC-32 and size.
     io::copy(&mut archive.into_inner(), &mut io::sink())
         .context("the bundle's gzip stream doesn't end whole")?;
     for entry in open()?.entries()?.take(MAX_MEMBERS) {
