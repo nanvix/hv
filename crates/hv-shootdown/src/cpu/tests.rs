@@ -120,3 +120,21 @@ fn a_wait_kicks_the_cpu_that_runs_the_partition() {
     assert_eq!(kick.kicks.get(), 1);
     assert_eq!(kick.tlb.borrow().0, 2);
 }
+
+/// hv's heap never frees, so a vector that grew while the protocol started would leave its
+/// smaller buffers behind: each one starts with room for exactly what it holds.
+#[test]
+fn the_protocol_starts_with_vectors_of_their_final_size() {
+    let Parts {
+        words,
+        dispatchers,
+        slots,
+        generations,
+        ..
+    } = crate::new(3, 5);
+    assert_eq!((words.capacity(), dispatchers.capacity()), (3, 3));
+    assert_eq!((slots.capacity(), generations.capacity()), (5, 5));
+    for cpu in &dispatchers {
+        assert_eq!(cpu.flushed.capacity(), 5);
+    }
+}
