@@ -210,7 +210,8 @@ pub open spec fn hypercall(
 
 /// A simple call completes. A valid call succeeds, with its effect and output, except that one
 /// that needs hv metadata may fail with `InsufficientMemory`; an invalid one fails with
-/// `Invalid`, and a status code that says why. A failed call has no effect. DispatchVp's root VP
+/// `Invalid`, and a status code that says why; and DispatchVp fails with FEATURE_UNAVAILABLE on a
+/// CPU that can't run children (`unavailable`). A failed call has no effect. DispatchVp's root VP
 /// resumes only when the VP exits (`exit::to_root`), with the exit message.
 pub open spec fn simple(
     pre: State,
@@ -234,7 +235,13 @@ pub open spec fn simple(
                 returned(effect(pre, cpu, call, out[0], len), cpu, outcome, len)
             }
         },
-        Some(Status::Invalid { code }) => !valid(pre, call) && explains(pre, call, code) && failed,
+        Some(Status::Invalid { code }) => {
+            &&& {
+                ||| !valid(pre, call) && explains(pre, call, code)
+                ||| unavailable(pre, cpu, call, code)
+            }
+            &&& failed
+        },
         Some(Status::InsufficientMemory) => valid(pre, call) && needs_memory(call) && failed,
         None => false,
     }
@@ -250,6 +257,23 @@ pub open spec fn needs_memory(call: Call) -> bool {
 #[verifier::opaque]
 pub open spec fn explains(s: State, call: Call, code: nat) -> bool {
     crate::abi::explain::call_explains(s, call, code)
+}
+
+/// Whether status `code` is DispatchVp's refusal of call `call` on CPU `cpu`, one that can't run
+/// children (`Platform::child_cpus`): FEATURE_UNAVAILABLE, once hv has found the VP's partition a
+/// finalized child and the VP's index in range, whether or not the call is otherwise valid.
+#[verifier::opaque]
+pub open spec fn unavailable(s: State, cpu: CpuId, call: Call, code: nat) -> bool {
+    match call {
+        Call::DispatchVp { vp, .. } => {
+            &&& !s.platform.child_cpus.contains(cpu)
+            &&& s.is_child(vp.partition)
+            &&& s.partitions[vp.partition].phase is Finalized
+            &&& vp.index < vp::max_vps()
+            &&& crate::abi::explain::is(code, hv_abi_verus::hypercall::status::FEATURE_UNAVAILABLE)
+        },
+        _ => false,
+    }
 }
 
 /// Whether ABI status `code` says why rep `r` isn't valid in `s`: the status of one of the rep's

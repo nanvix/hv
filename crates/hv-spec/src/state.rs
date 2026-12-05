@@ -252,6 +252,12 @@ pub struct Platform {
     /// directory pointers no register holds. It's an `ISet`, since registers hold unbounded values
     /// and the checks leave most of them free, so infinitely many states pass.
     pub enterable: ISet<(Regs, Activity)>,
+    /// The CPUs that can run children; DispatchVp refuses on the others
+    /// (`hypercall::unavailable`). A VP's state and IA32_SPEC_CTRL value move with it from CPU to
+    /// CPU, so hv runs children only on the CPUs whose CPUID reports what hv relies on as the boot
+    /// CPU's does: the state that it switches for children, and IA32_SPEC_CTRL's controls (hv's
+    /// `world::xsave_same` and hv-vp's `mitigation`). Each CPU's answer is fixed by its CPUID.
+    pub child_cpus: Set<CpuId>,
     /// The virtualization extension that hv runs its guests with.
     pub backend: Backend,
     /// The root's intercepts, which hv sets at boot: which of the root's accesses run natively,

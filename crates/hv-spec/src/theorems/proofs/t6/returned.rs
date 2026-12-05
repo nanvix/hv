@@ -45,8 +45,10 @@ proof fn lemma_call_returns_alike(s1: State, s2: State, p: PartitionId, call: Ca
         returns_alike(s1, s2, call),
 {
     reveal(explains);
+    reveal(unavailable);
     assert(s1.partitions.dom() == s2.partitions.dom());
     assert(s1.frames == s2.frames);
+    assert(s1.platform == s2.platform);
     match call {
         Call::CreateVp { vp, .. }
         | Call::DeleteVp { vp }

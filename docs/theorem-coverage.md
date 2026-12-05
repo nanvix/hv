@@ -579,9 +579,10 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     without hv (child-linux-smp's AP faulted that way under nested VMX). #1025 emulates both: hv owns a child's PG,
     and the owner confirmed the emulation on 2026-12-03.
   - DispatchVp's refusal on a CPU that can't run children: the glue (#774) refuses with FEATURE_UNAVAILABLE where
-    the calling CPU's IA32_SPEC_CTRL controls aren't the boot CPU's (`mitigation::runs_children`, T6), an outcome
-    that hv-spec's DispatchVp lacks, so that refusal lies outside T7's refinement. The model is to gain a refusal
-    that depends on the calling CPU once DispatchVp's chain lands, spec-model (orchestrator, 2026-12-05). The glue's
+    the calling CPU's IA32_SPEC_CTRL controls, or its enumeration of the state that hv switches for children, aren't
+    the boot CPU's (`mitigation::runs_children`, `world::xsave_same`). The model refuses DispatchVp alike on the
+    CPUs outside `Platform::child_cpus` (`hypercall::unavailable`, spec-model, as the orchestrator decided on
+    2026-12-05); that hv's per-CPU checks give exactly that set is part of DispatchVp's refinement. The glue's
     other refusal, where hv has no XSAVE switch for children (`world::xsave`), is to meet no child: hypercall-core's
     fix, decided provisionally and to follow #774, starts the partition table with the root's slot alone wherever
     children can't run on the platform. Discovery then reports a cap of 1, CreatePartition fails with NO_RESOURCES,
