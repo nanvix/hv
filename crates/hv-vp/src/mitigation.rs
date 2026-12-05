@@ -31,8 +31,10 @@
 //! - BP_CFG's BpSpecReduce, set once on the AMD CPUs that SRSO affects and that have it.
 //! - On AMD's CPUs, as each starts: DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always
 //!   dispatch-serializing, since every fence of hv's relies on it; on Zen 1, FP_CFG's fix against
-//!   FPDSS; and on Zen 2, DE_CFG's fix against Zenbleed, DE_CFG2's SUPPRESS_NOBR_PRED, and
-//!   BP_CFG's fix that keeps the op cache's resources apart.
+//!   FPDSS; on Zen 2, DE_CFG's fix against Zenbleed, DE_CFG2's SUPPRESS_NOBR_PRED, and BP_CFG's fix
+//!   that keeps the op cache's resources apart; and on Zen 4, BP_CFG's workaround for erratum 1485,
+//!   which the root can't set under hv's MSR policy. Under a hypervisor, which CPUID.1:ECX says,
+//!   Zen 2's and Zen 4's bits are the outer hypervisor's, as Linux leaves them.
 //! - An innocuous division right before every entry into a child, on Zen 1, against DIV0.
 //!
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
@@ -75,6 +77,10 @@ pub const BHI_CTRL: u32 = 1 << 4;
 /// CPUID.(EAX=7,ECX=2):EDX's bits that enumerate controls of IA32_SPEC_CTRL: PSFD, IPRED_CTRL,
 /// RRSBA_CTRL, DDPD_U, and BHI_CTRL.
 pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
+
+/// CPUID.1:ECX's bit 31, which processors leave clear and hypervisors set: the CPU runs under a
+/// hypervisor.
+pub const HYPERVISOR: u32 = 1 << 31;
 
 /// AMD's CPUID.80000008H:EBX IBPB: IA32_PRED_CMD has IBPB.
 pub const AMD_IBPB: u32 = 1 << 12;
@@ -164,15 +170,17 @@ pub const SPEC_CTRL_IBRS: u64 = 1 << 0;
 /// IA32_SPEC_CTRL's BHI_DIS_S: hv's branches ignore the branch history that a guest left.
 pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 
-/// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX, and
-/// CPUID.1:EAX, whose family AMD's vulnerabilities go by; CPUID.(EAX=7,ECX=0):EDX,
-/// CPUID.(EAX=7,ECX=2):EDX, and IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as
-/// Intel does; and CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls
-/// instead, and CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist.
+/// What a CPU enumerates for its mitigations: CPUID.0's vendor, in EBX, EDX, and ECX;
+/// CPUID.1:EAX, whose family AMD's vulnerabilities go by, and CPUID.1:ECX, which says whether the
+/// CPU runs under a hypervisor; CPUID.(EAX=7,ECX=0):EDX, CPUID.(EAX=7,ECX=2):EDX, and
+/// IA32_ARCH_CAPABILITIES, which reads as 0 where it doesn't exist, as Intel does; and
+/// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, and
+/// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Enumerated {
     pub vendor: [u32; 3],
     pub leaf1_eax: u32,
+    pub leaf1_ecx: u32,
     pub leaf7_edx: u32,
     pub leaf7_2_edx: u32,
     pub arch_capabilities: u64,
@@ -193,7 +201,7 @@ pub enum Bhi {
 }
 
 /// The mitigations that a CPU applies on its partition changes, and, on AMD's CPUs, as it starts
-/// (`auto_ibrs`, `bp_spec_reduce`, `lfence_serialize`, and the fixes for Zen 1 and Zen 2).
+/// (`auto_ibrs`, `bp_spec_reduce`, `lfence_serialize`, and the fixes for Zen 1, Zen 2, and Zen 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mitigations {
     pub ibpb: bool,
@@ -209,12 +217,16 @@ pub struct Mitigations {
     pub bp_spec_reduce: bool,
     /// DE_CFG's LFENCE_SERIALIZE: LFENCE is dispatch-serializing, as hv's fences need.
     pub lfence_serialize: bool,
-    /// DE_CFG's FP_BACKUP_FIX, against Zenbleed (Zen 2).
+    /// DE_CFG's FP_BACKUP_FIX, against Zenbleed (Zen 2, without a hypervisor).
     pub zenbleed: bool,
-    /// DE_CFG2's SUPPRESS_NOBR_PRED: no predictions from the middle of a basic block (Zen 2).
+    /// DE_CFG2's SUPPRESS_NOBR_PRED: no predictions from the middle of a basic block (Zen 2,
+    /// without a hypervisor).
     pub suppress_nobr_pred: bool,
-    /// BP_CFG's fix that keeps the op cache's resources apart (Zen 2).
+    /// BP_CFG's fix that keeps the op cache's resources apart (Zen 2, without a hypervisor).
     pub op_cache_fix: bool,
+    /// BP_CFG's SHARED_BTB_FIX, the workaround for erratum 1485 (Zen 4, without a hypervisor):
+    /// hv's own code needs it, and the root's MSR policy refuses the root's write of it.
+    pub shared_btb_fix: bool,
     /// FP_CFG's ZEN1_DENORM_FIX, against FPDSS (Zen 1).
     pub fp_denorm_fix: bool,
     /// An innocuous division right before every entry into a child, against DIV0 (Zen 1).
@@ -328,6 +340,18 @@ impl Enumerated {
             ||| 0x90 <= self.model() <= 0x91
             ||| 0xa0 <= self.model() <= 0xaf
         }
+    }
+
+    /// The CPU is an AMD Zen 4: family 19h, models 10h to 1Fh and 60h to AFh, as Linux lists them.
+    pub open spec fn zen4(self) -> bool {
+        &&& self.amd()
+        &&& self.family() == 0x19
+        &&& (0x10 <= self.model() <= 0x1f || 0x60 <= self.model() <= 0xaf)
+    }
+
+    /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.
+    pub open spec fn hypervisor(self) -> bool {
+        self.leaf1_ecx & HYPERVISOR != 0
     }
 
     /// Branch Type Confusion, AMD's Retbleed, affects the CPU: AMD's families 15h to 17h and
@@ -454,8 +478,9 @@ impl Enumerated {
     /// always; and on AMD's CPUs, VERW where TSA affects it, Automatic IBRS where it has it, and
     /// for SRSO, BP_CFG's BpSpecReduce where it has it, else IBPB after every exit from a child,
     /// which Branch Type Confusion needs too; DE_CFG's LFENCE_SERIALIZE where LFENCE isn't always
-    /// serializing; and Zen 1's and Zen 2's fixes. Intel enumerates IBPB in leaf 7 and AMD in leaf
-    /// 80000008H.
+    /// serializing; Zen 1's and Zen 2's fixes; and Zen 4's workaround for erratum 1485. Under a
+    /// hypervisor, Zen 2's fixes and Zen 4's workaround are the hypervisor's, as Linux leaves them.
+    /// Intel enumerates IBPB in leaf 7 and AMD in leaf 80000008H.
     pub fn choose(self) -> (m: Mitigations)
         ensures
             m.ibpb == (self.leaf7_edx & IBRS_IBPB != 0 || self.leaf8000_0008_ebx & AMD_IBPB != 0),
@@ -480,19 +505,24 @@ impl Enumerated {
                 & AMD_SRSO_MSR_FIX == 0)),
             m.lfence_serialize == (self.amd() && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING
                 == 0),
-            m.zenbleed == self.zen2(),
-            m.suppress_nobr_pred == self.zen2(),
-            m.op_cache_fix == self.zen2(),
+            m.zenbleed == (self.zen2() && !self.hypervisor()),
+            m.suppress_nobr_pred == (self.zen2() && !self.hypervisor()),
+            m.op_cache_fix == (self.zen2() && !self.hypervisor()),
+            m.shared_btb_fix == (self.zen4() && !self.hypervisor()),
             m.fp_denorm_fix == self.zen1(),
             m.clear_divider == self.zen1(),
     {
         let amd = self.amd();
         let family = self.family();
         let model = self.model();
+        let outer = self.leaf1_ecx & HYPERVISOR != 0;
         let zen1 = amd && family == 0x17 && (model <= 0x2f || (0x50..=0x5f).contains(&model));
         let zen2_low = (0x30..=0x4f).contains(&model) || (0x60..=0x7f).contains(&model);
         let zen2_high = (0x90..=0x91).contains(&model) || (0xa0..=0xaf).contains(&model);
         let zen2 = amd && family == 0x17 && (zen2_low || zen2_high);
+        let zen4_low = (0x10..=0x1f).contains(&model);
+        let zen4_high = (0x60..=0xaf).contains(&model);
+        let zen4 = amd && family == 0x19 && (zen4_low || zen4_high);
         let caps = if self.leaf7_edx & ARCH_CAPABILITIES != 0 {
             self.arch_capabilities
         } else {
@@ -535,9 +565,10 @@ impl Enumerated {
             ibpb_on_exit: ibpb && (retbleed || srso && !reduce),
             bp_spec_reduce: reduce,
             lfence_serialize: amd && self.leaf8000_0021_eax & AMD_LFENCE_SERIALIZING == 0,
-            zenbleed: zen2,
-            suppress_nobr_pred: zen2,
-            op_cache_fix: zen2,
+            zenbleed: zen2 && !outer,
+            suppress_nobr_pred: zen2 && !outer,
+            op_cache_fix: zen2 && !outer,
+            shared_btb_fix: zen4 && !outer,
             fp_denorm_fix: zen1,
             clear_divider: zen1,
         }
