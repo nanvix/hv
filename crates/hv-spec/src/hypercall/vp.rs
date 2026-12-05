@@ -13,8 +13,8 @@ pub mod proofs;
 verus! {
 
 /// Whether hv can enter a VP with `regs` and `activity` on `platform`: the VM-entry checks pass
-/// (T8), as the platform's CPUs and hv's controls decide (`Platform::enterable`). DispatchVp
-/// requires it.
+/// (T8), and so do DispatchVp's other checks of the registers, as the platform's CPUs and hv's
+/// controls decide (`Platform::enterable`). DispatchVp requires it.
 pub open spec fn state_valid(platform: Platform, regs: Regs, activity: Activity) -> bool {
     platform.enterable.contains((regs, activity))
 }

@@ -225,8 +225,8 @@ sequenceDiagram
   is hidden too.
 - `IA32_ARCH_CAPABILITIES` is always enumerated, because hv emulates its reads to report the x2APIC as locked.
 - The bits that reflect CR4 (OSXSAVE, OSPKE) follow the root's own CR4.
-- The topology leaves count only the root's logical processors, so the parked SMT siblings don't appear, but they
-  keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
+- The topology leaves (0BH and 1FH, and AMD's 8000_0026H) count only the root's logical processors, so the parked
+  SMT siblings don't appear, but they keep the APIC-ID layout, since physical APIC IDs are exposed as-is.
 - The hypervisor bit is hidden by default, so the root behaves as on bare metal.
 - hv's discovery leaves at `0x4000_0000` and up are always present; that's how `hvdrv` finds hv.
 - Root vCPU *i* always runs on CPU *i*, so on hybrid CPUs each root vCPU sees its own core's CPUID.
@@ -246,10 +246,12 @@ Its MSRs are the exception: they're **default-deny**, so an MSR that hv hasn't r
 These intercepts are T3's second half: the identity EPT and the VT-d domain confine what the root reaches through
 memory and DMA, and the intercepts keep it from reaching past them through the processor and the platform. hv-spec
 states what T3 needs of them, and hv-partition proves that the root's policies meet it, and that the MSR and port
-policies answer as hv-spec's handlings say. That proof covers every platform that hv starts on: hv refuses to start
-where a sleep register isn't a PM1 control register in I/O space, and it polices firmware's S4BIOS request at the SMI
-command port, which ACPI doesn't define on hardware-reduced platforms. hv-vp proves what T3 needs of the ICR's
-emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
+policies answer as hv-spec's handlings say. It proves that for each backend, with its vendor's MSR table: under VMX on
+Intel's processors, and under SVM on AMD's, where hv also owns EFER.SVME. The SVM part rests on the backend's
+completion of the root's EFER accesses, which keeps SVME set, and whose proof is to come (V8). The proof covers every
+platform that hv starts on: hv refuses to start where a sleep register isn't a PM1 control register in I/O space, and
+it polices firmware's S4BIOS request at the SMI command port, which ACPI doesn't define on hardware-reduced platforms.
+hv-vp proves what T3 needs of the ICR's emulation: no physical INIT or SIPI, and IPIs only to root vCPUs.
 
 | Intercept | Why | Effect |
 |---|---|---|

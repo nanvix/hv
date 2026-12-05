@@ -150,9 +150,10 @@ flowchart LR
   their VMM, which mustn't forward them to the real registers, where they would show other partitions' activity.
 - **An IA32_SPEC_CTRL that CPUID doesn't list:** some nested hosts, such as WHPX on AMD, let the register work
   without listing it. hv decides from CPUID, so it leaves the register alone there, and keeps every partition from it,
-  as CPUID implies: the root's accesses to it raise #GP, and children's exit to their VMM, which mustn't forward them
-  to the real register. No partition's value stays in it for another, but neither hv nor its guests get its
-  protections there. hv warns at boot where it finds the register working but unlisted. Real CPUs list it wherever
+  as CPUID implies: the root's accesses raise #GP, and a child's exit, and hv raises #GP for them where the child's MSR
+  policy holds the register, as it does by default. A VMM whose policy leaves the register out gets them, and mustn't
+  forward them to the real register. No partition's value stays in it for another, but neither hv nor its guests get
+  its protections there. hv warns at boot where it finds the register working but unlisted. Real CPUs list it wherever
   they have it.
 - **VMM compromise:** a VMM that its child compromises keeps its process's privileges in the root, though its
   `/dev/hv` handle reaches only its own partition.

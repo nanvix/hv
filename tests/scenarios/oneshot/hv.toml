@@ -1,8 +1,8 @@
 # Copyright(c) The Maintainers of Nanvix.
 # Licensed under the MIT License.
 
-# The default configuration of oneshot and oneshot-fallback: boot-smoke's, with its own command line;
-# the format is documented in hvloader_core::config.
+# The default configuration of oneshot and oneshot-fallback: boot-smoke's, with its own command line,
+# and `[ladder]`, whose default stage is hv; the format is documented in hvloader_core::config.
 [hv]
 image = '\EFI\hv\hv.elf'
 log = "info"
@@ -17,3 +17,8 @@ unsafe_unlocked_platform = true
 kernel = '\EFI\hv\vmlinuz'
 initrd = '\EFI\hv\initramfs.img'
 cmdline = "console=ttyS1,115200 oneshot-default"
+
+[ladder]
+default = "hv"
+watchdog_seconds = 600
+max_boots = 48
