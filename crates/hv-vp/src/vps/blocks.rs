@@ -157,7 +157,7 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) 
         Owned { mask: OWNED_CR4, shadow: 0 },
     );
     b.set_reg(Reg::Cr0, actual_cr0(RESET_CR0 & !CHILD_CR0));
-    b.set_reg(Reg::Cr4, actual_cr4(0));
+    b.set_reg(Reg::Cr4, actual_cr4(0, CR4_VMXE));
     proof {
         assert(OWNED_CR0 & CHILD_CR0 == CHILD_CR0) by (compute_only);
         assert(OWNED_CR4 & CHILD_CR4 == CHILD_CR4) by (compute_only);
@@ -165,11 +165,11 @@ pub unsafe fn child_block<B: ControlBlock, K: Blocks<B>>(region: u64, ept: u64) 
             hv_partition::root::cr::spec::actual_cr0(RESET_CR0 & !CHILD_CR0),
         ) == RESET_CR0) by (compute_only);
         assert((Owned { mask: OWNED_CR4, shadow: 0 }).visible(
-            hv_partition::root::cr::spec::actual_cr4(0),
+            hv_partition::root::cr::spec::actual_cr4(0, CR4_VMXE),
         ) == 0) by (compute_only);
         assert(hv_partition::root::cr::spec::actual_cr0(RESET_CR0 & !CHILD_CR0) == 0x30)
             by (compute_only);
-        assert(hv_partition::root::cr::spec::actual_cr4(0) == 0x2000) by (compute_only);
+        assert(hv_partition::root::cr::spec::actual_cr4(0, CR4_VMXE) == 0x2000) by (compute_only);
     }
     b
 }

@@ -24,7 +24,7 @@
 
 use vstd::prelude::*;
 
-use hv_partition::root::cr::{actual_cr0, actual_cr4};
+use hv_partition::root::cr::{CR4_VMXE, actual_cr0, actual_cr4};
 use hv_virt::block::ControlBlock;
 use hv_virt::event::Plan;
 use hv_virt::guest::{Activity, Reg, Segment};
@@ -221,7 +221,7 @@ fn reset_control<B: ControlBlock>(block: &mut B)
     block.set_reg(Reg::Cr0, actual_cr0(0x10 | (cr0 & CR0_CACHE)));
     block.set_reg(Reg::Cr2, 0);
     block.set_reg(Reg::Cr3, 0);
-    block.set_reg(Reg::Cr4, actual_cr4(0));
+    block.set_reg(Reg::Cr4, actual_cr4(0, CR4_VMXE));
     block.set_reg(Reg::Dr(0), 0);
     block.set_reg(Reg::Dr(1), 0);
     block.set_reg(Reg::Dr(2), 0);

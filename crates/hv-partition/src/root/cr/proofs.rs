@@ -10,7 +10,8 @@ use hv_hwspec::cr::{CrState, cr0_after_mov, efer_after_mov_to_cr0, mov_to_cr0_fa
 use hv_virt::guest::Owned;
 
 use super::spec::{
-    actual_cr0, actual_cr4, cr0_lmsw, cr0_runs, cr0_shadow, cr0_write, cr4_write_exits, visible_cr4,
+    actual_cr0, actual_cr4, cr0_lmsw, cr0_runs, cr0_shadow, cr0_write, cr4_mask, cr4_write_exits,
+    visible_cr4,
 };
 use super::*;
 
@@ -147,28 +148,32 @@ pub proof fn lemma_cr0(visible: u64)
     lemma_or(visible, CR0_NE);
 }
 
-/// The root runs with CR4.VMXE set and SMXE, UINTR, and FRED clear, and otherwise with its own CR4,
-/// which it reads back unchanged, since it never has an owned bit set.
-pub proof fn lemma_cr4(visible: u64)
+/// The root runs with the CR4 bits that its backend fixes, `fixed`, set, and with the other bits
+/// that hv always owns clear: VMXE set and SMXE, UINTR, and FRED clear under VMX (`fixed` is
+/// VMXE), and all four clear under SVM (`fixed` is 0). Otherwise it runs with its own CR4, which it
+/// reads back unchanged, since it never has an owned bit set.
+pub proof fn lemma_cr4(visible: u64, fixed: u64)
+    requires
+        fixed == CR4_VMXE || fixed == 0,
     ensures
-        actual_cr4(visible) & CR4_VMXE == CR4_VMXE,
-        actual_cr4(visible) & (CR4_SMXE | CR4_UINTR | CR4_FRED) == 0,
-        visible_cr4(actual_cr4(visible)) == visible & !CR4_OWNED,
-        visible & CR4_OWNED == 0 ==> visible_cr4(actual_cr4(visible)) == visible,
+        actual_cr4(visible, fixed) & fixed == fixed,
+        actual_cr4(visible, fixed) & (CR4_OWNED & !fixed) == 0,
+        visible_cr4(actual_cr4(visible, fixed)) == visible & !CR4_OWNED,
+        visible & CR4_OWNED == 0 ==> visible_cr4(actual_cr4(visible, fixed)) == visible,
 {
-    assert(CR4_OWNED == CR4_VMXE | (CR4_SMXE | CR4_UINTR | CR4_FRED)) by (compute);
-    assert(CR4_VMXE & (CR4_SMXE | CR4_UINTR | CR4_FRED) == 0) by (compute);
+    assert(CR4_OWNED == 0x1_0200_6000 && CR4_VMXE == 0x2000) by (compute);
     assert(CR4_SHADOW & CR4_OWNED == 0) by (compute);
-    lemma_cr4_bits(visible, CR4_OWNED, CR4_VMXE, CR4_SMXE | CR4_UINTR | CR4_FRED);
+    assert(0x2000u64 & !0x1_0200_6000u64 == 0 && 0u64 & !0x1_0200_6000u64 == 0) by (bit_vector);
+    lemma_cr4_bits(visible, CR4_OWNED, fixed);
 }
 
 /// A CR4 write exits exactly when it sets a bit that hv owns.
-pub proof fn lemma_cr4_write(value: u64)
+pub proof fn lemma_cr4_write(value: u64, hide_cet: bool)
     ensures
-        cr4_write_exits(value) == (value & CR4_OWNED != 0),
+        cr4_write_exits(value, hide_cet) == (value & cr4_mask(hide_cet) != 0),
 {
     assert(CR4_SHADOW == 0) by (compute);
-    lemma_xor_zero(value, CR4_OWNED);
+    lemma_xor_zero(value, cr4_mask(hide_cet));
 }
 
 #[verifier::bit_vector]
@@ -179,18 +184,17 @@ proof fn lemma_or(x: u64, m: u64)
 {
 }
 
-/// Clearing the owned bits `owned` of `v` and setting `vmxe`, one of them, gives a value with `vmxe`
-/// set and the other owned bits `others` clear, which reads back as `v` without them.
+/// Clearing the owned bits `owned` of `v` and setting `fixed`, none or one of them, gives a value
+/// with `fixed` set and the other owned bits clear, which reads back as `v` without them.
 #[verifier::bit_vector]
-proof fn lemma_cr4_bits(v: u64, owned: u64, vmxe: u64, others: u64)
+proof fn lemma_cr4_bits(v: u64, owned: u64, fixed: u64)
     requires
-        owned == vmxe | others,
-        vmxe & others == 0,
+        fixed & !owned == 0,
     ensures
-        ((v & !owned) | vmxe) & vmxe == vmxe,
-        ((v & !owned) | vmxe) & others == 0,
-        (((v & !owned) | vmxe) & !owned) | 0u64 == v & !owned,
-        v & owned == 0 ==> (((v & !owned) | vmxe) & !owned) | 0u64 == v,
+        ((v & !owned) | fixed) & fixed == fixed,
+        ((v & !owned) | fixed) & (owned & !fixed) == 0,
+        (((v & !owned) | fixed) & !owned) | 0u64 == v & !owned,
+        v & owned == 0 ==> (((v & !owned) | fixed) & !owned) | 0u64 == v,
 {
 }
 
