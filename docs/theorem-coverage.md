@@ -941,7 +941,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     event injection, which #1351 starts and #1389 continues with how events reach an SVM guest (drafts). hv-svm's
     events layer is in review: an entry's virtual-interrupt word and window intercepts (#1630), and an exit's
     interrupted event, interrupt shadow, and NMI blocking from EXITINTINFO (#1636), V9a and V9b, vtd-iommu; the
-    software injections follow (V9c), as #1645 designs them with the interrupted deliveries (svm-backend, on main).
+    software injections (V9c, #1658) and the step over an IRET (V9d, #1669) follow, in review, as #1645 designs them
+    with the interrupted deliveries (svm-backend, on main).
     Every VMCB is to intercept ICEBP, so that an interrupted #DB that isn't hv's own injection is a hardware one
     (#1611, design; V8e, vmx-enable).
   - T6: hv-vp's register split, whose model of what VM transitions load and save becomes a function of the backend
