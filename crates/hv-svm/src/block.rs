@@ -64,6 +64,7 @@ pub mod entry;
 pub mod events;
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
+pub mod run;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
