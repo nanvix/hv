@@ -32,6 +32,7 @@ const ALL: Config = Config {
     invpcid: true,
     xsaves: true,
     user_wait: true,
+    hide_cet: false,
     topology: [0; 6],
 };
 
@@ -56,6 +57,7 @@ fn fixture(fixture: &str) -> Input {
                 invpcid: flags.contains('i'),
                 xsaves: flags.contains('x'),
                 user_wait: flags.contains('w'),
+                hide_cet: flags.contains('c'),
                 topology: counts.try_into().expect("six topology counts"),
             },
             leaf: Leaf::Any(hex(fields[3])),
