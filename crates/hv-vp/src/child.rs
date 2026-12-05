@@ -253,6 +253,32 @@ pub open spec fn both_pending<B>(rec: Record<B>) -> bool {
     rec.event0 & 1 == 1 && rec.redo is Some
 }
 
+/// Exception `vector` pushes an error code: #DF, #TS, #NP, #SS, #GP, #PF, #AC, or #CP.
+fn pushes_error_code(vector: u64) -> bool {
+    vector == 8 || (10..=14).contains(&vector) || vector == 17 || vector == 21
+}
+
+/// Whether VM entry can make the delivery that a VP with CR0 `cr0`, delivery to redo `redo` (the
+/// ABI's pending interruption), and pending exception event `event0` (its pending event 0) makes
+/// first, as `take_event` would plan it: outside real mode, an exception pushes an error code
+/// exactly where its vector does, and in real mode none. VM entry refuses the others on CPUs
+/// without IA32_VMX_BASIC[56] (SDM Vol. 3C, "Checks on VM-Entry Control Fields"), so DispatchVp
+/// refuses them on every CPU, before it takes the event (docs/abi.md).
+pub fn delivery_ok(cr0: u64, redo: Option<Injection>, event0: u128) -> bool {
+    let protected = cr0 & 1 != 0;
+    match redo {
+        Some(Injection::Exception { vector, error_code }) => if protected {
+            error_code.is_some() == pushes_error_code(vector as u64)
+        } else {
+            error_code.is_none()
+        },
+        Some(_) => true,
+        None => event0 & 1 == 0 || !protected || (event0 & 0x100 != 0) == pushes_error_code(
+            ((event0 >> 16) & 0xff) as u64,
+        ),
+    }
+}
+
 /// Takes the pending exception event of record `rec`, the ABI's pending event 0 in its TLFS format
 /// (hv-abi's `PendingException`), into the delivery that the VP's next entry makes first, as hv
 /// delivers an exception that it reflects (hv-virt's `reflect`): the event's vector, its error code
