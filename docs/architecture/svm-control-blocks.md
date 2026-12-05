@@ -167,7 +167,9 @@ sequenceDiagram
   - **Its IA32_SPEC_CTRL stays within its block's mask.** Each block holds the controls that its VP may use: the boot
     CPU's for a child's block, and its own CPU's for the root's. The VP's value, in the VMCB's field or beside it,
     stays within that mask: the entry checks it, and the backend checks it again after each exit, in the field or in
-    the trampoline's read-back, and handles a run that breaks it as for IA32_DEBUGCTL.
+    the trampoline's read-back, and handles a run that breaks it as for IA32_DEBUGCTL. A SHUTDOWN exit is the
+    exception: its save area is undefined, so the backend reads nothing there and puts back the value from before the
+    entry, with the rest of the state.
   - **A child that wasn't halted doesn't come back halted,** since the view has no halted state.
   - **Registers that aren't well-formed read 0,** since the view maps only the well-formed ones, as the VMX
     backend's does.
