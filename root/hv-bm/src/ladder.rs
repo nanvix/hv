@@ -77,6 +77,8 @@ pub struct Ladder<'a> {
     pub state: State,
     /// Whether this boot came back from the step's `reboot`, which then passed.
     pub rebooted: bool,
+    /// Whether the step's `poweroff` passed in this boot, which then ends the run.
+    pub powered_off: bool,
     /// The step's index and its attempt that this boot hosts, if any: each attempt starts on a boot
     /// of its own, so that a boot's evidence belongs to one attempt, and a retry gets a clean machine.
     pub hosted: Option<(usize, u32)>,
@@ -100,6 +102,7 @@ impl<'a> Ladder<'a> {
             boot,
             state,
             rebooted: false,
+            powered_off: false,
             hosted: None,
         };
         ladder.state.boots = ladder.boot.seq + 1;
@@ -238,6 +241,7 @@ impl<'a> Ladder<'a> {
             // The last test of the run: the runner powers the machine off at the run's end.
             POWEROFF => {
                 self.state.test += 1;
+                self.powered_off = true;
                 self.finish(Outcome::Passed, None)
             }
             test => Action::Run {

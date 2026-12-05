@@ -69,6 +69,9 @@ fn a_failed_tests_reason_is_its_last_line() {
     assert_eq!(reason(&long).unwrap(), format!("FAIL: {}", "y".repeat(194)));
     let blank = [b"FAIL: late\n".as_slice(), &b" \n".repeat(5_000)].concat();
     assert_eq!(reason(&blank).as_deref(), Some("FAIL: late"));
+    // However long its indentation.
+    let indented = [b"first\n".as_slice(), &[b' '; 5_000], b"FAIL: deep\n"].concat();
+    assert_eq!(reason(&indented).as_deref(), Some("FAIL: deep"));
 }
 
 #[test]
