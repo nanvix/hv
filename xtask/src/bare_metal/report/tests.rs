@@ -596,6 +596,7 @@ fn reports_a_run_that_ended_on_its_plan() {
         ("plan.toml", plan),
         ("state.json", &state),
         ("boot/0000/boot.json", &boot),
+        ("boot/0000/state.json.bad", "{"),
     ];
     let dir = bundle("bad-plan", &files);
     // A plan that doesn't parse still stops the report, unless the run ended on it.
@@ -607,12 +608,14 @@ fn reports_a_run_that_ended_on_its_plan() {
     let facts = facts(&bundle);
     let md = markdown(&facts);
     for part in [
-        "# Bare-metal run `unnamed`\n\n- End: bad-plan\n- Boots: 1\n",
+        "# Bare-metal run `unnamed`\n\n- End: bad-plan\n- Boots: 1\n\
+         - The state didn't parse: boot 0000 keeps it as `state.json.bad`\n",
         "The plan didn't parse, so the run has no steps:\n\n```text\nplan.toml: ",
     ] {
         assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
     }
     let json = serde_json::to_value(&facts).unwrap();
     assert!(json["plan_error"].is_string() && json["max_boots"].is_null());
+    assert_eq!(json["boots"][0]["bad_state"], true);
     fs::remove_dir_all(&dir).unwrap();
 }

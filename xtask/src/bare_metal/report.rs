@@ -211,6 +211,13 @@ fn markdown(facts: &Facts) -> String {
         ),
         _ => writeln!(md, "- End: {end}\n- Boots: {boots}"),
     };
+    for boot in facts.boots.iter().filter(|boot| boot.bad_state) {
+        let seq = boot.seq;
+        let _ = writeln!(
+            md,
+            "- The state didn't parse: boot {seq:04} keeps it as `state.json.bad`"
+        );
+    }
     let found = facts.logs.iter().filter_map(|log| log.predictions.as_ref());
     let mismatches: usize = found.map(|found| found.mismatches.len()).sum();
     let _ = writeln!(

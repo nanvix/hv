@@ -84,6 +84,9 @@ pub struct Boot {
     pub journal: Option<String>,
     /// Whether the probe ran in this boot, as its `probe/` directory shows.
     pub probe: bool,
+    /// Whether this boot found a state that didn't parse, which the runner keeps as its
+    /// `state.json.bad`.
+    pub bad_state: bool,
     /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
     #[serde(skip)]
     pub predictions: Option<Predictions>,
@@ -271,6 +274,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
     let followed = text(dir, &format!("boot/{name}/hv.log"), false, problems);
     let journal = text(dir, &format!("boot/{name}/journal.txt"), true, problems);
     let probe = dir.join(format!("boot/{name}/probe")).is_dir();
+    let bad_state = dir.join(format!("boot/{name}/state.json.bad")).is_file();
     let path = format!("boot/{name}/probe/predict.json");
     let mut predictions: Option<Predictions> = probe.then(|| json(dir, &path, problems)).flatten();
     for check in predictions.iter_mut().flat_map(|p| &mut p.checks) {
@@ -285,6 +289,7 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         followed,
         journal,
         probe,
+        bad_state,
         predictions,
     }
 }

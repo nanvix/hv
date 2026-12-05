@@ -797,7 +797,8 @@ limits.
 - the machine's record, scrubbed, for the [table above](#machine-record).
 
 A run that ended because its plan didn't parse (`bad-plan`) keeps that plan as evidence. The report then names the
-run as its state does, shows why the plan didn't parse, and lists no steps, but it still reports the boots.
+run as its state does, shows why the plan didn't parse, and lists no steps, but it still reports the boots. A state
+that didn't parse stays as the `state.json.bad` of the boot that found it, which the report names.
 
 The report keeps model-level identifiers, which debugging needs, and drops serial numbers, UUIDs, asset tags, MAC
 addresses, and devices' serial-number capabilities, so it stays in private storage. A fixture or test made from a
