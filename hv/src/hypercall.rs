@@ -12,13 +12,19 @@
 //! - the root's memory, which hv reaches through its direct map: hv copies the input page in, and
 //!   the output out, only while the table says that the root reaches the frame;
 //! - hv's log ring, for LogRead, and for Stats the counters of the table, of the log, and of the
-//!   exits, and the frame table's census.
+//!   exits, and the frame table's census. After either, hv logs the DMA faults that VT-d recorded,
+//!   up to [`FAULTS_PER_CALL`] a call, so the root's log readers see them.
+//!
+//! The bootstrap processor starts the table once the APs are online and before the root runs
+//! (`start`): it starts the EPT invalidation protocol for the table's partition identifiers, and
+//! the VP directory that DispatchVp reads without the table's lock.
 
 use core::cell::OnceCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use hv_abi::boot::PARTITION_BYTES;
 use hv_abi::diag::{ExitStats, FrameStats, HvStats, PartitionStats, VpStats};
-use hv_abi::hypercall::{PAGE_SIZE, Status};
+use hv_abi::hypercall::{CallCode, Control, PAGE_SIZE, Status};
 use hv_abi::memory::Access;
 use hv_console::ring::LogRing;
 use hv_hypercall::handler::{DiagCalls, MemoryCalls, Model, PartitionCalls, RootPages, VpCalls};
@@ -27,7 +33,9 @@ use hv_hypercall::rep::Clock;
 use hv_hypercall::result;
 use hv_hypercall::vmcall::{self, Return, VmcallRegs};
 use hv_intrinsics::cpu::{self, read_tsc};
-use hv_mm::frames::Census;
+use hv_iommu::iommu::DmaFault;
+use hv_mm::frames::{Census, Frames};
+use hv_partition::partition::Partitions;
 use hv_smp::lock::{Guard, TicketLock, Unconstrained};
 use hv_spec::hypercall::Output;
 use hv_spec::state::State;
@@ -37,11 +45,16 @@ use hv_virt::guest::{Reg, Segment};
 use hv_vmx::block::Block;
 use hv_vmx::cpu::Cpu;
 use hv_vp::root as exits;
+use hv_vp::vps::Children;
 use vstd::prelude::Ghost;
 
-use crate::log::error;
+use crate::log::{error, info};
 use crate::percpu::{MAX_CPUS, PerCpu};
-use crate::{log, memory, stats, stop, tsc};
+use crate::ports::iommu::RootDomain;
+use crate::ports::space::Space;
+use crate::root::RootSpace;
+use crate::shootdown::{self, Generations};
+use crate::{log, memory, stats, stop, tsc, vtd, world};
 
 /// How long one execution of a rep call may run before it continues, in microseconds: about
 /// 50 µs after the exit (docs/PLAN.md §4.8).
@@ -61,6 +74,20 @@ const HYPERVISOR: u32 = 1 << 31;
 /// root runs. A deadline of 0 ticks would still let each execution complete a rep.
 static REP_TICKS: AtomicU64 = AtomicU64::new(0);
 
+/// The most DMA faults that hv logs after one LogRead or Stats call: a device that keeps faulting
+/// refills VT-d's fault records as hv clears them, so the call's work stays bounded, and the rest
+/// wait for the next call.
+const FAULTS_PER_CALL: usize = 64;
+
+/// The partition table over hv's ports: the children's EPTs, the EPT invalidation protocol's
+/// generations, the root's EPT and identity domain, and the VP directory.
+pub type PartitionTable =
+    Partitions<Space, Generations, RootSpace, RootDomain, Children<Block, world::Frames>>;
+
+/// The partition table, once the bootstrap processor has started it, behind v0's one lock for the
+/// partition, memory, and VP calls.
+pub static PARTITIONS: TicketLock<Option<PartitionTable>, Unconstrained> = TicketLock::new(None);
+
 /// What the dispatcher needs of the partition table besides its calls.
 pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
     /// Whether frame `frame` is RAM that the root reaches: its own, or shared with a child.
@@ -77,6 +104,37 @@ pub trait Table: PartitionCalls + MemoryCalls + VpCalls {
 
     /// The counters of VP `vp` of child `partition`.
     fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status>;
+
+    /// Takes one DMA fault that VT-d recorded, if any, and clears its record. The table refines
+    /// every state after it that it refined before, so it may run anywhere in the hold.
+    fn next_fault(&mut self) -> Option<DmaFault>;
+}
+
+impl Table for PartitionTable {
+    fn root_ram(&self, frame: u64) -> bool {
+        Partitions::root_ram(self, frame)
+    }
+
+    fn counts(&self) -> (u64, u64, u64) {
+        let counts = Partitions::counts(self);
+        (counts.partitions, counts.pool_frames, counts.pool_free)
+    }
+
+    fn census(&self) -> Census {
+        Partitions::census(self)
+    }
+
+    fn partition_stats(&self, pre: Ghost<State>, partition: u64) -> Result<PartitionStats, Status> {
+        Partitions::partition_stats(self, pre, partition)
+    }
+
+    fn vp_stats(&self, pre: Ghost<State>, partition: u64, vp: u32) -> Result<VpStats, Status> {
+        Partitions::vp_stats(self, pre, partition, vp)
+    }
+
+    fn next_fault(&mut self) -> Option<DmaFault> {
+        Partitions::next_fault(self)
+    }
 }
 
 /// hv's copies of a CPU's input and output pages.
@@ -93,17 +151,63 @@ static mut PAGES: [Pages; MAX_CPUS] = [const {
     }
 }; MAX_CPUS];
 
-/// Hands the partition table behind `lock` over to the root's hypercalls, and sets their rep
-/// calls' time bound.
-pub fn start<T: Table>(lock: &TicketLock<Option<T>, Unconstrained>, table: T) {
+/// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
+/// `iommu`, for `cap` partition identifiers, the root's included: the EPT invalidation protocol
+/// for them, with only the root's generation live, the VP directory, without partitions, and the
+/// table, without children; and sets the root's rep calls' time bound. The bootstrap processor
+/// calls it once the APs are online and before the root runs, so before any VMCALL. Stops hv if
+/// what is left of the boot pool can't hold them, or if the table refuses the root's EPT or
+/// identity domain, whose tables must come from hv's own memory.
+#[cfg_attr(
+    feature = "test-shootdown",
+    allow(
+        dead_code,
+        reason = "the shootdown test takes the EPT invalidation protocol, so hv starts no table"
+    )
+)]
+pub fn start(frames: Frames, ept: RootSpace, iommu: RootDomain, cap: u32) {
+    let needed = u64::from(cap) * PARTITION_BYTES;
+    let available = memory::available();
+    if needed > available {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: a partition table of {cap} partitions needs {} KiB of the \
+                 boot pool, which has {} KiB left: lower hv.partitions, or raise hv.reserve_mib",
+                needed / 1024,
+                available / 1024
+            )
+        });
+    }
+    // BootInfo's cap is at most hv-abi's MAX_PARTITIONS, which fits.
+    let ids = cap as u16;
+    let Some(generations) = shootdown::start(ids) else {
+        stop::fatal(|| error!("the EPT invalidation protocol started before the partition table"));
+    };
+    let vps = Children::new(world::start(u64::from(cap)), ids);
+    let Some(table) = Partitions::new(frames, cap as usize, generations, ept, iommu, vps) else {
+        stop::fatal(|| {
+            error!(
+                "hv refuses to start: the root's EPT or identity domain takes tables from frames \
+                 outside hv's own memory"
+            )
+        });
+    };
     bound_reps();
-    let mut guard = lock.lock();
+    let mut guard = PARTITIONS.lock();
     *guard.get_mut() = Some(table);
     guard.unlock();
+    info!("partition table: {cap} partition identifiers, the root's included");
 }
 
 /// Sets the time bound of one execution of a rep call: [`NESTED_REP_BOUND`] under another
 /// hypervisor, else [`REP_BOUND`].
+#[cfg_attr(
+    feature = "test-shootdown",
+    allow(
+        dead_code,
+        reason = "only `start` sets the bound, and the shootdown test starts no table"
+    )
+)]
 fn bound_reps() {
     let microseconds = if cpu::cpuid(1, 0).ecx & HYPERVISOR != 0 {
         NESTED_REP_BOUND
@@ -137,6 +241,7 @@ pub fn vmcall<T: Table>(
         table,
         guard: OnceCell::new(),
     };
+    let diagnostics = reads_diagnostics(Control(regs.rcx).code());
     let (ret, _) = vmcall::handle(
         &mut components,
         &mut deadline,
@@ -146,6 +251,9 @@ pub fn vmcall<T: Table>(
         &mut pages.input,
         &mut pages.output,
     );
+    if diagnostics && matches!(ret, Return::Complete { .. }) {
+        components.log_faults();
+    }
     components.release();
     match ret {
         Return::Ud => return Some(exits::raise_ud(block)),
@@ -168,6 +276,12 @@ fn complete(block: &mut Block, len: u8, rax: u64, fast_out: Option<(u64, u64)>) 
         block.set_reg(Reg::Gpr(8), r8);
     }
     exits::complete(block, len);
+}
+
+/// Whether the VMCALL of call code `code` reads hv's log or counters (LogRead, Stats), after which
+/// hv logs the DMA faults that VT-d recorded.
+fn reads_diagnostics(code: CallCode) -> bool {
+    code == CallCode::LOG_READ || code == CallCode::STATS
 }
 
 /// Runs DispatchVp of VP `vp` of child `partition` from the root vCPU of `cpu`, and returns its
@@ -222,6 +336,18 @@ impl<T: Table> Components<T> {
     fn release(self) {
         if let Some(guard) = self.guard.into_inner() {
             guard.unlock();
+        }
+    }
+
+    /// Logs up to [`FAULTS_PER_CALL`] of the DMA faults that VT-d recorded, under the table's
+    /// hold, which it takes if the call didn't.
+    fn log_faults(&mut self) {
+        let table = self.table_mut();
+        for _ in 0..FAULTS_PER_CALL {
+            let Some(fault) = table.next_fault() else {
+                break;
+            };
+            vtd::log(fault);
         }
     }
 }

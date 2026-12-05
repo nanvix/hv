@@ -7,7 +7,8 @@
 //! of it: the glue only hands it what boot read.
 //!
 //! Once the boot steps that read the table are done with it, it moves into run time's frames,
-//! with the pool that the root deposits frames into for hv's metadata.
+//! with the pool that the root deposits frames into for hv's metadata, which the partition table
+//! takes over.
 
 use hv_boot::info::Layout;
 use hv_boot::regions::Region;
@@ -15,14 +16,9 @@ use hv_mm::frames::{self, PoolSize};
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::hv::DIRECT_BASE;
 use hv_paging::mem::DirectMem;
-use hv_smp::lock::{TicketLock, Unconstrained};
 
 use crate::log::{error, info};
 use crate::{memory, root, stop, validation, vtd};
-
-/// Run time's frames: the frame table and the deposit pool, which [`start`] builds. They're handed
-/// over once, to the partition manager, whose lock then serializes every change to them.
-static FRAMES: TicketLock<Option<frames::Frames>, Unconstrained> = TicketLock::new(None);
 
 /// Builds hv's frame table from the memory map's `regions`, with the ranges that validation found
 /// in `layout` and what `dmar` describes, or stops hv with the range or the record at fault.
@@ -49,9 +45,10 @@ pub fn table(regions: &[Region], layout: &Layout, dmar: &vtd::Dmar) -> FrameTabl
 }
 
 /// Starts run time's frames with the boot `table`, and a deposit pool that holds at most
-/// `deposit_limit` bytes of the root's RAM, or a 64th of it if that is 0. Stops hv if the pool's
-/// free list doesn't fit in what is left of the boot pool.
-pub fn start(table: FrameTable, deposit_limit: u64) {
+/// `deposit_limit` bytes of the root's RAM, or a 64th of it if that is 0, and returns them for the
+/// partition table, whose lock then serializes every change to them. Stops hv if the pool's free
+/// list doesn't fit in what is left of the boot pool.
+pub fn start(table: FrameTable, deposit_limit: u64) -> frames::Frames {
     let root = table.count(Owner::Root, table.frames());
     let PoolSize {
         capacity,
@@ -75,7 +72,5 @@ pub fn start(table: FrameTable, deposit_limit: u64) {
     // uses a frame that the pool frees or hands back. `new` adopts nothing. The offset isn't
     // `memory::virt(0)`, which is still the entry identity map's here, before `paging::enter`.
     let direct = unsafe { DirectMem::new(DIRECT_BASE) };
-    let mut guard = FRAMES.lock();
-    *guard.get_mut() = Some(frames::Frames::new(table, capacity as usize, direct));
-    guard.unlock();
+    frames::Frames::new(table, capacity as usize, direct)
 }

@@ -127,13 +127,26 @@ pub struct Root {
 }
 
 /// The bare-metal USB image's layout (`cargo xtask image usb`): the `[root]` disk with the
-/// scenario's ESP in place of its own, as one disk.
+/// scenario's ESP in place of its own, then the HVCHILD and HVRESULTS partitions, as one disk.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Usb {
     /// The bus that QEMU attaches the disk to.
     #[serde(default)]
     pub bus: Bus,
+    /// The disk image that HVCHILD holds, relative to the repository root, such as
+    /// `target/images/child.raw`. Without it, the disk has no HVCHILD.
+    pub child: Option<String>,
+    /// The size of HVRESULTS, in MiB.
+    #[serde(default = "Usb::default_results_mib")]
+    pub results_mib: u64,
+}
+
+impl Usb {
+    /// HVRESULTS's size by default: the smallest, which holds a scenario's few files.
+    fn default_results_mib() -> u64 {
+        64
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -234,6 +247,11 @@ impl Scenario {
         ensure!(
             scenario.usb.is_none() || scenario.root.is_some(),
             "a [usb] scenario needs a [root] disk, which the USB disk is made from"
+        );
+        // As `cargo xtask image usb --results-gib` allows: 64 MiB to 64 GiB.
+        ensure!(
+            (scenario.usb.as_ref()).is_none_or(|usb| (64..=64 << 10).contains(&usb.results_mib)),
+            "[usb] results-mib is HVRESULTS's size in MiB, from 64 to 65536"
         );
         for feature in &scenario.hv_features {
             ensure!(
