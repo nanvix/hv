@@ -231,7 +231,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.hold_tables(t2, st, st2, s, s2, caps, eptp, eptp2),
             s.local.contains_key(d),
             s2.local.contains_key(d),
-            self.cpu_ok(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
+            self.cpu_ok::<EptCache>(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
             tr.ok(caps, eptp2),
             tl.ok(tr),
             self.hold_timeline(t2, s, tl),
@@ -401,7 +401,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             self.hold_tables(t2, st, st2, s, s2, caps, eptp, eptp2),
             s.local.contains_key(d),
             s2.local.contains_key(d),
-            self.cpu_ok(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
+            self.cpu_ok::<EptCache>(s.local[d], s.gens, (tr.tlbs)(0), self.dead(), caps, eptp),
             tr.ok(caps, eptp2),
             tl.ok(tr),
             self.hold_timeline(t2, s, tl),
@@ -411,19 +411,23 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             forall|q: nat, g: nat| #[trigger]
                 s2.local[d].tlb.contains((q, g)) ==> t2.same_partition(*self, q),
         ensures
-            t2.cpu_ok(s2.local[d], s2.gens, (tr.tlbs)(tr.len), t2.dead(), caps, eptp2),
+            t2.cpu_ok::<EptCache>(s2.local[d], s2.gens, (tr.tlbs)(tr.len), t2.dead(), caps, eptp2),
     {
         let l0 = s.local[d];
         let l2 = s2.local[d];
         let tlb2 = (tr.tlbs)(tr.len);
         // The tags: each pair at the start is of one of self's partitions, whose pointer stays.
-        assert forall|r: u64| paired(l0, eptp, r) implies #[trigger] paired(l0, eptp2, r) by {
+        assert forall|r: u64| paired::<EptCache>(l0, eptp, r) implies #[trigger] paired::<EptCache>(
+            l0,
+            eptp2,
+            r,
+        ) by {
             let (q, g) = choose|q: PartitionId, g: nat| #[trigger]
                 l0.tlb.contains((q, g)) && eptrta(eptp(q)) == r;
             self.lemma_pair_live(st, s, d, q, g);
             assert(l0.tlb.contains((q, g)));
         }
-        assert(tags_paired(l0, (tr.tlbs)(0), eptp2));
+        assert(tags_paired::<EptCache>(l0, (tr.tlbs)(0), eptp2));
         assert(runs_paired(l0)) by {
             assert(l0.ok(s.gens, s.last));
         }
@@ -431,7 +435,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         // A partition that the CPU holds no pair of: nothing under its root.
         t2.lemma_roots();
         assert forall|p: PartitionId| #[trigger]
-            l2.clean(p) && t2.ept_partition(p) implies tlb_clean(tlb2, eptp2(p)) by {
+            l2.clean(p) && t2.ept_partition(p) implies tlb_clean::<EptCache>(tlb2, eptp2(p)) by {
             assert forall|q: PartitionId, g: nat| #[trigger] l2.tlb.contains((q, g)) implies eptrta(
                 eptp2(q),
             ) != eptrta(eptp2(p)) by {
@@ -439,7 +443,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 assert(q != p);
                 assert(t2.ept_root(q) != t2.ept_root(p));
             }
-            lemma_unpaired(l2, tlb2, eptp2, p);
+            lemma_unpaired::<EptCache>(l2, tlb2, eptp2, p);
         }
         // Each live pair.
         assert forall|p: PartitionId, g: nat| #[trigger]

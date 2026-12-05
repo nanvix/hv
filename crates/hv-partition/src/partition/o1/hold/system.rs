@@ -111,7 +111,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
         ensures
             t2.cpus_ok(s2, trace_ends(trs), caps, eptp2),
     {
-        assert forall|c: CpuId| #[trigger] s2.local.contains_key(c) implies t2.cpu_ok(
+        assert forall|c: CpuId| #[trigger] s2.local.contains_key(c) implies t2.cpu_ok::<EptCache>(
             s2.local[c],
             s2.gens,
             trace_ends(trs)(c),
