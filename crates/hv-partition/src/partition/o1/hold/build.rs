@@ -17,9 +17,9 @@
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::{EptCaps, eptrta};
 use hv_hwspec::tlb::{TlbContext, TlbState};
-use hv_paging::ept::cache::{dead_ok, dropped};
-use hv_paging::ept::trace::dead_at;
-use hv_paging::table::spec::agrees;
+use hv_paging::cache::trace::dead_at;
+use hv_paging::ept::cache::dead_ok;
+use hv_paging::table::spec::{agrees, dropped};
 use hv_shootdown::protocol::{Local, Phase, ShootdownProtocol};
 use hv_spec::prim::*;
 use vstd::prelude::*;
@@ -316,7 +316,13 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 |t: u64|
                     exists|k: int|
                         self.ept_history(p).len() - 1 <= k < t2.ept_history(p).len() - 1
-                            && #[trigger] dropped(t2.ept_history(p), k, eptrta(eptp2(p)), t),
+                            && #[trigger] dropped::<Ept>(
+                            t2.ept_history(p),
+                            k,
+                            eptrta(eptp2(p)),
+                            4,
+                            t,
+                        ),
             )
     }
 
@@ -334,20 +340,23 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
                 let tl = self.timeline(t2, s, at);
                 let dead2 = self.hold_drops(t2, eptp2);
                 forall|p: PartitionId, k: int, t: u64|
-                    (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped(
+                    (tl.kept)(p) && (tl.n)(p) <= k < (tl.n2)(p) && #[trigger] dropped::<Ept>(
                         t2.ept_history(p),
                         k,
                         eptrta(eptp2(p)),
+                        4,
                         t,
                     ) ==> dead2(p).contains(t)
             }),
     {
         let dead2 = self.hold_drops(t2, eptp2);
         assert forall|p: PartitionId, k: int, t: u64|
-            self.ept_history(p).len() - 1 <= k < t2.ept_history(p).len() - 1 && #[trigger] dropped(
+            self.ept_history(p).len() - 1 <= k < t2.ept_history(p).len() - 1
+                && #[trigger] dropped::<Ept>(
                 t2.ept_history(p),
                 k,
                 eptrta(eptp2(p)),
+                4,
                 t,
             ) implies dead2(p).contains(t) by {
             lemma_addresses(t);
@@ -386,7 +395,7 @@ impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: V
             t2.ept_history(p)[(tlb.at)(p, j)],
         ) && dead_ok(
             (both.pm)(j),
-            dead_at(
+            dead_at::<Ept>(
                 t2.ept_history(p),
                 (tlb.n)(p),
                 (tlb.at)(p, j),
