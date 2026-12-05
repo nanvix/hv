@@ -30,6 +30,17 @@ RIP and decodes it itself, as KVM does on CPUs without next-RIP:
   - On AMD, LOCK MOV CR0 is the alternate encoding of MOV CR8, so a CR8 exit may carry LOCK.
 - **Refusal:** if the fetch fails, or the bytes aren't an instruction of the kind that the exit names, the exit is
   unsupported. The guest runs no further, and nothing outside it is affected.
+- **Checks that the intercept comes before:** some intercepts precede an invalid LOCK's #UD, or the checks of the
+  CPL and of virtual-8086 mode, which VMX makes before its exits (Table 15-7; hv-hwspec's
+  `svm::intercepts::lock_may_exit` and `privilege_may_exit`). For an instruction that hv completes, the backend
+  makes those checks itself and injects the exception: #UD for a LOCK that the decoded instruction can't take, and
+  XSETBV's #GP above CPL 0 or in virtual-8086 mode and #UD with CR4.OSXSAVE clear. So hv's handlers see only the
+  exits that VMX reports. The instructions that hv refuses get #UD anyway, VMMCALL reaches the hypercall path from
+  any CPL as VMCALL does on VMX, and IRET's exit only starts a step, which runs IRET with its own checks. IN and OUT
+  can carry LOCK too, since §15.10.2 checks only the virtual-8086, IOPL, and TSS-bitmap exceptions first. So on an
+  IOIO exit the backend fetches the bytes before the opcode, which EXITINFO2's next RIP bounds, and checks them with
+  the decoder's prefix rules: a LOCK gets #UD, and a fetch that fails makes the exit unsupported. A one-byte IN or
+  OUT has no prefix, and needs no fetch.
 - **Stability:** the fetch reads the guest's memory after the exit, so another VP, or a child's VMM, can rewrite the
   instruction in between, which is cross-modifying code without the synchronization that the architecture asks for.
   The decoder may then see other prefixes or operands of the same kind. hv completes the instruction that the
@@ -76,16 +87,18 @@ instructions as on VMX.
     not only after a branch, and no injection planned. #DB, the guest's other exceptions, and physical interrupts
     are intercepted for it, so nothing is delivered with the step's TF in its frame. Afterwards the backend puts the
     guest's own IA32_DEBUGCTL back, and its TF too, unless the stepped instruction loaded RFLAGS itself (IRET, POPF,
-    or SYSRET), whose TF stays; and it clears from DR6 only the single-step bit that a trap of its own set. The
-    backend decodes the instruction first, and steps only one that can't observe or keep what the step changed: its
-    trap comes right after it, and it neither saves an RFLAGS image that the guest can read later nor reads or
-    writes IA32_DEBUGCTL:
-    - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, or a far CALL or JMP outside long mode, which
-      save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next instruction; RDMSR or
-      WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; nor anything while the guest's
-      own TF and BTF are both set. That window then waits for the run's next exit;
+    or SYSRET in 64-bit code, `insn::loads_rflags`), whose TF stays; and it clears from DR6 only the single-step bit
+    that a trap of its own set. The backend decodes the instruction first, and steps only one that can't observe or
+    keep what the step changed: its trap comes right after it, and it neither saves an RFLAGS image that the guest
+    can read later nor reads or writes IA32_DEBUGCTL:
+    - in the interrupt shadow, it doesn't step PUSHF, SYSCALL, INT n, INT3, INTO, ICEBP, or a far CALL or JMP outside
+      64-bit code, which save an image or can switch tasks; MOV SS or POP SS, which hold the trap past the next
+      instruction; RDMSR or WRMSR, which could read or write IA32_DEBUGCTL while the step holds BTF clear; fetched
+      bytes that hold fewer than three after their prefixes, or a prefix where the opcode should be, as after a
+      misplaced REX; nor anything while the guest's own TF and BTF are both set. That window then waits for the run's
+      next exit. hv-hwspec's `insn::step_skip` classifies them by opcode;
     - an IRET is a branch that saves no image, so it's stepped, except one that returns from a task (NT set, outside
-      long mode), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
+      64-bit code), which saves EFLAGS in the outgoing TSS. v0 refuses that one as unsupported, as it refuses LMSW's
       memory forms: no guest that hv runs in v0 switches tasks.
 
     A guest that rewrites the instruction between that decode and the step, without the synchronization that the
