@@ -8,7 +8,8 @@ use hv_bm_format::prevlog::{CAPACITY, HEADER, MAGIC, PAGES, SIZE, VERSION};
 
 use super::super::bundle::Bundle;
 use super::super::hvlog::Source;
-use super::{facts, markdown, write};
+use super::super::predict::Comparison;
+use super::{comparison, facts, markdown, write};
 
 const PLAN: &str = r#"
 format = 1
@@ -488,11 +489,20 @@ fn finds_each_boot_of_hvs_log() {
     );
     assert_eq!(found.unknown, ["bootinfo"]);
     let md = markdown(&facts);
+    let predicted = format!("`dmar-present`: the probe predicts that hv stops on `{refusal}`");
     for line in [
-        format!("- Boot 0001 stopped (boot 0002's copy): {refusal}"),
+        "- Mismatches with the probe's predictions: 4".to_owned(),
+        format!(
+            "- Boot 0001 stopped (boot 0002's copy): {refusal}\n  - As boot 0000's probe predicts."
+        ),
         "- Boot 0002: hv stopped before it took the persistent log region over".to_owned(),
+        format!(
+            "  - Mismatch with boot 0000's probe: {predicted}, but hv stopped before its persistent log started"
+        ),
         format!("- Boot 0004 stopped (boot 0005's copy): {panic}"),
         "- Boot 0005: no stop, and 0 errors (hv.log)".to_owned(),
+        format!("  - Mismatch with boot 0000's probe: {predicted}, but hv didn't stop"),
+        "  - The probe couldn't tell whether every CPU runs children.".to_owned(),
     ] {
         assert!(md.contains(&line), "{line}\n\nnot in:\n{md}");
     }
@@ -527,4 +537,30 @@ fn compares_each_boot_with_the_last_probe_only() {
     assert_eq!(facts.logs[0].source, Some(Source::NextCopy));
     assert!(facts.logs[0].predictions.is_none());
     fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shows_what_a_log_may_have_lost() {
+    let mut md = String::new();
+    let found = Comparison {
+        unseen: vec!["survey-smt".into()],
+        children_on_every_cpu: Some(true),
+        ..Comparison::default()
+    };
+    comparison(&mut md, &found);
+    let line = "  - Unseen, as hv overwrote records that may hold them: `survey-smt`\n";
+    assert_eq!(md, line);
+}
+
+#[test]
+fn lists_the_cpus_without_children() {
+    let mut md = String::new();
+    let found = Comparison {
+        children_on_every_cpu: Some(false),
+        cpus_without_children: vec![(6, Some(3)), (9, None)],
+        ..Comparison::default()
+    };
+    comparison(&mut md, &found);
+    let cpus = "  - CPUs without children: x2APIC ID 6 (hv's CPU 3), x2APIC ID 9\n";
+    assert_eq!(md, format!("  - As boot 0000's probe predicts.\n{cpus}"));
 }
