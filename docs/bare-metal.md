@@ -423,9 +423,12 @@ boot, the runner loads the `msr` module before its first test, for the probe.
 
 | A test | When |
 |---|---|
-| Passes | It exits with status 0 |
+| Passes | It exits with status 0 before the step's deadline |
 | Fails | It exits with any other status. Its reason is the last line of its output that isn't blank, so a test prints why it failed last |
-| Times out | It runs past the step's deadline, `step_started` plus `timeout_minutes`: the runner sends its process group SIGTERM, and SIGKILL 10 s later |
+| Times out | It runs to the step's deadline, `step_started` plus `timeout_minutes`: the runner sends its process group SIGTERM, and SIGKILL 10 s later |
+
+Once a test's own process ends, whatever is left of its process group, such as a helper that it started, gets
+SIGTERM, and SIGKILL 10 s later.
 
 | Environment variable | Value |
 |---|---|
