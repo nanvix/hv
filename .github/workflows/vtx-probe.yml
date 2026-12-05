@@ -128,10 +128,11 @@ jobs:
               fi
             done
             echo "- $name: $through of 5 boots through the firmware" | tee -a "$probe"
-            if [[ $name != ubuntu && $through -gt $best_count ]]; then best=$name best_count=$through; fi
+            if [[ $name == *-smm-off && $through -gt $best_count ]]; then best=$name best_count=$through; fi
           }
           variant ubuntu ubuntu ""
           variant ubuntu-smm-off ubuntu "-machine smm=off"
+          variant qemu-edk2 qemu-edk2 ""
           variant qemu-edk2-smm-off qemu-edk2 "-machine smm=off"
           echo "$best" >"$RUNNER_TEMP/best"
 
@@ -151,6 +152,10 @@ jobs:
             *) fw=ubuntu best=ubuntu-smm-off ;;
           esac
           echo "- scenarios on $best:" | tee -a "$probe"
+          # The payloads' `nested` expects hv to hide MONITOR, which it does only where the outer
+          # hypervisor forces MWAIT and MONITOR exiting (WHPX); KVM's nested VMX doesn't.
+          sed -i 's/ nested / /' tests/scenarios/vmx-root-payloads/hv.toml
+          echo "  (the payloads run without \`nested\`)" | tee -a "$probe"
           for scenario in boot-smoke smp-smoke vmx-smoke child-smoke root-smoke vmx-root-payloads \
             shootdown-smoke root-dma-isolation vmx-root-payloads-smt; do
             start=$SECONDS
@@ -171,6 +176,7 @@ jobs:
               {
                 grep -m 3 -E '^error|missing|timed out' "$RUNNER_TEMP/logs/$scenario.out" | cut -c1-200 | sed 's/^/    xtask> /'
                 tail -n 6 "$log" 2>/dev/null | cut -c1-160 | sed 's/^/    hv> /'
+                grep -m 6 '^FAIL' "target/qemu/$scenario/root.log" 2>/dev/null | cut -c1-160 | sed 's/^/    root> /' || true
                 tail -n 4 "target/qemu/$scenario/root.log" 2>/dev/null | cut -c1-160 | sed 's/^/    root> /'
               } | tee -a "$probe" || true
             fi
