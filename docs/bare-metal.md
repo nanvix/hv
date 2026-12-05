@@ -877,6 +877,8 @@ limits.
 
 - each step's result, with its boots, its time, and its first error;
 - for a run that came from a self-update, its manifest's SHA-256, which the owner's approval names;
+- for each boot of hv, its log, from the next boot's copy of the persistent log region or else `hv.log`, and what
+  stopped hv, which it finds as the runner finds `boot.json`'s `reason`, by hv's fatal-report marker;
 - the probe's predicted refusals against those that hv logged, with each mismatch first, since it's a bug in one or
   the other;
 - for each failure, the decoded logs around it, and the facts that the failing check reads;
