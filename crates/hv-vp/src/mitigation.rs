@@ -972,7 +972,9 @@ const _: () = assert!(
 
 // Intel's likewise: of the bits about speculation that hv reads in leaf 7's EDX, a child's CPUID
 // offers the controls of IA32_SPEC_CTRL and MD_CLEAR, and in leaf 7.2's EDX the controls and
-// MCDT_NO, all of which Enumerated::runs_children compares.
+// MCDT_NO, all of which Enumerated::runs_children compares. These checks can't see a fact about
+// speculation that hv doesn't read: one that a later offer adds, in leaf 7's EDX or another leaf,
+// joins offered_facts and the checks here, and Enumerated too for another leaf.
 const _: () = assert!(
     hv_abi_verus::policy::LEAF_7_0_OFFERED[3]
         & (SPEC_CTRL_MSR | MD_CLEAR | L1D_FLUSH | ARCH_CAPABILITIES)
