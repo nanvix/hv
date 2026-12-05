@@ -418,21 +418,71 @@ impl Known {
         self.segments = Some(s);
     }
 
-    /// Drops the copies of the guest state, before `run` writes it.
-    pub(super) fn forget_guest(&mut self)
+    /// Takes the copy of the guest-state fields that `GuestRegs` holds out, before `run` writes
+    /// them: the VMCS holds the copy, if there's one.
+    pub(super) fn take_regs(&mut self) -> (r: Option<GuestRegs>)
         ensures
             final(self).fields() == old(self).fields(),
-            final(self).stable == old(self).stable,
-            final(self).host == old(self).host,
             final(self).regs is None,
+            r == old(self).regs,
+            r matches Some(g) ==> super::spec::regs_known(old(self).fields(), g),
+    {
+        proof {
+            use_type_invariant(&*self);
+        }
+        let r = self.regs;
+        self.regs = None;
+        r
+    }
+
+    /// Whether the VMCS holds guest segment registers `s` (`spec::segments_known`).
+    pub(super) fn knows_segments(&self, s: &GuestSegments) -> (r: bool)
+        ensures
+            r ==> super::spec::segments_known(self.fields(), *s),
+    {
+        proof {
+            use_type_invariant(self);
+        }
+        match &self.segments {
+            Some(copy) => same_segments(copy, s),
+            None => false,
+        }
+    }
+
+    /// Drops the copy of the guest segment registers, before `run` writes them.
+    pub(super) fn forget_segments(&mut self)
+        ensures
+            final(self).fields() == old(self).fields(),
             final(self).segments is None,
     {
         proof {
             use_type_invariant(&*self);
         }
-        self.regs = None;
         self.segments = None;
     }
+}
+
+/// Whether `a` and `b` are the same segment register.
+fn same_seg(a: &SegKey, b: &SegKey) -> (r: bool)
+    ensures
+        r == (*a == *b),
+{
+    a.selector == b.selector && a.base == b.base && a.limit == b.limit && a.access_rights
+        == b.access_rights
+}
+
+/// Whether `a` and `b` are the same segment registers.
+fn same_segments(a: &GuestSegments, b: &GuestSegments) -> (r: bool)
+    ensures
+        r == (*a == *b),
+{
+    same_seg(&a.es, &b.es) && same_seg(&a.cs, &b.cs) && same_seg(&a.ss, &b.ss) && same_seg(
+        &a.ds,
+        &b.ds,
+    ) && same_seg(&a.fs, &b.fs) && same_seg(&a.gs, &b.gs) && same_seg(&a.ldtr, &b.ldtr) && same_seg(
+        &a.tr,
+        &b.tr,
+    )
 }
 
 } // verus!

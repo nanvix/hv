@@ -12,7 +12,7 @@
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::entry::vm_entry_checks_pass;
-use hv_hwspec::vmx::guest::{Segment, guest_state_ok};
+use hv_hwspec::vmx::guest::{Segment, VmcsGuest, guest_state_ok};
 use hv_hwspec::vmx::host::host_state_ok;
 use hv_intrinsics::vmx;
 use hv_spec::theorems::t8_vm_entry_validity;
@@ -21,12 +21,13 @@ use vstd::prelude::*;
 use super::known::{GuestRegs, GuestSegments, HostKey, Known, Stable};
 use super::spec::{
     Entry, control_writes, entered, entry, entry_writes, guest_writes, host_key, host_known,
-    host_of, host_writes, made, passes, ran, regs_key, regs_known, regs_writes_a, regs_writes_b,
-    regs_writes_c, regs_writes_d, segment_writes, segments_key, segments_known, stable_key,
-    stable_known, stable_of, writes,
+    host_of, host_writes, made, passes, ran, regs_key, regs_known, regs_known_b, regs_known_c,
+    regs_known_d, regs_writes_a, regs_writes_b, regs_writes_c, regs_writes_d, segment_writes,
+    segments_key, segments_known, segments_of, segments_writes, stable_key, stable_known,
+    stable_of, writes,
 };
 use super::{Exit, NotRun};
-use crate::vmcs::{Checked, Vmcs, field};
+use crate::vmcs::{Checked, Unchecked, Vmcs, field};
 
 verus! {
 
@@ -405,6 +406,45 @@ pub proof fn lemma_guest_writes_parts(w: Map<u32, u64>, v: Vmcs)
     reveal(regs_writes_b);
     reveal(regs_writes_c);
     reveal(regs_writes_d);
+}
+
+/// The first part of `write_regs`' writes keeps what the VMCS holds of the other three.
+pub proof fn lemma_regs_a_keeps(m: Map<u32, u64>, g: VmcsGuest, u: Unchecked, r: GuestRegs)
+    ensures
+        regs_known_b(m, r) ==> regs_known_b(regs_writes_a(m, g, u), r),
+        regs_known_c(m, r) ==> regs_known_c(regs_writes_a(m, g, u), r),
+        regs_known_d(m, r) ==> regs_known_d(regs_writes_a(m, g, u), r),
+{
+    reveal(regs_writes_a);
+}
+
+/// The second part of `write_regs`' writes keeps what the VMCS holds of the last two.
+pub proof fn lemma_regs_b_keeps(m: Map<u32, u64>, g: VmcsGuest, u: Unchecked, r: GuestRegs)
+    ensures
+        regs_known_c(m, r) ==> regs_known_c(regs_writes_b(m, g, u), r),
+        regs_known_d(m, r) ==> regs_known_d(regs_writes_b(m, g, u), r),
+{
+    reveal(regs_writes_b);
+}
+
+/// The third part of `write_regs`' writes keeps what the VMCS holds of the last one.
+pub proof fn lemma_regs_c_keeps(m: Map<u32, u64>, g: VmcsGuest, r: GuestRegs)
+    ensures
+        regs_known_d(m, r) ==> regs_known_d(regs_writes_c(m, g), r),
+{
+    reveal(regs_writes_c);
+}
+
+/// A VMCS that holds shadow `v`'s guest segment registers gets nothing from `v`'s segment writes.
+/// `write_segments` skips them on this.
+pub proof fn lemma_segments_known(w: Map<u32, u64>, v: Vmcs)
+    requires
+        segments_known(w, segments_of(v)),
+    ensures
+        segments_writes(w, v) == w,
+{
+    reveal(segment_writes);
+    assert(segments_writes(w, v) =~= w);
 }
 
 /// A write to a field other than one that `GuestRegs` holds keeps the copy of them.
