@@ -8,8 +8,28 @@ use vstd::prelude::*;
 use super::spec::*;
 use super::*;
 use crate::format::{fits, page_size};
+use crate::hv::PAT;
 
 verus! {
+
+/// The entry of hv's PAT that `pat_of` picks for `m` is one of its eight, and holds `m`.
+pub(super) proof fn lemma_pat_of(m: MemType)
+    ensures
+        pat_of(m) < 8,
+        MemType::of_code(pat_code(pat_of(m))) == Some(m),
+{
+    let p = PAT;
+    assert({
+        &&& (p >> 0u64) & 0xff == 6
+        &&& (p >> 8u64) & 0xff == 4
+        &&& (p >> 24u64) & 0xff == 0
+        &&& (p >> 32u64) & 0xff == 1
+        &&& (p >> 40u64) & 0xff == 5
+    }) by (bit_vector)
+        requires
+            p == 0x0007_0501_0007_0406u64,
+    ;
+}
 
 /// Decoding hv's encoding of an entry gives the entry back.
 pub(super) proof fn lemma_encoding(e: Entry<Attrs>, level: nat)

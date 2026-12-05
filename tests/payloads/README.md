@@ -44,6 +44,10 @@ RAM that it may use (in hv's pool, above RAM, mapped by a child, another VP's, o
 and a run page can't be mapped or deposited; a page that one child maps stays out of another; and
 after that a new child still gets a VP and a mapping, and hv's pool gives back exactly the
 deposited pages.
+The `dma` case runs only on a machine with QEMU's `edu` device, as in `root-dma-isolation`. It copies
+a page of the root's to another by the device's DMA, then deposits the second page and aims a DMA
+read and a DMA write at it: VT-d blocks both, and the case finds hv's report of each fault in hv's
+log. Once withdrawn, the page takes the device's DMA again.
 
 ## Command line
 
@@ -53,6 +57,7 @@ deposited pages.
 | `console=ttyS<n>` | The console, COM1 to COM4 as Linux numbers them, optionally followed by `,` and the UART settings (default `ttyS1`, COM2: under hv, COM1 is hv's) |
 | `chain` | Booted through PVH, boot the PVH loader's first module, the payload's own flat image, through the Linux boot protocol at 16 MiB, as hv's root loader would, instead of running the cases. The payload that boots runs them |
 | `nested` | With `env=hv`: hv runs under another hypervisor, as in QEMU, where it hides MONITOR and MWAIT from the root |
+| `partitions=<n>` | With `env=hv`: the partition cap, the root's included, that hv.toml gives hv, which hv's limits leaf reports (default 256, hv.toml's) |
 
 The payload ignores every other word.
 

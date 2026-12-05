@@ -1,0 +1,250 @@
+# The SVM backend (M8)
+
+Plan: §9.4 `svm-backend`, §7.6 (CI under TCG), and §2's SVM backend decision; the probe's results
+([nested-svm-probe.md](../nested-svm-probe.md)); the [virtualization interface](virtualization-interface.md) that this
+backend implements.
+
+M8 adds a second backend, `hv-svm`, for AMD-V (SVM). It implements the virtualization interface's traits as they
+stand, so the run loop, exit routing, event planning, INIT/SIPI, and their proofs serve SVM unchanged. Four choices
+shape it:
+- **No optional assists** (owner, 2026-12-03). The backend does without next-RIP saving, decode assists, flushes by
+  ASID, and virtual NMIs, on hardware too. QEMU's TCG lacks all four, so one code path runs everywhere, and CI runs
+  the SVM scenarios under TCG. The probe showed that TCG runs nested SVM with nested paging.
+- **Verified like the VMX backend.** `hv-svm` proves the interface's contracts against new hardware models of SVM in
+  `hv-hwspec`, and checks the state that each exit saved, so no contract rests on a trusted assumption about the
+  processor. The trusted base grows only by SVM's instruction wrappers and the entry trampoline.
+- **Parallel to the DispatchVp chain** (owner, 2026-12-04). M8 runs on the AMD development host, whose WHPX gives
+  QEMU guests nested SVM. It changes no interface that the chain uses: whatever SVM needs beyond the interface stays
+  inside `hv-svm`, and the few cross-line items wait for the chain ([below](#open-points)).
+- **Mitigations first** (2026-12-04). No guest but hv's own test guests runs under SVM, neither the root nor a
+  child, until hv's speculation mitigations for AMD land ([the gate](#open-points)).
+
+## Components
+
+```mermaid
+flowchart TB
+    CORE["hv core: run loop, exit handlers, INIT/SIPI, partitions"]
+    IF["hv-virt: the virtualization interface"]
+    VMX["hv-vmx: VMCS, EPT, INVEPT/INVVPID"]
+    SVM["hv-svm: VMCB, NPT, ASIDs (M8)"]
+    HW[("hv-hwspec: VMX models;<br/>SVM models (M8)")]
+    PG["hv-paging: EPT and NPT formats"]
+    GA["hv-guest: guest page walker"]
+    INT["hv-intrinsics: VMX and SVM<br/>instruction wrappers (trusted)"]
+    IOMMU["hv-iommu: VT-d; AMD-Vi (later in M8)"]
+    CORE --> IF
+    IF --> VMX
+    IF --> SVM
+    VMX -. "proved against" .-> HW
+    SVM -. "proved against" .-> HW
+    SVM --> PG
+    SVM --> GA
+    SVM --> INT
+    CORE --> IOMMU
+```
+
+## How the interface maps onto SVM
+
+| Part | SVM | Without the assists |
+|---|---|---|
+| Capabilities | CPUID 8000_0001h (SVM) and 8000_000Ah (nested paging required, the ASID count), VM_CR (SVMDIS, LOCK) | Nothing relies on next-RIP, decode assists, flush by ASID, vNMI, or VMCB clean bits; next-RIP is only written, where a CPU has it ([events](svm-events-and-paging.md#events-without-virtual-nmis)) |
+| Control block | One VMCB per VP: its control area (intercepts, EVENTINJ, V_INTR, TSC_OFFSET, ASID, TLB_CONTROL, nested root) and save area, plus the state that VMRUN doesn't load | — |
+| Processor | Per CPU: EFER.SVME, the host save area (VM_HSAVE_PA), and a host VMCB for the state that VMLOAD and VMSAVE move | — |
+| Entry | CLGI, the gate check, VMLOAD, VMRUN, VMSAVE, STGI | — |
+| Exits | The exit code with EXITINFO1/2 and EXITINTINFO | Instruction lengths and CR operands come from decoding the guest's instruction |
+| Events | EVENTINJ; V_IRQ with the VINTR intercept for interrupt windows | NMI blocking tracked by hv, with the IRET intercept as the NMI window |
+| Nested paging | NPT: long-mode page tables over guest-physical addresses, with memory types through hv's PAT | — |
+| Invalidation | ASIDs, and TLB_CONTROL at VMRUN | Fresh ASIDs, and a flush of every ASID when a CPU runs out |
+| AP signals | The x2APIC ICR intercept through the MSR permission map; INIT intercepted | No wait-for-SIPI state: hv parks the CPU, as under nested VMX |
+
+Two pages give the details:
+- [capabilities, control blocks, and exits](svm-control-blocks.md): what the backend offers, the VMCB behind the
+  interface's view, the entry under GIF, and how exits decode;
+- [instruction lengths, events, and nested paging](svm-events-and-paging.md): the decoder that stands in for
+  next-RIP and decode assists, events without virtual NMIs, NPT beside EPT, ASIDs instead of flushes by ASID, and
+  the partition table over the nested format.
+
+## hv-svm
+
+The crate mirrors `hv-vmx`, with specifications, proofs, and tests in their own files:
+
+| Module | Responsibility |
+|---|---|
+| Capabilities | CPUID and VM_CR into the interface's capabilities, the same on every CPU |
+| CPU | Enabling SVM per CPU: EFER.SVME, the host save area, and the host VMCB |
+| VMCB | The typed shadow of the control and save areas, with its layout tested against the APM's tables |
+| Filter | The MSR and I/O permission maps, with verified bit indexing |
+| Offer | The interface's intercepts as intercept vectors, and what a CPU can offer |
+| View | The VMCB shadow and the backend's own state as the interface's view of a block |
+| Block | The control block: typed accessors with exact effects |
+| Checks | VMRUN's consistency checks, exact against the model (T8) |
+| Exits | Exit codes and EXITINFO into normalized exits |
+| Decoder | The instruction fetch and the length and operand decoder |
+| Events | EVENTINJ, EXITINTINFO, the virtual interrupt, and NMI tracking without vNMI |
+| Run | The entry: the gate, VMLOAD, VMRUN, VMSAVE, and reading the exit back |
+| ASIDs | Each CPU's ASIDs: one nested root each, fresh ones for flushes, and generations |
+| Processor | The processor: load, clear, check, enter, and flush |
+
+## Hardware models
+
+`hv-hwspec` gains SVM models from AMD's APM Vol. 2. They follow the APM's structure and hold hardware facts only, as
+the VMX models do; a small capabilities summary is what `hv-svm` turns into the interface's capabilities. Each is a
+new model, so each goes to the owner for approval, in this order:
+1. **Capabilities, enabling SVM, and the VMCB's fields:** CPUID 8000_000Ah, with HOST_MCE_OVERRIDE; EFER.SVME,
+   VM_CR's LOCK and SVMDIS, and the host save area's address (§15.4); and the control and save areas' fields with
+   their widths and meanings. The byte layout stays in `hv-svm`'s tests.
+2. **VMRUN's consistency checks** (§15.5.1, with EVENTINJ's legality, §15.20, and nested paging's, §15.25): the
+   entry-check model, SVM's analog of the VM-entry checks (T8).
+3. **NPT walks, nested page faults, and memory types** (§15.25): the nested walk over the long-mode paging model,
+   where every access is a user access; a nested fault's EXITINFO1 and EXITINFO2; and how a nested leaf's type
+   combines with the MTRRs and with the guest's type. It's shaped with the NPT layer.
+4. **ASIDs and TLB_CONTROL** (§15.16): which translations a VMRUN may use under an ASID, what each TLB_CONTROL value
+   drops, and fresh ASIDs instead of flushes by ASID.
+5. **#VMEXIT:** the guest's state saved, hv's loaded (§15.6), the exit codes (Appendix C), and EXITINFO1/2.
+6. **GIF, EVENTINJ, EXITINTINFO, and the interrupt shadow** (§15.17, §15.20).
+
+## Layers and their interfaces
+
+- **The VMCB layer:** the VMCB shadow, the permission maps, the intercept vectors, the capabilities and CPU
+  enabling, the view, the control block, the decoder, the events, and the processor. Its interface is the
+  virtualization interface: nothing above `hv-virt` sees a VMCB. Toward the NPT layer, it takes a block's nested
+  root (the VMCB's nested CR3, as the EPT pointer is on VMX) and the ASID that each entry runs under.
+- **The nested-format trait and the generic managers:** the trait in `hv-paging`, with EPT as its first instance,
+  and `hv-ept`'s managers generic over it. EPT's behavior and its proofs don't change.
+- **The NPT layer:** the NPT format in `hv-paging` and its instance of the trait, hv's PAT, NPT's meaning in
+  `hv-virt`, the root's identity NPT, the children's NPTs, and the ASIDs.
+- **The models:** `hv-hwspec`'s SVM models, which the layers prove against.
+- **The entry trampoline and the SVM instruction wrappers:** trusted assembly in `hv-intrinsics`, each with a
+  TRUSTED.md row that the orchestrator approves, as VMX's are.
+- **hv's wiring:** choosing the backend at boot from the vendor and CPUID, and handing the processor its memory
+  port.
+
+## Scenarios and CI
+
+Every SVM scenario sets the scenario key `svm`, so one `cargo xtask qemu` command runs it under TCG
+(`-cpu max,+svm,+npt`) in CI and under WHPX (`-cpu host`) on the AMD development host. A scenario passes when its
+guest or hook exits through QEMU's debug-exit port with success and the log lines that its layer's owner names
+appear on COM1.
+- **`svm-probe`:** the probe, as a step of CI's checks. It proves that the hosted runners' QEMU runs nested SVM, and
+  can move to the nightly runs once the stages below run in CI.
+- **hv's SVM stages,** one scenario each, added as their layers land. Earlier ones keep running, so a failure names
+  its layer, and each runs as a step of CI's checks:
+  1. `svm-smoke`: SVM detected and enabled on every CPU, four of them, without a guest;
+  2. `svm-guest`: a flat test guest run through the VMCB layer, without the root (a test feature, like VMX's):
+     CPUID, HLT, and I/O exits, lengths from the decoder, an injected event, and the NMI window from each state that
+     it opens in; then the same guest under NPT, with a nested fault on an unmapped page and a remap with the deferred
+     flush. Like the probe's guests, it runs only code that hv's test build supplies, so it doesn't wait for the
+     mitigations ([open points](#open-points));
+  3. `svm-root-smoke`: the root under SVM, with the root smoke test's checks over the identity NPT, once the
+     mitigations have landed;
+  4. children: the child scenarios gain SVM variants once the DispatchVp chain is on `main`.
+- **TLB behavior:** TCG flushes its TLB at every VMRUN, so CI can't catch a missing flush: a remap's deferred flush
+  shows only where translations stay cached across VMRUNs, and under TCG the NPT stage checks the mapping alone. The
+  WHPX run on the AMD development host checks the flush first; a bare-metal AMD run follows
+  ([bare metal](../bare-metal.md)).
+
+## AMD-Vi
+
+The root's DMA isolation (B5) needs AMD's IOMMU on AMD platforms. It comes later in M8, once the root runs under
+SVM: the IVRS table in `hv-acpi`; device tables, I/O page tables, the command buffer for invalidations, and the
+event log for faults in `hv-iommu`, beside VT-d; and the root's identity domain, which leaves hv's frames out (T2,
+T3, T4). QEMU's AMD IOMMU device lets TCG scenarios exercise it. Until it lands, the SVM scenarios run under QEMU with
+a dev-only override, as VMX's QEMU scenarios do without a catch-all VT-d unit.
+
+## Open points
+
+Some items touch other lines' components, or gate what runs under SVM, so they wait for the DispatchVp chain and for
+their owners' agreement. PLAN.md §9.4 (`svm-backend`) orders them; each names its owners here:
+- **State switching (T6), world-switch:** `hv-vp`'s split of the registers that a child reaches credits CR2, DR0 to
+  DR3, and DR6 to the backend, which `hv-svm` switches by the same contract: CR2 and DR6 through the VMCB, the
+  others in software. What the VM transitions themselves load and save is VMX's model in the split's proofs; under
+  SVM it's the VMCB's save area, without the state that VMLOAD and VMSAVE move. That part becomes a function of the
+  backend. On Zen1 and Zen2, XSAVES may fail to save the XMM registers (AMD's erratum 1386), which Linux avoids by
+  not using XSAVES there, so a child's switch on those CPUs, which uses XSAVES today, avoids it there or runs no
+  children there.
+- **The root's CR policy, root-vmx and hypercall-dispatch:** `hv-partition`'s proofs of the root's CR0 and CR4
+  policy use VMX's CR-exit model. The SVM backend reports a CR write as an exit exactly when VMX would, so those
+  proofs carry over once they rest on the interface's statement of that condition rather than on VMX's model.
+- **The partitions' ports and T4's calls, paging-ept, with root-vmx and hypercall-dispatch:** they become generic over
+  the nested format after the chain, and the root's identity NPT is built against them
+  ([the partition table over the format](svm-events-and-paging.md#the-partition-table-over-the-format)). T4's cache
+  model follows (`hv-paging`'s EPT cache and trace, and `hv-partition`'s CPU invariants), over each backend's model
+  of its processor, with an ASID's nested root as a translation's tag, once the NPT-walk and ASID models exist, and
+  before the root runs under SVM.
+- **The root's machine checks, root-vmx:** under SVM every block intercepts machine checks, so `hv-vp`'s root
+  dispatcher gains the machine-check exit, which goes back to the root as a #MC; the root handles its own, as on
+  VMX.
+- **The hypercall instruction, hv-abi-v0 and hvdrv:** AMD runs VMMCALL; VMCALL raises #UD. `hvdrv`, the root
+  kernel's one caller of hv, uses VMMCALL on AMD, and the ABI says so, a clarification within v0. A child's
+  hypercall page holds VMMCALL on AMD too, whether hv writes it (M7's fast path 0) or the child's VMM does.
+- **The interface's nested types, virt-arch-abstraction:** `hv-virt`'s rights and memory types, which `hv-vp` and
+  `hv-vmx` use, stay `hv-virt`'s own beside the nested-format trait's. Making them one, with the interface's
+  nested-paging trait built on the format trait, waits for the chain.
+- **AMD's leaves and MSRs in the policies, root-vmx (the root's) and world-switch (children's):** the CPUID policies
+  follow Intel's leaves today, and the root's CPUID view passes AMD's 8000_0001h ECX and 8000_0008h EBX through. On
+  AMD, the root's view and a child's also hide SVM (8000_0001h ECX bit 2, and leaf 8000_000Ah), MONITORX (ECX bit
+  29), INVLPGB and TLBSYNC (8000_0008h EBX bit 3), which every VMCB leaves disabled, RDPRU (EBX bit 4), and memory
+  encryption (leaf 8000_001Fh), which v0 doesn't give guests. Every access to the MSR map's third range reaches
+  hv's MSR policy, whose default denial raises #GP, so the root's policy gains a reviewed decision for each AMD MSR
+  that Linux uses at boot, while VM_CR, VM_HSAVE_PA, and the MSRs that set up SMM and memory stay refused to
+  writes. A child's accesses there go to its VMM, as for any MSR that its policy doesn't cover.
+- **T3's statement under SVM, abstract-spec, with hwspec and acpi-root-view** (orchestrator, 2026-12-04,
+  provisional): hv-spec's platform records the backend, and T3's confinement of the root gains AMD's conjuncts
+  under SVM:
+  - hv owns EFER.SVME, as it owns CR4.VMXE on VMX;
+  - the SVM instructions raise #UD for the root, and VMMCALL is its hypercall at CPL 0, with #UD above it, as
+    VMCALL is on VMX;
+  - the AMD MSRs that the root's writes never reach (sealed): VM_CR, VM_HSAVE_PA, the SVM lock key, SMM's base,
+    address, mask, and control, the memory layout (SYSCFG, the top-of-memory registers, the I/O range registers,
+    and the configuration-space base), the microcode loader, CPUID's override registers, the TSC ratio, and SEV's;
+  - the AMD MSR bits that the root never changes (pinned): HWCR's SMM lock and its MCA-status write enable, and the
+    controls that the mitigations gate sets.
+
+  hwspec checks the list against the APM, abstract-spec states it, and acpi-root-view describes the root's AMD
+  policy and proves that it keeps the list, before the root runs under SVM.
+- **The speculation mitigations, a gate, vp-regs, with smp-bringup for the trampoline's parts:** no guest but
+  hv's own test guests runs under SVM until they land, neither the root nor a child. They cover:
+  - hv's protection from indirect branches that a guest trained: Automatic IBRS (EFER.AIBRSE) where the CPU has it,
+    IBRS in its AMD modes otherwise, or another measure that the mitigations' own design justifies;
+  - the return-stack fill after #VMEXIT, and IBPB around VMRUN on both directions of each dispatch (the owner's
+    rule). The VMCB's CLEAR_RAP isn't needed, since no guest of hv's can run SVM;
+  - SRSO;
+  - speculative store bypass: SSBD through IA32_SPEC_CTRL, switched per VP;
+  - TSA, the transient scheduler attacks: VERW, in its memory form, as the last instruction before every child's
+    VMRUN on the CPUs that TSA affects. VERW clears that state only with microcode that has AMD's fix, so what hv
+    does on an affected CPU without it, refusing to run children there or running them exposed, follows the
+    mitigations' rule for missing microcode, which covers every measure here that needs microcode and is still
+    open;
+  - LFENCE serialization, which every fence here relies on: DE_CFG's bit 1 makes LFENCE dispatch-serializing,
+    unless the CPU says it always is;
+  - the leaks of particular families, with the measures that Linux takes: Zenbleed (Zen2, a DE_CFG bit), the stale
+    quotient of a division (Zen1, a harmless division before every child's VMRUN), the spectral chicken (Zen2),
+    FPDSS (Zen1), and Zen2's op-cache isolation.
+
+  The controls that these set at each CPU's start stay set: the root's MSR policy pins them (T3's statement,
+  above).
+
+  As on VMX, the parts that run at each exit protect hv from children, and indirect-branch protection and the
+  IA32_SPEC_CTRL switch cover every guest, so the gate holds the root too. The world switch's page lists the
+  measures CPU by CPU ([speculation mitigations](partitions-and-world-switch.md#speculation-mitigations)).
+  Their first step has `hv-vp`'s mitigation choice read AMD's enumeration (CPUID 8000_0008h's EBX: IBPB, IBRS,
+  STIBP, SSBD, and PSFD) beside Intel's. Until the rest lands, hv's IA32_SPEC_CTRL value on AMD is 0, which is safe
+  only while no guest of that kind runs. The mitigations run before STGI, so no NMI can arrive first, and every path
+  out of a conditional one reaches an LFENCE before hv's first return. TCG can't test them, so WHPX and bare-metal
+  runs check them.
+
+Within the backend:
+- **Child RAM's memory type on NPT:** on a CPU without self-snoop, VMX sets EPT's ignore-PAT for child RAM, which NPT
+  can't. If AMD doesn't keep a child's uncached or write-combining alias of the VMM's write-back mapping coherent,
+  the backend can give a child a write-back guest PAT and keep the PAT that the child writes in a shadow, which has
+  ignore-PAT's effect. The APM's rules for aliased memory types decide whether it's needed.
+- **The manual TLB check:** WHPX's nested SVM puts a hypervisor between hv and the CPU's TLB, so only a bare-metal
+  AMD run checks it fully.
+- **Performance:** the decoder's fetch at every completed exit, and the intercepted CR accesses for owned bits, are
+  v0's costs. Using next-RIP and decode assists where a CPU has them would be a later decision.
+
+Related: [capabilities, control blocks, and exits](svm-control-blocks.md),
+[instruction lengths, events, and nested paging](svm-events-and-paging.md),
+[virtualization interface](virtualization-interface.md),
+[partitions and the world switch](partitions-and-world-switch.md), [memory](memory.md),
+[exits and interrupts](exits-and-interrupts.md), [verification](verification.md), [build and test](build-and-test.md).

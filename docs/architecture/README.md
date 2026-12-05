@@ -98,7 +98,7 @@ flowchart TB
 | IOMMU | VT-d: root identity domain, queued invalidation, fault reporting (AMD-Vi later) | `hv-iommu` |
 | Virtualization interface | Arch-neutral control blocks, exits, nested paging, event injection | `hv-virt` |
 | VMX backend | VMX enable, typed VMCS shadow, VM entry and exit | `hv-vmx` |
-| SVM backend (M8, in progress) | The VMCB's layout; next, SVM enable, the permission maps and intercepts, VMRUN, and hv-virt's control blocks, as `hv-vmx` | `hv-svm` |
+| SVM backend (M8, in progress) | The VMCB's layout, the permission maps, and the intercept vectors; next, SVM enable, VMRUN, and hv-virt's control blocks, as `hv-vmx` | `hv-svm` |
 | VPs and world switch | VP state, run ownership, state switching, mitigations | `hv-vp` |
 | Guest access | Guest page-table walker; guest-memory access | `hv-guest` |
 | vLAPIC (stage B) | hv-resident virtual LAPIC ([vLAPIC](vlapic.md)) | `hv-vlapic` |
@@ -175,6 +175,9 @@ corrupt hv's state (T2, T3, T7, T9). The [threat model](../threat-model.md) deve
 | [exits-and-interrupts.md](exits-and-interrupts.md) | Exit routing, MMIO emulation, interrupt stages A and B, run cancellation | §4.6 |
 | [vlapic.md](vlapic.md) | hv's verified vLAPIC (stage B): moving from stage A, state, inputs and outputs, T5, the SDM choices | §4.6 |
 | [virtualization-interface.md](virtualization-interface.md) | The arch-neutral interface that the VMX and SVM backends implement: capabilities, control blocks and processors, exits and routing, events, nested paging, invalidation, INIT/SIPI signals | §5, §9.4 |
+| [svm-backend.md](svm-backend.md) | The SVM backend (M8) without optional assists: its choices, components, the interface on SVM, `hv-svm`'s layers, hardware models, scenarios, AMD-Vi, and the items that wait for other lines | §7.6, §9.4 |
+| [svm-control-blocks.md](svm-control-blocks.md) | The SVM backend's capabilities, control blocks (the VMCB behind the interface's view), entry under GIF, and exits | §9.4 |
+| [svm-events-and-paging.md](svm-events-and-paging.md) | The SVM backend's instruction lengths without next-RIP, events without vNMI, NPT beside EPT, ASIDs, and the partition table over the nested format | §9.4 |
 | [consoles-and-logging.md](consoles-and-logging.md) | Console ownership, log ring, framebuffer hand-over | §4.7 |
 | [crash-diagnostics.md](crash-diagnostics.md) | The persistent log, the panic screen, the watchdog, machine checks, exit counters | §4.3, §4.7 |
 | [hypercall-interface.md](hypercall-interface.md) | Discovery, calling convention, call classes, privileges, the ABI crate | §4.8 |

@@ -7,12 +7,14 @@
 //! configuration space, or MMIO. It runs as root.
 //!
 //! Each collector writes its records under `--out`, every file whole or not at all:
+//! - `cpuid/cpu<N>.txt`: logical CPU N's CPUID leaves and subleaves;
 //! - `firmware.json`: the firmware's vendor, version, and date, Secure Boot, and the TPM;
 //! - `acpi/<table>.bin` and `acpi.json`: every ACPI table that Linux lists, raw, what hv's checks
 //!   read of them, and the RSDP, the XSDT, and the RSDT from the ACPI regions, with hv's verdicts;
 //! - `summary.json`: each collector's outcome.
 
 mod acpi;
+mod cpu;
 mod firmware;
 mod out;
 mod sys;
@@ -29,6 +31,7 @@ use clap::Parser;
 use serde::Serialize;
 
 use crate::out::Out;
+use crate::sys::{Cpu, Native};
 
 /// Records the machine for hv's bare-metal ladder, read-only.
 #[derive(Parser)]
@@ -48,14 +51,19 @@ pub struct Ctx {
     pub root: PathBuf,
     /// Where the records go.
     pub out: Out,
+    /// CPUID on each CPU.
+    pub cpu: Box<dyn Cpu>,
 }
 
 /// A collector: it writes its records, and fails if it couldn't read or write one.
 type Collector = fn(&Ctx) -> Result<()>;
 
 /// The collectors, by name, in the order they run.
-const COLLECTORS: &[(&str, Collector)] =
-    &[("firmware", firmware::collect), ("acpi", acpi::collect)];
+const COLLECTORS: &[(&str, Collector)] = &[
+    ("cpu", cpu::collect),
+    ("firmware", firmware::collect),
+    ("acpi", acpi::collect),
+];
 
 /// summary.json: each collector's outcome, in the order they ran.
 #[derive(Serialize)]
@@ -76,6 +84,7 @@ fn main() -> ExitCode {
     let ctx = Ctx {
         root: cli.root,
         out: Out::new(cli.out),
+        cpu: Box::new(Native),
     };
     match run(&ctx, COLLECTORS) {
         Ok(true) => ExitCode::SUCCESS,
