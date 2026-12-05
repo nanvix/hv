@@ -164,11 +164,14 @@ impl PerCpu {
     ///
     /// # Safety
     ///
-    /// The CPU that this data belongs to runs this, or another CPU does, once it has seen the CPU
-    /// online: every CPU sets its SVM state before it comes online.
+    /// The CPU that this data belongs to runs this, while it holds no reference from `svm_mut`; or
+    /// another CPU does, once it has seen the CPU online and before the bootstrap processor's
+    /// `svm::share` returns: every CPU sets its SVM state before it comes online, and changes it
+    /// only through `svm_mut`, after `svm::share`.
     pub unsafe fn svm(&self) -> Option<&hv_svm::cpu::Cpu> {
-        // SAFETY: as the caller guarantees, the CPU set the state, if ever, before this, and
-        // nothing writes it any more.
+        // SAFETY: as the caller guarantees, nothing writes the state while the reference lives: the
+        // CPU set it, if ever, before this, and changes it only through `svm_mut`, which the caller
+        // rules out meanwhile.
         unsafe { (*self.svm.get()).as_ref() }
     }
 
@@ -193,6 +196,10 @@ impl PerCpu {
     #[allow(
         dead_code,
         reason = "the SVM root's and test guests' runs call it before their first VMRUN"
+    )]
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "the state is in an UnsafeCell, which no other CPU reads then"
     )]
     pub unsafe fn svm_mut(&self) -> Option<&mut hv_svm::cpu::Cpu> {
         // SAFETY: as the caller guarantees, only this CPU reaches its SVM state now, through this
