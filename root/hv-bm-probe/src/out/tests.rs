@@ -62,5 +62,8 @@ fn clears_a_directory_of_records() {
     out.clear("a").unwrap();
     out.clear("e").unwrap();
     assert!(!dir.join("a").exists() && dir.join("d.txt").exists());
+    out.remove("d.txt").unwrap();
+    out.remove("d.txt").unwrap();
+    assert!(!dir.join("d.txt").exists());
     fs::remove_dir_all(dir).unwrap();
 }
