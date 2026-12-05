@@ -19,6 +19,7 @@ use hv_virt::nested::Rights;
 use hv_virt::processor::Processor;
 use hv_virt::reflect::RFLAGS_RF;
 use hv_vp::child::{Events, Handled, Host, Stop, Windows, delivery_ok, run, take_event};
+use hv_vp::directory::events::Entry;
 use hv_vp::directory::slot::{Observed, Slot, Stats};
 use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VPID, Refusal, dispatch};
@@ -137,6 +138,9 @@ struct Hv<'a> {
     refused: u32,
     /// The partition's MSR policy holds IA32_DEBUGCTL.
     debugctl: bool,
+    /// The partition's MSR policy holds IA32_SPEC_CTRL, whose accesses exit where hv doesn't
+    /// switch it.
+    spec_ctrl: bool,
 }
 
 impl Host<Block> for Hv<'_> {
@@ -176,11 +180,12 @@ impl Host<Block> for Hv<'_> {
         }
     }
 
-    fn events(&mut self) -> Events {
-        Events {
+    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
+        let events = Events {
             nmi: self.nmi,
             interrupt: self.vectors.iter().copied().max(),
-        }
+        };
+        (events, Tracked::assume_new())
     }
 
     fn windows(&self) -> Windows {
@@ -231,7 +236,7 @@ impl Host<Block> for Hv<'_> {
     }
 
     fn covered(&self, msr: u32) -> bool {
-        msr == 0x10 || (msr == 0x1d9 && self.debugctl)
+        msr == 0x10 || (msr == 0x1d9 && self.debugctl) || (msr == 0x48 && self.spec_ctrl)
     }
 
     fn spurious(&mut self, _: u64, _: Rights) -> bool {
@@ -643,6 +648,37 @@ fn hv_handles_a_childs_debugctl_write_where_the_policy_holds_debugctl() {
     assert_eq!(
         run(&mut cpu, &mut rec, &mut Hv::default()),
         (exit(DEBUGCTL, 2), 0, true)
+    );
+}
+
+#[test]
+fn hv_raises_gp_for_a_childs_spec_ctrl_access_where_the_policy_holds_it() {
+    // A child's accesses to IA32_SPEC_CTRL exit only where hv doesn't switch it.
+    let gp = Injection::Exception {
+        vector: 13,
+        error_code: Some(0),
+    };
+    for write in [false, true] {
+        let spec_ctrl = Exit::Msr { msr: 0x48, write };
+        let (mut cpu, mut rec) = child([Run::exit(spec_ctrl, 2), Run::exit(IO, 1)]);
+        rec.block.set_reg(Reg::Cr0, 0x11);
+        let mut hv = Hv {
+            spec_ctrl: true,
+            ..Hv::default()
+        };
+        assert_eq!(run(&mut cpu, &mut rec, &mut hv).0, exit(IO, 1));
+        assert_eq!(rec.block.injected, [gp], "write {write}");
+        assert_eq!(rec.block.reg(Reg::Rip), 0, "the access doesn't complete");
+    }
+    // Without IA32_SPEC_CTRL in the policy, the VMM gets the access.
+    let spec_ctrl = Exit::Msr {
+        msr: 0x48,
+        write: false,
+    };
+    let (mut cpu, mut rec) = child([Run::exit(spec_ctrl, 2)]);
+    assert_eq!(
+        run(&mut cpu, &mut rec, &mut Hv::default()),
+        (exit(spec_ctrl, 2), 0, true)
     );
 }
 

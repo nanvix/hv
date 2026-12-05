@@ -40,9 +40,10 @@
 //! hv's IA32_SPEC_CTRL is one value on every CPU (`SpecCtrl`), so that its NMI handler, which
 //! runs with it, can restore it on any CPU. A guest's value moves with its VP, which a child's
 //! does between CPUs, so only the CPUs that enumerate the boot CPU's controls of the MSR run
-//! children (`Enumerated::same_controls`). Nor do the AMD CPUs below v0's floor, Zen 2, whose only
-//! control of speculative store bypass is outside the MSR (`Enumerated::below_floor`): the root
-//! still runs there (`Enumerated::runs_children`).
+//! children (`Enumerated::same_controls`), and the boot CPU's other facts about speculation that a
+//! child's CPUID offers (`Enumerated::offered_facts`). Nor do the AMD CPUs below
+//! v0's floor, Zen 2, whose only control of speculative store bypass is outside the MSR
+//! (`Enumerated::below_floor`): the root still runs there (`Enumerated::runs_children`).
 //!
 //! Some mitigations need what only the CPU's microcode gives, such as IBPB, or VERW that clears
 //! the buffers. Where a CPU lacks it, hv still runs children there, and warns of each gap that
@@ -84,6 +85,10 @@ pub const BHI_CTRL: u32 = 1 << 4;
 /// RRSBA_CTRL, DDPD_U, and BHI_CTRL.
 pub const SPEC_CTRL_CONTROLS: u32 = 0x1f;
 
+/// CPUID.(EAX=7,ECX=2):EDX's MCDT_NO: MXCSR Configuration Dependent Timing doesn't affect the CPU,
+/// so no instruction's timing depends on MXCSR's configuration.
+pub const MCDT_NO: u32 = 1 << 5;
+
 /// CPUID.1:ECX's bit 31, which processors leave clear and hypervisors set: the CPU runs under a
 /// hypervisor.
 pub const HYPERVISOR: u32 = 1 << 31;
@@ -114,6 +119,14 @@ pub const AMD_SPEC_CTRL_CONTROLS: u32 = AMD_SPEC_CTRL_MSR | AMD_PSFD;
 /// AMD's CPUID.80000008H:EBX BTC_NO: Branch Type Confusion, AMD's Retbleed, doesn't affect the
 /// CPU.
 pub const AMD_BTC_NO: u32 = 1 << 29;
+
+/// AMD's CPUID.80000008H:EBX bits that a child's CPUID offers about speculation beside the
+/// controls of IA32_SPEC_CTRL (hv-abi's `LEAF_8000_0008_OFFERED`): IBPB (bit 12), which hv runs for
+/// a child's IA32_PRED_CMD; the hints of IBRS's and STIBP's always-on modes, of IBRS's preference,
+/// and of its same-mode protection (bits 16 to 19); and SSB_NO (26), BTC_NO (29), and IBPB_RET
+/// (30), which the child relies on to skip mitigations. A child's VP moves between CPUs, so only the
+/// CPUs that enumerate the boot CPU's run children (`Enumerated::runs_children`).
+pub const AMD_OFFERED_SPECULATION: u32 = 0x640f_1000;
 
 /// AMD's CPUID.80000021H:EAX AutomaticIBRS: with EFER.AIBRSE set, a guest's branch training can't
 /// steer hv, without IBRS in IA32_SPEC_CTRL.
@@ -191,9 +204,9 @@ pub const SPEC_CTRL_BHI_DIS_S: u64 = 1 << 10;
 /// CPUID.80000008H:EBX, where AMD enumerates IBPB and IA32_SPEC_CTRL's controls instead, and
 /// CPUID.80000021H's EAX and ECX, which read as 0 where the leaves don't exist. `sbpb` is what a
 /// probe found instead: whether IA32_PRED_CMD took SBPB, where hv probes it (`probes_sbpb`).
-/// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that compare
-/// only CPUs' controls of IA32_SPEC_CTRL (`same_controls`), such as the bare-metal probe, which set
-/// only the fields that those read, and so don't break when a field is added.
+/// hv's glue sets every field from the CPU. `Default`, all zeros, is for the tools that decide only
+/// which CPUs run children (`runs_children`), such as the bare-metal probe, which set only the
+/// fields that it reads, and so don't break when a field is added.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Enumerated {
     pub vendor: [u32; 3],
@@ -427,6 +440,22 @@ impl Enumerated {
         self.amd() && !outer && (family < 0x17 || family == 0x18 || zen1)
     }
 
+    /// Whether XSAVES may fail to save the XMM registers on the CPU, AMD's erratum 1386: on Zen 1
+    /// and Zen 2, by Linux's lists. Linux hides XSAVES there unless the microcode fixes it; hv has
+    /// no tables of microcode revisions, so it goes by the model alone. Those CPUs have no
+    /// supervisor state in XSAVE, so XSAVEC does XSAVES's work, and the children's CPUID offer can
+    /// hide XSAVES there. Hygon's family 18h isn't on the lists, as in Linux.
+    pub fn xsaves_broken(self) -> (r: bool)
+        ensures
+            r == (self.zen1() || self.zen2()),
+    {
+        let model = self.model();
+        let zen1 = model <= 0x2f || (0x50..=0x5f).contains(&model);
+        let zen2_low = (0x30..=0x4f).contains(&model) || (0x60..=0x7f).contains(&model);
+        let zen2_high = (0x90..=0x91).contains(&model) || (0xa0..=0xaf).contains(&model);
+        self.amd() && self.family() == 0x17 && (zen1 || zen2_low || zen2_high)
+    }
+
     /// The CPU runs under a hypervisor: CPUID.1:ECX's bit 31 is set.
     pub open spec fn hypervisor(self) -> bool {
         self.leaf1_ecx & HYPERVISOR != 0
@@ -568,14 +597,31 @@ impl Enumerated {
             & AMD_SPEC_CTRL_CONTROLS == e.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS
     }
 
+    /// The facts about speculation, beside the controls of IA32_SPEC_CTRL, that a child's CPUID
+    /// offers from the CPU, which the child relies on wherever its VP runs: Intel's MD_CLEAR in leaf
+    /// 7 and MCDT_NO in leaf 7.2, and AMD's in leaf 80000008H (`AMD_OFFERED_SPECULATION`).
+    pub open spec fn offered_facts(self) -> (u32, u32, u32) {
+        (
+            self.leaf7_edx & MD_CLEAR,
+            self.leaf7_2_edx & MCDT_NO,
+            self.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION,
+        )
+    }
+
     /// Whether this CPU may run children, where `boot` is the bootstrap processor's record: it
-    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and it isn't below
-    /// v0's floor for AMD's CPUs (`below_floor`).
+    /// enumerates the boot CPU's controls of IA32_SPEC_CTRL (`same_controls`), and the other facts
+    /// about speculation that a child's CPUID offers (`offered_facts`), so that what the child's
+    /// CPUID promises holds on every CPU that its VP moves to, and it isn't below v0's floor for
+    /// AMD's CPUs (`below_floor`).
     pub fn runs_children(self, boot: Enumerated) -> (r: bool)
         ensures
-            r == (self.controls() == boot.controls() && !self.below_floor()),
+            r == (self.controls() == boot.controls() && self.offered_facts() == boot.offered_facts()
+                && !self.below_floor()),
     {
-        boot.same_controls(self) && !self.below_floor()
+        boot.same_controls(self) && self.leaf7_edx & MD_CLEAR == boot.leaf7_edx & MD_CLEAR
+            && self.leaf7_2_edx & MCDT_NO == boot.leaf7_2_edx & MCDT_NO && self.leaf8000_0008_ebx
+            & AMD_OFFERED_SPECULATION == boot.leaf8000_0008_ebx & AMD_OFFERED_SPECULATION
+            && !self.below_floor()
     }
 
     /// The mitigations for this CPU: IBPB where the CPU has it; on Intel's CPUs, the L1D flush where
@@ -915,3 +961,23 @@ impl Mitigations {
 }
 
 } // verus!
+
+// What a child's CPUID offers in leaf 80000008H's EBX: WBNOINVD (bit 9), the controls of
+// IA32_SPEC_CTRL, and the other facts about speculation, which Enumerated::runs_children compares
+// across CPUs, so that a change to the offer meets this check.
+const _: () = assert!(
+    hv_abi_verus::policy::LEAF_8000_0008_OFFERED[1]
+        == 1 << 9 | AMD_SPEC_CTRL_CONTROLS | AMD_OFFERED_SPECULATION
+);
+
+// Intel's likewise: of the bits about speculation that hv reads in leaf 7's EDX, a child's CPUID
+// offers the controls of IA32_SPEC_CTRL and MD_CLEAR, and in leaf 7.2's EDX the controls and
+// MCDT_NO, all of which Enumerated::runs_children compares. These checks can't see a fact about
+// speculation that hv doesn't read: one that a later offer adds, in leaf 7's EDX or another leaf,
+// joins offered_facts and the checks here, and Enumerated too for another leaf.
+const _: () = assert!(
+    hv_abi_verus::policy::LEAF_7_0_OFFERED[3]
+        & (SPEC_CTRL_MSR | MD_CLEAR | L1D_FLUSH | ARCH_CAPABILITIES)
+        == SPEC_CTRL_MSR | MD_CLEAR
+);
+const _: () = assert!(hv_abi_verus::policy::LEAF_7_2_OFFERED[3] == SPEC_CTRL_CONTROLS | MCDT_NO);

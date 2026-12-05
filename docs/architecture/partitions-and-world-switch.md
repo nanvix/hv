@@ -214,12 +214,14 @@ VM entries and exits switch part of this themselves: RSP, RIP, RFLAGS, CR0, CR3,
 descriptor-table registers, the SYSENTER MSRs, the FS and GS bases, and, as hv's child controls load and save
 them, DR7, `DEBUGCTL`, PAT, and EFER. The backend's entry and exit path switches `SPEC_CTRL` at every entry and exit,
 so hv always runs with its own, wherever the CPUs have the register. Where hv leaves it alone, a child's accesses to it
-exit (`ChildFilter`), so no child's value stays in it for the next partition, even on a nested host that lets the
-register work though CPUID doesn't list it. The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches:
-its `run` loads a child's before each of the child's entries and saves them after the exit, and the root gets its own
-back at its next entry. hv switches the rest that a child can reach in software: the other general registers, XCR0,
-the XSAVE components that a child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`,
-`TSC_AUX`, and `IA32_XSS`, which XSAVES and XRSTORS use.
+exit (`ChildFilter`), and the root's raise #GP (its MSR policy's `Config`), so no partition's value stays in it for the
+next, even on a nested host that lets the register work though CPUID doesn't list it. hv raises #GP for a child's
+accesses where the child's MSR policy holds the register, as a CPU without it does, and its VMM gets them otherwise.
+The backend also switches CR2, DR0 to DR3, and DR6, which no VM transition switches: its `run` loads a child's before
+each of the child's entries and saves them after the exit, and the root gets its own back at its next entry. hv
+switches the rest that a child can reach in software: the other general registers, XCR0, the XSAVE components that a
+child may enable (x87, SSE, AVX, AVX-512, and PKRU), the syscall MSRs, `KERNEL_GS_BASE`, `TSC_AUX`, and `IA32_XSS`,
+which XSAVES and XRSTORS use.
 Everything else that a child could reach exits or stays hidden: CR8, the MSRs that hv handles, and the features
 below. The proof checks the split against the hardware model of VM transitions (T6). It also checks that each
 register that a child reaches, while the child runs, holds its VP's value in hv-spec's model, read from the VP's
@@ -259,13 +261,16 @@ boot: XSAVEC writes none of the XSAVE header's reserved bytes, and XRSTOR faults
 only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch, `IA32_TSC_AUX`, which
 hv switches too, and, if it has
 protection keys, XSAVE's `PKRU` component: hv switches `PKRU` only through XSAVE, so that XRSTOR initializes it for
-a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. hv takes the components that
+a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. `SetVpCpuid` refuses a table
+that reports protection keys without the component, so a child whose CPUID offers them keeps its `PKRU` across runs.
+hv takes the components that
 it switches, and the size of every CPU's area for the root's state, from the bootstrap processor, so a CPU whose XSAVE
 enumeration differs runs no children. Before it loads
 anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
 takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
-of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, but keeps them set, as
-VMX operation requires), and an area that XRSTOR takes.
+of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, and keeps set the ones
+that the backend fixes: both under VMX, as VMX operation requires, and neither under SVM, where a child runs with its
+own NE), and an area that XRSTOR takes.
 
 ## Speculation mitigations
 
@@ -357,8 +362,11 @@ where another has it, runs no guest, since a guest's native writes of the regist
 reach the next partition. A CPU that comes online after hv chose the value runs no guest either if it lacks one of the
 value's controls, or if it has the register where hv leaves it alone. A guest's own value of the register moves with
 its VP, and a child's VP moves between CPUs, so only the CPUs that enumerate the boot CPU's controls of the register run
-children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. Real CPUs,
-hybrid ones included, enumerate the same controls on every core, so this costs no CPU in practice.
+children: elsewhere, hv's entry could fault loading a child's value with a control that the CPU lacks. They must also
+enumerate the boot CPU's other facts about speculation that a child's CPUID offers, which the child relies on wherever
+its VP runs: Intel's MD_CLEAR in leaf 7 and MCDT_NO in leaf 7.2, and AMD's IBPB, hints, SSB_NO, BTC_NO, and IBPB_RET in
+leaf 8000_0008h's EBX. Real CPUs, hybrid ones included, enumerate the same controls on every core, so this costs no
+CPU in practice.
 
 A child's own IBPB, a write of 1 to `IA32_PRED_CMD`, exits, and hv issues it on the child's CPU, since the child's
 VMM can't: the MSR holds no state to switch. A write of 0 commands nothing, and hv completes it; a write that

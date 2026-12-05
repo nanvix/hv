@@ -12,7 +12,7 @@ use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
 use hv_virt::filter::FilterPolicy;
 use hv_virt::flush::Flush;
-use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Owned, Reg};
+use hv_virt::guest::{Activity, CHILD_CR0, CHILD_CR4, Fixed, Owned, Reg};
 use hv_virt::processor::Processor;
 use hv_virt::reflect::DEBUG_CONDITIONS;
 
@@ -180,6 +180,15 @@ impl Block {
 
 impl ControlBlock for Block {
     type Filter = Filter;
+
+    fn fixed() -> Fixed {
+        Fixed {
+            cr0: 0x20,
+            cr4: 0x2000,
+            efer: 0,
+        }
+    }
+
     fn reg(&self, r: Reg) -> u64 {
         assert!(r.wf());
         self.regs

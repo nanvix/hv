@@ -493,8 +493,8 @@ and RFLAGS. The invalid-VP-state message is the exception: it has no intercept h
 
 | Exit | Message type | Payload | VMM action | Completion through the register page |
 |---|---|---|---|---|
-| Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, instruction bytes, DS, ES, RCX, RSI, RDI | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`, and RIP past the instruction once it completes; for string forms, the emulator's register updates, which leave RIP on an unfinished `REP` |
-| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, up to 16 instruction bytes | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, or the APIC | the registers that the instruction changes |
+| Port I/O | `X64IoPortIntercept` (`8001_0000h`) | port, access size, string and REP flags, RAX, DS, ES, RCX, RSI, RDI, and no instruction bytes yet (the count is 0) | `emulate_io`, or the instruction emulator for string forms; then `CpuIo::read_io` or `write_io` | RAX for `IN`, and RIP past the instruction once it completes; for string forms, the emulator's register updates, which leave RIP on an unfinished `REP` |
+| MMIO | `UnmappedGpa` (`8000_0000h`), or `GpaIntercept` (`8000_0001h`) when the access right is missing | access type (read, write, execute), the GVA with its `gva_valid` and `gva_gpa_valid` flags, GPA, and no instruction bytes yet (the count is 0), so the emulator fetches the instruction at RIP | `virt_support_x86emu::emulate::emulate`, which calls `CpuIo::read_mmio` or `write_mmio`, or the APIC | the registers that the instruction changes |
 | MSR | `MsrIntercept` (`8001_0001h`) | MSR number, RDX, RAX | the user-mode APIC, `hv1_emulator`, or `#GP` | RAX and RDX for `RDMSR`, and RIP past the instruction, unless the access raises `#GP`, which leaves RIP on it |
 | VMCALL | `HypercallIntercept` (`8000_0050h`) | RAX, RBX, RCX, RDX, R8, RSI, RDI, XMM0–XMM5 | the `hv1_hypercall` dispatcher (§9) | the dispatcher's register updates: the result and outputs, and RIP past `VMCALL` unless the call is to run again |
 | HLT | `X64Halt` (`8001_0007h`) | none | §5 | none: hv completed HLT |
@@ -508,12 +508,13 @@ and RFLAGS. The invalid-VP-state message is the exception: it has no intercept h
 - A completed instruction also ends the STI or MOV SS interrupt shadow that it ran in: when the
   RIP dirty bit is set, hv clears both blocking bits before the next entry, so in `sti; out; cli`
   a pending interrupt arrives before `cli`. Without the RIP dirty bit, hv keeps them.
-- For memory intercepts, hv fetches the instruction bytes with its verified guest page-table
-  walker. The message carries the GVA and GPA, and their flags follow the VMX exit qualification:
-  `gva_valid` when the guest-linear address is valid (bit 7), and `gva_gpa_valid` when the access
-  was to that address's translation (bit 8) rather than to a paging-structure entry during the
-  walk. Only with both does the emulator seed its translation cache from them and skip its own walk,
-  as `virt_mshv`'s `initial_gva_translation` does.
+- For memory intercepts, hv is to fetch the instruction bytes with its verified guest page-table
+  walker. It doesn't yet, so the count is 0 and the emulator fetches the instruction at RIP itself,
+  as it does when a fetch stops early. The message carries the GVA and GPA, and their flags follow
+  the VMX exit qualification: `gva_valid` when the guest-linear address is valid (bit 7), and
+  `gva_gpa_valid` when the access was to that address's translation (bit 8) rather than to a
+  paging-structure entry during the walk. Only with both does the emulator seed its translation
+  cache from them and skip its own walk, as `virt_mshv`'s `initial_gva_translation` does.
 - An intercept caused by event delivery (the interruption-pending execution-state bit) can't be
   emulated; OpenVMM treats it as a fatal error.
 - Debug exits for OpenVMM's debugger (`Processor::set_debug_state`) aren't in v0: `virt_hv`

@@ -15,7 +15,6 @@ use hv_partition::partition::vp::page::read_u128;
 use hv_partition::ports::vps::CpuidEntry;
 #[cfg(verus_only)]
 use hv_partition::ports::vps::TSC;
-use hv_partition::root::cr::{CR0_NE, CR4_VMXE};
 #[cfg(verus_only)]
 use hv_spec::abi;
 #[cfg(verus_only)]
@@ -27,8 +26,6 @@ use hv_virt::event::Injection;
 use hv_virt::guest::spec::{Guest, real_mode};
 use hv_virt::guest::{Activity, CHILD_CR0, Owned, Reg, Segment};
 
-#[cfg(verus_only)]
-use super::blocks::vmx_fixed;
 use super::blocks::{Blocks, child_block};
 #[cfg(verus_only)]
 use super::policy::value_valid;
@@ -414,21 +411,23 @@ fn write_xmm<B: ControlBlock, M: Records<Record<B>>>(rec: &mut Record<B>, k: usi
 
 /// Sets CR0 of the VP whose record is `rec` to `v`: the bits that hv owns go to their shadow, as a
 /// child's own MOV to CR0 does (`exits::mov_to_cr0`), and the child runs with CD and NW clear and
-/// NE set.
+/// the bits that the backend keeps set (`ControlBlock::fixed`) set.
 fn write_cr0<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     ensures
         moved(*old(rec), *final(rec), Loc::Cr0, v as int),
 {
     let (_, cr4) = rec.block.cr_ownership();
-    rec.block.set_reg(Reg::Cr0, (v & !CHILD_CR0) | CR0_NE);
+    let fixed = B::fixed();
+    rec.block.set_reg(Reg::Cr0, (v & !CHILD_CR0) | fixed.cr0);
     rec.block.set_cr_ownership(Owned { mask: OWNED_CR0, shadow: v & OWNED_CR0 }, cr4);
     proof {
-        lemma_cr0_written(v);
+        B::lemma_fixed();
+        lemma_cr0_written(v, fixed.cr0);
     }
 }
 
 /// Sets CR4 of the VP whose record is `rec` to `v`, which sets none of the bits that hv owns:
-/// the child runs with VMXE, which VMX needs, and reads it clear.
+/// the child runs with the bits that the backend keeps set (VMX: VMXE), and reads them clear.
 fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
     requires
         v & OWNED_CR4 == 0,
@@ -436,10 +435,12 @@ fn write_cr4<B: ControlBlock>(rec: &mut Record<B>, v: u64)
         moved(*old(rec), *final(rec), Loc::Cr4, v as int),
 {
     let (cr0, _) = rec.block.cr_ownership();
-    rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | CR4_VMXE);
+    let fixed = B::fixed();
+    rec.block.set_reg(Reg::Cr4, (v & !OWNED_CR4) | fixed.cr4);
     rec.block.set_cr_ownership(cr0, Owned { mask: OWNED_CR4, shadow: 0 });
     proof {
-        lemma_cr4_written(v);
+        B::lemma_fixed();
+        lemma_cr4_written(v, fixed.cr4);
     }
 }
 
@@ -786,7 +787,7 @@ pub unsafe fn build<B: ControlBlock, M: Records<Record<B>> + Blocks<B>>(
         r.run_page == run_page,
         agrees(reset_vp(run_page), RESET_FEATURES, r),
         table_ok(Map::empty(), r),
-        real_mode(r.block.guest(), vmx_fixed()),
+        real_mode(r.block.guest(), B::spec_fixed()),
 {
     let Tracked(mut xsave_perm) = xsave_perm;
     ptr_mut_write(

@@ -25,7 +25,7 @@ fn state(cr0: u64) -> CrState {
 fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_with() {
     let s = state(PE | ET | NE | PG);
     assert_eq!(
-        mov_to_cr0(&s, PE | NE | CD | NW | PG),
+        mov_to_cr0(&s, PE | NE | CD | NW | PG, NE),
         Cr0Write::Set {
             shadow: NE | CD | NW | PG,
             actual: PE | ET | NE | PG,
@@ -34,7 +34,7 @@ fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_
         }
     );
     assert_eq!(
-        mov_to_cr0(&s, PE | PG),
+        mov_to_cr0(&s, PE | PG, NE),
         Cr0Write::Set {
             shadow: PG,
             actual: PE | ET | NE | PG,
@@ -45,12 +45,36 @@ fn a_cache_disable_lands_in_the_shadow_and_never_in_the_cr0_that_the_child_runs_
 }
 
 #[test]
+fn a_backend_that_fixes_no_bit_runs_a_child_with_its_own_ne() {
+    // Under SVM, which fixes no bit of CR0, the child runs with NE as it wrote it, as its shadow
+    // holds it, while CD and NW still land only in the shadow.
+    let s = state(PE | ET | NE | PG);
+    assert_eq!(
+        mov_to_cr0(&s, PE | CD | NW | PG, 0),
+        Cr0Write::Set {
+            shadow: CD | NW | PG,
+            actual: PE | ET | PG,
+            efer: 0x500,
+            paging: false,
+        }
+    );
+}
+
+#[test]
 fn a_cr0_write_faults_as_the_processor_would() {
     let s = state(PE | ET | NE | PG);
-    assert_eq!(mov_to_cr0(&s, PE | NW | PG), Cr0Write::Gp, "NW without CD");
-    assert_eq!(mov_to_cr0(&s, PE | PG | (1 << 32)), Cr0Write::Gp, "bit 32");
     assert_eq!(
-        mov_to_cr0(&s, CD | PE),
+        mov_to_cr0(&s, PE | NW | PG, NE),
+        Cr0Write::Gp,
+        "NW without CD"
+    );
+    assert_eq!(
+        mov_to_cr0(&s, PE | PG | (1 << 32), NE),
+        Cr0Write::Gp,
+        "bit 32"
+    );
+    assert_eq!(
+        mov_to_cr0(&s, CD | PE, NE),
         Cr0Write::Gp,
         "PG cleared in 64-bit mode"
     );
@@ -59,7 +83,7 @@ fn a_cr0_write_faults_as_the_processor_would() {
         cs_l: false,
         ..state(ET | CD | NW)
     };
-    assert_eq!(mov_to_cr0(&unpaged, PG), Cr0Write::Gp, "PG without PE");
+    assert_eq!(mov_to_cr0(&unpaged, PG, NE), Cr0Write::Gp, "PG without PE");
 }
 
 #[test]
@@ -72,7 +96,7 @@ fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
         ..state(ET | CD | NW)
     };
     assert_eq!(
-        mov_to_cr0(&unpaged, PE | PG),
+        mov_to_cr0(&unpaged, PE | PG, NE),
         Cr0Write::Set {
             shadow: PG,
             actual: PE | ET | NE | PG,
@@ -81,7 +105,7 @@ fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
         }
     );
     assert_eq!(
-        mov_to_cr0(&unpaged, PE | ET),
+        mov_to_cr0(&unpaged, PE | ET, NE),
         Cr0Write::Set {
             shadow: 0,
             actual: PE | ET | NE,
@@ -97,7 +121,7 @@ fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
         ..state(PE | ET | NE)
     };
     assert_eq!(
-        mov_to_cr0(&protected, PE | NE | PG),
+        mov_to_cr0(&protected, PE | NE | PG, NE),
         Cr0Write::Set {
             shadow: NE | PG,
             actual: PE | ET | NE | PG,
@@ -111,7 +135,7 @@ fn a_cr0_write_that_changes_pg_switches_paging_as_the_processor_does() {
         ..state(PE | ET | NE | PG)
     };
     assert_eq!(
-        mov_to_cr0(&compatibility, PE | CD | NW),
+        mov_to_cr0(&compatibility, PE | CD | NW, NE),
         Cr0Write::Set {
             shadow: CD | NW,
             actual: PE | ET | NE,
@@ -135,7 +159,7 @@ fn linux_s_ap_trampoline_switches_to_ia32e_mode_through_hv() {
         tr_16bit: false,
     };
     assert_eq!(
-        mov_to_cr0(&init, 0x0005_0033),
+        mov_to_cr0(&init, 0x0005_0033, NE),
         Cr0Write::Set {
             shadow: NE,
             actual: 0x0005_0033,
@@ -157,7 +181,7 @@ fn linux_s_ap_trampoline_switches_to_ia32e_mode_through_hv() {
         tr_16bit: false,
     };
     assert_eq!(
-        mov_to_cr0(&protected, 0x8005_0033),
+        mov_to_cr0(&protected, 0x8005_0033, NE),
         Cr0Write::Set {
             shadow: PG | NE,
             actual: 0x8005_0033,
