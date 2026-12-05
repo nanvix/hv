@@ -442,7 +442,9 @@ impl Block {
     }
 
     /// Sets register `r`, a control or debug register that a 64-bit field of the VMCB's state-save
-    /// area holds whole.
+    /// area holds whole. Its proof runs in a prover of its own, whose context holds nothing of the
+    /// block's other functions, so that it stays well within the resource limit as the block grows.
+    #[verifier::spinoff_prover]
     fn set_field(&mut self, r: Reg, v: u64)
         requires
             r is Cr0 || r is Cr2 || r is Cr3 || r is Cr4 || r is Dr6 || r is Dr7,
@@ -469,7 +471,9 @@ impl Block {
     }
 
     /// Sets register `r`, RIP, RFLAGS, IA32_EFER, IA32_PAT, or a descriptor table's base, which a
-    /// 64-bit field of the VMCB's state-save area holds whole.
+    /// 64-bit field of the VMCB's state-save area holds whole. Its proof runs in a prover of its
+    /// own, as `set_field`'s does.
+    #[verifier::spinoff_prover]
     fn set_state_field(&mut self, r: Reg, v: u64)
         requires
             r is Rip || r is Rflags || r is Efer || r is Pat || r is GdtrBase || r is IdtrBase,
