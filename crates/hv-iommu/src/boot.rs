@@ -80,8 +80,8 @@ pub open spec fn sorted(keep: Seq<Frames>, bound: u64) -> bool {
 /// below `bound` that no range of `keep` holds, each to itself (`map_identity`); the domain
 /// should use the largest pages that every unit supports (`largest_pages`). It builds the root
 /// and context tables in `tables_mem`, with frames from the domain's allocator. Then it takes
-/// every unit over, so that each translates with them. It checks every unit first
-/// (`check_units`), so that it takes none over if one doesn't fit.
+/// every unit over, so that each translates with them. It checks every unit first (`check`), so
+/// that it takes none over if one doesn't fit.
 ///
 /// # Safety
 ///
@@ -125,21 +125,10 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
 {
     let mut units = units;
     let n = units.len();
-    if n == 0 {
-        return Err(Error::NoUnit);
-    }
-    if haw_field < 11 {
-        return Err(Error::AddressWidth);
-    }
-    if haw_field > 51 {
-        return Err(Error::AddressWidth);
-    }
+    let caps = read_caps(units.as_slice(), haw_field);
+    check(caps.as_slice(), haw_field, domain.max_phys(), domain.max_leaf(), bound)?;
     let limit = 1u64 << (haw_field as u64 + 1);
-    if domain.max_phys() > limit {
-        return Err(Error::Unfit);
-    }
     let max_leaf = domain.max_leaf();
-    check_units(units.as_slice(), haw_field, limit, max_leaf, bound)?;
     let mut domain = domain;
     map_identity(&mut domain, keep, bound)?;
     let tables = match domain.context_tables(tables_mem, limit) {
@@ -209,31 +198,74 @@ pub unsafe fn start<B: Bus, M: TableMem, A: FrameAlloc>(
     Ok(iommu)
 }
 
-/// Checks, before hv takes any unit over, each unit that `units` reach, on a platform whose DMAR
-/// reports `haw_field`: it supports the domain's tables below `limit` and its pages of up to
-/// `max_leaf` levels (`iommu::fits`), and it translates DMA to every frame below `bound`, which
-/// its maximum guest address width, at most 48 bits through 4-level tables, covers. `start`
-/// checks each unit's capabilities again once it has taken the unit over.
-fn check_units<B: Bus, M: TableMem>(
-    units: &[Resources<B, M>],
-    haw_field: u8,
-    limit: u64,
-    max_leaf: u64,
-    bound: u64,
-) -> (r: Result<(), Error>) {
+/// The capabilities of the units that `units` reach, on a platform whose DMAR reports
+/// `haw_field`, from their VER_REG, CAP_REG, and ECAP_REG, which `check` and `largest_pages` take.
+pub fn read_caps<B: Bus, M: TableMem>(units: &[Resources<B, M>], haw_field: u8) -> (caps: Vec<Caps>)
+    ensures
+        caps@.len() == units@.len(),
+{
+    let mut caps: Vec<Caps> = Vec::new();
     let mut i: usize = 0;
     while i < units.len()
         invariant
             i <= units.len(),
+            caps@.len() == i,
         decreases units.len() - i,
     {
         let bus = &units[i].bus;
-        let caps = Caps::new(haw_field, bus.read32(VER), bus.read64(CAP), bus.read64(ECAP));
-        if !iommu::check_fits(&caps, limit, max_leaf) {
+        caps.push(Caps::new(haw_field, bus.read32(VER), bus.read64(CAP), bus.read64(ECAP)));
+        i += 1;
+    }
+    caps
+}
+
+/// Checks, before hv takes any unit over, the units whose capabilities are `caps`, on a platform
+/// whose DMAR reports `haw_field`, for an identity domain whose tables and pages lie below
+/// `max_phys`, with pages of up to `max_leaf` levels, over the frames below `bound`: there is a
+/// unit, the host address width is 12 to 52 bits and covers the domain, and each unit supports
+/// the domain's tables and pages (`iommu::fits`) and translates DMA to every frame below `bound`,
+/// which its maximum guest address width, at most 48 bits through 4-level tables, covers. `start`
+/// checks each unit's capabilities again once it has taken the unit over.
+pub fn check(caps: &[Caps], haw_field: u8, max_phys: u64, max_leaf: u64, bound: u64) -> (r: Result<
+    (),
+    Error,
+>)
+    ensures
+        r is Ok ==> {
+            &&& caps@.len() > 0
+            &&& 11 <= haw_field <= 51
+            &&& max_phys <= 1u64 << (haw_field as u64 + 1)
+        },
+{
+    let count = caps.len();
+    if count == 0 {
+        return Err(Error::NoUnit);
+    }
+    if haw_field < 11 {
+        return Err(Error::AddressWidth);
+    }
+    if haw_field > 51 {
+        return Err(Error::AddressWidth);
+    }
+    let limit = 1u64 << (haw_field as u64 + 1);
+    if max_phys > limit {
+        return Err(Error::Unfit);
+    }
+    let mut i: usize = 0;
+    while i < caps.len()
+        invariant
+            i <= caps.len(),
+            caps@.len() > 0,
+            11 <= haw_field <= 51,
+            limit == 1u64 << (haw_field as u64 + 1),
+            max_phys <= limit,
+        decreases caps.len() - i,
+    {
+        if !iommu::check_fits(&caps[i], limit, max_leaf) {
             return Err(Error::Unfit);
         }
-        let width = if caps.mgaw < 48 {
-            caps.mgaw
+        let width = if caps[i].mgaw < 48 {
+            caps[i].mgaw
         } else {
             48
         };
@@ -245,25 +277,22 @@ fn check_units<B: Bus, M: TableMem>(
     Ok(())
 }
 
-/// The levels of the largest pages that every unit that `units` reach supports, for the
-/// identity domain: 3 with 1-GByte pages, 2 with 2-MByte pages, and 1 with neither.
-pub fn largest_pages<B: Bus, M: TableMem>(units: &[Resources<B, M>], haw_field: u8) -> (max_leaf:
-    u64)
+/// The levels of the largest pages that every unit whose capabilities are `caps` supports, for
+/// the identity domain: 3 with 1-GByte pages, 2 with 2-MByte pages, and 1 with neither.
+pub fn largest_pages(caps: &[Caps]) -> (max_leaf: u64)
     ensures
         1 <= max_leaf <= 3,
 {
     let mut page_2m = true;
     let mut page_1g = true;
     let mut i: usize = 0;
-    while i < units.len()
+    while i < caps.len()
         invariant
-            i <= units.len(),
-        decreases units.len() - i,
+            i <= caps.len(),
+        decreases caps.len() - i,
     {
-        let bus = &units[i].bus;
-        let caps = Caps::new(haw_field, bus.read32(VER), bus.read64(CAP), bus.read64(ECAP));
-        page_2m = page_2m && caps.page_2m;
-        page_1g = page_1g && caps.page_1g;
+        page_2m = page_2m && caps[i].page_2m;
+        page_1g = page_1g && caps[i].page_1g;
         i += 1;
     }
     if !page_2m {

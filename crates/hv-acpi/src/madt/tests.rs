@@ -90,3 +90,24 @@ fn rejects_malformed_structures() {
         Some(Error::Entry)
     );
 }
+
+/// The enabled processors' x2APIC IDs, from local APIC and x2APIC entries alike, as hv lists them.
+#[test]
+fn gives_the_enabled_processors_ids() {
+    let local = |apic_id, flags| MadtEntry::LocalApic {
+        processor_uid: 0,
+        apic_id,
+        flags,
+    };
+    let x2 = |x2apic_id, flags| MadtEntry::LocalX2Apic {
+        x2apic_id,
+        flags,
+        processor_uid: 0,
+    };
+    assert_eq!(local(3, ENABLED).enabled_processor(), Some(3));
+    assert_eq!(local(3, ONLINE_CAPABLE).enabled_processor(), None);
+    assert_eq!(local(0xff, ENABLED).enabled_processor(), None);
+    assert_eq!(x2(0x105, ENABLED).enabled_processor(), Some(0x105));
+    assert_eq!(x2(u32::MAX, ENABLED).enabled_processor(), None);
+    assert_eq!(MadtEntry::Other { kind: 0x7f }.enabled_processor(), None);
+}
