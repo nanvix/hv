@@ -371,6 +371,36 @@ fn amd_cpus_with_different_spec_ctrl_controls_dont_both_run_children() {
     );
 }
 
+#[test]
+fn amd_cpus_that_differ_in_what_a_childs_cpuid_offers_dont_both_run_children() {
+    let amd = amd_cpu(0x19);
+    assert!(amd.runs_children(amd));
+    // IBPB, which a child's CPUID offers: its IBPB would raise #GP on the CPU without it.
+    let without_ibpb = Enumerated {
+        leaf8000_0008_ebx: AMD_EBX & !AMD_IBPB,
+        ..amd
+    };
+    assert!(!without_ibpb.runs_children(amd) && !amd.runs_children(without_ibpb));
+    // The hints (16 to 19), SSB_NO (26), BTC_NO (29), and IBPB_RET (30): a child that skips a
+    // mitigation on the boot CPU's word would run without it on the other CPU.
+    for bit in [16, 17, 18, 19, 26, 29, 30] {
+        let other = Enumerated {
+            leaf8000_0008_ebx: AMD_EBX | (1 << bit),
+            ..amd
+        };
+        assert!(!other.runs_children(amd), "EBX bit {bit}");
+    }
+    // A bit that a child's CPUID doesn't offer, such as VIRT_SSBD (25) or IRPERF (1), doesn't
+    // count.
+    for bit in [1, 25] {
+        let other = Enumerated {
+            leaf8000_0008_ebx: AMD_EBX | (1 << bit),
+            ..amd
+        };
+        assert!(other.runs_children(amd), "EBX bit {bit}");
+    }
+}
+
 /// An AMD CPU of family `family` that enumerates `AMD_EBX` in leaf 80000008H and nothing else: no
 /// Automatic IBRS, and none of the bits that tell that a vulnerability doesn't affect it.
 fn amd_cpu(family: u32) -> Enumerated {
@@ -727,6 +757,37 @@ fn amd_cpus_below_zen_2_run_the_root_but_no_children() {
         !intel.below_floor() && intel.runs_children(intel),
         "the floor is AMD's"
     );
+}
+
+#[test]
+fn zen_1_and_zen_2_have_erratum_1386s_xsaves_by_model() {
+    let cpu = |model: u32| Enumerated {
+        leaf1_eax: leaf1(0x17, model),
+        ..amd_cpu(0x17)
+    };
+    for model in [
+        0x01, 0x08, 0x18, 0x2f, 0x50, 0x5f, 0x30, 0x31, 0x47, 0x60, 0x71, 0x90, 0x91, 0xa0, 0xaf,
+    ] {
+        assert!(cpu(model).xsaves_broken(), "family 17h, model {model:#x}");
+    }
+    for model in [0x80, 0x8f, 0x92, 0xb0] {
+        assert!(
+            !cpu(model).xsaves_broken(),
+            "family 17h, model {model:#x}, is on neither list"
+        );
+    }
+    assert!(!amd_cpu(0x19).xsaves_broken() && !amd_cpu(0x1a).xsaves_broken());
+    let hygon = Enumerated {
+        vendor: vendor(b"HygonGenuine"),
+        leaf1_eax: leaf1(0x18, 0x01),
+        ..amd_cpu(0x18)
+    };
+    assert!(!hygon.xsaves_broken(), "Linux's lists are AMD's family 17h");
+    let intel = Enumerated {
+        leaf1_eax: leaf1(0x17, 0x01),
+        ..INTEL
+    };
+    assert!(!intel.xsaves_broken(), "the erratum is AMD's");
 }
 
 #[test]
