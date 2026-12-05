@@ -608,8 +608,10 @@ pub open spec fn translation_inv_covers(inv: AmdViInvalidation, e: TranslationCa
 
 /// Whether `post` can follow `pre` through invalidation `inv`, once it completes: it removes the
 /// entries that `inv` covers, and may remove others too (§2.4.3), so that after
-/// INVALIDATE_IOMMU_ALL every cache is empty (§2.4.8). An invalidation completes by the time a
-/// later COMPLETION_WAIT finishes (§2.4.1). The IOMMU executes INVALIDATE_IOMMU_PAGES only once the
+/// INVALIDATE_IOMMU_ALL every cache is empty (§2.4.8). An invalidation has completed by the time
+/// the first COMPLETION_WAIT after it finishes, which waits only for the commands since the
+/// previous one (§2.4.1), and its drains are met before any later COMPLETION_WAIT executes
+/// (§2.4.11.2). The IOMMU executes INVALIDATE_IOMMU_PAGES only once the
 /// INVALIDATE_DEVTAB_ENTRY commands before it have removed their entries (§2.4.11.1); the model
 /// doesn't encode that order, which is the IOMMU's guarantee, so a proof that relies on it waits
 /// for both commands to complete.
