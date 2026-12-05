@@ -3,12 +3,12 @@
 
 //! hv-bm.service's program (docs/bare-metal.md, "Unattended runs"): on each boot of an unattended
 //! run, it takes the run up from the stick's HVRESULTS volume, runs this boot's part of it, and then
-//! reboots into the next boot, or powers the machine off at the run's end.
+//! reboots into the next boot, or packs the run's bundle and powers the machine off at the run's end.
 
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -18,7 +18,7 @@ use hv_bm::ladder::{Action, Boot, Cause, Ladder, Lost, REBOOT, Tested};
 use hv_bm::linux::{self, Params};
 use hv_bm::plan::{Expect, POWEROFF, Plan, Stage};
 use hv_bm::records::{self, BootOutcome, BootRecord, TestRecord, TestResult, WrittenBy, boot_dir};
-use hv_bm::state::{Outcome, State, Status};
+use hv_bm::state::{End, Outcome, State, Status};
 use hv_bm::{FORMAT, time};
 use hv_bm_format::prevlog::Prevlog;
 
@@ -86,11 +86,50 @@ fn run() -> Result<Next> {
     }
     let plan = fs::read(&plan_path)
         .map_err(anyhow::Error::from)
-        .and_then(|bytes| Plan::parse(&String::from_utf8(bytes)?))
-        .context("plan.toml")?;
+        .and_then(|bytes| Plan::parse(&String::from_utf8(bytes)?));
     let state = match fs::read_to_string(results.join("state.json")) {
         Err(error) if error.kind() == ErrorKind::NotFound => None,
-        text => Some(State::parse(&text?).context("state.json")?),
+        text => Some((text.map_err(anyhow::Error::from)).and_then(|text| State::parse(&text))),
+    };
+    // A plan or a state that doesn't parse ends the run.
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(error) => {
+            // A run in progress ends; otherwise the stop starts a run of its own, as a new plan's
+            // run starts, with the boots before it filed away.
+            let previous = match state {
+                Some(Ok(state)) if state.end.is_none() => {
+                    let reason = format!("plan.toml: {error:#}");
+                    return stop(
+                        results,
+                        seq,
+                        &params,
+                        start,
+                        Some(state),
+                        End::BadPlan,
+                        reason,
+                    );
+                }
+                Some(Ok(state)) => state.run,
+                Some(Err(_)) => {
+                    keep_bad_state(results, seq)?;
+                    "unnamed".to_owned()
+                }
+                None => "unnamed".to_owned(),
+            };
+            records::start_run(results, &previous, seq)?;
+            let reason = format!("plan.toml: {error:#}");
+            return stop(results, 0, &params, start, None, End::BadPlan, reason);
+        }
+    };
+    let state = match state.transpose() {
+        Ok(state) => state,
+        Err(error) => {
+            keep_bad_state(results, seq)?;
+            let state = Some(State::new(&plan.run, start));
+            let reason = format!("state.json: {error:#}");
+            return stop(results, seq, &params, start, state, End::BadState, reason);
+        }
     };
     if (state.as_ref()).is_none_or(|state| state.run != plan.run) {
         let previous = state.as_ref().map_or("unnamed", |state| state.run.as_str());
@@ -98,6 +137,13 @@ fn run() -> Result<Next> {
         seq = 0;
     }
     let dir = boot_dir(results, seq);
+    // The kernel's ID for this boot, which names its journal for the next boot (`record_lost`).
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id");
+    if let Err(error) = id.and_then(|id| records::write(&dir.join("boot-id"), id.trim().as_bytes()))
+    {
+        eprintln!("hv-bm: boot-id: {error}");
+    }
+    let hv_log = (params.stage == Stage::Hv).then(|| follow_hv_log(&dir));
     let before = state.clone();
     let fresh = (before.as_ref()).is_some_and(|state| launched_fresh(&plan, state, &params, seq));
     let mut lost = None;
@@ -210,7 +256,80 @@ fn run() -> Result<Next> {
     }
     record.end = Some(time::format(now()));
     records::write_json(&dir.join("boot.json"), &record)?;
+    export(&dir, "0");
+    if let Some(mut hv_log) = hv_log.flatten() {
+        // hvctl reads the log again every 250 ms at its end: it catches up with hv's last records
+        // before it stops.
+        thread::sleep(Duration::from_millis(600));
+        let _ = hv_log.kill();
+        let _ = hv_log.wait();
+    }
+    if next == Next::PowerOff {
+        pack(results, &plan.run)?;
+    }
     Ok(next)
+}
+
+/// Keeps the state that doesn't parse with this boot, `seq`, as `state.json.bad`, flushed, for the
+/// report, before the runner replaces it.
+fn keep_bad_state(results: &Path, seq: u32) -> Result<()> {
+    let bad = fs::read(results.join("state.json"))?;
+    records::write(&boot_dir(results, seq).join("state.json.bad"), &bad)?;
+    Ok(())
+}
+
+/// Ends the run for `reason`, since its plan or its state doesn't parse: records `end` in this
+/// boot's record and in `state`, the run that it ends, or else in a run of its own, `unnamed`,
+/// packs that run, and powers off.
+fn stop(
+    results: &Path,
+    seq: u32,
+    params: &Params,
+    start: u64,
+    state: Option<State>,
+    end: End,
+    reason: String,
+) -> Result<Next> {
+    eprintln!("hv-bm: {reason}");
+    let mut state = state.unwrap_or_else(|| State::new("unnamed", start));
+    let run = state.run.clone();
+    let mut record = BootRecord::new(
+        &run,
+        seq,
+        params.stage,
+        params.variant.as_deref(),
+        Path::new(EFI_HV),
+    );
+    (record.start, record.end) = (Some(time::format(start)), Some(time::format(now())));
+    (record.outcome, record.reason) = (BootOutcome::Failed, Some(reason));
+    let dir = boot_dir(results, seq);
+    records::write_json(&dir.join("boot.json"), &record)?;
+    export(&dir, "0");
+    // The runner doesn't follow hv's log yet, so it saves it as it is.
+    if params.stage == Stage::Hv {
+        save_hv_log(&dir);
+    }
+    (state.end, state.boots) = (Some(end), state.boots.max(seq + 1));
+    records::write(&results.join("state.json"), state.to_json().as_bytes())?;
+    records::finish_runs(results)?;
+    pack(results, &run)?;
+    Ok(Next::PowerOff)
+}
+
+/// Saves hv's log as it is now into `hv.log` in this boot's directory `dir`, for a boot that ends
+/// before the runner follows the log. It's evidence only, so the run goes on without it.
+fn save_hv_log(dir: &Path) {
+    let log = File::create(dir.join("hv.log"));
+    let saved = log.and_then(|log| {
+        (Command::new("hvctl").arg("log"))
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(Stdio::null())
+            .status()
+    });
+    if let Err(error) = saved {
+        eprintln!("hv-bm: hv.log: {error}");
+    }
 }
 
 /// What this boot found about the current step's boot that ended without its runner.
@@ -296,6 +415,10 @@ fn record_lost(results: &Path, plan: &Plan, before: &State, lost: LostBoot) -> R
         (Some(step.name.clone()), before.attempt, lost.fresh);
     (record.outcome, record.reason) = (lost.outcome, lost.reason);
     record.written_by = WrittenBy::NextBoot;
+    // A boot whose OS came up kept its journal on the root's disk, under the ID that it saved.
+    if let Ok(id) = fs::read_to_string(dir.join("boot-id")) {
+        export(&dir, id.trim());
+    }
     records::write_json(&dir.join("boot.json"), &record)?;
     Ok(())
 }
@@ -381,6 +504,83 @@ fn run_test(dir: &Path, test: &str, deadline: u64, env: &[(&str, String)]) -> Re
 
 fn timed_out(test: &str) -> String {
     format!("{test} ran past the step's timeout")
+}
+
+/// Follows hv's log into `hv.log` in this boot's directory `dir`, from hv's start, as it comes, so
+/// that a boot that hangs keeps what hv logged until then.
+fn follow_hv_log(dir: &Path) -> Option<Child> {
+    let log = File::create(dir.join("hv.log"));
+    let follow = log.and_then(|log| {
+        Command::new("hvctl")
+            .args(["log", "--follow"])
+            .stdin(Stdio::null())
+            .stdout(log)
+            .stderr(Stdio::null())
+            .spawn()
+    });
+    (follow.inspect_err(|error| eprintln!("hv-bm: hv.log: {error}"))).ok()
+}
+
+/// Saves the journal and the kernel's log of the boot `boot`, as `journalctl -b` names it (0 for
+/// this boot, or a boot's ID), in its directory `dir`. They're evidence only, so the run goes on
+/// without them.
+fn export(dir: &Path, boot: &str) {
+    for (file, format) in [
+        ("journal.txt", &["-o", "short-iso-precise"][..]),
+        ("dmesg.txt", &["-k", "-o", "short-monotonic"]),
+    ] {
+        // journalctl writes into the file itself, so that a long journal needn't fit in memory.
+        let saved = records::write_from(&dir.join(file), |out| {
+            let status = Command::new("journalctl")
+                .args(["--no-pager", "-b", boot])
+                .args(format)
+                .stdout(out)
+                .status()?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("journalctl: {status}")))
+            }
+        });
+        if let Err(error) = saved {
+            eprintln!("hv-bm: {file}: {error}");
+        }
+    }
+}
+
+/// Packs the run `run` into `bundles/<run>.tar.gz`, with `<run>.sha256` beside it in `sha256sum`'s
+/// format: its plan, its state, and its boots' directories, under `<run>/`.
+fn pack(results: &Path, run: &str) -> Result<()> {
+    let bundles = results.join("bundles");
+    fs::create_dir_all(&bundles)?;
+    let bundle = format!("{run}.tar.gz");
+    let tmp = bundles.join(format!("{bundle}.tmp"));
+    let members = ["plan.toml", "state.json", "boot"];
+    let status = Command::new("tar")
+        .args(["--create", "--gzip", "--sort=name"])
+        .arg(format!("--transform=s,^,{run}/,"))
+        .arg("--file")
+        .arg(&tmp)
+        .arg("--directory")
+        .arg(results)
+        .args(
+            members
+                .iter()
+                .filter(|member| results.join(member).exists()),
+        )
+        .status()
+        .context("tar")?;
+    ensure!(status.success(), "tar: {status}");
+    File::open(&tmp)?.sync_all()?;
+    fs::rename(&tmp, bundles.join(&bundle))?;
+    let sum = Command::new("sha256sum")
+        .arg(&bundle)
+        .current_dir(&bundles)
+        .output()
+        .context("sha256sum")?;
+    ensure!(sum.status.success(), "sha256sum: {}", sum.status);
+    records::write(&bundles.join(format!("{run}.sha256")), &sum.stdout)?;
+    Ok(())
 }
 
 /// Stops what's left of the process group `group` once its leader, coreutils' timeout, has ended:

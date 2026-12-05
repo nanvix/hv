@@ -64,6 +64,9 @@ os:
     - dosfstools
     - curl
     - openssh-clients
+    # The bare-metal stick's runner packs each unattended run's bundle with tar
+    # (docs/bare-metal.md), which the base image lacks.
+    - tar
     # Firmware and the regulatory database for the Intel Wi-Fi that kernel-hv
     # enables; linux-firmware's weak dependencies leave them out.
     - iwlwifi-dvm-firmware
@@ -100,6 +103,8 @@ os:
     - sshd
     - hv-test-child-payload
     - hv-stick
+    # The bare-metal stick's runner, which starts only when the command line has hv.bm.stage.
+    - hv-bm
 
 scripts:
   postCustomization:
