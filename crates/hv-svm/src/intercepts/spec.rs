@@ -31,7 +31,7 @@ pub open spec fn vectors(x: Intercepts, invlpgb: bool) -> Vectors {
         dr: 0,
         exceptions: x.exceptions & !NMI_VECTOR,
         misc1: ALWAYS3 | interrupts | instructions,
-        misc2: ALWAYS4 | flag(x.exceptions & DB != 0, ICEBP) | flag(x.wbinvd, WBINVD) | idle,
+        misc2: ALWAYS4 | flag(x.wbinvd, WBINVD) | idle,
         misc3: flag(invlpgb, INVLPGB),
     }
 }
