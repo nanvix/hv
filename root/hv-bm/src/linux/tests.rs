@@ -117,5 +117,11 @@ fn hvloader_reads_the_one_shot_as_the_runner_means_it() {
         Some(Choice::Native)
     );
     let release = read(oneshot(Stage::Hv, Some("release"), false));
-    assert_eq!(release, Some(Choice::Hv("release".to_owned())));
+    let variant = |variant: &str, fresh| Choice::Hv {
+        variant: variant.to_owned(),
+        fresh,
+    };
+    assert_eq!(release, Some(variant("release", false)));
+    let fresh = read(oneshot(Stage::Hv, Some("test-crash"), true));
+    assert_eq!(fresh, Some(variant("test-crash", true)));
 }
