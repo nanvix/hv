@@ -284,7 +284,7 @@ it with a subset.
 In v0, every child runs with the same MSR filter, so `SetMsrPolicy` can't route every one of these to the VMM. A
 child always reaches some of them natively, with its own values, which hv switches for it, whatever its policy:
 - the SYSENTER MSRs;
-- IA32_PAT and IA32_EFER, and IA32_SPEC_CTRL where hv switches it, wherever the CPUs have it;
+- IA32_PAT and IA32_EFER, and IA32_SPEC_CTRL wherever hv switches it, which it does wherever the CPUs list it;
 - the SYSCALL MSRs;
 - the FS and GS bases, and the kernel GS base;
 - IA32_TSC_AUX;
@@ -296,8 +296,8 @@ where hv doesn't switch it, and, once hv has them, those to the synthetic MSRs o
 forwards them to the VMM otherwise. hv accepts a child's write of IA32_DEBUGCTL's LBR and BTF and ignores both, so the
 register reads back 0, and raises #GP for any other bit, so a child's single steps over branches only (Linux's
 `PTRACE_SINGLEBLOCK`) step over every instruction instead. Where hv doesn't switch IA32_SPEC_CTRL, whose CPUs don't
-list it, hv raises #GP for a child's access to it, as a CPU without the register does. A later ABI may let a policy
-route the natively run MSRs to the VMM too.
+list it, hv raises #GP for a child's access to it where the policy holds it, as a CPU without the register does. A
+later ABI may let a policy route the natively run MSRs to the VMM too.
 
 **Diagnostics.** hv's log is UTF-8 text, one line per record, of which hv keeps the latest bytes in a ring. A
 position counts the bytes logged before it: `LogRead` returns up to 4072 bytes from the position, or from the oldest
