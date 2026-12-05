@@ -50,3 +50,22 @@ fn without_hvs_spec_ctrl_no_run_switches_it() {
     assert_eq!((s.host_spec_ctrl, s.spec_ctrl), (0, false));
     assert!(s.clear_divider && s.verw && s.fill_rsb && s.ibpb);
 }
+
+#[test]
+fn where_the_cpu_moves_spec_ctrl_the_trampoline_still_rewrites_hvs_value() {
+    // GuestSpecCtrl (Fn8000_000A_EDX[20]).
+    let raw = Raw {
+        cpuid_8000000a_edx: NPT.cpuid_8000000a_edx | (1 << 20),
+        ..NPT
+    };
+    let cpu = Cpu {
+        caps: discover(&raw).unwrap(),
+        hsave: 0x1000,
+        mitigations: all(Some(0x1)),
+    };
+    let s = cpu.switch(true, 0x4);
+    assert_eq!(
+        (s.guest_spec_ctrl, s.host_spec_ctrl, s.spec_ctrl),
+        (0x1, 0x1, true)
+    );
+}

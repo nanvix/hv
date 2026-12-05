@@ -12,6 +12,7 @@ use hv_intrinsics::msr;
 use hv_intrinsics::svm::Switch;
 use vstd::prelude::*;
 
+use crate::bits::bit;
 use crate::caps::{Caps, Missing, Raw, discover};
 
 #[cfg(verus_keep_ghost)]
@@ -146,19 +147,34 @@ impl Cpu {
 
     /// What the trampoline does around a run of a guest on this processor, beside switching its
     /// registers (`svm::Switch`): `child` tells whether the guest is a child's, and `spec_ctrl` is
-    /// the guest's IA32_SPEC_CTRL. A run with it needs only that the processor supports what
+    /// the guest's IA32_SPEC_CTRL, which lives in the guest's VMCB (save area 2E0h). Where the
+    /// processor moves that value itself at VMRUN and #VMEXIT (GuestSpecCtrl, CPUID
+    /// Fn8000_000A_EDX[20]), its writes outside a guest reach only hv's copy, so the trampoline
+    /// gets hv's value as the guest's too. It then skips the entry's write, but still writes hv's
+    /// value after every exit, which re-arms IBRS: AMD's IBRS guards only against branches from
+    /// before the write. A run with it needs only that the processor supports what
     /// `set_mitigations` turned on.
     pub fn switch(&self, child: bool, spec_ctrl: u64) -> (s: Switch)
         ensures
-            s == spec::switch(self.spec_mitigations(), child, spec_ctrl),
+            s == spec::switch(
+                self.spec_mitigations(),
+                spec::moves_spec_ctrl(self.spec_caps()@),
+                child,
+                spec_ctrl,
+            ),
     {
         let m = self.mitigations;
+        let moved = bit(self.caps.svm().features as u64, 20);
         let (host_spec_ctrl, switch_spec_ctrl) = match m.spec_ctrl {
             Some(value) => (value, true),
             None => (0, false),
         };
         Switch {
-            guest_spec_ctrl: spec_ctrl,
+            guest_spec_ctrl: if moved {
+                host_spec_ctrl
+            } else {
+                spec_ctrl
+            },
             host_spec_ctrl,
             verw_selector: m.verw_selector,
             spec_ctrl: switch_spec_ctrl,
