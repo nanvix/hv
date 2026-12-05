@@ -102,34 +102,30 @@ pub proof fn lemma_valid_splits(caps: SvmCaps, b: Block)
     assert(w.cs.attributes == v.save.cs.attributes && w.g_pat == v.save.g_pat);
 }
 
-/// A permission map of `size` bytes from `base`, whose first and last 4-KByte frames lie below
-/// 2^`width` (`block::spec::maps_ok`), ends below the maximum physical address of a processor whose
-/// addresses are at least as wide, as VMRUN checks (`vmrun::map_ok`).
+/// A permission map of `size` bytes from `base`, whose first 4-KByte frame and the frame right after
+/// it lie below 2^`width` (`block::spec::maps_ok`), ends below the maximum physical address of a
+/// processor whose addresses are at least as wide, as VMRUN checks (`vmrun::map_ok`).
 proof fn lemma_map_ok(caps: SvmCaps, base: u64, size: u64, width: u64)
     requires
         size == 0x2000 || size == 0x3000,
         frame_ok(base, width),
-        frame_ok((base + (size - 0x1000)) as u64, width),
+        frame_ok((base + size) as u64, width),
         12 <= width <= caps.phys_width <= 52,
     ensures
         map_ok(caps, base, size),
 {
-    let (pw, last) = (caps.phys_width, (base + (size - 0x1000)) as u64);
-    assert(base < 0x10_0000_0000_0000 && last < 0x10_0000_0000_0000) by (bit_vector)
+    let (pw, end) = (caps.phys_width, (base + size) as u64);
+    assert(base < 0x10_0000_0000_0000 && base & !0xfffu64 == base) by (bit_vector)
         requires
             base >> width == 0,
-            last >> width == 0,
+            base & 0xfff == 0,
             width <= 52,
     ;
-    assert(base & !0xfffu64 == base && add(last, 0xfff) >> pw == 0) by (bit_vector)
+    assert(end >> pw == 0) by (bit_vector)
         requires
-            base & 0xfff == 0,
-            last & 0xfff == 0,
-            last >> width == 0,
-            12 <= width,
+            end >> width == 0,
             width <= pw,
     ;
-    assert(add(last, 0xfff) == last + 0xfff);
 }
 
 /// The virtual-interrupt word with which block `b` enters sets only bits that hv-hwspec's models

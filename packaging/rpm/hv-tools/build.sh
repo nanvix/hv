@@ -4,7 +4,8 @@
 
 # Builds hv-tools: hvctl and hv-testvmm (root/hvctl, root/hv-testvmm; docs/hvctl.md), and
 # hv-tools-tests: the child-payload scenario's payload, partition, and driver
-# (tests/scenarios/child-payload.toml). Cargo builds them with the toolchain that
+# (tests/scenarios/child-payload.toml), and the bare-metal stick's runner and probe (root/hv-bm,
+# root/hv-bm-probe; docs/bare-metal.md). Cargo builds them with the toolchain that
 # rust-toolchain.toml pins, and rpmbuild packages what it built.
 #
 # Usage: build.sh <rpm-output-dir>    (runs in the build container)
@@ -18,13 +19,13 @@ jobs=${HV_JOBS:-8}
 # /src is read-only, so Cargo's downloads and build directory live in the cache volume.
 export CARGO_HOME=/cache/hv-tools/cargo CARGO_TARGET_DIR=/cache/hv-tools/target
 cd /src
-cargo build --locked --release -j "$jobs" -p hvctl -p hv-testvmm
+cargo build --locked --release -j "$jobs" -p hvctl -p hv-testvmm -p hv-bm -p hv-bm-probe
 cargo build --locked --release -j "$jobs" -p child-payload --target x86_64-unknown-none
 
 rm -rf "$top"
 mkdir -p "$top/SOURCES"
-cp "$CARGO_TARGET_DIR"/release/{hvctl,hv-testvmm} root/hvctl/{hv-partition@.service,hv-tools.conf} \
-    "$top/SOURCES/"
+cp "$CARGO_TARGET_DIR"/release/{hvctl,hv-testvmm,hv-bm,hv-bm-probe} \
+    root/hvctl/{hv-partition@.service,hv-tools.conf} root/hv-bm/hv-bm.service "$top/SOURCES/"
 # hv-testvmm loads the payload's flat image, which starts at its first loadable byte.
 llvm-objcopy -O binary "$CARGO_TARGET_DIR/x86_64-unknown-none/release/child-payload" \
     "$top/SOURCES/child-payload.bin"

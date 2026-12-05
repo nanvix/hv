@@ -3,10 +3,11 @@
 
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 
+use hv_bm_format::bootinfo::{Payload, Reading, Tag, Writer};
 use hv_bm_format::prevlog::Prevlog;
 use hv_console::persist::Region;
 
-use super::cause;
+use super::{cause, watchdog_reset};
 use crate::ladder::Cause;
 
 /// The bytes of a persistent log region as hv lays it out: zeroed, started over for `boot`, and
@@ -95,4 +96,35 @@ fn the_lost_boots_log_says_why_it_ended() {
     assert_eq!(lost(4, stale, before, false), Cause::Unknown);
     assert_eq!(lost(5, "hv: version 0.1.0\n", before, true), Cause::Hung);
     assert_eq!(cause(None, before, false), Cause::Unknown);
+}
+
+/// A boot's record, `bootinfo.bin`, with the TCO's `readings` in its section 11, if any.
+fn record(readings: Option<&[Reading]>) -> Vec<u8> {
+    let mut buffer = [0; 256];
+    let mut writer = Writer::new(&mut buffer).unwrap();
+    writer.section(Tag::DMAR, |p| p.put(b"DMAR")).unwrap();
+    if let Some(readings) = readings {
+        let section =
+            |p: &mut Payload<'_, '_>| readings.iter().try_for_each(|reading| p.entry(reading));
+        writer.section(Tag::WATCHDOG, section).unwrap();
+    }
+    writer.finish().to_vec()
+}
+
+#[test]
+fn the_next_boots_record_says_whether_the_watchdog_reset_the_machine() {
+    let tco = |index, value| Reading {
+        space: Reading::TCO,
+        index,
+        value,
+    };
+    // TCO1_STS, TCO2_STS, and TCO1_CNT, as hvloader reads them: SECOND_TO_STS is TCO2_STS's bit 1.
+    let reset = [tco(4, 0x8), tco(6, 0x2), tco(8, 0x800)];
+    assert_eq!(watchdog_reset(&record(Some(&reset))), Some(true));
+    let first_only = [tco(4, 0x8), tco(6, 0x1), tco(8, 0)];
+    assert_eq!(watchdog_reset(&record(Some(&first_only))), Some(false));
+    // Without a reading of TCO2_STS, the record doesn't say, and the runner asks the driver.
+    assert_eq!(watchdog_reset(&record(Some(&[tco(4, 0x8)]))), None);
+    assert_eq!(watchdog_reset(&record(None)), None);
+    assert_eq!(watchdog_reset(b"HVBMREC0"), None);
 }

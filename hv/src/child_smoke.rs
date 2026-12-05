@@ -33,8 +33,9 @@ use hv_vmx::block::Block;
 use hv_vmx::cpu::{Cpu, Region};
 use hv_vmx::filter::{Bitmaps, Filter};
 use hv_vp::child::{Events, Handled, Host, Stop, Windows};
+use hv_vp::directory::events::Entry;
 use hv_vp::directory::{Directory, Records};
-use hv_vp::dispatch::{Binding, CHILD_VPID, dispatch};
+use hv_vp::dispatch::{Binding, CHILD_VP_TAG, dispatch};
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
 use hv_vp::record::Record;
 use hv_vp::root::complete;
@@ -178,11 +179,12 @@ impl Host<Block> for Smoke {
 
     fn ended(&mut self, _: Stop) {}
 
-    fn events(&mut self) -> Events {
-        Events {
+    fn events(&mut self) -> (Events, Tracked<(Entry, Entry, Entry)>) {
+        let events = Events {
             nmi: false,
             interrupt: None,
-        }
+        };
+        (events, Tracked::assume_new())
     }
 
     fn windows(&self) -> Windows {
@@ -211,9 +213,9 @@ impl Host<Block> for Smoke {
         self.entries += 1;
     }
 
-    fn exited(&mut self, reason: u32) {
+    fn exited(&mut self, info: &ExitInfo) {
         self.exits += 1;
-        self.last = Some(reason);
+        self.last = Some(info.reason);
         self.last_nmi = false;
     }
 
@@ -300,7 +302,7 @@ fn child_block(vmx: &Cpu, filter: &Filter, region: *mut Region) -> Block {
     // SAFETY: the region is the VP's VMCS region, which starts with the revision identifier, and
     // no other block uses it.
     let mut block = unsafe { Block::new(vmx.caps(), host, physical(region as u64), filter, true) };
-    block.set_translation(page(EPT_PML4), CHILD_VPID);
+    block.set_translation(page(EPT_PML4), CHILD_VP_TAG);
     // The child's HLT must exit, as `run` expects.
     block.set_intercepts(
         Intercepts {

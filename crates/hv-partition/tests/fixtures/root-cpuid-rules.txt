@@ -3,7 +3,8 @@
 # Columns: flags, topology, the root's CR4, leaf, subleaf, the CPU's EAX EBX ECX EDX, and the
 # root's EAX EBX ECX EDX. Flags: m hides MONITOR and MWAIT; r, i, x, and w let the root execute
 # RDTSCP, INVPCID, XSAVES, and WAITPKG; c hides CET; "-" is none. Topology: the root's counts at level types
-# 1 to 6 (0 keeps the CPU's). CR4 bit 18 is OSXSAVE, and bit 22 PKE.
+# 1 to 6 (0 keeps the CPU's), and after a "/", at AMD's extended topology leaf's level types 1 to 4 (0 where
+# there's no "/"). CR4 bit 18 is OSXSAVE, and bit 22 PKE.
 # Leaf 1: no debug store, VMX, SMX, silicon debug, DCA, or hypervisor bit; MONITOR only where
 # shown; OSXSAVE from CR4.
 mrixw 0,0,0,0,0,0 0      0x1        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff 77fbf783 ffdfffff
@@ -92,5 +93,16 @@ mrixw 1,14,0,0,0,0 0     0xb        0 00000001 00000002 00000100 00000008  00000
 mrixw 1,14,0,0,0,0 0     0x1f       1 00000007 00050014 00000201 00000008  00000007 0005000e 00000201 00000008
 mrixw 1,14,0,0,0,0 0     0x1f       2 00000007 00000014 00000502 00000008  00000007 00000014 00000502 00000008
 mrixw 1,14,0,0,0,0 0     0xb        3 00000000 00000000 00000003 00000008  00000000 00000000 00000003 00000008
+# AMD's extended topology leaf 8000_0026H, with SMT off on a socket of two dies of 8 cores and 16 threads each:
+# the level type is in ECX[15:8], 1 (core) to 4 (socket), and the rest of EBX, the core's type and power ranking,
+# stays.
+mrixw 0,0,0,0,0,0/1,8,8,16 0 0x80000026 0 00000001 13000002 00000100 00000010  00000001 13000001 00000100 00000010
+mrixw 0,0,0,0,0,0/1,8,8,16 0 0x80000026 1 00000004 00000010 00000201 00000010  00000004 00000008 00000201 00000010
+mrixw 0,0,0,0,0,0/1,8,8,16 0 0x80000026 2 00000004 00000010 00000302 00000010  00000004 00000008 00000302 00000010
+mrixw 0,0,0,0,0,0/1,8,8,16 0 0x80000026 3 00000005 00000020 00000403 00000010  00000005 00000010 00000403 00000010
+mrixw 0,0,0,0,0,0/1,8,8,16 0 0x80000026 4 00000000 00000000 00000004 00000010  00000000 00000000 00000004 00000010
+# Each leaf takes its own counts: 0BH's level types aren't 8000_0026H's.
+mrixw 0,0,0,0,0,0/1,8,8,16 0 0xb        0 00000001 00000002 00000100 00000010  00000001 00000002 00000100 00000010
+mrixw 1,16,0,0,0,0 0     0x80000026 0 00000001 00000002 00000100 00000010  00000001 00000002 00000100 00000010
 # Other leaves are the CPU's own.
 -     0,0,0,0,0,0 0      0x0        0 ffffffff ffffffff ffffffff ffffffff  ffffffff ffffffff ffffffff ffffffff
