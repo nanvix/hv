@@ -65,10 +65,12 @@ pub fn enable() -> Result<(), NoX2apic> {
     Ok(())
 }
 
-/// This CPU's logical x2APIC ID, as its LDR reads, once `enable` put its local APIC in x2APIC mode.
-pub fn ldr() -> u64 {
-    // SAFETY: in x2APIC mode the LDR is a read-only MSR, and reading it has no side effect.
-    unsafe { msr::read(LDR_MSR) }
+/// This CPU's logical x2APIC ID, as its LDR reads, once `enable` put its local APIC in x2APIC mode,
+/// or None if the read faults, as it may under a host whose x2APIC lacks the register.
+pub fn ldr() -> Option<u64> {
+    // SAFETY: in x2APIC mode the LDR is a read-only MSR, and reading it has no side effect; every
+    // caller runs on hv's IDT, whose #GP handler resumes after a read that faults.
+    unsafe { msr::try_read(LDR_MSR) }
 }
 
 /// Sends the IPI that `icr` describes. What it does to its targets is the caller's concern. Every

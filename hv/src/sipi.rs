@@ -55,18 +55,19 @@ pub fn root_cpus(ids: &mut [Option<u32>; MAX_CPUS]) -> RootCpus<'_> {
 /// Checks, on root CPU `cpu` once its local APIC is in x2APIC mode and before it runs the root,
 /// that its LDR reads the logical x2APIC ID that its x2APIC ID gives (SDM Vol. 3A §13.12.10.2), by
 /// which the ICR emulation decodes the root's logical destinations (`icr::ldr_of`). AMD's APM
-/// doesn't state that derivation, so hv reads each LDR rather than assume it. Where one differs,
-/// hv refuses the root's logical-mode IPIs from then on (`refuses`). The SMT siblings run no root
-/// vCPU, so their LDRs don't matter.
+/// doesn't state that derivation, so hv reads each LDR rather than assume it. Where one differs, or
+/// its read faults, hv refuses the root's logical-mode IPIs from then on (`refuses`). The SMT
+/// siblings run no root vCPU, so their LDRs don't matter.
 pub fn check_ldr(cpu: &PerCpu) {
     if cpu.role != Role::Root {
         return;
     }
-    let (ldr, derived) = (apic::ldr(), icr::ldr_of(cpu.apic_id));
-    if ldr != derived {
+    let derived = icr::ldr_of(cpu.apic_id);
+    let ldr = apic::ldr();
+    if ldr != Some(derived) {
         LOGICAL.store(false, Ordering::Release);
         warning!(
-            "CPU {}'s LDR is {ldr:#x}, not {derived:#x}, the logical ID that its x2APIC ID {:#x} \
+            "CPU {}'s LDR is {ldr:#x?}, not {derived:#x}, the logical ID that its x2APIC ID {:#x} \
              gives: the root's logical-mode IPIs get #GP",
             cpu.index,
             cpu.apic_id
