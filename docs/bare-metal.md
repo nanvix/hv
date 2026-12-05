@@ -481,13 +481,13 @@ when hv refuses to start, and the runner records that boot from the evidence tha
 the platform watchdog reset is `hung`, as the next boot's record shows ([section 11](#bootinfobin)). Where the record
 has no section 11, the runner can't tell, and the step is `failed`.
 
-The runner finds why hv stopped in the lost boot's own records, the next boot's `prevlog.bin`, by one exact line.
-hv starts every fatal report with `hv: error: fatal error; hv stops`, which nothing else logs, and the report's
-first error line after it is the cause, such as `hv refuses to start: …`. The runner skips the lines that hv
-replays from the boot before (`previous boot: `), and reads no other error line as a stop. hv adopts the persistent
-log region only once BootInfo is valid, so a boot that stopped before then leaves nothing there: a lost boot
-without the marker stopped that early or hung, which section 11 tells. A `hv refuses to start: ` line without the
-marker still counts as a refusal.
+The runner finds why hv stopped in the lost boot's own records, the next boot's `prevlog.bin`, by one exact line. hv
+starts every fatal report with `hv: error: fatal error; hv stops`, which nothing else logs, and the report's first
+error line after it is the cause, such as `hv refuses to start: …`, or the marker itself when hv logged nothing after
+it. The runner skips the lines that hv replays from the boot before (`previous boot: `), and reads no other error
+line as a stop. hv adopts the persistent log region only once BootInfo is valid, so a boot that stopped before then
+leaves nothing there: a lost boot without the marker stopped that early or hung, which section 11 tells. A
+`hv refuses to start: ` line without the marker still counts as a refusal.
 
 When the plan names a new run, the runner first moves the previous run's boot directories to
 `runs\<previous run>\boot\`, all but the current boot's, which becomes `boot\0000`, and then starts a new state.
