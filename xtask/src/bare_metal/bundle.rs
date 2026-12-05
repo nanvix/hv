@@ -15,6 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::predict::Predictions;
 use super::scrub;
 
 /// The version of the formats that this reads.
@@ -75,6 +76,14 @@ pub struct Boot {
     pub tests: Vec<TestResult>,
     /// The boot's copy of hv's persistent log region, if hvloader made one.
     pub prevlog: Option<LogCopy>,
+    /// What the runner followed of hv's log while the root ran, `hv.log`, scrubbed.
+    #[serde(skip)]
+    pub followed: Option<String>,
+    /// Whether the probe ran in this boot, as its `probe/` directory shows.
+    pub probe: bool,
+    /// The predictions of the probe that ran in this boot, `probe/predict.json`, if they read.
+    #[serde(skip)]
+    pub predictions: Option<Predictions>,
 }
 
 /// A boot's `prevlog.bin`: the persistent log region as hvloader found it, which holds the log of
@@ -108,6 +117,9 @@ pub struct Summary {
     pub end: Option<String>,
     pub outcome: String,
     pub reason: Option<String>,
+    /// Whether the boot's one-shot had `fresh`, so that hv started the persistent log region over.
+    #[serde(default)]
+    pub fresh: bool,
     pub written_by: String,
 }
 
@@ -214,13 +226,35 @@ fn boot(dir: &Path, seq: u32, name: &str, run: &str, problems: &mut Vec<String>)
         scrub(&mut test.reason);
     }
     let prevlog = log_copy(dir, &format!("boot/{name}/prevlog.bin"), problems);
+    // The runner writes hv.log as hv's log comes, so a reset may cut it short anywhere.
+    let followed = match fs::read(dir.join(format!("boot/{name}/hv.log"))) {
+        Ok(bytes) => Some(lines(&String::from_utf8_lossy(&bytes), scrub::line)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            problems.push(format!("boot/{name}/hv.log: {error}"));
+            None
+        }
+    };
+    let probe = dir.join(format!("boot/{name}/probe")).is_dir();
+    let path = format!("boot/{name}/probe/predict.json");
+    let mut predictions: Option<Predictions> = probe.then(|| json(dir, &path, problems)).flatten();
+    for check in predictions.iter_mut().flat_map(|p| &mut p.checks) {
+        scrub(&mut check.message);
+        scrub(&mut check.detail);
+    }
     Boot {
         seq,
         summary,
         tests,
         prevlog,
+        followed,
+        probe,
+        predictions,
     }
 }
+
+/// The start of the line that the report puts atop a copy whose ring wrapped.
+pub const OVERWROTE: &str = "[report: hv overwrote ";
 
 /// The copy of the persistent log region at `path` in `dir`, if hvloader made one. hvloader makes
 /// one only of a region whose header checks out, so a copy that isn't one is a problem.
@@ -245,27 +279,40 @@ fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCop
     };
     let (older, newer) = log.text();
     let mut bytes = older.iter().chain(newer).copied();
+    let mut text = String::new();
     // A ring that wrapped starts in the middle of a line, whose start is gone with any label in
-    // it, so the report leaves that line out rather than show a value without its label.
-    let wrapped =
-        !matches!(usize::try_from(log.written), Ok(written) if written <= prevlog::CAPACITY);
-    if wrapped {
+    // it, so the report leaves that line out rather than show a value without its label. It marks
+    // what hv overwrote instead, as `hvctl log` does.
+    let lost = log.written.saturating_sub(prevlog::CAPACITY as u64);
+    if lost > 0 {
         let _ = bytes.by_ref().find(|&byte| byte == b'\n');
+        text = format!("{OVERWROTE}the first {lost} bytes of its log]\n");
     }
     // hv's rule shows a tab as `?`, which would hide a label's separator from the scrubbing, so
     // the tabs stay until each line is scrubbed.
-    let text: String = bytes
+    let decoded: String = bytes
         .map(|byte| match byte {
             b'\t' => '\t',
             byte => char::from(prevlog::printable(byte)),
         })
         .collect();
-    let shown = |line: &str| scrub::line(line).replace('\t', "?") + "\n";
+    let shown = |line: &str| scrub::line(line).replace('\t', "?");
+    text += &lines(&decoded, shown);
     Some(LogCopy {
         boot: log.boot,
         written: log.written,
-        text: text.lines().map(shown).collect(),
+        text,
     })
+}
+
+/// Each line of `text` through `show`, each with a line break but a last one that has none: a
+/// record that a reset or a copy cut short stays unterminated, so that no reader takes it as whole.
+fn lines(text: &str, show: impl Fn(&str) -> String) -> String {
+    let mut shown: String = text.lines().map(|line| show(line) + "\n").collect();
+    if !text.ends_with('\n') {
+        shown.pop();
+    }
+    shown
 }
 
 /// The names of the entries of the directory `path` in `dir`, sorted, each with whether it's a

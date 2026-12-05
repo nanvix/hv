@@ -14,6 +14,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::bundle::{self, Boot, Build, Bundle, Step};
+use super::hvlog::{self, HvLog, Source};
+use super::predict::{self, Comparison};
 use super::scrub;
 
 #[derive(Serialize)]
@@ -26,7 +28,20 @@ struct Facts<'a> {
     max_boots: u64,
     steps: Vec<StepFacts<'a>>,
     boots: &'a [Boot],
+    /// What each boot of hv logged, in order.
+    logs: Vec<LogFacts>,
     problems: &'a [String],
+}
+
+/// What a boot of hv logged, if its log survived anywhere, against the last probe's predictions
+/// before it.
+#[derive(Serialize)]
+struct LogFacts {
+    seq: u32,
+    source: Option<Source>,
+    #[serde(flatten)]
+    log: Option<HvLog>,
+    predictions: Option<Comparison>,
 }
 
 #[derive(Serialize)]
@@ -39,6 +54,9 @@ struct StepFacts<'a> {
     boots: &'a [u32],
     reason: Option<&'a str>,
 }
+
+/// The line that `prevlog.txt` ends with when its copy ends in the middle of a record.
+const CUT: &str = "[report: the copy ends in the middle of the record above]\n";
 
 /// Writes `bundle`'s report to `out`. Every string that it writes is scrubbed once more, whatever
 /// field of the bundle it comes from.
@@ -58,9 +76,14 @@ pub fn write(bundle: &Bundle, out: &Path) -> Result<()> {
         };
         let dir = out.join(format!("boot/{:04}", boot.seq));
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        let text: String = (copy.text.lines())
+        let mut text: String = (copy.text.lines())
             .map(|line| scrub::line(line) + "\n")
             .collect();
+        // A copy that a reset cut in the middle of a record says so, so that no reader takes that
+        // record as whole.
+        if !copy.text.is_empty() && !copy.text.ends_with('\n') {
+            text += CUT;
+        }
         publish(&dir.join("prevlog.txt"), &text)?;
     }
     publish(
@@ -147,8 +170,36 @@ fn facts(bundle: &Bundle) -> Facts<'_> {
         max_boots: bundle.plan.max_boots,
         steps: steps.collect(),
         boots: &bundle.boots,
+        logs: logs(&bundle.boots),
         problems: &bundle.problems,
     }
+}
+
+/// What each boot of hv logged, by `boot.json`'s stage, against the predictions of the last probe
+/// that ran before it.
+fn logs(boots: &[Boot]) -> Vec<LogFacts> {
+    let hv = |boot: &&Boot| boot.summary.as_ref().is_some_and(|s| s.stage == "hv");
+    (boots.iter().enumerate())
+        .filter(|(_, boot)| hv(boot))
+        .map(|(index, boot)| {
+            let found = hvlog::of(boots, index);
+            let log = found
+                .filter(|(source, _)| *source != Source::Untouched)
+                .map(|(_, text)| hvlog::parse(text));
+            let probe = (boots[..index].iter().rev()).find(|boot| boot.probe);
+            // A probe whose predictions didn't read leaves the boot uncompared, rather than
+            // compared with an earlier probe's, which may no longer hold.
+            let predictions = (probe.filter(|_| found.is_some()))
+                .and_then(|probe| Some((probe.seq, probe.predictions.as_ref()?)))
+                .map(|(seq, predictions)| predict::compare(seq, predictions, log.as_ref()));
+            LogFacts {
+                seq: boot.seq,
+                source: found.map(|(source, _)| source),
+                log,
+                predictions,
+            }
+        })
+        .collect()
 }
 
 fn markdown(facts: &Facts) -> String {
@@ -227,6 +278,40 @@ fn markdown(facts: &Facts) -> String {
         );
     }
     if copies.is_empty() {
+        md += "None.\n";
+    }
+    md += "\n## hv's logs\n\n";
+    for log in &facts.logs {
+        let seq = log.seq;
+        let from = match log.source {
+            Some(Source::NextCopy) => format!("boot {:04}'s copy", seq + 1),
+            Some(Source::Followed) => "hv.log".to_owned(),
+            Some(Source::Untouched) => {
+                let _ = writeln!(
+                    md,
+                    "- Boot {seq:04}: hv stopped before it took the persistent log region over"
+                );
+                continue;
+            }
+            None => {
+                let _ = writeln!(md, "- Boot {seq:04}: no log survived");
+                continue;
+            }
+        };
+        let Some(hv) = &log.log else { continue };
+        let _ = match &hv.stop {
+            Some(stop) => writeln!(md, "- Boot {seq:04} stopped ({from}): {stop}"),
+            None => writeln!(
+                md,
+                "- Boot {seq:04}: no stop, and {} errors ({from})",
+                hv.errors.len()
+            ),
+        };
+        if hv.replayed {
+            let _ = writeln!(md, "  - It replayed the previous boot's report.");
+        }
+    }
+    if facts.logs.is_empty() {
         md += "None.\n";
     }
     md += "\n## Problems reading the bundle\n\n";
