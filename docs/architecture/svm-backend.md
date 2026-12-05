@@ -108,6 +108,8 @@ new model, so each goes to the owner for approval, and they go as one item (orch
    the offer prove against it.
 8. **The guest's own walk under nested paging** (§15.25.5): its accesses to the guest's tables, each a nested user
    write; whether a guest #PF or a nested fault comes first; and the guest-physical width, a reading for the owner.
+9. **Instruction encodings** (APM Vol. 3), generic x86 in `hv_hwspec::insn`: the opcodes, prefixes, and lengths of
+   the instructions that the decoder completes.
 
 ## Layers and their interfaces
 
