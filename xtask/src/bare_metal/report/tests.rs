@@ -311,7 +311,24 @@ fn decodes_each_boots_copy_of_the_log() {
     cut.pop();
     let mut bad = region(4, log);
     bad[24] ^= 1;
-    for (seq, bytes) in [("0001", region(3, log)), ("0002", cut), ("0003", bad)] {
+    // A ring that wrapped, whose oldest line lost its start, `hv: SerialNumber `, to newer lines.
+    let mut stream = b"SNX987654\n".to_vec();
+    while stream.len() + 16 <= CAPACITY {
+        stream.extend_from_slice(b"hv: filler\n");
+    }
+    stream.extend_from_slice(b"hv: ");
+    stream.resize(CAPACITY - 1, b'z');
+    stream.push(b'\n');
+    let mut wrapped = region(5, &stream);
+    let twice = u64::try_from(2 * CAPACITY).unwrap();
+    wrapped[HEADER + CAPACITY..].copy_from_slice(&twice.to_le_bytes());
+    let copies = [
+        ("0001", region(3, log)),
+        ("0002", cut),
+        ("0003", bad),
+        ("0004", wrapped),
+    ];
+    for (seq, bytes) in copies {
         fs::create_dir_all(dir.join(format!("boot/{seq}"))).unwrap();
         fs::write(dir.join(format!("boot/{seq}/prevlog.bin")), bytes).unwrap();
     }
@@ -335,6 +352,9 @@ fn decodes_each_boots_copy_of_the_log() {
                  hv: error: hv refuses to start: ?\n";
     assert_eq!(text, shown);
     assert!(!out.join("boot/0002").exists());
+    let text = fs::read_to_string(out.join("boot/0004/prevlog.txt")).unwrap();
+    assert_eq!(text.lines().next(), Some("hv: filler"));
+    assert!(!text.contains("SNX"));
     let md = fs::read_to_string(out.join("report.md")).unwrap();
     let line = format!(
         "- Boot 0001 found the log of the region's boot 3, of {written} bytes: `boot/0001/prevlog.txt`"

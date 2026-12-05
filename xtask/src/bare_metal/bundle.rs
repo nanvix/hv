@@ -262,10 +262,18 @@ fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCop
         return None;
     };
     let (older, newer) = log.text();
+    let mut bytes = older.iter().chain(newer).copied();
+    // A ring that wrapped starts in the middle of a line, whose start is gone with any label in
+    // it, so the report leaves that line out rather than show a value without its label.
+    let wrapped =
+        !matches!(usize::try_from(log.written), Ok(written) if written <= prevlog::CAPACITY);
+    if wrapped {
+        let _ = bytes.by_ref().find(|&byte| byte == b'\n');
+    }
     // hv's rule shows a tab as `?`, which would hide a label's separator from the scrubbing, so
     // the tabs stay until each line is scrubbed.
-    let text: String = (older.iter().chain(newer))
-        .map(|&byte| match byte {
+    let text: String = bytes
+        .map(|byte| match byte {
             b'\t' => '\t',
             byte => char::from(prevlog::printable(byte)),
         })
