@@ -1,12 +1,14 @@
 //! `cargo xtask qemu <scenario>`: boots a scenario in QEMU and checks its outcome (docs/PLAN.md
 //! sections 7.4 and 8.2).
 
+mod ladder;
 mod scenario;
 mod screen;
 
 use std::collections::BTreeMap;
 use std::env::consts::EXE_SUFFIX;
 use std::fs;
+use std::io;
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -15,6 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use hv_abi::boot::{BOOT_INFO_MAGIC, BOOT_INFO_VERSION, BootInfo};
+use hv_bm_format::bootinfo::{Cpuid, Record, Tag};
 
 use self::scenario::{Bus, Exit, Kernel, Root, Scenario, Serial};
 use crate::esp::RootBoot;
@@ -23,6 +27,12 @@ use crate::{build, elf, esp, image, process, tools};
 
 /// The serial logs: COM1 carries hv's console, and COM2 the root's.
 const LOGS: [&str; 2] = ["hv.log", "root.log"];
+
+/// The disk of a scenario with `[esp] results`: the ESP, then HVRESULTS.
+const RESULTS_DISK: &str = "disk.img";
+
+/// Where a run copies HVRESULTS's files to, in its directory.
+const RESULTS_COPY: &str = "HVRESULTS";
 /// How many lines of each serial log a failed run prints.
 const TAIL_LINES: usize = 20;
 
@@ -36,6 +46,11 @@ pub struct Args {
     /// Boot the release images
     #[arg(long)]
     release: bool,
+    /// For a ladder's scenario ([usb] ladder): the plan.toml that makes its stick, in place of the
+    /// scenario's own, such as an iteration's. The run then passes once the stick powers itself
+    /// off, with its bundle whole, whatever its steps' results
+    #[arg(long, value_name = "FILE")]
+    plan: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -47,7 +62,10 @@ enum Accel {
 pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let name = &args.scenario;
     let scenarios = workspace.root.join("tests").join("scenarios");
-    let scenario = Scenario::load(&scenarios.join(format!("{name}.toml")))?;
+    let mut scenario = Scenario::load(&scenarios.join(format!("{name}.toml")))?;
+    if let Some(plan) = &args.plan {
+        scenario.with_plan(plan)?;
+    }
     let qemu = tools::dir(workspace, "qemu", None)?;
     let program = qemu.join(format!("qemu-system-x86_64{EXE_SUFFIX}"));
     // Under WHPX, QEMU before 11.2 can't expose VMX: OVMF faults writing IA32_FEATURE_CONTROL.
@@ -100,7 +118,13 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     command.args(["-nic", "none"]);
     // COM1 is hv's console, and COM2 the root's (docs/PLAN.md section 4.7).
     command.args(["-serial", "file:hv.log", "-serial", "file:root.log"]);
-    command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    // A ladder's stick runs as on the test machine, which has no isa-debug-exit: hv's fatal errors
+    // show the panic screen and reset, which reboots it through its plan's steps, and only its
+    // power-off ends the run.
+    let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
+    if !ladder {
+        command.args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]);
+    }
     // A [screen] check has QEMU's monitor connect to xtask, which asks it for the dump.
     let mut screen = match &scenario.screen {
         Some(screen) => Some(screen::Check::start(screen, &dir)?),
@@ -109,11 +133,21 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
     let monitor = screen
         .as_ref()
         .map_or("none", |(_, monitor)| monitor.as_str());
-    command.args(["-display", "none", "-monitor", monitor, "-no-reboot"]);
+    command.args(["-display", "none", "-monitor", monitor]);
+    if !ladder {
+        command.arg("-no-reboot");
+    }
     command.args(&scenario.qemu_args);
     for log in LOGS {
         // QEMU recreates the logs, but one that fails to start would leave the old ones behind.
         fs::remove_file(dir.join(log)).ok();
+    }
+    // Nor may a run that copies no HVRESULTS out leave the last run's copy there.
+    match fs::remove_dir_all(dir.join(RESULTS_COPY)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(error).context("failed to remove the last run's copy of HVRESULTS");
+        }
+        _ => {}
     }
     let child = command.spawn().context("failed to start QEMU")?;
     let timeout = scenario.timeout_secs;
@@ -122,17 +156,167 @@ pub fn run(workspace: &Workspace, args: &Args) -> Result<()> {
         screen.as_mut().map_or(Ok(()), |(check, _)| check.poll())
     })
     .and_then(|exited| check_outcome(exited.map(|status| status.code()), timeout, scenario.exit()));
+    // HVRESULTS holds the run's records, which a failed run needs most.
+    let extracted = extract_results(&scenario, &dir);
     let logs = LOGS.map(|log| {
         String::from_utf8_lossy(&fs::read(dir.join(log)).unwrap_or_default()).into_owned()
     });
     let outcome = outcome
         .and_then(|()| check_markers(&logs, &scenario.serial))
         .and_then(|()| screen.as_mut().map_or(Ok(()), |(check, _)| check.finish()));
+    let outcome = match (outcome, extracted) {
+        (Ok(()), extracted) => extracted
+            .and_then(|()| {
+                let native = scenario.esp.native_records.as_deref().unwrap_or_default();
+                check_results(&scenario.esp.results, native, &dir)
+            })
+            .and_then(|()| match ladder {
+                true => ladder::check(&scenario, &dir),
+                false => Ok(()),
+            }),
+        (Err(error), extracted) => {
+            if let Err(lost) = extracted {
+                eprintln!("warning: {lost:#}");
+            }
+            Err(error)
+        }
+    };
     if outcome.is_err() {
         print_tails(&dir, &logs);
     }
     outcome.with_context(|| format!("{name} failed"))?;
     println!("{name} passed");
+    Ok(())
+}
+
+/// With `[esp] results`, or for a ladder's run, copies HVRESULTS's files out of the scenario's
+/// disk, to [`RESULTS_COPY`] in `dir`, whatever became of the run.
+fn extract_results(scenario: &Scenario, dir: &Path) -> Result<()> {
+    let ladder = (scenario.usb.as_ref()).is_some_and(|usb| usb.ladder.is_some());
+    if scenario.esp.results.is_none() && !ladder {
+        return Ok(());
+    }
+    let disk = if scenario.usb.is_some() {
+        "usb.raw"
+    } else {
+        RESULTS_DISK
+    };
+    image::copy_results(&dir.join(disk), &dir.join(RESULTS_COPY))
+        .context("failed to copy HVRESULTS out of the run's disk")
+}
+
+/// With `[esp] results`, the files listed, checks that the copy of HVRESULTS in `dir` holds them,
+/// and that each `bootinfo.bin` among them is a record that hvloader could have written, of a
+/// native boot if `native` lists it, else of a boot of hv.
+fn check_results(results: &Option<Vec<String>>, native: &[String], dir: &Path) -> Result<()> {
+    for file in results.iter().flatten() {
+        let path = dir.join(RESULTS_COPY).join(file);
+        ensure!(path.is_file(), "HVRESULTS lacks {file}");
+        if path.file_name() == Some("bootinfo.bin".as_ref()) {
+            let record = fs::read(&path).with_context(|| format!("failed to read {file}"))?;
+            check_record(&record).with_context(|| format!("{file} isn't hvloader's record"))?;
+            check_boot(&record, native.contains(file))
+                .with_context(|| format!("{file} isn't its boot's record"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks that a `bootinfo.bin` that [`check_record`] took is a native boot's if `native`, with
+/// the memory map alone, else a boot of hv's, with BootInfo.
+fn check_boot(file: &[u8], native: bool) -> Result<()> {
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let boot_info = record.section(Tag::BOOT_INFO).is_some();
+    if native {
+        ensure!(!boot_info, "a native boot's record has BootInfo");
+    } else {
+        ensure!(boot_info, "a boot of hv's record lacks BootInfo");
+    }
+    Ok(())
+}
+
+/// Checks a `bootinfo.bin`: it has a memory map of whole descriptors; CPUID's leaves 0 and
+/// 80000000H, and no leaf past the last of its range, which they give; a DMAR, if any, as long as
+/// its header says; and, on a boot of hv, this build's BootInfo, whose header hv takes, which
+/// locates a map of that size and format, and the command line, which BootInfo locates too, with
+/// its NUL.
+fn check_record(file: &[u8]) -> Result<()> {
+    let record = Record::parse(file).map_err(|error| anyhow!("{error:?}"))?;
+    let map = record.memory_map().context("it has no memory map")?;
+    let size = map.descriptor_size as usize;
+    ensure!(
+        size > 0 && map.descriptors.len().is_multiple_of(size),
+        "its memory map isn't whole descriptors"
+    );
+    let last = record.cpuid(0, 0).context("it lacks CPUID's leaf 0")?.eax;
+    let last_extended = (record.cpuid(0x8000_0000, 0))
+        .context("it lacks CPUID's leaf 80000000H")?
+        .eax;
+    for entry in record.entries::<Cpuid>(Tag::CPUID).into_iter().flatten() {
+        let last = if entry.leaf >= 0x8000_0000 {
+            last_extended
+        } else {
+            last
+        };
+        ensure!(
+            entry.leaf <= last,
+            "it has CPUID's leaf {:#x}, past the last of its range",
+            entry.leaf
+        );
+    }
+    if let Some(dmar) = record.section(Tag::DMAR) {
+        // An ACPI table's header alone is 36 bytes, which hv's lookup requires.
+        const HEADER: usize = 36;
+        let length = (dmar.get(4..8))
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(u32::from_le_bytes);
+        ensure!(
+            dmar.len() >= HEADER && dmar.starts_with(b"DMAR") && length == Some(dmar.len() as u32),
+            "its DMAR isn't a whole table"
+        );
+    }
+    let Some((_, info)) = record.boot_info() else {
+        ensure!(
+            record.section(Tag::BOOT_INFO).is_none(),
+            "its BootInfo isn't this build's"
+        );
+        ensure!(
+            record.section(Tag::CMDLINE).is_none(),
+            "it has a command line without BootInfo"
+        );
+        return Ok(());
+    };
+    // hv's own header check (hv-boot's `info::check`).
+    ensure!(
+        (info.magic, info.version, info.size)
+            == (
+                BOOT_INFO_MAGIC,
+                BOOT_INFO_VERSION,
+                size_of::<BootInfo>() as u32
+            ),
+        "its BootInfo's header isn't one that hv takes"
+    );
+    let located = &info.memory_map;
+    ensure!(
+        (
+            located.size,
+            located.descriptor_size,
+            located.descriptor_version
+        ) == (
+            map.descriptors.len() as u64,
+            map.descriptor_size,
+            map.descriptor_version
+        ),
+        "its BootInfo locates another memory map"
+    );
+    let cmdline = record
+        .section(Tag::CMDLINE)
+        .context("it has no command line")?;
+    ensure!(
+        info.root.cmdline.size.checked_add(1) == Some(cmdline.len() as u64)
+            && cmdline.last() == Some(&0),
+        "its command line isn't the one that its BootInfo locates"
+    );
     Ok(())
 }
 
@@ -279,7 +463,11 @@ fn boot_esp(
     qemu: &Path,
     dir: &Path,
 ) -> Result<()> {
-    let esp = esp::build(&esp_files(workspace, scenario, release)?)?;
+    let files = match (scenario.usb.as_ref()).and_then(|usb| usb.ladder.as_deref()) {
+        Some(plan) => ladder_files(workspace, scenario, plan, release)?,
+        None => esp_files(workspace, scenario, release)?,
+    };
+    let esp = esp::build(&files)?;
     let firmware = qemu.join("share");
     fs::copy(firmware.join("edk2-i386-vars.fd"), dir.join("ovmf-vars.fd"))
         .context("failed to copy the OVMF variables")?;
@@ -314,8 +502,16 @@ fn boot_esp(
         };
         return Ok(());
     }
-    fs::write(dir.join("esp.img"), esp).context("failed to write the ESP image")?;
-    command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    if scenario.esp.results.is_some() {
+        image::write_esp_disk(&dir.join(RESULTS_DISK), &esp)?;
+        command.args([
+            "-drive",
+            &format!("if=none,id=esp,format=raw,file={RESULTS_DISK}"),
+        ]);
+    } else {
+        fs::write(dir.join("esp.img"), esp).context("failed to write the ESP image")?;
+        command.args(["-drive", "if=none,id=esp,format=raw,file=esp.img"]);
+    }
     command.args(["-device", "nvme,serial=hvesp,drive=esp"]);
     if let Some(root) = &scenario.root {
         let disk = root_disk(workspace, root)?;
@@ -338,6 +534,22 @@ fn root_disk(workspace: &Workspace, root: &Root) -> Result<PathBuf> {
         disk.display()
     );
     Ok(disk)
+}
+
+/// The ESP files of the ladder's stick whose default plan is the plan.toml at `plan`, relative to
+/// the repository root, as `cargo xtask image usb --ladder` makes them: from the `[root]` disk's
+/// kernel and initramfs, and target/images' minimal child.
+fn ladder_files(
+    workspace: &Workspace,
+    scenario: &Scenario,
+    plan: &str,
+    release: bool,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let root = (scenario.root.as_ref()).context("a [usb] scenario needs a [root] disk")?;
+    let plan = image::ladder::Plan::read(workspace, &workspace.root.join(plan), release)?;
+    let boot = workspace.root.join(&root.boot);
+    let minimal = workspace.root.join("target").join("images").join("minimal");
+    image::stick_files(workspace, &boot, &minimal, release, Some(&plan))
 }
 
 /// The files of the scenario's ESP.
