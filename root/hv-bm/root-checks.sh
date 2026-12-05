@@ -13,8 +13,6 @@ set -u
 
 # The root's free RAM that the memory check writes, in quarters of MemAvailable.
 FILL_QUARTERS=3
-# hv's boot pool, which hv.toml's reserve_mib sets: 256 MiB by default.
-HV_POOL_MIB=256
 # How long a wired NIC's link may take to come up, and then the NIC to get an IPv4 address.
 CARRIER_SECONDS=10
 DHCP_SECONDS=60
@@ -71,12 +69,13 @@ disks() {
 }
 
 # Checks that each wired NIC whose link comes up gets an IPv4 address by DHCP, which needs its DMA
-# and interrupts. A NIC without a link, such as one without a cable, is left out.
+# and interrupts. A NIC that its driver can't bring up fails; one without a link, such as one
+# without a cable, is left out.
 network() {
     for net in /sys/class/net/*; do
         [ -e "$net/device" ] && [ ! -e "$net/wireless" ] || continue
         name=${net##*/}
-        ip link set "$name" up 2>/dev/null
+        ip link set "$name" up || fail "$name doesn't come up"
         waited=0
         until [ "$(cat "$net/carrier" 2>/dev/null)" = 1 ]; do
             waited=$((waited + 1))
@@ -97,17 +96,23 @@ network() {
     done
 }
 
-# On a boot of hv, checks that hv's pool is reserved. On every boot, checks that Linux can write
-# most of its free RAM, which a frame of hv's in it would turn into a reset.
+# On a boot of hv, checks that none of the root's RAM is in hv's pool, which hv's log locates, in
+# the runner's copy or in what hv still holds: `pool: frames 0x<start>..0x<end>`, in 4 KiB frames.
+# On every boot, checks that Linux can write most of its free RAM, which a frame of hv's in it
+# would turn into a reset.
 memory() {
     if [ "$stage" = hv ]; then
-        pool=
-        for range in $(sed -n 's/^\([0-9a-f]*\)-\([0-9a-f]*\) : Reserved$/\1-\2/p' /proc/iomem); do
-            size=$((0x${range#*-} - 0x${range%-*} + 1))
-            [ "$size" -ge $((HV_POOL_MIB << 20)) ] && pool=$range
+        copy=${HV_BM_RESULTS-}/${HV_BM_RUN-}/boot/${HV_BM_SEQ-}/hv.log
+        pool=$({ cat "$copy" 2>/dev/null; hvctl log 2>/dev/null; } |
+            sed -n 's/^hv: pool: frames 0x\([0-9a-f]*\)\.\.0x\([0-9a-f]*\)$/\1 \2/p' | head -n 1)
+        [ -n "$pool" ] || fail "hv's log doesn't locate hv's pool"
+        start=$((0x${pool% *} << 12))
+        end=$((0x${pool#* } << 12))
+        for ram in $(sed -n 's/^\([0-9a-f]*\)-\([0-9a-f]*\) : System RAM$/\1-\2/p' /proc/iomem); do
+            [ $((0x${ram#*-})) -lt "$start" ] || [ $((0x${ram%-*})) -ge "$end" ] ||
+                fail "the root's RAM $ram overlaps hv's pool"
         done
-        [ -n "$pool" ] || fail "no reserved range of $HV_POOL_MIB MiB or more, for hv's pool"
-        pass "hv's pool is reserved: $pool"
+        pass "none of the root's RAM is in hv's pool, $(printf '%x-%x' "$start" $((end - 1)))"
     fi
     available=$(sed -n 's/^MemAvailable: *\([0-9]*\) kB$/\1/p' /proc/meminfo)
     mib=$((available / 1024 * FILL_QUARTERS / 4))
@@ -120,15 +125,23 @@ memory() {
     pass "wrote $mib MiB of free RAM"
 }
 
-# Takes each CPU but the first offline, then brings each back.
+# Takes each CPU but the first offline, then brings each back. With no other CPU that can go
+# offline, as on a machine with one, there's nothing to check.
 hotplug() {
-    for cpu in /sys/devices/system/cpu/cpu[1-9]*; do
-        echo 0 >"$cpu/online" || fail "${cpu##*/} doesn't go offline"
+    set -- /sys/devices/system/cpu/cpu[1-9]*/online
+    if [ ! -e "$1" ]; then
+        echo "left out: no CPU can go offline"
+        return
+    fi
+    for file in "$@"; do
+        cpu=${file%/online}
+        echo 0 >"$file" || fail "${cpu##*/} doesn't go offline"
     done
     online=$(cat /sys/devices/system/cpu/online)
     [ "$online" = 0 ] || fail "CPUs $online stay online"
-    for cpu in /sys/devices/system/cpu/cpu[1-9]*; do
-        echo 1 >"$cpu/online" || fail "${cpu##*/} doesn't come back online"
+    for file in "$@"; do
+        cpu=${file%/online}
+        echo 1 >"$file" || fail "${cpu##*/} doesn't come back online"
     done
     cpus
     pass "CPUs go offline and come back"
