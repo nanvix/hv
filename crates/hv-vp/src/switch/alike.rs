@@ -46,7 +46,8 @@ verus! {
 
 /// Two records whose views hold the same registers load the same values into every register that
 /// a child reaches and the model holds: what a child's run finds in the processor is a function
-/// of its view (T6).
+/// of its view (T6). The model doesn't hold IA32_SPEC_CTRL, so `reachable` takes the case where hv
+/// switches it, which reaches the most.
 pub proof fn lemma_same_view<B: ControlBlock>(
     rec1: Record<B>,
     events1: Set<Event>,
@@ -58,7 +59,7 @@ pub proof fn lemma_same_view<B: ControlBlock>(
         hv_owned(rec1),
         hv_owned(rec2),
         rec1.view(events1).regs == rec2.view(events2).regs,
-        reachable(r),
+        reachable(r, true),
         modeled(r),
     ensures
         loaded(rec1, r) == loaded(rec2, r),
