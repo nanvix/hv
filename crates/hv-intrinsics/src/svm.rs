@@ -2,8 +2,9 @@
 // Licensed under the MIT License.
 
 //! The SVM instructions that hv runs guests with (AMD64 APM Vol. 2, Chapter 15): VMRUN, which the
-//! entry trampoline executes between a VMLOAD of the guest's state and a VMLOAD of hv's, and
-//! VMSAVE, which stores hv's state in each CPU's host VMCB for those VMLOADs.
+//! entry trampoline executes between a VMLOAD of the guest's state and a VMLOAD of hv's; VMSAVE,
+//! which stores hv's state in each CPU's host VMCB for those VMLOADs; and CLGI, with which the run
+//! path holds NMIs back from before it takes the CPU's TLB flush request until VMRUN.
 //!
 //! Unlike VMX's, these instructions report no failure in RFLAGS. A VMRUN that fails its consistency
 //! checks exits at once with the exit code VMEXIT_INVALID (§15.5.1), and an instruction executed
@@ -409,6 +410,29 @@ pub unsafe fn vmsave(vmcb: u64)
     // VMSAVE writes only the fields above; the compiler orders memory accesses around it.
     unsafe {
         asm!("vmsave rax", in("rax") vmcb, options(nostack, preserves_flags));
+    }
+}
+
+/// Clears the global interrupt flag (§15.17): NMIs, interrupts, INIT, and SMIs wait until VMRUN
+/// enters a guest or STGI sets it again (Table 15-10). The run path clears it before it takes the
+/// CPU's TLB flush request for its next VMRUN, so that no NMI can acknowledge a shootdown between
+/// that take and VMRUN (docs/architecture/svm-events-and-paging.md, "T4's cache model over the
+/// backends"). The trampoline's own CLGI then changes nothing, and its STGI sets the flag again on
+/// every path.
+///
+/// # Safety
+///
+/// EFER.SVME is set, and the caller reaches `vmrun` on every path from here, without waiting for
+/// anything that an NMI, an interrupt, or an SMI would bring.
+#[verifier::external_body]
+pub unsafe fn clgi()
+    opens_invariants none
+    no_unwind
+{
+    // SAFETY: the caller guarantees that SVM is on and that the trampoline's STGI follows; the
+    // compiler orders memory accesses around it, so the take that follows reads after it.
+    unsafe {
+        asm!("clgi", options(nostack, preserves_flags));
     }
 }
 
