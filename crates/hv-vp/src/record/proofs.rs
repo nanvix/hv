@@ -175,7 +175,7 @@ proof fn lemma_segment_of<B: ControlBlock>(rec: Record<B>, s: Segment)
 /// the view.
 proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
     requires
-        determined(rec),
+        determined(rec.block.guest()),
     ensures
         reg_of(held(rec, rec.limits.features), r) == rec.block.guest().reg(r),
 {
@@ -217,6 +217,7 @@ proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
                 lemma_plain(r);
                 lemma_held(rec, name_of(Loc::Block(r)));
             } else {
+                rec.block.lemma_absent();
                 assert(!r.wf());
             }
         },
@@ -227,7 +228,7 @@ proof fn lemma_reg_of<B: ControlBlock>(rec: Record<B>, r: Reg)
 /// gives it from the view's registers and activity.
 pub proof fn lemma_state_of<B: ControlBlock>(rec: Record<B>, events: Set<Event>)
     requires
-        determined(rec),
+        determined(rec.block.guest()),
     ensures
         state_of(rec.view(events).regs, rec.view(events).activity) == rec.block.guest().state(),
 {
