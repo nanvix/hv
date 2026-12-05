@@ -221,7 +221,9 @@ changes at run time (and which QEMU 11.1 under WHPX misreports).
 from the child's own area, in the compacted format of the components that its CPUID enables. XRSTOR initializes
 every other component that hv switches, so none of the root's values reach the child. hv zeroes the root's areas at
 boot: XSAVEC writes none of the XSAVE header's reserved bytes, and XRSTOR faults unless they're zero. Children run
-only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch. Before it loads
+only where the CPU has XSAVEC and XSAVES, without which it has no `IA32_XSS` for hv to switch, and, if it has
+protection keys, XSAVE's `PKRU` component: hv switches `PKRU` only through XSAVE, so that XRSTOR initializes it for
+a child whose area doesn't hold it, and a child may set CR4.PKE whatever its CPUID says. Before it loads
 anything, hv checks what the VMM may have set: an XCR0 that the child's XSETBV could load, MSR values that WRMSR
 takes, a CR0 and CR4 without the bits that hv keeps clear for a child (CR0's CD and NW, and CR4's SMXE and the bits
 of the features whose state nothing switches for children; hv owns CR0.NE and CR4.VMXE too, but keeps them set, as
@@ -271,11 +273,20 @@ on the older CPUs whose only control is the family-specific `LS_CFG`, a guest ca
 The fixes for Zen 1 and Zen 2 follow Linux's lists of models. Zen 2's fix against Zenbleed is set on every Zen 2,
 although the microcode fixes Zenbleed too on recent revisions; skipping it there is a later refinement for performance.
 The registers that hv sets as each CPU starts are AMD's, in the range that every guest's accesses exit for, and hv's
-MSR policies keep their bits: the root's pins them, and a child's accesses go to its VMM, which can't write them.
+MSR policies keep their bits: the root's pins them, and a child's accesses go to its VMM, which can't write them. On
+Zen 4 (family 19h, models 10h to 1Fh and 60h to AFh), hv also sets `BP_CFG`'s workaround for erratum 1485, as Linux
+does: the root's MSR policy refuses the root's own write of it, and hv's code needs it too. hv sets each bit by a
+read-modify-write that recovers from the #GP of a CPU that refuses it, then reads the bit back, and where a CPU refuses
+one, hv warns and runs on. Under a hypervisor, which CPUID.1:ECX's bit 31 says, Zen 2's three fixes and Zen 4's
+workaround are the outer hypervisor's, as Linux leaves them: hv doesn't write them, and warns that they're left to it.
+It still sets the serializing LFENCE and Zen 1's fix there, as Linux does.
 
 These measures need microcode: IBPB itself; on family 19h, the update that makes IBPB drop the predicted types of
 branches too (IBPB_BRTYPE), without which IBPB after exits doesn't fully mitigate SRSO; and AMD's fix for TSA, without
-which VERW clears nothing that TSA reads. Whether hv runs children on a CPU that lacks it is still open. TSA's VERW
+which VERW clears nothing that TSA reads. On a CPU that lacks it, hv still runs children, and warns: hv's isolation
+against these side channels assumes current microcode (the warnings that name each open vulnerability are planned).
+Tables of the microcode revisions with AMD's fixes, which would tell where the microcode fixes TSA on family 19h and
+Zenbleed on Zen 2, are open. TSA's VERW
 doesn't wait for the CPUID bit that says VERW clears what TSA reads: family 19h never sets it, even with the fix, and a
 VERW without the fix is harmless. Family 19h never sets the bit for TSA's third variant either, which doesn't affect
 it, so there the other two variants' bits decide. A family that AMD's bulletins don't list gets an entry when AMD says
