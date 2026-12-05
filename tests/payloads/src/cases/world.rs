@@ -986,30 +986,40 @@ fn set_rsp(rsp: u64) {
     }
 }
 
-/// DispatchVp of VP 0 of `child`, with [`ROOT_XMM0`] in the root's XMM0 around the VMCALL: the
+/// DispatchVp of VP 0 of `child`, with [`ROOT_XMM0`] in the root's XMM0 around the hypercall: the
 /// outcome, and the root's XMM0 low half after it.
 fn dispatch_keeping_xmm0(child: u64) -> (Result<DispatchOutcome, Status>, u64) {
     let control = Control::fast(CallCode::DISPATCH_VP).0;
     let (result, rdx, after): (u64, u64, u64);
+    // The hypercall instruction is VMCALL, or VMMCALL where `x86::vmmcall` says so.
+    macro_rules! dispatch {
+        ($instruction:literal) => {
+            asm!(
+                "mov rax, {x}",
+                ".byte 0x66, 0x48, 0x0f, 0x6e, 0xc0",
+                $instruction,
+                "mov {result}, rax",
+                ".byte 0x66, 0x48, 0x0f, 0x7e, 0xc0",
+                x = in(reg) ROOT_XMM0,
+                result = out(reg) result,
+                out("rax") after,
+                inout("rcx") control => _,
+                inout("rdx") child => rdx,
+                inout("r8") 0u64 => _,
+                options(nostack),
+            )
+        };
+    }
     // SAFETY: DispatchVp touches only the VP's run page, and hv preserves the registers that the
     // call doesn't return. The payload's code never uses XMM registers (its target has no SSE), so
     // writing XMM0 disturbs nothing; the bytes are MOVQ XMM0, RAX and MOVQ RAX, XMM0, which the
     // root can run with CR4.OSFXSR set.
     unsafe {
-        asm!(
-            "mov rax, {x}",
-            ".byte 0x66, 0x48, 0x0f, 0x6e, 0xc0",
-            "vmcall",
-            "mov {result}, rax",
-            ".byte 0x66, 0x48, 0x0f, 0x7e, 0xc0",
-            x = in(reg) ROOT_XMM0,
-            result = out(reg) result,
-            out("rax") after,
-            inout("rcx") control => _,
-            inout("rdx") child => rdx,
-            inout("r8") 0u64 => _,
-            options(nostack),
-        );
+        if x86::vmmcall() {
+            dispatch!("vmmcall");
+        } else {
+            dispatch!("vmcall");
+        }
     }
     let status = CallResult(result).status();
     let outcome = if status == Status::SUCCESS {

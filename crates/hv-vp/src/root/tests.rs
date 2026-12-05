@@ -13,7 +13,7 @@ use hv_virt::block::ControlBlock;
 use hv_virt::caps::Intercepts;
 use hv_virt::event::{Injection, Interruptibility, Plan};
 use hv_virt::exit::{CrOp, Exit, ExitInfo};
-use hv_virt::guest::{Activity, Owned, Reg, Segment};
+use hv_virt::guest::{Activity, Fixed, Owned, Reg, Segment};
 
 use super::{Next, Platform, Policy, complete, handle};
 
@@ -27,6 +27,14 @@ struct Block {
 
 impl ControlBlock for Block {
     type Filter = ();
+
+    fn fixed() -> Fixed {
+        Fixed {
+            cr0: 0x20,
+            cr4: 0x2000,
+            efer: 0,
+        }
+    }
 
     fn reg(&self, r: Reg) -> u64 {
         self.regs.iter().find(|e| e.0 == r).map_or(0, |e| e.1)
@@ -160,7 +168,7 @@ fn root() -> Block {
         blocking: (true, false),
         cr0_owned: Owned {
             mask: CR0_OWNED,
-            shadow: 0x8000_0001,
+            shadow: 0x8000_0021,
         },
     };
     for (r, v) in [
@@ -556,7 +564,7 @@ fn real_mode(rax: u64) -> Block {
         blocking: (false, false),
         cr0_owned: Owned {
             mask: CR0_OWNED,
-            shadow: 0x2000_0000,
+            shadow: 0x2000_0020,
         },
     };
     for (r, v) in [
@@ -606,13 +614,13 @@ fn cr0_writes_keep_nw_in_the_read_shadow_only() {
     let mut block = real_mode(0x6000_0031);
     assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
     assert_eq!(block.reg(Reg::Cr0), 0x4000_0031);
-    assert_eq!(block.cr0_owned.shadow, 0x2000_0001);
+    assert_eq!(block.cr0_owned.shadow, 0x2000_0021);
     assert_eq!(block.cr0_owned.visible(block.reg(Reg::Cr0)), 0x6000_0031);
-    // Clearing them and PE again: NW leaves the shadow.
+    // Clearing them and PE again: NW leaves the shadow, and NE stays.
     block.set_reg(Reg::Gpr(0), 0x30);
     assert_eq!(run(&mut block, mov_to_cr0(0), 3, &mut cpu), ENTER);
     assert_eq!(block.reg(Reg::Cr0), 0x30);
-    assert_eq!(block.cr0_owned.shadow, 0);
+    assert_eq!(block.cr0_owned.shadow, 0x20);
 }
 
 #[test]

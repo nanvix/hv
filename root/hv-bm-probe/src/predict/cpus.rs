@@ -7,8 +7,8 @@
 //!   (`locks-smrr-cpus`, hv's `locks::check_cpu`), after hv-boot's `check_known`, `check_closed`,
 //!   and `check_smrr`, at which hv stops before;
 //! - which CPUs run children (hv-vp's `Enumerated::runs_children`): those that enumerate the
-//!   bootstrap processor's controls of IA32_SPEC_CTRL and, on AMD on bare metal, are at or above
-//!   v0's floor, Zen 2.
+//!   bootstrap processor's controls of IA32_SPEC_CTRL, and the facts about speculation that a
+//!   child's CPUID offers, and, on AMD on bare metal, are at or above v0's floor, Zen 2.
 //!
 //! Linux's CPU 0 is the bootstrap processor: the one that firmware started, which runs hvloader,
 //! and then hv.
@@ -185,8 +185,9 @@ fn smrr_of(ctx: &Ctx, n: u32) -> Result<(Option<u64>, Option<u64>)> {
 }
 
 /// The x2APIC IDs of the CPUs on which hv runs no children (hv-vp's `Enumerated::runs_children`):
-/// those whose controls of IA32_SPEC_CTRL aren't the bootstrap processor's, and, on AMD on bare
-/// metal, those below v0's floor, Zen 2. None if every CPU can run children.
+/// those whose controls of IA32_SPEC_CTRL, or facts about speculation that a child's CPUID offers,
+/// aren't the bootstrap processor's, and, on AMD on bare metal, those below v0's floor, Zen 2. None
+/// if every CPU can run children.
 pub fn without_children(ctx: &Ctx) -> Result<Vec<u32>> {
     let bsp = enumerated(&leaves(ctx, BSP)?);
     let mut without = Vec::new();

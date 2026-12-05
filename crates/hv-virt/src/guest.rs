@@ -236,7 +236,8 @@ impl Activity {
 /// guest writes, and that the view holds: CR0.NE and CR4.VMXE under VMX, which VMX operation fixes
 /// to 1 even with unrestricted guest; none under SVM, whose IA32_EFER.SVME, which VMRUN needs,
 /// stays out of the view, which holds the guest's own EFER (svm-control-blocks.md, "EFER.SVME").
-/// A guest's reset state holds them beside the architectural values (`spec::real_mode`).
+/// Each backend's block gives its own (`ControlBlock::fixed`). A guest's reset state holds them
+/// beside the architectural values (`spec::real_mode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fixed {
     pub cr0: u64,
