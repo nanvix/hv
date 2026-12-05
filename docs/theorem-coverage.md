@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-05, main at `0f10b810`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-05, main at `548013db`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -857,20 +857,20 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     (#1376), get hardware models of their own, and hv-ept's tests run on both formats (#1366). hv-partition's ports to
     the table managers, and what its calls prove for T4, become generic over the format, as #1397 designs them: the
     ports carry their format, and each partition its own (#1553, paging-ept); their link to the processor's walk
-    becomes the format's walk statement (#1556, in review); and the root's EPT and NPT then share one adapter, generic
-    over the format (#1397's step 3c, after #1556; paging-ept), as the children's NPT adapter is to (root-vmx), so
-    that the partition table can take the root's identity NPT through its root port. hv builds that NPT at boot
-    directly with hv-ept's verified `Root<Npt, _>` (#1354), from the runs that the root's EPT takes (#1523, root-vmx),
-    with each leaf's type proved to be the one that hv made it for (#1519, a draft on #1363). T4's cache model follows
-    once the models exist, over each backend's model of its processor, with an ASID's nested root as a translation's
-    tag, before the root runs under SVM. SVM invalidates by giving fresh ASIDs rather than flushing by ASID, and a CPU
-    flushes every ASID when it runs out, as hv-svm's per-CPU ASIDs do (#1382). The first code steps of #1397's design
-    are on main: hv-paging and hv-ept split EPT's processor link from the format's walk, leaving the ports as they are
-    (#1462), and its step 2 states the calls' kept and settled facts and the quarantine's drops over a generic table
-    format, with EPT as the format everywhere for now, and gives hv-paging's table engine a generic `dropped`, of
-    which EPT's cache model's is the instance (#1536, #1537), paging-ept; the proof that the hardware's nested walk
-    finds what hv-paging's NPT view holds is drafted (#1427, root-vmx). The DMA sides need AMD-Vi, which comes after
-    the root runs under SVM.
+    becomes the format's walk statement (#1556); and the root's EPT and NPT then share one adapter, generic over the
+    format (#1397's step 3c, next; paging-ept), as the children's NPT adapter is to (root-vmx), so that the partition
+    table can take the root's identity NPT through its root port. hv's builder of that NPT uses hv-ept's verified
+    `Root<Npt, _>` (#1354) directly, on the runs that the root's EPT takes (#1523, root-vmx); hv's SVM wiring is to
+    call it at boot and give its root to the root's VMCBs as their nested CR3, with each leaf's type proved to be the
+    one that hv made it for (#1519, a draft on #1363). T4's cache model follows once the models exist, over each
+    backend's model of its processor, with an ASID's nested root as a translation's tag, before the root runs under
+    SVM. SVM invalidates by giving fresh ASIDs rather than flushing by ASID, and a CPU flushes every ASID when it runs
+    out, as hv-svm's per-CPU ASIDs do (#1382). The first code steps of #1397's design are on main: hv-paging and
+    hv-ept split EPT's processor link from the format's walk, leaving the ports as they are (#1462), and its step 2
+    states the calls' kept and settled facts and the quarantine's drops over a generic table format, with EPT as the
+    format everywhere for now, and gives hv-paging's table engine a generic `dropped`, of which EPT's cache model's is
+    the instance (#1536, #1537), paging-ept; the proof that the hardware's nested walk finds what hv-paging's NPT view
+    holds is drafted (#1427, root-vmx). The DMA sides need AMD-Vi, which comes after the root runs under SVM.
   - T3: the root's intercept filter on SVM, as permission maps that verified code fills from a filter policy: the I/O
     map (#1346), the MSR map, which intercepts the range of SVM's and AMD's system MSRs, and EFER, whatever the policy
     says (#1347), and the filter that control blocks point at, proved to be the one that hv-virt asks for (#1348), all
