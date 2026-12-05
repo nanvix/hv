@@ -16,8 +16,11 @@ The backend reports what the interface's capabilities ask, from CPUID and the VM
     which would rely on firmware's SMM handler coping with SVM guests. VMX's default treatment has no such exit;
   - RDPRU, which reads APERF and MPERF at any CPL, past the MSR policy, and which hv hides, as it hides MONITORX.
 
-  INVLPGB and TLBSYNC stay disabled in every VMCB, so they raise #UD in a guest: a guest's broadcast invalidation
-  must never reach other CPUs' ASIDs.
+  INVLPGB raises #UD in every guest, so that a guest's broadcast invalidation never reaches other CPUs' ASIDs. The
+  VMCB's enable bit, which leaves INVLPGB and TLBSYNC disabled, works only on CPUs that can disable them for a guest
+  (TlbiCtl), so on every CPU that has INVLPGB, every VMCB also intercepts it, which takes priority over the disabled
+  bit's #UD, and hv injects the #UD. TLBSYNC raises #UD where the CPU can disable it, and elsewhere runs and completes
+  at once, since no guest's INVLPGB is ever outstanding.
 
   The backend offers every exception's intercept but #TS's. A #TS exit leaves its error code undefined, and its
   saved RIP may be the faulting instruction's or the new task's first (§15.12.11), so #TS isn't among the
@@ -143,7 +146,7 @@ The backend decodes every exit code into the interface's normalized exits:
 | Exceptions 0–31 | Exception; #MC is a machine check | #PF's address in EXITINFO2, #DB's conditions from DR6 |
 | ICEBP | Exception: INT1's #DB, as VMX reports it | Its own intercept, on wherever #DB is intercepted; the length from the decoder |
 | NPF | Nested fault, or malformed tables for a reserved bit | No guest-linear address: NPF doesn't report one |
-| VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, and RDPRU | Virtualization instruction | hv injects #UD; RDPRU joins them as an instruction that hv hides |
+| VMRUN, VMLOAD, VMSAVE, CLGI, STGI, SKINIT, INVLPGA, RDPRU, and INVLPGB | Virtualization instruction | hv injects #UD; RDPRU and INVLPGB join them as instructions that hv hides |
 | INIT, SHUTDOWN | Native INIT, triple fault | SHUTDOWN leaves the save area undefined (§15.14.3), so the backend reads nothing from it: it puts back the state from before the entry, as for a refused VMRUN, and hv marks the VP shut down, as on VMX |
 | SMI | None | The backend takes it itself: STGI lets SMM run in hv's context, and the backend enters the guest again after another gate check |
 | Anything else, VMEXIT_INVALID | Unsupported | T8 rules out VMEXIT_INVALID |
