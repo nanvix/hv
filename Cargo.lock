@@ -309,6 +309,7 @@ dependencies = [
  "hv-boot",
  "hv-iommu",
  "hv-mm",
+ "hv-partition",
  "hv-vmx",
 ]
 
