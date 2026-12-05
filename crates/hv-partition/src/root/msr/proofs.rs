@@ -185,6 +185,89 @@ pub proof fn lemma_amd_owned(msr: u32)
     }
 }
 
+/// On AMD, the root's accesses to the MSRs that hv-spec seals, other than IA32_APIC_BASE and the
+/// MSRs that hv owns in C001_0010H to C001_0020H (`lemma_amd_owned`), and to IA32_MISC_ENABLE,
+/// whose bits hv-spec pins, never reach the processor: AMD's table lists none of them, so they
+/// raise #GP. They are Intel's (the feature control, the microcode trigger, SMM's monitor control,
+/// IA32_MISC_ENABLE, the SMRRs and PRMRRs, PEBS, Processor Trace, the debug store, TME's, and
+/// hardware feedback), TSC_RATIO, the SMI trap and trigger registers and MMIO_CFG_BASE_ADDR
+/// (C001_0050H to C001_0058H), SMM's and SVM's (C001_0111H to C001_011BH, which hv owns too),
+/// VMPAGE_FLUSH (C001_011EH), SEV's and SNP's (C001_0130H to C001_013AH), and the CPUID overrides.
+pub proof fn lemma_amd_hidden(msr: u32, write: bool)
+    requires
+        msr == 0x3a || msr == 0x79 || msr == 0x9b || msr == 0x1a0 || 0x1f2 <= msr <= 0x1f5 || 0x3f1
+            <= msr <= 0x3f7 || 0x560 <= msr <= 0x58f || msr == 0x600 || 0x982 <= msr <= 0x984
+            || 0x17d0 <= msr <= 0x17d2 || msr == 0xc000_0104 || 0xc001_0050 <= msr <= 0xc001_0058
+            || 0xc001_0111 <= msr <= 0xc001_013a || 0xc001_1004 <= msr <= 0xc001_1005,
+    ensures
+        amd_table(msr, write) == Gp,
+{
+    assert(avoids(AMD@, 0x1c, 0x47) && avoids(AMD@, 0x4a, 0x8a)) by (compute);
+    assert(avoids(AMD@, 0x8c, 0xbc) && avoids(AMD@, 0x17c, 0x1d8)) by (compute);
+    assert(avoids(AMD@, 0x1da, 0x1ff) && avoids(AMD@, 0x300, 0x3ff)) by (compute);
+    assert(avoids(AMD@, 0x480, 0x7ff) && avoids(AMD@, 0x900, 0xd9f)) by (compute);
+    assert(avoids(AMD@, 0xda1, 0xc000_007f) && avoids(AMD@, 0xc000_0104, 0xc000_02ff)) by (compute);
+    assert(avoids(AMD@, 0xc001_0021, 0xc001_0060) && avoids(AMD@, 0xc001_006c, 0xc001_01ff))
+        by (compute);
+    assert(avoids(AMD@, 0xc001_02b6, 0xffff_ffff)) by (compute);
+    if msr <= 0x47 {
+        lemma_gap(AMD@, 0x1c, 0x47, msr, write);
+    } else if msr <= 0x8a {
+        lemma_gap(AMD@, 0x4a, 0x8a, msr, write);
+    } else if msr <= 0xbc {
+        lemma_gap(AMD@, 0x8c, 0xbc, msr, write);
+    } else if msr <= 0x1d8 {
+        lemma_gap(AMD@, 0x17c, 0x1d8, msr, write);
+    } else if msr <= 0x1ff {
+        lemma_gap(AMD@, 0x1da, 0x1ff, msr, write);
+    } else if msr <= 0x3ff {
+        lemma_gap(AMD@, 0x300, 0x3ff, msr, write);
+    } else if msr <= 0x7ff {
+        lemma_gap(AMD@, 0x480, 0x7ff, msr, write);
+    } else if msr <= 0xd9f {
+        lemma_gap(AMD@, 0x900, 0xd9f, msr, write);
+    } else if msr <= 0xc000_007f {
+        lemma_gap(AMD@, 0xda1, 0xc000_007f, msr, write);
+    } else if msr <= 0xc000_02ff {
+        lemma_gap(AMD@, 0xc000_0104, 0xc000_02ff, msr, write);
+    } else if msr <= 0xc001_0060 {
+        lemma_gap(AMD@, 0xc001_0021, 0xc001_0060, msr, write);
+    } else if msr <= 0xc001_01ff {
+        lemma_gap(AMD@, 0xc001_006c, 0xc001_01ff, msr, write);
+    } else {
+        lemma_gap(AMD@, 0xc001_02b6, 0xffff_ffff, msr, write);
+    }
+}
+
+/// On AMD, the MSRs that hv virtualizes reach their handlers: IA32_APIC_BASE's writes, the ICR's,
+/// IA32_DEBUGCTL's, whose branch trace hv checks, IA32_XSS's, and the MTRRs.
+pub proof fn lemma_amd_virtualized(msr: u32, write: bool)
+    ensures
+        amd_table(0x1b, true) == ApicBase && amd_table(0x830, true) == Icr,
+        amd_table(0x1d9, true) == DebugCtlBtf && amd_table(0xda0, true) == Xss,
+        0x200 <= msr <= 0x21f || msr == 0x250 || msr == 0x258 || msr == 0x259 || 0x268 <= msr
+            <= 0x26f || msr == 0x2ff ==> amd_table(msr, write) == Mtrr,
+{
+    assert(amd_table(0x1b, true) == ApicBase && amd_table(0x830, true) == Icr) by (compute);
+    assert(amd_table(0x1d9, true) == DebugCtlBtf && amd_table(0xda0, true) == Xss) by (compute);
+    assert(decides(AMD@, 0x200, 0x21f, Mtrr, Mtrr)) by (compute);
+    assert(decides(AMD@, 0x250, 0x250, Mtrr, Mtrr)) by (compute);
+    assert(decides(AMD@, 0x258, 0x259, Mtrr, Mtrr)) by (compute);
+    assert(decides(AMD@, 0x268, 0x26f, Mtrr, Mtrr)) by (compute);
+    assert(decides(AMD@, 0x2ff, 0x2ff, Mtrr, Mtrr)) by (compute);
+    if 0x200 <= msr <= 0x21f {
+        lemma_decides(AMD@, 0x200, 0x21f, Mtrr, Mtrr, msr, write);
+    } else if msr == 0x250 {
+        lemma_decides(AMD@, 0x250, 0x250, Mtrr, Mtrr, msr, write);
+    } else if msr == 0x258 || msr == 0x259 {
+        lemma_decides(AMD@, 0x258, 0x259, Mtrr, Mtrr, msr, write);
+    } else if 0x268 <= msr <= 0x26f {
+        lemma_decides(AMD@, 0x268, 0x26f, Mtrr, Mtrr, msr, write);
+    } else if msr == 0x2ff {
+        lemma_decides(AMD@, 0x2ff, 0x2ff, Mtrr, Mtrr, msr, write);
+    }
+}
+
 /// In a sorted table, an MSR below the first range is in none.
 pub(super) proof fn lemma_below(t: Seq<(u32, u32, Kind, Kind)>, msr: u32, write: bool)
     requires
