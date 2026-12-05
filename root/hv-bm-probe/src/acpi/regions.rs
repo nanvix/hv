@@ -132,6 +132,10 @@ fn acpi_ranges(ctx: &Ctx) -> Result<Option<Vec<Range>>> {
                 .with_context(|| format!("{MEMMAP}/{index}/{name} isn't an address: {text}"))
         };
         let (start, last) = (address("start")?, address("end")?);
+        anyhow::ensure!(
+            start <= last,
+            "{MEMMAP}/{index} ends at {last:#x}, before its start, {start:#x}"
+        );
         let end = (last.checked_add(1))
             .with_context(|| format!("{MEMMAP}/{index} reaches the end of the address space"))?;
         ranges.push((start, end, kind));
