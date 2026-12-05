@@ -75,9 +75,22 @@ pub open spec fn decode_assists(caps: SvmCaps) -> bool {
     bit(caps.features as u64, 7)
 }
 
+/// Fn8000_000A_EDX[SpecCtrl] (bit 20): SPEC_CTRL virtualization, with the guest's copy of SPEC_CTRL
+/// at the VMCB's 2E0h (APM Vol. 2 §15.37.1).
+pub open spec fn spec_ctrl_virt(caps: SvmCaps) -> bool {
+    bit(caps.features as u64, 20)
+}
+
 /// Fn8000_000A_EDX[VNMI] (bit 25): NMI virtualization (APM Vol. 2 §15.21.10).
 pub open spec fn vnmi(caps: SvmCaps) -> bool {
     bit(caps.features as u64, 25)
+}
+
+/// Fn8000_000A_EDX[HOST_MCE_OVERRIDE] (bit 23): while the host's CR4.MCE is 1, a machine check
+/// that the processor can contain in a guest whose CR4.MCE is 0 results in #VMEXIT(MC). Without
+/// it, some processors shut down on every machine check in such a guest (APM Vol. 2 §15.12.18).
+pub open spec fn host_mce_override(caps: SvmCaps) -> bool {
+    bit(caps.features as u64, 23)
 }
 
 /// CR4's reserved bits, which must be zero: 63:24, 19, and 15:13 (APM Vol. 2 §3.1.3, Figure
