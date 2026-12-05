@@ -24,7 +24,9 @@ use hv_virt::event::{Interruptibility, Plan};
 #[cfg(verus_only)]
 use hv_virt::filter::spec::Filter as Intercepted;
 #[cfg(verus_only)]
-use hv_virt::guest::spec::Guest;
+use hv_virt::guest::proofs::{lemma_regs, lemma_regs_wf};
+#[cfg(verus_only)]
+use hv_virt::guest::spec::{Guest, regs};
 use hv_virt::guest::{Activity, Owned, Reg, Segment};
 use vstd::prelude::*;
 
@@ -786,21 +788,21 @@ impl ControlBlock for Block {
         assert(forall|x: u32| x & 0xff7f <= 0xffff) by (bit_vector);
         assert(forall|p: u64| ((p & 0xf) | (p >> 14 & 1) << 4) < 0x20) by (bit_vector);
         assert forall|r: Reg| r.wf() implies #[trigger] r.fits(self.guest().reg(r)) by {
-            spec::lemma_regs(r);
+            lemma_regs(r);
         }
     }
 
     proof fn lemma_absent(&self) {
         assert forall|r: Reg| !r.wf() implies #[trigger] self.guest().reg(r) == 0 by {
-            if spec::regs().contains(r) {
-                spec::lemma_regs_wf(r);
+            if regs().contains(r) {
+                lemma_regs_wf(r);
             }
         }
     }
 
     fn reg(&self, r: Reg) -> (v: u64) {
         proof {
-            spec::lemma_regs(r);
+            lemma_regs(r);
         }
         self.read(r)
     }
@@ -810,7 +812,7 @@ impl ControlBlock for Block {
         proof {
             reveal(spec::canonical_guest);
             reveal(spec::assigned);
-            spec::lemma_regs(r);
+            lemma_regs(r);
             assert(self.guest().regs =~= old(self).guest().regs.insert(r, v));
         }
     }
@@ -851,7 +853,7 @@ impl ControlBlock for Block {
     fn interruptibility(&self) -> (i: Interruptibility) {
         let g = &self.vmcs.checked.guest;
         proof {
-            spec::lemma_regs(Reg::Rflags);
+            lemma_regs(Reg::Rflags);
         }
         Interruptibility {
             interrupt_flag: g.rflags & 0x200 != 0,
