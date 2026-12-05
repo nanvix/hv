@@ -10,7 +10,7 @@ use hv_spec::state::FrameState;
 use vstd::prelude::*;
 
 pub mod build;
-pub mod dmar;
+pub mod iommu;
 pub mod platform;
 #[cfg(verus_keep_ghost)]
 mod proofs;
