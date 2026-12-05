@@ -285,9 +285,9 @@ processor model, and `o1` takes them from a cache model generic over the backend
   VMRUN uses those ASIDs again before the CPU flushes every ASID. A flush of everything starts a new generation, whose
   first VMRUN flushes every ASID (TLB_CONTROL 1), and nothing runs in a guest ASID before it
   ([tags](#tags-and-invalidation)).
-- **Uses** stay within `under` of the root that the CPU runs, and within what the root's memories since the CPU's flush
-  translate. A CPU running a guest may translate a guest-physical address by walking the root's current memory, or
-  through a nested mapping under that root (`used`). The model puts such a translation in some memory since the flush
+- **Uses** stay within what the root's memories since the CPU's flush translate, whether they walk or hit the cache. A
+  CPU running a guest may translate a guest-physical address by walking the root's current memory, or through a nested
+  mapping in `under` of that root (`used`). The model puts such a translation in some memory since the flush
   (`lemma_used`, which is `lemma_translate` for EPT today). It also places each guest-linear mapping under the root
   (`linear`, VMX's combined mappings) on the frame of such a translation, with permissions within that translation's
   (`lemma_linear`). So `o1`'s reads (`o1_read`) cover everything that a CPU may use.
