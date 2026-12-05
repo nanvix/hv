@@ -216,8 +216,8 @@ extern "C" fn main(boot_info: u64) -> ! {
     // or on hv's.
     #[cfg(feature = "test-pf")]
     hooks::raise_page_fault(boot.entry.identity_end);
-    if !apic::enable() {
-        stop::fatal(|| error!("the processor has no x2APIC"));
+    if let Err(refusal) = apic::enable() {
+        stop::fatal(|| error!("{refusal}"));
     }
     // Every CPU's VMXON region needs this.
     vmx::locate(&boot);
@@ -278,7 +278,7 @@ extern "C" fn main(boot_info: u64) -> ! {
     #[cfg(feature = "test-hang")]
     hooks::watch();
     let root_ept = ept.as_ref().map(hv_partition::ports::RootEpt::root);
-    partitions(
+    let partition_cap = partitions(
         frames,
         ept,
         RootDomain::new(vtd, bound),
@@ -289,7 +289,7 @@ extern "C" fn main(boot_info: u64) -> ! {
         root::Facts {
             io,
             tsc_hz: tsc::hz(),
-            partition_cap: boot.hv.partition_cap(),
+            partition_cap,
         },
     );
     // The bootstrap processor's root vCPU starts at the root kernel's entry point, or at the test
@@ -312,19 +312,23 @@ extern "C" fn main(boot_info: u64) -> ! {
 }
 
 /// Starts the partition table with run time's `frames`, the root's EPT `ept` and identity domain
-/// `iommu`, for `cap` partitions, unless hv runs no root: without VMX, there's no EPT.
+/// `iommu`, for `cap` partitions, unless hv runs no root: without VMX, there's no EPT. Returns the
+/// partition cap that discovery reports: the table's, which holds the root alone where children
+/// can't run, else `cap`.
 #[cfg(not(feature = "test-shootdown"))]
-fn partitions(frames: Frames, ept: Option<root::RootSpace>, iommu: RootDomain, cap: u32) {
-    if let Some(ept) = ept {
-        hypercall::start(frames, ept, iommu, cap);
+fn partitions(frames: Frames, ept: Option<root::RootSpace>, iommu: RootDomain, cap: u32) -> u32 {
+    match ept {
+        Some(ept) => hypercall::start(frames, ept, iommu, cap),
+        None => cap,
     }
 }
 
 /// The EPT invalidation protocol's test, which takes the protocol for itself: hv starts no
-/// partition table.
+/// partition table, and discovery reports `cap`.
 #[cfg(feature = "test-shootdown")]
-fn partitions(_: Frames, _: Option<root::RootSpace>, _: RootDomain, _: u32) {
+fn partitions(_: Frames, _: Option<root::RootSpace>, _: RootDomain, cap: u32) -> u32 {
     shootdown_smoke::run();
+    cap
 }
 
 /// Lists the CPUs from the ACPI `tables`, calibrates the TSC with the timers that they name, and

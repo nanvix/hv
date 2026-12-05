@@ -5,7 +5,7 @@
 //! stage, and the run's limits (docs/bare-metal.md, "The plan").
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{FORMAT, check_name};
 
@@ -62,7 +62,7 @@ pub struct Step {
 }
 
 /// How a step's boots start: Linux natively, or hv with the root.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Stage {
     Native,
