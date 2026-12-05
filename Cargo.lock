@@ -270,6 +270,8 @@ name = "hv-bm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "hv-bm-format",
+ "hv-console",
  "serde",
  "serde_json",
  "toml",
@@ -303,7 +305,6 @@ name = "hv-bm-replay"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
- "hv-acpi",
  "hv-bm-format",
  "hv-boot",
  "hv-iommu",
