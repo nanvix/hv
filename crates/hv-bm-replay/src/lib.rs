@@ -11,6 +11,9 @@
 //! - `frame-table`: the frame table, over the physical addresses that CPUID gives, capped at the
 //!   root EPT's width, which VMX discovery takes from the record's VMX readings.
 //!
+//! Once hv builds its frame table, the replay gives the table's census: each owner's frames, the
+//! root's identity domain's bound, and the deposit pool's size.
+//!
 //! The record of a native boot has no BootInfo, so only the DMAR's checks decide there. The
 //! replay takes BootInfo's word for hv's link address and image size, and the record's DMAR for
 //! the one that hv's ACPI lookup finds, and it leaves out the checks in between: the platform's
@@ -25,6 +28,7 @@ use hv_boot::info::{self, IDENTITY_MIN, LOWER_HALF_END, Layout};
 use hv_boot::map::Kind;
 use hv_boot::regions::{self, Region};
 use hv_iommu::drhd::{self, Drhd};
+use hv_mm::frames::{PoolSize, pool_size};
 use hv_mm::table::FrameTable;
 use hv_mm::table::dmar::{Rmrr, Unit, register_bytes};
 use hv_mm::table::platform;
@@ -74,7 +78,7 @@ pub enum Verdict {
     Unknown,
 }
 
-/// How many of the frame table's frames each owner holds when hv boots.
+/// How many of the frame table's frames each owner holds when hv boots, and what hv sizes by them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Census {
     /// The frames below the physical-address limit, which the table covers.
@@ -84,6 +88,12 @@ pub struct Census {
     pub hv: u64,
     pub root: u64,
     pub reserved: u64,
+    /// The root's identity domain's bound (`FrameTable::domain_bound`): the domain maps the frames
+    /// below it but hv's.
+    pub bound: u64,
+    /// The deposit pool's size (`frames::pool_size`), for the root's frames and BootInfo's deposit
+    /// limit.
+    pub pool: PoolSize,
 }
 
 /// Why a check doesn't pass.
@@ -100,10 +110,13 @@ struct Boot {
     regions: Vec<Region>,
     /// CPUID 80000008H:EAX.
     address_sizes: u32,
+    deposit_limit: u64,
 }
 
 /// What hv takes from the DMAR (`vtd::Dmar`).
 struct Remapping {
+    /// The DMAR's Host Address Width field: the units' address width, less one.
+    haw: u8,
     units: Vec<Drhd>,
     windows: Vec<Unit>,
     rmrrs: Vec<Rmrr>,
@@ -161,6 +174,7 @@ impl Replay {
         let table = Dmar::parse(bytes).map_err(|error| refuses(format!("the DMAR: {error:?}")));
         let table = self.add("dmar-table", table.map(|table| (table, None)))?;
         let mut dmar = Remapping {
+            haw: table.host_address_width(),
             units: Vec::new(),
             windows: Vec::new(),
             rmrrs: Vec::new(),
@@ -292,6 +306,7 @@ fn boot(record: &Record<'_>) -> Result<(Boot, Option<String>), Fail> {
         layout,
         regions,
         address_sizes,
+        deposit_limit: info.hv.deposit_limit,
     };
     Ok((boot, Some(detail)))
 }
@@ -350,6 +365,8 @@ fn frame_table(
         hv,
         root,
         reserved: frames - hv - root,
+        bound: table.domain_bound(dmar.haw, rmrrs),
+        pool: pool_size(root, boot.deposit_limit),
     };
     Ok((census, Some(detail)))
 }
@@ -506,11 +523,20 @@ impl fmt::Display for Replay {
                 hv,
                 root,
                 reserved,
+                bound,
+                pool,
             } = census;
             writeln!(
                 f,
                 "census: {frames:#x} frames, {span:#x} of them with codes: {hv:#x} hv's, {root:#x} \
                  the root's, {reserved:#x} reserved"
+            )?;
+            writeln!(
+                f,
+                "identity domain: the frames below {bound:#x}; deposit pool: up to {:#x} frames, \
+                 whose free list takes {} KiB of the boot pool",
+                pool.capacity,
+                pool.bytes.div_ceil(1024)
             )?;
         }
         Ok(())

@@ -9,6 +9,7 @@ use hv_abi::boot::{
 };
 use hv_bm_format::bootinfo::{self, Cpuid, Reading, Record, Tag, Writer};
 use hv_bm_replay::{Census, Replay, Verdict, replay};
+use hv_mm::frames::PoolSize;
 
 /// Where the platform's BootInfo lies.
 const BOOT_INFO: u64 = 0x160_0000;
@@ -191,7 +192,9 @@ fn verdicts(replay: &Replay) -> Vec<(&'static str, Verdict)> {
 
 /// The census of `platform()` in a table of `frames` frames: hv's ranges, 0x828 frames of RAM, and
 /// the unit's registers are hv's; the RMRR, 0x100 frames of RAM, is reserved; and the root has the
-/// rest of the 0x7f9f frames of RAM. The table has codes for the first 4 GiB.
+/// rest of the 0x7f9f frames of RAM. The table has codes for the first 4 GiB, where the identity
+/// domain ends, and the deposit pool holds a 64th of the root's frames, 0x1d9, with a free list of
+/// 8 bytes each and up to 7 of padding.
 fn census(frames: u64) -> Option<Census> {
     let (hv, root) = (0x829, 0x7f9f - 0x828 - 0x100);
     Some(Census {
@@ -200,6 +203,11 @@ fn census(frames: u64) -> Option<Census> {
         hv,
         root,
         reserved: frames - hv - root,
+        bound: 0x10_0000,
+        pool: PoolSize {
+            capacity: 0x1d9,
+            bytes: 0xecf,
+        },
     })
 }
 
@@ -226,6 +234,11 @@ fn replays_a_platform_that_hv_boots_on_into_its_census() {
         detail(&replay, "frame-table"),
         Some("root EPT: none, VMX lacks Vmx; frame table: 0x8000000 frames, 0x829 of them hv's")
     );
+    // hv.toml's deposit limit, 1 MiB here, sizes the deposit pool.
+    let mut limited = platform();
+    limited.boot.hv.deposit_limit = 0x10_0000;
+    let pool = replayed(&limited).census.map(|census| census.pool.capacity);
+    assert_eq!(pool, Some(0x100));
 }
 
 #[test]
