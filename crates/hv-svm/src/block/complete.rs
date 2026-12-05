@@ -38,7 +38,11 @@ pub open spec fn mode(g: Guest) -> Mode {
 /// RIP past an instruction of `len` bytes at `rip` in code `mode`: all 64 bits in 64-bit code, and
 /// elsewhere wrapped at the default operand size, EIP's 32 bits or IP's 16.
 pub open spec fn next_rip(mode: Mode, rip: u64, len: u8) -> u64 {
-    let next = (rip + len) as u64;
+    let next = if rip + len <= u64::MAX {
+        (rip + len) as u64
+    } else {
+        (rip + len - 0x1_0000_0000_0000_0000) as u64
+    };
     match mode {
         Mode::Long => next,
         Mode::Legacy { d } => if d {
@@ -111,14 +115,20 @@ impl Block {
         let m = self.mode();
         let (rip, rflags) = (self.reg(Reg::Rip), self.reg(Reg::Rflags));
         let (before, debugctl) = (self.reg(Reg::PendingDebug), self.reg(Reg::DebugCtl));
+        let wrapped = if rip <= u64::MAX - len as u64 {
+            rip + len as u64
+        } else {
+            rip - (u64::MAX - len as u64) - 1
+        };
         let next = match m {
-            Mode::Long => rip.wrapping_add(len as u64),
+            Mode::Long => wrapped,
             Mode::Legacy { d } => if d {
-                rip.wrapping_add(len as u64) & 0xffff_ffff
+                wrapped & 0xffff_ffff
             } else {
-                rip.wrapping_add(len as u64) & 0xffff
+                wrapped & 0xffff
             },
         };
+        assert(next == next_rip(m, rip, len));
         proof {
             assert((before | 0x10) < 0x20) by (bit_vector)
                 requires
