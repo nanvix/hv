@@ -81,6 +81,11 @@ fn extract(file: File, into: &Path, max_bytes: u64) -> Result<PathBuf> {
         );
         let kind = entry.header().entry_type();
         if kind == EntryType::GNULongName {
+            // Each names the member after it, which the member count bounds.
+            ensure!(
+                long_name.is_none(),
+                "the bundle has a long name of no member"
+            );
             ensure!(
                 size <= MAX_NAME,
                 "the bundle has a long name of more than {MAX_NAME} bytes"

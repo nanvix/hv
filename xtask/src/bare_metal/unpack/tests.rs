@@ -154,6 +154,17 @@ fn keeps_to_its_limits() {
     let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
     let why = format!("a long name of more than {MAX_NAME} bytes");
     assert!(format!("{error:#}").contains(&why), "{error:#}");
+    // Nor can long names repeat, empty ones included, for none would count as a member.
+    let long_names = [(EntryType::GNULongName, 0, &b""[..]); 3];
+    let packed = forged(
+        &dir,
+        &[&long_names[..], &[(EntryType::Regular, 1, b"x")]].concat(),
+    );
+    let error = unpack(&packed, &dir.join("unpacked"), MAX_BYTES).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("a long name of no member"),
+        "{error:#}"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
