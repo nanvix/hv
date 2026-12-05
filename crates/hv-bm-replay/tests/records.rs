@@ -3,8 +3,10 @@
 
 //! The replay over records that hvloader wrote under QEMU, with TCG on q35 and intel-iommu: the
 //! first boot of hv in the oneshot scenario, and a native boot. hvloader recorded BootInfo, the
-//! memory map, the DMAR, CPUID, and the root's command line, and not yet the MSR, host-bridge, and
-//! VT-d readings. Re-record them when BootInfo's layout or hvloader's sections change.
+//! memory map, the DMAR, CPUID, the VMX and lock readings, the MTRRs, and the root's command line,
+//! and not yet VT-d's units and queues. Under TCG, the processor has no VMX, and q35's host bridge
+//! is one whose locks hv doesn't know. Re-record the files when BootInfo's layout or hvloader's
+//! sections change.
 
 use hv_bm_format::bootinfo::Record;
 use hv_bm_replay::{Census, Replay, Verdict, replay};
@@ -27,11 +29,11 @@ fn verdicts(replay: &Replay) -> Vec<(&'static str, Verdict)> {
 #[test]
 fn replays_a_boot_of_hv_under_qemu() {
     let replay = replayed(include_bytes!("records/oneshot-boot0.bin"));
-    // The record has no lock readings yet. QEMU's processor has no VMX under TCG, so hv runs no
-    // root.
+    // hv.toml's override lets hv start on a host bridge whose locks it doesn't know, and hv runs no
+    // root on a processor without VMX.
     let checks = [
         ("bootinfo", Pass),
-        ("locks-host-bridge", Unknown),
+        ("locks-host-bridge", Refuse),
         ("dmar-present", Pass),
         ("dmar-table", Pass),
         ("dmar-units", Pass),
@@ -43,6 +45,8 @@ fn replays_a_boot_of_hv_under_qemu() {
         ("root-ept", Pass),
     ];
     assert_eq!(verdicts(&replay), checks);
+    let bridge = &replay.checks[1];
+    assert_eq!((bridge.stops, bridge.message.as_deref()), (false, None));
     let census = Census {
         frames: 0x1000_0000,
         span: 0x10_0000,
@@ -61,19 +65,13 @@ fn replays_a_boot_of_hv_under_qemu() {
 #[test]
 fn replays_a_native_boot_under_qemu() {
     let replay = replayed(include_bytes!("records/native-boot0.bin"));
-    // QEMU's DMAR has no unit that catches every device. hv refuses that unless hv.toml's override
-    // lets it, which a native boot's record doesn't show.
-    let checks = [
-        ("bootinfo", Unknown),
-        ("locks-host-bridge", Unknown),
-        ("dmar-present", Pass),
-        ("dmar-table", Pass),
-        ("dmar-units", Refuse),
-    ];
-    assert_eq!(verdicts(&replay), checks);
-    let line = (replay.checks.last()).and_then(|check| check.message.as_deref());
+    // A native boot's record doesn't show hv.toml's override, without which hv refuses q35's host
+    // bridge.
     assert_eq!(
-        line,
-        Some("hv refuses to start: the DMAR's units: NoCatchAll")
+        verdicts(&replay),
+        [("bootinfo", Unknown), ("locks-host-bridge", Refuse)]
     );
+    let line = (replay.checks.last()).and_then(|check| check.message.as_deref());
+    let refusal = "hv refuses to start: hv doesn't know the lock bits of host bridge 8086:29c0";
+    assert_eq!(line, Some(refusal));
 }
