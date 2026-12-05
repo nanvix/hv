@@ -473,9 +473,10 @@ before it hands over: the number after the highest directory there, or `0000`. I
 A boot hosts at most one step attempt: the one that launched it, or, for a boot that the runner didn't launch, such
 as the run's first or the default boot after a lost one, the first attempt that it begins. Once a test fails or
 times out, or the step passes, the runner records it and reboots for the retry or the next step: hv with the step's
-variant, with `fresh` for a `panic-then-replay` attempt, or native. Only a `reboot` test splits an attempt across
-boots, and the tests after it land in the next boot's directory. So `boot.json` names one step attempt or none, and
-`tests/<test>.json` holds that attempt's only run of the test.
+variant, with `fresh` for a `panic-then-replay` attempt, or native. Two things split an attempt across boots: a
+`reboot` test, after which the attempt's next tests land in the next boot's directory, and a `panic-then-replay`
+attempt's stop, after which its second boot replays the stop's report. So `boot.json` names one step attempt or
+none, and `tests/<test>.json` holds that attempt's only run of the test.
 
 | File | Written by | Contents |
 |---|---|---|
