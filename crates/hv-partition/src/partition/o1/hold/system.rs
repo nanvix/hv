@@ -5,7 +5,10 @@
 //! (B') of 2026-12-04): what each one caches is what hv-paging's model allows for the table that
 //! the hold left (`lemma_hold_cpus`), from its own trace through the hold
 //! (`call::lemma_hold_cpu`). With each EPT `settled` at the hold's end, which `kept` gives, the
-//! hold keeps the machine between calls (`lemma_system_hold`).
+//! hold keeps the machine between calls (`lemma_system_hold`). Its running clause holds of hv-spec's
+//! state at the hold's end with the CPUs inside a partition taken to be the protocol's
+//! (`lemma_running_hold`), given how each such CPU came to be inside it, which the run loop's glue
+//! gives.
 
 use hv_hwspec::addr::PhysMem;
 use hv_hwspec::ept::EptCaps;
@@ -13,6 +16,7 @@ use hv_hwspec::iotlb::VtdCache;
 use hv_hwspec::tlb::{TlbContext, TlbState};
 use hv_shootdown::protocol::{Phase, ShootdownProtocol};
 use hv_shootdown::refinement::{abs_cpu, protocol_ok};
+use hv_spec::env::caches_settle;
 use hv_spec::invariant::inv;
 use hv_spec::prim::*;
 use hv_spec::state::State;
@@ -21,15 +25,24 @@ use vstd::prelude::*;
 use super::super::call::{kept, lemma_settled_kept};
 use super::super::*;
 use super::{CpuTrace, Timeline};
+use crate::partition::t4::settle;
 
 verus! {
 
 /// What each CPU caches at the end of its trace, `trs(c)` for CPU `c`.
-pub open spec fn trace_ends(trs: spec_fn(CpuId) -> CpuTrace) -> spec_fn(CpuId) -> TlbState {
+pub open spec fn trace_ends(trs: spec_fn(CpuId) -> CpuTrace<EptCache>) -> spec_fn(
+    CpuId,
+) -> TlbState {
     |c: CpuId| (trs(c).tlbs)(trs(c).len)
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// CPU `c`'s trace `tr` through a hold from table `self` to table `t2`, with timeline `tl`, is
     /// one that `call::lemma_hold_cpu` takes: it starts where the protocol's state `s` and the
     /// caches `tlbs` leave the CPU, and ends where `s2` leaves it, under H1 and the timeline
@@ -45,7 +58,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
         c: CpuId,
-        tr: CpuTrace,
+        tr: CpuTrace<EptCache>,
         tl: Timeline,
     ) -> bool {
         &&& tr.ok(caps, eptp2)
@@ -76,7 +89,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         eptp2: spec_fn(PartitionId) -> u64,
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
-        trs: spec_fn(CpuId) -> CpuTrace,
+        trs: spec_fn(CpuId) -> CpuTrace<EptCache>,
         tls: spec_fn(CpuId) -> Timeline,
     )
         requires
@@ -100,7 +113,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         ensures
             t2.cpus_ok(s2, trace_ends(trs), caps, eptp2),
     {
-        assert forall|c: CpuId| #[trigger] s2.local.contains_key(c) implies t2.cpu_ok(
+        assert forall|c: CpuId| #[trigger] s2.local.contains_key(c) implies t2.cpu_ok::<EptCache>(
             s2.local[c],
             s2.gens,
             trace_ends(trs)(c),
@@ -135,9 +148,10 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
     ///   the hold creates;
     /// - what every CPU caches is what hv-paging's model allows (`lemma_hold_cpus`);
     /// - the rest are premises: the table and the protocol's state at the end, which the call and
-    ///   the protocol give; the running clause, which the run loop's glue is to give, since it
-    ///   takes hv-spec's steps for the CPUs' protocol steps during the hold; the EPT pointers,
-    ///   which keep those of the partitions that the hold keeps; and `memory_ok`.
+    ///   the protocol give; the running clause, which `lemma_running_hold` gives for hv-spec's state
+    ///   with the CPUs inside a partition settled to the protocol's view, from how the run loop's
+    ///   glue has each of them come to be inside it; the EPT pointers, which keep those of the
+    ///   partitions that the hold keeps; and `memory_ok`.
     pub(in crate::partition) proof fn lemma_system_hold(
         &self,
         t2: Self,
@@ -157,7 +171,7 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         eptp2: spec_fn(PartitionId) -> u64,
         dead2: spec_fn(PartitionId) -> Set<u64>,
         pms: spec_fn(PartitionId, int) -> PhysMem,
-        trs: spec_fn(CpuId) -> CpuTrace,
+        trs: spec_fn(CpuId) -> CpuTrace<EptCache>,
         tls: spec_fn(CpuId) -> Timeline,
     )
         requires
@@ -202,6 +216,95 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
             }
         }
         self.lemma_hold_cpus(t2, st, st2, s, s2, tlbs, caps, eptp, eptp2, dead2, pms, trs, tls);
+    }
+
+    /// `system_ok`'s running clause at the end of a hold from table `self` to table `t2`, which
+    /// `lemma_system_hold` takes, for hv-spec's state `st2` there: the state `st_m` that the hold's
+    /// call and the other CPUs' VP switches during it give, with each CPU inside a partition taken
+    /// to be the protocol's (`settle`, `t4::lemma_settle`), which hv-spec allows when the call
+    /// returns (`caches_settle`). The run loop's glue gives each CPU that is inside a partition at
+    /// the hold's end as one that either stayed inside it through the hold, in the VP of the hold's
+    /// start and with its context's EPT pointer, as the holder does, inside the root, whose mode
+    /// the call keeps, and as a CPU does that is still in its dispatcher since an exit, whose
+    /// switch hv-spec takes at its next enter; or one that switched during the hold into a VP of
+    /// that partition, with that partition's EPT pointer. One that stayed keeps the start's
+    /// clause: its partition has an EPT (`caches::lemma_running`), whose pointer the hold keeps.
+    pub(in crate::partition) proof fn lemma_running_hold(
+        &self,
+        t2: Self,
+        st: State,
+        st_m: State,
+        st2: State,
+        s: ShootdownProtocol::State,
+        s2: ShootdownProtocol::State,
+        tlbs: spec_fn(CpuId) -> TlbState,
+        ctxs: spec_fn(CpuId) -> TlbContext,
+        ctxs2: spec_fn(CpuId) -> TlbContext,
+        pm: PhysMem,
+        caches: spec_fn(nat) -> VtdCache,
+        caps: EptCaps,
+        eptp: spec_fn(PartitionId) -> u64,
+        eptp2: spec_fn(PartitionId) -> u64,
+    )
+        requires
+            self.system_ok(st, s, tlbs, ctxs, pm, caches, caps, eptp),
+            t2.refines(st_m),
+            inv(st_m),
+            protocol_ok(s2),
+            t2.agrees(s2),
+            st2 == settle(st_m, s2, t2.history()),
+            st_m.cpus.dom() == st.cpus.dom(),
+            forall|p: PartitionId| #[trigger] self.ept_partition(p) ==> eptp2(p) == eptp(p),
+            forall|c: CpuId| #[trigger]
+                st_m.cpus.contains_key(c) ==> s2.local.contains_key(c) && (
+                s2.local[c].phase is Inside ==> {
+                    ||| {
+                        &&& s2.local[c].phase == s.local[c].phase
+                        &&& st_m.cpus[c].mode == st.cpus[c].mode
+                        &&& ctxs2(c).eptp == ctxs(c).eptp
+                    }
+                    ||| {
+                        &&& s2.local[c].phase == (Phase::Inside { p: st_m.running(c).partition })
+                        &&& ctxs2(c).eptp == eptp2(st_m.running(c).partition)
+                    }
+                }),
+        ensures
+            caches_settle(st_m, st2),
+            t2.refines(st2),
+            inv(st2),
+            forall|c: CpuId| #[trigger]
+                st2.cpus.contains_key(c) ==> s2.local.contains_key(c) && (
+                s2.local[c].phase is Inside ==> {
+                    &&& st2.cpus[c] == abs_cpu(s2, t2.history(), c, st2.cpus[c].mode)
+                    &&& s2.local[c].phase == (Phase::Inside { p: st2.running(c).partition })
+                    &&& ctxs2(c).eptp == eptp2(st2.running(c).partition)
+                }),
+    {
+        // A CPU that stayed inside its partition runs, at the hold's end, the partition that it ran
+        // at its start, with the same EPT pointer, which the hold keeps.
+        assert forall|c: CpuId| #[trigger]
+            st_m.cpus.contains_key(c) && s2.local[c].phase is Inside implies {
+            &&& s2.local[c].phase == (Phase::Inside { p: st_m.running(c).partition })
+            &&& ctxs2(c).eptp == eptp2(st_m.running(c).partition)
+        } by {
+            if s2.local[c].phase == s.local[c].phase && st_m.cpus[c].mode == st.cpus[c].mode
+                && ctxs2(c).eptp == ctxs(c).eptp {
+                assert(st.cpus.contains_key(c));
+                let p = st.running(c).partition;
+                assert(st_m.running(c) == st.running(c));
+                self.lemma_running(st, s, c, p);
+            }
+        }
+        t2.lemma_settle(st_m, s2);
+        assert forall|c: CpuId| #[trigger] st2.cpus.contains_key(c) implies s2.local.contains_key(c)
+            && (s2.local[c].phase is Inside ==> {
+            &&& st2.cpus[c] == abs_cpu(s2, t2.history(), c, st2.cpus[c].mode)
+            &&& s2.local[c].phase == (Phase::Inside { p: st2.running(c).partition })
+            &&& ctxs2(c).eptp == eptp2(st2.running(c).partition)
+        }) by {
+            assert(st_m.cpus.contains_key(c));
+            assert(st2.running(c) == st_m.running(c));
+        }
     }
 }
 

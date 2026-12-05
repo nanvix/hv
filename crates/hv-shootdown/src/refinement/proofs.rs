@@ -45,7 +45,8 @@ proof fn lemma_source(s: ShootdownProtocol::State, h: History, c: CpuId, e: TlbE
 /// With no unmap or retirement in progress, an hv-spec state whose CPUs are the protocol's keeps
 /// hv-spec's invariant for caches, given that each CPU is inside the partition that it runs, the
 /// history holds the live partitions' address spaces at their generations, and the IOTLBs hold
-/// current translations only.
+/// current translations only: each CPU's clauses (`lemma_cpu_tlbs`), put together
+/// (`lemma_inv_tlbs_cpus`).
 pub proof fn lemma_inv_tlbs(s: ShootdownProtocol::State, h: History, st: State)
     requires
         protocol_ok(s),
@@ -73,12 +74,39 @@ pub proof fn lemma_inv_tlbs(s: ShootdownProtocol::State, h: History, st: State)
         st.partitions.contains_key(p) implies st.partitions[p].ept_gen <= st.last_gen by {
         assert(s.gens.contains_key(p));
     }
-    assert forall|c: CpuId, p: PartitionId|
-        st.cpus.contains_key(c) implies #[trigger] st.cpus[c].flushed_gen(p) <= st.last_gen by {
+    assert forall|c: CpuId| #[trigger] st.cpus.contains_key(c) implies cpu_tlbs_ok(st, c) by {
+        lemma_cpu_tlbs(s, h, st, c);
+    }
+    lemma_inv_tlbs_cpus(st);
+}
+
+/// One CPU's part of `lemma_inv_tlbs`: with no unmap or retirement in progress, hv-spec's CPU `c`
+/// meets hv-spec's invariant for its cache if it's the protocol's and inside the partition that it
+/// runs, whatever the other CPUs are doing.
+pub proof fn lemma_cpu_tlbs(s: ShootdownProtocol::State, h: History, st: State, c: CpuId)
+    requires
+        protocol_ok(s),
+        forall|p: nat| #[trigger] s.ops.contains_key(p) ==> s.ops[p] is Live || s.ops[p] is Free,
+        st.last_gen == s.last,
+        forall|p: PartitionId| #[trigger]
+            st.partitions.contains_key(p) <==> s.ops.contains_key(p) && s.ops[p] is Live,
+        forall|p: PartitionId| #[trigger]
+            st.partitions.contains_key(p) ==> {
+                &&& st.partitions[p].ept_gen == s.gens[p]
+                &&& h.contains_key((p, s.gens[p]))
+                &&& h[(p, s.gens[p])] == st.aspace(p)
+            },
+        st.cpus.contains_key(c),
+        s.local.contains_key(c),
+        st.cpus[c] == abs_cpu(s, h, c, st.cpus[c].mode),
+        s.local[c].phase == (Phase::Inside { p: st.running(c).partition }),
+    ensures
+        cpu_tlbs_ok(st, c),
+{
+    assert forall|p: PartitionId| #[trigger] st.cpus[c].flushed_gen(p) <= st.last_gen by {
         assert(s.local[c].ok(s.gens, s.last));
     }
-    assert forall|c: CpuId, e: TlbEntry|
-        st.cpus.contains_key(c) && #[trigger] st.cpus[c].tlb.contains(e) implies {
+    assert forall|e: TlbEntry| #[trigger] st.cpus[c].tlb.contains(e) implies {
         &&& st.partitions.contains_key(e.partition)
         &&& !st.tlb_current(e) ==> {
             &&& st.running(c).partition != e.partition
@@ -102,6 +130,41 @@ pub proof fn lemma_inv_tlbs(s: ShootdownProtocol::State, h: History, st: State)
                 assert(st.tlb_current(e));
             }
             lemma_stale(s, c, p, t);
+        }
+    }
+}
+
+/// hv-spec's invariant for the CPUs' caches is each CPU's clauses (`cpu_tlbs_ok`), with the
+/// partitions' generations and the IOTLBs' clause.
+pub proof fn lemma_inv_tlbs_cpus(st: State)
+    ensures
+        inv_tlbs(st) <==> {
+            &&& forall|p: PartitionId| #[trigger]
+                st.partitions.contains_key(p) ==> st.partitions[p].ept_gen <= st.last_gen
+            &&& forall|c: CpuId| #[trigger] st.cpus.contains_key(c) ==> cpu_tlbs_ok(st, c)
+            &&& forall|e: IotlbEntry| #[trigger] st.iotlb.contains(e) ==> st.iotlb_current(e)
+        },
+{
+    if inv_tlbs(st) {
+        assert forall|c: CpuId| #[trigger] st.cpus.contains_key(c) implies cpu_tlbs_ok(st, c) by {
+            assert forall|p: PartitionId| #[trigger] st.cpus[c].flushed_gen(p) <= st.last_gen by {}
+        }
+    }
+    if forall|c: CpuId| #[trigger] st.cpus.contains_key(c) ==> cpu_tlbs_ok(st, c) {
+        assert forall|c: CpuId, p: PartitionId|
+            st.cpus.contains_key(c) implies #[trigger] st.cpus[c].flushed_gen(p) <= st.last_gen by {
+            assert(cpu_tlbs_ok(st, c));
+        }
+        assert forall|c: CpuId, e: TlbEntry|
+            st.cpus.contains_key(c) && #[trigger] st.cpus[c].tlb.contains(e) implies {
+            &&& st.partitions.contains_key(e.partition)
+            &&& !st.tlb_current(e) ==> {
+                &&& st.running(c).partition != e.partition
+                &&& st.partitions.contains_key(e.partition) ==> st.cpus[c].flushed_gen(e.partition)
+                    < st.partitions[e.partition].ept_gen
+            }
+        } by {
+            assert(cpu_tlbs_ok(st, c));
         }
     }
 }

@@ -2,22 +2,24 @@
 // Licensed under the MIT License.
 
 //! What completing a guest's access to a control register keeps. hv-svm exits on an access to
-//! CR0 or CR4 only where hv-virt's interface says (`lemma_exits`), which `Processor::enter`'s
-//! promise of CR exits needs; a completed write keeps hv's bits (`lemma_writes_keep_owned`), so
-//! that the instruction's retirement and then the write are a run of the guest (`lemma_ran_trans`),
-//! as `exits::spec::handled` asks; SMSW's result is one that the instruction's model allows
+//! CR0 or CR4 only where hv-virt's interface says (`lemma_exits`, and with hv-virt's own
+//! `Guest::cr_exit_ok`, `lemma_cr_exit_ok`), which `Processor::enter`'s promise of CR exits needs;
+//! a completed write keeps hv's bits (`lemma_writes_keep_owned`), so that the instruction's
+//! retirement and then the write are a run of the guest (`lemma_ran_trans`), as
+//! `exits::spec::handled` asks; SMSW's result is one that the instruction's model allows
 //! (`lemma_smsw`); and LMSW and CLTS never need a fresh ASID (`lemma_low_cr0_writes`).
 
 use hv_hwspec::insn::{Insn, Mode, cr_moved, smsw_writes};
 use hv_hwspec::svm::caps::SvmCaps;
 use hv_hwspec::svm::cr::proofs::lemma_low_cr0_no_flush;
 use hv_virt::exit::{CrOp, Exit};
-use hv_virt::guest::Owned;
 use hv_virt::guest::spec::{Guest, ran};
+use hv_virt::guest::{Owned, Reg, Segment};
 use vstd::prelude::*;
 
 use super::spec::{access, clts_exits, lmsw_exits, smsw, write_exits, written};
 use super::{Access, Regs};
+use crate::block::complete::mode;
 
 verus! {
 
@@ -71,7 +73,7 @@ pub proof fn lemma_writes_keep_owned(
 /// Whether hv-virt's interface says that access `op` to control register `cr` exits, with hv's
 /// ownership `owned` of CR0's and CR4's bits, in code `mode`, where `gpr` is the value of the
 /// general register that the access names (hv-virt's `Guest::cr_access_exits` for CR0 and CR4,
-/// #1571, which this stack's base predates): a MOV to the register where its operand differs from
+/// #1571, as `lemma_cr_exit_ok` shows): a MOV to the register where its operand differs from
 /// what the guest reads in a bit that hv owns, LMSW and CLTS by `lmsw_exits` and `clts_exits`, and
 /// never a read. It says nothing of the other control registers.
 pub open spec fn interface_exits(
@@ -155,6 +157,31 @@ pub proof fn lemma_low_cr0_writes(
         ;
         lemma_low_cr0_no_flush(a, n, r.cr4);
     }
+}
+
+/// What hv-svm reports as an access to CR0 or CR4 exits where hv-virt's interface says it does
+/// (`Guest::cr_exit_ok`), which `Processor::enter` promises of every exit: for guest `g`, in its
+/// code mode, with the general register that `insn` names, `n`, as `g` holds it. This stack's
+/// predicates (`spec::write_exits`, `lmsw_exits`, and `clts_exits`) are `Owned`'s, and the
+/// operand that `cr_moved` takes in `g`'s code mode is `Guest::cr_operand`'s.
+pub proof fn lemma_cr_exit_ok(caps: SvmCaps, r: Regs, g: Guest, insn: Insn, n: u8, size: u8)
+    requires
+        insn matches Insn::MovToCr { gpr, .. } ==> gpr == n,
+    ensures
+        access(
+            caps,
+            r,
+            (g.cr0_owned, g.cr4_owned),
+            mode(g),
+            insn,
+            g.reg(Reg::Gpr(n)),
+            size,
+        ) matches Access::Exit(e) ==> g.cr_exit_ok(e),
+{
+    let (efer, cs) = (g.reg(Reg::Efer), g.reg(Reg::Attributes(Segment::Cs)));
+    assert((efer & (1u64 << 10u64) != 0) == (efer & 0x400 != 0)) by (bit_vector);
+    assert((cs & (1u64 << 13u64) != 0) == (cs & 0x2000 != 0)) by (bit_vector);
+    assert((mode(g) is Long) == g.mode64());
 }
 
 } // verus!

@@ -3,19 +3,25 @@
 
 //! What the VM-entry checks make of a guest's view (`Processor::accepts`) and of the controls that
 //! a block enters with (`Processor::controls_ok`), so that a canonical block's validity splits into
-//! the two (`Processor::lemma_valid_splits`, T7); and what every `Cpu` keeps (`cpu_ok`), so that
+//! the two (`Processor::lemma_valid_splits`, T7); what every `Cpu` keeps (`cpu_ok`), so that
 //! the control checks pass for every block whose controls hv keeps well formed
-//! (`Processor::lemma_controls_ok`).
+//! (`Processor::lemma_controls_ok`); and what an entry's last step hands back (`concluded`).
 
 use hv_hwspec::vmx::caps::VmxCaps;
 use hv_hwspec::vmx::controls::{VmcsControls, controls_modeled, controls_ok};
 use hv_hwspec::vmx::guest::{Segment as Descriptor, VmcsGuest, guest_modeled, guest_state_ok};
 use hv_hwspec::vmx::host::{VmcsHost, host_state_ok};
+use hv_virt::block::ControlBlock;
+use hv_virt::block::spec::Placement;
 use hv_virt::caps::{Caps as Shared, Intercepts};
-use hv_virt::guest::spec::GuestState;
+use hv_virt::event::Injection;
+use hv_virt::exit::ExitInfo;
+use hv_virt::guest::spec::{Guest, GuestState, ran};
 use hv_virt::guest::{Activity, Reg, Segment};
 use vstd::prelude::*;
 
+use crate::block::Block;
+use crate::block::spec::canonical_guest;
 use crate::caps::spec::requirements_met;
 use crate::offer::spec::offer;
 use crate::vmcs::spec::adopted;
@@ -186,6 +192,39 @@ pub open spec fn accepts(caps: VmxCaps, s: GuestState) -> bool {
 pub open spec fn child_kept(before: VmcsGuest, after: VmcsGuest) -> bool {
     &&& after.debugctl & !before.debugctl == 0
     &&& before.activity != 1 ==> after.activity != 1
+}
+
+/// What `Cpu::conclude` hands back once an entry is over, against the block that `enter` prepared
+/// (`prepared`): the block (`block`), whose view keeps what hv-virt's `Processor::enter` promises,
+/// and the exit (`info`). Each of its paths ends here (`Cpu::finish`, `Cpu::restore`).
+pub open(crate) spec fn concluded(prepared: Block, block: Block, info: ExitInfo) -> bool {
+    &&& block.placement() == (Placement {
+        launched: prepared.placement().launched || info.exit.entered(),
+        ..prepared.placement()
+    })
+    &&& ran(prepared.guest(), block.guest())
+    &&& !info.exit.entered() ==> {
+        &&& block.guest() == (Guest { injection: None, ..prepared.guest() })
+        &&& info.interrupted == prepared.guest().injection
+    }
+    &&& info.exit.entered() && info.interrupted == Some(Injection::Nmi)
+        ==> !block.guest().nmi_blocked
+    &&& prepared.child ==> block.guest().reg(Reg::DebugCtl) & !prepared.guest().reg(Reg::DebugCtl)
+        == 0
+    &&& prepared.child && prepared.guest().activity != Activity::Halted ==> block.guest().activity
+        != Activity::Halted
+    &&& block.vmcs.checked.controls == (VmcsControls {
+        event: 0,
+        event_error_code: 0,
+        entry_instruction_length: 0,
+        ..prepared.vmcs.checked.controls
+    })
+    &&& canonical_guest(prepared.vmcs.checked.guest) ==> canonical_guest(block.vmcs.checked.guest)
+    &&& block.nested_root == prepared.nested_root
+    &&& block.vp_tag == prepared.vp_tag
+    &&& block.filter == prepared.filter
+    &&& info.wf()
+    &&& prepared.guest().allows_exit(info.exit)
 }
 
 } // verus!
