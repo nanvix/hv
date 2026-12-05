@@ -38,7 +38,7 @@ use vstd::raw_ptr::PointsTo;
 
 pub use self::dispatch::dispatch_vp;
 use crate::log::error;
-use crate::{memory, percpu, stop, vmx};
+use crate::{memory, mitigation, percpu, stop, vmx};
 
 /// The directory of the children's VPs.
 pub type Vps = Directory<Record<Block>, Frames>;
@@ -268,12 +268,15 @@ static GLOBAL: Global = Global {
 };
 
 /// Builds the directory of the children's VPs, for the partition identifiers below `n`, whose VPs
-/// run on hv's CPUs, and returns it; with VMX, also what their control blocks share, and with
-/// XSAVEC and XSAVES, each CPU's area for the root's XSAVE state. The bootstrap processor calls it
-/// once, at boot, once the CPUs share their capabilities (`vmx::share`) and before the partition
-/// table starts. A second call, a bound beyond the directory's, or a boot pool without room for
-/// the areas stops hv.
-pub fn start(n: u64) -> &'static Vps {
+/// run on hv's CPUs, and returns it with the number of identifiers that it has; with VMX, also
+/// what their control blocks share, and with XSAVEC and XSAVES, each CPU's area for the root's
+/// XSAVE state. Where children can't run on the platform, since `shared` or `xsave_areas` refuses
+/// them and logs why, so that `xsave` is None, the directory has the root's identifier alone,
+/// which the partition table then holds, so CreatePartition fails with NO_RESOURCES and discovery
+/// reports a cap of 1. The bootstrap processor calls it once, at boot, once the CPUs share their
+/// capabilities (`vmx::share`) and before the partition table starts. A second call, a bound
+/// beyond the directory's, or a boot pool without room for the areas stops hv.
+pub fn start(n: u64) -> (&'static Vps, u64) {
     let cpus = percpu::cpus().len() as u64;
     if n > MAX_PARTITIONS || cpus > MAX_CPUS {
         stop::fatal(|| error!("world: no VP directory for {n} partitions and {cpus} CPUs"));
@@ -288,6 +291,7 @@ pub fn start(n: u64) -> &'static Vps {
     GLOBAL.recorded.store(true, Ordering::Release);
     let children = shared();
     let xsave = children.as_ref().and_then(|_| xsave_areas(cpus));
+    let n = if xsave.is_some() { n } else { 1 };
     // SAFETY: only the call that claimed the directory writes it, the children's parts, and the
     // XSAVE areas' place, before it publishes them, and nothing writes them afterwards.
     let vps: &'static Vps = unsafe {
@@ -298,7 +302,7 @@ pub fn start(n: u64) -> &'static Vps {
     GLOBAL.capacity.store(n, Ordering::Relaxed);
     GLOBAL.la57.store(five_level(), Ordering::Relaxed);
     GLOBAL.published.store(true, Ordering::Release);
-    vps
+    (vps, n)
 }
 
 /// Whether the CPU, whose paging features hv's CPUs share, has 5-level paging
@@ -479,15 +483,27 @@ fn shared() -> Option<Children> {
         error!("world: children can't run: the CPUs don't have the children's VP tag");
         return None;
     }
-    let caps = discover(&read_raw()).ok()?;
+    let Ok(caps) = discover(&read_raw()) else {
+        error!(
+            "world: children can't run: the bootstrap processor's VMX capabilities don't decode"
+        );
+        return None;
+    };
     // SAFETY: the bootstrap processor runs this before it runs the root, so it holds no mutable
     // reference to its VMX state.
-    let host = copy_host(&unsafe { percpu::current().vmx() }?.host().0);
+    let Some(vmx) = (unsafe { percpu::current().vmx() }) else {
+        error!("world: children can't run: the bootstrap processor has no VMX state");
+        return None;
+    };
+    let host = copy_host(&vmx.host().0);
     let bitmaps = &raw mut BITMAPS;
+    let children = ChildFilter {
+        spec_ctrl: mitigation::switches_spec_ctrl(),
+    };
     // SAFETY: only the call that claimed the directory fills the bitmaps, before any child exists,
     // and they never change afterwards; they're in hv's image, at this address.
     let filter = unsafe {
-        (*bitmaps).fill(&ChildFilter);
+        (*bitmaps).fill(&children);
         Filter::new(&*bitmaps, vmx::physical(bitmaps as u64))
     };
     Some(Children {
