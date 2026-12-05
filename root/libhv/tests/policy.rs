@@ -220,6 +220,41 @@ fn refuses_cpuid_features_that_hv_does_not_support() {
 }
 
 #[test]
+fn refuses_a_cpuid_table_with_protection_keys_but_no_pkru_component() {
+    let fake = FakeHv::new();
+    // The CPU: protection keys, and x87, SSE, and PKRU among its XSAVE components.
+    fake.set_supported_cpuid(7, 0, [0, 0, 1 << 3, 0]);
+    fake.set_supported_cpuid(0xd, 0, [1 << 9 | 0b11, 0, 0, 0]);
+    let partition = Hv::with_device(fake.clone()).create_partition().unwrap();
+    let vp = partition.create_vp(0).unwrap();
+    let entry = |leaf, eax, ecx| CpuidEntry {
+        leaf,
+        subleaf: 0,
+        flags: CpuidEntry::SUBLEAF_SIGNIFICANT,
+        result: CpuidResult {
+            eax,
+            ecx,
+            ..Default::default()
+        },
+        reserved: 0,
+    };
+    let (pku, pkru) = (entry(7, 0, 1 << 3), entry(0xd, 1 << 9 | 0b11, 0));
+    let refused = (
+        io::ErrorKind::InvalidInput,
+        Some(Status::CPUID_XSAVE_FEATURE_VALIDATION_ERROR),
+    );
+    let error = vp.set_cpuid(&[pku]).unwrap_err();
+    assert_eq!((error.kind(), error.status()), refused);
+    // The component in the same call, after the leaf 7 entry, or already in the table.
+    vp.set_cpuid(&[pku, pkru]).unwrap();
+    vp.set_cpuid(&[pku]).unwrap();
+    // A later call can't drop it while the table reports protection keys.
+    let error = vp.set_cpuid(&[entry(0xd, 0b11, 0)]).unwrap_err();
+    assert_eq!((error.kind(), error.status()), refused);
+    assert_eq!(fake.cpuid(partition.id().0, 0), [pku, pkru]);
+}
+
+#[test]
 fn replaces_the_msr_policy() {
     let fake = FakeHv::new();
     let partition = Hv::with_device(fake.clone()).create_partition().unwrap();

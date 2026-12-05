@@ -16,9 +16,11 @@ use hv_hwspec::bits::mask;
 use hv_hwspec::ept::{EptCaps, EptResult, EptTranslation, ept_phys_addr, eptrta};
 use hv_hwspec::table::table_index;
 use hv_hwspec::tlb::{CombinedCached, TlbState, ept_may_translate};
+use hv_paging::cache::CacheModel;
 use hv_paging::ept::Ept;
 use hv_paging::ept::cache::{dead_ok, eptp_ok, lemma_translate, tlb_ok, translated, walks_ok};
-use hv_paging::ept::proofs::lemma_translation;
+use hv_paging::ept::model::EptCache;
+use hv_paging::ept::proofs::{lemma_translated_walk, lemma_translation};
 use hv_paging::format::{Entry, Format, MAX_PHYS};
 use hv_paging::table::proofs::lemma_walk_leaf;
 use hv_paging::table::spec::{agrees, walk, walk_wf};
@@ -100,24 +102,24 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
         p == ROOT || self.live(p)
     }
 
-    /// Whether `tlb`, what a CPU whose protocol state is `l` really caches, is what hv-paging's
-    /// model allows (O1, with O2's flush index): for each of its live pairs `(p, t)`
-    /// (`cpu::live_pair`), `tlb_ok` from `start(p, t)`, with `dead(p)` the tables that hv dropped
-    /// from p's EPT and hasn't released, and `eptp(p)` p's EPT pointer; nothing tagged with the
-    /// EPTRTA of a partition that it caches nothing of; and nothing tagged with a frame that isn't
-    /// the EPT root of a partition that it holds a pair of (`cpu::tags_paired`), which a new
-    /// partition needs of its root. `cpu`'s lemmas keep it through each step.
-    pub open(super) spec fn cpu_ok(
+    /// Whether `tlb`, what a CPU whose protocol state is `l` really caches, is what its
+    /// processor's cache model `C` allows (O1, with O2's flush index): for each of its live pairs
+    /// `(p, t)` (`cpu::live_pair`), `C::ok` from `start(p, t)`, with `dead(p)` the tables that hv
+    /// dropped from p's EPT and hasn't released, and `eptp(p)` the pointer that names p's root;
+    /// nothing under the root of a partition that it caches nothing of; and nothing under a frame
+    /// that isn't the root of a partition that it holds a pair of (`cpu::tags_paired`), which a
+    /// new partition needs of its root. `cpu`'s lemmas keep it through each step.
+    pub open(super) spec fn cpu_ok<C: CacheModel>(
         &self,
         l: Local,
         gens: Map<nat, nat>,
-        tlb: TlbState,
+        tlb: C::State,
         dead: spec_fn(PartitionId) -> Set<u64>,
-        caps: EptCaps,
+        caps: C::Caps,
         eptp: spec_fn(PartitionId) -> u64,
     ) -> bool {
         &&& forall|p: PartitionId, t: nat| #[trigger]
-            l.tlb.contains((p, t)) && cpu::live_pair(l, gens, p, t) ==> tlb_ok(
+            l.tlb.contains((p, t)) && cpu::live_pair(l, gens, p, t) ==> C::ok(
                 tlb,
                 self.ept_history(p),
                 self.ept_history(p).len() - 1,
@@ -127,8 +129,8 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 eptp(p),
             )
         &&& forall|p: PartitionId| #[trigger]
-            l.clean(p) && self.ept_partition(p) ==> cpu::tlb_clean(tlb, eptp(p))
-        &&& cpu::tags_paired(l, tlb, eptp)
+            l.clean(p) && self.ept_partition(p) ==> cpu::tlb_clean::<C>(tlb, eptp(p))
+        &&& cpu::tags_paired::<C>(l, tlb, eptp)
     }
 
     /// Whether CPU `c` may read translation `e` of the partitions' EPTs by the pairs that protocol
@@ -150,11 +152,19 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                 &&& e.mapping == cached_mapping(tr, gpa)
             }
     }
+}
 
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// What `o1_read` allows a CPU is what `lemma_t4` needs of its reads: each translation is one
     /// that a memory of its partition's EPT holds, from the memory at which the generation of the
-    /// CPU's pair began on. The ports' `lemma_translated` takes a walk's translation to the
-    /// memory's.
+    /// CPU's pair began on. EPT's `lemma_translated_walk` takes what a processor translates to
+    /// what the format's walk finds, and the ports' `lemma_walked` takes that to the memory's.
     pub proof fn lemma_reads(&self, s: ShootdownProtocol::State)
         ensures
             forall|c: CpuId, e: TlbEntry| #[trigger]
@@ -202,10 +212,15 @@ impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, 
                     max_leaf,
                     max_phys,
                 );
+            // A processor's walk finds what the format's walk does (EPT's step), and the memory
+            // holds what the format's walk finds (the port's walk statement).
+            lemma_translated_walk(m, eptp, gpa, tr, max_leaf, max_phys);
+            let pa = ept_phys_addr(tr, gpa);
+            assert(pa >> 12u64 == pa / 0x1000) by (bit_vector);
             if p == ROOT {
-                self.root.ept.lemma_translated(k, eptp, gpa, tr, max_leaf, max_phys);
+                self.root.ept.lemma_walked(k, gpa, pa, max_leaf, max_phys);
             } else {
-                self.child(p).space.lemma_translated(k, eptp, gpa, tr, max_leaf, max_phys);
+                self.child(p).space.lemma_walked(k, gpa, pa, max_leaf, max_phys);
             }
             assert(s.local[c].tlb.contains((p, t)) && self.memories(p)[k] == self.memories(p)[k]);
         }
