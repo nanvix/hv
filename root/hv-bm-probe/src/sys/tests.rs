@@ -3,7 +3,9 @@
 
 use std::fs;
 
-use super::{Cpu, Failures, Native, ONLINE, cpus, exists, list, parse_cpus, path, read, text};
+use super::{
+    Cpu, Failures, Native, ONLINE, cpus, exists, kmsg, list, parse_cpus, path, read, text,
+};
 use crate::testing::{file, scratch};
 
 #[test]
@@ -94,4 +96,15 @@ fn reports_each_failure_once_with_its_cpus() {
     let expected = "failed to read CPUID (Invalid argument) on CPU 5; MSR 0x3a (no device) on CPUs \
                     0-3,8,10-11";
     assert_eq!(error, expected);
+}
+
+#[test]
+fn reads_the_kernels_log_without_the_messages_dictionaries() {
+    let root = scratch("sys-kmsg");
+    assert!(kmsg(&root).unwrap().is_none());
+    let log =
+        "6,1,10,-;first\n SUBSYSTEM=pci\n DEVICE=+pci:0000:00:1f.4\n4,2,20,c;second; and more\n";
+    file(&root, "/dev/kmsg", log);
+    assert_eq!(kmsg(&root).unwrap().unwrap(), ["first", "second; and more"]);
+    fs::remove_dir_all(root).unwrap();
 }
