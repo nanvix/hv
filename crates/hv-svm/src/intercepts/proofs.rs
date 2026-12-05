@@ -12,13 +12,17 @@ use super::*;
 
 verus! {
 
-/// Vectors `vectors(x)` intercept what `x` does, but exception vector 2, whose bit they leave
-/// clear, and what every VMCB intercepts; ICEBP exits exactly where #DB does.
-pub(super) proof fn lemma_vectors(x: Intercepts)
+/// Vectors `vectors(x, invlpgb)` intercept what `x` does, but exception vector 2, whose bit they
+/// leave clear, and what every VMCB intercepts on a CPU that has INVLPGB if `invlpgb`; ICEBP exits
+/// exactly where #DB does.
+pub(super) proof fn lemma_vectors(x: Intercepts, invlpgb: bool)
     ensures
-        intercepts(vectors(x)) == (Intercepts { exceptions: x.exceptions & !NMI_VECTOR, ..x }),
-        always(vectors(x)),
-        (vectors(x).misc2 & ICEBP != 0) == (x.exceptions & DB != 0),
+        intercepts(vectors(x, invlpgb)) == (Intercepts {
+            exceptions: x.exceptions & !NMI_VECTOR,
+            ..x
+        }),
+        always(vectors(x, invlpgb), invlpgb),
+        (vectors(x, invlpgb).misc2 & ICEBP != 0) == (x.exceptions & DB != 0),
 {
     assert(INTR == 0x1 && NMI == 0x2 && RDPMC == 0x8000 && PAUSE == 0x80_0000 && HLT == 0x100_0000)
         by (compute_only);
@@ -26,7 +30,8 @@ pub(super) proof fn lemma_vectors(x: Intercepts)
         by (compute_only);
     assert(CR8_READ | CR8_WRITE == 0x100_0100 && CR8_READ == 0x100 && CR8_WRITE == 0x100_0000)
         by (compute_only);
-    let v = vectors(x);
+    assert(INVLPGB & INVLPGB == INVLPGB) by (compute_only);
+    let v = vectors(x, invlpgb);
     let (w, a, b, c, d, e) = (
         v.misc1,
         flag(x.external_interrupt, INTR),
