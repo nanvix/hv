@@ -447,10 +447,24 @@ fn ia32_spec_ctrl_takes_the_bits_of_the_controls_that_the_cpu_enumerates() {
         leaf7_edx: LEAF7,
         ..INTEL
     };
-    assert_eq!(intel.spec_ctrl_bits(), SPEC_CTRL_IBRS, "IBRS_IBPB alone");
+    // Intel's CPUs with the MSR take STIBP's bit without the control: WRMSR ignores it.
+    assert_eq!(
+        intel.spec_ctrl_bits(),
+        SPEC_CTRL_IBRS | SPEC_CTRL_STIBP,
+        "IBRS_IBPB alone"
+    );
+    let ssbd = Enumerated {
+        leaf7_edx: SSBD,
+        ..INTEL
+    };
+    assert_eq!(
+        ssbd.spec_ctrl_bits(),
+        SPEC_CTRL_STIBP | SPEC_CTRL_SSBD,
+        "SSBD alone"
+    );
     let every = Enumerated {
         leaf7_edx: IBRS_IBPB | STIBP | SSBD,
-        leaf7_2_edx: SPEC_CTRL_CONTROLS | (1 << 5),
+        leaf7_2_edx: SPEC_CTRL_CONTROLS | MCDT_NO,
         ..INTEL
     };
     assert_eq!(
@@ -464,6 +478,23 @@ fn ia32_spec_ctrl_takes_the_bits_of_the_controls_that_the_cpu_enumerates() {
         SPEC_CTRL_IBRS | SPEC_CTRL_STIBP | SPEC_CTRL_SSBD,
         "IBPB is no control"
     );
+    // AMD's CPUs with IBRS or STIBP take both bits; with neither, SSBD's alone.
+    for ebx in [AMD_IBRS, AMD_STIBP] {
+        let one = Enumerated {
+            leaf8000_0008_ebx: ebx,
+            ..amd
+        };
+        assert_eq!(
+            one.spec_ctrl_bits(),
+            SPEC_CTRL_IBRS | SPEC_CTRL_STIBP,
+            "EBX {ebx:#x}"
+        );
+    }
+    let amd_ssbd = Enumerated {
+        leaf8000_0008_ebx: AMD_SSBD,
+        ..amd
+    };
+    assert_eq!(amd_ssbd.spec_ctrl_bits(), SPEC_CTRL_SSBD);
     let with_psfd = Enumerated {
         leaf8000_0008_ebx: AMD_EBX | AMD_PSFD,
         ..amd

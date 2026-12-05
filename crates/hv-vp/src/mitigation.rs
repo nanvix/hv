@@ -615,16 +615,19 @@ impl Enumerated {
 
     /// The bits of IA32_SPEC_CTRL that the CPU's controls (`controls`) let a value set, Intel's in
     /// leaves 7 and 7.2 or AMD's in leaf 80000008H: IBRS, STIBP, SSBD, IPRED_DIS_U and IPRED_DIS_S,
-    /// RRSBA_DIS_U and RRSBA_DIS_S, PSFD, DDPD_U, and BHI_DIS_S. A WRMSR that sets another bit
+    /// RRSBA_DIS_U and RRSBA_DIS_S, PSFD, DDPD_U, and BHI_DIS_S, each where the CPU enumerates its
+    /// control. STIBP counts too wherever Intel's CPU has the MSR, and IBRS and STIBP both wherever
+    /// AMD's has either: a WRMSR there doesn't fault on the bit, as Intel's guidance on STIBP and
+    /// AMD's on indirect branch control say, so a guest may set it. A WRMSR that sets another bit
     /// raises #GP, so a guest's value, which only the guest and VP reset write, sets none, and a
     /// backend that loads the value itself can bound it by these (`same_controls`: the same bits).
     pub open spec fn spec_spec_ctrl_bits(self) -> u64 {
         let (intel, intel_2, amd) = self.controls();
-        (if intel & IBRS_IBPB != 0 || amd & AMD_IBRS != 0 {
+        (if intel & IBRS_IBPB != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
             SPEC_CTRL_IBRS
         } else {
             0
-        }) | (if intel & STIBP != 0 || amd & AMD_STIBP != 0 {
+        }) | (if intel != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
             SPEC_CTRL_STIBP
         } else {
             0
@@ -664,11 +667,11 @@ impl Enumerated {
         let intel = self.leaf7_edx & SPEC_CTRL_MSR;
         let intel_2 = self.leaf7_2_edx & SPEC_CTRL_CONTROLS;
         let amd = self.leaf8000_0008_ebx & AMD_SPEC_CTRL_CONTROLS;
-        (if intel & IBRS_IBPB != 0 || amd & AMD_IBRS != 0 {
+        (if intel & IBRS_IBPB != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
             SPEC_CTRL_IBRS
         } else {
             0
-        }) | (if intel & STIBP != 0 || amd & AMD_STIBP != 0 {
+        }) | (if intel != 0 || amd & (AMD_IBRS | AMD_STIBP) != 0 {
             SPEC_CTRL_STIBP
         } else {
             0
