@@ -12,13 +12,13 @@ use crate::nested::{MemType, Nested, Rights};
 #[cfg(verus_keep_ghost)]
 pub mod cache;
 #[cfg(verus_keep_ghost)]
+pub mod model;
+#[cfg(verus_keep_ghost)]
 pub mod proofs;
 #[cfg(verus_keep_ghost)]
 pub mod spec;
 #[cfg(test)]
 mod tests;
-#[cfg(verus_keep_ghost)]
-pub mod trace;
 
 verus! {
 
@@ -208,6 +208,10 @@ impl Nested for Ept {
 
     fn rights_of(attrs: Attrs) -> (rights: Rights) {
         Rights { read: attrs.read, write: attrs.write, execute: attrs.execute }
+    }
+
+    fn memtype_of(attrs: Attrs) -> (m: Option<MemType>) {
+        MemType::from_code(attrs.memtype)
     }
 
     fn marked(attrs: Attrs) -> (mark: bool) {
