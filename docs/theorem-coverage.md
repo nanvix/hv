@@ -1,6 +1,6 @@
 # Theorem coverage
 
-As of 2026-12-05, main at `e4e2f967`. This page is a snapshot: it goes stale as pull requests merge, and where it
+As of 2026-12-05, main at `21276449`. This page is a snapshot: it goes stale as pull requests merge, and where it
 disagrees with the status table in [PLAN.md](PLAN.md) §9.1, the plan wins.
 
 T1–T10 are hv's top-level theorems, stated over hv-spec's abstract model
@@ -872,15 +872,15 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
     root's MSR policy takes a table per vendor, with AMD's, which the orchestrator approved provisionally on
     2026-12-05 (#1511, root-vmx, in review), and hv's root dispatcher runs the reads that AMD's table forwards (#1513,
     on #1511). hv-partition's proofs of the root's CR0 and CR4 policy state hv-virt's condition for when a CR write
-    exits (#1545), and hv-vmx proves it equal to VMX's model (#1559, root-vmx, in review). `Processor::enter`'s
-    promise of it, which hv-vmx's decoder can check, follows (root-vmx), and hv-svm's exit layer (V8) meets it,
-    completing a CR write as the processor would, by hv-hwspec's control-register model (#1552, hwspec, which awaits
-    the owner; #1549, #1554, design). T3's statement takes the backend (#1451): under SVM, the root's intercepts keep
-    EFER.SVME hv's and refuse the SVM instructions and INVLPGB. hv-partition's description follows the vendor, and its
-    proof gives that statement with Intel's table under VMX and AMD's under SVM (#1518, on #1511, acpi-root-view, in
-    review). Under NPT, firmware's MTRRs bound the cacheability of the root's types: with paging on and CR0.CD clear,
-    a root MTRR write can't make memory that firmware made uncacheable cacheable, nor make memory write-back unless
-    firmware's type is (#1517, design).
+    exits, which #1545 adds to hv-virt, and hv-vmx proves it equal to VMX's model (#1559), root-vmx.
+    `Processor::enter`'s promise of it, which hv-vmx's decoder can check, follows (root-vmx), and hv-svm's exit layer
+    (V8) meets it, completing a CR write as the processor would, by hv-hwspec's control-register model (#1552, hwspec,
+    which awaits the owner; #1549, #1554, design). T3's statement takes the backend (#1451): under SVM, the root's
+    intercepts keep EFER.SVME hv's and refuse the SVM instructions and INVLPGB. hv-partition's description follows the
+    vendor, and its proof gives that statement with Intel's table under VMX and AMD's under SVM (#1518, on #1511,
+    acpi-root-view, in review). Under NPT, firmware's MTRRs bound the cacheability of the root's types: with paging on
+    and CR0.CD clear, a root MTRR write can't make memory that firmware made uncacheable cacheable, nor make memory
+    write-back unless firmware's type is (#1517, design).
   - T5: hv-svm keeps hv-virt's event contracts without virtual NMIs: hv tracks a guest's NMI blocking, through the
     IRET intercept and one step, and opens NMI windows from each state, proved against hv-hwspec's model of GIF and
     event injection, which #1351 starts and #1389 continues with how events reach an SVM guest (drafts).
