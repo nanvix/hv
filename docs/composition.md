@@ -54,7 +54,11 @@ that stays unproven; see each path's "Nothing checks".
     hv never sets it for the root (#1277), and VM entries and exits leave CR0's CD and NW as they are (SDM Vol. 3C
     §27.3.2.1 for VM entries and §28.5.1 for VM exits), so the processor keeps hv's own, which boot clears. The
     bootstrap processor clears CD and NW, after a WBINVD where either was set, before the APs copy its CR0 through
-    the trampoline, and boot-smoke checks that both read clear (#1289).
+    the trampoline, and boot-smoke checks that both read clear (#1289);
+  - the backend (`backend`) is VMX, which hv's boot enters on every CPU that runs guests, so `confines` takes VMX's
+    conjuncts. Under SVM (M8), it takes AMD's instead: EFER.SVME stays hv's, and the SVM instructions and INVLPGB
+    raise #UD, beside the sealed and pinned MSRs, which list both vendors'. hv-partition's proof covers VMX's
+    (`lemma_confines`).
 - **The hardware's own transitions**, each one model step:
   - a guest's execution between an entry and its exit (`Run`);
   - TLB fills and evictions, and IOTLB fills and evictions;
@@ -83,8 +87,8 @@ that stays unproven; see each path's "Nothing checks".
   3. each child exit that hv handles, with its injection, up to the next entry;
   4. the exit that returns the CPU to the root, with the exit message.
 
-  No T7 refinement of this sequence exists yet. #912, which maps a parked VP's record to hv-spec's model of the VP,
-  is a prerequisite for it.
+  No T7 refinement of this sequence exists yet. #912, on main, maps a parked VP's record to hv-spec's model of the
+  VP, which it needs.
 - **Kicks** aren't transitions of their own. The mailbox requests that a kick serves, such as a shootdown's flush,
   belong to the transition of the call that posted them.
 
@@ -213,8 +217,8 @@ sequenceDiagram
 | BootInfo | `hv_boot::info`, `hv_boot::regions`, `hv_boot::map` | Reads only inside the entry identity map; passes the physical-address limit from CPUID and hv's extent from the linker script; stops hv on an invalid record | TRUSTED: BootInfo validation glue; boot-smoke |
 | Boot memory | `hv_boot::bump`, `hv_smp::lock` | The pool is the validated layout's; frames come only from it; nothing is freed | TRUSTED: boot memory; review |
 | Platform locks | `hv_boot::locks::config_address`, `hv_boot::locks::first_open`, the table's `known` (#1264), and `smrr_range` and `smrr_covers` (#1265) | Only the bootstrap processor runs, after the boot pool is up, since the readings go into a heap vector; reads the host bridge's IDs and locks through CONFIG_ADDRESS and CONFIG_DATA and `msr::try_read`, where an absent MSR counts as open; refuses to start while a lock is open or the host bridge is unknown, unless the development-only override is set | TRUSTED: hv's platform lock check; platform-locks, boot-smoke |
-| ACPI | `hv_acpi`'s RSDP, MADT, FADT, HPET and DMAR parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
-| CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
+| ACPI | `hv_acpi`'s lookup and its RSDP, MADT, FADT, HPET and DMAR parsers | Reads firmware tables only from the memory map's ACPI regions; nothing that points into them outlives the switch off the entry identity map | TRUSTED: ACPI lookup; boot-smoke |
+| CPUs and the TSC | `hv_smp::topology`, `hv_smp::tsc`, and `hv_acpi`'s `Fadt::pm_timer` | Lists the CPUs from the MADT before any AP starts; reads the timers while the identity map holds them | TRUSTED: per-CPU data, TSC calibration; smp-smoke |
 | hv's address space | `hv_paging::hv`'s builder | Describes hv's image by parts at its link addresses, each with its own rights and the page below the boot stack left out; the boot pool, the persistent log and the framebuffer at their identity addresses; and RAM and the ACPI tables in the direct map, which leaves out the image, so nothing maps hv's code writable. Maps the CPUs' stacks above guard pages. Each CPU, the APs included, writes hv's PAT as it loads CR3 (`enter`): entries 0 to 3 keep their power-up types, and entries 4 and 5 hold WC and WP for NPT's leaves (#1343); hv's own mappings use only entries 0 and 3 | TRUSTED: page-table glue, stacks; boot-smoke, the page-fault scenario; hv-paging's test that hv's mappings use only PAT entries 0 and 3, and exception-gp, which reads the PAT back |
 | x2APIC | `hv_smp::x2apic`'s ICR encodings | x2APIC mode before the first IPI | TRUSTED: x2APIC driver; boot-smoke |
 | VMX bring-up | `hv_vmx::cpu::enter`: discovery against hv-hwspec's capabilities, IA32_FEATURE_CONTROL, the CR0 and CR4 fixed bits, VMXON | On hv's page tables, which each CPU keeps, so its host state holds their CR3; the bootstrap processor before the APs; each CPU's own VMXON region, set before the CPU comes online | TRUSTED: VMX bring-up; vmx-smoke |
@@ -309,8 +313,8 @@ which reads the exit and the guest state back.
 
 `hv/src/root.rs` ([the root partition](architecture/root-partition.md)): #607, #608, and #610, on main, with INIT
 and SIPI from the #398 line, the re-INIT round (#624), the latch's taker (#759), CR0's mode switches (#684, #685),
-and the root kernel's entry (#742), all on main. In review: the MTRR arm (#758). The root APs that run guests run
-the loop, and the bootstrap processor enters the root at its kernel's entry.
+the root kernel's entry (#742), and the MTRR arm (#758), all on main. The root APs that run guests run the loop, and
+the bootstrap processor enters the root at its kernel's entry.
 
 - **Boot, on the bootstrap processor.** `root::build` builds the root's identity EPT over the frame table, typed by
   the root's MTRRs, which it keeps for the partition table (#607, #758). It takes the table as `frames::table` built
@@ -415,7 +419,7 @@ main.
 
 Nothing checks:
 - that the switch happens at all: the glue's `enter` has no postcondition, and only the `world` case tests it.
-  #1013 (in review, on #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
+  #1013 (in review, over #912's map from a parked VP's record to hv-spec's model of the VP) states what the switch
   must load, `loaded`, and proves that it is the model's VP for every register that a child reaches and the model
   holds, given hv's ownership of CR0's and CR4's bits. IA32_SPEC_CTRL and IA32_DEBUGCTL, which the model doesn't
   hold, must hold the VP's own values, which #1013 states against the record. A postcondition of `enter` that it
@@ -425,12 +429,11 @@ Nothing checks:
   main to reach the integration branch. The child loop's `Stop::MachineCheck` and its `entering` and `exited` hooks
   are there (#1035, merged into the integration branch), and #774's glue sends #MC to the fatal path and counts
   exits;
-- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, for which #912's mapping is also a
-  prerequisite.
+- a T7 refinement from the dispatch's outcome to hv-spec's DispatchVp step, which builds on #912's mapping too.
 
-## Hypercall entry (in review)
+## Hypercall entry
 
-`hv/src/hypercall.rs`: the glue is #679, on main and unused until the hookup (#749). Of the pieces it composes, the
+`hv/src/hypercall.rs`: the glue (#679) and the hookup (#749), both on main. Of the pieces it composes, the
 dispatcher (#375 to #589, and #755), the partition and memory calls' forwarders (#609, #611), and the VP calls'
 adapters (#675 to #793: #676, #683, #700, #709, #715, #791 and #792 decode the calls, and #793 implements `VpCalls`),
 with #1028 and #1085 above them, are on main, and so are the adapters for the root's EPT (#680), children's EPTs, and
@@ -442,9 +445,8 @@ register layers (#865 to #907), TranslateGva's walk over the child's memory, wit
 #1300, #1301), the rest of the VP port: its register page, state, frame helpers, entry readers, proofs, and
 implementation (#1310 to #1314), and the blocks glue, hv's side of its `Blocks`, which builds a child VP's control
 block on hv-vmx's verified `Block::new` (`world::Frames`, #1358), and the glue's side of Stats' exits and frames
-scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679). In review:
-- DispatchVp (#774) and the MTRR arm (#758);
-- #749, which implements `Table::census` over `Partitions::census`.
+scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census` (#1123, #679), which #749
+implements over `Partitions::census`. In review: DispatchVp (#774).
 
 - **Boot, on the bootstrap processor**, in two phases (#749's `main`):
   1. On the entry identity map, before `paging::build`, after `frames::table`, `vtd::start` and `root::build`:
@@ -475,7 +477,7 @@ scopes, which the dispatcher serves (#1108): `stats::exits()` and `Table::census
 | The DMA drain after LogRead or Stats runs under the same hold, through `next_fault` | Review; vtd-dma, vtd-takeover |
 
 TRUSTED.md's "hv's hypercall glue" row, on main with #679, covers the lock, the root-page copies, and the VMCALL's
-result; #749 widens it with the table's start and the DMA-fault drain after LogRead and Stats. Nothing checks:
+result; #749 widened it with the table's start and the DMA-fault drain after LogRead and Stats. Nothing checks:
 - that the glue's ghost `pre` is the state that the table refines with the invariant, an induction from
   `Partitions::new` through the verified calls that holds only if nothing else touches the table. It's review only,
   and no proof composes T7 over the run loop yet;

@@ -1,7 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
-use super::{PM_TIMER_HZ, from_cpuid, from_reference, hpet_hz, pm_timer_elapsed, ticks};
+extern crate std;
+
+use std::string::ToString;
+
+use super::{
+    PM_TIMER_HZ, Uncalibrated, from_cpuid, from_reference, hpet_hz, pm_timer_elapsed, ticks,
+};
 
 #[test]
 fn cpuid_gives_the_crystal_ratio_or_the_base_frequency() {
@@ -46,4 +52,10 @@ fn durations_convert_to_ticks() {
     assert_eq!(ticks(2_500_000_000, 10_000), 25_000_000);
     assert_eq!(ticks(3_000_000_000, 200), 600_000);
     assert_eq!(ticks(u64::MAX, u64::MAX), u64::MAX);
+}
+
+/// The line that hv logs when it can't calibrate the TSC, which the bare-metal probe predicts.
+#[test]
+fn says_that_hv_cant_calibrate_the_tsc() {
+    assert_eq!(Uncalibrated.to_string(), "no way to calibrate the TSC");
 }

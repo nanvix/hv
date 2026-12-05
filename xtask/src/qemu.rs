@@ -269,7 +269,8 @@ fn built(workspace: &Workspace, path: &str) -> Result<PathBuf> {
 
 /// Boots the scenario's ESP under OVMF, with a fresh copy of OVMF's variables in `dir`: from an
 /// ESP disk, next to its root disk, if any, whose writes QEMU discards; or, with `[usb]`, from one
-/// disk laid out as the bare-metal USB image, which the run writes to `dir`.
+/// disk laid out as the bare-metal USB image, with its HVCHILD and HVRESULTS partitions, which the
+/// run writes to `dir`.
 fn boot_esp(
     command: &mut Command,
     workspace: &Workspace,
@@ -293,7 +294,14 @@ fn boot_esp(
             .as_ref()
             .context("a [usb] scenario needs a [root] disk")?;
         let disk = root_disk(workspace, root)?;
-        image::write_usb(&dir.join("usb.raw"), &esp, &disk, |_| Ok(()))?;
+        let child = (usb.child.as_deref())
+            .map(|path| built(workspace, path))
+            .transpose()?;
+        let stick = image::Stick {
+            child: child.as_deref(),
+            results: usb.results_mib << 20,
+        };
+        image::write_usb(&dir.join("usb.raw"), &esp, &disk, &stick, |_| Ok(()))?;
         command.args(["-drive", "if=none,id=usb,format=raw,file=usb.raw"]);
         match usb.bus {
             Bus::Usb => command.args([
@@ -362,6 +370,14 @@ fn esp_files(
         let flat = elf::flatten(&data)
             .with_context(|| format!("failed to flatten {}", image.display()))?;
         files.push((esp_path(path), flat));
+    }
+    for (path, package) in &scenario.esp.apps {
+        let image = images
+            .get(package)
+            .with_context(|| format!("{package} isn't a bare-metal package"))?;
+        let data =
+            fs::read(image).with_context(|| format!("failed to read {}", image.display()))?;
+        files.push((esp_path(path), data));
     }
     Ok(files)
 }
