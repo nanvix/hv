@@ -3,8 +3,10 @@
 
 //! Lemmas about the caches of an AMD IOMMU: with nothing cached, a request accesses what the tables
 //! in memory give it; a walk resumed below a page directory entry that the walk of the same
-//! address reaches gives what that walk gives; INVALIDATE_IOMMU_ALL empties the caches; and the
-//! INVALIDATE_IOMMU_PAGES that the specification advises for a whole domain covers all of it.
+//! address reaches gives what that walk gives; INVALIDATE_IOMMU_ALL empties the caches; the
+//! INVALIDATE_IOMMU_PAGES that the specification advises for a whole domain covers all of it; and,
+//! as `iotlb::proofs` does for VT-d, when the caches are fresh for a domain (`amdvi_fresh`), which
+//! evictions keep and those invalidations restore, and what they drain.
 
 use vstd::prelude::*;
 
@@ -152,6 +154,195 @@ pub proof fn lemma_whole_domain(domain: u64, c: PdeCached, e: TranslationCached,
 {
     lemma_lowest_zero_top(12);
     assert(pages_shift(0x7fff_ffff_ffff_f000, true) == Some(64nat));
+}
+
+/// Whether device table entries `a` and `b` translate alike: the same TV, Mode, root pointer, IR,
+/// and IW.
+pub open spec fn same_translation(a: Dte, b: Dte) -> bool {
+    &&& dte_tv(a) == dte_tv(b) && dte_mode(a) == dte_mode(b)
+    &&& a.lo & mask(51, 12) == b.lo & mask(51, 12) && dte_perms(a) == dte_perms(b)
+}
+
+/// Whether the valid device table entries in memory that share a DomainID translate alike.
+/// Software must keep them so, since the IOMMU tags cached translations and page directory entries
+/// with the DomainID alone (§2.4.3).
+pub open spec fn amdvi_domains_consistent(mem: PhysMem, regs: AmdViRegs) -> bool {
+    forall|i: u16, j: u16|
+        #![trigger dte(mem, regs, i), dte(mem, regs, j)]
+        dte(mem, regs, i) is Some && dte(mem, regs, j) is Some && dte_v(dte(mem, regs, i)->0)
+            && dte_v(dte(mem, regs, j)->0) && dte_domain(dte(mem, regs, i)->0) == dte_domain(
+            dte(mem, regs, j)->0,
+        ) ==> same_translation(dte(mem, regs, i)->0, dte(mem, regs, j)->0)
+}
+
+/// Whether every cached entry that a request under DomainID `did` may use agrees with the tables
+/// in memory: each cached device table entry is the one in memory for its DeviceID, and each
+/// translation and page directory entry cached under `did` may be cached with nothing else cached.
+/// Entries under other DomainIDs are unconstrained. It's the counterpart of
+/// `iotlb::proofs::vtd_fresh`.
+pub open spec fn amdvi_fresh(mem: PhysMem, regs: AmdViRegs, cache: AmdViCache, did: u64) -> bool {
+    &&& forall|c: DteCached| #[trigger] cache.dtes.contains(c) ==> dte_may_cache(mem, regs, c)
+    &&& forall|c: PdeCached| #[trigger]
+        cache.pdes.contains(c) && c.domain == did ==> pde_may_cache(mem, regs, no_cache(), c)
+    &&& forall|e: TranslationCached| #[trigger]
+        cache.translations.contains(e) && e.domain == did ==> translation_may_cache(
+            mem,
+            regs,
+            no_cache(),
+            e,
+        )
+}
+
+/// With nothing cached, the caches are fresh.
+pub proof fn lemma_no_cache_fresh(mem: PhysMem, regs: AmdViRegs, did: u64)
+    ensures
+        amdvi_fresh(mem, regs, no_cache(), did),
+{
+}
+
+/// Evictions only remove entries, so they keep the caches fresh.
+pub proof fn lemma_amdvi_eviction_keeps_fresh(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    post: AmdViCache,
+    did: u64,
+)
+    requires
+        amdvi_evicts(pre, post),
+        amdvi_fresh(mem, regs, pre, did),
+    ensures
+        amdvi_fresh(mem, regs, post, did),
+{
+    assert(forall|c: DteCached| #[trigger] post.dtes.contains(c) ==> pre.dtes.contains(c));
+    assert(forall|c: PdeCached| #[trigger] post.pdes.contains(c) ==> pre.pdes.contains(c));
+    assert(forall|e: TranslationCached| #[trigger]
+        post.translations.contains(e) ==> pre.translations.contains(e));
+}
+
+/// The INVALIDATE_IOMMU_PAGES that the specification advises for the whole of DomainID `did`: S
+/// and PDE set, and address bits 62:12 set (§2.4.3).
+pub open spec fn whole_domain(did: u64) -> AmdViInvalidation {
+    AmdViInvalidation::Pages { domain: did, addr: 0x7fff_ffff_ffff_f000, s: true, pde: true }
+}
+
+/// Once INVALIDATE_IOMMU_ALL, or `whole_domain(did)`, completes, the caches are fresh for `did` if
+/// every cached device table entry is the one in memory: no translation or page directory entry
+/// is left under `did`.
+pub proof fn lemma_amdvi_invalidation_freshens(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    post: AmdViCache,
+    inv: AmdViInvalidation,
+    did: u64,
+)
+    requires
+        amdvi_invalidate(pre, post, inv),
+        inv is All || inv == whole_domain(did),
+        forall|c: DteCached| #[trigger] pre.dtes.contains(c) ==> dte_may_cache(mem, regs, c),
+    ensures
+        amdvi_fresh(mem, regs, post, did),
+{
+    lemma_lowest_zero_top(12);
+    assert(pages_shift(0x7fff_ffff_ffff_f000, true) == Some(64nat));
+    assert(forall|c: DteCached| #[trigger] post.dtes.contains(c) ==> pre.dtes.contains(c));
+}
+
+/// Once INVALIDATE_DEVTAB_ENTRY for `device_id` completes, nothing is cached for the device, so
+/// every cached device table entry is the one in memory if every other device's was (§2.4.2).
+pub proof fn lemma_devtab_invalidation_freshens(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    pre: AmdViCache,
+    post: AmdViCache,
+    device_id: u16,
+)
+    requires
+        amdvi_invalidate(pre, post, AmdViInvalidation::DevTab { device_id }),
+        forall|c: DteCached| #[trigger]
+            pre.dtes.contains(c) && c.device_id != device_id ==> dte_may_cache(mem, regs, c),
+    ensures
+        forall|c: DteCached| #[trigger]
+            post.dtes.contains(c) ==> c.device_id != device_id && dte_may_cache(mem, regs, c),
+{
+    assert(forall|c: DteCached| #[trigger] post.dtes.contains(c) ==> pre.dtes.contains(c));
+}
+
+/// Once INVALIDATE_IOMMU_ALL, or `whole_domain(did)`, completes, no request under `did` is in
+/// flight but pretranslated ones (§2.4.11.2).
+pub proof fn lemma_amdvi_drain_leaves_no_pending(
+    pre: Set<AmdPendingDma>,
+    post: Set<AmdPendingDma>,
+    inv: AmdViInvalidation,
+    did: u64,
+)
+    requires
+        amdvi_drain(pre, post, inv),
+        inv is All || inv == whole_domain(did),
+    ensures
+        forall|p: AmdPendingDma| #[trigger]
+            post.contains(p) ==> p.req.pretranslated || p.domain != did,
+{
+    lemma_lowest_zero_top(12);
+    assert(pages_shift(0x7fff_ffff_ffff_f000, true) == Some(64nat));
+}
+
+/// Once INVALIDATE_DEVTAB_ENTRY for `device_id` completes, no request from the device is in flight
+/// but pretranslated ones (§2.4.11.2).
+pub proof fn lemma_devtab_drain_leaves_no_pending(
+    pre: Set<AmdPendingDma>,
+    post: Set<AmdPendingDma>,
+    device_id: u16,
+)
+    requires
+        amdvi_drain(pre, post, AmdViInvalidation::DevTab { device_id }),
+    ensures
+        forall|p: AmdPendingDma| #[trigger]
+            post.contains(p) ==> p.req.pretranslated || p.req.device_id != device_id,
+{
+}
+
+/// With every cached device table entry the one in memory, the exclusion range off, and an address
+/// outside FEE0_0000h to FEEF_FFFFh, a pretranslated request from a device whose entry in memory is
+/// valid and sets neither I nor a bit outside the model reaches no memory: the IOMMU blocks it, or,
+/// in the interrupt range, takes it as an interrupt. I clear alone isn't enough: with the exclusion
+/// range on or at FEE0_0000h, `outcome_with` leaves the request open.
+pub proof fn lemma_pretranslated_blocked(
+    mem: PhysMem,
+    regs: AmdViRegs,
+    cache: AmdViCache,
+    req: AmdDmaRequest,
+    domain: u64,
+    pa: PhysAddr,
+)
+    requires
+        req.pretranslated,
+        req.addr >> 20 != 0xfee,
+        forall|c: DteCached| #[trigger] cache.dtes.contains(c) ==> dte_may_cache(mem, regs, c),
+        dte(mem, regs, req.device_id) is Some,
+        ({
+            let d = dte(mem, regs, req.device_id)->0;
+            dte_v(d) && !dte_unmodeled(d) && !dte_iotlb(d) && !bit(regs.excl_base, 0)
+        }),
+    ensures
+        !dma_may_access(mem, regs, cache, req, domain, pa),
+{
+    if dma_may_access(mem, regs, cache, req, domain, pa) {
+        let (d, w) = choose|d: Dte, w: IoWalk| #[trigger]
+            dte_may_use(mem, regs, cache, req.device_id, d) && #[trigger] may_walk(
+                mem,
+                regs,
+                cache,
+                d,
+                req.addr,
+                w,
+            ) && domain == dte_domain(d) && may_access_frame(outcome_with(regs, d, req, w), pa);
+        if cache.dtes.contains(DteCached { device_id: req.device_id, dte: d }) {
+            assert(dte_may_cache(mem, regs, DteCached { device_id: req.device_id, dte: d }));
+        }
+        assert(dte(mem, regs, req.device_id) == Some(d));
+    }
 }
 
 } // verus!
