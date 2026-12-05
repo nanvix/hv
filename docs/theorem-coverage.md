@@ -851,7 +851,7 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   In review: the replay of VT-d's bring-up checks with hv-iommu's code (#1566), the ladder's rehearsal under QEMU, a
   scenario that boots the stick through its plan's steps and reboots, then checks HVRESULTS and the bundle (#1623),
   with `--plan`, which rehearses an iteration's plan (#1647, a draft on it), and the report's comparison with the
-  predictions, its failures section, and packed bundles (#1483, #1484, #1520, #1521).
+  predictions (#1483, #1484), and, as stacked drafts, its failures section and packed bundles (#1520, #1521).
 - **AMD's SVM (M8).** The owner started M8 on 2026-12-04, in parallel with DispatchVp's chain. hv-virt's interface
   stays as it is, so an SVM backend, hv-svm, implements it as hv-vmx does, without next-RIP saves, decode assists,
   flushes by ASID, or virtual NMIs ([the SVM backend](architecture/svm-backend.md), #1329). The theorems rest on
