@@ -16,7 +16,8 @@
 //! covers exit, hv owns CR0.CD and CR0.NW, so the child reads them from its shadow, and CET, PT,
 //! LBR, the PMU, PKS, and user waits (WAITPKG, whose IA32_UMWAIT_CONTROL hv doesn't switch) stay
 //! hidden. `spec::switched` states the obligation, and `proofs::lemma_switched` proves that every
-//! register that a child reaches meets it.
+//! register that a child reaches meets it. `view::lemma_loaded` proves that each such register
+//! holds the value that hv-spec's model of the VP gives it while the child runs (T6).
 
 #[cfg(verus_keep_ghost)]
 pub mod proofs;
@@ -24,6 +25,8 @@ pub mod proofs;
 pub mod spec;
 #[cfg(test)]
 mod tests;
+#[cfg(verus_keep_ghost)]
+pub mod view;
 
 use vstd::prelude::*;
 
