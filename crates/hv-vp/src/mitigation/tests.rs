@@ -401,6 +401,34 @@ fn amd_cpus_that_differ_in_what_a_childs_cpuid_offers_dont_both_run_children() {
     }
 }
 
+#[test]
+fn intel_cpus_that_differ_in_what_a_childs_cpuid_offers_dont_both_run_children() {
+    let intel = Enumerated {
+        leaf7_edx: LEAF7,
+        leaf7_2_edx: BHI_CTRL | MCDT_NO,
+        ..INTEL
+    };
+    assert!(intel.runs_children(intel));
+    // MD_CLEAR: a child's VERW clears the CPU's buffers only on a CPU that has it.
+    let without_md_clear = Enumerated {
+        leaf7_edx: LEAF7 & !MD_CLEAR,
+        ..intel
+    };
+    assert!(!without_md_clear.runs_children(intel) && !intel.runs_children(without_md_clear));
+    // MCDT_NO: a child that trusts its timing not to depend on MXCSR would run where it does.
+    let without_mcdt_no = Enumerated {
+        leaf7_2_edx: BHI_CTRL,
+        ..intel
+    };
+    assert!(!without_mcdt_no.runs_children(intel));
+    // L1D_FLUSH, which a child's CPUID doesn't offer, doesn't count.
+    let without_l1d_flush = Enumerated {
+        leaf7_edx: LEAF7 & !L1D_FLUSH,
+        ..intel
+    };
+    assert!(without_l1d_flush.runs_children(intel));
+}
+
 /// An AMD CPU of family `family` that enumerates `AMD_EBX` in leaf 80000008H and nothing else: no
 /// Automatic IBRS, and none of the bits that tell that a vulnerability doesn't affect it.
 fn amd_cpu(family: u32) -> Enumerated {

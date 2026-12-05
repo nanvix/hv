@@ -285,7 +285,9 @@ These are the root-only calls that `virt_hv` needs, through `libhv` and hvdrv (P
 the v0 set). Inputs and outputs are semantic; `hv-abi-v0` defines the call codes, the status
 codes, and the input and output layouts.
 
-**Calling convention** (owner decision, 2026-12-01): hvdrv issues `VMCALL` in the TLFS style.
+**Calling convention** (owner decision, 2026-12-01): hvdrv issues `VMCALL` in the TLFS style, or
+`VMMCALL` on AMD's and Hygon's processors, where `VMCALL` raises #UD (`docs/abi.md`); this
+document's `VMCALL` means either.
 - RCX holds the control word: the call code in bits 15:0, the fast flag in bit 16, the rep count
   in bits 43:32, and the rep start index in bits 59:48.
 - RDX and R8 hold the GPAs of the input and output pages, or a fast call's input data.
@@ -529,7 +531,8 @@ In stage A the VMM emulates the Hyper-V interface, as `virt_whp` does when it do
   `hv1_emulator` (`vm/hv1/hv1_emulator`) implements the guest OS ID, the hypercall page, the VP
   index, the reference counter, the reference TSC page, the TSC frequency MSR, the VP assist page
   (with lazy EOI), and the SynIC MSRs and synthetic timers. The hypercall page it writes contains a
-  `VMCALL` stub, which is why hv must forward VMCALL.
+  `VMCALL` stub, which is why hv must forward VMCALL. The stub is `VMMCALL` for a child whose CPUID
+  names AMD or Hygon as its vendor, and `virt_hv` gives each child the root's vendor.
 - `hv1_hypercall` dispatches the hypercalls the VMM implements: `HvPostMessage` and
   `HvSignalEvent` for VMBus, plus `HvGetVpIndexFromApicId` and `HvRetargetDeviceInterrupt`. Its
   `X64RegisterIo` implements the calling convention over the register page: the control in RCX,
