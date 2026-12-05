@@ -1,8 +1,13 @@
 // Copyright(c) The Maintainers of Nanvix.
 // Licensed under the MIT License.
 
+use alloc::format;
+
 use super::table::{INTEL, LOCKS, known};
-use super::{Name, closed, config_address, first_open, smrr_covers, smrr_range};
+use super::{
+    Name, Refusal, Refused, check_closed, check_known, check_smrr, closed, config_address,
+    first_open, smrr_covers, smrr_range, tseg,
+};
 
 /// TSEG at 0x7b00_0000, 8 MiB below BGSM: what firmware's SMRR must cover.
 const TSEG: (u64, u64) = (0x7b00_0000, 0x7b80_0000);
@@ -130,4 +135,107 @@ fn smrr_must_cover_all_of_tseg() {
     assert!(!smrr_covers(0x7c00_0006, SMRR.1, TSEG.0, TSEG.1));
     assert!(!smrr_covers(SMRR.0, 0xff80_0000, TSEG.0, TSEG.1));
     assert!(!smrr_covers(SMRR.0, SMRR.1, TSEG.1, TSEG.1));
+}
+
+#[test]
+fn refuses_with_the_unknown_host_bridge_or_the_first_open_lock() {
+    assert_eq!(check_known(INTEL, 0x4610), Ok(()));
+    let unknown = Refusal::Unknown {
+        vendor: INTEL,
+        device: 0x29c0,
+    };
+    assert_eq!(check_known(INTEL, 0x29c0), Err(unknown));
+    assert_eq!(check_closed(INTEL, 0x4610, &LOCKED), Ok(()));
+    let at = index(Name::Pavpc);
+    let open = Refusal::Open {
+        vendor: INTEL,
+        device: 0x4610,
+        lock: LOCKS[at],
+        value: Some(0),
+    };
+    assert_eq!(
+        check_closed(INTEL, 0x4610, &locked_but(at, Some(0))),
+        Err(open)
+    );
+}
+
+#[test]
+fn refuses_an_smrr_that_doesnt_cover_tseg() {
+    // TSEGMB's and BGSM's doublewords, with their lock bits set.
+    let (tsegmb, bgsm) = (0x7b00_0001, 0x7b80_0001);
+    assert_eq!(tseg(tsegmb, bgsm), TSEG);
+    assert_eq!(
+        check_smrr(Some(SMRR.0), Some(SMRR.1), tsegmb, bgsm),
+        Ok(SMRR)
+    );
+    let (start, end) = TSEG;
+    for (base, mask) in [
+        (Some(SMRR.0), Some(0xffff_f800)),
+        (Some(SMRR.0), None),
+        (None, None),
+    ] {
+        let refusal = Refusal::Smrr {
+            base,
+            mask,
+            start,
+            end,
+        };
+        assert_eq!(check_smrr(base, mask, tsegmb, bgsm), Err(refusal));
+    }
+}
+
+#[test]
+fn says_each_refusal_as_hvs_log_does() {
+    let pavpc = LOCKS[index(Name::Pavpc)];
+    let bios_done = LOCKS[index(Name::BiosDone)];
+    let cases = [
+        (
+            Refusal::Unknown {
+                vendor: INTEL,
+                device: 0x29c0,
+            },
+            "hv doesn't know the lock bits of host bridge 8086:29c0",
+        ),
+        (
+            Refusal::Open {
+                vendor: INTEL,
+                device: 0x4610,
+                lock: pavpc,
+                value: Some(0),
+            },
+            "firmware left PAVPC.PAVPLCK open on host bridge 8086:4610: configuration offset 0x58 \
+             reads 0x0",
+        ),
+        (
+            Refusal::Open {
+                vendor: INTEL,
+                device: 0x4610,
+                lock: bios_done,
+                value: None,
+            },
+            "firmware left MSR_BIOS_DONE's IA_UNTRUSTED on every thread open on host bridge \
+             8086:4610: MSR 0x151 faults on RDMSR",
+        ),
+        (
+            Refusal::Smrr {
+                base: Some(SMRR.0),
+                mask: None,
+                start: TSEG.0,
+                end: TSEG.1,
+            },
+            "SMRR doesn't cover TSEG, 0x7b000000 to 0x7b800000: IA32_SMRR_PHYSBASE reads \
+             0x7b000006, IA32_SMRR_PHYSMASK faults on RDMSR",
+        ),
+        (
+            Refusal::CpuSmrr { index: 3 },
+            "CPU 3's SMRR differs from the bootstrap processor's",
+        ),
+    ];
+    for (refusal, line) in cases {
+        assert_eq!(format!("{refusal}"), line);
+        assert_eq!(
+            format!("{}", Refused(refusal)),
+            format!("hv refuses to start: {line}")
+        );
+    }
 }
