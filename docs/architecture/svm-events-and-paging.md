@@ -246,14 +246,18 @@ processor model, and `o1` takes them from a cache model generic over the backend
   root's EPTRTA. SVM: the nested and guest-linear mappings tagged with an ASID that stands for a block with that
   nested root, in the CPU's current generation, once the CPU has flushed every ASID in it (hv-svm's ASID pool, whose
   proof gives `under`, root-vmx).
-- **Fills** happen only while the CPU runs a guest, from walks of the current memory from the root that it entered
-  with: VMX's `tlb_fill` with the VMCS's EPT pointer; SVM's `npt_may_cache` with the VMCB's N_CR3, under the ASID that
-  `assign` gave, which stands for that root. So a fill grows only `under` of the root that the CPU runs, from that
-  root's memory, in which the tables that an unmap dropped read as not present (`dead_ok`).
+- **Fills** happen only while the CPU runs a guest, under the root that it entered with: VMX's `tlb_fill` with the
+  VMCS's EPT pointer; SVM's `npt_may_cache` and `linear_may_cache` with the VMCB's N_CR3, under the ASID that
+  `assign` gave, which stands for that root. So a fill grows only `under` of the root that the CPU runs. A nested
+  mapping comes from a walk of that root's current memory, or one that resumes below a cached entry, in which the
+  tables that an unmap dropped read as not present (`dead_ok`); a combined or guest-linear mapping may also come
+  through a nested mapping that the CPU cached earlier, so it reaches what a memory since the CPU's flush of the root
+  translates, as `tlb_ok` says for EPT today.
 - **Evictions** and exits only shrink `under`.
-- **Flushes** empty `under` of the roots that they name. VMX's INVEPT does at once. Under SVM, the pool retires the
-  root's ASIDs, or starts a new generation for a flush of everything, which empties `under` at once, and the
-  processor catches up at the CPU's next VMRUN (TLB_CONTROL 1), before which nothing runs in a guest ASID
+- **Flushes** empty `under` of the roots that they name. VMX's INVEPT does at once. Under SVM, `under` empties at once
+  too. A partition's flush retires the ASIDs that stand for its nested root: their mappings may stay cached, but no
+  VMRUN uses those ASIDs again before the CPU flushes every ASID. A flush of everything starts a new generation, whose
+  first VMRUN flushes every ASID (TLB_CONTROL 1), and nothing runs in a guest ASID before it
   ([tags](#tags-and-invalidation)).
 
 The invalidation protocol's steps keep their meaning. A CPU's own flush before it enters a partition is
