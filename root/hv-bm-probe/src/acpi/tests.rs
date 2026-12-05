@@ -305,22 +305,55 @@ fn gives_hvs_verdict_on_tables_outside_the_regions() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-/// Without /dev/mem, the probe says why, and gives no verdicts rather than hv's refusals.
+/// Without /dev/mem or the memory map, the probe says why, and gives no verdicts rather than hv's
+/// refusals.
 #[test]
 fn records_why_it_cant_read_the_regions() {
-    let dir = scratch("acpi-no-mem");
+    let missing = [
+        ("/dev/mem", "failed to open /dev/mem"),
+        ("/sys/firmware/memmap", "/sys/firmware/memmap doesn't exist"),
+    ];
+    for (path, why) in missing {
+        let dir = scratch("acpi-no-mem");
+        machine(&dir, "q35");
+        firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
+        let path = sys::path(&dir.join("root"), path);
+        fs::remove_file(&path)
+            .or_else(|_| fs::remove_dir_all(&path))
+            .unwrap();
+        collect(&ctx(&dir)).unwrap();
+        let acpi = json(&dir, "acpi.json");
+        let error = acpi["regions_error"].as_str().unwrap();
+        assert!(error.starts_with(why), "{error}");
+        let rsdp = json!({"address": "0x7fb7e014", "verdict": null});
+        assert_eq!((&acpi["rsdp"], &acpi["roots"]), (&rsdp, &json!([])));
+        assert!(!dir.join("out/acpi/RSDP.bin").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// Even a root table pointer that leads to the MSDM records no product key.
+#[test]
+fn keeps_the_product_key_out_of_the_root_dumps() {
+    let dir = scratch("acpi-root-msdm");
     machine(&dir, "q35");
     firmware(&dir, "q35", &[TABLES_REGION, NVS_REGION]);
-    fs::remove_file(sys::path(&dir.join("root"), "/dev/mem")).unwrap();
+    let msdm = sdt(b"MSDM", b"ABCDE-FGHIJ-KLMNO-PQRST-UVWXY");
+    let mut rsdp = fs::read(fixtures("q35").join("RSDP.dat")).unwrap();
+    rsdp[24..32].copy_from_slice(&0x7fb7_c800u64.to_le_bytes());
+    rsdp[32] = 0;
+    rsdp[32] = (rsdp.iter().fold(0u8, |sum, b| sum.wrapping_add(*b))).wrapping_neg();
+    let mem = OpenOptions::new()
+        .write(true)
+        .open(sys::path(&dir.join("root"), "/dev/mem"));
+    let mem = mem.unwrap();
+    mem.write_all_at(&msdm, 0x7fb7_c800).unwrap();
+    mem.write_all_at(&rsdp, 0x7fb7_e014).unwrap();
     collect(&ctx(&dir)).unwrap();
+    let dump = fs::read(dir.join("out/acpi/XSDT.bin")).unwrap();
+    assert_eq!((&dump[..36], dump.len()), (&msdm[..36], msdm.len()));
+    assert!(dump[36..].iter().all(|&b| b == 0));
     let acpi = json(&dir, "acpi.json");
-    let error = acpi["regions_error"].as_str().unwrap();
-    assert!(error.starts_with("failed to open /dev/mem"), "{error}");
-    assert_eq!(
-        acpi["rsdp"],
-        json!({"address": "0x7fb7e014", "verdict": null})
-    );
-    assert_eq!(acpi["roots"], json!([]));
-    assert!(!dir.join("out/acpi/RSDP.bin").exists());
+    assert_eq!(acpi["roots"][0]["verdict"], "Signature");
     fs::remove_dir_all(dir).unwrap();
 }

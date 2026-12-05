@@ -190,10 +190,7 @@ pub fn collect(ctx: &Ctx) -> Result<()> {
         let mut bytes = sys::read(&ctx.root, &format!("{TABLES}/{file}"))?
             .with_context(|| format!("the ACPI table {file} disappeared"))?;
         let table = header(file, &bytes);
-        if table.redacted {
-            let header = HEADER_LEN.min(bytes.len());
-            bytes[header..].fill(0);
-        }
+        redact(&mut bytes);
         ctx.out.bytes(&format!("acpi/{}.bin", table.file), &bytes)?;
         tables.push(table);
     }
@@ -260,7 +257,9 @@ fn locate(ctx: &Ctx, regions: &Regions, address: u64) -> Result<(Placed, Vec<Roo
 /// The root table with `signature` at `address` in `regions`, and the tables that it lists.
 fn root(ctx: &Ctx, regions: &Regions, signature: &'static str, address: u64) -> Result<Root> {
     if let Some(bytes) = raw(regions, address) {
-        ctx.out.bytes(&format!("acpi/{signature}.bin"), bytes)?;
+        let mut bytes = bytes.to_vec();
+        redact(&mut bytes);
+        ctx.out.bytes(&format!("acpi/{signature}.bin"), &bytes)?;
     }
     let entries: Result<Vec<u64>, hv_acpi::Error> =
         root_view::table(regions, address).and_then(|t| match signature {
@@ -310,7 +309,9 @@ fn verdict(result: Result<(), hv_acpi::Error>) -> String {
 }
 
 /// The bytes at `address` in `regions`: up to the table's length, if its header gives one that
-/// they hold, or else up to a header's length.
+/// they hold, or else up to a header's length. Bytes past a table's end are other firmware data,
+/// such as another table, so a table whose length runs past its region keeps only its header,
+/// whose length field, with the regions' bounds, says by how much.
 fn raw(regions: &Regions, address: u64) -> Option<&[u8]> {
     let bytes = regions.bytes_at(address)?;
     let length = bytes.get(4..8).map(|field| {
@@ -369,6 +370,18 @@ fn header(file: String, bytes: &[u8]) -> Table {
         checksum_ok: (!facs && bytes.len() >= HEADER_LEN).then(|| sdt::checksum(bytes) == 0),
         redacted: REDACTED.contains(&signature.as_str()),
         signature,
+    }
+}
+
+/// Zeroes all but the header of `bytes` if they start with a table whose body the probe doesn't
+/// record (`REDACTED`), whatever led the probe there.
+fn redact(bytes: &mut [u8]) {
+    if REDACTED
+        .iter()
+        .any(|signature| bytes.starts_with(signature.as_bytes()))
+    {
+        let header = HEADER_LEN.min(bytes.len());
+        bytes[header..].fill(0);
     }
 }
 

@@ -57,7 +57,15 @@ pub struct Regions {
 impl Regions {
     /// The memory map's ACPI regions, read through /dev/mem.
     pub fn read(ctx: &Ctx) -> Result<Regions> {
-        let ranges = acpi_ranges(ctx)?;
+        let Some(ranges) = acpi_ranges(ctx)? else {
+            return Ok(Regions {
+                regions: Vec::new(),
+                error: Some(format!(
+                    "{MEMMAP} doesn't exist: Linux keeps no firmware memory map"
+                )),
+                bytes: Vec::new(),
+            });
+        };
         let (bytes, error) = match read_all(ctx, &ranges) {
             Ok(bytes) => (bytes, None),
             Err(error) => (Vec::new(), Some(format!("{error:#}"))),
@@ -89,11 +97,14 @@ impl AcpiMemory for Regions {
     }
 }
 
-/// The memory map's ACPI regions, by start, exclusive end, and type, in the map's order.
-fn acpi_ranges(ctx: &Ctx) -> Result<Vec<(u64, u64, &'static str)>> {
+/// An ACPI region of the memory map, by start, exclusive end, and type.
+type Range = (u64, u64, &'static str);
+
+/// The memory map's ACPI regions, in the map's order; `None` without a memory map.
+fn acpi_ranges(ctx: &Ctx) -> Result<Option<Vec<Range>>> {
     let entries = match fs::read_dir(sys::path(&ctx.root, MEMMAP)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error).with_context(|| format!("failed to list {MEMMAP}")),
     };
     let mut indices = Vec::new();
@@ -125,12 +136,12 @@ fn acpi_ranges(ctx: &Ctx) -> Result<Vec<(u64, u64, &'static str)>> {
             .with_context(|| format!("{MEMMAP}/{index} reaches the end of the address space"))?;
         ranges.push((start, end, kind));
     }
-    Ok(ranges)
+    Ok(Some(ranges))
 }
 
 /// The bytes of each of `ranges`, read through /dev/mem; none if one is larger than
 /// `MAX_REGION`.
-fn read_all(ctx: &Ctx, ranges: &[(u64, u64, &str)]) -> Result<Vec<(u64, Vec<u8>)>> {
+fn read_all(ctx: &Ctx, ranges: &[Range]) -> Result<Vec<(u64, Vec<u8>)>> {
     if let Some((start, end, _)) = ranges
         .iter()
         .find(|(start, end, _)| end - start > MAX_REGION)
