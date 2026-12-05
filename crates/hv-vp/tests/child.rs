@@ -25,8 +25,9 @@ use hv_vp::directory::{Directory, Records};
 use hv_vp::dispatch::{Binding, CHILD_VP_TAG, Refusal, dispatch};
 use hv_vp::exits::MsrRules;
 use hv_vp::inputs::{Inputs, MAX_FIELDS};
-use hv_vp::record::Record;
+use hv_vp::record::{Record, XsaveArea};
 use hv_vp::root::complete;
+use hv_vp::vps::xsave::{RESET_FEATURES, reset_area};
 use vstd::prelude::{Ghost, Tracked};
 use vstd::raw_ptr::PointsTo;
 
@@ -79,12 +80,14 @@ fn child(script: impl IntoIterator<Item = Run>) -> (Cpu, Record<Block>) {
     (cpu, rec)
 }
 
-/// A new child's VP's record, whose run page, XSAVE area, and CPUID table no test reaches.
+/// A new child's VP's record, with an XSAVE area in its initial configuration, which a dispatch
+/// checks after each run, and a run page and CPUID table that no test reaches.
 fn record() -> Record<Block> {
+    let area: &'static mut XsaveArea = Box::leak(Box::new(reset_area(RESET_FEATURES)));
     Record::new(
         block(),
         [0; 2],
-        0,
+        area as *mut XsaveArea as u64,
         Tracked::assume_new(),
         0,
         Tracked::assume_new(),
@@ -123,6 +126,8 @@ struct Hv<'a> {
     /// The times that hv switched to the VP's software-switched state and back.
     entered: u32,
     left: u32,
+    /// The switch back writes the VP's XSAVE area with a header that XRSTORS wouldn't take.
+    garbles: bool,
     /// The entries made.
     entries: u32,
     /// The raw reasons of the exits that reached the processor.
@@ -166,8 +171,12 @@ impl Host<Block> for Hv<'_> {
         self.entered += 1;
     }
 
-    fn leave(&mut self, _: &mut Record<Block>) {
+    fn leave(&mut self, rec: &mut Record<Block>) {
         self.left += 1;
+        if self.garbles {
+            // SAFETY: the record's area is a frame that only the holder of the VP reaches.
+            unsafe { (*(rec.xsave as *mut XsaveArea))[520] = 0 };
+        }
     }
 
     fn refused(&mut self) {
@@ -988,6 +997,59 @@ fn a_dispatch_refuses_a_running_a_shut_down_and_an_invalid_vp() {
     assert_eq!(binding.last, None);
     let refusals = [&dir, &shut, &invalid].map(|d| d.slot(0, 0).stats().dispatches);
     assert_eq!(refusals, [0; 3], "a refused dispatch doesn't count");
+}
+
+#[test]
+fn a_run_that_leaves_an_area_that_xrstors_would_not_take_ends_as_a_shutdown() {
+    // XMM0's first byte, which the register page publishes, and which the reset keeps.
+    let xmm0 = |rec: &mut Record<Block>| {
+        // SAFETY: the record's area is a frame that only the holder of the VP reaches.
+        unsafe { (*(rec.xsave as *mut XsaveArea))[160] = 0x5a };
+    };
+    let dir = idle(xmm0);
+    let area = held(&dir, |rec| rec.xsave as *const XsaveArea);
+    let mut cpu = Cpu::new(0, caps());
+    let mut binding = Binding { cpu: 0, last: None };
+    cpu.script([Run::exit(Exit::Gated, 0)]);
+    let mut hv = Hv {
+        garbles: true,
+        ..Hv::default()
+    };
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &dir, &mut hv),
+        Ok(Stop::Shutdown)
+    );
+    // SAFETY: the test leaks the area, and the VP is parked shut, so nothing writes it.
+    let mut after = unsafe { *area };
+    assert_eq!(after[160], 0x5a, "the XMM registers keep their values");
+    after[160] = 0;
+    assert!(
+        after == reset_area(RESET_FEATURES),
+        "the rest of the area is back in its initial configuration"
+    );
+    assert_eq!(
+        dir.slot(0, 0).hold(0).err(),
+        Some(Observed::Shutdown),
+        "the VP is parked shut"
+    );
+    let kept = idle(|_| {});
+    cpu.script([Run::exit(Exit::Gated, 0)]);
+    assert_eq!(
+        go(&mut cpu, &mut binding, &kept),
+        Ok(Stop::Interrupted),
+        "a run that keeps the area ends as it would"
+    );
+    let checked = idle(|_| {});
+    cpu.script([Run::exit(Exit::MachineCheck { entry: false }, 0)]);
+    let mut hv = Hv {
+        garbles: true,
+        ..Hv::default()
+    };
+    assert_eq!(
+        go_with(&mut cpu, &mut binding, &checked, &mut hv),
+        Ok(Stop::MachineCheck),
+        "a machine check still takes hv's fatal path"
+    );
 }
 
 #[test]
