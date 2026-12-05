@@ -112,8 +112,11 @@ vCPUs start. The table takes over the frame ownership table and the deposit pool
 VT-d domain. It has a slot for each partition up to the cap that `hv.toml` sets, the root's included, and each slot
 comes with its entry in the VP directory and its shootdown state ([boot](boot.md),
 [memory](memory.md#deposits-and-withdrawals)). If hv's boot-time memory lacks their share, hv stops, naming the
-settings that size it. The table never grows after that: a deleted partition's slot serves a new one, which it may
-do at once, because the deletion flushed the slot's tags from every CPU ([memory](memory.md#unmap-and-tlb-shootdown)).
+settings that size it. Where children can't run on the platform, since its CPUs lack what a child's VPs need, the
+table has the root's slot alone, and discovery reports a cap of 1, so every `CreatePartition` fails with
+`NO_RESOURCES` rather than any later call stopping hv; hv logs why. The table never grows after that: a deleted
+partition's slot serves a new one, which it may do at once, because the deletion flushed the slot's tags from every
+CPU ([memory](memory.md#unmap-and-tlb-shootdown)).
 While every slot is taken, `CreatePartition` fails with `NO_RESOURCES`, which no deposit can change
 ([hypercall interface](hypercall-interface.md#calls-and-their-guarantees)).
 
