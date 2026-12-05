@@ -29,7 +29,13 @@ pub open spec fn trace_ends(trs: spec_fn(CpuId) -> CpuTrace) -> spec_fn(CpuId) -
     |c: CpuId| (trs(c).tlbs)(trs(c).len)
 }
 
-impl<A: AddressSpace, S: Shootdown, E: RootEpt, I: Iommu, V: Vps> Partitions<A, S, E, I, V> {
+impl<A: AddressSpace<F = Ept>, S: Shootdown, E: RootEpt<F = Ept>, I: Iommu, V: Vps> Partitions<
+    A,
+    S,
+    E,
+    I,
+    V,
+> {
     /// CPU `c`'s trace `tr` through a hold from table `self` to table `t2`, with timeline `tl`, is
     /// one that `call::lemma_hold_cpu` takes: it starts where the protocol's state `s` and the
     /// caches `tlbs` leave the CPU, and ends where `s2` leaves it, under H1 and the timeline

@@ -59,23 +59,35 @@ than a VMCB field:
   own, and the processor observes only some attribute bits of each segment register (APM Vol. 2 §15.5.1). The view
   uses VMX's layout, where SS's DPL is the CPL:
   - The view's SS.DPL is the VMCB's CPL field, both ways, as in KVM. VMRUN forces the CPL to 0 in real mode and to 3
-    in virtual-8086 mode, the DPLs that VMX's checks require there.
+    in virtual-8086 mode, the DPLs that VMX's checks require there, so the entry checks refuse any other SS.DPL
+    there, as VMX's do.
   - VMX's reserved attribute bits 11:8 have no VMCB bit, so the backend keeps them in software, and the entry checks
     refuse nonzero ones, as VMX's do.
   - #VMEXIT and VMSAVE leave the bits that the processor doesn't observe undefined, so after each exit the backend
-    fills those bits, and only those, in the forms that VMX's checks require: S and A set in usable code and data
-    segments, CS non-conforming at the CPL, TR busy, G set where the limit exceeds FFFFFh, as in KVM, and in a null
-    segment all but P clear, with SS's DPL still the CPL; in virtual-8086 mode, CS, SS, DS, ES, FS, and GS take
-    0xF3's bits instead. The observed bits stay as the processor wrote them, which is what VMRUN loads again. The
-    view then reads the same whichever unobserved bits the processor wrote.
+    fills those bits, and only those, in one form, which VMX's checks accept: S and A set in usable code and data
+    segments, CS non-conforming at the CPL, TR busy, DPL and D/B clear in TR and LDTR, AVL clear everywhere and L
+    outside CS, G set where the limit exceeds FFFFFh, as in KVM, and in a null segment all but P clear, with SS's DPL
+    still the CPL; in virtual-8086 mode, CS, SS, DS, ES, FS, and GS take 0xF3's bits instead. The observed bits stay
+    as the processor wrote them, which is what VMRUN loads again. The view then reads the same whichever unobserved
+    bits the processor wrote.
+  - The entry checks refuse a view whose unobserved bits aren't already in that form, so that an accepted state
+    reads back as written. That's stricter than VMX's checks for a conforming CS, a data-type CS in unrestricted
+    real mode, AVL set, L set outside CS, D/B or a DPL in TR or LDTR, bits other than P in a null segment, and G set
+    over a limit of at most FFFFFh, where both encodings exist; in virtual-8086 mode it's laxer, since only the
+    unobserved bits must be 0xF3's. Only a VMM's SetVpRegisters can write such states: the processor doesn't observe
+    those bits, and a guest's own segment loads take the form at its next exit.
   - Every usable segment's limit is one that a descriptor can express, at most FFFFFh or with bits 11:0 set, so the
     normalization always finds VMX's G: the guest's own segment loads give only such limits, and the entry checks
     refuse the others, as VMX's do.
 - **Registers narrower than the view's:** the processor holds bits 31:0 of SYSENTER_ESP and SYSENTER_EIP, bits 15:0
   of SYSENTER_CS, and bits 31:0 of ES's, CS's, SS's, and DS's bases (§6.1.1, Table B-2). The backend keeps the
   SYSENTER MSRs' other bits in software, so that what a VMM writes reads back, and the entry checks refuse nonzero
-  ones, as they refuse those bases' upper halves where VMX's checks do. Guests reach the SYSENTER MSRs natively, and
-  the processor keeps only the bits that it holds of their writes, so a nonzero software half would go stale.
+  ones, as they refuse those bases' upper halves. Guests reach the SYSENTER MSRs natively, and the processor keeps
+  only the bits that it holds of their writes, so a nonzero software half would go stale. VMRUN and VMLOAD load the
+  other bases as written only when they're canonical, so the entry checks also refuse a non-canonical base for FS,
+  GS, TR, LDTR, GDTR, and IDTR. #VMEXIT and VMSAVE give back only the bits that the processor holds, even of an
+  unusable segment, so both refusals apply whether a segment is usable or not, where VMX's checks skip ES's, SS's,
+  DS's, and LDTR's when they're unusable.
 - **CR0 and CR4 ownership:** SVM has no read shadows or guest/host masks, so the backend picks intercepts per block:
   - **Writes:** a block that owns CR0 bits has the selective CR0 write intercept, which exits when MOV to CR0
     changes a bit other than TS or MP, and on every LMSW (Table 15-7). It has the full CR0 write intercept, which
@@ -84,9 +96,18 @@ than a VMCB field:
   - **Reads:** the CR0 read intercept, which also catches SMSW, and the CR4 read intercept are on only while an owned
     bit's shadow differs from the VMCB's register, as KVM does; otherwise the register holds what a read returns.
   - The backend completes, itself, exactly the accesses that VMX would run natively: reads, which return the
-    shadow's bits where hv owns them, and writes that leave every owned bit as its shadow has it. It reports every
-    other write as the interface's CR-access exit, which hv's handlers take as on VMX. This costs exits that VMX
-    avoids, only for the registers where hv owns bits.
+    shadow's bits where hv owns them, and writes that leave every owned bit as its shadow has it, which are the
+    writes that the interface says don't exit (`Owned::write_exits`, `lmsw_exits`, and `clts_exits`). It reports
+    every other write as the interface's CR-access exit, which hv's handlers take as on VMX. This costs exits that
+    VMX avoids, only for the registers where hv owns bits.
+  - A completed write does what the processor would have, by hv-hwspec's model of control-register writes
+    ([models](svm-backend.md#hardware-models), item 10). The processor checks a write's faults before the intercept
+    (Table 15-7), so the backend raises #GP itself only for the CR4 bits of features that hv hides from the guest,
+    and refuses as unsupported the writes whose outcome the APM leaves open. CR0 takes ET, and EFER.LMA follows PG
+    under LME. The VP gets a fresh ASID wherever the write would flush the TLB natively (§5.5.3) or the APM's
+    software rule makes a VMM that changes a guest's CR0 or CR4 flush (§15.16: CR0's PG, CD, NW, and WP, and CR4's
+    PGE, PAE, and PSE), since VMRUN loads them without flushing; LMSW and CLTS never need one. Under SVM, legacy PAE
+    paging's PDPT entries are checked as the processor translates, so a completed write reads none.
 - **EFER.SVME:** VMRUN refuses a guest whose EFER doesn't set it, so the backend sets it in the VMCB and intercepts
   the guest's EFER accesses, which see the guest's own bit, as CR4.VMXE is hv's on VMX.
 - **Activity:** the VMCB has no activity state, so every entry starts the guest active. A guest that halts
@@ -145,17 +166,30 @@ sequenceDiagram
   that waited is taken right after VMRUN, in the guest. Every block intercepts machine checks, which the capabilities
   report as a forced exit: a CPU with HOST_MCE_OVERRIDE makes the machine checks that it can contain exit anyway,
   and some CPUs shut down on one that a guest with CR4.MCE clear takes (§15.12.18). So the backend reports machine
-  checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root
-  ([open points](svm-backend.md#open-points)).
+  checks only as exits after an entry; a child's stops hv, as on VMX, and a root's goes back to the root as a #MC.
+  hv's root loop reflects it through `hv-virt`'s `reflect::reflection`, as it does on VMX for a machine check that
+  failed the entry: the #MC goes first, an interrupt or NMI whose delivery it cut short waits, and an exception is
+  discarded, since its instruction runs again (#1542). One that cut short the delivery of a double fault or of
+  another machine check would shut the processor down, so hv resets the platform instead.
 - The entry checks (T8) are exact against the model of VMRUN's consistency checks, as VMX's are against its
-  VM-entry checks, and also refuse the view's bits that the VMCB can't hold and segment limits that no descriptor can
-  express ([control blocks](#control-blocks)). A refused VMRUN rewrites the VMCB's save area (the probe saw a changed
-  RIP), so the backend puts back the state from before the entry, as for any failed check.
+  VM-entry checks, and also refuse what the backend couldn't load or give back as written: the view's bits that the
+  VMCB can't hold, segment limits that no descriptor can express, non-canonical bases that VMRUN and VMLOAD would
+  load otherwise, attribute bits that the processor doesn't observe in any form but the one that the backend fills,
+  and an SS.DPL other than the CPL that VMRUN forces ([control blocks](#control-blocks)). VMX's checks refuse nearly
+  all of these too. So every state that the backend accepts reads back after an exit that ran nothing. A refused
+  VMRUN rewrites the VMCB's save area (the probe saw a changed RIP), so the backend puts back the state from before
+  the entry, as for any failed check.
 - What the interface's entry promises of a child's run holds as on VMX:
   - **Its IA32_DEBUGCTL gains no bit.** Without LBR virtualization, the backend switches IA32_DEBUGCTL in software,
     so it reads the child's value after each #VMEXIT anyway, and checks in verified code that no bit appeared. A run
     that breaks it puts back the state from before the entry and reports an unsupported exit, as the VMX backend
     does. The check never fires in practice, since the processor only clears bits there.
+  - **Its IA32_SPEC_CTRL stays within its block's mask.** Each block holds the controls that its VP may use: the boot
+    CPU's for a child's block, and its own CPU's for the root's. The VP's value, in the VMCB's field or beside it,
+    stays within that mask: the entry checks it, and the backend checks it again after each exit, in the field or in
+    the trampoline's read-back, and handles a run that breaks it as for IA32_DEBUGCTL. A SHUTDOWN exit is the
+    exception: its save area is undefined, so the backend reads nothing there and puts back the value from before the
+    entry, with the rest of the state.
   - **A child that wasn't halted doesn't come back halted,** since the view has no halted state.
   - **Registers that aren't well-formed read 0,** since the view maps only the well-formed ones, as the VMX
     backend's does.

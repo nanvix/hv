@@ -1,20 +1,23 @@
 //! hvloader: the UEFI application that loads hv and the root partition's payloads, and then hands
 //! the machine over to hv. The boot protocol is in `hv_abi::boot`. For the bare-metal ladder, it
 //! also follows a one-shot choice of the boot, starts the root's kernel without hv in native mode,
-//! and, with `[ladder]` in `\EFI\hv\hv.toml`, boots its default stage and powers the machine off
-//! rather than return to the firmware (docs/bare-metal.md, "Unattended runs").
+//! and, with `[ladder]` in `\EFI\hv\hv.toml`, makes each boot's directory in `HVRESULTS`, boots
+//! its default stage, and powers the machine off rather than return to the firmware
+//! (docs/bare-metal.md, "Unattended runs").
 
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
+mod console;
 mod error;
 mod handoff;
 mod memory;
 mod native;
 mod persist;
 mod platform;
+mod results;
 mod volume;
 
 use core::convert::Infallible;
@@ -28,10 +31,12 @@ use hvloader_core::config::{self, Config, Stage};
 use hvloader_core::elf::Image;
 use hvloader_core::oneshot::{self, Choice};
 use uefi::runtime::{self, ResetType};
-use uefi::{Status, entry, println};
+use uefi::{Status, entry};
 
+use crate::console::println;
 use crate::error::{Error, Result};
 use crate::memory::{Allocation, Handover, Pages};
+use crate::results::Results;
 use crate::volume::Volume;
 
 /// hvloader's configuration, on the boot volume, unless the one-shot names a variant's. Only this
@@ -69,41 +74,61 @@ fn run() -> Result<Infallible> {
     };
     // A stick with `[ladder]` never returns to the firmware, even if its configuration is invalid.
     let config = match config {
-        Err(error) if unattended => power_off(&error, r"\EFI\hv\hv.toml has [ladder], but no boot"),
+        Err(error) if unattended => {
+            power_off(&error, r"\EFI\hv\hv.toml has [ladder], but no boot", None)
+        }
         config => config,
     };
     let ladder = config.as_ref().ok().and_then(|config| config.ladder);
     let default = ladder.map_or(Stage::Hv, |ladder| ladder.default);
-    if ladder.is_some() {
+    let mut results = None;
+    if let Some(ladder) = ladder {
         let name = match default {
             Stage::Native => "native",
             Stage::Hv => "hv",
         };
         println!("hvloader: the ladder's default stage is {name}");
+        // Without its directory, a boot would leave no record, and a loop of boots that the
+        // runner never sees, such as native Linux hanging into the watchdog, would never end.
+        let opened = Results::open(ladder.max_boots).unwrap_or_else(|error| {
+            power_off(&error, "hvloader can't make the boot's directory", None)
+        });
+        let seq = hvloader_core::results::name(opened.seq);
+        println!(r"hvloader: this boot's directory is HVRESULTS\boot\{seq}");
+        results = Some(opened);
     }
     // A one-shot `native` with a native default gets one try, as the default.
     if let Some(choice) = oneshot
         && !(choice == Choice::Native && default == Stage::Native)
     {
-        let Err(error) = boot_oneshot(choice, &config, persistent_log);
+        let Err(error) = boot_oneshot(choice, &config, persistent_log, results.as_mut());
         // Returning to the firmware could boot the machine's own OS, and stall the ladder.
         println!("hvloader: {error}");
         println!(
             "hvloader: the one-shot's boot failed before hand-over, so hvloader boots the default"
         );
     }
-    let Err(error) = config.and_then(|config| boot(default, &config, persistent_log));
+    let Err(error) =
+        config.and_then(|config| boot(default, &config, persistent_log, results.as_mut()));
     if ladder.is_none() {
         return Err(error);
     }
-    power_off(&error, "the default boot failed before hand-over")
+    power_off(
+        &error,
+        "the default boot failed before hand-over",
+        results.as_mut(),
+    )
 }
 
-/// Logs why, and powers the machine off: only a stick that someone watches returns to the
-/// firmware, which could boot the machine's own OS, and stall the ladder.
-fn power_off(error: &Error, why: &str) -> ! {
+/// Logs why, keeps the log in the boot's directory, if there's one, and powers the machine off:
+/// only a stick that someone watches returns to the firmware, which could boot the machine's own
+/// OS, and stall the ladder.
+fn power_off(error: &Error, why: &str, results: Option<&mut Results>) -> ! {
     println!("hvloader: {error}");
     println!("hvloader: {why}, so hvloader powers the machine off");
+    if let Some(results) = results {
+        results.write_log();
+    }
     runtime::reset(ResetType::SHUTDOWN, Status::LOAD_ERROR, None)
 }
 
@@ -131,34 +156,47 @@ fn boot_oneshot(
     choice: Choice,
     config: &Result<Config>,
     persistent_log: PhysRange,
+    results: Option<&mut Results>,
 ) -> Result<Infallible> {
     match choice {
         Choice::Hv(variant) => {
             let mut volume = Volume::open()?;
             let config = read_config(&mut volume, &oneshot::config(&variant)).0?;
-            boot_hv(volume, &config, persistent_log)
+            boot_hv(volume, &config, persistent_log, results)
         }
         Choice::Native => {
             let config = config.as_ref().map_err(Error::new)?;
-            boot(Stage::Native, config, persistent_log)
+            boot(Stage::Native, config, persistent_log, results)
         }
     }
 }
 
-/// Boots `stage` as `config` says, with the persistent log region that `run` claimed: native mode
-/// keeps it from the root's kernel, and hv gets it.
-fn boot(stage: Stage, config: &Config, persistent_log: PhysRange) -> Result<Infallible> {
+/// Boots `stage` as `config` says, with the persistent log region that `run` claimed, which
+/// native mode keeps from the root's kernel and hv gets, and the boot's directory in `HVRESULTS`,
+/// if there's one, where hvloader keeps its log right before it hands the machine over.
+fn boot(
+    stage: Stage,
+    config: &Config,
+    persistent_log: PhysRange,
+    results: Option<&mut Results>,
+) -> Result<Infallible> {
     let mut volume = Volume::open()?;
     match stage {
-        Stage::Native => native::boot(&mut volume, &config.root, persistent_log),
-        Stage::Hv => boot_hv(volume, config, persistent_log),
+        Stage::Native => native::boot(&mut volume, &config.root, persistent_log, results),
+        Stage::Hv => boot_hv(volume, config, persistent_log, results),
     }
 }
 
 /// Boots hv as `config` says.
-fn boot_hv(mut volume: Volume, config: &Config, persistent_log: PhysRange) -> Result<Infallible> {
+fn boot_hv(
+    mut volume: Volume,
+    config: &Config,
+    persistent_log: PhysRange,
+    results: Option<&mut Results>,
+) -> Result<Infallible> {
     // What hvloader allocates for hv; returning to the firmware frees it.
     let mut handover = Handover::default();
+    let seq = results.as_ref().map(|results| results.seq);
     let mut file = volume.read(&config.hv.image)?;
     let image = Image::parse(file.bytes())
         .map_err(|error| Error::new(format_args!("{}: {error}", config.hv.image)))?;
@@ -183,7 +221,10 @@ fn boot_hv(mut volume: Volume, config: &Config, persistent_log: PhysRange) -> Re
             Some(path) => load(&mut volume, &mut handover, path)?,
             None => PhysRange::default(),
         },
-        cmdline: cmdline(&mut handover, &config.root.cmdline)?,
+        cmdline: cmdline(
+            &mut handover,
+            &hvloader_core::results::cmdline(&config.root.cmdline, seq),
+        )?,
     };
     drop(volume);
     let reserve = config.hv.reserve();
@@ -245,6 +286,9 @@ fn boot_hv(mut volume: Volume, config: &Config, persistent_log: PhysRange) -> Re
         },
     };
     println!("hvloader: starting hv");
+    if let Some(results) = results {
+        results.write_log();
+    }
     handoff::enter(info, entry_point, handover)
 }
 
