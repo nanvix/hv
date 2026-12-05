@@ -685,6 +685,9 @@ impl<F: Nested, M: TableMem> Root<F, M> {
     /// no page crosses the run's ends ([`Root::split_at`]). It splits no page, so it needs no
     /// memory and keeps every boundary that no page crossed. A hidden frame keeps its slot, and
     /// takes the new type when it comes back.
+    // Its own prover: in the crate's shared one, the loop's check ran past the crate's rlimit under
+    // one of the stability workflow's random seeds (smt.random_seed=2).
+    #[verifier::spinoff_prover]
     pub fn retype_within(&mut self, run: Run)
         requires
             old(self).wf(),
