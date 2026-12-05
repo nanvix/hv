@@ -595,7 +595,7 @@ fn mov_to_cr0(vp: &mut Vp, len: u8, gpr: u8) -> Next {
     vp.complete(len);
     let cr0 = (value & CR0_BITS) | ET;
     vp.set(Reg::Cr0, cr0 & !NW);
-    vp.cr0_shadow = cr0 & (PE | NW | PG);
+    vp.cr0_shadow = cr0 & (PE | NE | NW | PG);
     let lma = if efer & LME != 0 && set(PG) { LMA } else { 0 };
     vp.set(Reg::Efer, (efer & !LMA) | lma);
     if set(PG) == paging {

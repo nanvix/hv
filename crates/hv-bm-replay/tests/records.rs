@@ -40,6 +40,12 @@ fn replays_a_boot_of_hv_under_qemu() {
         ("dmar-unit-count", Pass),
         ("dmar-unit-window", Pass),
         ("frame-table", Pass),
+        // The record doesn't hold the unit's registers yet.
+        ("vtd-pool-reach", Pass),
+        ("vtd-clflush", Pass),
+        ("vtd-units", Unknown),
+        ("vtd-domain-pool", Unknown),
+        ("vtd-takeover", Unknown),
         ("root-mtrrs", Pass),
         ("root-maxphyaddr", Pass),
         ("root-ept", Pass),
