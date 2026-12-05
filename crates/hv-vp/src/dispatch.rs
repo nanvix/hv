@@ -140,14 +140,15 @@ pub type Dispatched<B, M> = (Result<Stop, Refusal>, Option<Claim<Record<B>, M>>)
 /// triple fault shut down, in the run or before it, comes back to the caller instead, claimed as
 /// running on `cpu`, and refused before anything in its record changes if it was shut down before;
 /// so does one whose XSAVE area, after the run, has a header or MXCSR that XRSTORS wouldn't take
-/// (`switch::area_header_ok`), which no processor's XSAVEC writes, with its area reset but for its
-/// XMM registers, unless the run ended in hv's fatal path:
-/// the caller parks it shut (`Slot::park_shut`) and keeps its token, and until then a partition
-/// call finds it running rather than waiting for it. A slot whose VP is parked shut refuses the
-/// dispatch with nothing to return. It counts the runs that entered the VP in the slot. The
-/// directory keeps every parked record idle for CPUs with capabilities `caps`, with the areas that
-/// it reaches. Since the slot's key names its VP in the directory, `binding`, the CPU's only one,
-/// keeps telling apart the VPs that ran on the CPU.
+/// (`switch::area_header_ok`), which no processor's XSAVEC writes. Its area is then always reset
+/// but for its XMM registers, and the run ends as a shutdown, unless its stop is one that hv's
+/// fatal path takes (a machine check or a reset), which stays. The caller parks either VP shut
+/// (`Slot::park_shut`) and keeps its token, and until then a partition call finds it running
+/// rather than waiting for it. A slot whose VP is parked shut refuses the dispatch with nothing to
+/// return. It counts the runs that entered the VP in the slot. The directory keeps every parked
+/// record idle for CPUs with capabilities `caps`, with the areas that it reaches. Since the slot's
+/// key names its VP in the directory, `binding`, the CPU's only one, keeps telling apart the VPs
+/// that ran on the CPU.
 pub fn dispatch<P: Processor, H: Host<P::Block>, M: Records<Record<P::Block>>>(
     cpu: &mut P,
     binding: &mut Binding,
