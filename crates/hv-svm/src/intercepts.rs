@@ -3,7 +3,8 @@
 
 //! The intercept vectors (§15.9, Table B-1, 000h to 014h): the six words of a VMCB's control area
 //! whose bits make events and instructions exit. hv-virt's intercepts map onto them one to one
-//! (`Vectors::of`). Every VMCB also intercepts what no guest of hv's may run (`ALWAYS3`, `ALWAYS4`):
+//! (`Vectors::of`). Every VMCB also intercepts what no guest of hv's may run (`ALWAYS3`, `ALWAYS4`,
+//! and `INVLPGB` where the CPU has it):
 //! - CPUID, XSETBV, and INVD, which always exit on VMX, and physical INITs and triple faults
 //!   (shutdown events);
 //! - port I/O and MSR accesses, through the permission maps (`filter`);
@@ -11,7 +12,13 @@
 //!   SKINIT, and INVLPGA: every guest runs with EFER.SVME set, so an SVM instruction that a guest
 //!   ran would act on the host's state;
 //! - SMIs, so that SMM runs in hv's context once hv sets GIF again, rather than in the guest's;
-//! - RDPRU, which reads the CPU's MPERF and APERF counters whatever the MSR policy says.
+//! - RDPRU, which reads the CPU's MPERF and APERF counters whatever the MSR policy says;
+//! - INVLPGB, which a guest would otherwise run natively on a CPU that has it (Fn8000_0008_EBX[3]),
+//!   broadcasting invalidations under its ASID to every CPU: the VMCB's INVLPGB and TLBSYNC enable
+//!   (090h bit 7), which hv leaves clear, disables it only on CPUs with TlbiCtl
+//!   (Fn8000_000A_EDX[24]). On a CPU without INVLPGB, its intercept bit is reserved, and the
+//!   instruction raises #UD anyway. TLBSYNC needs no intercept: it raises #UD where TlbiCtl
+//!   exists, and elsewhere it has no guest INVLPGB to wait for.
 //!
 //! The control block adds the CR0 and CR4 intercepts that hv's ownership of their bits needs, and
 //! the events layer the IRET and VINTR intercepts of its windows.
@@ -76,6 +83,9 @@ pub const ALWAYS3: u32 = 0x9c44_000c;
 /// (3), STGI (4), CLGI (5), SKINIT (6), XSETBV (13), and RDPRU (14).
 pub const ALWAYS4: u32 = 0x607f;
 
+/// Vector 5 (014h), bit 0: INVLPGB, which every VMCB intercepts on a CPU that has it.
+pub const INVLPGB: u32 = 1 << 0;
+
 /// A VMCB's intercept vectors, in `vmcb::Control`'s order: CR accesses, DR accesses, exceptions,
 /// and vectors 3, 4, and 5.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,21 +99,21 @@ pub struct Vectors {
 }
 
 impl Vectors {
-    /// The vectors that intercept what `x` does, and what every VMCB intercepts
-    /// (`spec::vectors`):
+    /// The vectors that intercept what `x` does, and what every VMCB intercepts on a CPU that has
+    /// INVLPGB if `invlpgb` (Fn8000_0008_EBX[3]) and on one that doesn't if not (`spec::vectors`):
     /// - each of hv-virt's intercepts by its own bits (`spec::intercepts`), but exception vector 2,
     ///   since NMIs exit by `x.nmi` alone;
     /// - ICEBP exactly where #DB exits, so that INT1 exits as the #DB that it raises, as on VMX;
-    /// - no DR access, and nothing of vector 5.
-    pub fn of(x: Intercepts) -> (v: Vectors)
+    /// - no DR access, and of vector 5 only INVLPGB, where the CPU has it.
+    pub fn of(x: Intercepts, invlpgb: bool) -> (v: Vectors)
         ensures
-            v == spec::vectors(x),
+            v == spec::vectors(x, invlpgb),
             spec::intercepts(v) == (Intercepts { exceptions: x.exceptions & !NMI_VECTOR, ..x }),
-            spec::always(v),
+            spec::always(v, invlpgb),
             (v.misc2 & ICEBP != 0) == (x.exceptions & DB != 0),
     {
         proof {
-            proofs::lemma_vectors(x);
+            proofs::lemma_vectors(x, invlpgb);
         }
         let icebp = x.exceptions & DB != 0;
         let interrupts = when(x.external_interrupt, INTR) | when(x.nmi, NMI);
@@ -115,7 +125,7 @@ impl Vectors {
             exceptions: x.exceptions & !NMI_VECTOR,
             misc1: ALWAYS3 | interrupts | instructions,
             misc2: ALWAYS4 | when(icebp, ICEBP) | when(x.wbinvd, WBINVD) | idle,
-            misc3: 0,
+            misc3: when(invlpgb, INVLPGB),
         }
     }
 }

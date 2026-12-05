@@ -1,0 +1,44 @@
+# Copyright(c) The Maintainers of Nanvix.
+# Licensed under the MIT License.
+
+# A device's DMA reaches the root's RAM and none of hv's frames (docs/PLAN.md section 9.4,
+# `root-linux-boot`). hv boots the root test payloads (tests/payloads) as its root, as in
+# vmx-root-payloads, on a machine with QEMU's edu device, whose DMA engine the payloads' dma case
+# drives. The case copies a page of the root's by DMA, then deposits the page in hv's pool and aims a
+# DMA read and a DMA write at it. VT-d blocks both, and hv logs each fault on COM1 after the root's
+# next Stats or LogRead call; the case also finds the lines in hv's log. Once withdrawn, the page
+# takes DMA again.
+timeout-secs = 300
+debug-exit = 0x20
+vmx = true
+smp = 4
+# edu in slot 3 makes requester ID 0x0018. Its DMA takes 64-bit addresses: by default, edu keeps
+# their low 28 bits.
+qemu-args = ["-device", "edu,addr=03.0,dma_mask=0xffffffffffffffff"]
+
+[esp.files]
+'EFI/hv/hv.toml' = "tests/scenarios/vmx-root-payloads/hv.toml"
+
+[esp.kernels]
+'EFI/hv/vmlinuz' = "payloads"
+
+[serial]
+com1 = [
+    "hv: starting the root",
+    "hv: error: VT-d unit 0: DMA read of page 0x",
+    " by 0x0018 faulted, reason 0x6",
+    "hv: error: VT-d unit 0: DMA write of page 0x",
+    " by 0x0018 faulted, reason 0x5",
+]
+com2 = [
+    "payloads: booted through the Linux boot protocol",
+    "env hv",
+    "PASS: dma: edu copies a page of the root's RAM to another by DMA",
+    "PASS: dma: VT-d records no fault for the copy",
+    "PASS: dma: DepositMemory moves the copy's target page to an empty pool",
+    "PASS: dma: a DMA read of the page in hv's pool faults",
+    "PASS: dma: a DMA write of the page in hv's pool faults",
+    "PASS: dma: WithdrawMemory returns the page",
+    "PASS: dma: edu copies to the page again once the root has it back",
+    "payloads: passed",
+]
