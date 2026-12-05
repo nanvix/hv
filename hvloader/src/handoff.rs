@@ -128,6 +128,7 @@ pub fn enter(
             results,
             record_pages.as_mut_slice(),
             &descriptors,
+            info.firmware.acpi_rsdp,
             Some(&hv),
         );
     }
