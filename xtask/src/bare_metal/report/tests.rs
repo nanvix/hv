@@ -177,8 +177,8 @@ fn keeps_the_rows_of_names_like_labels() {
             format!("| `hv-debug` | hv | `{variant}` | up | not run | - | - |"),
             format!(
                 "| 0001 | `hv-release` | hv | `{variant}` | `0123456789ab` `{variant}` +`{variant}` \
-                 (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: \
-                 the firmware lists no DMAR |"
+                 (dirty) | hv-stopped (from the next boot) | - | - | hv refuses to start: the firmware \
+                 lists no DMAR |"
             ),
         ];
         for row in rows {
@@ -188,13 +188,14 @@ fn keeps_the_rows_of_names_like_labels() {
     }
 }
 
-/// A boot of hv that refused to start, as the next boot's runner recorded it.
+/// A boot of hv that refused to start, as the next boot's runner recorded it: its `reason` is hv's
+/// line without the record's `hv: error: `.
 const REFUSED: &str = r#"{ "format": 1, "run": "lab-a-001", "seq": 1, "step": "hv-release",
   "attempt": 0, "stage": "hv", "variant": "release", "image": null,
   "hv": { "commit": "0123456789abcdef0123456789abcdef01234567", "dirty": true,
           "profile": "release", "features": ["test-crash"] },
   "start": null, "end": null, "outcome": "hv-stopped",
-  "reason": "hv: error: hv refuses to start: the firmware lists no DMAR", "written_by": "next-boot" }"#;
+  "reason": "hv refuses to start: the firmware lists no DMAR", "written_by": "next-boot" }"#;
 
 #[test]
 fn reports_each_boot_and_its_tests() {
@@ -230,7 +231,7 @@ fn reports_each_boot_and_its_tests() {
     assert_eq!(facts.problems[2], "boot/notes: not a boot's directory");
     let md = markdown(&facts);
     for line in [
-        "| 0001 | `hv-release` | hv | `release` | `0123456789ab` `release` +`test-crash` (dirty) | hv-stopped (from the next boot) | - | - | hv: error: hv refuses to start: the firmware lists no DMAR |",
+        "| 0001 | `hv-release` | hv | `release` | `0123456789ab` `release` +`test-crash` (dirty) | hv-stopped (from the next boot) | - | - | hv refuses to start: the firmware lists no DMAR |",
         "| 0002 | - | - | - | - | no boot.json | - | - | - |",
         "- Boot 0002, `root-checks`: failed: eth0 (<mac>) got no address",
     ] {
@@ -563,4 +564,72 @@ fn lists_the_cpus_without_children() {
     comparison(&mut md, &found);
     let cpus = "  - CPUs without children: x2APIC ID 6 (hv's CPU 3), x2APIC ID 9\n";
     assert_eq!(md, format!("  - As boot 0000's probe predicts.\n{cpus}"));
+}
+
+#[test]
+fn shows_the_last_lines_of_each_failure() {
+    let state = STATE.replace("lab-a-002", "lab-a-001");
+    let checks = r#"{ "format": 1, "test": "root-checks", "result": "failed", "reason": null }"#;
+    // A journal that a reset cut, so that its last line has no line break.
+    let journal = (1..=40)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // A test that a reset stopped before its result, whose output ends in blank lines.
+    let stress: String = (1..=40).map(|n| format!("step {n}\n")).collect::<String>() + "\n\n";
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0001/journal.txt", &journal),
+        ("boot/0001/tests/root-checks.json", checks),
+        ("boot/0001/tests/root-checks.log", "eth0: no carrier\n```\n"),
+        ("boot/0001/tests/stress.log", &stress),
+    ];
+    let dir = bundle("failures", &files);
+    // Boot 0001's summary didn't survive, so its step's stage stands in.
+    let boot = dir.join("boot/0002");
+    fs::create_dir_all(&boot).unwrap();
+    fs::write(boot.join("boot.json"), summary(2, "hv", false)).unwrap();
+    let log = b"hv: the root runs\nhv: error: CPU 3 (x2APIC ID 6) didn't come online\n";
+    fs::write(dir.join("boot/0002/prevlog.bin"), region(1, log)).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    for part in [
+        "### `hv-release`: failed, boot 0001\n",
+        "hv's log, from boot 0002's copy, its last lines:\n\n```text\nhv: the root runs\n",
+        "The journal, its last lines:\n\n```text\nline 11\n",
+        "line 40\n```\n",
+        "`root-checks`'s output, its last lines:\n\n````text\neth0: no carrier\n```\n````\n",
+        "- Boot 0001, `stress`: no result: -\n",
+        "`stress`'s output, its last lines:\n\n```text\nstep 13\n",
+        "step 40\n\n\n```\n",
+    ] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    assert!(!md.contains("line 10\n") && !md.contains("step 12\n"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn shows_each_attempt_of_a_failed_step() {
+    // hv-release failed on boot 0001, and again on its retry's boot 0002, the only one that the
+    // state keeps.
+    let state =
+        (STATE.replace("lab-a-002", "lab-a-001")).replace(r#""boots": [1]"#, r#""boots": [2]"#);
+    let files = [
+        ("plan.toml", PLAN),
+        ("state.json", &state),
+        ("boot/0001/journal.txt", "attempt 0\n"),
+        ("boot/0002/journal.txt", "attempt 1\n"),
+    ];
+    let dir = bundle("retries", &files);
+    let named = summary(1, "hv", false).replace(r#""step": null"#, r#""step": "hv-release""#);
+    fs::write(dir.join("boot/0001/boot.json"), named).unwrap();
+    let md = markdown(&facts(&Bundle::load(&dir).unwrap()));
+    let first = md.find("### `hv-release`: failed, boot 0001\n");
+    let second = md.find("### `hv-release`: failed, boot 0002\n");
+    assert!(first.is_some() && first < second, "{md}");
+    for part in ["```text\nattempt 0\n```", "```text\nattempt 1\n```"] {
+        assert!(md.contains(part), "{part}\n\nnot in:\n{md}");
+    }
+    fs::remove_dir_all(&dir).unwrap();
 }
