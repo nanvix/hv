@@ -79,9 +79,9 @@ jobs:
       - name: The guest's CPU under KVM
         run: |
           for f in svm npt vmx xsavec xsaves; do
+            status=0
             timeout 10 qemu-system-x86_64 -accel kvm -machine q35 -nodefaults -display none -S \
-              -cpu "host,$f=on,enforce" >"feature-$f.log" 2>&1
-            status=$?
+              -cpu "host,$f=on,enforce" >"feature-$f.log" 2>&1 || status=$?
             if [[ $status -eq 124 ]]; then
               echo "- guest $f: yes"
             else
