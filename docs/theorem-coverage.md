@@ -771,7 +771,8 @@ whole is a run of the model's steps ([across the theorems](#across-the-theorems)
   - the probe, which records each CPU's CPUID, identity, and VMX MSRs, the ACPI tables and regions, the platform's
     locks and host bridge, the DMAR's units and RMRRs, the watchdog, and the machine's devices (#1364, #1371,
     #1378, #1394, #1423, #1424, #1452, #1453, #1476), and predicts hv's ACPI, sleep-register, survey, and HPET
-    checks, hv's x2APIC check, and which CPUs can run children (#1436, #1464, #1473, #1495);
+    checks, hv's x2APIC check, and which CPUs' IA32_SPEC_CTRL controls let them run children (#1436, #1464, #1473,
+    #1495);
   - replays of hv's BootInfo, lock, DMAR, and frame-table checks over `bootinfo.bin`, the DMAR's through hv-iommu's
     `dmar::take` (#1390, #1430, #1492, #1493), whose format, writer, and reader are on main, with the previous boot's
     log (#1368, #1369, #1438);
