@@ -131,6 +131,7 @@ fn run(cpu: &PerCpu, vmx: &mut Cpu, partition: u64, vp: u64) -> Result<DispatchO
         enabled: 0,
         run_page: [0; 2],
         nested_root: 0,
+        mapped: false,
         windows: Windows {
             interrupt: false,
             class: 0,
@@ -265,6 +266,8 @@ struct Child<'a> {
     run_page: [u64; 2],
     /// The root of the partition's EPT, which the VP's control block holds.
     nested_root: u64,
+    /// The last EPT violation that wasn't spurious hit a page that the partition maps.
+    mapped: bool,
     windows: Windows,
     /// The event that the run page asks hv to inject, which `took` asserts.
     event: Option<Injection>,
@@ -392,7 +395,12 @@ impl Child<'_> {
                 access: rights,
                 ..
             } => message(
-                MessageType::UNMAPPED_GPA,
+                // A mapped page whose rights deny the access, or none (docs/abi.md).
+                if self.mapped {
+                    MessageType::GPA_INTERCEPT
+                } else {
+                    MessageType::UNMAPPED_GPA
+                },
                 MemoryIntercept {
                     header: self.header(0, access_of(rights), interrupted),
                     cache_type: 0,
@@ -738,16 +746,31 @@ impl Host<Block> for Child<'_> {
             write: access.write,
             execute: access.execute,
         };
+        const ANY: ept::Rights = ept::Rights {
+            read: false,
+            write: false,
+            execute: false,
+        };
         // The CPU holds its shootdown refresh back while it walks (`shootdown::withheld`): it acks
-        // no unmap before the walk ends, so no table that the walk reaches leaves the pool
-        // meanwhile.
+        // no unmap before the walks end, so no table that they reach leaves the pool meanwhile.
         let root = self.nested_root;
-        shootdown::withheld(|| {
-            // SAFETY: the walk reads only the child's EPT, from its root, and ends within
+        let mapped = shootdown::withheld(|| {
+            // SAFETY: the walks read only the child's EPT, from its root, and end within
             // `withheld`, before the CPU refreshes its shootdown generation.
             let load = unsafe { space::direct_load() };
-            ept::allows(&load, root, gpa, access)
-        })
+            if ept::allows(&load, root, gpa, access) {
+                None
+            } else {
+                Some(ept::allows(&load, root, gpa, ANY))
+            }
+        });
+        match mapped {
+            None => true,
+            Some(mapped) => {
+                self.mapped = mapped;
+                false
+            }
+        }
     }
 
     fn handle(&mut self, rec: &mut Record<Block>, info: ExitInfo) -> Handled {
