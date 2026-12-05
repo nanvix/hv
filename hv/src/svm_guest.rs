@@ -228,8 +228,11 @@ struct Outcome {
     vmmcall: (u64, u64),
     sum: bool,
     spec_ctrl: bool,
-    /// The guest's IA32_SPEC_CTRL that the hook chose, and the MSR after the runs.
+    /// The CPU switched IA32_SPEC_CTRL itself, through the VMCB (GuestSpecCtrl); the guest's value
+    /// that the hook chose, and read back after the runs; and the MSR after the runs.
+    hardware: bool,
     chosen: u64,
+    read_back: u64,
     after: Option<u64>,
     kick_taken: bool,
     switch: Switch,
@@ -279,6 +282,14 @@ pub unsafe fn run(cpu: &PerCpu) {
     (gprs.regs[RCX], gprs.regs[RBX]) = (0x1234_5678, 0x0101_0101);
     let mut switch = mitigations();
     let chosen = switch.guest_spec_ctrl;
+    // A CPU with GuestSpecCtrl (CPUID Fn8000_000A_EDX[20]) loads the guest's IA32_SPEC_CTRL from
+    // the VMCB at VMRUN and saves it there at #VMEXIT, while its writes outside a guest reach only
+    // hv's copy, so there the guest's value goes into the VMCB rather than through the trampoline.
+    let hardware = switch.spec_ctrl && cpu::cpuid(0x8000_000a, 0).edx & (1 << 20) != 0;
+    if hardware {
+        switch.spec_ctrl = false;
+        vmcb().save.spec_ctrl = chosen;
+    }
     let (closed, open) = (AtomicU32::new(1), AtomicU32::new(0));
     let kick = Kick {
         flag: &cpu.kick,
@@ -301,10 +312,15 @@ pub unsafe fn run(cpu: &PerCpu) {
     let vmmcall = (vmcb().control.exit_code, vmcb().save.rip);
     let sum = gprs.regs[RBX] as u32 == 0x1335_5779 && gprs.regs[RCX] == 0x1234_5678;
     // SAFETY: as in `mitigations`. The guest never reaches IA32_SPEC_CTRL, whose accesses exit, so
-    // the exits read back the value that the entries wrote.
+    // the exits read back the value that the entries gave it.
     let after = unsafe { msr::try_read(IA32_SPEC_CTRL) };
-    let spec_ctrl = !switch.spec_ctrl
-        || (switch.guest_spec_ctrl == chosen && after == Some(switch.host_spec_ctrl));
+    let read_back = if hardware {
+        vmcb().save.spec_ctrl
+    } else {
+        switch.guest_spec_ctrl
+    };
+    let spec_ctrl = !(switch.spec_ctrl || hardware)
+        || (read_back == chosen && after == Some(switch.host_spec_ctrl));
     let outcome = Outcome {
         entries: [gated, kicked, first, second],
         nmi,
@@ -312,7 +328,9 @@ pub unsafe fn run(cpu: &PerCpu) {
         vmmcall,
         sum,
         spec_ctrl,
+        hardware,
         chosen,
+        read_back,
         after,
         kick_taken: !cpu.kick.load(Ordering::Acquire),
         switch,
@@ -343,11 +361,12 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                  self-kick, {EXIT_CPUID:#x}, and {EXIT_VMMCALL:#x}, in {} TSC ticks",
                 cpu.index, o.ticks
             );
-            let switched = o.switch.guest_spec_ctrl != o.switch.host_spec_ctrl;
-            let spec_ctrl = match (o.switch.spec_ctrl, switched) {
-                (false, _) => "absent",
-                (true, false) => "kept at hv's value",
-                (true, true) => "switched",
+            let switched = o.chosen != o.switch.host_spec_ctrl;
+            let spec_ctrl = match (o.switch.spec_ctrl || o.hardware, switched, o.hardware) {
+                (false, _, _) => "absent",
+                (true, false, _) => "kept at hv's value",
+                (true, true, false) => "switched by the trampoline",
+                (true, true, true) => "switched by the CPU, through the VMCB",
             };
             info!(
                 "SVM: CPU {}: mitigations: IA32_SPEC_CTRL {spec_ctrl}, IBPB {}, VERW, the RSB fill, \
@@ -357,8 +376,8 @@ pub unsafe fn report(cpus: &[PerCpu]) {
         } else {
             error!(
                 "SVM: CPU {}: the guest's runs went wrong: {:?}, exits {:x?}, {:x?}, {:x?}, \
-                 registers added {}, IA32_SPEC_CTRL switched {} (the guest's {:#x}, read back \
-                 {:#x}, hv's {:#x}, then {:x?}), kick taken {}",
+                 registers added {}, IA32_SPEC_CTRL switched {} (by the CPU {}, the guest's {:#x}, \
+                 read back {:#x}, hv's {:#x}, then {:x?}), kick taken {}",
                 cpu.index,
                 o.entries,
                 o.nmi,
@@ -366,8 +385,9 @@ pub unsafe fn report(cpus: &[PerCpu]) {
                 o.vmmcall,
                 o.sum,
                 o.spec_ctrl,
+                o.hardware,
                 o.chosen,
-                o.switch.guest_spec_ctrl,
+                o.read_back,
                 o.switch.host_spec_ctrl,
                 o.after,
                 o.kick_taken
