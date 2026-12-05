@@ -95,7 +95,14 @@ fn run() -> Result<Next> {
     let plan = match plan {
         Ok(plan) => plan,
         Err(error) => {
-            let state = (state.and_then(Result::ok)).filter(|state| state.end.is_none());
+            let state = match state {
+                Some(Ok(state)) => Some(state).filter(|state| state.end.is_none()),
+                Some(Err(_)) => {
+                    keep_bad_state(results, seq)?;
+                    None
+                }
+                None => None,
+            };
             let reason = format!("plan.toml: {error:#}");
             return stop(results, seq, &params, start, state, End::BadPlan, reason);
         }
@@ -103,9 +110,7 @@ fn run() -> Result<Next> {
     let state = match state.transpose() {
         Ok(state) => state,
         Err(error) => {
-            // The state stays with this boot, for the report.
-            let bad = boot_dir(results, seq).join("state.json.bad");
-            fs::copy(results.join("state.json"), bad)?;
+            keep_bad_state(results, seq)?;
             let state = Some(State::new(&plan.run, start));
             let reason = format!("state.json: {error:#}");
             return stop(results, seq, &params, start, state, End::BadState, reason);
@@ -117,6 +122,12 @@ fn run() -> Result<Next> {
         seq = 0;
     }
     let dir = boot_dir(results, seq);
+    // The kernel's ID for this boot, which names its journal for the next boot (`record_lost`).
+    let id = fs::read_to_string("/proc/sys/kernel/random/boot_id");
+    if let Err(error) = id.and_then(|id| records::write(&dir.join("boot-id"), id.trim().as_bytes()))
+    {
+        eprintln!("hv-bm: boot-id: {error}");
+    }
     let hv_log = (params.stage == Stage::Hv).then(|| follow_hv_log(&dir));
     let before = state.clone();
     let fresh = (before.as_ref()).is_some_and(|state| launched_fresh(&plan, state, &params, seq));
@@ -247,9 +258,17 @@ fn run() -> Result<Next> {
     Ok(next)
 }
 
+/// Keeps the state that doesn't parse with this boot, `seq`, as `state.json.bad`, flushed, for the
+/// report, before the runner replaces it.
+fn keep_bad_state(results: &Path, seq: u32) -> Result<()> {
+    let bad = fs::read(results.join("state.json"))?;
+    records::write(&boot_dir(results, seq).join("state.json.bad"), &bad)?;
+    Ok(())
+}
+
 /// Ends the run for `reason`, since its plan or its state doesn't parse: records `end` in this
-/// boot's record and in `state`, the run that it ends if there's one, packs that run, and powers
-/// off.
+/// boot's record and in `state`, the run that it ends, or else in a run of its own, `unnamed`,
+/// packs that run, and powers off.
 fn stop(
     results: &Path,
     seq: u32,
@@ -260,9 +279,10 @@ fn stop(
     reason: String,
 ) -> Result<Next> {
     eprintln!("hv-bm: {reason}");
-    let run = state.as_ref().map(|state| state.run.clone());
+    let mut state = state.unwrap_or_else(|| State::new("unnamed", start));
+    let run = state.run.clone();
     let mut record = BootRecord::new(
-        run.as_deref().unwrap_or("unnamed"),
+        &run,
         seq,
         params.stage,
         params.variant.as_deref(),
@@ -273,11 +293,9 @@ fn stop(
     let dir = boot_dir(results, seq);
     records::write_json(&dir.join("boot.json"), &record)?;
     export(&dir, "0");
-    if let (Some(mut state), Some(run)) = (state, run) {
-        (state.end, state.boots) = (Some(end), state.boots.max(seq + 1));
-        records::write(&results.join("state.json"), state.to_json().as_bytes())?;
-        pack(results, &run)?;
-    }
+    (state.end, state.boots) = (Some(end), state.boots.max(seq + 1));
+    records::write(&results.join("state.json"), state.to_json().as_bytes())?;
+    pack(results, &run)?;
     Ok(Next::PowerOff)
 }
 
@@ -364,9 +382,10 @@ fn record_lost(results: &Path, plan: &Plan, before: &State, lost: LostBoot) -> R
         (Some(step.name.clone()), before.attempt, lost.fresh);
     (record.outcome, record.reason) = (lost.outcome, lost.reason);
     record.written_by = WrittenBy::NextBoot;
-    // A boot whose OS came up kept its journal on the root's disk: the journal's last boot.
-    if before.status == Status::Up {
-        export(&dir, "-1");
+    // A boot whose OS came up kept its journal on the root's disk, under the ID that it saved.
+    let id = fs::read_to_string(dir.join("boot-id"));
+    if let (Status::Up, Ok(id)) = (before.status, id) {
+        export(&dir, id.trim());
     }
     records::write_json(&dir.join("boot.json"), &record)?;
     Ok(())
@@ -471,7 +490,8 @@ fn follow_hv_log(dir: &Path) -> Option<Child> {
 }
 
 /// Saves the journal and the kernel's log of the boot `boot`, as `journalctl -b` names it (0 for
-/// this boot), in its directory `dir`. They're evidence only, so the run goes on without them.
+/// this boot, or a boot's ID), in its directory `dir`. They're evidence only, so the run goes on
+/// without them.
 fn export(dir: &Path, boot: &str) {
     for (file, format) in [
         ("journal.txt", &["-o", "short-iso-precise"][..]),

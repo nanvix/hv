@@ -566,7 +566,8 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
 | `prevlog.bin` | hvloader | The persistent log region, as hvloader found it ([below](#prevlogbin)) |
 | `hvloader.log` | hvloader | Its console lines, in ASCII with LF line ends |
 | `hv.log` | The runner, in the root | `hvctl log --follow` |
-| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot |
+| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot, or, for a boot that came up and then ended without its runner, the next boot's runner exports them by that boot's ID |
+| `boot-id` | The runner | The kernel's ID of this boot (`/proc/sys/kernel/random/boot_id`), which names its journal |
 | `probe/` | The probe | The machine's record, and the predictions (below) |
 | `tests/<test>.json`, `tests/<test>.log` | The runner | Each test's result, and its output |
 
