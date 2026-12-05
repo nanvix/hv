@@ -36,15 +36,30 @@ fn lists_hvs_checks_in_hvs_order() {
         "id": "acpi-sleep", "verdict": "refuse", "stops": true, "message": line, "detail": null,
     });
     let smt = json!({
-        "id": "survey-smt", "verdict": "unknown", "stops": false, "message": null,
-        "detail": "not predicted yet",
+        "id": "survey-smt", "verdict": "refuse", "stops": false, "detail": null,
+        "message": "CPUID doesn't give the SMT level: only the bootstrap processor runs a root vCPU",
     });
     assert_eq!(
         (checks.len(), &checks[4], &checks[5], &checks[8]),
         (26, &tables, &smt, &sleep)
     );
+    let stopped = (&checks[23]["id"], &checks[23]["detail"]);
+    assert_eq!(
+        stopped,
+        (
+            &json!("acpi-root-view"),
+            &json!("hv stops before this check")
+        )
+    );
     let replayed = (&checks[0]["id"], &checks[0]["detail"]);
     assert_eq!(replayed, (&json!("bootinfo"), &json!("the replay decides")));
+    let x2apic = json!({
+        "id": "x2apic", "verdict": "refuse", "stops": true, "detail": null,
+        "message": "the processor has no x2APIC",
+    });
+    let unpredicted = json!(["locks-smrr-cpus", "not predicted yet"]);
+    let later = json!([checks[25]["id"], checks[25]["detail"]]);
+    assert_eq!((&checks[24], &later), (&x2apic, &unpredicted));
     let children = (
         &predict["children_on_every_cpu"],
         &predict["cpus_without_children"],

@@ -30,10 +30,17 @@ use crate::vmx_smoke;
 use crate::{apic, idt, locks, mitigation, paging, root, stacks, tsc, vmx};
 
 /// The delays after INIT and after each start-up IPI (SDM Vol. 3A §11.4.4.1), and how long an AP
-/// gets to claim its start and then to come online, in microseconds.
+/// gets to claim its start, in microseconds.
 const INIT_DELAY_US: u64 = 10_000;
 const STARTUP_DELAY_US: u64 = 200;
-const TIMEOUT_US: u64 = 1_000_000;
+const CLAIM_TIMEOUT_US: u64 = 1_000_000;
+
+/// How long an AP that claimed its start gets to set itself up and come online, in microseconds.
+/// On hardware an AP's setup takes milliseconds at most, so this bound only matters for one that
+/// started and then hung, which stays offline either way: the bootstrap processor just waits
+/// longer before it goes on. An emulator such as QEMU's TCG on a busy host runs that setup far
+/// slower, and one second left some APs behind.
+const ONLINE_TIMEOUT_US: u64 = 10_000_000;
 
 /// The index of the AP that is starting, until it claims its start or the bootstrap processor
 /// gives up on it.
@@ -62,11 +69,11 @@ pub unsafe fn start(trampoline: &Trampoline) {
             tsc::delay(STARTUP_DELAY_US);
         }
         let claimed = || STARTING.load(Ordering::Acquire) != cpu.index;
-        if !tsc::wait(TIMEOUT_US, claimed) && settle(cpu.index) {
+        if !tsc::wait(CLAIM_TIMEOUT_US, claimed) && settle(cpu.index) {
             apic::send(Icr::init(cpu.apic_id));
             tsc::delay(INIT_DELAY_US);
         } else {
-            tsc::wait(TIMEOUT_US, || cpu.online.load(Ordering::Acquire));
+            tsc::wait(ONLINE_TIMEOUT_US, || cpu.online.load(Ordering::Acquire));
         }
     }
 }
