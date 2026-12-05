@@ -8,13 +8,13 @@
 //! processor doesn't have counts as open.
 
 use alloc::vec::Vec;
-use core::fmt;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use hv_abi::boot::UnsafeSettings;
-use hv_boot::locks::table::{self, BASE_BITS, BGSM, LOCKS, TSEGMB};
+use hv_boot::locks::table::{BGSM, LOCKS, TSEGMB};
 use hv_boot::locks::{
-    self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK, Name, Register,
+    self, CONFIG_ADDRESS, CONFIG_DATA, IA32_SMRR_PHYSBASE, IA32_SMRR_PHYSMASK, Refusal, Refused,
+    Register,
 };
 use hv_intrinsics::{msr, port};
 
@@ -49,35 +49,20 @@ pub fn check(unsafe_settings: UnsafeSettings) {
     }
     let ids = config(0);
     let (vendor, device) = (ids as u16, (ids >> 16) as u16);
-    if !table::known(vendor, device) {
+    if let Err(refusal) = locks::check_known(vendor, device) {
         if !unlocked {
-            stop::fatal(|| {
-                error!(
-                    "hv refuses to start: hv doesn't know the lock bits of host bridge \
-                     {vendor:04x}:{device:04x}"
-                )
-            });
+            stop::fatal(|| error!("{}", Refused(refusal)));
         }
         info!("platform locks: host bridge {vendor:04x}:{device:04x} unknown, so not checked");
         return;
     }
     let values: Vec<Option<u64>> = LOCKS.iter().map(|lock| read(lock.register)).collect();
-    match locks::first_open(&LOCKS, &values) {
-        Some(open) => {
-            let lock = LOCKS[open];
-            let reading = Reading(lock.register, values[open]);
-            refuse(
-                unlocked,
-                format_args!(
-                    "firmware left {} open on host bridge {vendor:04x}:{device:04x}: {reading}",
-                    name(lock.name)
-                ),
-            );
-        }
-        None => info!(
+    match locks::check_closed(vendor, device, &values) {
+        Ok(()) => info!(
             "platform locks: host bridge {vendor:04x}:{device:04x}, all {} closed",
             LOCKS.len()
         ),
+        Err(refusal) => refuse(unlocked, refusal),
     }
     smrr(unlocked);
 }
@@ -85,8 +70,7 @@ pub fn check(unsafe_settings: UnsafeSettings) {
 /// Checks that SMRR's range covers TSEG, the SMRAM that the host bridge places, and records SMRR
 /// for the other CPUs, which `check_cpu` compares with it.
 fn smrr(unlocked: bool) {
-    let start = u64::from(config(TSEGMB)) & BASE_BITS;
-    let end = u64::from(config(BGSM)) & BASE_BITS;
+    let (tsegmb, bgsm) = (config(TSEGMB), config(BGSM));
     // SAFETY: hv runs on its IDT, so a RDMSR of an MSR that the processor doesn't have returns
     // `None`, and reading SMRR's MSRs changes nothing.
     let (base, mask) = unsafe {
@@ -95,18 +79,14 @@ fn smrr(unlocked: bool) {
             msr::try_read(IA32_SMRR_PHYSMASK),
         )
     };
-    match (base, mask) {
-        (Some(base), Some(mask)) if locks::smrr_covers(base, mask, start, end) => {
+    match locks::check_smrr(base, mask, tsegmb, bgsm) {
+        Ok((base, mask)) => {
             SMRR_BASE.store(base, Ordering::Relaxed);
             SMRR_PHYSMASK.store(mask, Ordering::Release);
+            let (start, end) = locks::tseg(tsegmb, bgsm);
             info!("platform locks: SMRR covers TSEG, {start:#x} to {end:#x}");
         }
-        _ => refuse(
-            unlocked,
-            format_args!(
-                "SMRR (base {base:#x?}, mask {mask:#x?}) doesn't cover TSEG, {start:#x} to {end:#x}"
-            ),
-        ),
+        Err(refusal) => refuse(unlocked, refusal),
     }
 }
 
@@ -141,10 +121,7 @@ pub fn check_cpu(index: u32) -> bool {
 pub fn check_cpus(unsafe_settings: UnsafeSettings) {
     let index = SMRR_DIFFERS.load(Ordering::Acquire);
     if index != NONE {
-        refuse(
-            unlocked(unsafe_settings),
-            format_args!("CPU {index}'s SMRR differs from the bootstrap processor's"),
-        );
+        refuse(unlocked(unsafe_settings), Refusal::CpuSmrr { index });
     }
 }
 
@@ -153,13 +130,13 @@ fn unlocked(unsafe_settings: UnsafeSettings) -> bool {
     unsafe_settings.flags & UnsafeSettings::UNLOCKED_PLATFORM != 0
 }
 
-/// Refuses to start, saying `why`, unless hv.toml's override lets hv start (`unlocked`), in which
-/// case it logs `why` as a warning.
-fn refuse(unlocked: bool, why: fmt::Arguments<'_>) {
+/// Refuses to start, saying why (`refusal`), unless hv.toml's override lets hv start (`unlocked`),
+/// in which case it logs why as a warning.
+fn refuse(unlocked: bool, refusal: Refusal) {
     if !unlocked {
-        stop::fatal(|| error!("hv refuses to start: {why}"));
+        stop::fatal(|| error!("{}", Refused(refusal)));
     }
-    warning!("platform locks: {why}");
+    warning!("platform locks: {refusal}");
 }
 
 /// The doubleword at `offset` of the host bridge's configuration space, through the legacy
@@ -181,44 +158,5 @@ fn read(register: Register) -> Option<u64> {
         // SAFETY: hv runs on its IDT, so a RDMSR of an MSR that the processor doesn't have returns
         // `None`, and reading a lock's MSR changes nothing.
         Register::Msr(index) => unsafe { msr::try_read(index) },
-    }
-}
-
-/// A lock's register and what hv read from it, for the log.
-struct Reading(Register, Option<u64>);
-
-impl fmt::Display for Reading {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Register::Config(offset) => write!(f, "configuration offset {offset:#x}")?,
-            Register::Msr(index) => write!(f, "MSR {index:#x}")?,
-        }
-        match self.1 {
-            Some(value) => write!(f, " reads {value:#x}"),
-            None => f.write_str(" faults on RDMSR"),
-        }
-    }
-}
-
-/// A lock's register and field, by their names in the datasheets.
-fn name(name: Name) -> &'static str {
-    match name {
-        Name::BiosDone => "MSR_BIOS_DONE's IA_UNTRUSTED on every thread",
-        Name::Ggc => "GGC.GGCLCK",
-        Name::Pavpc => "PAVPC.PAVPLCK",
-        Name::Dpr => "DPR.LOCK",
-        Name::MesegMask => "MESEG_MASK.MELCK",
-        Name::Pam0 => "PAM0.LOCK",
-        Name::RemapBase => "REMAPBASE.LOCK",
-        Name::RemapLimit => "REMAPLIMIT.LOCK",
-        Name::Tom => "TOM.LOCK",
-        Name::Touud => "TOUUD.LOCK",
-        Name::Bdsm => "BDSM.LOCK",
-        Name::Bgsm => "BGSM.LOCK",
-        Name::Tsegmb => "TSEGMB.LOCK",
-        Name::Tolud => "TOLUD.LOCK",
-        Name::Smramc => "SMRAMC.D_LCK",
-        Name::LtLockMemory => "LT_LOCK_MEMORY",
-        Name::SmrrPhysMask => "IA32_SMRR_PHYSMASK's valid range",
     }
 }
