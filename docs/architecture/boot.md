@@ -235,11 +235,12 @@ root and hv.
 configuration space holds its capability block, its command register, its MSI capability, and registers that the
 specification leaves to the implementation. hv keeps all of it from the root, as it keeps the register windows, so
 that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
-- **The root finds no function there.** Reads of the function's configuration space return all ones, and writes go
-  nowhere, through the configuration ports and ECAM alike. The root's ACPI view has no IVRS, so the root has no
-  driver for the function, and Linux's enumeration stops at a vendor ID of FFFFh, so it never writes there. A
-  read-only function would take the enumeration's writes, which size BARs and toggle decoding, and hv would have
-  to emulate them.
+- **The root finds no function there.** Reads of the function's configuration space return all ones, through the
+  configuration ports and ECAM alike. The ports drop its writes. An ECAM write faults, since the page that the root
+  reads is read-only, and it's a root failure, as an access to the registers is. A correct root never writes there:
+  the root's ACPI view has no IVRS, so the root has no driver for the function, and Linux's enumeration stops at a
+  vendor ID of FFFFh. A read-only function would take the enumeration's writes, which size BARs and toggle
+  decoding, and hv would have to emulate them.
 - **The configuration ports:** hv intercepts 0CF8h and 0CFCh to 0CFFh, holds CONFIG_ADDRESS itself, and answers
   the CONFIG_DATA accesses that address an IOMMU's function ([root partition](root-partition.md#intercepts)).
 - **ECAM:** the function's 4-KByte page, at MCFG's segment-0 base plus its bus, device, and function, is MMIO that hv
@@ -251,8 +252,8 @@ that the root can't reprogram an IOMMU that hv owns (virt-arch, 2026-12-05).
   ports, at the IVHD's capability offset. Where firmware set Enable (Capability Offset 04h), the block is locked, and
   hv refuses an IOMMU whose base isn't the IVHD's. Where firmware left Enable clear, the base means nothing yet, since
   the window doesn't decode: hv writes the IVHD's base, its high half first and then its low half together with
-  Enable, in one write, as §3.2 allows, and reads the block back. Enable makes the register window decode, and locks
-  the block's RW registers until reset (§3.2): a claim that hv relies on, as defense in depth.
+  Enable, in one write, as §3.2 allows, and reads the block back, with Enable set. Enable makes the register window
+  decode, and locks the block's RW registers until reset (§3.2): a claim that hv relies on, as defense in depth.
 - **What stays open:** the host bridge's SMN registers and the data fabric's routing registers still reach the
   IOMMU's internals. They belong to AMD's lock model ([open points](#open-points)). Until it lands, hiding the
   function is defense in depth, and hv starts on AMD platforms only with `unsafe_unlocked_platform`.
