@@ -16,6 +16,8 @@ use hv_iommu::dmar::Dmar;
 use hv_iommu::domain::Domain;
 use hv_iommu::refusal::{self, Queue, Refusal};
 use hv_iommu::unit;
+use hv_mm::table::build::LOW_FRAMES;
+use hv_mm::table::iommu::DOMAIN_BITS;
 use hv_mm::table::{FrameTable, Owner};
 use hv_paging::mem::{FrameAlloc, TableMem};
 
@@ -120,24 +122,30 @@ pub(super) fn units(
     Ok(((), None))
 }
 
-/// The units' check before the takeover where the record can't place the domain's bound: only
-/// `boot::check`'s checks that don't depend on it, as for a domain of no frames. A unit that
-/// doesn't fit makes hv refuse here, with `Unfit` unless an earlier unit's guest width falls short
-/// of the bound first, which only a unit narrower than the units' DMA can.
+/// The units' check before the takeover where the record can't place the domain's bound, against
+/// the least bound that hv's frame table allows: the first 4 GiB, which the table always covers,
+/// or less where the units' DMA is narrower. A refusal there is hv's, since a wider bound only
+/// refuses more. Where a unit doesn't fit, though, an earlier unit's guest width may fall short of
+/// the real bound first, unless it covers the widest bound, and hv's line is then `GuestWidth`.
 pub(super) fn unbound(units: Result<&[(Caps, VtdUnit)], Fail>, dmar: &Dmar) -> Checked {
     let caps = caps(units?);
     let max_leaf = boot::largest_pages(&caps);
-    let check = |caps: &[Caps]| boot::check(caps, dmar.haw, 0, max_leaf, 0);
+    let widest = (u64::from(dmar.haw) + 1).min(DOMAIN_BITS);
+    let least = if widest < 12 {
+        1
+    } else {
+        (1u64 << (widest - 12)).min(LOW_FRAMES)
+    };
+    let check = |caps: &[Caps]| boot::check(caps, dmar.haw, least * 0x1000, max_leaf, least);
     let Err(error) = check(&caps) else {
         return Ok(((), None));
     };
     let first = (1..caps.len())
         .find(|&n| check(&caps[..n]).is_err())
         .unwrap_or(caps.len());
-    let widest = (u64::from(dmar.haw) + 1).min(48);
     let narrow = caps[..first.saturating_sub(1)]
         .iter()
-        .any(|caps| caps.mgaw.min(48) < widest);
+        .any(|caps| caps.mgaw.min(DOMAIN_BITS) < widest);
     if error == Error::Unfit && narrow {
         let line = Refusal::Start(error);
         return Err(Fail::Refuse(

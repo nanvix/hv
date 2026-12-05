@@ -678,9 +678,10 @@ fn decides_what_a_record_shows() {
 
 #[test]
 fn decides_vtds_checks_that_need_neither_the_pool_nor_the_table() {
-    // A width that reaches no frame refuses every pool, before CLFLUSH, and a unit without 4-level
-    // tables doesn't fit the domain, before hv takes it over.
-    let cases: [(Change, &str, &str); 2] = [
+    // A width that reaches no frame refuses every pool, before CLFLUSH; a unit without 4-level
+    // tables doesn't fit the domain, before hv takes it over; and a guest width of 29 bits falls
+    // short of the first 4 GiB, which the domain's bound always covers here.
+    let cases: [(Change, &str, &str); 3] = [
         (
             |p| {
                 set_haw(p, 10);
@@ -693,6 +694,11 @@ fn decides_vtds_checks_that_need_neither_the_pool_nor_the_table() {
             |p| p.vtd[0].cap &= !(1 << 10),
             "vtd-units",
             "hv refuses to start: VT-d: Unfit",
+        ),
+        (
+            |p| p.vtd[0].cap = (p.vtd[0].cap & !(0x3f << 16)) | (28 << 16),
+            "vtd-units",
+            "hv refuses to start: VT-d: GuestWidth",
         ),
     ];
     for (change, id, line) in cases {
