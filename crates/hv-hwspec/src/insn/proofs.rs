@@ -42,9 +42,34 @@ pub proof fn lemma_decoded_skip(
 {
     let start = prefix_len(mode, bytes);
     let op = bytes.subrange(start as int, len as int);
+    lemma_len(mode, bytes, insn, len, lock);
+    assert(op.len() == body_len(insn));
+    match insn {
+        Insn::IntN(n) => {
+            assert(op[0] == 0xcdu8);
+        },
+        Insn::Int3 => {
+            assert(op[0] == 0xccu8);
+        },
+        Insn::Into => {
+            assert(op[0] == 0xceu8);
+        },
+        Insn::Icebp => {
+            assert(op[0] == 0xf1u8);
+        },
+        Insn::Rdmsr => {
+            assert(op[0] == 0x0fu8 && op[1] == 0x32u8);
+        },
+        Insn::Wrmsr => {
+            assert(op[0] == 0x0fu8 && op[1] == 0x30u8);
+        },
+        _ => {},
+    }
     assert(op[0] == bytes[start as int]);
+    assert(opcode_byte(mode, bytes, 0) == Some(op[0]));
     if insn is Rdmsr || insn is Wrmsr {
         assert(op[1] == bytes[start + 1int]);
+        assert(opcode_byte(mode, bytes, 1) == Some(op[1]));
     }
 }
 
