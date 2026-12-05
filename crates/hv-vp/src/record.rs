@@ -57,7 +57,8 @@ pub struct Record<B> {
     pub xcr0: u64,
     /// The VP's values of the MSRs that its control block doesn't hold, which hv switches in
     /// software, in `switch::SWITCHED_MSRS`'s order. Under SVM, hv's glue copies the SYSCALL MSRs
-    /// and KernelGsBase to and from the VMCB instead, which VMLOAD and VMSAVE move.
+    /// and KernelGsBase between this array and the VMCB, which VMLOAD and VMSAVE move, rather than
+    /// switching them with WRMSR and RDMSR.
     pub msrs: [u64; 7],
     /// The VP's MTRRs, which its VMM emulates, so hv only keeps their values: IA32_MTRR_DEF_TYPE,
     /// the variable ranges' 8 bases, then their 8 masks, and the 11 fixed ranges, in the ABI's
