@@ -17,51 +17,52 @@ use super::*;
 
 verus! {
 
-/// The root's MOV to CR0 exits exactly when it toggles PE or PG, or changes NW from the one that
-/// it reads: hv owns them, and their read shadow is the root's own value (hv-virt's
+/// The root's MOV to CR0 exits exactly when it toggles PE or PG, or NE, which the root always runs
+/// with, so that a write that clears NE exits on every backend, or changes NW from the one that it
+/// reads: hv owns them, and their read shadow is the root's own value (hv-virt's
 /// `Owned::write_exits`, the interface's condition, VMX's by hv-vmx's `lemma_cr_exits`).
 pub proof fn lemma_cr0_write_exits(actual: u64, shadow: u64, value: u64)
     ensures
         (Owned { mask: CR0_OWNED, shadow: cr0_shadow(actual, shadow) }).write_exits(value) == (bit(
             value,
             0,
-        ) != bit(actual, 0) || bit(value, 31) != bit(actual, 31) || bit(value, 29) != bit(
-            shadow,
-            29,
-        )),
+        ) != bit(actual, 0) || bit(value, 5) != bit(actual, 5) || bit(value, 31) != bit(actual, 31)
+            || bit(value, 29) != bit(shadow, 29)),
 {
-    assert(CR0_OWNED == 0xa000_0001 && CR0_PE | CR0_PG == 0x8000_0001 && CR0_NW == 0x2000_0000)
-        by (compute);
-    assert(((value ^ ((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64))) & 0xa000_0001u64 != 0)
+    assert(CR0_OWNED == 0xa000_0021 && CR0_PE | CR0_NE | CR0_PG == 0x8000_0021 && CR0_NW
+        == 0x2000_0000) by (compute);
+    assert(((value ^ ((actual & 0x8000_0021u64) | (shadow & 0x2000_0000u64))) & 0xa000_0021u64 != 0)
         == ((value & (1u64 << 0u64) != 0) != (actual & (1u64 << 0u64) != 0) || (value & (1u64
-        << 31u64) != 0) != (actual & (1u64 << 31u64) != 0) || (value & (1u64 << 29u64) != 0) != (
-    shadow & (1u64 << 29u64) != 0))) by (bit_vector);
+        << 5u64) != 0) != (actual & (1u64 << 5u64) != 0) || (value & (1u64 << 31u64) != 0) != (
+    actual & (1u64 << 31u64) != 0) || (value & (1u64 << 29u64) != 0) != (shadow & (1u64 << 29u64)
+        != 0))) by (bit_vector);
 }
 
-/// The root's read shadow keeps its own NW, and takes PE and PG from the CR0 that it runs with,
-/// which never has NW: the CPU's NW stays clear. After a MOV to CR0 that hv applies, the root
-/// reads back the CR0 that it wrote.
+/// The root's read shadow keeps its own NW, and takes PE, NE, and PG from the CR0 that it runs
+/// with, which never has NW: the CPU's NW stays clear. After a MOV to CR0 that hv applies, the
+/// root reads back the CR0 that it wrote.
 pub proof fn lemma_cr0_nw(actual: u64, shadow: u64, cr0: u64)
     ensures
         cr0_shadow(actual, shadow) & CR0_NW == shadow & CR0_NW,
-        cr0_shadow(actual, shadow) & (CR0_PE | CR0_PG) == actual & (CR0_PE | CR0_PG),
+        cr0_shadow(actual, shadow) & (CR0_PE | CR0_NE | CR0_PG) == actual & (CR0_PE | CR0_NE
+            | CR0_PG),
         cr0_shadow(actual, shadow) & !CR0_OWNED == 0,
         cr0_runs(cr0) & CR0_NW == 0,
         cr0_runs(cr0) & !CR0_NW == cr0 & !CR0_NW,
         (cr0_runs(cr0) & !CR0_OWNED) | (cr0_shadow(cr0, cr0) & CR0_OWNED) == cr0,
 {
-    assert(CR0_OWNED == 0xa000_0001 && CR0_PE | CR0_PG == 0x8000_0001 && CR0_NW == 0x2000_0000)
-        by (compute);
-    assert(((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64)) & 0x2000_0000u64 == shadow
+    assert(CR0_OWNED == 0xa000_0021 && CR0_PE | CR0_NE | CR0_PG == 0x8000_0021 && CR0_NW
+        == 0x2000_0000) by (compute);
+    assert(((actual & 0x8000_0021u64) | (shadow & 0x2000_0000u64)) & 0x2000_0000u64 == shadow
         & 0x2000_0000u64) by (bit_vector);
-    assert(((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64)) & 0x8000_0001u64 == actual
-        & 0x8000_0001u64) by (bit_vector);
-    assert(((actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64)) & !0xa000_0001u64 == 0)
+    assert(((actual & 0x8000_0021u64) | (shadow & 0x2000_0000u64)) & 0x8000_0021u64 == actual
+        & 0x8000_0021u64) by (bit_vector);
+    assert(((actual & 0x8000_0021u64) | (shadow & 0x2000_0000u64)) & !0xa000_0021u64 == 0)
         by (bit_vector);
     assert((cr0 & !0x2000_0000u64) & 0x2000_0000u64 == 0) by (bit_vector);
     assert((cr0 & !0x2000_0000u64) & !0x2000_0000u64 == cr0 & !0x2000_0000u64) by (bit_vector);
-    assert(((cr0 & !0x2000_0000u64) & !0xa000_0001u64) | (((cr0 & 0x8000_0001u64) | (cr0
-        & 0x2000_0000u64)) & 0xa000_0001u64) == cr0) by (bit_vector);
+    assert(((cr0 & !0x2000_0000u64) & !0xa000_0021u64) | (((cr0 & 0x8000_0021u64) | (cr0
+        & 0x2000_0000u64)) & 0xa000_0021u64) == cr0) by (bit_vector);
 }
 
 /// The root's LMSW exits exactly when it sets PE in real mode: LMSW never clears PE, and the bits
@@ -73,14 +74,14 @@ pub proof fn lemma_lmsw_exits(actual: u64, shadow: u64, source: u16)
             0,
         ) && !bit(actual, 0)),
 {
-    assert(CR0_OWNED == 0xa000_0001 && CR0_PE | CR0_PG == 0x8000_0001 && CR0_NW == 0x2000_0000)
-        by (compute);
+    assert(CR0_OWNED == 0xa000_0021 && CR0_PE | CR0_NE | CR0_PG == 0x8000_0021 && CR0_NW
+        == 0x2000_0000) by (compute);
     let v = source as u64;
-    let s = (actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64);
-    assert(((0xa000_0001u64 & 1 != 0 && v & 1 != 0 && s & 1 == 0) || (v ^ s) & 0xa000_0001u64 & 0xe
+    let s = (actual & 0x8000_0021u64) | (shadow & 0x2000_0000u64);
+    assert(((0xa000_0021u64 & 1 != 0 && v & 1 != 0 && s & 1 == 0) || (v ^ s) & 0xa000_0021u64 & 0xe
         != 0) == (v & (1u64 << 0u64) != 0 && !(actual & (1u64 << 0u64) != 0))) by (bit_vector)
         requires
-            s == (actual & 0x8000_0001u64) | (shadow & 0x2000_0000u64),
+            s == (actual & 0x8000_0021u64) | (shadow & 0x2000_0000u64),
     ;
 }
 
