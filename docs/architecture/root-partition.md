@@ -85,8 +85,11 @@ probe](../nested-probe.md), fallback 9).
   address ([boot](boot.md#ap-start-the-initsipi-state-machine)). hv re-sends a fixed, NMI, or SMI IPI as one
   physical-mode IPI per addressed root vCPU, so a shorthand, the broadcast destination, or an x2APIC cluster
   destination expands over the root's vCPUs only, and never reaches a parked sibling. The ICR emulation decodes
-  both destination modes. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once
-  each, and never as INIT or SIPI.
+  both destination modes, logical destinations by the logical IDs that x2APIC mode derives from the x2APIC IDs.
+  AMD's manual doesn't state that derivation, so each root CPU checks at boot that its LDR reads its own. Where
+  one doesn't, hv gives every IPI to logical IDs #GP, as for reserved bits; the root uses physical mode, so it
+  sends none. The forwarding is verified: an IPI reaches exactly the root vCPUs it addresses, once each, and
+  never as INIT or SIPI.
 - hv keeps one table of the root's CPUs, by CPU index: each root vCPU's x2APIC ID, or none for a parked sibling or
   for a CPU that didn't come online at boot. The ICR emulation and the root's CPUID view both use it, so the IPIs
   that the root can address and the processors that its CPUID reports always agree. An INIT or SIPI to a CPU
