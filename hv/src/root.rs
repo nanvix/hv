@@ -596,14 +596,16 @@ fn reset(index: usize, why: &str) -> ! {
     stop::fatal(|| error!("root vCPU {index}: {why}: resetting"))
 }
 
-/// Reflects the machine check that failed the entry `info` to the root vCPU of `block`, on the CPU
-/// with index `index`, into the vCPU: the root handles its own machine checks, as on bare metal
-/// (docs/architecture/crash-diagnostics.md), so hv returns #MC, without an error code, for the
-/// next entry. The event that the entry would have delivered yields to it, as
-/// `hv_virt::reflect::reflection` has it: an exception or a software event is discarded, as the
-/// processor discards one that a machine check outranks, an NMI is owed again, and an external
-/// interrupt is `held` until the vCPU can take it. A machine check while the vCPU took another
-/// machine check would shut the processor down, so hv resets the platform.
+/// Reflects the machine check of `info` to the root vCPU of `block`, on the CPU with index
+/// `index`, into the vCPU: one that failed the entry, or, under SVM, whose blocks intercept every
+/// machine check, one that the vCPU's run took. The root handles its own machine checks, as on
+/// bare metal (docs/architecture/crash-diagnostics.md), so hv returns #MC, without an error code,
+/// for the next entry. The event that the entry would have delivered, or whose delivery the
+/// machine check cut short, yields to it, as `hv_virt::reflect::reflection` has it: an exception
+/// or a software event is discarded, as the processor discards one that a machine check outranks
+/// or whose instruction runs again, an NMI is owed again, and an external interrupt is `held`
+/// until the vCPU can take it. A machine check while the vCPU took another machine check, or
+/// during a double fault's delivery, would shut the processor down, so hv resets the platform.
 fn machine_check(
     index: usize,
     block: &Block,
@@ -621,7 +623,12 @@ fn machine_check(
     };
     match reflect::reflection(info, before, true) {
         Reflection::Inject { now, after, .. } => {
-            error!("root vCPU {index}: a machine check failed its entry: reflecting it as #MC");
+            let what = if matches!(info.exit, Exit::MachineCheck { entry: true }) {
+                "failed its entry"
+            } else {
+                "interrupted its run"
+            };
+            error!("root vCPU {index}: a machine check {what}: reflecting it as #MC");
             reassert(after, local, held);
             now
         }

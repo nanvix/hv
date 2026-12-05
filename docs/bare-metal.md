@@ -402,6 +402,51 @@ directory. In native mode, it keeps the persistent log region reserved, by appen
 that Linux leaves it alone and the next boot of hv still finds the last one's log. The runner starts only on a
 command line with `hv.bm.stage`.
 
+### The runner
+
+`hv-bm.service` starts the runner, `/usr/libexec/hv/hv-bm` (`root/hv-bm`), once the system is up, and only on a
+command line with `hv.bm.stage`: native Linux, or the root under hv. On each boot, the runner:
+
+1. reads the plan and the state on `HVRESULTS`, which `hv-stick.service` mounts at `/run/hv-stick/results`, after
+   copying the stick's default plan there if it has none;
+2. records the boot of the current step that ended without its runner, if there's one, from the evidence that
+   hvloader saved;
+3. runs the tests of the current step that this boot can run, and goes on with the steps after it that this boot
+   can run too;
+4. writes the state, then the one-shot for the next boot, and this boot's `boot.json` last, and reboots. At the run's
+   end, it packs the bundle and powers off instead.
+
+Whatever else goes wrong, the machine powers off: the runner does it when it fails, and the service when the runner
+can't start or runs for more than 24 hours. No one waits at the machine. On a boot of hv, the runner follows hv's
+log into `hv.log` as it comes, and it writes each test's output to `tests/<test>.log` as it comes too, so that a boot
+that hangs keeps them up to then.
+
+#### Tests
+
+A step's test is a program, `/usr/libexec/hv/bm/<test>`, which the runner starts as root with `--out <dir>`, where
+`<dir>` is `boot\<seq>\<test>\` on `HVRESULTS`. The test writes its records there, and makes the directory if it
+writes any. The probe is the test `probe`. `reboot` and `poweroff` are the runner's own, not programs. In a native
+boot, the runner loads the `msr` module before its first test, for the probe.
+
+| A test | When |
+|---|---|
+| Passes | It exits with status 0 before the step's deadline |
+| Fails | It exits with any other status. Its reason is the last line of its output that isn't blank, so a test prints why it failed last |
+| Times out | It runs to the step's deadline, `step_started` plus `timeout_minutes`: the runner sends its process group SIGTERM, and SIGKILL 10 s later |
+
+Once a test's own process ends, whatever is left of its process group, such as a helper that it started, gets
+SIGTERM, and SIGKILL 10 s later.
+
+| Environment variable | Value |
+|---|---|
+| `HV_BM_RUN`, `HV_BM_STEP` | The run's and the step's names |
+| `HV_BM_SEQ` | The boot's directory, such as `0003` |
+| `HV_BM_STAGE` | `native` or `hv` |
+| `HV_BM_VARIANT` | hv's variant, on a boot of hv only |
+| `HV_BM_RESULTS` | Where `HVRESULTS` is mounted |
+
+A test's output, stdout and stderr together, goes to `tests\<test>.log`, and its result to `tests\<test>.json`.
+
 ### Formats
 
 The runner, hvloader, the probe, and the report share these formats, and this section is their reference.
@@ -528,7 +573,8 @@ none, and `tests/<test>.json` holds that attempt's only run of the test.
 | `prevlog.bin` | hvloader | The persistent log region, as hvloader found it ([below](#prevlogbin)) |
 | `hvloader.log` | hvloader | Its console lines, in ASCII with LF line ends |
 | `hv.log` | The runner, in the root | `hvctl log --follow` |
-| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot |
+| `journal.txt`, `dmesg.txt` | The runner | The OS's logs of this boot, or, for a boot that came up and then ended without its runner, the next boot's runner exports them by that boot's ID |
+| `boot-id` | The runner | The kernel's ID of this boot (`/proc/sys/kernel/random/boot_id`), which names its journal |
 | `probe/` | The probe | The machine's record, and the predictions (below) |
 | `tests/<test>.json`, `tests/<test>.log` | The runner | Each test's result, and its output |
 
