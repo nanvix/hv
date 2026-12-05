@@ -66,8 +66,8 @@ pub fn save_ok(caps: &SvmCaps, s: &Save) -> (r: bool)
     efer_ok && cr_ok && dr_ok && long_ok && cet_ok
 }
 
-/// `vmrun::map_ok`: a permission map at `base`, of `size` bytes, ends below the maximum supported
-/// physical address.
+/// `vmrun::map_ok`: the address right after a permission map at `base`, of `size` bytes, is a
+/// supported physical address, so that the map's last byte lies below the highest one.
 fn map_ok(caps: &SvmCaps, base: u64, size: u64) -> (r: bool)
     requires
         caps.phys_width < 64,
@@ -75,8 +75,8 @@ fn map_ok(caps: &SvmCaps, base: u64, size: u64) -> (r: bool)
     ensures
         r == hv_hwspec::svm::vmrun::map_ok(*caps, base, size),
 {
-    match (base & !0xfffu64).checked_add(size - 1) {
-        Some(last) => phys_addr_ok(caps, last),
+    match (base & !0xfffu64).checked_add(size) {
+        Some(end) => phys_addr_ok(caps, end),
         None => false,
     }
 }
