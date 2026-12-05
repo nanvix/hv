@@ -527,6 +527,7 @@ pub fn take_event<B: ControlBlock>(rec: &mut Record<B>) -> (taken: bool)
         !taken ==> *final(rec) == *old(rec),
         taken ==> final(rec).event0 & 1 == 0,
         old(rec).event0 & 1 == 0 ==> *final(rec) == *old(rec),
+        forall|caps: Caps| ready(old(rec).block, caps) ==> #[trigger] ready(final(rec).block, caps),
 {
     let event = rec.event0;
     if event & 1 == 0 {

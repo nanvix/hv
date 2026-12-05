@@ -804,8 +804,8 @@ the runner first finishes an interrupted update (below). Then, only once the pla
 state names the plan's run and has ended, it fetches the manifest and its signature, at most 64 KiB and 4 KiB, limits
 that it enforces as it receives them, before it parses or checks either, and checks them. A fresh stick runs its
 default plan first. An update is due only when the manifest's run is new to the stick: it isn't the plan's run, the
-state's, or one under `runs\`. So the stick never runs an iteration twice, and never replaces a run that it hasn't
-started.
+state's, or one under `runs\` (`<name>.partial` counting as `<name>`, without regard to case, as FAT compares names).
+So the stick never runs an iteration twice, and never replaces a run that it hasn't started.
 
 - `run` follows the names' rule, and the manifest lists `plan.toml`, whose `run` is the manifest's.
 - Each `path` is `plan.toml`, or `EFI/hv/v/<variant>/<file>`, where `<variant>` follows the names' rule and `<file>`
@@ -817,7 +817,10 @@ started.
 - The runner refuses a manifest whose `hv.toml` files set any `unsafe_` key, since a test machine never sets them,
   or boot anything but their own variant's `hv.elf` and the stick's kernel and initramfs, which no update changes:
   each one's `[hv].image` is `\EFI\hv\v\<variant>\hv.elf`, its `[root].kernel` is `\EFI\hv\vmlinuz`, and its
-  `[root].initrd` is `\EFI\hv\initramfs.img`. So the hashes name everything that the run's boots of hv load.
+  `[root].initrd` is `\EFI\hv\initramfs.img`. So the hashes name everything that the run's boots of hv load. Each
+  one's `[root].cmdline` also has `hv.bm.stage=hv` and `hv.bm.variant=<variant>`, without which the runner wouldn't
+  start in the variant's boots, and no double quote, which could hide them in another parameter's value. hv must
+  take it too: no `--` token and no NUL, and room for hv's own parameters in the kernel's 2047 bytes.
 - The runner checks that the stick has room. It then fetches each file that differs from the stick's to
   `<path>.tmp`, from the directory's URL with `/<path>` appended to its path and the query unchanged, and the
   manifest and its signature to `HVRESULTS\manifest.toml.tmp` and `HVRESULTS\manifest.toml.sig.tmp`. It stops a
@@ -835,7 +838,9 @@ started.
   which has ended, stays, so the machine powers off.
 
 Two of the plan's keys wake the machine again after the run's power-off, so that it looks for the next update.
-Both are off by default, and the runner honors them only on a stick with an update key:
+Both are off by default, and the runner honors them only on a stick with an update key. Once the plan parses, it arms
+them right before any power-off, after the upload, even when an error ends the run, with `ethtool -s <nic> wol g` on
+each wired NIC and `rtcwake -m no`. A wake that it can't arm doesn't stop the power-off:
 
 | Key | Meaning |
 |---|---|

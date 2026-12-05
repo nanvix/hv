@@ -271,10 +271,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hv-bm-format",
+ "hv-boot",
  "hv-console",
  "hvloader-core",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
 ]
 
@@ -533,6 +535,7 @@ name = "hvloader"
 version = "0.1.0"
 dependencies = [
  "hv-abi",
+ "hv-bm-format",
  "hvloader-core",
  "uefi",
  "uefi-raw",
