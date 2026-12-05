@@ -13,9 +13,6 @@
 //!   `svm::cr`);
 //! - `msr`: RDMSR and WRMSR, IA32_EFER's included (V8c);
 //! - `vmmcall`: VMMCALL, the root's hypercall (V8c).
-//!
-//! Until those land, each hook reports what VMX would: its exit, or for a CR access, which VMX
-//! runs natively unless it changes an owned bit, a refusal.
 
 use hv_virt::event::Injection;
 use hv_virt::exit::Exit;
