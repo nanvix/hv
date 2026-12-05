@@ -371,12 +371,18 @@ fn failures(md: &mut String, facts: &Facts) {
 }
 
 /// The last lines of a log, `text`, under `title`, in a code block whose fence no line closes.
+/// A last line that a reset cut short ends the block all the same.
 fn excerpt(md: &mut String, title: &str, text: &str) {
     let ticks = (text.split(|c| c != '`').map(str::len)).max().unwrap_or(0);
     let fence = "`".repeat(ticks.max(2) + 1);
+    let cut = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
     let _ = write!(
         md,
-        "\n{title}, its last lines:\n\n{fence}text\n{text}{fence}\n"
+        "\n{title}, its last lines:\n\n{fence}text\n{text}{cut}{fence}\n"
     );
 }
 

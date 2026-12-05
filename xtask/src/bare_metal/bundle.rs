@@ -278,10 +278,14 @@ fn text(dir: &Path, path: &str, tail: bool, problems: &mut Vec<String>) -> Optio
         }
     };
     let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<_> = text.lines().collect();
-    let keep = if tail { TAIL } else { lines.len() };
-    let kept = &lines[lines.len().saturating_sub(keep)..];
-    Some(kept.iter().map(|line| scrub::line(line) + "\n").collect())
+    let start = if tail {
+        // After the line break before the last `TAIL` lines, if there are that many.
+        let breaks = text.trim_end_matches('\n').rmatch_indices('\n');
+        breaks.map(|(at, _)| at + 1).nth(TAIL - 1).unwrap_or(0)
+    } else {
+        0
+    };
+    Some(lines(&text[start..], scrub::line))
 }
 
 /// The start of the line that the report puts atop a copy whose ring wrapped.
@@ -327,13 +331,23 @@ fn log_copy(dir: &Path, path: &str, problems: &mut Vec<String>) -> Option<LogCop
             byte => char::from(prevlog::printable(byte)),
         })
         .collect();
-    let shown = |line: &str| scrub::line(line).replace('\t', "?") + "\n";
-    text.extend(decoded.lines().map(shown));
+    let shown = |line: &str| scrub::line(line).replace('\t', "?");
+    text += &lines(&decoded, shown);
     Some(LogCopy {
         boot: log.boot,
         written: log.written,
         text,
     })
+}
+
+/// Each line of `text` through `show`, each with a line break but a last one that has none: a
+/// record that a reset or a copy cut short stays unterminated, so that no reader takes it as whole.
+fn lines(text: &str, show: impl Fn(&str) -> String) -> String {
+    let mut shown: String = text.lines().map(|line| show(line) + "\n").collect();
+    if !text.ends_with('\n') {
+        shown.pop();
+    }
+    shown
 }
 
 /// The names of the entries of the directory `path` in `dir`, sorted, each with whether it's a
